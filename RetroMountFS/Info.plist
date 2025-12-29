@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+
+    <key>CFBundleDisplayName</key>
+    <string>RetroMount File System</string>
+
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+
+    <key>CFBundleVersion</key>
+    <string>1</string>
+
+    <key>LSMinimumSystemVersion</key>
+    <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2024. All rights reserved.</string>
+
+    <!-- Extension Configuration -->
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.fskit.filesystem</string>
+
+        <key>NSExtensionPrincipalClass</key>
+        <string>$(PRODUCT_MODULE_NAME).AFPFileSystem</string>
+    </dict>
+
+    <!-- FSKit Configuration -->
+    <key>FSKitFileSystemShortName</key>
+    <string>afp-legacy</string>
+
+    <key>FSKitFileSystemDisplayName</key>
+    <string>AFP (Classic Mac OS)</string>
+
+    <key>FSKitFileSystemDescription</key>
+    <string>Apple Filing Protocol 2.1/2.2 for Classic Mac OS</string>
+
+    <!-- Supported URL Schemes -->
+    <key>FSKitSupportedSchemes</key>
+    <array>
+        <string>afp</string>
+    </array>
+
+    <!-- File System Capabilities -->
+    <key>FSKitFileSystemCapabilities</key>
+    <dict>
+        <key>FSKitSupportsNetwork</key>
+        <true/>
+        <key>FSKitSupportsLocal</key>
+        <false/>
+        <key>FSKitSupportsBlockDevice</key>
+        <false/>
+    </dict>
+</dict>
+</plist>

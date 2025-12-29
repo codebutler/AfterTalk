@@ -1,0 +1,216 @@
+// AFPErrors.swift
+// RetroMountFS
+//
+// AFP protocol error codes and error handling
+
+import Foundation
+
+/// AFP protocol errors
+enum AFPError: Error, LocalizedError {
+    // Connection/protocol errors
+    case notConnected
+    case connectionFailed(underlying: Error)
+    case protocolError(String)
+    case unsupportedVersion(String)
+    case unsupportedUAM(String)
+
+    // AFP result codes (from server)
+    case afpError(code: Int32)
+
+    /// Create an AFPError from an AFP result code
+    init(code: Int32) {
+        self = .afpError(code: code)
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return "Not connected to AFP server"
+        case .connectionFailed(let error):
+            return "Connection failed: \(error.localizedDescription)"
+        case .protocolError(let message):
+            return "Protocol error: \(message)"
+        case .unsupportedVersion(let version):
+            return "Unsupported AFP version: \(version)"
+        case .unsupportedUAM(let uam):
+            return "Unsupported authentication method: \(uam)"
+        case .afpError(let code):
+            return "AFP error \(code): \(AFPResultCode(rawValue: code)?.description ?? "Unknown")"
+        }
+    }
+
+    /// The AFP result code, if applicable
+    var resultCode: Int32? {
+        if case .afpError(let code) = self {
+            return code
+        }
+        return nil
+    }
+
+    /// Check if this is a "not found" type error
+    var isNotFound: Bool {
+        guard case .afpError(let code) = self else { return false }
+        return code == AFPResultCode.objectNotFound.rawValue ||
+               code == AFPResultCode.itemNotFound.rawValue
+    }
+
+    /// Check if this is an access denied error
+    var isAccessDenied: Bool {
+        guard case .afpError(let code) = self else { return false }
+        return code == AFPResultCode.accessDenied.rawValue
+    }
+
+    /// Check if this is a "file exists" error
+    var isFileExists: Bool {
+        guard case .afpError(let code) = self else { return false }
+        return code == AFPResultCode.objectExists.rawValue
+    }
+}
+
+/// AFP result codes returned by the server
+enum AFPResultCode: Int32, CustomStringConvertible {
+    // Success
+    case noError = 0
+
+    // General errors (-5000 to -5099)
+    case accessDenied = -5000
+    case authContinue = -5001
+    case badUAM = -5002
+    case badVersNum = -5003
+    case bitmapErr = -5004
+    case cantMove = -5005
+    case denyConflict = -5006
+    case dirNotEmpty = -5007
+    case diskFull = -5008
+    case eofErr = -5009
+    case fileBusy = -5010
+    case flatVol = -5011
+    case itemNotFound = -5012
+    case lockErr = -5013
+    case miscErr = -5014
+    case noMoreLocks = -5015
+    case noServer = -5016
+    case objectExists = -5017
+    case objectNotFound = -5018
+    case paramErr = -5019
+    case rangeNotLocked = -5020
+    case rangeOverlap = -5021
+    case sessClsd = -5022
+    case userNotAuth = -5023
+    case callNotSupported = -5024
+    case objectTypeErr = -5025
+    case tooManyFilesOpen = -5026
+    case serverGoingDown = -5027
+    case cantRename = -5028
+    case dirNotFound = -5029
+    case iconTypeErr = -5030
+    case volLocked = -5031
+    case objectLocked = -5032
+    case containsSharedErr = -5033
+    case idNotFound = -5034
+    case idExists = -5035
+    case diffVolErr = -5036
+    case catalogChanged = -5037
+    case sameObjectErr = -5038
+    case badIDErr = -5039
+    case pwdSameErr = -5040
+    case pwdTooShortErr = -5041
+    case pwdExpiredErr = -5042
+    case insideSharedErr = -5043
+    case insideTrashErr = -5044
+    case pwdNeedsChangeErr = -5045
+    case pwdPolicyErr = -5046
+    case alreadyMounted = -5047
+    case syncErr = -5048
+    case cantSetUnixInfo = -5049
+
+    // Additional result codes
+    case cantMountVolume = -5063
+
+    var description: String {
+        switch self {
+        case .noError: return "No error"
+        case .accessDenied: return "Access denied"
+        case .authContinue: return "Authentication continuation required"
+        case .badUAM: return "Invalid user authentication method"
+        case .badVersNum: return "Unsupported AFP version"
+        case .bitmapErr: return "Invalid bitmap"
+        case .cantMove: return "Cannot move"
+        case .denyConflict: return "Sharing mode conflict"
+        case .dirNotEmpty: return "Directory not empty"
+        case .diskFull: return "Disk full"
+        case .eofErr: return "End of file"
+        case .fileBusy: return "File busy"
+        case .flatVol: return "Volume is flat (non-hierarchical)"
+        case .itemNotFound: return "Item not found"
+        case .lockErr: return "Lock error"
+        case .miscErr: return "Miscellaneous error"
+        case .noMoreLocks: return "No more locks available"
+        case .noServer: return "No server"
+        case .objectExists: return "Object already exists"
+        case .objectNotFound: return "Object not found"
+        case .paramErr: return "Parameter error"
+        case .rangeNotLocked: return "Range not locked"
+        case .rangeOverlap: return "Range overlap"
+        case .sessClsd: return "Session closed"
+        case .userNotAuth: return "User not authenticated"
+        case .callNotSupported: return "Call not supported"
+        case .objectTypeErr: return "Object type error"
+        case .tooManyFilesOpen: return "Too many files open"
+        case .serverGoingDown: return "Server going down"
+        case .cantRename: return "Cannot rename"
+        case .dirNotFound: return "Directory not found"
+        case .iconTypeErr: return "Icon type error"
+        case .volLocked: return "Volume locked"
+        case .objectLocked: return "Object locked"
+        case .containsSharedErr: return "Contains shared folder"
+        case .idNotFound: return "ID not found"
+        case .idExists: return "ID already exists"
+        case .diffVolErr: return "Different volume"
+        case .catalogChanged: return "Catalog changed"
+        case .sameObjectErr: return "Same object"
+        case .badIDErr: return "Invalid ID"
+        case .pwdSameErr: return "Password same as old"
+        case .pwdTooShortErr: return "Password too short"
+        case .pwdExpiredErr: return "Password expired"
+        case .insideSharedErr: return "Inside shared folder"
+        case .insideTrashErr: return "Inside trash"
+        case .pwdNeedsChangeErr: return "Password needs change"
+        case .pwdPolicyErr: return "Password policy violation"
+        case .alreadyMounted: return "Volume already mounted"
+        case .syncErr: return "Sync error"
+        case .cantSetUnixInfo: return "Cannot set Unix info"
+        case .cantMountVolume: return "Cannot mount volume"
+        }
+    }
+}
+
+// MARK: - Error Conversion
+
+extension AFPError {
+    /// Convert to posix errno for FSKit
+    var posixError: Int32 {
+        guard case .afpError(let code) = self else {
+            return ECONNRESET  // Generic connection error
+        }
+
+        switch AFPResultCode(rawValue: code) {
+        case .accessDenied: return EACCES
+        case .objectNotFound, .itemNotFound, .dirNotFound: return ENOENT
+        case .objectExists: return EEXIST
+        case .dirNotEmpty: return ENOTEMPTY
+        case .diskFull: return ENOSPC
+        case .fileBusy: return EBUSY
+        case .volLocked, .objectLocked: return EROFS
+        case .paramErr: return EINVAL
+        case .denyConflict: return EAGAIN
+        case .cantMove, .cantRename: return EXDEV
+        case .tooManyFilesOpen: return EMFILE
+        case .userNotAuth: return EPERM
+        case .callNotSupported: return ENOTSUP
+        case .objectTypeErr: return EFTYPE
+        case .eofErr: return 0  // EOF is not an error
+        default: return EIO
+        }
+    }
+}
