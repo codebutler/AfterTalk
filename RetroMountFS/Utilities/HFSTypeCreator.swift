@@ -7,14 +7,14 @@ import Foundation
 
 /// Represents a 4-character Type or Creator code from Classic Mac OS
 /// These codes identify file types and the applications that created them
-struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
-    let value: UInt32
+public struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
+    public let value: UInt32
 
-    init(_ value: UInt32) {
+    public init(_ value: UInt32) {
         self.value = value
     }
 
-    init(_ string: String) {
+    public init(_ string: String) {
         var result: UInt32 = 0
         let chars = Array(string.utf8.prefix(4))
         for (index, char) in chars.enumerated() {
@@ -27,7 +27,7 @@ struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
         self.value = result
     }
 
-    init(bytes: [UInt8]) {
+    public init(bytes: [UInt8]) {
         precondition(bytes.count == 4)
         self.value = UInt32(bytes[0]) << 24 |
                      UInt32(bytes[1]) << 16 |
@@ -35,7 +35,7 @@ struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
                      UInt32(bytes[3])
     }
 
-    init(data: Data) {
+    public init(data: Data) {
         precondition(data.count >= 4)
         self.value = UInt32(data[0]) << 24 |
                      UInt32(data[1]) << 16 |
@@ -43,7 +43,7 @@ struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
                      UInt32(data[3])
     }
 
-    var stringValue: String {
+    public var stringValue: String {
         var chars: [UInt8] = []
         chars.append(UInt8((value >> 24) & 0xFF))
         chars.append(UInt8((value >> 16) & 0xFF))
@@ -60,7 +60,7 @@ struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
         }.reduce("") { $0 + String($1) }
     }
 
-    var bytes: [UInt8] {
+    public var bytes: [UInt8] {
         return [
             UInt8((value >> 24) & 0xFF),
             UInt8((value >> 16) & 0xFF),
@@ -69,66 +69,66 @@ struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
         ]
     }
 
-    var data: Data {
+    public var data: Data {
         return Data(bytes)
     }
 
-    var description: String {
+    public var description: String {
         return "'\(stringValue)'"
     }
 
     // MARK: - Common Type Codes
 
-    static let text = FourCharCode("TEXT")
-    static let binary = FourCharCode("BINA")
-    static let application = FourCharCode("APPL")
-    static let folder = FourCharCode("fold")
-    static let disk = FourCharCode("disk")
-    static let alias = FourCharCode("alis")
-    static let jpeg = FourCharCode("JPEG")
-    static let gif = FourCharCode("GIFf")
-    static let png = FourCharCode("PNGf")
-    static let pdf = FourCharCode("PDF ")
-    static let mp3 = FourCharCode("MPG3")
-    static let aiff = FourCharCode("AIFF")
-    static let wave = FourCharCode("WAVE")
-    static let movie = FourCharCode("MooV")
-    static let stuffit = FourCharCode("SITD")
-    static let zip = FourCharCode("ZIP ")
+    public static let text = FourCharCode("TEXT")
+    public static let binary = FourCharCode("BINA")
+    public static let application = FourCharCode("APPL")
+    public static let folder = FourCharCode("fold")
+    public static let disk = FourCharCode("disk")
+    public static let alias = FourCharCode("alis")
+    public static let jpeg = FourCharCode("JPEG")
+    public static let gif = FourCharCode("GIFf")
+    public static let png = FourCharCode("PNGf")
+    public static let pdf = FourCharCode("PDF ")
+    public static let mp3 = FourCharCode("MPG3")
+    public static let aiff = FourCharCode("AIFF")
+    public static let wave = FourCharCode("WAVE")
+    public static let movie = FourCharCode("MooV")
+    public static let stuffit = FourCharCode("SITD")
+    public static let zip = FourCharCode("ZIP ")
 
     // MARK: - Common Creator Codes
 
-    static let simpleText = FourCharCode("ttxt")
-    static let finder = FourCharCode("MACS")
-    static let unknown = FourCharCode("????")
+    public static let simpleText = FourCharCode("ttxt")
+    public static let finder = FourCharCode("MACS")
+    public static let unknown = FourCharCode("????")
 }
 
 /// Complete Finder Info structure (32 bytes for files, 32 bytes for folders)
-struct FinderInfo {
+public struct FinderInfo {
     /// File type code (4 bytes)
-    var fileType: FourCharCode
+    public var fileType: FourCharCode
 
     /// Creator code (4 bytes)
-    var creator: FourCharCode
+    public var creator: FourCharCode
 
     /// Finder flags (2 bytes)
-    var finderFlags: FinderFlags
+    public var finderFlags: FinderFlags
 
     /// Location in parent window (4 bytes: 2 for v, 2 for h)
-    var location: (v: Int16, h: Int16)
+    public var location: (v: Int16, h: Int16)
 
     /// Reserved/window folder (2 bytes)
-    var reservedFolder: UInt16
+    public var reservedFolder: UInt16
 
     // Extended Finder Info (additional 16 bytes)
-    var iconID: Int16
-    var reserved: [UInt8]  // 6 bytes
-    var scriptCode: Int8
-    var extendedFlags: Int8
-    var commentID: Int16
-    var homeDirectoryID: Int32
+    public var iconID: Int16
+    public var reserved: [UInt8]  // 6 bytes
+    public var scriptCode: Int8
+    public var extendedFlags: Int8
+    public var commentID: Int16
+    public var homeDirectoryID: Int32
 
-    init() {
+    public init() {
         self.fileType = FourCharCode(0)
         self.creator = FourCharCode(0)
         self.finderFlags = FinderFlags()
@@ -142,7 +142,7 @@ struct FinderInfo {
         self.homeDirectoryID = 0
     }
 
-    init(data: Data) {
+    public init(data: Data) {
         precondition(data.count >= 32)
 
         self.fileType = FourCharCode(data: data.subdata(in: 0..<4))
@@ -163,7 +163,7 @@ struct FinderInfo {
         self.homeDirectoryID = Int32(bitPattern: data.readUInt32(at: 28))
     }
 
-    var data: Data {
+    public var data: Data {
         var result = Data(capacity: 32)
 
         result.append(fileType.data)
@@ -186,37 +186,37 @@ struct FinderInfo {
 }
 
 /// Finder flags from the Finder Info structure
-struct FinderFlags: OptionSet {
-    let rawValue: UInt16
+public struct FinderFlags: OptionSet {
+    public let rawValue: UInt16
 
-    static let isOnDesk = FinderFlags(rawValue: 0x0001)
-    static let color = FinderFlags(rawValue: 0x000E)  // 3 bits for label color
-    static let requiresSwitchLaunch = FinderFlags(rawValue: 0x0020)
-    static let isShared = FinderFlags(rawValue: 0x0040)
-    static let hasNoINITs = FinderFlags(rawValue: 0x0080)
-    static let hasBeenInited = FinderFlags(rawValue: 0x0100)
-    static let hasCustomIcon = FinderFlags(rawValue: 0x0400)
-    static let isStationery = FinderFlags(rawValue: 0x0800)
-    static let nameLocked = FinderFlags(rawValue: 0x1000)
-    static let hasBundle = FinderFlags(rawValue: 0x2000)
-    static let isInvisible = FinderFlags(rawValue: 0x4000)
-    static let isAlias = FinderFlags(rawValue: 0x8000)
+    public static let isOnDesk = FinderFlags(rawValue: 0x0001)
+    public static let color = FinderFlags(rawValue: 0x000E)  // 3 bits for label color
+    public static let requiresSwitchLaunch = FinderFlags(rawValue: 0x0020)
+    public static let isShared = FinderFlags(rawValue: 0x0040)
+    public static let hasNoINITs = FinderFlags(rawValue: 0x0080)
+    public static let hasBeenInited = FinderFlags(rawValue: 0x0100)
+    public static let hasCustomIcon = FinderFlags(rawValue: 0x0400)
+    public static let isStationery = FinderFlags(rawValue: 0x0800)
+    public static let nameLocked = FinderFlags(rawValue: 0x1000)
+    public static let hasBundle = FinderFlags(rawValue: 0x2000)
+    public static let isInvisible = FinderFlags(rawValue: 0x4000)
+    public static let isAlias = FinderFlags(rawValue: 0x8000)
 
-    init(rawValue: UInt16) {
+    public init(rawValue: UInt16) {
         self.rawValue = rawValue
     }
 
-    init() {
+    public init() {
         self.rawValue = 0
     }
 
     /// Get the label color (0-7)
-    var labelColor: Int {
+    public var labelColor: Int {
         return Int((rawValue & 0x000E) >> 1)
     }
 
     /// Set the label color (0-7)
-    mutating func setLabelColor(_ color: Int) {
+    public mutating func setLabelColor(_ color: Int) {
         let masked = rawValue & ~FinderFlags.color.rawValue
         let colorBits = UInt16((color & 0x07) << 1)
         self = FinderFlags(rawValue: masked | colorBits)
@@ -225,7 +225,7 @@ struct FinderFlags: OptionSet {
 
 // MARK: - UTI Mapping
 
-extension FourCharCode {
+public extension FourCharCode {
     /// Map common file type codes to UTI strings
     var uniformTypeIdentifier: String? {
         switch self {

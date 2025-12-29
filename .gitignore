@@ -1,0 +1,13 @@
+
+.build/
+.swiftpm/
+.DS_Store
+*.swp
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.xcuserdatad/
+*.xcworkspace/xcuserdata/
+**/*.xcuserdatad/
+.swiftpm/xcode/

@@ -39,7 +39,7 @@ extension Data {
 
         while offset < count && result.components(separatedBy: "\n").count <= maxLines {
             let lineStart = offset
-            let lineEnd = min(offset + bytesPerLine, count)
+            let lineEnd = Swift.min(offset + bytesPerLine, count)
             let lineData = self[lineStart..<lineEnd]
 
             // Offset

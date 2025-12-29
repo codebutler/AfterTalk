@@ -5,6 +5,7 @@
 // Focused on Classic Mac OS (System 7/8/9) Personal File Sharing compatibility
 
 import Foundation
+import Utilities
 
 // MARK: - AFP Command Codes
 
@@ -22,7 +23,7 @@ enum AFPCommand: UInt8 {
     case openVol = 24
     case closeVol = 2
     case getVolParams = 17
-    case setVolParams = 25
+    case setVolParams = 32
 
     // Directory Commands
     case openDir = 25
@@ -31,13 +32,15 @@ enum AFPCommand: UInt8 {
     case createDir = 6
     case getFileDirParams = 34
     case setFileDirParams = 35
+    case setDirParams = 29
 
     // File Commands
-    case createFile = 4
+    case createFile = 7
     case delete = 8
     case rename = 28
     case moveAndRename = 23
     case copyFile = 5
+    case setFileParams = 30
 
     // Fork Commands
     case openFork = 26
@@ -45,8 +48,8 @@ enum AFPCommand: UInt8 {
     case read = 27
     case write = 33
     case flushFork = 11
-    case getFldrInfo = 15   // Also getFileInfo
-    case setFldrInfo = 16   // Also setFileInfo
+    case getForkParams = 14
+    case setForkParams = 31
 
     // Misc Commands
     case byteRangeLock = 1
@@ -198,11 +201,12 @@ extension AFPCommandBuilder {
 
     /// FPLogin - Cleartext password login (Stage 1)
     static func loginCleartext(afpVersion: String = "AFP2.2",
+                                uamName: String = "Cleartxt Passwrd",
                                 username: String,
                                 password: String) -> Data {
         var cmd = AFPCommandBuilder(commandRaw: .login)
         cmd.writePascalString(afpVersion)
-        cmd.writePascalString("Cleartxt Passwrd")
+        cmd.writePascalString(uamName)
         cmd.writePascalString(username)
         cmd.padToEven()
         cmd.writePassword(password)
@@ -211,18 +215,20 @@ extension AFPCommandBuilder {
 
     /// FPLogin - Randnum Exchange login (Stage 1: send username)
     static func loginRandNumStage1(afpVersion: String = "AFP2.2",
+                                    uamName: String = "Randnum Exchange",
                                     username: String) -> Data {
         var cmd = AFPCommandBuilder(commandRaw: .login)
         cmd.writePascalString(afpVersion)
-        cmd.writePascalString("Randnum Exchange")
+        cmd.writePascalString(uamName)
         cmd.writePascalString(username)
         return cmd.build()
     }
 
     /// FPLoginCont - Randnum Exchange login (Stage 2: send encrypted response)
-    static func loginRandNumStage2(encryptedChallenge: Data) -> Data {
+    static func loginRandNumStage2(encryptedChallenge: Data, contID: UInt16 = 0) -> Data {
         var cmd = AFPCommandBuilder(command: .loginCont)
-        // Request ID is not included in AFP 2.x FPLoginCont
+        // ID field (2 bytes) - continuation ID, typically 0 for Randnum Exchange
+        cmd.writeUInt16(contID)
         cmd.writeData(encryptedChallenge)
         return cmd.build()
     }

@@ -26,7 +26,7 @@ let package = Package(
         // AFP Protocol implementation
         .target(
             name: "AFPProtocol",
-            dependencies: ["Shared"],
+            dependencies: ["Shared", "Utilities"],
             path: "RetroMountFS/Protocol"
         ),
 

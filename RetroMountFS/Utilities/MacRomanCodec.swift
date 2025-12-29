@@ -7,17 +7,17 @@ import Foundation
 
 /// Codec for converting between MacRoman encoding and Unicode/UTF-8
 /// MacRoman was the standard text encoding for Classic Mac OS (System 1-9)
-enum MacRomanCodec {
+public enum MacRomanCodec {
 
     // MARK: - Encoding
 
     /// Convert a Unicode string to MacRoman data
-    static func encode(_ string: String) -> Data? {
+    public static func encode(_ string: String) -> Data? {
         return string.data(using: .macOSRoman)
     }
 
     /// Convert a Unicode string to MacRoman, replacing unencodable characters
-    static func encodeWithReplacement(_ string: String, replacement: UInt8 = 0x3F) -> Data {
+    public static func encodeWithReplacement(_ string: String, replacement: UInt8 = 0x3F) -> Data {
         var result = Data()
         for scalar in string.unicodeScalars {
             if let macRoman = unicodeToMacRoman[scalar.value] {
@@ -36,12 +36,12 @@ enum MacRomanCodec {
     // MARK: - Decoding
 
     /// Convert MacRoman data to a Unicode string
-    static func decode(_ data: Data) -> String? {
+    public static func decode(_ data: Data) -> String? {
         return String(data: data, encoding: .macOSRoman)
     }
 
     /// Convert MacRoman bytes to a Unicode string
-    static func decode(_ bytes: [UInt8]) -> String? {
+    public static func decode(_ bytes: [UInt8]) -> String? {
         return decode(Data(bytes))
     }
 
@@ -51,7 +51,7 @@ enum MacRomanCodec {
     /// - Removes characters not valid in HFS filenames
     /// - Truncates to 31 characters (HFS limit) or 255 (HFS+ limit)
     /// - Handles empty strings
-    static func sanitizeFilename(_ name: String, forHFSPlus: Bool = true) -> String {
+    public static func sanitizeFilename(_ name: String, forHFSPlus: Bool = true) -> String {
         guard !name.isEmpty else {
             return "Untitled"
         }
@@ -88,7 +88,7 @@ enum MacRomanCodec {
 
     /// Convert a modern path to Classic Mac OS format
     /// Unix uses /, Classic Mac uses :
-    static func convertPathToMacFormat(_ unixPath: String) -> String {
+    public static func convertPathToMacFormat(_ unixPath: String) -> String {
         // Replace / with :
         // Note: empty path component at start means absolute path
         var components = unixPath.split(separator: "/", omittingEmptySubsequences: false)
@@ -102,7 +102,7 @@ enum MacRomanCodec {
     }
 
     /// Convert a Classic Mac OS path to Unix format
-    static func convertPathToUnixFormat(_ macPath: String) -> String {
+    public static func convertPathToUnixFormat(_ macPath: String) -> String {
         let components = macPath.split(separator: ":", omittingEmptySubsequences: true)
         let path = components.joined(separator: "/")
         // Classic Mac paths starting with : are relative, otherwise absolute
@@ -147,7 +147,7 @@ enum MacRomanCodec {
 
 // MARK: - String Extension for MacRoman
 
-extension String {
+public extension String {
     /// Create a string from MacRoman-encoded data
     init?(macRoman data: Data) {
         guard let string = MacRomanCodec.decode(data) else {

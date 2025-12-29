@@ -15,11 +15,11 @@ enum AFPError: Error, LocalizedError {
     case unsupportedUAM(String)
 
     // AFP result codes (from server)
-    case afpError(code: Int32)
+    case afpError(code: Int32, payload: Data = Data())
 
     /// Create an AFPError from an AFP result code
-    init(code: Int32) {
-        self = .afpError(code: code)
+    init(code: Int32, payload: Data = Data()) {
+        self = .afpError(code: code, payload: payload)
     }
 
     var errorDescription: String? {
@@ -34,35 +34,49 @@ enum AFPError: Error, LocalizedError {
             return "Unsupported AFP version: \(version)"
         case .unsupportedUAM(let uam):
             return "Unsupported authentication method: \(uam)"
-        case .afpError(let code):
+        case .afpError(let code, _):
             return "AFP error \(code): \(AFPResultCode(rawValue: code)?.description ?? "Unknown")"
         }
     }
 
     /// The AFP result code, if applicable
     var resultCode: Int32? {
-        if case .afpError(let code) = self {
+        if case .afpError(let code, _) = self {
             return code
         }
         return nil
     }
 
+    /// The payload data from the error response, if any
+    var responsePayload: Data? {
+        if case .afpError(_, let payload) = self {
+            return payload
+        }
+        return nil
+    }
+
+    /// Check if this is an authContinue response (used for multi-stage auth)
+    var isAuthContinue: Bool {
+        guard case .afpError(let code, _) = self else { return false }
+        return code == AFPResultCode.authContinue.rawValue
+    }
+
     /// Check if this is a "not found" type error
     var isNotFound: Bool {
-        guard case .afpError(let code) = self else { return false }
+        guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.objectNotFound.rawValue ||
                code == AFPResultCode.itemNotFound.rawValue
     }
 
     /// Check if this is an access denied error
     var isAccessDenied: Bool {
-        guard case .afpError(let code) = self else { return false }
+        guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.accessDenied.rawValue
     }
 
     /// Check if this is a "file exists" error
     var isFileExists: Bool {
-        guard case .afpError(let code) = self else { return false }
+        guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.objectExists.rawValue
     }
 }
@@ -190,7 +204,7 @@ enum AFPResultCode: Int32, CustomStringConvertible {
 extension AFPError {
     /// Convert to posix errno for FSKit
     var posixError: Int32 {
-        guard case .afpError(let code) = self else {
+        guard case .afpError(let code, _) = self else {
             return ECONNRESET  // Generic connection error
         }
 

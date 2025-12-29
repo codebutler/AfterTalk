@@ -4,23 +4,25 @@
 // Core data types and structures for the AFP protocol
 
 import Foundation
+import Utilities
 
 // MARK: - AFP Version
 
 /// Supported AFP protocol versions
 enum AFPVersion: String, Comparable, CaseIterable, Sendable {
-    case afp21 = "AFP2.1"      // Mac OS 8.1, AppleShare 3.0
-    case afp22 = "AFP2.2"      // Mac OS 8.5, AppleShare 3.8
-    case afp30 = "AFP3.0"      // Mac OS X 10.0
-    case afp31 = "AFP3.1"      // Mac OS X 10.2
-    case afp32 = "AFP3.2"      // Mac OS X 10.3
-    case afp33 = "AFP3.3"      // Mac OS X 10.4
-    case afp34 = "AFP3.4"      // Mac OS X 10.5+
+    case afp21 = "AFP2.1"  // Mac OS 8.1, AppleShare 3.0
+    case afp22 = "AFP2.2"  // Mac OS 8.5, AppleShare 3.8
+    case afp30 = "AFP3.0"  // Mac OS X 10.0
+    case afp31 = "AFP3.1"  // Mac OS X 10.2
+    case afp32 = "AFP3.2"  // Mac OS X 10.3
+    case afp33 = "AFP3.3"  // Mac OS X 10.4
+    case afp34 = "AFP3.4"  // Mac OS X 10.5+
 
     static func < (lhs: AFPVersion, rhs: AFPVersion) -> Bool {
         let order: [AFPVersion] = [.afp21, .afp22, .afp30, .afp31, .afp32, .afp33, .afp34]
         guard let lIndex = order.firstIndex(of: lhs),
-              let rIndex = order.firstIndex(of: rhs) else {
+            let rIndex = order.firstIndex(of: rhs)
+        else {
             return false
         }
         return lIndex < rIndex
@@ -82,10 +84,10 @@ struct AFPServerInfo: Sendable {
     }
 
     enum NetworkAddress: Sendable {
-        case ip(String, UInt16?)      // IPv4 address with optional port
-        case ipv6(String, UInt16?)    // IPv6 address with optional port
-        case dns(String)               // DNS name
-        case unknown(UInt8, Data)      // Unknown address type
+        case ip(String, UInt16?)  // IPv4 address with optional port
+        case ipv6(String, UInt16?)  // IPv6 address with optional port
+        case dns(String)  // DNS name
+        case unknown(UInt8, Data)  // Unknown address type
     }
 
     /// Find the best AFP version that both client and server support
@@ -111,8 +113,8 @@ struct AFPServerInfo: Sendable {
         let flags = ServerFlags(rawValue: try reader.readUInt16())
         self.serverFlags = flags
 
-        // Server name is a Pascal string immediately after flags
-        self.serverName = try reader.readPascalString()
+        // Server name is a Pascal string immediately after flags (MacRoman for AFP 2.x)
+        self.serverName = try reader.readMacRomanPascalString()
 
         // Optional server signature (AFP 2.1+)
         var signature: Data? = nil
@@ -137,23 +139,23 @@ struct AFPServerInfo: Sendable {
         }
         self.networkAddresses = addresses
 
-        // Parse machine type string at offset
+        // Parse machine type string at offset (MacRoman for AFP 2.x)
         var machineType = ""
         if machineTypeOffset > 0 {
             var offsetReader = DataReader(data: data)
             try? offsetReader.seek(to: Int(machineTypeOffset))
-            machineType = (try? offsetReader.readPascalString()) ?? ""
+            machineType = (try? offsetReader.readMacRomanPascalString()) ?? ""
         }
         self.machineType = machineType
 
-        // Parse AFP version strings at offset
+        // Parse AFP version strings at offset (ASCII, but use MacRoman for safety)
         var versions: [String] = []
         if afpVersionsOffset > 0 {
             var offsetReader = DataReader(data: data)
             try? offsetReader.seek(to: Int(afpVersionsOffset))
             if let count = try? offsetReader.readUInt8() {
                 for _ in 0..<count {
-                    if let v = try? offsetReader.readPascalString() {
+                    if let v = try? offsetReader.readMacRomanPascalString() {
                         versions.append(v)
                     }
                 }
@@ -161,14 +163,14 @@ struct AFPServerInfo: Sendable {
         }
         self.afpVersions = versions
 
-        // Parse UAM list at offset
+        // Parse UAM list at offset (ASCII, but use MacRoman for safety)
         var uams: [String] = []
         if uamOffset > 0 {
             var offsetReader = DataReader(data: data)
             try? offsetReader.seek(to: Int(uamOffset))
             if let count = try? offsetReader.readUInt8() {
                 for _ in 0..<count {
-                    if let u = try? offsetReader.readPascalString() {
+                    if let u = try? offsetReader.readMacRomanPascalString() {
                         uams.append(u)
                     }
                 }
@@ -190,20 +192,25 @@ struct AFPServerInfo: Sendable {
         self.utf8ServerName = nil
     }
 
-    private static func parseNetworkAddress(from reader: inout DataReader) throws -> NetworkAddress {
+    private static func parseNetworkAddress(from reader: inout DataReader) throws -> NetworkAddress
+    {
         let length = try reader.readUInt8()
         let tag = try reader.readUInt8()
         let addressData = try reader.readData(count: Int(length) - 2)
 
         switch tag {
         case 0x01:  // IPv4 with port
-            guard addressData.count >= 6 else { throw AFPError.protocolError("Invalid IPv4 address") }
+            guard addressData.count >= 6 else {
+                throw AFPError.protocolError("Invalid IPv4 address")
+            }
             let ip = "\(addressData[0]).\(addressData[1]).\(addressData[2]).\(addressData[3])"
             let port = addressData.readUInt16(at: 4)
             return .ip(ip, port)
 
         case 0x02:  // IPv4 without port
-            guard addressData.count >= 4 else { throw AFPError.protocolError("Invalid IPv4 address") }
+            guard addressData.count >= 4 else {
+                throw AFPError.protocolError("Invalid IPv4 address")
+            }
             let ip = "\(addressData[0]).\(addressData[1]).\(addressData[2]).\(addressData[3])"
             return .ip(ip, nil)
 
@@ -226,7 +233,7 @@ struct AFPServerInfo: Sendable {
 // MARK: - Volume Info
 
 /// Information about an AFP volume
-struct AFPVolumeInfo: Sendable {
+public struct AFPVolumeInfo: Sendable {
     var volumeID: UInt16 = 0
     var attributes: VolumeAttributes = []
     var signature: UInt16 = 0
@@ -284,14 +291,14 @@ struct VolumeBitmap: OptionSet, Sendable {
     /// Full bitmap for complete volume info
     static let full: VolumeBitmap = [
         .attributes, .signature, .creationDate, .modificationDate,
-        .volumeID, .extBytesFree, .extBytesTotal, .blockSize, .name
+        .volumeID, .extBytesFree, .extBytesTotal, .blockSize, .name,
     ]
 }
 
 // MARK: - File/Directory Info
 
 /// Information about a file or directory
-struct AFPFileInfo: Sendable {
+public struct AFPFileInfo: Sendable {
     var nodeID: UInt32 = 0
     var parentDirectoryID: UInt32 = 0
     var isDirectory: Bool = false
@@ -349,14 +356,14 @@ struct FileBitmap: OptionSet, Sendable {
     static let modificationDate = FileBitmap(rawValue: 0x0008)
     static let backupDate = FileBitmap(rawValue: 0x0010)
     static let finderInfo = FileBitmap(rawValue: 0x0020)
-    static let longName = FileBitmap(rawValue: 0x0040)      // MacRoman, up to 31 chars
-    static let shortName = FileBitmap(rawValue: 0x0080)     // MacRoman, up to 12 chars
+    static let longName = FileBitmap(rawValue: 0x0040)  // MacRoman, up to 31 chars
+    static let shortName = FileBitmap(rawValue: 0x0080)  // MacRoman, up to 12 chars
     static let nodeID = FileBitmap(rawValue: 0x0100)
     static let dataForkLength = FileBitmap(rawValue: 0x0200)
     static let resourceForkLength = FileBitmap(rawValue: 0x0400)
-    static let extDataForkLength = FileBitmap(rawValue: 0x0800)   // 64-bit, AFP 3.0+
+    static let extDataForkLength = FileBitmap(rawValue: 0x0800)  // 64-bit, AFP 3.0+
     static let launchLimit = FileBitmap(rawValue: 0x1000)
-    static let utf8Name = FileBitmap(rawValue: 0x2000)      // UTF-8, AFP 3.0+
+    static let utf8Name = FileBitmap(rawValue: 0x2000)  // UTF-8, AFP 3.0+
     static let extResourceForkLength = FileBitmap(rawValue: 0x4000)  // 64-bit, AFP 3.0+
     static let unixPrivileges = FileBitmap(rawValue: 0x8000)  // AFP 3.0+
 
@@ -371,7 +378,7 @@ struct FileBitmap: OptionSet, Sendable {
         .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
         .dataForkLength, .resourceForkLength,
-        .utf8Name
+        .utf8Name,
     ]
 
     /// Basic directory info bitmap for enumeration
@@ -379,7 +386,7 @@ struct FileBitmap: OptionSet, Sendable {
         .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
         .offspringCount,
-        .utf8Name
+        .utf8Name,
     ]
 
     /// Extended bitmap with large file support
@@ -387,32 +394,36 @@ struct FileBitmap: OptionSet, Sendable {
         .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
         .extDataForkLength, .extResourceForkLength,
-        .utf8Name, .finderInfo
+        .utf8Name, .finderInfo,
     ]
 }
 
 // MARK: - Fork Access
 
 /// Access mode for opening forks
-struct ForkAccessMode: OptionSet, Sendable {
-    let rawValue: UInt16
+public struct ForkAccessMode: OptionSet, Sendable {
+    public let rawValue: UInt16
 
-    static let read = ForkAccessMode(rawValue: 0x0001)
-    static let write = ForkAccessMode(rawValue: 0x0002)
-    static let denyRead = ForkAccessMode(rawValue: 0x0010)
-    static let denyWrite = ForkAccessMode(rawValue: 0x0020)
+    public init(rawValue: UInt16) {
+        self.rawValue = rawValue
+    }
 
-    static let readOnly: ForkAccessMode = [.read, .denyWrite]
-    static let readWrite: ForkAccessMode = [.read, .write]
+    public static let read = ForkAccessMode(rawValue: 0x0001)
+    public static let write = ForkAccessMode(rawValue: 0x0002)
+    public static let denyRead = ForkAccessMode(rawValue: 0x0010)
+    public static let denyWrite = ForkAccessMode(rawValue: 0x0020)
+
+    public static let readOnly: ForkAccessMode = [.read, .denyWrite]
+    public static let readWrite: ForkAccessMode = [.read, .write]
 }
 
 // MARK: - Path Types
 
 /// AFP pathname type
 enum PathnameType: UInt8, Sendable {
-    case shortName = 1   // Up to 31 chars, MacRoman encoding
-    case longName = 2    // Up to 255 chars, MacRoman encoding
-    case utf8Name = 3    // UTF-8 encoding, AFP 3.0+
+    case shortName = 1  // Up to 31 chars, MacRoman encoding
+    case longName = 2  // Up to 255 chars, MacRoman encoding
+    case utf8Name = 3  // UTF-8 encoding, AFP 3.0+
 }
 
 // MARK: - AFP Date Conversion

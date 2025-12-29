@@ -1,0 +1,159 @@
+name: RetroMount
+options:
+  bundleIdPrefix: com.retromount
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "15.0"
+  generateEmptyDirectories: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+
+targets:
+  RetroMount:
+    type: application
+    platform: macOS
+    sources:
+      - path: RetroMount
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app
+        PRODUCT_NAME: RetroMount
+        INFOPLIST_FILE: RetroMount/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: RetroMount/RetroMount.debug.entitlements
+          CODE_SIGN_IDENTITY: "-"
+          CODE_SIGNING_REQUIRED: NO
+        Release:
+          CODE_SIGN_ENTITLEMENTS: RetroMount/RetroMount.entitlements
+    dependencies:
+      - target: AFPProtocol
+      - target: RetroMountFS
+        embed: true
+        codeSign: true
+        copyPhase:
+          destination: extensionsPlugIns
+
+  RetroMountFS:
+    type: extensionkit-extension
+    platform: macOS
+    sources:
+      - path: RetroMountFS/Extension
+        excludes:
+          - "**/.DS_Store"
+      - path: RetroMountFS/FileSystem
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.fs
+        PRODUCT_NAME: RetroMountFS
+        INFOPLIST_FILE: RetroMountFS/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "@executable_path/../Frameworks"
+          - "@executable_path/../../../../Frameworks"
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: RetroMountFS/RetroMountFS.entitlements
+          CODE_SIGN_IDENTITY: "-"
+          CODE_SIGNING_REQUIRED: NO
+        Release:
+          CODE_SIGN_ENTITLEMENTS: RetroMountFS/RetroMountFS.entitlements
+    dependencies:
+      - target: AFPProtocol
+      - target: Utilities
+      - sdk: FSKit.framework
+
+  AFPProtocol:
+    type: framework
+    platform: macOS
+    sources:
+      - path: RetroMountFS/Protocol
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.afpprotocol
+        PRODUCT_NAME: AFPProtocol
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Utilities
+      - target: Shared
+
+  Utilities:
+    type: framework
+    platform: macOS
+    sources:
+      - path: RetroMountFS/Utilities
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.utilities
+        PRODUCT_NAME: Utilities
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+
+  Shared:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Shared
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.shared
+        PRODUCT_NAME: Shared
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+
+  AFPProtocolTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/RetroMountFSTests
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.afpprotocoltests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: AFPProtocol
+      - target: Utilities
+
+schemes:
+  RetroMount:
+    build:
+      targets:
+        RetroMount: all
+        AFPProtocol: all
+        Utilities: all
+        Shared: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AFPProtocolTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

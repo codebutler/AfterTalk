@@ -1,0 +1,949 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		02BC4230E58C121F8436D79B /* MacRomanCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F4F2FEBF8214504C3CF5C86 /* MacRomanCodecTests.swift */; };
+		094E66931867AAD16A6E85E7 /* AFPTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E68C46656963A16BB5BC08D7 /* AFPTypes.swift */; };
+		21E51C2ABA5189083BA0D567 /* AFPProtocol.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		22772DDD1DF708739D1F0D50 /* Utilities.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7846589F9BE294B3ED8AA11B /* Utilities.framework */; };
+		3558989E5AF683651A2DD677 /* AFPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 619EE9FD20B0A3BCD877F6A7 /* AFPClient.swift */; };
+		35921E2057BABE40C26F5C2B /* SavedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A9B700FE00995AA3106E66E /* SavedServer.swift */; };
+		42477F1A2341A8658C5B7A53 /* RandNumAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2F937CF56A71837E90C4354 /* RandNumAuth.swift */; };
+		4787176E9810685481F059DC /* AFPErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = D93B5E5F2EE256A603C23B90 /* AFPErrors.swift */; };
+		4B0A026943A22639958888BC /* AFPCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85AB645D040BE91253722FED /* AFPCommands.swift */; };
+		4F0AF78525ABD5B88245052B /* MountedVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDD9E0EFEF588130BCA6A44F /* MountedVolume.swift */; };
+		50CA3B0B60F86DCCAE31E7EB /* HFSTypeCreator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2865347AC20D1CD5C3187D8A /* HFSTypeCreator.swift */; };
+		52E19088D160F408A5D5CE68 /* AFPCommandsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EBF0AA2E40491E85FDD9DE6 /* AFPCommandsTests.swift */; };
+		53A8ADA295FF38A20B67D73F /* Utilities.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7846589F9BE294B3ED8AA11B /* Utilities.framework */; };
+		5F0C78BD352AB1A3DE08869E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B23CCEEE099EC20D3AF3E89F /* ContentView.swift */; };
+		66B42AF2D04363883F75947E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB47C57EE13BDE6143339E5D /* SettingsView.swift */; };
+		788EC8F57B00D63FFCFDFB24 /* MacRomanCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1748813F78FA4C85851534A /* MacRomanCodec.swift */; };
+		7A1B27AA55B953ECD2FC3915 /* AFPProtocol.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */; };
+		887DCC72CB4E0F106B9168A4 /* DataWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F6BA667D56FFD324C2AA6C9 /* DataWriter.swift */; };
+		8B90A360713BB9028CE95D88 /* DataReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 126C91BAD47447277BA6C619 /* DataReader.swift */; };
+		8DA90BE48EFB459B38357DBB /* RetroMountApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64233517C59B86B4BC335AD5 /* RetroMountApp.swift */; };
+		A68A38B771EE47152309BF4A /* Utilities.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7846589F9BE294B3ED8AA11B /* Utilities.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B51D6FDF930E79FA8A085C6A /* Logger+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CBDCAC859DECCC090685A48 /* Logger+Extensions.swift */; };
+		BEFD43B2315725479F6109B5 /* AFPConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A501F8C67D240E31AA9B2793 /* AFPConstants.swift */; };
+		D8D4CF936EB8943394E838F0 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20152C00D590112BB2D29916 /* ConnectView.swift */; };
+		E0CFCA97F87D298A6132C0B3 /* AFPProtocol.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		E8F8670BE5393ECCF7C1AF82 /* DSISession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35F63D1692DDA2688F6A3836 /* DSISession.swift */; };
+		EE9C3ECE296C0B7ADF1EAD1D /* DataReaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B078E46B41ADCD5E07B5F7E /* DataReaderTests.swift */; };
+		F2ECEB817DFFB04B2E8F766B /* AFPProtocol.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */; };
+		F7434A20877FC6E2BC29EF99 /* Shared.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A152CB1A38FAF27536CEC223 /* Shared.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		27C2957964042C3DA990E981 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A793CF7B55C8A3997C53E738;
+			remoteInfo = Utilities;
+		};
+		AB55ED1F10BB7731A4EBF96D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2EBF4435022E86CCF55ED090;
+			remoteInfo = AFPProtocol;
+		};
+		C1C102DDA97DA45D48A54EA5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2EBF4435022E86CCF55ED090;
+			remoteInfo = AFPProtocol;
+		};
+		C21689FEEBCC5183EC39316B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A793CF7B55C8A3997C53E738;
+			remoteInfo = Utilities;
+		};
+		D1EED81D55C8927845485A53 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2BC76FFA9348504F0D7E6034;
+			remoteInfo = Shared;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		123974401D36A7E71CD79B7C /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				E0CFCA97F87D298A6132C0B3 /* AFPProtocol.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		31B2FA41BB1CEE15743EC054 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				21E51C2ABA5189083BA0D567 /* AFPProtocol.framework in Embed Frameworks */,
+				A68A38B771EE47152309BF4A /* Utilities.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		09FDCBDC049AD1019A69251C /* RetroMount.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RetroMount.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		126C91BAD47447277BA6C619 /* DataReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataReader.swift; sourceTree = "<group>"; };
+		1F4F2FEBF8214504C3CF5C86 /* MacRomanCodecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRomanCodecTests.swift; sourceTree = "<group>"; };
+		20152C00D590112BB2D29916 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
+		2865347AC20D1CD5C3187D8A /* HFSTypeCreator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HFSTypeCreator.swift; sourceTree = "<group>"; };
+		2F6BA667D56FFD324C2AA6C9 /* DataWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataWriter.swift; sourceTree = "<group>"; };
+		35F63D1692DDA2688F6A3836 /* DSISession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSISession.swift; sourceTree = "<group>"; };
+		4BBBAF70C3741B84DDC28B19 /* RetroMount.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RetroMount.entitlements; sourceTree = "<group>"; };
+		4CBDCAC859DECCC090685A48 /* Logger+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Logger+Extensions.swift"; sourceTree = "<group>"; };
+		519FF0604AAE158AE1742719 /* AFPProtocol.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = AFPProtocol.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		5860D9E5BFE762BBFD0FEB9B /* AFPProtocolTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AFPProtocolTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		619EE9FD20B0A3BCD877F6A7 /* AFPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPClient.swift; sourceTree = "<group>"; };
+		64233517C59B86B4BC335AD5 /* RetroMountApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RetroMountApp.swift; sourceTree = "<group>"; };
+		6EBF0AA2E40491E85FDD9DE6 /* AFPCommandsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPCommandsTests.swift; sourceTree = "<group>"; };
+		771092796878FEA0E91597FD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		7846589F9BE294B3ED8AA11B /* Utilities.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Utilities.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		7A9B700FE00995AA3106E66E /* SavedServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedServer.swift; sourceTree = "<group>"; };
+		85AB645D040BE91253722FED /* AFPCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPCommands.swift; sourceTree = "<group>"; };
+		8B078E46B41ADCD5E07B5F7E /* DataReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataReaderTests.swift; sourceTree = "<group>"; };
+		964FCDCE627FB08096673028 /* RetroMount.debug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RetroMount.debug.entitlements; sourceTree = "<group>"; };
+		A152CB1A38FAF27536CEC223 /* Shared.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Shared.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		A501F8C67D240E31AA9B2793 /* AFPConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPConstants.swift; sourceTree = "<group>"; };
+		B23CCEEE099EC20D3AF3E89F /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		B2F937CF56A71837E90C4354 /* RandNumAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RandNumAuth.swift; sourceTree = "<group>"; };
+		CB47C57EE13BDE6143339E5D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		D93B5E5F2EE256A603C23B90 /* AFPErrors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPErrors.swift; sourceTree = "<group>"; };
+		DDD9E0EFEF588130BCA6A44F /* MountedVolume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountedVolume.swift; sourceTree = "<group>"; };
+		E1748813F78FA4C85851534A /* MacRomanCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRomanCodec.swift; sourceTree = "<group>"; };
+		E68C46656963A16BB5BC08D7 /* AFPTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPTypes.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		45E67C6EEFDB556654FF36FC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2ECEB817DFFB04B2E8F766B /* AFPProtocol.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D2E4862682946A70BCA9D341 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				22772DDD1DF708739D1F0D50 /* Utilities.framework in Frameworks */,
+				F7434A20877FC6E2BC29EF99 /* Shared.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E7AEC9EAD8233960ECA656C9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7A1B27AA55B953ECD2FC3915 /* AFPProtocol.framework in Frameworks */,
+				53A8ADA295FF38A20B67D73F /* Utilities.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		02F7BBBBD8897A9B7C82E711 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				E0A3469FCCEF89C03E2B00AB /* AFPProtocol */,
+				70E3C23807B00CF3F8E95823 /* Logging */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		097AC2361021D6D59F01CEBF = {
+			isa = PBXGroup;
+			children = (
+				8EECF0A45AD3702CCBB33ED6 /* Protocol */,
+				F36CE686C1272C23E440F520 /* RetroMount */,
+				ADD97EFC9E733A74AD78340A /* RetroMountFSTests */,
+				02F7BBBBD8897A9B7C82E711 /* Shared */,
+				9302066BF5A495A394A0385C /* Utilities */,
+				31043B374E39F856706179CF /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		15EAF5AB98E0CBD16E5414E3 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				20152C00D590112BB2D29916 /* ConnectView.swift */,
+				B23CCEEE099EC20D3AF3E89F /* ContentView.swift */,
+				CB47C57EE13BDE6143339E5D /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		1FBB8AD4D5053568CD085700 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				64233517C59B86B4BC335AD5 /* RetroMountApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		31043B374E39F856706179CF /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				519FF0604AAE158AE1742719 /* AFPProtocol.framework */,
+				5860D9E5BFE762BBFD0FEB9B /* AFPProtocolTests.xctest */,
+				09FDCBDC049AD1019A69251C /* RetroMount.app */,
+				A152CB1A38FAF27536CEC223 /* Shared.framework */,
+				7846589F9BE294B3ED8AA11B /* Utilities.framework */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		534E0E21C2C75B1C71D55A9C /* DSI */ = {
+			isa = PBXGroup;
+			children = (
+				35F63D1692DDA2688F6A3836 /* DSISession.swift */,
+			);
+			path = DSI;
+			sourceTree = "<group>";
+		};
+		659BD18A8992A9631D51FC3F /* Authentication */ = {
+			isa = PBXGroup;
+			children = (
+				B2F937CF56A71837E90C4354 /* RandNumAuth.swift */,
+			);
+			path = Authentication;
+			sourceTree = "<group>";
+		};
+		70E3C23807B00CF3F8E95823 /* Logging */ = {
+			isa = PBXGroup;
+			children = (
+				4CBDCAC859DECCC090685A48 /* Logger+Extensions.swift */,
+			);
+			path = Logging;
+			sourceTree = "<group>";
+		};
+		8EECF0A45AD3702CCBB33ED6 /* Protocol */ = {
+			isa = PBXGroup;
+			children = (
+				EDDC4F4F493A5B72370DD20B /* AFP */,
+				659BD18A8992A9631D51FC3F /* Authentication */,
+				534E0E21C2C75B1C71D55A9C /* DSI */,
+			);
+			name = Protocol;
+			path = RetroMountFS/Protocol;
+			sourceTree = "<group>";
+		};
+		9302066BF5A495A394A0385C /* Utilities */ = {
+			isa = PBXGroup;
+			children = (
+				126C91BAD47447277BA6C619 /* DataReader.swift */,
+				2F6BA667D56FFD324C2AA6C9 /* DataWriter.swift */,
+				2865347AC20D1CD5C3187D8A /* HFSTypeCreator.swift */,
+				E1748813F78FA4C85851534A /* MacRomanCodec.swift */,
+			);
+			name = Utilities;
+			path = RetroMountFS/Utilities;
+			sourceTree = "<group>";
+		};
+		97AED34A337F4A364B55EF6C /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				DDD9E0EFEF588130BCA6A44F /* MountedVolume.swift */,
+				7A9B700FE00995AA3106E66E /* SavedServer.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		ADD97EFC9E733A74AD78340A /* RetroMountFSTests */ = {
+			isa = PBXGroup;
+			children = (
+				6EBF0AA2E40491E85FDD9DE6 /* AFPCommandsTests.swift */,
+				8B078E46B41ADCD5E07B5F7E /* DataReaderTests.swift */,
+				1F4F2FEBF8214504C3CF5C86 /* MacRomanCodecTests.swift */,
+			);
+			name = RetroMountFSTests;
+			path = Tests/RetroMountFSTests;
+			sourceTree = "<group>";
+		};
+		E0A3469FCCEF89C03E2B00AB /* AFPProtocol */ = {
+			isa = PBXGroup;
+			children = (
+				A501F8C67D240E31AA9B2793 /* AFPConstants.swift */,
+			);
+			path = AFPProtocol;
+			sourceTree = "<group>";
+		};
+		EDDC4F4F493A5B72370DD20B /* AFP */ = {
+			isa = PBXGroup;
+			children = (
+				619EE9FD20B0A3BCD877F6A7 /* AFPClient.swift */,
+				85AB645D040BE91253722FED /* AFPCommands.swift */,
+				D93B5E5F2EE256A603C23B90 /* AFPErrors.swift */,
+				E68C46656963A16BB5BC08D7 /* AFPTypes.swift */,
+			);
+			path = AFP;
+			sourceTree = "<group>";
+		};
+		F36CE686C1272C23E440F520 /* RetroMount */ = {
+			isa = PBXGroup;
+			children = (
+				1FBB8AD4D5053568CD085700 /* App */,
+				97AED34A337F4A364B55EF6C /* Models */,
+				15EAF5AB98E0CBD16E5414E3 /* Views */,
+				771092796878FEA0E91597FD /* Info.plist */,
+				964FCDCE627FB08096673028 /* RetroMount.debug.entitlements */,
+				4BBBAF70C3741B84DDC28B19 /* RetroMount.entitlements */,
+			);
+			path = RetroMount;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		01F33A6FC0CC7720D4E4F6C1 /* RetroMount */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B20199C0E0680D0D7F00A89F /* Build configuration list for PBXNativeTarget "RetroMount" */;
+			buildPhases = (
+				F33B456E6DE62C5C00E9E06D /* Sources */,
+				45E67C6EEFDB556654FF36FC /* Frameworks */,
+				123974401D36A7E71CD79B7C /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				88F1EC28EA981DC668C7B983 /* PBXTargetDependency */,
+			);
+			name = RetroMount;
+			packageProductDependencies = (
+			);
+			productName = RetroMount;
+			productReference = 09FDCBDC049AD1019A69251C /* RetroMount.app */;
+			productType = "com.apple.product-type.application";
+		};
+		2BC76FFA9348504F0D7E6034 /* Shared */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F190DE200888FE3D5FE82E0D /* Build configuration list for PBXNativeTarget "Shared" */;
+			buildPhases = (
+				8658F4670D3412BA4A60F36A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Shared;
+			packageProductDependencies = (
+			);
+			productName = Shared;
+			productReference = A152CB1A38FAF27536CEC223 /* Shared.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+		2EBF4435022E86CCF55ED090 /* AFPProtocol */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BCDE235C97E447204C9144C4 /* Build configuration list for PBXNativeTarget "AFPProtocol" */;
+			buildPhases = (
+				05D73930D3FE4CA486DACA59 /* Sources */,
+				D2E4862682946A70BCA9D341 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				8698BC3BE6A3B6F52D4A4AF6 /* PBXTargetDependency */,
+				38AD2B9D56BB4D13625775B8 /* PBXTargetDependency */,
+			);
+			name = AFPProtocol;
+			packageProductDependencies = (
+			);
+			productName = AFPProtocol;
+			productReference = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+		6E24C5DC3CB44F54CC487E84 /* AFPProtocolTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EB70167ACE2A0E53A75F9BDB /* Build configuration list for PBXNativeTarget "AFPProtocolTests" */;
+			buildPhases = (
+				8BB997CFBFB3AA32BA10034E /* Sources */,
+				E7AEC9EAD8233960ECA656C9 /* Frameworks */,
+				31B2FA41BB1CEE15743EC054 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F17F87EED7234AD7AC9C2CB6 /* PBXTargetDependency */,
+				54C34BAC6C443573BD19D3AA /* PBXTargetDependency */,
+			);
+			name = AFPProtocolTests;
+			packageProductDependencies = (
+			);
+			productName = AFPProtocolTests;
+			productReference = 5860D9E5BFE762BBFD0FEB9B /* AFPProtocolTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A793CF7B55C8A3997C53E738 /* Utilities */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0859C387510CCDC8AB7C26B0 /* Build configuration list for PBXNativeTarget "Utilities" */;
+			buildPhases = (
+				B97DC55C7F72F80C428C80E2 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Utilities;
+			packageProductDependencies = (
+			);
+			productName = Utilities;
+			productReference = 7846589F9BE294B3ED8AA11B /* Utilities.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EA020B9439C012107FE6FED3 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					01F33A6FC0CC7720D4E4F6C1 = {
+						ProvisioningStyle = Automatic;
+					};
+					2BC76FFA9348504F0D7E6034 = {
+						ProvisioningStyle = Automatic;
+					};
+					2EBF4435022E86CCF55ED090 = {
+						ProvisioningStyle = Automatic;
+					};
+					6E24C5DC3CB44F54CC487E84 = {
+						ProvisioningStyle = Automatic;
+					};
+					A793CF7B55C8A3997C53E738 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 08FE85FE2BB86B99206B5C85 /* Build configuration list for PBXProject "RetroMount" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 097AC2361021D6D59F01CEBF;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				2EBF4435022E86CCF55ED090 /* AFPProtocol */,
+				6E24C5DC3CB44F54CC487E84 /* AFPProtocolTests */,
+				01F33A6FC0CC7720D4E4F6C1 /* RetroMount */,
+				2BC76FFA9348504F0D7E6034 /* Shared */,
+				A793CF7B55C8A3997C53E738 /* Utilities */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		05D73930D3FE4CA486DACA59 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3558989E5AF683651A2DD677 /* AFPClient.swift in Sources */,
+				4B0A026943A22639958888BC /* AFPCommands.swift in Sources */,
+				4787176E9810685481F059DC /* AFPErrors.swift in Sources */,
+				094E66931867AAD16A6E85E7 /* AFPTypes.swift in Sources */,
+				E8F8670BE5393ECCF7C1AF82 /* DSISession.swift in Sources */,
+				42477F1A2341A8658C5B7A53 /* RandNumAuth.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8658F4670D3412BA4A60F36A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BEFD43B2315725479F6109B5 /* AFPConstants.swift in Sources */,
+				B51D6FDF930E79FA8A085C6A /* Logger+Extensions.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8BB997CFBFB3AA32BA10034E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				52E19088D160F408A5D5CE68 /* AFPCommandsTests.swift in Sources */,
+				EE9C3ECE296C0B7ADF1EAD1D /* DataReaderTests.swift in Sources */,
+				02BC4230E58C121F8436D79B /* MacRomanCodecTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B97DC55C7F72F80C428C80E2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8B90A360713BB9028CE95D88 /* DataReader.swift in Sources */,
+				887DCC72CB4E0F106B9168A4 /* DataWriter.swift in Sources */,
+				50CA3B0B60F86DCCAE31E7EB /* HFSTypeCreator.swift in Sources */,
+				788EC8F57B00D63FFCFDFB24 /* MacRomanCodec.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F33B456E6DE62C5C00E9E06D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D8D4CF936EB8943394E838F0 /* ConnectView.swift in Sources */,
+				5F0C78BD352AB1A3DE08869E /* ContentView.swift in Sources */,
+				4F0AF78525ABD5B88245052B /* MountedVolume.swift in Sources */,
+				8DA90BE48EFB459B38357DBB /* RetroMountApp.swift in Sources */,
+				35921E2057BABE40C26F5C2B /* SavedServer.swift in Sources */,
+				66B42AF2D04363883F75947E /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		38AD2B9D56BB4D13625775B8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2BC76FFA9348504F0D7E6034 /* Shared */;
+			targetProxy = D1EED81D55C8927845485A53 /* PBXContainerItemProxy */;
+		};
+		54C34BAC6C443573BD19D3AA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A793CF7B55C8A3997C53E738 /* Utilities */;
+			targetProxy = 27C2957964042C3DA990E981 /* PBXContainerItemProxy */;
+		};
+		8698BC3BE6A3B6F52D4A4AF6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A793CF7B55C8A3997C53E738 /* Utilities */;
+			targetProxy = C21689FEEBCC5183EC39316B /* PBXContainerItemProxy */;
+		};
+		88F1EC28EA981DC668C7B983 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2EBF4435022E86CCF55ED090 /* AFPProtocol */;
+			targetProxy = C1C102DDA97DA45D48A54EA5 /* PBXContainerItemProxy */;
+		};
+		F17F87EED7234AD7AC9C2CB6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2EBF4435022E86CCF55ED090 /* AFPProtocol */;
+			targetProxy = AB55ED1F10BB7731A4EBF96D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		159DD3699452C1D9357F9EDD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.afpprotocol;
+				PRODUCT_NAME = AFPProtocol;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
+		1C429125BBE9D2BA711603B2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.utilities;
+				PRODUCT_NAME = Utilities;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
+		2A977617C3BEB5F2E9D95487 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.shared;
+				PRODUCT_NAME = Shared;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
+		383919CCE77A60F3474B656D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_ENTITLEMENTS = RetroMount/RetroMount.debug.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = RetroMount/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.app;
+				PRODUCT_NAME = RetroMount;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		6A30F7A178ACB2064F78ADBC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.afpprotocol;
+				PRODUCT_NAME = AFPProtocol;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
+		7AACDF8D33C187418C49DEEF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.afpprotocoltests;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		DAAF75414FBF612A54CF20EC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+		EACCE9506CE5EE8AF08C9A65 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = RetroMount/RetroMount.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = RetroMount/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.app;
+				PRODUCT_NAME = RetroMount;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		EBF195AC9287DBCCFDAC818C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Release;
+		};
+		F26AD4F72DC66060A12E3DBE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.afpprotocoltests;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		F6E195CC6D05639103AE5DDB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.utilities;
+				PRODUCT_NAME = Utilities;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
+		FE24EB4CAD196201B3CB585C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "";
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.shared;
+				PRODUCT_NAME = Shared;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0859C387510CCDC8AB7C26B0 /* Build configuration list for PBXNativeTarget "Utilities" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F6E195CC6D05639103AE5DDB /* Debug */,
+				1C429125BBE9D2BA711603B2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		08FE85FE2BB86B99206B5C85 /* Build configuration list for PBXProject "RetroMount" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DAAF75414FBF612A54CF20EC /* Debug */,
+				EBF195AC9287DBCCFDAC818C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B20199C0E0680D0D7F00A89F /* Build configuration list for PBXNativeTarget "RetroMount" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				383919CCE77A60F3474B656D /* Debug */,
+				EACCE9506CE5EE8AF08C9A65 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		BCDE235C97E447204C9144C4 /* Build configuration list for PBXNativeTarget "AFPProtocol" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				159DD3699452C1D9357F9EDD /* Debug */,
+				6A30F7A178ACB2064F78ADBC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		EB70167ACE2A0E53A75F9BDB /* Build configuration list for PBXNativeTarget "AFPProtocolTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F26AD4F72DC66060A12E3DBE /* Debug */,
+				7AACDF8D33C187418C49DEEF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F190DE200888FE3D5FE82E0D /* Build configuration list for PBXNativeTarget "Shared" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FE24EB4CAD196201B3CB585C /* Debug */,
+				2A977617C3BEB5F2E9D95487 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EA020B9439C012107FE6FED3 /* Project object */;
+}

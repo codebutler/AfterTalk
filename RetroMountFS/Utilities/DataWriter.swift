@@ -146,7 +146,7 @@ struct DataWriter {
 
 // MARK: - Numeric Extensions for Big-Endian Bytes
 
-extension UInt16 {
+public extension UInt16 {
     var bigEndianBytes: [UInt8] {
         return [
             UInt8((self >> 8) & 0xFF),
@@ -155,7 +155,7 @@ extension UInt16 {
     }
 }
 
-extension UInt32 {
+public extension UInt32 {
     var bigEndianBytes: [UInt8] {
         return [
             UInt8((self >> 24) & 0xFF),
@@ -166,13 +166,13 @@ extension UInt32 {
     }
 }
 
-extension Int32 {
+public extension Int32 {
     var bigEndianBytes: [UInt8] {
         return UInt32(bitPattern: self).bigEndianBytes
     }
 }
 
-extension Int64 {
+public extension Int64 {
     var bigEndianBytes: [UInt8] {
         let value = UInt64(bitPattern: self)
         return [
@@ -188,7 +188,7 @@ extension Int64 {
     }
 }
 
-extension UInt64 {
+public extension UInt64 {
     var bigEndianBytes: [UInt8] {
         return [
             UInt8((self >> 56) & 0xFF),

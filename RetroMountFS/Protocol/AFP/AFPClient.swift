@@ -5,10 +5,11 @@
 // Designed for connecting to System 7/8/9 Personal File Sharing
 
 import Foundation
+import Utilities
 import os.log
 
 /// AFP client for connecting to vintage Mac file servers
-actor AFPClient {
+public actor AFPClient {
     private let logger = Logger(subsystem: "com.retromount.fs", category: "AFP")
 
     private let dsi: DSISession
@@ -32,19 +33,22 @@ actor AFPClient {
 
     // MARK: - Initialization
 
-    init(host: String, port: UInt16 = 548) {
+    public init(host: String, port: UInt16 = 548) {
         self.dsi = DSISession(host: host, port: port)
     }
 
     // MARK: - Connection
 
     /// Connect to the AFP server
-    func connect() async throws {
+    public func connect() async throws {
         logger.info("Connecting to AFP server...")
 
+        // Step 1: Establish TCP connection and get server info
+        // Note: Some servers (like Mac OS 9) close the connection after GetStatus,
+        // so we need to be prepared to reconnect
         try await dsi.connect()
 
-        // Get server info to determine supported versions and UAMs
+        // Step 2: Get server info (server may close connection after this)
         let statusData = try await dsi.getServerStatus()
         serverInfo = try AFPServerInfo(data: statusData)
 
@@ -62,10 +66,16 @@ actor AFPClient {
                 throw AFPError.unsupportedVersion("Server does not support AFP 2.1 or 2.2")
             }
         }
+
+        // Step 3: Reconnect and open the DSI session
+        // Classic Mac OS servers close the connection after GetStatus
+        await dsi.disconnect()
+        try await dsi.connect()
+        try await dsi.openSession()
     }
 
     /// Disconnect from the server
-    func disconnect() async {
+    public func disconnect() async {
         logger.info("Disconnecting from AFP server...")
 
         // Close all open forks
@@ -91,24 +101,44 @@ actor AFPClient {
     // MARK: - Server Info
 
     /// Get server information
-    var serverName: String {
+    public var serverName: String {
         return serverInfo?.serverName ?? "Unknown"
     }
 
-    var machineType: String {
+    public var machineType: String {
         return serverInfo?.machineType ?? "Unknown"
     }
 
-    var supportedUAMs: [String] {
+    public var supportedUAMs: [String] {
         return serverInfo?.uamList ?? []
     }
 
     // MARK: - Authentication
 
+    /// Check if server supports a UAM (case-insensitive, whitespace-tolerant)
+    private func supportsUAM(_ uamName: String) -> Bool {
+        let uams = serverInfo?.uamList ?? []
+        let normalizedName = uamName.lowercased().trimmingCharacters(in: .whitespaces)
+        return uams.contains { uam in
+            uam.lowercased().trimmingCharacters(in: .whitespaces) == normalizedName
+        }
+    }
+
+    /// Get the actual UAM name from server that matches (for sending in login command)
+    private func getMatchingUAM(_ uamName: String) -> String? {
+        let uams = serverInfo?.uamList ?? []
+        let normalizedName = uamName.lowercased().trimmingCharacters(in: .whitespaces)
+        return uams.first { uam in
+            uam.lowercased().trimmingCharacters(in: .whitespaces) == normalizedName
+        }
+    }
+
     /// Login as guest (No User Authent)
-    func loginGuest() async throws {
-        guard serverInfo?.uamList.contains("No User Authent") ?? false else {
-            throw AFPError.unsupportedUAM("Guest login not supported by server")
+    public func loginGuest() async throws {
+        let uams = serverInfo?.uamList ?? []
+
+        guard supportsUAM("No User Authent") else {
+            throw AFPError.unsupportedUAM("Guest login not supported. Server UAMs: \(uams)")
         }
 
         let loginCmd = AFPCommandBuilder.loginGuest(afpVersion: negotiatedVersion.rawValue)
@@ -119,25 +149,26 @@ actor AFPClient {
     }
 
     /// Login with username and password
-    func login(username: String, password: String) async throws {
-        // Determine best available UAM
+    public func login(username: String, password: String) async throws {
+        // Determine best available UAM (use actual name from server for exact match)
         let uams = serverInfo?.uamList ?? []
 
-        if uams.contains("Randnum Exchange") {
-            try await loginRandNum(username: username, password: password)
-        } else if uams.contains("Cleartxt Passwrd") {
-            try await loginCleartext(username: username, password: password)
+        if let uamName = getMatchingUAM("Randnum Exchange") {
+            try await loginRandNum(username: username, password: password, uamName: uamName)
+        } else if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+            try await loginCleartext(username: username, password: password, uamName: uamName)
         } else {
-            throw AFPError.unsupportedUAM("No supported authentication method")
+            throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
         }
     }
 
     /// Login with cleartext password (for very old servers)
-    private func loginCleartext(username: String, password: String) async throws {
-        logger.debug("Attempting cleartext login for '\(username)'")
+    private func loginCleartext(username: String, password: String, uamName: String) async throws {
+        logger.debug("Attempting cleartext login for '\(username)' with UAM '\(uamName)'")
 
         let loginCmd = AFPCommandBuilder.loginCleartext(
             afpVersion: negotiatedVersion.rawValue,
+            uamName: uamName,
             username: username,
             password: password
         )
@@ -148,40 +179,42 @@ actor AFPClient {
     }
 
     /// Login with Randnum Exchange (more secure)
-    private func loginRandNum(username: String, password: String) async throws {
-        logger.debug("Attempting Randnum Exchange login for '\(username)'")
+    private func loginRandNum(username: String, password: String, uamName: String) async throws {
+        logger.debug("Attempting Randnum Exchange login for '\(username)' with UAM '\(uamName)'")
 
         // Stage 1: Send username, get challenge
         let stage1Cmd = AFPCommandBuilder.loginRandNumStage1(
             afpVersion: negotiatedVersion.rawValue,
+            uamName: uamName,
             username: username
         )
 
         let challengeData: Data
         do {
+            // Some servers return success with challenge in payload
             challengeData = try await dsi.sendAFPCommand(stage1Cmd)
         } catch let error as AFPError {
-            if case .afpError(let code) = error,
-               code == AFPResultCode.authContinue.rawValue {
-                // Expected - we need to continue with stage 2
-                // The challenge is in the error response... but we need to handle this differently
-                throw error  // For now, let the caller handle this
+            if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 8 {
+                // Expected - authContinue with challenge in payload
+                challengeData = payload
+            } else {
+                throw error
             }
-            throw error
         }
 
-        // We expect to get an authContinue error with the challenge
-        // The challenge is 8 bytes of random data from the server
-
-        guard challengeData.count >= 8 else {
-            throw AFPError.protocolError("Invalid Randnum challenge (too short)")
+        // The authContinue response format is: ID (2 bytes) + Random challenge (8 bytes)
+        // Total: 10 bytes minimum
+        guard challengeData.count >= 10 else {
+            throw AFPError.protocolError("Invalid Randnum challenge (got \(challengeData.count) bytes, need 10)")
         }
 
-        let challenge = challengeData.prefix(8)
+        // Skip the 2-byte ID and extract the 8-byte challenge
+        let challenge = Data(challengeData[2..<10])
+        logger.debug("Got Randnum challenge: \(challenge.map { String(format: "%02x", $0) }.joined())")
 
         // Stage 2: Encrypt challenge with password and send back
         let encryptedResponse = try RandNumAuth.encryptChallenge(
-            challenge: Data(challenge),
+            challenge: challenge,
             password: password
         )
 
@@ -195,7 +228,7 @@ actor AFPClient {
     // MARK: - Volume Operations
 
     /// Get list of available volumes
-    func getVolumes() async throws -> [(name: String, hasPassword: Bool)] {
+    public func getVolumes() async throws -> [(name: String, hasPassword: Bool)] {
         guard isLoggedIn else {
             throw AFPError.notConnected
         }
@@ -208,7 +241,7 @@ actor AFPClient {
     }
 
     /// Open a volume by name
-    func openVolume(name: String, password: String? = nil) async throws -> UInt16 {
+    public func openVolume(name: String, password: String? = nil) async throws -> UInt16 {
         guard isLoggedIn else {
             throw AFPError.notConnected
         }
@@ -234,7 +267,7 @@ actor AFPClient {
     }
 
     /// Close an open volume
-    func closeVolume(_ volumeID: UInt16) async throws {
+    public func closeVolume(_ volumeID: UInt16) async throws {
         guard openVolumes[volumeID] != nil else {
             throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
         }
@@ -247,29 +280,31 @@ actor AFPClient {
     }
 
     /// Get volume information
-    func getVolumeInfo(_ volumeID: UInt16) -> AFPVolumeInfo? {
+    public func getVolumeInfo(_ volumeID: UInt16) -> AFPVolumeInfo? {
         return openVolumes[volumeID]
     }
 
     // MARK: - Directory Operations
 
     /// Enumerate directory contents
-    func enumerate(volumeID: UInt16,
-                   directoryID: UInt32,
-                   startIndex: UInt16 = 1) async throws -> [AFPFileInfo] {
+    public func enumerate(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        startIndex: UInt16 = 1
+    ) async throws -> [AFPFileInfo] {
         // Use 32-bit bitmaps for AFP 2.x
         let fileBitmap: FileBitmap = [
             .attributes, .parentDirID, .nodeID,
             .creationDate, .modificationDate,
             .dataForkLength, .resourceForkLength,
-            .longName
+            .longName,
         ]
 
         let dirBitmap: FileBitmap = [
             .attributes, .parentDirID, .nodeID,
             .creationDate, .modificationDate,
             .offspringCount,
-            .longName
+            .longName,
         ]
 
         let cmd = AFPCommandBuilder.enumerate(
@@ -287,14 +322,16 @@ actor AFPClient {
     }
 
     /// Get file or directory parameters
-    func getFileDirParams(volumeID: UInt16,
-                           directoryID: UInt32,
-                           path: String) async throws -> AFPFileInfo {
+    public func getFileDirParams(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String
+    ) async throws -> AFPFileInfo {
         let bitmap: FileBitmap = [
             .attributes, .parentDirID, .nodeID,
             .creationDate, .modificationDate,
             .dataForkLength, .resourceForkLength, .finderInfo,
-            .longName
+            .longName,
         ]
 
         let cmd = AFPCommandBuilder.getFileDirParams(
@@ -310,9 +347,11 @@ actor AFPClient {
     }
 
     /// Create a directory
-    func createDirectory(volumeID: UInt16,
-                          directoryID: UInt32,
-                          name: String) async throws -> UInt32 {
+    public func createDirectory(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        name: String
+    ) async throws -> UInt32 {
         let cmd = AFPCommandBuilder.createDirectory(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -331,9 +370,11 @@ actor AFPClient {
     // MARK: - File Operations
 
     /// Create a new file
-    func createFile(volumeID: UInt16,
-                    directoryID: UInt32,
-                    name: String) async throws {
+    public func createFile(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        name: String
+    ) async throws {
         let cmd = AFPCommandBuilder.createFile(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -346,9 +387,11 @@ actor AFPClient {
     }
 
     /// Delete a file or empty directory
-    func delete(volumeID: UInt16,
-                directoryID: UInt32,
-                path: String) async throws {
+    public func delete(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String
+    ) async throws {
         let cmd = AFPCommandBuilder.delete(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -360,10 +403,12 @@ actor AFPClient {
     }
 
     /// Rename a file or directory
-    func rename(volumeID: UInt16,
-                directoryID: UInt32,
-                oldPath: String,
-                newName: String) async throws {
+    public func rename(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        oldPath: String,
+        newName: String
+    ) async throws {
         let cmd = AFPCommandBuilder.rename(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -378,11 +423,13 @@ actor AFPClient {
     // MARK: - Fork Operations
 
     /// Open a fork for reading/writing
-    func openFork(volumeID: UInt16,
-                   directoryID: UInt32,
-                   path: String,
-                   resourceFork: Bool = false,
-                   accessMode: ForkAccessMode = .readOnly) async throws -> UInt16 {
+    public func openFork(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String,
+        resourceFork: Bool = false,
+        accessMode: ForkAccessMode = .readOnly
+    ) async throws -> UInt16 {
         let cmd = AFPCommandBuilder.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -402,12 +449,14 @@ actor AFPClient {
             accessMode: accessMode
         )
 
-        logger.debug("Opened \(resourceFork ? "resource" : "data") fork of '\(path)' (ref: \(result.forkRefNum))")
+        logger.debug(
+            "Opened \(resourceFork ? "resource" : "data") fork of '\(path)' (ref: \(result.forkRefNum))"
+        )
         return result.forkRefNum
     }
 
     /// Close an open fork
-    func closeFork(_ forkRefNum: UInt16) async throws {
+    public func closeFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.closeFork(forkRefNum: forkRefNum)
         _ = try await dsi.sendAFPCommand(cmd)
 
@@ -416,7 +465,7 @@ actor AFPClient {
     }
 
     /// Read data from an open fork
-    func read(forkRefNum: UInt16, offset: Int32, length: Int32) async throws -> Data {
+    public func read(forkRefNum: UInt16, offset: Int32, length: Int32) async throws -> Data {
         guard length > 0 else { return Data() }
 
         let cmd = AFPCommandBuilder.read(
@@ -430,7 +479,7 @@ actor AFPClient {
     }
 
     /// Write data to an open fork
-    func write(forkRefNum: UInt16, offset: Int32, data: Data) async throws -> Int32 {
+    public func write(forkRefNum: UInt16, offset: Int32, data: Data) async throws -> Int32 {
         guard !data.isEmpty else { return offset }
 
         let cmd = AFPCommandBuilder.write(
@@ -450,16 +499,18 @@ actor AFPClient {
     }
 
     /// Flush fork to disk
-    func flushFork(_ forkRefNum: UInt16) async throws {
+    public func flushFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.flushFork(forkRefNum: forkRefNum)
         _ = try await dsi.sendAFPCommand(cmd)
     }
 
     // MARK: - Response Parsing
 
-    private func parseEnumerateResponse(_ data: Data,
-                                         fileBitmap: FileBitmap,
-                                         dirBitmap: FileBitmap) throws -> [AFPFileInfo] {
+    private func parseEnumerateResponse(
+        _ data: Data,
+        fileBitmap: FileBitmap,
+        dirBitmap: FileBitmap
+    ) throws -> [AFPFileInfo] {
         var reader = DataReader(data: data)
 
         let returnedFileBitmap = FileBitmap(rawValue: try reader.readUInt16())
@@ -491,9 +542,11 @@ actor AFPClient {
         return items
     }
 
-    private func parseFileDirParams(_ data: Data,
-                                     fileBitmap: FileBitmap,
-                                     dirBitmap: FileBitmap) throws -> AFPFileInfo {
+    private func parseFileDirParams(
+        _ data: Data,
+        fileBitmap: FileBitmap,
+        dirBitmap: FileBitmap
+    ) throws -> AFPFileInfo {
         var reader = DataReader(data: data)
 
         let returnedFileBitmap = FileBitmap(rawValue: try reader.readUInt16())
@@ -510,9 +563,11 @@ actor AFPClient {
         return try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory)
     }
 
-    private func parseFileInfo(reader: inout DataReader,
-                                bitmap: FileBitmap,
-                                isDirectory: Bool) throws -> AFPFileInfo {
+    private func parseFileInfo(
+        reader: inout DataReader,
+        bitmap: FileBitmap,
+        isDirectory: Bool
+    ) throws -> AFPFileInfo {
         var info = AFPFileInfo()
         info.isDirectory = isDirectory
 

@@ -101,7 +101,7 @@ final class AFPCommandsTests: XCTestCase {
             name: "NewFile"
         )
 
-        XCTAssertEqual(cmd[0], 4)  // FPCreateFile command
+        XCTAssertEqual(cmd[0], 7)  // FPCreateFile command
     }
 
     func testDeleteCommand() {

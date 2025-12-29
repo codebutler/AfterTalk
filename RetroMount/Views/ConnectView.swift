@@ -3,6 +3,7 @@
 //
 // Connection dialog for connecting to AFP servers
 
+import AFPProtocol
 import SwiftUI
 
 struct ConnectView: View {
@@ -103,11 +104,14 @@ struct ConnectView: View {
             }
             .padding()
         }
-        .frame(width: 450)
-        .alert("Connection Error", isPresented: Binding(
-            get: { connectionError != nil },
-            set: { if !$0 { connectionError = nil } }
-        )) {
+        .frame(width: 480)
+        .alert(
+            "Connection Error",
+            isPresented: Binding(
+                get: { connectionError != nil },
+                set: { if !$0 { connectionError = nil } }
+            )
+        ) {
             Button("OK") { connectionError = nil }
         } message: {
             if let error = connectionError {
@@ -119,65 +123,65 @@ struct ConnectView: View {
     // MARK: - Address Form
 
     private var addressFormView: some View {
-        Form {
-            Section {
-                HStack {
+        VStack(alignment: .leading, spacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
                     Text("Server Address:")
-                        .frame(width: 100, alignment: .trailing)
+                        .gridColumnAlignment(.trailing)
                     TextField("IP address or hostname", text: $serverAddress)
                         .textFieldStyle(.roundedBorder)
                 }
 
-                HStack {
+                GridRow {
                     Text("Port:")
-                        .frame(width: 100, alignment: .trailing)
-                    TextField("548", text: $port)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 80)
-                    Spacer()
+                    HStack {
+                        TextField("548", text: $port)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 80)
+                        Spacer()
+                    }
                 }
             }
 
             Divider()
-                .padding(.vertical, 8)
+                .padding(.vertical, 4)
 
-            Section {
-                HStack {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
                     Text("")
-                        .frame(width: 100)
+                        .gridColumnAlignment(.trailing)
                     Toggle("Connect as Guest", isOn: $connectAsGuest)
                 }
 
                 if !connectAsGuest {
-                    HStack {
+                    GridRow {
                         Text("Username:")
-                            .frame(width: 100, alignment: .trailing)
                         TextField("", text: $username)
                             .textFieldStyle(.roundedBorder)
                     }
 
-                    HStack {
+                    GridRow {
                         Text("Password:")
-                            .frame(width: 100, alignment: .trailing)
                         SecureField("", text: $password)
                             .textFieldStyle(.roundedBorder)
                     }
 
-                    HStack {
+                    GridRow {
                         Text("")
-                            .frame(width: 100)
                         Toggle("Save password in Keychain", isOn: $savePassword)
                     }
                 }
             }
 
             Divider()
-                .padding(.vertical, 8)
+                .padding(.vertical, 4)
 
-            HStack {
-                Text("")
-                    .frame(width: 100)
-                Toggle("Save this server", isOn: $saveServer)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("")
+                        .gridColumnAlignment(.trailing)
+                    Toggle("Save this server", isOn: $saveServer)
+                }
             }
 
             if let error = connectionError {
@@ -265,10 +269,14 @@ struct ConnectView: View {
                 // Get available volumes
                 let volumes = try await client.getVolumes()
 
+                // Extract actor-isolated properties before MainActor.run
+                let clientServerName = await client.serverName
+                let clientMachineType = await client.machineType
+
                 await MainActor.run {
                     serverInfo = ServerConnectionInfo(
-                        serverName: client.serverName,
-                        machineType: client.machineType
+                        serverName: clientServerName,
+                        machineType: clientMachineType
                     )
                     availableVolumes = volumes.map { $0.name }
 
@@ -286,7 +294,7 @@ struct ConnectView: View {
                         host: serverAddress,
                         port: portNum,
                         username: connectAsGuest ? "" : username,
-                        displayName: client.serverName
+                        displayName: clientServerName
                     )
                     await MainActor.run {
                         appState.addSavedServer(server)
@@ -297,6 +305,7 @@ struct ConnectView: View {
                 await client.disconnect()
 
             } catch {
+                print("Connection error: \(error)")
                 await MainActor.run {
                     connectionError = error.localizedDescription
                     isConnecting = false
@@ -328,9 +337,11 @@ struct ConnectView: View {
                 urlComponents.path = "/\(volumeName)"
 
                 guard let url = urlComponents.url else {
-                    throw NSError(domain: "RetroMount", code: 1, userInfo: [
-                        NSLocalizedDescriptionKey: "Invalid server URL"
-                    ])
+                    throw NSError(
+                        domain: "RetroMount", code: 1,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: "Invalid server URL"
+                        ])
                 }
 
                 // TODO: Use FSKit to mount the volume
@@ -353,6 +364,7 @@ struct ConnectView: View {
                 }
 
             } catch {
+                print("Mount error: \(error)")
                 await MainActor.run {
                     connectionError = error.localizedDescription
                     isConnecting = false

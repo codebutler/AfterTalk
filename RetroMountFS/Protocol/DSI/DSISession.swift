@@ -7,6 +7,7 @@
 import Foundation
 import Network
 import os.log
+import Utilities
 
 /// Manages a DSI connection to an AFP server
 actor DSISession {
@@ -101,50 +102,11 @@ actor DSISession {
         // Start receive loop
         receiveTask = Task { await receiveLoop() }
 
-        // Open DSI session
-        try await openSession()
-
-        // Start tickle timer to keep connection alive
-        startTickleTimer()
-
-        logger.info("DSI session established with \(self.host)")
+        logger.info("TCP connection established with \(self.host)")
     }
 
-    /// Disconnect from the server
-    func disconnect() async {
-        guard isConnected else { return }
-
-        logger.info("Disconnecting from \(self.host)")
-
-        // Cancel background tasks
-        receiveTask?.cancel()
-        tickleTask?.cancel()
-
-        // Send close session (best effort)
-        do {
-            _ = try await sendCommand(.closeSession, payload: Data())
-        } catch {
-            logger.debug("Close session failed: \(error.localizedDescription)")
-        }
-
-        // Close the connection
-        connection?.cancel()
-        isConnected = false
-
-        // Cancel pending requests
-        for (_, continuation) in pendingRequests {
-            continuation.resume(throwing: DSIError.connectionClosed)
-        }
-        pendingRequests.removeAll()
-    }
-
-    private func setConnected(_ value: Bool) {
-        isConnected = value
-    }
-
-    // MARK: - DSI Session Open
-
-    private func openSession() async throws {
+    /// Open the DSI session (call after connect and optionally after getServerStatus)
+    func openSession() async throws {
         // Build DSIOpenSession options
         var options = Data()
 
@@ -177,8 +139,50 @@ actor DSISession {
             }
         }
 
-        logger.debug("Session opened, attention quantum: \(self.serverAttentionQuantum)")
+        // Start tickle timer to keep connection alive
+        startTickleTimer()
+
+        logger.info("DSI session established, attention quantum: \(self.serverAttentionQuantum)")
     }
+
+    /// Disconnect from the server
+    func disconnect() async {
+        logger.debug("Disconnecting from \(self.host)")
+
+        // Cancel background tasks
+        receiveTask?.cancel()
+        tickleTask?.cancel()
+        receiveTask = nil
+        tickleTask = nil
+
+        // Send close session (best effort, only if connected)
+        if isConnected {
+            do {
+                _ = try await sendCommand(.closeSession, payload: Data())
+            } catch {
+                logger.debug("Close session failed: \(error.localizedDescription)")
+            }
+        }
+
+        // Close the connection
+        connection?.cancel()
+        connection = nil
+        isConnected = false
+
+        // Cancel pending requests
+        for (_, continuation) in pendingRequests {
+            continuation.resume(throwing: DSIError.connectionClosed)
+        }
+        pendingRequests.removeAll()
+
+        // Reset request ID for fresh connection
+        requestID = 0
+    }
+
+    private func setConnected(_ value: Bool) {
+        isConnected = value
+    }
+
 
     // MARK: - Public Command Interface
 
@@ -187,7 +191,7 @@ actor DSISession {
         let response = try await sendCommand(.command, payload: commandData)
 
         if response.errorCode != 0 {
-            throw AFPError(code: response.errorCode)
+            throw AFPError(code: response.errorCode, payload: response.payload)
         }
 
         return response.payload

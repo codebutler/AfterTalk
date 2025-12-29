@@ -6,30 +6,30 @@
 import Foundation
 
 /// A helper struct for reading binary data with automatic offset tracking
-struct DataReader {
+public struct DataReader {
     private let data: Data
-    private(set) var offset: Int = 0
+    public private(set) var offset: Int = 0
 
-    init(data: Data) {
+    public init(data: Data) {
         self.data = data
     }
 
-    var remaining: Int {
+    public var remaining: Int {
         return max(0, data.count - offset)
     }
 
-    var isAtEnd: Bool {
+    public var isAtEnd: Bool {
         return offset >= data.count
     }
 
-    var remainingData: Data {
+    public var remainingData: Data {
         guard offset < data.count else { return Data() }
         return data.subdata(in: offset..<data.count)
     }
 
     // MARK: - Reading Primitives
 
-    mutating func readUInt8() throws -> UInt8 {
+    public mutating func readUInt8() throws -> UInt8 {
         guard offset + 1 <= data.count else {
             throw DataReaderError.insufficientData(needed: 1, available: remaining)
         }
@@ -37,11 +37,11 @@ struct DataReader {
         return data[offset]
     }
 
-    mutating func readInt8() throws -> Int8 {
+    public mutating func readInt8() throws -> Int8 {
         return Int8(bitPattern: try readUInt8())
     }
 
-    mutating func readUInt16() throws -> UInt16 {
+    public mutating func readUInt16() throws -> UInt16 {
         guard offset + 2 <= data.count else {
             throw DataReaderError.insufficientData(needed: 2, available: remaining)
         }
@@ -49,11 +49,11 @@ struct DataReader {
         return UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
     }
 
-    mutating func readInt16() throws -> Int16 {
+    public mutating func readInt16() throws -> Int16 {
         return Int16(bitPattern: try readUInt16())
     }
 
-    mutating func readUInt32() throws -> UInt32 {
+    public mutating func readUInt32() throws -> UInt32 {
         guard offset + 4 <= data.count else {
             throw DataReaderError.insufficientData(needed: 4, available: remaining)
         }
@@ -64,11 +64,11 @@ struct DataReader {
                UInt32(data[offset + 3])
     }
 
-    mutating func readInt32() throws -> Int32 {
+    public mutating func readInt32() throws -> Int32 {
         return Int32(bitPattern: try readUInt32())
     }
 
-    mutating func readUInt64() throws -> UInt64 {
+    public mutating func readUInt64() throws -> UInt64 {
         guard offset + 8 <= data.count else {
             throw DataReaderError.insufficientData(needed: 8, available: remaining)
         }
@@ -83,13 +83,13 @@ struct DataReader {
                UInt64(data[offset + 7])
     }
 
-    mutating func readInt64() throws -> Int64 {
+    public mutating func readInt64() throws -> Int64 {
         return Int64(bitPattern: try readUInt64())
     }
 
     // MARK: - Reading Data
 
-    mutating func readData(count: Int) throws -> Data {
+    public mutating func readData(count: Int) throws -> Data {
         guard count >= 0 else {
             throw DataReaderError.invalidLength(count)
         }
@@ -100,14 +100,14 @@ struct DataReader {
         return data.subdata(in: offset..<(offset + count))
     }
 
-    mutating func readBytes(count: Int) throws -> [UInt8] {
+    public mutating func readBytes(count: Int) throws -> [UInt8] {
         return Array(try readData(count: count))
     }
 
     // MARK: - Reading Strings
 
     /// Read a Pascal-style string (length byte followed by string data)
-    mutating func readPascalString(encoding: String.Encoding = .utf8) throws -> String {
+    public mutating func readPascalString(encoding: String.Encoding = .utf8) throws -> String {
         let length = Int(try readUInt8())
         guard length > 0 else { return "" }
 
@@ -119,12 +119,12 @@ struct DataReader {
     }
 
     /// Read a Pascal-style string with MacRoman encoding
-    mutating func readMacRomanPascalString() throws -> String {
+    public mutating func readMacRomanPascalString() throws -> String {
         return try readPascalString(encoding: .macOSRoman)
     }
 
     /// Read a null-terminated string
-    mutating func readNullTerminatedString(encoding: String.Encoding = .utf8, maxLength: Int = Int.max) throws -> String {
+    public mutating func readNullTerminatedString(encoding: String.Encoding = .utf8, maxLength: Int = Int.max) throws -> String {
         var bytes: [UInt8] = []
         var count = 0
 
@@ -146,7 +146,7 @@ struct DataReader {
     }
 
     /// Read a UTF-8 string with 2-byte length prefix (AFP 3.0+ style)
-    mutating func readUTF8String() throws -> String {
+    public mutating func readUTF8String() throws -> String {
         let hint = try readUInt32()  // Text encoding hint
         let length = Int(try readUInt16())
 
@@ -161,28 +161,28 @@ struct DataReader {
 
     // MARK: - Navigation
 
-    mutating func skip(_ count: Int) throws {
+    public mutating func skip(_ count: Int) throws {
         guard offset + count <= data.count else {
             throw DataReaderError.insufficientData(needed: count, available: remaining)
         }
         offset += count
     }
 
-    mutating func align(to boundary: Int) {
+    public mutating func align(to boundary: Int) {
         let remainder = offset % boundary
         if remainder != 0 {
             offset += boundary - remainder
         }
     }
 
-    mutating func seek(to newOffset: Int) throws {
+    public mutating func seek(to newOffset: Int) throws {
         guard newOffset >= 0 && newOffset <= data.count else {
             throw DataReaderError.invalidOffset(newOffset)
         }
         offset = newOffset
     }
 
-    func peek(at peekOffset: Int = 0) -> UInt8? {
+    public func peek(at peekOffset: Int = 0) -> UInt8? {
         let targetOffset = offset + peekOffset
         guard targetOffset >= 0 && targetOffset < data.count else { return nil }
         return data[targetOffset]
@@ -191,13 +191,13 @@ struct DataReader {
 
 // MARK: - Errors
 
-enum DataReaderError: Error, LocalizedError {
+public enum DataReaderError: Error, LocalizedError {
     case insufficientData(needed: Int, available: Int)
     case invalidLength(Int)
     case invalidString(encoding: String.Encoding)
     case invalidOffset(Int)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .insufficientData(let needed, let available):
             return "Insufficient data: needed \(needed) bytes, only \(available) available"
@@ -213,7 +213,7 @@ enum DataReaderError: Error, LocalizedError {
 
 // MARK: - Data Extensions
 
-extension Data {
+public extension Data {
     /// Read a big-endian UInt16 at the specified offset
     func readUInt16(at offset: Int) -> UInt16 {
         guard offset + 2 <= count else { return 0 }
