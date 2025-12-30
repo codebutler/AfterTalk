@@ -74,30 +74,50 @@ actor DSISession {
         // Create connection
         connection = NWConnection(to: endpoint, using: parameters)
 
-        // Wait for connection to be ready
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let resumed = AtomicFlag()
-            connection?.stateUpdateHandler = { [weak self] state in
-                guard let self = self, !resumed.value else { return }
-                switch state {
-                case .ready:
-                    resumed.value = true
-                    Task { await self.setConnected(true) }
-                    continuation.resume()
-                case .failed(let error):
-                    resumed.value = true
-                    continuation.resume(throwing: error)
-                case .cancelled:
-                    resumed.value = true
-                    continuation.resume(throwing: DSIError.connectionCancelled)
-                case .waiting(let error):
-                    self.logger.warning("Connection waiting: \(error.localizedDescription)")
-                default:
-                    break
+        // Wait for connection to be ready (with timeout)
+        guard let conn = connection else {
+            throw DSIError.notConnected
+        }
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { @Sendable in
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    let resumed = AtomicFlag()
+                    conn.stateUpdateHandler = { state in
+                        guard !resumed.value else { return }
+                        switch state {
+                        case .ready:
+                            resumed.value = true
+                            continuation.resume()
+                        case .failed(let error):
+                            resumed.value = true
+                            continuation.resume(throwing: error)
+                        case .cancelled:
+                            resumed.value = true
+                            continuation.resume(throwing: DSIError.connectionCancelled)
+                        case .waiting(let error):
+                            // Treat waiting as a connection failure
+                            resumed.value = true
+                            continuation.resume(throwing: error)
+                        default:
+                            break
+                        }
+                    }
+                    conn.start(queue: DispatchQueue.global(qos: .userInitiated))
                 }
             }
-            connection?.start(queue: DispatchQueue.global(qos: .userInitiated))
+
+            group.addTask { @Sendable in
+                try await Task.sleep(nanoseconds: 10_000_000_000)  // 10 second timeout
+                throw DSIError.timeout
+            }
+
+            // Wait for first task to complete (either connection or timeout)
+            try await group.next()
+            group.cancelAll()
         }
+
+        isConnected = true
 
         // Start receive loop
         receiveTask = Task { await receiveLoop() }
@@ -149,19 +169,23 @@ actor DSISession {
     func disconnect() async {
         logger.debug("Disconnecting from \(self.host)")
 
-        // Cancel background tasks
+        // Cancel background tasks first
         receiveTask?.cancel()
         tickleTask?.cancel()
         receiveTask = nil
         tickleTask = nil
 
-        // Send close session (best effort, only if connected)
-        if isConnected {
-            do {
-                _ = try await sendCommand(.closeSession, payload: Data())
-            } catch {
-                logger.debug("Close session failed: \(error.localizedDescription)")
-            }
+        // Send close session packet (fire and forget - don't wait for response)
+        // Classic Mac OS servers often close the connection without responding
+        if isConnected, let conn = connection {
+            var header = Data(capacity: 16)
+            header.append(0x00)  // Flags: Request
+            header.append(DSICommand.closeSession.rawValue)
+            header.append(contentsOf: UInt16(0).bigEndianBytes)  // Request ID (doesn't matter)
+            header.append(contentsOf: UInt32(0).bigEndianBytes)  // Error code
+            header.append(contentsOf: UInt32(0).bigEndianBytes)  // Total length
+            header.append(contentsOf: UInt32(0).bigEndianBytes)  // Reserved
+            conn.send(content: header, completion: .idempotent)
         }
 
         // Close the connection

@@ -14,6 +14,15 @@ let package = Package(
             name: "AFPProtocol",
             targets: ["AFPProtocol"]
         ),
+        // AFP CLI client
+        .executable(
+            name: "afp",
+            targets: ["RetroMountCLI"]
+        ),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
+        .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
     ],
     targets: [
         // Shared AFP Protocol definitions
@@ -35,6 +44,19 @@ let package = Package(
             name: "Utilities",
             dependencies: [],
             path: "RetroMountFS/Utilities"
+        ),
+
+        // CLI client
+        .executableTarget(
+            name: "RetroMountCLI",
+            dependencies: [
+                "AFPProtocol",
+                "Utilities",
+                "Shared",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "LineNoise", package: "linenoise-swift"),
+            ],
+            path: "Sources/RetroMountCLI"
         ),
 
         // Tests

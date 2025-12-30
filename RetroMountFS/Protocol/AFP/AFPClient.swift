@@ -248,20 +248,28 @@ public actor AFPClient {
 
         logger.info("Opening volume '\(name)'")
 
+        // Use minimal bitmap for better compatibility with older servers
+        let bitmap: VolumeBitmap = [.volumeID, .attributes, .name]
+        logger.debug("Opening volume '\(name)' with password: \(password != nil)")
+
         let cmd = AFPCommandBuilder.openVolume(
             name: name,
-            bitmap: [.volumeID, .attributes, .name, .bytesFree, .bytesTotal],
+            bitmap: bitmap,
             password: password
         )
         let response = try await dsi.sendAFPCommand(cmd)
 
+        print("[DEBUG] openVolume response: \(response.count) bytes")
+        print("[DEBUG] hex: \(response.map { String(format: "%02x", $0) }.joined(separator: " "))")
+
         let volumeInfo = try AFPCommandBuilder.parseOpenVolume(
             data: response,
-            bitmap: [.volumeID, .attributes, .name, .bytesFree, .bytesTotal]
+            bitmap: bitmap
         )
 
         openVolumes[volumeInfo.volumeID] = volumeInfo
 
+        print("[DEBUG] Parsed volumeID: \(volumeInfo.volumeID)")
         logger.info("Opened volume '\(name)' (ID: \(volumeInfo.volumeID))")
         return volumeInfo.volumeID
     }
@@ -292,17 +300,17 @@ public actor AFPClient {
         directoryID: UInt32,
         startIndex: UInt16 = 1
     ) async throws -> [AFPFileInfo] {
-        // Use 32-bit bitmaps for AFP 2.x
+        // Use bitmap with useful fields for AFP 2.x / HFS compatibility
         let fileBitmap: FileBitmap = [
-            .attributes, .parentDirID, .nodeID,
-            .creationDate, .modificationDate,
-            .dataForkLength, .resourceForkLength,
+            .attributes,
+            .finderInfo,
+            .dataForkLength,
             .longName,
         ]
 
         let dirBitmap: FileBitmap = [
-            .attributes, .parentDirID, .nodeID,
-            .creationDate, .modificationDate,
+            .attributes,
+            .finderInfo,
             .offspringCount,
             .longName,
         ]
@@ -327,23 +335,62 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws -> AFPFileInfo {
-        let bitmap: FileBitmap = [
-            .attributes, .parentDirID, .nodeID,
-            .creationDate, .modificationDate,
-            .dataForkLength, .resourceForkLength, .finderInfo,
+        // Use simpler bitmap for AFP 2.x compatibility
+        let fileBitmap: FileBitmap = [
+            .attributes,
+            .finderInfo,
             .longName,
+            .nodeID,
+            .dataForkLength,
+            .resourceForkLength,
         ]
+        let dirBitmap: FileBitmap = [
+            .attributes,
+            .finderInfo,
+            .longName,
+            .nodeID,
+            .offspringCount,
+        ]
+
+        // Convert Unix-style path separators to HFS-style
+        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
+
+        print("[DEBUG] getFileDirParams: vol=\(volumeID), dir=\(directoryID), path='\(hfsPath)'")
+        print("[DEBUG] fileBitmap=0x\(String(fileBitmap.rawValue, radix: 16)), dirBitmap=0x\(String(dirBitmap.rawValue, radix: 16))")
 
         let cmd = AFPCommandBuilder.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
-            fileBitmap: bitmap,
-            directoryBitmap: bitmap,
-            path: path
+            fileBitmap: fileBitmap,
+            directoryBitmap: dirBitmap,
+            path: hfsPath
         )
 
+        print("[DEBUG] cmd bytes: \(cmd.map { String(format: "%02x", $0) }.joined(separator: " "))")
+
         let response = try await dsi.sendAFPCommand(cmd)
-        return try parseFileDirParams(response, fileBitmap: bitmap, dirBitmap: bitmap)
+        print("[DEBUG] getFileDirParams response: \(response.count) bytes")
+        print("[DEBUG] hex: \(response.prefix(48).map { String(format: "%02x", $0) }.joined(separator: " "))")
+        return try parseFileDirParams(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
+    }
+
+    /// Set file or directory parameters (e.g., FinderInfo)
+    public func setFileDirParams(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String,
+        finderInfo: FinderInfo
+    ) async throws {
+        let cmd = AFPCommandBuilder.setFileDirParams(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: path,
+            bitmap: [.finderInfo],
+            finderInfo: finderInfo.data
+        )
+
+        _ = try await dsi.sendAFPCommand(cmd)
+        logger.debug("Set FinderInfo for '\(path)'")
     }
 
     /// Create a directory
@@ -521,6 +568,7 @@ public actor AFPClient {
 
         for _ in 0..<actualCount {
             // Each entry starts with length byte
+            let entryLengthPos = reader.offset
             let entryLength = try reader.readUInt8()
             let entryStart = reader.offset
 
@@ -535,8 +583,9 @@ public actor AFPClient {
             let info = try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory)
             items.append(info)
 
-            // Move to next entry (in case we didn't read everything)
-            try reader.seek(to: entryStart + Int(entryLength))
+            // Move to next entry - entry length INCLUDES the length byte itself
+            let nextEntryPos = entryLengthPos + Int(entryLength)
+            try reader.seek(to: nextEntryPos)
         }
 
         return items
@@ -571,29 +620,65 @@ public actor AFPClient {
         var info = AFPFileInfo()
         info.isDirectory = isDirectory
 
-        // Skip padding byte
+        // Skip padding byte (contains isDirectory flag in high bit)
         _ = try reader.readUInt8()
 
+        // Record position after pad - this is where fixed params start
+        // Name offsets are relative to this position
+        let fixedParamsStart = reader.offset
+
+        // AFP parameters are returned in strict bit order (0-15)
+        // Fixed-size fields come first, variable-length offsets point to data at end
+
+        // Bit 0: Attributes (UInt16)
         if bitmap.contains(.attributes) {
             info.attributes = AFPFileInfo.FileAttributes(rawValue: try reader.readUInt16())
         }
+
+        // Bit 1: Parent DirID (UInt32)
         if bitmap.contains(.parentDirID) {
             info.parentDirectoryID = try reader.readUInt32()
         }
+
+        // Bit 2: Create Date (UInt32)
         if bitmap.contains(.creationDate) {
             info.creationDate = Date(afpTimestamp: try reader.readUInt32())
         }
+
+        // Bit 3: Mod Date (UInt32)
         if bitmap.contains(.modificationDate) {
             info.modificationDate = Date(afpTimestamp: try reader.readUInt32())
         }
+
+        // Bit 4: Backup Date (UInt32)
         if bitmap.contains(.backupDate) {
             info.backupDate = Date(afpTimestamp: try reader.readUInt32())
         }
+
+        // Bit 5: Finder Info (32 bytes)
         if bitmap.contains(.finderInfo) {
             let finderData = try reader.readData(count: 32)
             info.finderInfo = FinderInfo(data: finderData)
         }
 
+        // Bit 6: Long Name - 2-byte offset to variable-length name
+        var longNameOffset: UInt16 = 0
+        if bitmap.contains(.longName) {
+            longNameOffset = try reader.readUInt16()
+        }
+
+        // Bit 7: Short Name - 2-byte offset to variable-length name
+        var shortNameOffset: UInt16 = 0
+        if bitmap.contains(.shortName) {
+            shortNameOffset = try reader.readUInt16()
+        }
+
+        // Bit 8: Node ID (UInt32)
+        if bitmap.contains(.nodeID) {
+            info.nodeID = try reader.readUInt32()
+        }
+
+        // Bit 9: Data Fork Length (file, UInt32) or Offspring Count (dir, UInt16)
         if isDirectory {
             if bitmap.contains(.offspringCount) {
                 info.offspringCount = try reader.readUInt16()
@@ -602,21 +687,25 @@ public actor AFPClient {
             if bitmap.contains(.dataForkLength) {
                 info.dataForkLength = Int64(try reader.readUInt32())
             }
-            if bitmap.contains(.resourceForkLength) {
-                info.resourceForkLength = Int64(try reader.readUInt32())
-            }
         }
 
-        // Name comes at the end (variable length)
-        if bitmap.contains(.longName) || bitmap.contains(.shortName) {
-            // Name offset is stored as 2-byte offset from start of fixed part
-            // For simplicity, we'll try to read a Pascal string
-            // This is a simplification - full implementation needs offset handling
+        // Bit 10: Resource Fork Length (file only, UInt32)
+        if !isDirectory && bitmap.contains(.resourceForkLength) {
+            info.resourceForkLength = Int64(try reader.readUInt32())
+        }
+
+        // Now read variable-length name data using the offset
+        // Offset is from the start of fixed params (after pad byte)
+        if longNameOffset > 0 {
+            let savedOffset = reader.offset
+            try reader.seek(to: fixedParamsStart + Int(longNameOffset))
             info.name = try reader.readMacRomanPascalString()
-        }
-
-        if bitmap.contains(.nodeID) {
-            info.nodeID = try reader.readUInt32()
+            try reader.seek(to: savedOffset)
+        } else if shortNameOffset > 0 {
+            let savedOffset = reader.offset
+            try reader.seek(to: fixedParamsStart + Int(shortNameOffset))
+            info.name = try reader.readMacRomanPascalString()
+            try reader.seek(to: savedOffset)
         }
 
         return info

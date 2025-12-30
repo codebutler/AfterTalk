@@ -131,6 +131,11 @@ struct AFPCommandBuilder {
     /// Write a short name (up to 31 chars, MacRoman)
     /// This is the HFS filename limit
     mutating func writeShortName(_ name: String) {
+        // Handle empty pathname specially - don't sanitize (which would convert to "Untitled")
+        if name.isEmpty {
+            writeUInt8(0)  // Empty string: just length byte 0
+            return
+        }
         let sanitized = name.asMacFilename(forHFSPlus: false)
         let encoded = MacRomanCodec.encodeWithReplacement(sanitized)
         let length = min(encoded.count, 31)
@@ -139,7 +144,7 @@ struct AFPCommandBuilder {
     }
 
     /// Write an AFP pathname (type byte + name)
-    mutating func writePathname(_ path: String, type: PathnameType = .longName) {
+    mutating func writePathname(_ path: String, type: PathnameType = .shortName) {
         writeUInt8(type.rawValue)
 
         switch type {
@@ -255,10 +260,11 @@ extension AFPCommandBuilder {
     // MARK: - Volume Commands
 
     /// FPOpenVol - Open a volume
+    /// Note: VolumeName is a Pascal string, NOT an AFP pathname (no type byte)
     static func openVolume(name: String, bitmap: VolumeBitmap = .basic, password: String? = nil) -> Data {
         var cmd = AFPCommandBuilder(command: .openVol)
         cmd.writeUInt16(bitmap.rawValue)
-        cmd.writePathname(name, type: .longName)
+        cmd.writePascalString(name)  // Just Pascal string, no pathname type byte
 
         if let password = password {
             cmd.padToEven()
@@ -300,8 +306,8 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(directoryBitmap.rawValue)
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
-        cmd.writeUInt16(0xFFFF)  // MaxReplySize (let server decide)
-        cmd.writePathname(path, type: .longName)
+        cmd.writeUInt16(4096)  // MaxReplySize - use conservative value for older servers
+        cmd.writePathname(path, type: .shortName)  // Use short name for AFP 2.x compatibility
         return cmd.build()
     }
 
@@ -316,7 +322,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(fileBitmap.rawValue)
         cmd.writeUInt16(directoryBitmap.rawValue)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: .shortName)  // Use short name for AFP 2.x
         return cmd.build()
     }
 
@@ -327,7 +333,7 @@ extension AFPCommandBuilder {
         var cmd = AFPCommandBuilder(command: .createDir)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: .longName)
+        cmd.writePathname(name, type: .shortName)
         return cmd.build()
     }
 
@@ -343,7 +349,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Flag: 0x00=soft create, 0x80=hard create
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: .longName)
+        cmd.writePathname(name, type: .shortName)
         return cmd.build()
     }
 
@@ -354,7 +360,7 @@ extension AFPCommandBuilder {
         var cmd = AFPCommandBuilder(command: .delete)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: .shortName)
         return cmd.build()
     }
 
@@ -366,8 +372,26 @@ extension AFPCommandBuilder {
         var cmd = AFPCommandBuilder(command: .rename)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(oldPath, type: .longName)
-        cmd.writePathname(newName, type: .longName)
+        cmd.writePathname(oldPath, type: .shortName)
+        cmd.writePathname(newName, type: .shortName)
+        return cmd.build()
+    }
+
+    /// FPSetFileDirParms - Set file or directory parameters (e.g., FinderInfo)
+    static func setFileDirParams(volumeID: UInt16,
+                                  directoryID: UInt32,
+                                  path: String,
+                                  bitmap: FileBitmap,
+                                  finderInfo: Data) -> Data {
+        var cmd = AFPCommandBuilder(command: .setFileDirParams)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(bitmap.rawValue)
+        cmd.writePathname(path, type: .shortName)
+        cmd.padToEven()
+        if bitmap.contains(.finderInfo) {
+            cmd.writeData(finderInfo)
+        }
         return cmd.build()
     }
 
@@ -396,7 +420,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(forkBitmap)
 
         cmd.writeUInt16(accessMode.rawValue)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: .shortName)
 
         return cmd.build()
     }
@@ -490,8 +514,12 @@ extension AFPCommandBuilder {
         var reader = DataReader(data: data)
         var info = AFPVolumeInfo()
 
+        // Position after bitmap for offset calculations
+        let paramsStart = 2
+
         let returnedBitmap = VolumeBitmap(rawValue: try reader.readUInt16())
 
+        // Read fixed fields in bit order, but name uses offset mechanism
         if returnedBitmap.contains(.attributes) {
             info.attributes = AFPVolumeInfo.VolumeAttributes(rawValue: try reader.readUInt16())
         }
@@ -507,6 +535,13 @@ extension AFPCommandBuilder {
         if returnedBitmap.contains(.backupDate) {
             info.backupDate = Date(afpTimestamp: try reader.readUInt32())
         }
+
+        // Name offset comes before volumeID in the structure (variable-length field offset)
+        var nameOffset: UInt16 = 0
+        if returnedBitmap.contains(.name) {
+            nameOffset = try reader.readUInt16()
+        }
+
         if returnedBitmap.contains(.volumeID) {
             info.volumeID = try reader.readUInt16()
         }
@@ -516,12 +551,18 @@ extension AFPCommandBuilder {
         if returnedBitmap.contains(.bytesTotal) {
             info.totalBytes = UInt64(try reader.readUInt32())
         }
-        if returnedBitmap.contains(.name) {
-            // Volume name is at variable offset
-            info.name = try reader.readMacRomanPascalString()
-        }
         if returnedBitmap.contains(.blockSize) {
             info.blockSize = try reader.readUInt32()
+        }
+
+        // Now read the name - either at offset position or at current position
+        if returnedBitmap.contains(.name) {
+            if nameOffset > 0 && nameOffset != 0xFFFF {
+                // Use offset relative to params start
+                try reader.seek(to: paramsStart + Int(nameOffset))
+            }
+            // If offset is 0 or 0xFFFF, name is at current position (after fixed fields)
+            info.name = try reader.readMacRomanPascalString()
         }
 
         return info
