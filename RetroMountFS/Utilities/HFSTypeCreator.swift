@@ -7,7 +7,7 @@ import Foundation
 
 /// Represents a 4-character Type or Creator code from Classic Mac OS
 /// These codes identify file types and the applications that created them
-public struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
+public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendable {
     public let value: UInt32
 
     public init(_ value: UInt32) {
@@ -104,7 +104,7 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible {
 }
 
 /// Complete Finder Info structure (32 bytes for files, 32 bytes for folders)
-public struct FinderInfo {
+public struct FinderInfo: Sendable {
     /// File type code (4 bytes)
     public var fileType: FourCharCode
 
@@ -186,7 +186,7 @@ public struct FinderInfo {
 }
 
 /// Finder flags from the Finder Info structure
-public struct FinderFlags: OptionSet {
+public struct FinderFlags: OptionSet, Sendable {
     public let rawValue: UInt16
 
     public static let isOnDesk = FinderFlags(rawValue: 0x0001)

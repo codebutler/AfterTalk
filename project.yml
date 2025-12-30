@@ -2,15 +2,15 @@ name: RetroMount
 options:
   bundleIdPrefix: com.retromount
   deploymentTarget:
-    macOS: "14.0"
-  xcodeVersion: "15.0"
+    macOS: "26.0"
+  xcodeVersion: "16.0"
   generateEmptyDirectories: true
   groupSortPosition: top
 
 settings:
   base:
-    SWIFT_VERSION: "5.9"
-    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
 
@@ -30,11 +30,10 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: RetroMount/RetroMount.debug.entitlements
-          CODE_SIGN_IDENTITY: "-"
-          CODE_SIGNING_REQUIRED: NO
         Release:
           CODE_SIGN_ENTITLEMENTS: RetroMount/RetroMount.entitlements
     dependencies:
@@ -43,7 +42,7 @@ targets:
         embed: true
         codeSign: true
         copyPhase:
-          destination: extensionsPlugIns
+          destination: extensions
 
   RetroMountFS:
     type: extensionkit-extension
@@ -62,19 +61,19 @@ targets:
         INFOPLIST_FILE: RetroMountFS/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
         LD_RUNPATH_SEARCH_PATHS:
           - "@executable_path/../Frameworks"
           - "@executable_path/../../../../Frameworks"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: RetroMountFS/RetroMountFS.entitlements
-          CODE_SIGN_IDENTITY: "-"
-          CODE_SIGNING_REQUIRED: NO
+          CODE_SIGN_ENTITLEMENTS: RetroMountFS/RetroMountFS.debug.entitlements
         Release:
           CODE_SIGN_ENTITLEMENTS: RetroMountFS/RetroMountFS.entitlements
     dependencies:
       - target: AFPProtocol
       - target: Utilities
+      - target: Shared
       - sdk: FSKit.framework
 
   AFPProtocol:

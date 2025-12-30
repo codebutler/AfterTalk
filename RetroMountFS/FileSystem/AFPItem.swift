@@ -5,6 +5,8 @@
 
 import Foundation
 import FSKit
+import AFPProtocol
+import Utilities
 
 /// FSKit item representation for AFP files and directories
 final class AFPItem: FSItem {
@@ -31,6 +33,9 @@ final class AFPItem: FSItem {
     // Directory-specific
     var offspringCount: UInt16
 
+    // For tracking open files - we track open mode per item
+    var openModes: FSVolume.OpenModes = []
+
     init(info: AFPFileInfo, volumeID: UInt16) {
         self.volumeID = volumeID
         self.nodeID = info.nodeID
@@ -47,9 +52,17 @@ final class AFPItem: FSItem {
         self.offspringCount = info.offspringCount
 
         super.init()
+    }
 
-        // Set FSItem properties
-        self.itemID = FSItemID(value: UInt64(nodeID))
+    /// Create root directory item
+    static func rootItem(volumeID: UInt16) -> AFPItem {
+        let rootInfo = AFPFileInfo(
+            nodeID: 2,  // AFP root directory is always ID 2
+            parentDirectoryID: 1,
+            isDirectory: true,
+            name: ""
+        )
+        return AFPItem(info: rootInfo, volumeID: volumeID)
     }
 
     /// Update item with fresh info from server
@@ -64,31 +77,43 @@ final class AFPItem: FSItem {
         offspringCount = info.offspringCount
     }
 
-    // MARK: - FSItem Properties
+    // MARK: - FSItem.Identifier
 
-    var attributes: FSItemAttributes {
-        let attrs = FSItemAttributes()
+    /// FSKit item identifier (used when packing directory entries)
+    var itemIdentifier: FSItem.Identifier {
+        return FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
+    }
+
+    // MARK: - FSItem.Attributes
+
+    /// Build FSItem.Attributes for this item
+    func buildAttributes() -> FSItem.Attributes {
+        let attrs = FSItem.Attributes()
 
         // Type
         if isDirectory {
             attrs.type = .directory
-            attrs.mode = FSItemAttributes.Mode(rawValue: 0o755)  // rwxr-xr-x
+            attrs.mode = 0o755  // rwxr-xr-x
         } else {
-            attrs.type = .regular
-            attrs.mode = FSItemAttributes.Mode(rawValue: 0o644)  // rw-r--r--
+            attrs.type = .file
+            attrs.mode = 0o644  // rw-r--r--
         }
 
         // Size
-        attrs.size = UInt64(dataForkLength)
-        attrs.allocatedSize = UInt64((dataForkLength + 4095) / 4096 * 4096)  // Round up to 4K
+        attrs.size = UInt64(max(0, dataForkLength))
+        attrs.allocSize = UInt64((max(0, dataForkLength) + 4095) / 4096 * 4096)  // Round up to 4K
 
-        // Times
+        // Times (convert Date to timespec)
         if let created = creationDate {
-            attrs.birthTime = created
+            attrs.birthTime = created.timespec
         }
         if let modified = modificationDate {
-            attrs.modifyTime = modified
-            attrs.changeTime = modified
+            attrs.modifyTime = modified.timespec
+            attrs.changeTime = modified.timespec
+            attrs.accessTime = modified.timespec
+        }
+        if let backup = backupDate {
+            attrs.backupTime = backup.timespec
         }
 
         // Owner/Group (Classic Mac OS doesn't have Unix permissions)
@@ -96,21 +121,27 @@ final class AFPItem: FSItem {
         attrs.gid = 20   // staff
 
         // Links
-        attrs.numLinks = 1
+        attrs.linkCount = 1
 
         // Node ID
-        attrs.fileID = UInt64(nodeID)
+        attrs.fileID = FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
+        attrs.parentID = FSItem.Identifier(rawValue: UInt64(parentDirectoryID)) ?? .parentOfRoot
 
         return attrs
     }
 
+    /// FSItem type for directory packing
+    var itemType: FSItem.ItemType {
+        return isDirectory ? .directory : .file
+    }
+
     /// File type code from Finder Info
-    var fileTypeCode: FourCharCode? {
+    var fileTypeCode: Utilities.FourCharCode? {
         return finderInfo?.fileType
     }
 
     /// Creator code from Finder Info
-    var creatorCode: FourCharCode? {
+    var creatorCode: Utilities.FourCharCode? {
         return finderInfo?.creator
     }
 
@@ -149,8 +180,8 @@ extension AFPItem {
 
 // MARK: - CustomStringConvertible
 
-extension AFPItem: CustomStringConvertible {
-    var description: String {
+extension AFPItem {
+    override var description: String {
         let type = isDirectory ? "dir" : "file"
         return "AFPItem(\(type), nodeID=\(nodeID), '\(name)')"
     }

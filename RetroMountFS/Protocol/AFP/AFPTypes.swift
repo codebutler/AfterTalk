@@ -299,50 +299,61 @@ struct VolumeBitmap: OptionSet, Sendable {
 
 /// Information about a file or directory
 public struct AFPFileInfo: Sendable {
-    var nodeID: UInt32 = 0
-    var parentDirectoryID: UInt32 = 0
-    var isDirectory: Bool = false
+    public var nodeID: UInt32 = 0
+    public var parentDirectoryID: UInt32 = 0
+    public var isDirectory: Bool = false
 
-    var attributes: FileAttributes = []
-    var creationDate: Date?
-    var modificationDate: Date?
-    var backupDate: Date?
-    var accessDate: Date?
+    public var attributes: FileAttributes = []
+    public var creationDate: Date?
+    public var modificationDate: Date?
+    public var backupDate: Date?
+    public var accessDate: Date?
 
-    var dataForkLength: Int64 = 0
-    var resourceForkLength: Int64 = 0
+    public var dataForkLength: Int64 = 0
+    public var resourceForkLength: Int64 = 0
 
-    var finderInfo: FinderInfo?
+    public var finderInfo: FinderInfo?
 
-    var name: String = ""
+    public var name: String = ""
 
     // Directory-specific
-    var offspringCount: UInt16 = 0
+    public var offspringCount: UInt16 = 0
 
     // Unix permissions (AFP 3.0+)
-    var unixPermissions: UnixPermissions?
+    public var unixPermissions: UnixPermissions?
 
-    struct FileAttributes: OptionSet, Sendable {
-        let rawValue: UInt16
-
-        static let invisible = FileAttributes(rawValue: 0x0001)
-        static let isMultiUser = FileAttributes(rawValue: 0x0002)
-        static let isSystem = FileAttributes(rawValue: 0x0004)
-        static let dAlreadyOpen = FileAttributes(rawValue: 0x0008)  // Dir: mounted
-        static let rAlreadyOpen = FileAttributes(rawValue: 0x0010)
-        static let writeInhibit = FileAttributes(rawValue: 0x0020)
-        static let backupNeeded = FileAttributes(rawValue: 0x0040)
-        static let renameInhibit = FileAttributes(rawValue: 0x0080)
-        static let deleteInhibit = FileAttributes(rawValue: 0x0100)
-        static let copyProtect = FileAttributes(rawValue: 0x0400)
-        static let setCreator = FileAttributes(rawValue: 0x0800)
+    public init(nodeID: UInt32 = 0, parentDirectoryID: UInt32 = 0, isDirectory: Bool = false, name: String = "") {
+        self.nodeID = nodeID
+        self.parentDirectoryID = parentDirectoryID
+        self.isDirectory = isDirectory
+        self.name = name
     }
 
-    struct UnixPermissions: Sendable {
-        var uid: UInt32
-        var gid: UInt32
-        var permissions: UInt32  // Standard Unix mode bits
-        var accessRights: UInt32
+    public struct FileAttributes: OptionSet, Sendable {
+        public let rawValue: UInt16
+
+        public init(rawValue: UInt16) {
+            self.rawValue = rawValue
+        }
+
+        public static let invisible = FileAttributes(rawValue: 0x0001)
+        public static let isMultiUser = FileAttributes(rawValue: 0x0002)
+        public static let isSystem = FileAttributes(rawValue: 0x0004)
+        public static let dAlreadyOpen = FileAttributes(rawValue: 0x0008)  // Dir: mounted
+        public static let rAlreadyOpen = FileAttributes(rawValue: 0x0010)
+        public static let writeInhibit = FileAttributes(rawValue: 0x0020)
+        public static let backupNeeded = FileAttributes(rawValue: 0x0040)
+        public static let renameInhibit = FileAttributes(rawValue: 0x0080)
+        public static let deleteInhibit = FileAttributes(rawValue: 0x0100)
+        public static let copyProtect = FileAttributes(rawValue: 0x0400)
+        public static let setCreator = FileAttributes(rawValue: 0x0800)
+    }
+
+    public struct UnixPermissions: Sendable {
+        public var uid: UInt32
+        public var gid: UInt32
+        public var permissions: UInt32  // Standard Unix mode bits
+        public var accessRights: UInt32
     }
 }
 

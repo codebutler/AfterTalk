@@ -6,7 +6,7 @@
 import Foundation
 
 /// AFP protocol errors
-enum AFPError: Error, LocalizedError {
+public enum AFPError: Error, LocalizedError {
     // Connection/protocol errors
     case notConnected
     case connectionFailed(underlying: Error)
@@ -18,11 +18,11 @@ enum AFPError: Error, LocalizedError {
     case afpError(code: Int32, payload: Data = Data())
 
     /// Create an AFPError from an AFP result code
-    init(code: Int32, payload: Data = Data()) {
+    public init(code: Int32, payload: Data = Data()) {
         self = .afpError(code: code, payload: payload)
     }
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .notConnected:
             return "Not connected to AFP server"
@@ -40,7 +40,7 @@ enum AFPError: Error, LocalizedError {
     }
 
     /// The AFP result code, if applicable
-    var resultCode: Int32? {
+    public var resultCode: Int32? {
         if case .afpError(let code, _) = self {
             return code
         }
@@ -48,7 +48,7 @@ enum AFPError: Error, LocalizedError {
     }
 
     /// The payload data from the error response, if any
-    var responsePayload: Data? {
+    public var responsePayload: Data? {
         if case .afpError(_, let payload) = self {
             return payload
         }
@@ -56,33 +56,33 @@ enum AFPError: Error, LocalizedError {
     }
 
     /// Check if this is an authContinue response (used for multi-stage auth)
-    var isAuthContinue: Bool {
+    public var isAuthContinue: Bool {
         guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.authContinue.rawValue
     }
 
     /// Check if this is a "not found" type error
-    var isNotFound: Bool {
+    public var isNotFound: Bool {
         guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.objectNotFound.rawValue ||
                code == AFPResultCode.itemNotFound.rawValue
     }
 
     /// Check if this is an access denied error
-    var isAccessDenied: Bool {
+    public var isAccessDenied: Bool {
         guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.accessDenied.rawValue
     }
 
     /// Check if this is a "file exists" error
-    var isFileExists: Bool {
+    public var isFileExists: Bool {
         guard case .afpError(let code, _) = self else { return false }
         return code == AFPResultCode.objectExists.rawValue
     }
 }
 
 /// AFP result codes returned by the server
-enum AFPResultCode: Int32, CustomStringConvertible {
+public enum AFPResultCode: Int32, CustomStringConvertible {
     // Success
     case noError = 0
 
@@ -141,7 +141,7 @@ enum AFPResultCode: Int32, CustomStringConvertible {
     // Additional result codes
     case cantMountVolume = -5063
 
-    var description: String {
+    public var description: String {
         switch self {
         case .noError: return "No error"
         case .accessDenied: return "Access denied"
@@ -203,7 +203,7 @@ enum AFPResultCode: Int32, CustomStringConvertible {
 
 extension AFPError {
     /// Convert to posix errno for FSKit
-    var posixError: Int32 {
+    public var posixError: Int32 {
         guard case .afpError(let code, _) = self else {
             return ECONNRESET  // Generic connection error
         }

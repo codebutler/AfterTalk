@@ -4,10 +4,11 @@
 // Handle for an open AFP file fork
 
 import Foundation
-import FSKit
+import AFPProtocol
 
 /// Handle for an open file fork (data or resource)
-final class AFPForkHandle: FSFileHandle {
+/// FSKit uses forkID (UInt64) to track open files, this class stores the associated state
+final class AFPForkHandle {
     /// Unique ID for this open fork
     let forkID: UInt64
 

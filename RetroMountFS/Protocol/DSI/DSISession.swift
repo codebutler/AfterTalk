@@ -76,19 +76,19 @@ actor DSISession {
 
         // Wait for connection to be ready
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            var resumed = false
+            let resumed = AtomicFlag()
             connection?.stateUpdateHandler = { [weak self] state in
-                guard let self = self, !resumed else { return }
+                guard let self = self, !resumed.value else { return }
                 switch state {
                 case .ready:
-                    resumed = true
+                    resumed.value = true
                     Task { await self.setConnected(true) }
                     continuation.resume()
                 case .failed(let error):
-                    resumed = true
+                    resumed.value = true
                     continuation.resume(throwing: error)
                 case .cancelled:
-                    resumed = true
+                    resumed.value = true
                     continuation.resume(throwing: DSIError.connectionCancelled)
                 case .waiting(let error):
                     self.logger.warning("Connection waiting: \(error.localizedDescription)")
@@ -501,6 +501,27 @@ enum DSIError: Error, LocalizedError {
             return "Incomplete data read from server"
         case .timeout:
             return "Request timed out"
+        }
+    }
+}
+
+// MARK: - Thread-safe Flag
+
+/// A thread-safe boolean flag for Swift 6 concurrency
+private final class AtomicFlag: @unchecked Sendable {
+    private var _value = false
+    private let lock = NSLock()
+
+    var value: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _value
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _value = newValue
         }
     }
 }

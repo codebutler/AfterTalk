@@ -46,7 +46,7 @@ public enum AFPVolumeSignature: UInt16 {
 }
 
 /// Classic Mac OS Finder Flags
-public struct ClassicFinderFlags: OptionSet {
+public struct ClassicFinderFlags: OptionSet, Sendable {
     public let rawValue: UInt16
 
     public init(rawValue: UInt16) {

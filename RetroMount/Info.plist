@@ -59,5 +59,9 @@
     <!-- Privacy descriptions -->
     <key>NSLocalNetworkUsageDescription</key>
     <string>RetroMount needs network access to connect to AFP file servers on your local network.</string>
+
+    <!-- System Extension permission -->
+    <key>NSSystemExtensionUsageDescriptionKey</key>
+    <string>RetroMount needs to install a file system extension to mount AFP volumes from Classic Mac OS.</string>
 </dict>
 </plist>

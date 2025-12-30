@@ -4,6 +4,8 @@
 // Connection dialog for connecting to AFP servers
 
 import AFPProtocol
+@preconcurrency import FSKit
+import NetFS
 import SwiftUI
 
 struct ConnectView: View {
@@ -323,10 +325,10 @@ struct ConnectView: View {
 
         Task {
             do {
-                // Build AFP URL
+                // Build RetroAFP URL (custom scheme for our FSKit extension)
                 let portNum = UInt16(port) ?? 548
                 var urlComponents = URLComponents()
-                urlComponents.scheme = "afp"
+                urlComponents.scheme = "retroafp"  // Our custom scheme registered with FSKit
                 urlComponents.host = serverAddress
                 if portNum != 548 {
                     urlComponents.port = Int(portNum)
@@ -336,7 +338,7 @@ struct ConnectView: View {
                 }
                 urlComponents.path = "/\(volumeName)"
 
-                guard let url = urlComponents.url else {
+                guard let retroafpURL = urlComponents.url else {
                     throw NSError(
                         domain: "RetroMount", code: 1,
                         userInfo: [
@@ -344,23 +346,31 @@ struct ConnectView: View {
                         ])
                 }
 
-                // TODO: Use FSKit to mount the volume
-                // For now, just add to mounted volumes list
-                let mountedVolume = MountedVolume(
-                    name: volumeName,
-                    serverHost: serverAddress,
-                    serverPort: portNum,
-                    mountPoint: nil,
-                    isReadOnly: false,
-                    hasPassword: false,
-                    totalBytes: 0,
-                    freeBytes: 0,
-                    mountedAt: Date()
-                )
+                // Try FSKit mount via URL opening
+                // This should trigger our FSKit extension if properly registered
+                let mounted = try await mountViaFSKitURL(retroafpURL, password: password)
 
-                await MainActor.run {
-                    appState.mountedVolumes.append(mountedVolume)
-                    dismiss()
+                if mounted {
+                    // FSKit mount succeeded - volume should appear in Finder
+                    await MainActor.run {
+                        dismiss()
+                    }
+                } else {
+                    // FSKit not available - show error with registration help
+                    throw NSError(
+                        domain: "RetroMount",
+                        code: 2,
+                        userInfo: [
+                            NSLocalizedDescriptionKey: """
+                                FSKit extension not registered for retroafp:// scheme.
+
+                                Try:
+                                1. Quit and relaunch the app
+                                2. Check System Settings > Privacy & Security > Extensions
+                                3. Run: pluginkit -m -v | grep retromount
+                                """
+                        ]
+                    )
                 }
 
             } catch {
@@ -372,6 +382,134 @@ struct ConnectView: View {
                 }
             }
         }
+    }
+
+    /// Try to mount via FSKit by opening the URL
+    /// Returns true if FSKit handled the mount, false if we should fall back
+    private func mountViaFSKitURL(_ url: URL, password: String) async throws -> Bool {
+        // First check if our FSKit extension is registered
+        let extensions = await checkFSKitExtensions()
+        print("Installed FSKit extensions: \(extensions)")
+
+        // Try using NSWorkspace to open the URL
+        // If FSKit is registered for the retroafp:// scheme, this should trigger the mount
+        let workspace = NSWorkspace.shared
+
+        // Check if any app (including FSKit extensions) can handle this URL scheme
+        if let handlerApp = workspace.urlForApplication(toOpen: url) {
+            print("Found handler for retroafp:// scheme: \(handlerApp)")
+
+            // Open the URL - this should trigger FSKit
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false  // Don't bring app to foreground
+
+            do {
+                try await workspace.open(url, configuration: config)
+                // Give FSKit a moment to mount
+                try await Task.sleep(for: .seconds(1))
+                return true
+            } catch {
+                print("NSWorkspace.open failed: \(error)")
+                // Fall through to return false
+            }
+        } else {
+            print("No handler found for retroafp:// scheme - FSKit extension may not be registered")
+        }
+
+        return false
+    }
+
+    /// Check what FSKit extensions are installed
+    private nonisolated func checkFSKitExtensions() async -> [String] {
+        do {
+            let extensions = try await FSClient.shared.installedExtensions
+            return extensions.map { $0.bundleIdentifier }
+        } catch {
+            print("Failed to get FSKit extensions: \(error)")
+            return []
+        }
+    }
+
+    /// Mount a volume using NetFS framework
+    /// This is the standard macOS API for mounting network volumes
+    /// Returns the mount point URL on success
+    private func mountViaFSKit(url: URL, volumeName: String, password: String) async throws -> URL {
+        // Use NetFSMountURLSync - the standard macOS network mount API
+        // This will route to the appropriate filesystem handler (including FSKit extensions)
+
+        var mountPoints: Unmanaged<CFArray>?
+
+        // Build open options
+        let openOptions = NSMutableDictionary()
+        if connectAsGuest {
+            openOptions[kNetFSUseGuestKey] = true
+        }
+
+        // Build mount options
+        let mountOptions = NSMutableDictionary()
+        // kNetFSSoftMountKey defaults to true if not set
+
+        // Call NetFSMountURLSync
+        let result = NetFSMountURLSync(
+            url as CFURL,
+            nil,  // Use default mount path (system will choose /Volumes/volumeName)
+            connectAsGuest ? nil : username as CFString?,
+            password.isEmpty ? nil : password as CFString,
+            openOptions,
+            mountOptions,
+            &mountPoints
+        )
+
+        if result != 0 {
+            // Convert error code to description
+            let errorDescription: String
+            switch result {
+            case ENETFSPWDNEEDSCHANGE:
+                errorDescription = "Password needs to be changed"
+            case ENETFSPWDPOLICY:
+                errorDescription = "Password policy violation"
+            case ENETFSACCOUNTRESTRICTED:
+                errorDescription = "Account is restricted"
+            case ENETFSNOSHARESAVAIL:
+                errorDescription = "No shares available"
+            case ENETFSNOAUTHMECHSUPP:
+                errorDescription = "No supported authentication mechanism"
+            case ENETFSNOPROTOVERSSUPP:
+                errorDescription = "No supported protocol version"
+            case Int32(ENOENT):
+                errorDescription = "Mount point not found"
+            case Int32(EACCES):
+                errorDescription = "Access denied"
+            case Int32(ETIMEDOUT):
+                errorDescription = "Connection timed out"
+            default:
+                if result > 0 {
+                    // Positive = errno
+                    errorDescription = String(cString: strerror(result))
+                } else {
+                    // Negative = OSStatus
+                    errorDescription = "Error code: \(result)"
+                }
+            }
+
+            throw NSError(
+                domain: "NetFS",
+                code: Int(result),
+                userInfo: [NSLocalizedDescriptionKey: "Mount failed: \(errorDescription)"]
+            )
+        }
+
+        // Get the mount path from the result
+        guard let mountPointsArray = mountPoints?.takeRetainedValue() as? [String],
+              let mountPath = mountPointsArray.first else {
+            throw NSError(
+                domain: "RetroMount",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Mount succeeded but no mount point returned"]
+            )
+        }
+
+        return URL(filePath: mountPath)
     }
 }
 
