@@ -64,13 +64,20 @@ enum AFPCommand: UInt8 {
 struct AFPCommandBuilder {
     private var data: Data
 
+    /// Create builder with automatic padding byte after command code.
+    /// Use this for commands that have a Pad byte after CommandCode, such as:
+    /// FPRead, FPCloseFork, FPFlushFork, FPCloseVol, FPCloseDir, FPDelete,
+    /// FPRename, FPCreateDir, FPEnumerate, FPGetFileDirParams, FPOpenVol,
+    /// FPGetVolParams, FPLogout, FPGetSrvrParams, FPLoginCont
     init(command: AFPCommand) {
         data = Data(capacity: 256)
         data.append(command.rawValue)
-        data.append(0x00)  // Padding byte (most commands have this)
+        data.append(0x00)  // Padding byte
     }
 
-    /// Create builder without automatic padding (for login commands)
+    /// Create builder WITHOUT automatic padding (command code only).
+    /// Use this for commands that have a Flag/Flags byte immediately after CommandCode:
+    /// FPLogin, FPWrite, FPByteRangeLock, FPOpenFork, FPCreateFile
     init(commandRaw: AFPCommand) {
         data = Data(capacity: 256)
         data.append(commandRaw.rawValue)
@@ -327,12 +334,13 @@ extension AFPCommandBuilder {
     // MARK: - File Commands
 
     /// FPCreateFile - Create a new file
+    /// Note: FPCreateFile has Flag byte immediately after command (no padding)
     static func createFile(volumeID: UInt16,
                            directoryID: UInt32,
                            name: String,
                            softCreate: Bool = true) -> Data {
-        var cmd = AFPCommandBuilder(command: .createFile)
-        cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Hard create flag
+        var cmd = AFPCommandBuilder(commandRaw: .createFile)
+        cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Flag: 0x00=soft create, 0x80=hard create
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writePathname(name, type: .longName)
@@ -366,16 +374,17 @@ extension AFPCommandBuilder {
     // MARK: - Fork Commands
 
     /// FPOpenFork - Open a file fork for reading/writing
+    /// Note: FPOpenFork has Flag byte immediately after command (no padding)
     static func openFork(volumeID: UInt16,
                           directoryID: UInt32,
                           path: String,
                           resourceFork: Bool = false,
                           accessMode: ForkAccessMode) -> Data {
-        var cmd = AFPCommandBuilder(command: .openFork)
+        var cmd = AFPCommandBuilder(commandRaw: .openFork)
 
         var flags: UInt8 = 0
         if resourceFork {
-            flags |= 0x80
+            flags |= 0x80  // Flag: 0x80 = resource fork, 0x00 = data fork
         }
         cmd.writeUInt8(flags)
 
@@ -416,12 +425,13 @@ extension AFPCommandBuilder {
 
     /// FPWrite - Write to a fork (32-bit offset/length for AFP 2.x)
     /// Note: The actual data is sent via DSI Write, not in this command
+    /// Note: FPWrite has Flag byte immediately after command (no padding)
     static func write(forkRefNum: UInt16,
                       offset: Int32,
                       length: Int32,
                       flag: UInt8 = 0) -> Data {
-        var cmd = AFPCommandBuilder(command: .write)
-        cmd.writeUInt8(flag)  // 0x80 = start relative to end of fork
+        var cmd = AFPCommandBuilder(commandRaw: .write)
+        cmd.writeUInt8(flag)  // Flag: 0x80 = offset relative to end of fork
         cmd.writeUInt16(forkRefNum)
         cmd.writeInt32(offset)
         cmd.writeInt32(length)
@@ -438,12 +448,13 @@ extension AFPCommandBuilder {
     // MARK: - Byte Range Lock
 
     /// FPByteRangeLock - Lock a range of bytes in a fork
+    /// Note: FPByteRangeLock has Flags byte immediately after command (no padding)
     static func byteRangeLock(forkRefNum: UInt16,
                                offset: Int32,
                                length: Int32,
                                flags: UInt8 = 0) -> Data {
-        // Flags: 0x01 = start, 0x80 = unlock
-        var cmd = AFPCommandBuilder(command: .byteRangeLock)
+        // Flags: 0x01 = start from end, 0x80 = unlock
+        var cmd = AFPCommandBuilder(commandRaw: .byteRangeLock)
         cmd.writeUInt8(flags)
         cmd.writeUInt16(forkRefNum)
         cmd.writeInt32(offset)
