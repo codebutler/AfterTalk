@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "ClassicShare",
     platforms: [
-        .macOS(.v14)  // macOS 26 (Tahoe) when released; using 14 for development
+        .macOS(.v15)
     ],
     products: [
         // AFP Protocol Library - can be used standalone
@@ -23,6 +23,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
         .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
+        .package(path: "/Users/eric/Sources/swift-binary-parsing"),
     ],
     targets: [
         // Shared AFP Protocol definitions
@@ -42,8 +43,13 @@ let package = Package(
         // Utilities
         .target(
             name: "Utilities",
-            dependencies: [],
-            path: "ClassicShareFS/Utilities"
+            dependencies: [
+                .product(name: "BinaryParsing", package: "swift-binary-parsing"),
+            ],
+            path: "ClassicShareFS/Utilities",
+            swiftSettings: [
+                .enableExperimentalFeature("Lifetimes"),
+            ]
         ),
 
         // CLI client

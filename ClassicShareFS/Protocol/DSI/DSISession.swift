@@ -4,6 +4,7 @@
 // Data Stream Interface (DSI) session management
 // DSI is the transport layer for AFP over TCP/IP (port 548)
 
+import BinaryParsing
 import Foundation
 import Network
 import os.log
@@ -473,22 +474,37 @@ struct DSIHeader {
     var isRequest: Bool { flags == 0x00 }
     var isReply: Bool { flags == 0x01 }
 
+    /// Parse from raw data
     init(data: Data) throws {
         guard data.count >= 16 else {
             throw DSIError.invalidHeader
         }
 
-        self.flags = data[0]
+        do {
+            self = try data.withParserSpan { span in
+                try DSIHeader(parsing: &span)
+            }
+        } catch let error as DSIError {
+            throw error
+        } catch {
+            throw DSIError.invalidHeader
+        }
+    }
 
-        guard let cmd = DSICommand(rawValue: data[1]) else {
-            throw DSIError.unknownCommand(data[1])
+    /// Parse from a ParserSpan (swift-binary-parsing)
+    init(parsing input: inout ParserSpan) throws {
+        self.flags = try UInt8(parsing: &input)
+
+        let commandByte = try UInt8(parsing: &input)
+        guard let cmd = DSICommand(rawValue: commandByte) else {
+            throw DSIError.unknownCommand(commandByte)
         }
         self.command = cmd
 
-        self.requestID = data.readUInt16(at: 2)
-        self.errorCode = data.readUInt32(at: 4)
-        self.totalLength = data.readUInt32(at: 8)
-        self.reserved = data.readUInt32(at: 12)
+        self.requestID = try UInt16(parsingBigEndian: &input)
+        self.errorCode = try UInt32(parsingBigEndian: &input)
+        self.totalLength = try UInt32(parsingBigEndian: &input)
+        self.reserved = try UInt32(parsingBigEndian: &input)
     }
 }
 

@@ -4,6 +4,7 @@
 // High-level AFP client for Classic Mac OS (AFP 2.1/2.2)
 // Designed for connecting to System 7/8/9 Personal File Sharing
 
+import BinaryParsing
 import Foundation
 import Utilities
 import os.log
@@ -549,37 +550,43 @@ public actor AFPClient {
         fileBitmap: FileBitmap,
         dirBitmap: FileBitmap
     ) throws -> [AFPFileInfo] {
-        var reader = DataReader(data: data)
+        return try data.withParserSpan { input in
+            let returnedFileBitmap = FileBitmap(rawValue: try UInt16(parsingBigEndian: &input))
+            let returnedDirBitmap = FileBitmap(rawValue: try UInt16(parsingBigEndian: &input))
+            let actualCount = try UInt16(parsingBigEndian: &input)
 
-        let returnedFileBitmap = FileBitmap(rawValue: try reader.readUInt16())
-        let returnedDirBitmap = FileBitmap(rawValue: try reader.readUInt16())
-        let actualCount = try reader.readUInt16()
+            var items: [AFPFileInfo] = []
 
-        var items: [AFPFileInfo] = []
+            for _ in 0..<actualCount {
+                // Each entry starts with length byte
+                let entryLengthPos = input.startPosition
+                let entryLength = try UInt8(parsing: &input)
+                let entryStart = input.startPosition
 
-        for _ in 0..<actualCount {
-            // Each entry starts with length byte
-            let entryLengthPos = reader.offset
-            let entryLength = try reader.readUInt8()
-            let entryStart = reader.offset
+                // First byte of parameters contains isDirectory flag
+                let paddingAndFlags = try UInt8(parsing: &input)
+                let isDirectory = (paddingAndFlags & 0x80) != 0
 
-            // First byte of parameters contains isDirectory flag
-            let paddingAndFlags = try reader.readUInt8()
-            let isDirectory = (paddingAndFlags & 0x80) != 0
+                // Create a span for just this entry (excluding the length byte)
+                var entrySpan = try input.seeking(toAbsoluteOffset: entryStart)
 
-            // Re-read from entry start
-            try reader.seek(to: entryStart)
+                let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
+                let info = try parseFileInfo(
+                    input: &entrySpan,
+                    bitmap: bitmap,
+                    isDirectory: isDirectory,
+                    hasPadByte: false,
+                    baseOffset: entryStart
+                )
+                items.append(info)
 
-            let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
-            let info = try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory, hasPadByte: false)
-            items.append(info)
+                // Move to next entry - entry length INCLUDES the length byte itself
+                let nextEntryPos = entryLengthPos + Int(entryLength)
+                input = try input.seeking(toAbsoluteOffset: nextEntryPos)
+            }
 
-            // Move to next entry - entry length INCLUDES the length byte itself
-            let nextEntryPos = entryLengthPos + Int(entryLength)
-            try reader.seek(to: nextEntryPos)
+            return items
         }
-
-        return items
     }
 
     private func parseFileDirParams(
@@ -587,121 +594,124 @@ public actor AFPClient {
         fileBitmap: FileBitmap,
         dirBitmap: FileBitmap
     ) throws -> AFPFileInfo {
-        var reader = DataReader(data: data)
+        return try data.withParserSpan { input in
+            let returnedFileBitmap = FileBitmap(rawValue: try UInt16(parsingBigEndian: &input))
+            let returnedDirBitmap = FileBitmap(rawValue: try UInt16(parsingBigEndian: &input))
 
-        let returnedFileBitmap = FileBitmap(rawValue: try reader.readUInt16())
-        let returnedDirBitmap = FileBitmap(rawValue: try reader.readUInt16())
+            // Check if directory (high bit of padding byte after bitmaps)
+            let byte = try UInt8(parsing: &input)
+            let isDirectory = (byte & 0x80) != 0
 
-        // Check if directory (high bit of padding byte after bitmaps)
-        let byte = try reader.readUInt8()
-        let isDirectory = (byte & 0x80) != 0
+            // Go back to after bitmaps
+            var paramsSpan = try input.seeking(toAbsoluteOffset: 4)
 
-        // Go back and read properly
-        try reader.seek(to: 4)  // After bitmaps
-
-        let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
-        return try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory, hasPadByte: true)
+            let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
+            return try parseFileInfo(
+                input: &paramsSpan,
+                bitmap: bitmap,
+                isDirectory: isDirectory,
+                hasPadByte: true,
+                baseOffset: 4
+            )
+        }
     }
 
     private func parseFileInfo(
-        reader: inout DataReader,
+        input: inout ParserSpan,
         bitmap: FileBitmap,
         isDirectory: Bool,
-        hasPadByte: Bool
+        hasPadByte: Bool,
+        baseOffset: Int
     ) throws -> AFPFileInfo {
         var info = AFPFileInfo()
         info.isDirectory = isDirectory
 
         // Skip FileDirFlag byte (contains isDirectory flag in high bit)
-        _ = try reader.readUInt8()
+        _ = try UInt8(parsing: &input)
         // Skip pad byte for word alignment (FPGetFileDirParams has this, FPEnumerate doesn't)
         if hasPadByte {
-            _ = try reader.readUInt8()
+            _ = try UInt8(parsing: &input)
         }
 
         // Record position after flags - this is where fixed params start
         // Name offsets are relative to this position
-        let fixedParamsStart = reader.offset
+        let fixedParamsStart = input.startPosition
 
         // AFP parameters are returned in strict bit order (0-15)
         // Fixed-size fields come first, variable-length offsets point to data at end
 
         // Bit 0: Attributes (UInt16)
         if bitmap.contains(.attributes) {
-            info.attributes = AFPFileInfo.FileAttributes(rawValue: try reader.readUInt16())
+            info.attributes = AFPFileInfo.FileAttributes(rawValue: try UInt16(parsingBigEndian: &input))
         }
 
         // Bit 1: Parent DirID (UInt32)
         if bitmap.contains(.parentDirID) {
-            info.parentDirectoryID = try reader.readUInt32()
+            info.parentDirectoryID = try UInt32(parsingBigEndian: &input)
         }
 
         // Bit 2: Create Date (UInt32)
         if bitmap.contains(.creationDate) {
-            info.creationDate = Date(afpTimestamp: try reader.readUInt32())
+            info.creationDate = try Date(parsingAFPTimestamp: &input)
         }
 
         // Bit 3: Mod Date (UInt32)
         if bitmap.contains(.modificationDate) {
-            info.modificationDate = Date(afpTimestamp: try reader.readUInt32())
+            info.modificationDate = try Date(parsingAFPTimestamp: &input)
         }
 
         // Bit 4: Backup Date (UInt32)
         if bitmap.contains(.backupDate) {
-            info.backupDate = Date(afpTimestamp: try reader.readUInt32())
+            info.backupDate = try Date(parsingAFPTimestamp: &input)
         }
 
         // Bit 5: Finder Info (32 bytes)
         if bitmap.contains(.finderInfo) {
-            let finderData = try reader.readData(count: 32)
+            let finderData = try Data(parsing: &input, byteCount: 32)
             info.finderInfo = FinderInfo(data: finderData)
         }
 
         // Bit 6: Long Name - 2-byte offset to variable-length name
         var longNameOffset: UInt16 = 0
         if bitmap.contains(.longName) {
-            longNameOffset = try reader.readUInt16()
+            longNameOffset = try UInt16(parsingBigEndian: &input)
         }
 
         // Bit 7: Short Name - 2-byte offset to variable-length name
         var shortNameOffset: UInt16 = 0
         if bitmap.contains(.shortName) {
-            shortNameOffset = try reader.readUInt16()
+            shortNameOffset = try UInt16(parsingBigEndian: &input)
         }
 
         // Bit 8: Node ID (UInt32)
         if bitmap.contains(.nodeID) {
-            info.nodeID = try reader.readUInt32()
+            info.nodeID = try UInt32(parsingBigEndian: &input)
         }
 
         // Bit 9: Data Fork Length (file, UInt32) or Offspring Count (dir, UInt16)
         if isDirectory {
             if bitmap.contains(.offspringCount) {
-                info.offspringCount = try reader.readUInt16()
+                info.offspringCount = try UInt16(parsingBigEndian: &input)
             }
         } else {
             if bitmap.contains(.dataForkLength) {
-                info.dataForkLength = Int64(try reader.readUInt32())
+                info.dataForkLength = Int64(try UInt32(parsingBigEndian: &input))
             }
         }
 
         // Bit 10: Resource Fork Length (file only, UInt32)
         if !isDirectory && bitmap.contains(.resourceForkLength) {
-            info.resourceForkLength = Int64(try reader.readUInt32())
+            info.resourceForkLength = Int64(try UInt32(parsingBigEndian: &input))
         }
 
         // Now read variable-length name data using the offset
         // Offset is from the start of fixed params (after pad byte)
         if longNameOffset > 0 {
-            let savedOffset = reader.offset
-            try reader.seek(to: fixedParamsStart + Int(longNameOffset))
-            info.name = try reader.readMacRomanPascalString()
-            try reader.seek(to: savedOffset)
+            var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(longNameOffset))
+            info.name = try String(parsingMacRomanPascal: &nameSpan)
         } else if shortNameOffset > 0 {
-            let savedOffset = reader.offset
-            try reader.seek(to: fixedParamsStart + Int(shortNameOffset))
-            info.name = try reader.readMacRomanPascalString()
-            try reader.seek(to: savedOffset)
+            var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(shortNameOffset))
+            info.name = try String(parsingMacRomanPascal: &nameSpan)
         }
 
         return info

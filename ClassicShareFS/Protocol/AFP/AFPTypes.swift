@@ -3,6 +3,7 @@
 //
 // Core data types and structures for the AFP protocol
 
+import BinaryParsing
 import Foundation
 import Utilities
 
@@ -103,100 +104,130 @@ struct AFPServerInfo: Sendable {
     }
 
     init(data: Data) throws {
-        var reader = DataReader(data: data)
+        // Use swift-binary-parsing for the main parsing
+        let result: AFPServerInfo = try data.withParserSpan { input in
+            // Read offset table
+            let machineTypeOffset = try UInt16(parsingBigEndian: &input)
+            let afpVersionsOffset = try UInt16(parsingBigEndian: &input)
+            let uamOffset = try UInt16(parsingBigEndian: &input)
+            let volumeIconOffset = try UInt16(parsingBigEndian: &input)
+            let flags = ServerFlags(rawValue: try UInt16(parsingBigEndian: &input))
 
-        // Read offset table
-        let machineTypeOffset = try reader.readUInt16()
-        let afpVersionsOffset = try reader.readUInt16()
-        let uamOffset = try reader.readUInt16()
-        let volumeIconOffset = try reader.readUInt16()
-        let flags = ServerFlags(rawValue: try reader.readUInt16())
-        self.serverFlags = flags
+            // Server name is a Pascal string immediately after flags (MacRoman)
+            let serverName = try String(parsingMacRomanPascal: &input)
 
-        // Server name is a Pascal string immediately after flags (MacRoman for AFP 2.x)
-        self.serverName = try reader.readMacRomanPascalString()
+            // Optional server signature (AFP 2.1+)
+            var signature: Data? = nil
+            if flags.contains(.supportsServerSignature) {
+                // Align to even boundary
+                if input.startPosition % 2 != 0 {
+                    _ = try? UInt8(parsing: &input)  // Skip padding byte
+                }
+                signature = try? Data(parsing: &input, byteCount: 16)
+            }
 
-        // Optional server signature (AFP 2.1+)
-        var signature: Data? = nil
-        if flags.contains(.supportsServerSignature) {
-            // Align to even boundary
-            reader.align(to: 2)
-            signature = try? reader.readData(count: 16)
-        }
-        self.serverSignature = signature
-
-        // Optional network addresses (AFP 3.0+)
-        var addresses: [NetworkAddress] = []
-        if flags.contains(.supportsTCP) && reader.remaining >= 2 {
-            reader.align(to: 2)
-            if let count = try? reader.readUInt8(), count > 0 {
-                for _ in 0..<count {
-                    if let addr = try? Self.parseNetworkAddress(from: &reader) {
-                        addresses.append(addr)
+            // Optional network addresses (AFP 3.0+)
+            var addresses: [NetworkAddress] = []
+            if flags.contains(.supportsTCP) && input.count >= 2 {
+                // Align to even boundary
+                if input.startPosition % 2 != 0 {
+                    _ = try? UInt8(parsing: &input)
+                }
+                if let count = try? UInt8(parsing: &input), count > 0 {
+                    for _ in 0..<count {
+                        if let addr = try? Self.parseNetworkAddress(from: &input) {
+                            addresses.append(addr)
+                        }
                     }
                 }
             }
-        }
-        self.networkAddresses = addresses
 
-        // Parse machine type string at offset (MacRoman for AFP 2.x)
-        var machineType = ""
-        if machineTypeOffset > 0 {
-            var offsetReader = DataReader(data: data)
-            try? offsetReader.seek(to: Int(machineTypeOffset))
-            machineType = (try? offsetReader.readMacRomanPascalString()) ?? ""
-        }
-        self.machineType = machineType
+            // Parse machine type string at offset (MacRoman)
+            var machineType = ""
+            if machineTypeOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(machineTypeOffset))
+                machineType = (try? String(parsingMacRomanPascal: &offsetSpan)) ?? ""
+            }
 
-        // Parse AFP version strings at offset (ASCII, but use MacRoman for safety)
-        var versions: [String] = []
-        if afpVersionsOffset > 0 {
-            var offsetReader = DataReader(data: data)
-            try? offsetReader.seek(to: Int(afpVersionsOffset))
-            if let count = try? offsetReader.readUInt8() {
-                for _ in 0..<count {
-                    if let v = try? offsetReader.readMacRomanPascalString() {
-                        versions.append(v)
+            // Parse AFP version strings at offset
+            var versions: [String] = []
+            if afpVersionsOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(afpVersionsOffset))
+                if let count = try? UInt8(parsing: &offsetSpan) {
+                    for _ in 0..<count {
+                        if let v = try? String(parsingMacRomanPascal: &offsetSpan) {
+                            versions.append(v)
+                        }
                     }
                 }
             }
-        }
-        self.afpVersions = versions
 
-        // Parse UAM list at offset (ASCII, but use MacRoman for safety)
-        var uams: [String] = []
-        if uamOffset > 0 {
-            var offsetReader = DataReader(data: data)
-            try? offsetReader.seek(to: Int(uamOffset))
-            if let count = try? offsetReader.readUInt8() {
-                for _ in 0..<count {
-                    if let u = try? offsetReader.readMacRomanPascalString() {
-                        uams.append(u)
+            // Parse UAM list at offset
+            var uams: [String] = []
+            if uamOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(uamOffset))
+                if let count = try? UInt8(parsing: &offsetSpan) {
+                    for _ in 0..<count {
+                        if let u = try? String(parsingMacRomanPascal: &offsetSpan) {
+                            uams.append(u)
+                        }
                     }
                 }
             }
-        }
-        self.uamList = uams
 
-        // Parse volume icon at offset (optional)
-        var icon: Data? = nil
-        if volumeIconOffset > 0 {
-            var offsetReader = DataReader(data: data)
-            try? offsetReader.seek(to: Int(volumeIconOffset))
-            icon = try? offsetReader.readData(count: 256)  // 128 bytes icon + 128 bytes mask
-        }
-        self.volumeIconAndMask = icon
+            // Parse volume icon at offset (optional)
+            var icon: Data? = nil
+            if volumeIconOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(volumeIconOffset))
+                icon = try? Data(parsing: &offsetSpan, byteCount: 256)  // 128 bytes icon + 128 bytes mask
+            }
 
-        // Directory names and UTF-8 server name would be at end
-        self.directoryNames = []
-        self.utf8ServerName = nil
+            return AFPServerInfo(
+                serverName: serverName,
+                machineType: machineType,
+                afpVersions: versions,
+                uamList: uams,
+                volumeIconAndMask: icon,
+                serverFlags: flags,
+                serverSignature: signature,
+                networkAddresses: addresses,
+                directoryNames: [],
+                utf8ServerName: nil
+            )
+        }
+        self = result
     }
 
-    private static func parseNetworkAddress(from reader: inout DataReader) throws -> NetworkAddress
+    /// Internal memberwise initializer
+    private init(
+        serverName: String,
+        machineType: String,
+        afpVersions: [String],
+        uamList: [String],
+        volumeIconAndMask: Data?,
+        serverFlags: ServerFlags,
+        serverSignature: Data?,
+        networkAddresses: [NetworkAddress],
+        directoryNames: [String],
+        utf8ServerName: String?
+    ) {
+        self.serverName = serverName
+        self.machineType = machineType
+        self.afpVersions = afpVersions
+        self.uamList = uamList
+        self.volumeIconAndMask = volumeIconAndMask
+        self.serverFlags = serverFlags
+        self.serverSignature = serverSignature
+        self.networkAddresses = networkAddresses
+        self.directoryNames = directoryNames
+        self.utf8ServerName = utf8ServerName
+    }
+
+    private static func parseNetworkAddress(from input: inout ParserSpan) throws -> NetworkAddress
     {
-        let length = try reader.readUInt8()
-        let tag = try reader.readUInt8()
-        let addressData = try reader.readData(count: Int(length) - 2)
+        let length = try UInt8(parsing: &input)
+        let tag = try UInt8(parsing: &input)
+        let addressData = try Data(parsing: &input, byteCount: Int(length) - 2)
 
         switch tag {
         case 0x01:  // IPv4 with port
@@ -218,7 +249,6 @@ struct AFPServerInfo: Sendable {
             return .dns(String(data: addressData, encoding: .utf8) ?? "")
 
         case 0x04:  // IPv6 with port
-            // IPv6 + 2-byte port
             return .ipv6("", nil)  // Simplified
 
         case 0x05:  // IPv6 without port

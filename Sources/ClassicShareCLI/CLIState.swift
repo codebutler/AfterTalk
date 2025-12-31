@@ -466,39 +466,45 @@ final class CLIState: @unchecked Sendable {
             return cachedContents
         }
 
-        var result: [AFPFileInfo] = []
+        let container = ResultContainer<[AFPFileInfo]>()
         let semaphore = DispatchSemaphore(value: 0)
+        let currentDirID = self.currentDirectoryID
 
-        Task {
+        Task { [client] in
             do {
-                result = try await client.enumerate(volumeID: volID, directoryID: dirID)
-                // Cache if it's the current directory
-                if dirID == self.currentDirectoryID {
-                    self.cachedContents = result
-                    self.cacheDirectoryID = dirID
-                }
+                let items = try await client.enumerate(volumeID: volID, directoryID: dirID)
+                container.value = items
             } catch {
-                // Ignore errors
+                container.value = []
             }
             semaphore.signal()
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
+        let result = container.value ?? []
+
+        // Cache if it's the current directory
+        if dirID == currentDirID {
+            self.cachedContents = result
+            self.cacheDirectoryID = dirID
+        }
+
         return result
     }
 
     /// Synchronously get file/directory info
     private func getFileDirParamsSync(volumeID: UInt16, dirID: UInt32, name: String) -> AFPFileInfo? {
-        var result: AFPFileInfo?
+        let container = ResultContainer<AFPFileInfo>()
         let semaphore = DispatchSemaphore(value: 0)
 
-        Task {
+        Task { [client] in
             do {
-                result = try await client.getFileDirParams(
+                let info = try await client.getFileDirParams(
                     volumeID: volumeID,
                     directoryID: dirID,
                     path: name
                 )
+                container.value = info
             } catch {
                 // Ignore errors
             }
@@ -506,8 +512,13 @@ final class CLIState: @unchecked Sendable {
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        return result
+        return container.value
     }
+}
+
+/// Thread-safe container for passing results from async tasks
+private final class ResultContainer<T>: @unchecked Sendable {
+    var value: T?
 }
 
 // MARK: - Errors
