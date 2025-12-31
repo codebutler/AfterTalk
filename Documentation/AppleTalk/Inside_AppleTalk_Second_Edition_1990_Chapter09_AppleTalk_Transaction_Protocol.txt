@@ -1,0 +1,385 @@
+Chapter 9 AppleTalk Transaction Protocol
+C 0 NTENTS
+
+Transactions I 9-3
+At-least-once (ALO) transactions I 9-5
+Exactly-once (XO) transactions I 9-6
+Multipacket responses I 9-9
+Transaction identifiers I 9-9
+ATP bitmap/sequence number I 9-10
+Responders with limited buffer space I 9-12
+ATP packet format I 9-13
+
+ATP interface I 9-16
+Sending a request I 9-17
+Opening a responding socket I 9-18
+Closing a responding socket I 9-19
+Receiving a request I 9-19
+Sending a response I 9-20
+ATP state model I 9-21
+ATP requester I 9-22
+ATP responder I 9-24
+Optional ATP interface calls I 9-26
+Releasing a RspCB I 9-26
+Releasing a TCB I 9-26
+Wraparound and generation ofTIDs I 9-27
+
+•
+9-1
+
+
+THE AP PLET ALK TRAN SACTI 0 N PROTO COL (ATP)
+satisfies the transport needs of a large variety of peripheral devices and the
+transaction needs for more general networking in an AppleTalk network
+system. ATP has been designed to be easy to implement so that maximum
+performance can be achieved. Furthermore, nodes with tight memory space
+restrictions will be able to support a sufficient subset of ATP.
+The fundamental purpose of reliable transport protocols is to provide a lossfree delivery of client packets from a source socket to a destination socket.
+Various features can be added to this basic service in order to obtain
+characteristics appropriate for specific needs.
+This chapter describes ATP and provides information about
+
+9-2
+
+•
+
+transactions and multipacket responses
+
+•
+
+transaction bitmaps and sequence numbers
+
+•
+
+ATP packet format and service interface •
+
+CH APT E R 9 AppleTalk Transaction Protocol
+
+
+Transactions
+Often, a socket client must request the diem of another socket to perform a particular higher-level
+function and then to report the outcome. This interaction between a requester and a responder is
+called a transaction.
+The basic structure of a transaction in the context of a network is shown in Figure 9-1. The
+requester initiates the transaction by sending a Transaction Request (TReq) packet from the
+requester's socket to the responder's socket. The responder executes the request and returns a
+Transaction Response (TResp) packer reporting the transaction's outcome.
+ATP is based on the model that a transaction request is issued by a client in a requesting node
+to a client in a responding node. The client in the responding node is expected to service the request
+and generate a response. The clients are assumed to have some method of specifically identifying
+the data or the operation sought in the request (for example, a disk block or a request to reset a
+clock).
+The basic transaction process must be performed in the face of various error situations inherent
+in the loosely coupled nature of networks; these error situations include:
+•
+
+The TReq is lost in the network.
+
+•
+
+The TResp is lost or delayed in transit.
+
+•
+
+The responder becomes unreachable from the requester.
+
+Several different TReqs could be outstanding, and the requester must be able to distinguish
+between the responses received over the network. The ability to distinguish between these
+responses can be built by sending a transaction identifier (TID) with each request. A response
+must contain the same TID as the corresponding request. The TID, in a sense, unambiguously
+binds the request and response portions of a transaction, provided each transaction's TID value is
+unique.
+
+Transactions
+
+9-3
+
+
+•
+
+Figure 9-1 Transaction terminology
+
+Transaaion
+requester
+(ATP diem)
+
+Transaction
+responder
+(ATP d iem)
+
+("~
+
+.( "~
+
+AW
+
+interface -- -- -- --- ---- -
+
+---------- -- ----- --- ---- --- -----
+
+v
+
+--- ---------
+
+v
+
+ATP
+requesting
+end
+
+I(:
+
+ATP dialog
+
+"'
+
+Executes
+the request
+
+I
+
+-;
+""
+
+ATP
+re ponding
+end
+
+Sends transaction
+response
+
+I
+
+Responding
+end
+
+>
+
+Time
+
+>
+
+Time
+
+\
+
+TResp(TIDl
+
+TReq(TID)
+
+lkquesting
+end
+
+I
+Sends tr:lnsadion
+request
+
+9-4
+
+CHAP TER 9 AppleTalk Transaction Protocol
+
+
+At-least-once (ALO) transactions
+In any of the three error situations previously listed, the requester will not receive the TResp and
+must conclude that the transaction was not completed. The requester must then activate a
+recovery procedure consisting of a timer and an automatic retry mechanism. If the timer expires in
+the requester and the response has not been received, the requester retransmits the TReq, as shown
+in Figure 9-2. This process is repeated until a response is received by the requester or until a
+maximum retry count is reached. If the retry count hits its maximum value, the transaction
+requester (the ATP client at the requester end) is notified that the responder is unreachable.
+This recovery mechanism is designed to ensure that the TReq is executed at least once; the
+transaction is called an at-least-once (ALO) transaction. Such a recovery mechanism is adequate
+if the request is idempotent (that is, if repeated execution of the request is the same as executing it
+once). An example of an idempotent transaction is asking a destination node to identify itself.
+If the ALO service is used, then ATP handles timeouts and retransmission of requests but does
+not automatically retransmit responses. In this case, it is up to the responding client to handle
+retransmission of responses to duplicate requests.
+
+• Figure 9-2 Automatic retry mechanism
+Responding
+end
+
+\
+\
+k
+I
+I
+TRcsp(TID)
+
+TReq(TID)
+
+>
+
+Time
+
+>
+
+Time
+
+TResp(TID)
+
+TReq(TID)
+
+Lost
+
+Requesting
+end
+
+Retry timeout
+
+Transactions
+
+9-5
+
+
+Exactly-once (XO) transactions
+When, as previously described, an ATP request is retransmitted, the transaction could be executed
+more than once. If the request is not idempotent, serious damage could result from the execution
+of the duplicate transaction request. For nonidempotent requests, a transaction service that
+ensures the request's execution once and exactly once is essential; the transaction is called an
+exactly-once (XO) transaction. (Whether the ALO or the XO level of service is appropriate can be
+determined only by the transaction requester.)
+Figure 9-3 illustrates ATP's implementation of an XO transaction protocol. In order to
+implement an XO transaction protocol, the responder maintains a transactions list of all recently
+received transaction requests. Upon receiving a TReq, the responder searches through this list to
+determine whether the request has already been received (this is known as dupHcate transactionrequest ffitering). A newly received request is inserted into the list and then executed; after
+which the corresponding response is generated by the responder and is sent to the transaction
+requester. At the same time, a copy of the response is attached to the transaction's entry in the
+transactions list. Upon receiving a duplicate request for which a response has already been sent, the
+responder retransmits the response without the intervention of the ATP client. If a duplicate
+request is received and a response has not been sent out yet (because the request is still being
+executed), then ATP ignores the duplicate request.
+Upon receiving a TResp, the requester should return a Transaction Release (TRel) packet to
+release the request from the responding ATP's transactions list. If this TRel gets lost, then the
+request would stay in the list permanently. To prevent this situation, the responder time stamps a
+request before inserting it in its list. The list is checked periodically by the responder, and those
+requests that have been in the list longer than the time specified by the release timer are eliminated.
+
+9-6
+
+CHAP T E R 9 AppleTalk Transaction Protocol
+
+
+•
+
+Figure 9-3 Exactly-once (XO) transactions
+Tr:ms:1ction is inserted by ATI' into the
+transactions list and is delil'ered to the
+responding socket's client.
+The client executes the request and
+then se nd~ the transaction response.
+ATP san~s this response in the
+tra n:.action ~ list.
+
+Tr.msauion request is not
+deli1·crcd to responder: inste:1d.
+tlw response is retransmitted out of
+trJns:ICtions list by ATP.
+
+I
+Responding
+end
+
+\
+
+\
+
+TResp(TID)
+
+\X
+
+TReq(TID)
+
+Requesting
+end
+
+I
+
+Lost
+
+TResp(TID)
+
+TReq(TIO)
+
+TRei(TID)
+
+I
+
+I
+
+'--------------------------- -----.>
+Retry timeout
+
+-1
+
+Time
+
+This method of filtering duplicate requests by consulting a list of recently received transactions
+is quite effective in ensuring XO service in most environments. However, it does not guarantee XO
+service in all environments. If packets are guaranteed to arrive in the order in which they were sent
+
+(for example, on a single AppleTalk network), then this technique of filtering duplicate requests is
+completely effective. However, in an internet environment, packets may arrive at their destination
+in a different order from the one in which they were sent. This out-of-order delivery can occur
+because of the existence of multiple paths from source to destination and the various transmission
+delays on these paths. As a result, unusual situations can take place, such as the one shown in
+Figure 9-4, in which the original TResp was delayed long enough in the internet to provoke a
+retransmission of the request.
+
+Transactions
+
+9-7
+
+
+•
+
+Figure 9-4 Duplicate delivery of exactly-once (XO) mode
+
+TRel arrives hd on:
+reunnsmined request;
+rele-ases the u·JnsaCiion
+from transaCiions list.
+
+Retrnnsmined request arrives.
+Cannot be filtered as duplicate.
+Pas.sed on to client.
+
+I
+
+Responding
+end
+
+!.....---~
+\---:-,.~/
+-> Time
+THcq
+
+Requesting
+end
+
+I
+
+'------------------------~> Time
+
+1-
+
+Retry timeout
+
+- 1
+
+RequeSI is
+retransmitted.
+Response arrives.
+Request completed.
+TRel sent.
+
+Furthermore, if the TRel sent by the requester (upon receiving the delayed response) arrives
+before the retransmitted request, the responder (upon receiving the TRel) releases the request from
+the responder's transactions list. As a result, when the retransmitted request arrives at the
+responder, it cannot be filtered out as a duplicate. It should be noted that the probability of the
+occurrence of the situation of Figure 9-4 is quite low. Furthermore, ATP XO does ensure that if a
+duplicate request is somehow delivered by ATP to the responder (as in the above example), then the
+transaction has already been completed and the request can be ignored by the responder. Thus,
+clients requiring a higher level of guaranteed XO service can obtain it by augmenting the ATP
+mechanism with some form of simple sequence number checking, which allows a responder to
+detect delayed duplicate requests. An example of such a sequence number check is detailed in
