@@ -1,10 +1,10 @@
-# RetroMount
+# ClassicShare
 
 A native macOS application for mounting AFP shares from vintage Macs running System 7, 8, or 9.
 
 ## Overview
 
-RetroMount allows modern Macs to connect to Classic Mac OS file servers using AFP 2.1/2.2, filling the gap left when Apple removed legacy AFP support from macOS.
+ClassicShare allows modern Macs to connect to Classic Mac OS file servers using AFP 2.1/2.2, filling the gap left when Apple removed legacy AFP support from macOS.
 
 **Key Features:**
 - Pure Swift implementation with no third-party dependencies
@@ -29,9 +29,9 @@ RetroMount allows modern Macs to connect to Classic Mac OS file servers using AF
 ### Building from Source
 
 ```bash
-git clone https://github.com/yourusername/RetroMount.git
-cd RetroMount
-open RetroMount.xcodeproj
+git clone https://github.com/yourusername/ClassicShare.git
+cd ClassicShare
+open ClassicShare.xcodeproj
 ```
 
 Build the project in Xcode (⌘B).
@@ -40,7 +40,7 @@ Build the project in Xcode (⌘B).
 
 ### Connecting to a Server
 
-1. Launch RetroMount
+1. Launch ClassicShare
 2. Click "Connect to Server" or press ⌘K
 3. Enter the IP address of your vintage Mac
 4. Choose guest access or enter credentials
@@ -62,8 +62,8 @@ On your Classic Mac:
 ## Architecture
 
 ```
-RetroMount.app
-├── RetroMountFS.appex    # FSKit file system extension
+ClassicShare.app
+├── ClassicShareFS.appex    # FSKit file system extension
 │   ├── DSI Session       # TCP connection management
 │   ├── AFP Client        # Protocol implementation
 │   └── FSVolume          # Finder integration
@@ -113,13 +113,13 @@ See [Testing-With-Basilisk.md](Documentation/Testing-With-Basilisk.md) for emula
 ## Project Structure
 
 ```
-RetroMount/
-├── RetroMount/           # Main app (SwiftUI)
+ClassicShare/
+├── ClassicShare/           # Main app (SwiftUI)
 │   ├── App/              # App entry point
 │   ├── Views/            # UI views
 │   ├── Models/           # Data models
 │   └── Services/         # Business logic
-├── RetroMountFS/         # FSKit extension
+├── ClassicShareFS/         # FSKit extension
 │   ├── Extension/        # FSKit entry point
 │   ├── Protocol/         # AFP/DSI implementation
 │   │   ├── DSI/          # Data Stream Interface

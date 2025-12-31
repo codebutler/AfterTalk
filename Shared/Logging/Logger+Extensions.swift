@@ -1,16 +1,16 @@
 // Logger+Extensions.swift
 // Shared
 //
-// Logging extensions for RetroMount
+// Logging extensions for ClassicShare
 
 import Foundation
 import os.log
 
 /// Logging subsystems
 public enum LogSubsystem {
-    public static let app = "com.retromount.app"
-    public static let fs = "com.retromount.fs"
-    public static let protocol_ = "com.retromount.protocol"
+    public static let app = "com.classicshare.app"
+    public static let fs = "com.classicshare.fs"
+    public static let protocol_ = "com.classicshare.protocol"
 }
 
 /// Logging categories

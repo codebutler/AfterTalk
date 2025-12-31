@@ -1,0 +1,479 @@
+// main.swift
+// ClassicShareCLI
+//
+// AFP command-line client for Classic Mac OS file servers
+
+import ArgumentParser
+import Foundation
+import LineNoise
+import AFPProtocol
+import Utilities
+
+@main
+struct AFPCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "afp",
+        abstract: "AFP client for Classic Mac OS file servers"
+    )
+
+    @Option(name: [.customShort("H"), .long], help: "AFP server hostname or IP")
+    var host: String
+
+    @Option(name: .shortAndLong, help: "Port number (default: 548)")
+    var port: UInt16 = 548
+
+    @Option(name: .shortAndLong, help: "Username for authentication")
+    var user: String?
+
+    @Option(name: [.customShort("P"), .long], help: "Password")
+    var pass: String?
+
+    @Flag(name: .shortAndLong, help: "Connect as guest")
+    var guest: Bool = false
+
+    @Option(name: .shortAndLong, help: "Volume name to open")
+    var volume: String?
+
+    @Option(name: .shortAndLong, help: "Execute command and exit (non-interactive)")
+    var command: String?
+
+    @Flag(name: .shortAndLong, help: "List available volumes and exit")
+    var listVolumes: Bool = false
+
+    func run() async throws {
+        let state = CLIState(host: host, port: port)
+        let nonInteractive = command != nil || listVolumes
+
+        // Connect
+        if !nonInteractive { print("Connecting to \(host):\(port)...") }
+        try await state.connect()
+        if !nonInteractive { print("Connected to \(await state.serverName)") }
+
+        // Authenticate
+        if guest {
+            if !nonInteractive { print("Logging in as guest...") }
+            try await state.loginGuest()
+        } else if let username = user {
+            let password: String
+            if let p = pass {
+                password = p
+            } else {
+                // Prompt for password
+                print("Password: ", terminator: "")
+                password = TerminalHelpers.readPassword() ?? ""
+            }
+            if !nonInteractive { print("Logging in as \(username)...") }
+            try await state.login(username: username, password: password)
+        } else {
+            if !nonInteractive { print("Logging in as guest...") }
+            try await state.loginGuest()
+        }
+        if !nonInteractive { print("Logged in.") }
+
+        // List and select volume
+        let volumes = try await state.getVolumes()
+        if volumes.isEmpty {
+            print("No volumes available.")
+            await state.disconnect()
+            return
+        }
+
+        // List volumes and exit if requested
+        if listVolumes {
+            for vol in volumes {
+                let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                print("\(vol.name)\(passwordIndicator)")
+            }
+            await state.disconnect()
+            return
+        }
+
+        // Select volume
+        let selectedVolumeName: String
+        if let vol = volume {
+            // Use specified volume
+            guard volumes.contains(where: { $0.name == vol }) else {
+                print("Volume not found: \(vol)")
+                print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
+                await state.disconnect()
+                return
+            }
+            selectedVolumeName = vol
+        } else if volumes.count == 1 {
+            // Auto-select single volume
+            selectedVolumeName = volumes[0].name
+            if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
+        } else if nonInteractive {
+            // Non-interactive mode requires volume selection
+            print("Multiple volumes available. Use -v to specify:")
+            for vol in volumes {
+                print("  \(vol.name)")
+            }
+            await state.disconnect()
+            return
+        } else {
+            // Interactive volume selection
+            print("\nAvailable volumes:")
+            for (index, vol) in volumes.enumerated() {
+                let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                print("  \(index + 1). \(vol.name)\(passwordIndicator)")
+            }
+            print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
+            if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
+                selectedVolumeName = volumes[idx - 1].name
+            } else {
+                selectedVolumeName = volumes[0].name
+            }
+        }
+
+        if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
+        try await state.openVolume(selectedVolumeName, password: nil)
+        if !nonInteractive { print("Volume opened.\n") }
+
+        // Non-interactive: execute single command and exit
+        if let cmd = command {
+            do {
+                _ = try await CommandHelpers.executeCommand(cmd, state: state)
+            } catch {
+                print("Error: \(error.localizedDescription)")
+            }
+            await state.disconnect()
+            return
+        }
+
+        // Interactive mode
+        print("Type 'help' for available commands.\n")
+
+        // Check if we have a real TTY for interactive mode
+        let isInteractive = isatty(STDIN_FILENO) != 0
+
+        if isInteractive {
+            // Use LineNoise for interactive mode with history and completion
+            let ln = LineNoise()
+            ln.setHistoryMaxLength(100)
+
+            // Load history
+            let historyPath = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".afp_cli_history").path
+            try? ln.loadHistory(fromFile: historyPath)
+
+            // Set up tab completion
+            ln.setCompletionCallback { buffer in
+                CommandHelpers.completions(for: buffer, state: state)
+            }
+
+            while true {
+                let prompt = "afp:\(state.currentPath)> "
+                guard let line = try? ln.getLine(prompt: prompt) else {
+                    break
+                }
+                print("")  // Newline after input
+
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+
+                ln.addHistory(trimmed)
+
+                do {
+                    let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                    if !shouldContinue { break }
+                } catch {
+                    print("Error: \(error.localizedDescription)")
+                }
+            }
+
+            // Save history
+            try? ln.saveHistory(toFile: historyPath)
+        } else {
+            // Simple mode for piped input (no TTY)
+            while let line = readLine() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+
+                do {
+                    let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                    if !shouldContinue { break }
+                } catch {
+                    print("Error: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        // Disconnect
+        print("\nDisconnecting...")
+        await state.disconnect()
+        print("Goodbye.")
+    }
+}
+
+// MARK: - Terminal Helpers
+
+enum TerminalHelpers {
+    /// Read password without echo
+    static func readPassword() -> String? {
+        let oldSettings = enableRawMode()
+        defer { restoreTerminal(oldSettings) }
+
+        var password = ""
+        while true {
+            guard let char = getchar() else { break }
+            if char == 10 || char == 13 { // Enter
+                print("")
+                break
+            } else if char == 127 || char == 8 { // Backspace
+                if !password.isEmpty {
+                    password.removeLast()
+                }
+            } else if char >= 32 && char < 127 {
+                password.append(Character(UnicodeScalar(UInt8(char))))
+            }
+        }
+        return password
+    }
+
+    private static func enableRawMode() -> termios {
+        var oldSettings = termios()
+        tcgetattr(STDIN_FILENO, &oldSettings)
+        var newSettings = oldSettings
+        newSettings.c_lflag &= ~UInt(ECHO | ICANON)
+        tcsetattr(STDIN_FILENO, TCSANOW, &newSettings)
+        return oldSettings
+    }
+
+    private static func restoreTerminal(_ settings: termios) {
+        var settings = settings
+        tcsetattr(STDIN_FILENO, TCSANOW, &settings)
+    }
+
+    private static func getchar() -> Int32? {
+        var char: UInt8 = 0
+        let result = read(STDIN_FILENO, &char, 1)
+        return result == 1 ? Int32(char) : nil
+    }
+}
+
+// MARK: - Command Helpers
+
+enum CommandHelpers {
+    /// Execute a CLI command
+    static func executeCommand(_ input: String, state: CLIState) async throws -> Bool {
+        let parts = parseCommandLine(input)
+        guard let command = parts.first?.lowercased() else { return true }
+        let args = Array(parts.dropFirst())
+
+        switch command {
+        case "help", "?":
+            printHelp()
+
+        case "quit", "exit":
+            return false
+
+        case "ls":
+            let path = args.first
+            try await CLICommands.ls(state: state, path: path)
+
+        case "cd":
+            guard let path = args.first else {
+                print("Usage: cd <path>")
+                return true
+            }
+            try await CLICommands.cd(state: state, path: path)
+
+        case "cat":
+            guard let remotePath = args.first else {
+                print("Usage: cat <file>")
+                return true
+            }
+            try await CLICommands.cat(state: state, path: remotePath)
+
+        case "get":
+            guard let remotePath = args.first else {
+                print("Usage: get <remote_file> [local_file]")
+                return true
+            }
+            let localPath = args.count > 1 ? args[1] : nil
+            try await CLICommands.get(state: state, remotePath: remotePath, localPath: localPath)
+
+        case "put":
+            guard let localPath = args.first else {
+                print("Usage: put <local_file> [remote_file]")
+                return true
+            }
+            let remotePath = args.count > 1 ? args[1] : nil
+            try await CLICommands.put(state: state, localPath: localPath, remotePath: remotePath)
+
+        case "rm":
+            guard let path = args.first else {
+                print("Usage: rm <file>")
+                return true
+            }
+            try await CLICommands.rm(state: state, path: path)
+
+        case "mkdir":
+            guard let name = args.first else {
+                print("Usage: mkdir <name>")
+                return true
+            }
+            try await CLICommands.mkdir(state: state, name: name)
+
+        case "mv":
+            guard args.count >= 2 else {
+                print("Usage: mv <oldname> <newname>")
+                return true
+            }
+            try await CLICommands.mv(state: state, oldName: args[0], newName: args[1])
+
+        case "settype":
+            guard args.count >= 3 else {
+                print("Usage: settype <file> <type> <creator>")
+                return true
+            }
+            try await CLICommands.settype(state: state, path: args[0], type: args[1], creator: args[2])
+
+        default:
+            print("Unknown command: \(command). Type 'help' for available commands.")
+        }
+
+        return true
+    }
+
+    private static func printHelp() {
+        print("""
+        Available commands:
+          ls [path]                        List directory contents
+          cd <path>                        Change directory
+          cat <file>                       Display file contents
+          get <remote> [local]             Download file
+          put <local> [remote]             Upload file
+          rm <file>                        Delete file
+          mkdir <name>                     Create directory
+          mv <old> <new>                   Rename file or directory
+          settype <file> <type> <creator>  Set file type/creator codes
+          help                             Show this help
+          quit                             Disconnect and exit
+        """)
+    }
+
+    /// Parse command line respecting quotes
+    static func parseCommandLine(_ input: String) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        var inQuote = false
+        var quoteChar: Character = "\""
+
+        for char in input {
+            if inQuote {
+                if char == quoteChar {
+                    inQuote = false
+                } else {
+                    current.append(char)
+                }
+            } else {
+                if char == "\"" || char == "'" {
+                    inQuote = true
+                    quoteChar = char
+                } else if char == " " {
+                    if !current.isEmpty {
+                        parts.append(current)
+                        current = ""
+                    }
+                } else {
+                    current.append(char)
+                }
+            }
+        }
+
+        if !current.isEmpty {
+            parts.append(current)
+        }
+
+        return parts
+    }
+
+    /// Tab completion callback
+    /// LineNoise expects full line replacements, not partial completions
+    static func completions(for buffer: String, state: CLIState) -> [String] {
+        let parts = parseCommandLine(buffer)
+
+        if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
+            // Complete command names
+            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "settype", "help", "quit"]
+            let prefix = parts.first ?? ""
+            return commands.filter { $0.hasPrefix(prefix) }
+        }
+
+        guard let command = parts.first?.lowercased() else {
+            return []
+        }
+
+        let partial = parts.count > 1 && !buffer.hasSuffix(" ") ? parts.last! : ""
+
+        // Build the prefix that stays constant (command + any complete args)
+        let linePrefix: String
+        if buffer.hasSuffix(" ") {
+            // Completing a new argument
+            linePrefix = buffer
+        } else if parts.count > 1 {
+            // Completing partial argument - rebuild line without the partial part
+            let completeArgs = parts.dropFirst().dropLast()
+            if completeArgs.isEmpty {
+                linePrefix = command + " "
+            } else {
+                linePrefix = command + " " + completeArgs.joined(separator: " ") + " "
+            }
+        } else {
+            linePrefix = command + " "
+        }
+
+        let completions: [String]
+        switch command {
+        case "cd":
+            // Complete directories only
+            completions = state.completeRemotePath(partial, directoriesOnly: true)
+
+        case "ls", "cat", "get", "rm", "mv":
+            // Complete files and directories
+            completions = state.completeRemotePath(partial, directoriesOnly: false)
+
+        case "put":
+            // Complete local files
+            completions = completeLocalPath(partial)
+
+        default:
+            return []
+        }
+
+        // Return full lines by prepending the line prefix to each completion
+        return completions.map { linePrefix + $0 }
+    }
+
+    /// Complete local file paths
+    private static func completeLocalPath(_ partial: String) -> [String] {
+        let fm = FileManager.default
+
+        let path: String
+        let prefix: String
+
+        if partial.contains("/") {
+            let url = URL(fileURLWithPath: partial)
+            path = url.deletingLastPathComponent().path
+            prefix = url.lastPathComponent
+        } else {
+            path = fm.currentDirectoryPath
+            prefix = partial
+        }
+
+        guard let contents = try? fm.contentsOfDirectory(atPath: path) else {
+            return []
+        }
+
+        return contents
+            .filter { $0.hasPrefix(prefix) }
+            .map { name in
+                var isDir: ObjCBool = false
+                let fullPath = (path as NSString).appendingPathComponent(name)
+                fm.fileExists(atPath: fullPath, isDirectory: &isDir)
+                return isDir.boolValue ? name + "/" : name
+            }
+    }
+}

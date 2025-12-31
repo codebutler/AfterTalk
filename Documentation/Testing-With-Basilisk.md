@@ -1,6 +1,6 @@
-# Testing RetroMount with Basilisk II
+# Testing ClassicShare with Basilisk II
 
-This guide explains how to set up a Classic Mac OS emulator for testing RetroMount.
+This guide explains how to set up a Classic Mac OS emulator for testing ClassicShare.
 
 ## Prerequisites
 
@@ -94,13 +94,13 @@ For SLiRP networking in Basilisk II:
 
 ### 3. Note the IP Address
 
-You'll need this to connect from RetroMount.
+You'll need this to connect from ClassicShare.
 
 ## Testing the Connection
 
-### 1. Start RetroMount
+### 1. Start ClassicShare
 
-Launch RetroMount on your Mac.
+Launch ClassicShare on your Mac.
 
 ### 2. Connect
 
@@ -124,7 +124,7 @@ Add to Basilisk II preferences:
 redir tcp 10548:10.0.2.15:548
 ```
 
-Then connect to `localhost:10548` in RetroMount.
+Then connect to `localhost:10548` in ClassicShare.
 
 ## Troubleshooting
 

@@ -4,7 +4,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "RetroMount",
+    name: "ClassicShare",
     platforms: [
         .macOS(.v14)  // macOS 26 (Tahoe) when released; using 14 for development
     ],
@@ -16,8 +16,8 @@ let package = Package(
         ),
         // AFP CLI client
         .executable(
-            name: "afp",
-            targets: ["RetroMountCLI"]
+            name: "csafp",
+            targets: ["ClassicShareCLI"]
         ),
     ],
     dependencies: [
@@ -36,19 +36,19 @@ let package = Package(
         .target(
             name: "AFPProtocol",
             dependencies: ["Shared", "Utilities"],
-            path: "RetroMountFS/Protocol"
+            path: "ClassicShareFS/Protocol"
         ),
 
         // Utilities
         .target(
             name: "Utilities",
             dependencies: [],
-            path: "RetroMountFS/Utilities"
+            path: "ClassicShareFS/Utilities"
         ),
 
         // CLI client
         .executableTarget(
-            name: "RetroMountCLI",
+            name: "ClassicShareCLI",
             dependencies: [
                 "AFPProtocol",
                 "Utilities",
@@ -56,14 +56,14 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "LineNoise", package: "linenoise-swift"),
             ],
-            path: "Sources/RetroMountCLI"
+            path: "Sources/ClassicShareCLI"
         ),
 
         // Tests
         .testTarget(
             name: "AFPProtocolTests",
             dependencies: ["AFPProtocol", "Utilities"],
-            path: "Tests/RetroMountFSTests"
+            path: "Tests/ClassicShareFSTests"
         ),
     ]
 )

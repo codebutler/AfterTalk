@@ -1,0 +1,614 @@
+// AFPCommands.swift
+// ClassicShareFS
+//
+// AFP command codes and command builders for AFP 2.1/2.2
+// Focused on Classic Mac OS (System 7/8/9) Personal File Sharing compatibility
+
+import Foundation
+import Utilities
+
+// MARK: - AFP Command Codes
+
+/// AFP command codes (subset for AFP 2.1/2.2)
+enum AFPCommand: UInt8 {
+    // Session Commands
+    case login = 18
+    case loginCont = 19
+    case logout = 20
+    case getServerParams = 16
+    case getServerInfo = 15
+    case changePassword = 36
+
+    // Volume Commands
+    case openVol = 24
+    case closeVol = 2
+    case getVolParams = 17
+    case setVolParams = 32
+
+    // Directory Commands
+    case openDir = 25
+    case closeDir = 3
+    case enumerate = 9
+    case createDir = 6
+    case getFileDirParams = 34
+    case setFileDirParams = 35
+    case setDirParams = 29
+
+    // File Commands
+    case createFile = 7
+    case delete = 8
+    case rename = 28
+    case moveAndRename = 23
+    case copyFile = 5
+    case setFileParams = 30
+
+    // Fork Commands
+    case openFork = 26
+    case closeFork = 4
+    case read = 27
+    case write = 33
+    case flushFork = 11
+    case getForkParams = 14
+    case setForkParams = 31
+
+    // Misc Commands
+    case byteRangeLock = 1
+    case flush = 10
+    case mapID = 21
+    case mapName = 22
+}
+
+// MARK: - AFP Command Builder
+
+/// Builds AFP command packets for AFP 2.1/2.2
+struct AFPCommandBuilder {
+    private var data: Data
+
+    /// Create builder with automatic padding byte after command code.
+    /// Use this for commands that have a Pad byte after CommandCode, such as:
+    /// FPRead, FPCloseFork, FPFlushFork, FPCloseVol, FPCloseDir, FPDelete,
+    /// FPRename, FPCreateDir, FPEnumerate, FPGetFileDirParams, FPOpenVol,
+    /// FPGetVolParams, FPLogout, FPGetSrvrParams, FPLoginCont
+    init(command: AFPCommand) {
+        data = Data(capacity: 256)
+        data.append(command.rawValue)
+        data.append(0x00)  // Padding byte
+    }
+
+    /// Create builder WITHOUT automatic padding (command code only).
+    /// Use this for commands that have a Flag/Flags byte immediately after CommandCode:
+    /// FPLogin, FPWrite, FPByteRangeLock, FPOpenFork, FPCreateFile
+    init(commandRaw: AFPCommand) {
+        data = Data(capacity: 256)
+        data.append(commandRaw.rawValue)
+    }
+
+    // MARK: - Writing Primitives
+
+    mutating func writeUInt8(_ value: UInt8) {
+        data.append(value)
+    }
+
+    mutating func writeInt8(_ value: Int8) {
+        data.append(UInt8(bitPattern: value))
+    }
+
+    mutating func writeUInt16(_ value: UInt16) {
+        data.append(contentsOf: value.bigEndianBytes)
+    }
+
+    mutating func writeInt16(_ value: Int16) {
+        writeUInt16(UInt16(bitPattern: value))
+    }
+
+    mutating func writeUInt32(_ value: UInt32) {
+        data.append(contentsOf: value.bigEndianBytes)
+    }
+
+    mutating func writeInt32(_ value: Int32) {
+        writeUInt32(UInt32(bitPattern: value))
+    }
+
+    mutating func writeData(_ bytes: Data) {
+        data.append(bytes)
+    }
+
+    mutating func writeBytes(_ bytes: [UInt8]) {
+        data.append(contentsOf: bytes)
+    }
+
+    // MARK: - AFP String Types
+
+    /// Write a Pascal-style string (length byte + string)
+    /// Uses MacRoman encoding for Classic Mac OS compatibility
+    mutating func writePascalString(_ string: String) {
+        let encoded = MacRomanCodec.encodeWithReplacement(string)
+        let length = min(encoded.count, 255)
+        writeUInt8(UInt8(length))
+        data.append(encoded.prefix(length))
+    }
+
+    /// Write a short name (up to 31 chars, MacRoman)
+    /// This is the HFS filename limit
+    mutating func writeShortName(_ name: String) {
+        // Handle empty pathname specially - don't sanitize (which would convert to "Untitled")
+        if name.isEmpty {
+            writeUInt8(0)  // Empty string: just length byte 0
+            return
+        }
+        let sanitized = name.asMacFilename(forHFSPlus: false)
+        let encoded = MacRomanCodec.encodeWithReplacement(sanitized)
+        let length = min(encoded.count, 31)
+        writeUInt8(UInt8(length))
+        data.append(encoded.prefix(length))
+    }
+
+    /// Write an AFP pathname (type byte + name)
+    mutating func writePathname(_ path: String, type: PathnameType = .shortName) {
+        writeUInt8(type.rawValue)
+
+        switch type {
+        case .shortName:
+            writeShortName(path)
+        case .longName:
+            // Long name: up to 255 chars, MacRoman
+            writePascalString(path)
+        case .utf8Name:
+            // Not used for AFP 2.x, but included for completeness
+            writePascalString(path)
+        }
+    }
+
+    /// Write a fixed-length password (8 bytes, null-padded)
+    mutating func writePassword(_ password: String) {
+        var passBytes = Array(password.prefix(8).utf8)
+        while passBytes.count < 8 {
+            passBytes.append(0)
+        }
+        writeBytes(passBytes)
+    }
+
+    // MARK: - Padding
+
+    mutating func pad(to boundary: Int) {
+        let remainder = data.count % boundary
+        if remainder != 0 {
+            let padding = boundary - remainder
+            for _ in 0..<padding {
+                data.append(0)
+            }
+        }
+    }
+
+    mutating func padToEven() {
+        if data.count % 2 != 0 {
+            data.append(0)
+        }
+    }
+
+    // MARK: - Build
+
+    func build() -> Data {
+        return data
+    }
+
+    var count: Int {
+        return data.count
+    }
+}
+
+// MARK: - Pre-built Commands for AFP 2.1/2.2
+
+extension AFPCommandBuilder {
+
+    // MARK: - Session Commands
+
+    /// FPLogin - Guest login (No User Authent)
+    static func loginGuest(afpVersion: String = "AFP2.2") -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .login)
+        cmd.writePascalString(afpVersion)
+        cmd.writePascalString("No User Authent")
+        return cmd.build()
+    }
+
+    /// FPLogin - Cleartext password login (Stage 1)
+    static func loginCleartext(afpVersion: String = "AFP2.2",
+                                uamName: String = "Cleartxt Passwrd",
+                                username: String,
+                                password: String) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .login)
+        cmd.writePascalString(afpVersion)
+        cmd.writePascalString(uamName)
+        cmd.writePascalString(username)
+        cmd.padToEven()
+        cmd.writePassword(password)
+        return cmd.build()
+    }
+
+    /// FPLogin - Randnum Exchange login (Stage 1: send username)
+    static func loginRandNumStage1(afpVersion: String = "AFP2.2",
+                                    uamName: String = "Randnum Exchange",
+                                    username: String) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .login)
+        cmd.writePascalString(afpVersion)
+        cmd.writePascalString(uamName)
+        cmd.writePascalString(username)
+        return cmd.build()
+    }
+
+    /// FPLoginCont - Randnum Exchange login (Stage 2: send encrypted response)
+    static func loginRandNumStage2(encryptedChallenge: Data, contID: UInt16 = 0) -> Data {
+        var cmd = AFPCommandBuilder(command: .loginCont)
+        // ID field (2 bytes) - continuation ID, typically 0 for Randnum Exchange
+        cmd.writeUInt16(contID)
+        cmd.writeData(encryptedChallenge)
+        return cmd.build()
+    }
+
+    /// FPLogout
+    static func logout() -> Data {
+        let cmd = AFPCommandBuilder(command: .logout)
+        return cmd.build()
+    }
+
+    /// FPGetSrvrParms - Get list of volumes
+    static func getServerParams() -> Data {
+        let cmd = AFPCommandBuilder(command: .getServerParams)
+        return cmd.build()
+    }
+
+    // MARK: - Volume Commands
+
+    /// FPOpenVol - Open a volume
+    /// Note: VolumeName is a Pascal string, NOT an AFP pathname (no type byte)
+    static func openVolume(name: String, bitmap: VolumeBitmap = .basic, password: String? = nil) -> Data {
+        var cmd = AFPCommandBuilder(command: .openVol)
+        cmd.writeUInt16(bitmap.rawValue)
+        cmd.writePascalString(name)  // Just Pascal string, no pathname type byte
+
+        if let password = password {
+            cmd.padToEven()
+            cmd.writePassword(password)
+        }
+
+        return cmd.build()
+    }
+
+    /// FPCloseVol - Close a volume
+    static func closeVolume(volumeID: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .closeVol)
+        cmd.writeUInt16(volumeID)
+        return cmd.build()
+    }
+
+    /// FPGetVolParms - Get volume parameters
+    static func getVolumeParams(volumeID: UInt16, bitmap: VolumeBitmap = .full) -> Data {
+        var cmd = AFPCommandBuilder(command: .getVolParams)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt16(bitmap.rawValue)
+        return cmd.build()
+    }
+
+    // MARK: - Directory Commands
+
+    /// FPEnumerate - List directory contents
+    static func enumerate(volumeID: UInt16,
+                          directoryID: UInt32,
+                          fileBitmap: FileBitmap,
+                          directoryBitmap: FileBitmap,
+                          reqCount: UInt16 = 100,
+                          startIndex: UInt16 = 1,
+                          path: String = "") -> Data {
+        var cmd = AFPCommandBuilder(command: .enumerate)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(fileBitmap.rawValue)
+        cmd.writeUInt16(directoryBitmap.rawValue)
+        cmd.writeUInt16(reqCount)
+        cmd.writeUInt16(startIndex)
+        cmd.writeUInt16(4096)  // MaxReplySize - use conservative value for older servers
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    /// FPGetFileDirParms - Get file or directory parameters
+    static func getFileDirParams(volumeID: UInt16,
+                                  directoryID: UInt32,
+                                  fileBitmap: FileBitmap,
+                                  directoryBitmap: FileBitmap,
+                                  path: String) -> Data {
+        var cmd = AFPCommandBuilder(command: .getFileDirParams)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(fileBitmap.rawValue)
+        cmd.writeUInt16(directoryBitmap.rawValue)
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    /// FPCreateDir - Create a directory
+    static func createDirectory(volumeID: UInt16,
+                                 directoryID: UInt32,
+                                 name: String) -> Data {
+        var cmd = AFPCommandBuilder(command: .createDir)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writePathname(name, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    // MARK: - File Commands
+
+    /// FPCreateFile - Create a new file
+    /// Note: FPCreateFile has Flag byte immediately after command (no padding)
+    static func createFile(volumeID: UInt16,
+                           directoryID: UInt32,
+                           name: String,
+                           softCreate: Bool = true) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .createFile)
+        cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Flag: 0x00=soft create, 0x80=hard create
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        // Use longName (type 2) for better compatibility with Classic Mac OS
+        cmd.writePathname(name, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    /// FPDelete - Delete a file or empty directory
+    static func delete(volumeID: UInt16,
+                       directoryID: UInt32,
+                       path: String) -> Data {
+        var cmd = AFPCommandBuilder(command: .delete)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    /// FPRename - Rename a file or directory
+    static func rename(volumeID: UInt16,
+                       directoryID: UInt32,
+                       oldPath: String,
+                       newName: String) -> Data {
+        var cmd = AFPCommandBuilder(command: .rename)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writePathname(oldPath, type: .longName)
+        cmd.writePathname(newName, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    /// FPSetFileDirParms - Set file or directory parameters (e.g., FinderInfo)
+    static func setFileDirParams(volumeID: UInt16,
+                                  directoryID: UInt32,
+                                  path: String,
+                                  bitmap: FileBitmap,
+                                  finderInfo: Data) -> Data {
+        var cmd = AFPCommandBuilder(command: .setFileDirParams)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(bitmap.rawValue)
+        cmd.writePathname(path, type: .longName)
+        cmd.padToEven()
+        if bitmap.contains(.finderInfo) {
+            cmd.writeData(finderInfo)
+        }
+        return cmd.build()
+    }
+
+    // MARK: - Fork Commands
+
+    /// FPOpenFork - Open a file fork for reading/writing
+    /// Note: FPOpenFork has Flag byte immediately after command (no padding)
+    static func openFork(volumeID: UInt16,
+                          directoryID: UInt32,
+                          path: String,
+                          resourceFork: Bool = false,
+                          accessMode: ForkAccessMode) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .openFork)
+
+        var flags: UInt8 = 0
+        if resourceFork {
+            flags |= 0x80  // Flag: 0x80 = resource fork, 0x00 = data fork
+        }
+        cmd.writeUInt8(flags)
+
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+
+        // Bitmap for fork parameters to return (0 = no extra params needed)
+        // We already get file length from getFileDirParams
+        let forkBitmap: UInt16 = 0x0000
+        cmd.writeUInt16(forkBitmap)
+
+        cmd.writeUInt16(accessMode.rawValue)
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
+        return cmd.build()
+    }
+
+    /// FPCloseFork - Close an open fork
+    static func closeFork(forkRefNum: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .closeFork)
+        cmd.writeUInt16(forkRefNum)
+        return cmd.build()
+    }
+
+    /// FPRead - Read from a fork (32-bit offset/length for AFP 2.x)
+    static func read(forkRefNum: UInt16,
+                     offset: Int32,
+                     length: Int32,
+                     newLineMask: UInt8 = 0,
+                     newLineChar: UInt8 = 0) -> Data {
+        var cmd = AFPCommandBuilder(command: .read)
+        cmd.writeUInt16(forkRefNum)
+        cmd.writeInt32(offset)
+        cmd.writeInt32(length)
+        cmd.writeUInt8(newLineMask)
+        cmd.writeUInt8(newLineChar)
+        return cmd.build()
+    }
+
+    /// FPWrite - Write to a fork (32-bit offset/length for AFP 2.x)
+    /// Note: The actual data is sent via DSI Write, not in this command
+    /// Note: FPWrite has Flag byte immediately after command (no padding)
+    static func write(forkRefNum: UInt16,
+                      offset: Int32,
+                      length: Int32,
+                      flag: UInt8 = 0) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .write)
+        cmd.writeUInt8(flag)  // Flag: 0x80 = offset relative to end of fork
+        cmd.writeUInt16(forkRefNum)
+        cmd.writeInt32(offset)
+        cmd.writeInt32(length)
+        return cmd.build()
+    }
+
+    /// FPFlushFork - Flush fork to disk
+    static func flushFork(forkRefNum: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .flushFork)
+        cmd.writeUInt16(forkRefNum)
+        return cmd.build()
+    }
+
+    // MARK: - Byte Range Lock
+
+    /// FPByteRangeLock - Lock a range of bytes in a fork
+    /// Note: FPByteRangeLock has Flags byte immediately after command (no padding)
+    static func byteRangeLock(forkRefNum: UInt16,
+                               offset: Int32,
+                               length: Int32,
+                               flags: UInt8 = 0) -> Data {
+        // Flags: 0x01 = start from end, 0x80 = unlock
+        var cmd = AFPCommandBuilder(commandRaw: .byteRangeLock)
+        cmd.writeUInt8(flags)
+        cmd.writeUInt16(forkRefNum)
+        cmd.writeInt32(offset)
+        cmd.writeInt32(length)
+        return cmd.build()
+    }
+}
+
+// MARK: - Response Parsers
+
+extension AFPCommandBuilder {
+
+    /// Parse FPGetSrvrParms response - returns list of volume names
+    static func parseServerParams(data: Data) throws -> (serverTime: Date, volumes: [(name: String, hasPassword: Bool)]) {
+        var reader = DataReader(data: data)
+
+        let serverTime = Date(afpTimestamp: try reader.readUInt32())
+        let volumeCount = try reader.readUInt8()
+
+        var volumes: [(name: String, hasPassword: Bool)] = []
+        for _ in 0..<volumeCount {
+            let flags = try reader.readUInt8()
+            let hasPassword = (flags & 0x01) != 0
+            let name = try reader.readMacRomanPascalString()
+            volumes.append((name: name, hasPassword: hasPassword))
+        }
+
+        return (serverTime: serverTime, volumes: volumes)
+    }
+
+    /// Parse FPOpenVol response - returns volume ID and parameters
+    static func parseOpenVolume(data: Data, bitmap: VolumeBitmap) throws -> AFPVolumeInfo {
+        var reader = DataReader(data: data)
+        var info = AFPVolumeInfo()
+
+        // Position after bitmap for offset calculations
+        let paramsStart = 2
+
+        let returnedBitmap = VolumeBitmap(rawValue: try reader.readUInt16())
+
+        // Read fixed fields in bit order
+        if returnedBitmap.contains(.attributes) {
+            info.attributes = AFPVolumeInfo.VolumeAttributes(rawValue: try reader.readUInt16())
+        }
+        if returnedBitmap.contains(.signature) {
+            info.signature = try reader.readUInt16()
+        }
+        if returnedBitmap.contains(.creationDate) {
+            info.creationDate = Date(afpTimestamp: try reader.readUInt32())
+        }
+        if returnedBitmap.contains(.modificationDate) {
+            info.modificationDate = Date(afpTimestamp: try reader.readUInt32())
+        }
+        if returnedBitmap.contains(.backupDate) {
+            info.backupDate = Date(afpTimestamp: try reader.readUInt32())
+        }
+        if returnedBitmap.contains(.volumeID) {
+            info.volumeID = try reader.readUInt16()
+        }
+        if returnedBitmap.contains(.bytesFree) {
+            info.freeBytes = UInt64(try reader.readUInt32())
+        }
+        if returnedBitmap.contains(.bytesTotal) {
+            info.totalBytes = UInt64(try reader.readUInt32())
+        }
+        if returnedBitmap.contains(.blockSize) {
+            info.blockSize = try reader.readUInt32()
+        }
+
+        // Variable-length field: name offset followed by actual data
+        var nameOffset: UInt16 = 0
+        if returnedBitmap.contains(.name) {
+            nameOffset = try reader.readUInt16()
+        }
+
+        // Now read the name at offset position or current position
+        if returnedBitmap.contains(.name) {
+            if nameOffset > 0 && nameOffset != 0xFFFF {
+                // Use offset relative to params start
+                try reader.seek(to: paramsStart + Int(nameOffset))
+            }
+            // If offset is 0 or 0xFFFF, name is at current position (after fixed fields)
+            info.name = try reader.readMacRomanPascalString()
+        }
+
+        return info
+    }
+
+    /// Parse FPOpenFork response - returns fork reference number
+    static func parseOpenFork(data: Data) throws -> (forkRefNum: UInt16, forkLength: Int64) {
+        var reader = DataReader(data: data)
+
+        let bitmap = try reader.readUInt16()
+        let forkRefNum = try reader.readUInt16()
+
+        // Data fork length if requested and available
+        var forkLength: Int64 = 0
+        if bitmap & 0x0001 != 0 && reader.remaining >= 4 {
+            forkLength = Int64(try reader.readUInt32())
+        }
+
+        return (forkRefNum: forkRefNum, forkLength: forkLength)
+    }
+}

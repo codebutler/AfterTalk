@@ -1,0 +1,634 @@
+// AFPVolume.swift
+// ClassicShareFS
+//
+// FSKit volume implementation for AFP 2.1/2.2 volumes
+
+import Foundation
+@preconcurrency import FSKit
+import os.log
+import AFPProtocol
+import Utilities
+
+/// FSKit volume implementation for an AFP volume
+final class AFPVolume: FSVolume, @unchecked Sendable {
+    private let logger = Logger(subsystem: "com.classicshare.fs", category: "Volume")
+
+    // AFP connection
+    let client: AFPClient
+    let afpVolumeID: UInt16
+    let afpVolumeName: String
+
+    // Item cache
+    private var itemCache = AFPItemCache()
+
+    // Root item (cached after activation)
+    private var rootItem: AFPItem?
+
+    // Open fork tracking (item nodeID -> fork ref num)
+    private var openForks: [UInt32: UInt16] = [:]
+
+    // Root directory ID (always 2 in AFP)
+    private static let rootDirectoryID: UInt32 = 2
+
+    init(volumeID: FSVolume.Identifier, volumeName: FSFileName, client: AFPClient, afpVolumeID: UInt16) {
+        self.client = client
+        self.afpVolumeID = afpVolumeID
+        self.afpVolumeName = volumeName.string ?? "AFP Volume"
+
+        super.init(volumeID: volumeID, volumeName: volumeName)
+    }
+}
+
+// MARK: - FSVolume.PathConfOperations
+
+extension AFPVolume: FSVolume.PathConfOperations {
+    var maximumLinkCount: Int {
+        return 1  // No hard links in Classic Mac OS
+    }
+
+    var maximumNameLength: Int {
+        return 31  // HFS filename limit
+    }
+
+    var restrictsOwnershipChanges: Bool {
+        return true  // Classic Mac OS doesn't have Unix ownership
+    }
+
+    var truncatesLongNames: Bool {
+        return false  // We reject names that are too long
+    }
+}
+
+// MARK: - FSVolume.Operations
+
+extension AFPVolume: FSVolume.Operations {
+
+    var supportedVolumeCapabilities: FSVolume.SupportedCapabilities {
+        let caps = FSVolume.SupportedCapabilities()
+        caps.supportsHardLinks = false
+        caps.supportsSymbolicLinks = false  // Classic Mac OS doesn't have symlinks
+        caps.supportsPersistentObjectIDs = true
+        caps.supportsHiddenFiles = true
+        caps.supports64BitObjectIDs = false  // AFP 2.x uses 32-bit node IDs
+        return caps
+    }
+
+    var volumeStatistics: FSStatFSResult {
+        let stats = FSStatFSResult(fileSystemTypeName: "afp")
+        stats.blockSize = 4096
+        stats.ioSize = 4096
+        // Note: We could fetch actual volume stats from AFP FPGetVolParms
+        // For now, report reasonable defaults
+        stats.totalBlocks = 1000000
+        stats.freeBlocks = 500000
+        stats.availableBlocks = 500000
+        return stats
+    }
+
+    func activate(options: FSTaskOptions, replyHandler reply: @escaping (FSItem?, Error?) -> Void) {
+        logger.info("Activating volume '\(self.afpVolumeName)'")
+
+        // Create and cache root item
+        let root = AFPItem.rootItem(volumeID: afpVolumeID)
+        itemCache.cache(root)
+        rootItem = root
+
+        reply(root, nil)
+    }
+
+    func deactivate(options: FSDeactivateOptions, replyHandler reply: @escaping (Error?) -> Void) {
+        logger.info("Deactivating volume '\(self.afpVolumeName)'")
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(nil)
+                return
+            }
+            // Close all open forks
+            for (_, forkRef) in self.openForks {
+                try? await self.client.closeFork(forkRef)
+            }
+            self.openForks.removeAll()
+
+            // Close volume
+            try? await self.client.closeVolume(self.afpVolumeID)
+
+            // Disconnect
+            await self.client.disconnect()
+
+            // Clear cache
+            self.itemCache.clear()
+            self.rootItem = nil
+
+            sendableReply(nil)
+        }
+    }
+
+    func mount(options: FSTaskOptions, replyHandler reply: @escaping (Error?) -> Void) {
+        logger.info("Mounting volume '\(self.afpVolumeName)'")
+        reply(nil)
+    }
+
+    func unmount(replyHandler reply: @escaping () -> Void) {
+        logger.info("Unmounting volume '\(self.afpVolumeName)'")
+        reply()
+    }
+
+    func synchronize(flags: FSSyncFlags, replyHandler reply: @escaping (Error?) -> Void) {
+        // AFP doesn't have a volume-level sync
+        reply(nil)
+    }
+
+    func getAttributes(_ request: FSItem.GetAttributesRequest, of item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, Error?) -> Void) {
+        guard let afpItem = item as? AFPItem else {
+            reply(nil, POSIXError(.EINVAL))
+            return
+        }
+
+        reply(afpItem.buildAttributes(), nil)
+    }
+
+    func setAttributes(_ request: FSItem.SetAttributesRequest, on item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, Error?) -> Void) {
+        guard let afpItem = item as? AFPItem else {
+            reply(nil, POSIXError(.EINVAL))
+            return
+        }
+
+        // AFP 2.x has limited attribute support
+        // For now, just return the current attributes (read-only volume behavior)
+        reply(afpItem.buildAttributes(), nil)
+    }
+
+    func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+        guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
+            reply(nil, nil, POSIXError(.ENOTDIR))
+            return
+        }
+
+        let nameString = name.string ?? ""
+
+        // Check cache first
+        if let cached = itemCache.get(parentID: afpDir.nodeID, name: nameString) {
+            reply(cached, name, nil)
+            return
+        }
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(nil, nil, POSIXError(.EIO))
+                return
+            }
+            do {
+                let info = try await self.client.getFileDirParams(
+                    volumeID: self.afpVolumeID,
+                    directoryID: afpDir.nodeID,
+                    path: nameString
+                )
+
+                let item = AFPItem(info: info, volumeID: self.afpVolumeID)
+                self.itemCache.cache(item)
+                sendableReply(item, name, nil)
+            } catch let error as AFPError {
+                if error.isNotFound {
+                    sendableReply(nil, nil, POSIXError(.ENOENT))
+                } else {
+                    sendableReply(nil, nil, error)
+                }
+            } catch {
+                sendableReply(nil, nil, error)
+            }
+        }
+    }
+
+    func reclaimItem(_ item: FSItem, replyHandler reply: @escaping (Error?) -> Void) {
+        if let afpItem = item as? AFPItem {
+            // Close any open fork for this item
+            if let forkRef = openForks.removeValue(forKey: afpItem.nodeID) {
+                Task.detached { [weak self] in
+                    try? await self?.client.closeFork(forkRef)
+                }
+            }
+            itemCache.remove(nodeID: afpItem.nodeID)
+        }
+        reply(nil)
+    }
+
+    func readSymbolicLink(_ item: FSItem, replyHandler reply: @escaping (FSFileName?, Error?) -> Void) {
+        // Classic Mac OS doesn't have symlinks
+        reply(nil, POSIXError(.ENOTSUP))
+    }
+
+    func createItem(named name: FSFileName, type: FSItem.ItemType, inDirectory directory: FSItem, attributes: FSItem.SetAttributesRequest, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+        guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
+            reply(nil, nil, POSIXError(.ENOTDIR))
+            return
+        }
+
+        let nameString = name.string ?? ""
+        let isDir = (type == .directory)
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSItem?, FSFileName?, Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(nil, nil, POSIXError(.EIO))
+                return
+            }
+            do {
+                if isDir {
+                    let _ = try await self.client.createDirectory(
+                        volumeID: self.afpVolumeID,
+                        directoryID: afpDir.nodeID,
+                        name: nameString
+                    )
+                    // Fetch the created directory's info
+                    let info = try await self.client.getFileDirParams(
+                        volumeID: self.afpVolumeID,
+                        directoryID: afpDir.nodeID,
+                        path: nameString
+                    )
+                    let item = AFPItem(info: info, volumeID: self.afpVolumeID)
+                    self.itemCache.cache(item)
+                    sendableReply(item, name, nil)
+                } else {
+                    try await self.client.createFile(
+                        volumeID: self.afpVolumeID,
+                        directoryID: afpDir.nodeID,
+                        name: nameString
+                    )
+                    // Fetch the created file's info
+                    let info = try await self.client.getFileDirParams(
+                        volumeID: self.afpVolumeID,
+                        directoryID: afpDir.nodeID,
+                        path: nameString
+                    )
+                    let item = AFPItem(info: info, volumeID: self.afpVolumeID)
+                    self.itemCache.cache(item)
+                    sendableReply(item, name, nil)
+                }
+            } catch {
+                sendableReply(nil, nil, error)
+            }
+        }
+    }
+
+    func createSymbolicLink(named name: FSFileName, inDirectory directory: FSItem, attributes: FSItem.SetAttributesRequest, linkContents: FSFileName, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+        // Classic Mac OS doesn't have symlinks
+        reply(nil, nil, POSIXError(.ENOTSUP))
+    }
+
+    func createLink(to item: FSItem, named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSFileName?, Error?) -> Void) {
+        // Classic Mac OS doesn't have hard links
+        reply(nil, POSIXError(.ENOTSUP))
+    }
+
+    func removeItem(_ item: FSItem, named name: FSFileName, fromDirectory directory: FSItem, replyHandler reply: @escaping (Error?) -> Void) {
+        guard let afpItem = item as? AFPItem,
+              let afpDir = directory as? AFPItem else {
+            reply(POSIXError(.EINVAL))
+            return
+        }
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(POSIXError(.EIO))
+                return
+            }
+            do {
+                try await self.client.delete(
+                    volumeID: self.afpVolumeID,
+                    directoryID: afpDir.nodeID,
+                    path: afpItem.name
+                )
+                self.itemCache.remove(nodeID: afpItem.nodeID)
+                sendableReply(nil)
+            } catch {
+                sendableReply(error)
+            }
+        }
+    }
+
+    func renameItem(_ item: FSItem, inDirectory sourceDirectory: FSItem, named sourceName: FSFileName, to destinationName: FSFileName, inDirectory destinationDirectory: FSItem, overItem: FSItem?, replyHandler reply: @escaping (FSFileName?, Error?) -> Void) {
+        guard let afpItem = item as? AFPItem,
+              let srcDir = sourceDirectory as? AFPItem,
+              let dstDir = destinationDirectory as? AFPItem else {
+            reply(nil, POSIXError(.EINVAL))
+            return
+        }
+
+        // AFP 2.x FPRename only supports same-directory renames
+        guard srcDir.nodeID == dstDir.nodeID else {
+            reply(nil, POSIXError(.EXDEV))  // Cross-device link not supported
+            return
+        }
+
+        // Extract primitive values before entering async context
+        let newName = destinationName.string ?? ""
+        let srcDirID = srcDir.nodeID
+        let dstDirID = dstDir.nodeID
+        let itemName = afpItem.name
+        let itemNodeID = afpItem.nodeID
+        let overItemInfo: (name: String, nodeID: UInt32)? = (overItem as? AFPItem).map { ($0.name, $0.nodeID) }
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSFileName?, Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(nil, POSIXError(.EIO))
+                return
+            }
+            do {
+                // If there's an item to overwrite, delete it first
+                if let overItemInfo = overItemInfo {
+                    try await self.client.delete(
+                        volumeID: self.afpVolumeID,
+                        directoryID: dstDirID,
+                        path: overItemInfo.name
+                    )
+                    self.itemCache.remove(nodeID: overItemInfo.nodeID)
+                }
+
+                // Perform the rename
+                try await self.client.rename(
+                    volumeID: self.afpVolumeID,
+                    directoryID: srcDirID,
+                    oldPath: itemName,
+                    newName: newName
+                )
+
+                // Update cache
+                self.itemCache.remove(nodeID: itemNodeID)
+
+                sendableReply(FSFileName(string: newName), nil)
+            } catch {
+                sendableReply(nil, error)
+            }
+        }
+    }
+
+    func enumerateDirectory(_ directory: FSItem, startingAt cookie: FSDirectoryCookie, verifier: FSDirectoryVerifier, attributes: FSItem.GetAttributesRequest?, packer: FSDirectoryEntryPacker, replyHandler reply: @escaping (FSDirectoryVerifier, Error?) -> Void) {
+        guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
+            reply(verifier, POSIXError(.ENOTDIR))
+            return
+        }
+
+        // Extract primitive values before entering async context
+        let dirNodeID = afpDir.nodeID
+        let parentDirID = afpDir.parentDirectoryID
+        let cookieValue = cookie.rawValue
+        let verifierValue = verifier.rawValue
+        let isInitial = (cookie == .initial)
+        let wantsAttributes = (attributes != nil)
+
+        // Use nonisolated(unsafe) to capture the packer (FSKit guarantees single-threaded access)
+        nonisolated(unsafe) let unsafePacker = packer
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSDirectoryVerifier, Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(FSDirectoryVerifier(rawValue: verifierValue), POSIXError(.EIO))
+                return
+            }
+            do {
+                // AFP enumerate uses 1-based indexing
+                let startIndex = UInt16(truncatingIfNeeded: cookieValue) + 1
+
+                let items = try await self.client.enumerate(
+                    volumeID: self.afpVolumeID,
+                    directoryID: dirNodeID,
+                    startIndex: startIndex
+                )
+
+                // If no attributes requested, pack "." and ".." first (only for initial enumeration)
+                if !wantsAttributes && isInitial {
+                    // Pack "." entry
+                    let dotID = FSItem.Identifier(rawValue: UInt64(dirNodeID)) ?? .rootDirectory
+                    _ = unsafePacker.packEntry(
+                        name: FSFileName(string: "."),
+                        itemType: .directory,
+                        itemID: dotID,
+                        nextCookie: FSDirectoryCookie(rawValue: 0),
+                        attributes: nil
+                    )
+
+                    // Pack ".." entry
+                    let dotDotID = FSItem.Identifier(rawValue: UInt64(parentDirID)) ?? .parentOfRoot
+                    _ = unsafePacker.packEntry(
+                        name: FSFileName(string: ".."),
+                        itemType: .directory,
+                        itemID: dotDotID,
+                        nextCookie: FSDirectoryCookie(rawValue: 0),
+                        attributes: nil
+                    )
+                }
+
+                for (offset, info) in items.enumerated() {
+                    let item = AFPItem(info: info, volumeID: self.afpVolumeID)
+                    self.itemCache.cache(item)
+
+                    let name = FSFileName(string: info.name)
+                    let nextCookie = FSDirectoryCookie(rawValue: UInt64(startIndex) + UInt64(offset))
+                    let itemAttrs = wantsAttributes ? item.buildAttributes() : nil
+
+                    let shouldContinue = unsafePacker.packEntry(
+                        name: name,
+                        itemType: item.itemType,
+                        itemID: item.itemIdentifier,
+                        nextCookie: nextCookie,
+                        attributes: itemAttrs
+                    )
+
+                    if !shouldContinue {
+                        break
+                    }
+                }
+
+                // Use a simple verifier (just use 1 - we don't track directory version)
+                sendableReply(FSDirectoryVerifier(rawValue: 1), nil)
+            } catch {
+                sendableReply(FSDirectoryVerifier(rawValue: verifierValue), error)
+            }
+        }
+    }
+}
+
+// MARK: - FSVolume.OpenCloseOperations
+
+extension AFPVolume: FSVolume.OpenCloseOperations {
+
+    func openItem(_ item: FSItem, modes: FSVolume.OpenModes, replyHandler reply: @escaping (Error?) -> Void) {
+        guard let afpItem = item as? AFPItem, !afpItem.isDirectory else {
+            reply(POSIXError(.EISDIR))
+            return
+        }
+
+        // Determine access mode
+        let accessMode: ForkAccessMode = modes.contains(.write) ? .readWrite : .readOnly
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(POSIXError(.EIO))
+                return
+            }
+            do {
+                let forkRefNum = try await self.client.openFork(
+                    volumeID: self.afpVolumeID,
+                    directoryID: afpItem.parentDirectoryID,
+                    path: afpItem.name,
+                    resourceFork: false,
+                    accessMode: accessMode
+                )
+
+                // Track the open fork
+                self.openForks[afpItem.nodeID] = forkRefNum
+                afpItem.openModes = modes
+
+                sendableReply(nil)
+            } catch {
+                sendableReply(error)
+            }
+        }
+    }
+
+    func closeItem(_ item: FSItem, modes keepingModes: FSVolume.OpenModes, replyHandler reply: @escaping (Error?) -> Void) {
+        guard let afpItem = item as? AFPItem else {
+            reply(POSIXError(.EINVAL))
+            return
+        }
+
+        // If we're closing completely (no modes to keep)
+        if keepingModes.isEmpty {
+            if let forkRef = openForks.removeValue(forKey: afpItem.nodeID) {
+                let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
+                Task.detached { [weak self] in
+                    do {
+                        try await self?.client.closeFork(forkRef)
+                        afpItem.openModes = []
+                        sendableReply(nil)
+                    } catch {
+                        sendableReply(error)
+                    }
+                }
+            } else {
+                reply(nil)
+            }
+        } else {
+            // Partial close - just update the modes we're keeping
+            afpItem.openModes = keepingModes
+            reply(nil)
+        }
+    }
+}
+
+// MARK: - FSVolume.ReadWriteOperations
+
+extension AFPVolume: FSVolume.ReadWriteOperations {
+
+    func read(from item: FSItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, Error?) -> Void) {
+        guard let afpItem = item as? AFPItem else {
+            reply(0, POSIXError(.EINVAL))
+            return
+        }
+
+        guard let forkRef = openForks[afpItem.nodeID] else {
+            reply(0, POSIXError(.EBADF))
+            return
+        }
+
+        // Check for overflow (AFP 2.x uses 32-bit offsets)
+        guard offset <= Int32.max, length <= Int32.max else {
+            reply(0, POSIXError(.EOVERFLOW))
+            return
+        }
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(0, POSIXError(.EIO))
+                return
+            }
+            do {
+                let data = try await self.client.read(
+                    forkRefNum: forkRef,
+                    offset: Int32(offset),
+                    length: Int32(length)
+                )
+
+                // Copy data into the buffer
+                let bytesRead = min(data.count, buffer.length)
+                if bytesRead > 0 {
+                    data.withUnsafeBytes { srcPtr in
+                        buffer.withUnsafeMutableBytes { dstPtr in
+                            memcpy(dstPtr.baseAddress, srcPtr.baseAddress, bytesRead)
+                        }
+                    }
+                }
+                sendableReply(bytesRead, nil)
+            } catch let error as AFPError {
+                if case .afpError(let code, _) = error,
+                   AFPResultCode(rawValue: code) == .eofErr {
+                    // EOF is not an error
+                    sendableReply(0, nil)
+                } else {
+                    sendableReply(0, error)
+                }
+            } catch {
+                sendableReply(0, error)
+            }
+        }
+    }
+
+    func write(contents data: Data, to item: FSItem, at offset: Int64, replyHandler reply: @escaping (Int, Error?) -> Void) {
+        guard let afpItem = item as? AFPItem else {
+            reply(0, POSIXError(.EINVAL))
+            return
+        }
+
+        guard let forkRef = openForks[afpItem.nodeID] else {
+            reply(0, POSIXError(.EBADF))
+            return
+        }
+
+        guard afpItem.openModes.contains(.write) else {
+            reply(0, POSIXError(.EBADF))
+            return
+        }
+
+        // Check for overflow
+        guard offset <= Int32.max else {
+            reply(0, POSIXError(.EOVERFLOW))
+            return
+        }
+
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Int, Error?) -> Void).self)
+        Task.detached { [weak self] in
+            guard let self = self else {
+                sendableReply(0, POSIXError(.EIO))
+                return
+            }
+            do {
+                _ = try await self.client.write(
+                    forkRefNum: forkRef,
+                    offset: Int32(offset),
+                    data: data
+                )
+                sendableReply(data.count, nil)
+            } catch {
+                sendableReply(0, error)
+            }
+        }
+    }
+}
+
+// MARK: - Date Extension for timespec
+
+extension Date {
+    var timespec: timespec {
+        let interval = self.timeIntervalSince1970
+        let sec = Int(interval)
+        let nsec = Int((interval - Double(sec)) * 1_000_000_000)
+        return Darwin.timespec(tv_sec: sec, tv_nsec: nsec)
+    }
+}
