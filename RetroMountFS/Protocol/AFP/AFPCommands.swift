@@ -247,13 +247,13 @@ extension AFPCommandBuilder {
 
     /// FPLogout
     static func logout() -> Data {
-        var cmd = AFPCommandBuilder(command: .logout)
+        let cmd = AFPCommandBuilder(command: .logout)
         return cmd.build()
     }
 
     /// FPGetSrvrParms - Get list of volumes
     static func getServerParams() -> Data {
-        var cmd = AFPCommandBuilder(command: .getServerParams)
+        let cmd = AFPCommandBuilder(command: .getServerParams)
         return cmd.build()
     }
 
@@ -307,7 +307,11 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
         cmd.writeUInt16(4096)  // MaxReplySize - use conservative value for older servers
-        cmd.writePathname(path, type: .shortName)  // Use short name for AFP 2.x compatibility
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -322,7 +326,11 @@ extension AFPCommandBuilder {
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(fileBitmap.rawValue)
         cmd.writeUInt16(directoryBitmap.rawValue)
-        cmd.writePathname(path, type: .shortName)  // Use short name for AFP 2.x
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -333,7 +341,11 @@ extension AFPCommandBuilder {
         var cmd = AFPCommandBuilder(command: .createDir)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: .shortName)
+        cmd.writePathname(name, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -349,7 +361,12 @@ extension AFPCommandBuilder {
         cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Flag: 0x00=soft create, 0x80=hard create
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: .shortName)
+        // Use longName (type 2) for better compatibility with Classic Mac OS
+        cmd.writePathname(name, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -360,7 +377,11 @@ extension AFPCommandBuilder {
         var cmd = AFPCommandBuilder(command: .delete)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: .shortName)
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -372,8 +393,12 @@ extension AFPCommandBuilder {
         var cmd = AFPCommandBuilder(command: .rename)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(oldPath, type: .shortName)
-        cmd.writePathname(newName, type: .shortName)
+        cmd.writePathname(oldPath, type: .longName)
+        cmd.writePathname(newName, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -387,7 +412,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(bitmap.rawValue)
-        cmd.writePathname(path, type: .shortName)
+        cmd.writePathname(path, type: .longName)
         cmd.padToEven()
         if bitmap.contains(.finderInfo) {
             cmd.writeData(finderInfo)
@@ -415,13 +440,17 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
 
-        // Bitmap for fork parameters to return
-        let forkBitmap: UInt16 = 0x0001  // Data fork length
+        // Bitmap for fork parameters to return (0 = no extra params needed)
+        // We already get file length from getFileDirParams
+        let forkBitmap: UInt16 = 0x0000
         cmd.writeUInt16(forkBitmap)
 
         cmd.writeUInt16(accessMode.rawValue)
-        cmd.writePathname(path, type: .shortName)
-
+        cmd.writePathname(path, type: .longName)
+        // AFP 2.x requires even-byte alignment
+        if cmd.count % 2 != 0 {
+            cmd.writeUInt8(0)
+        }
         return cmd.build()
     }
 
@@ -519,7 +548,7 @@ extension AFPCommandBuilder {
 
         let returnedBitmap = VolumeBitmap(rawValue: try reader.readUInt16())
 
-        // Read fixed fields in bit order, but name uses offset mechanism
+        // Read fixed fields in bit order
         if returnedBitmap.contains(.attributes) {
             info.attributes = AFPVolumeInfo.VolumeAttributes(rawValue: try reader.readUInt16())
         }
@@ -535,13 +564,6 @@ extension AFPCommandBuilder {
         if returnedBitmap.contains(.backupDate) {
             info.backupDate = Date(afpTimestamp: try reader.readUInt32())
         }
-
-        // Name offset comes before volumeID in the structure (variable-length field offset)
-        var nameOffset: UInt16 = 0
-        if returnedBitmap.contains(.name) {
-            nameOffset = try reader.readUInt16()
-        }
-
         if returnedBitmap.contains(.volumeID) {
             info.volumeID = try reader.readUInt16()
         }
@@ -555,7 +577,13 @@ extension AFPCommandBuilder {
             info.blockSize = try reader.readUInt32()
         }
 
-        // Now read the name - either at offset position or at current position
+        // Variable-length field: name offset followed by actual data
+        var nameOffset: UInt16 = 0
+        if returnedBitmap.contains(.name) {
+            nameOffset = try reader.readUInt16()
+        }
+
+        // Now read the name at offset position or current position
         if returnedBitmap.contains(.name) {
             if nameOffset > 0 && nameOffset != 0xFFFF {
                 // Use offset relative to params start
@@ -575,9 +603,9 @@ extension AFPCommandBuilder {
         let bitmap = try reader.readUInt16()
         let forkRefNum = try reader.readUInt16()
 
-        // Data fork length if requested
+        // Data fork length if requested and available
         var forkLength: Int64 = 0
-        if bitmap & 0x0001 != 0 {
+        if bitmap & 0x0001 != 0 && reader.remaining >= 4 {
             forkLength = Int64(try reader.readUInt32())
         }
 

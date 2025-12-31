@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		02BC4230E58C121F8436D79B /* MacRomanCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F4F2FEBF8214504C3CF5C86 /* MacRomanCodecTests.swift */; };
+		07002F3E2F04D941002BF72E /* RetroMountFS.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = C8249159152618FF90C530F6 /* RetroMountFS.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		07C721CB2F04C18800067F61 /* Shared.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A152CB1A38FAF27536CEC223 /* Shared.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		07C721CC2F04C18C00067F61 /* Utilities.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7846589F9BE294B3ED8AA11B /* Utilities.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		094E66931867AAD16A6E85E7 /* AFPTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E68C46656963A16BB5BC08D7 /* AFPTypes.swift */; };
 		15CEF17B335AB3B367DF38B3 /* AFPFileSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4471CC752728DE75FE6C43BE /* AFPFileSystem.swift */; };
 		21E51C2ABA5189083BA0D567 /* AFPProtocol.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -38,7 +41,6 @@
 		BFE81C36F2F8BCBEE3963C8C /* AFPVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05AFFE61E3D8EE41AC408D9 /* AFPVolume.swift */; };
 		C21A0D5D55E6B0FB0F491979 /* AFPItemCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 267C5F5A1C224AF0CEEA9B52 /* AFPItemCache.swift */; };
 		D19E53AC41E6E4E198627B57 /* Utilities.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7846589F9BE294B3ED8AA11B /* Utilities.framework */; };
-		D71B1C35E5CC61573B67B509 /* RetroMountFS.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = C8249159152618FF90C530F6 /* RetroMountFS.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		D8D4CF936EB8943394E838F0 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20152C00D590112BB2D29916 /* ConnectView.swift */; };
 		E0CFCA97F87D298A6132C0B3 /* AFPProtocol.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 519FF0604AAE158AE1742719 /* AFPProtocol.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		E8F8670BE5393ECCF7C1AF82 /* DSISession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35F63D1692DDA2688F6A3836 /* DSISession.swift */; };
@@ -49,6 +51,20 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		07002F3F2F04D941002BF72E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B372CEA347BCE9593F60A1C2;
+			remoteInfo = RetroMountFS;
+		};
+		07002F422F04D947002BF72E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B372CEA347BCE9593F60A1C2;
+			remoteInfo = RetroMountFS;
+		};
 		17D9D254E25AD29945A6BD65 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
@@ -69,13 +85,6 @@
 			proxyType = 1;
 			remoteGlobalIDString = 2EBF4435022E86CCF55ED090;
 			remoteInfo = AFPProtocol;
-		};
-		BF2969F229E8548210578017 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = EA020B9439C012107FE6FED3 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = B372CEA347BCE9593F60A1C2;
-			remoteInfo = RetroMountFS;
 		};
 		C1C102DDA97DA45D48A54EA5 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -115,12 +124,25 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		07002F412F04D941002BF72E /* Embed ExtensionKit Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				07002F3E2F04D941002BF72E /* RetroMountFS.appex in Embed ExtensionKit Extensions */,
+			);
+			name = "Embed ExtensionKit Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		123974401D36A7E71CD79B7C /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				07C721CC2F04C18C00067F61 /* Utilities.framework in Embed Frameworks */,
+				07C721CB2F04C18800067F61 /* Shared.framework in Embed Frameworks */,
 				E0CFCA97F87D298A6132C0B3 /* AFPProtocol.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
@@ -136,17 +158,6 @@
 				A68A38B771EE47152309BF4A /* Utilities.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		AAA4822853B2B0927C6D2A3B /* Embed ExtensionKit Extensions */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
-			dstSubfolderSpec = 16;
-			files = (
-				D71B1C35E5CC61573B67B509 /* RetroMountFS.appex in Embed ExtensionKit Extensions */,
-			);
-			name = "Embed ExtensionKit Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -423,14 +434,15 @@
 			buildPhases = (
 				F33B456E6DE62C5C00E9E06D /* Sources */,
 				45E67C6EEFDB556654FF36FC /* Frameworks */,
-				AAA4822853B2B0927C6D2A3B /* Embed ExtensionKit Extensions */,
 				123974401D36A7E71CD79B7C /* Embed Frameworks */,
+				07002F412F04D941002BF72E /* Embed ExtensionKit Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				88F1EC28EA981DC668C7B983 /* PBXTargetDependency */,
-				EA26A1DD30903524432A0C03 /* PBXTargetDependency */,
+				07002F402F04D941002BF72E /* PBXTargetDependency */,
+				07002F432F04D947002BF72E /* PBXTargetDependency */,
 			);
 			name = RetroMount;
 			packageProductDependencies = (
@@ -542,21 +554,10 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1600;
+				LastSwiftUpdateCheck = 2620;
+				LastUpgradeCheck = 2620;
 				TargetAttributes = {
-					01F33A6FC0CC7720D4E4F6C1 = {
-						ProvisioningStyle = Automatic;
-					};
-					2BC76FFA9348504F0D7E6034 = {
-						ProvisioningStyle = Automatic;
-					};
-					2EBF4435022E86CCF55ED090 = {
-						ProvisioningStyle = Automatic;
-					};
 					6E24C5DC3CB44F54CC487E84 = {
-						ProvisioningStyle = Automatic;
-					};
-					A793CF7B55C8A3997C53E738 = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -571,6 +572,9 @@
 			);
 			mainGroup = 097AC2361021D6D59F01CEBF;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				07002F3D2F04D8D3002BF72E /* XCLocalSwiftPackageReference "../RetroMount" */,
+			);
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -656,6 +660,16 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		07002F402F04D941002BF72E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B372CEA347BCE9593F60A1C2 /* RetroMountFS */;
+			targetProxy = 07002F3F2F04D941002BF72E /* PBXContainerItemProxy */;
+		};
+		07002F432F04D947002BF72E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B372CEA347BCE9593F60A1C2 /* RetroMountFS */;
+			targetProxy = 07002F422F04D947002BF72E /* PBXContainerItemProxy */;
+		};
 		38AD2B9D56BB4D13625775B8 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 2BC76FFA9348504F0D7E6034 /* Shared */;
@@ -686,11 +700,6 @@
 			target = 2EBF4435022E86CCF55ED090 /* AFPProtocol */;
 			targetProxy = 17D9D254E25AD29945A6BD65 /* PBXContainerItemProxy */;
 		};
-		EA26A1DD30903524432A0C03 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = B372CEA347BCE9593F60A1C2 /* RetroMountFS */;
-			targetProxy = BF2969F229E8548210578017 /* PBXContainerItemProxy */;
-		};
 		F02640982AA7DB150386DA5B /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = A793CF7B55C8A3997C53E738 /* Utilities */;
@@ -709,11 +718,18 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = RetroMountFS/RetroMountFS.debug.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
-				CODE_SIGN_STYLE = Automatic;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application: ERIC LEOR BUTLER (ZJ9GEQ36AH)";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RetroMountFS/Info.plist;
+				INFOPLIST_KEY_NSPrincipalClass = "$(PRODUCT_MODULE_NAME).AFPFileSystem";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
@@ -721,6 +737,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.app.fs;
 				PRODUCT_NAME = RetroMountFS;
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*]" = "Eric RetroMount Developer ID";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 			};
@@ -730,10 +747,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = RetroMountFS/RetroMountFS.entitlements;
-				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application: ERIC LEOR BUTLER (ZJ9GEQ36AH)";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RetroMountFS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -743,6 +766,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.app.fs;
 				PRODUCT_NAME = RetroMountFS;
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*]" = "Eric RetroMount Developer ID";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 			};
@@ -752,21 +776,27 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				ENABLE_MODULE_VERIFIER = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu11 gnu++14";
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.afpprotocol;
 				PRODUCT_NAME = AFPProtocol;
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -777,21 +807,27 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				ENABLE_MODULE_VERIFIER = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu11 gnu++14";
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.utilities;
 				PRODUCT_NAME = Utilities;
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -802,21 +838,27 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				ENABLE_MODULE_VERIFIER = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu11 gnu++14";
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.shared;
 				PRODUCT_NAME = Shared;
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -828,9 +870,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = RetroMount/RetroMount.debug.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application: ERIC LEOR BUTLER (ZJ9GEQ36AH)";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RetroMount/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -839,6 +889,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.app;
 				PRODUCT_NAME = RetroMount;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*]" = "";
 				SDKROOT = macosx;
 			};
 			name = Debug;
@@ -847,21 +899,27 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				ENABLE_MODULE_VERIFIER = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu11 gnu++14";
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.afpprotocol;
 				PRODUCT_NAME = AFPProtocol;
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -872,7 +930,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application: ERIC LEOR BUTLER (ZJ9GEQ36AH)";
 				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -920,10 +981,12 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -944,6 +1007,7 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 6.0;
@@ -955,8 +1019,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = RetroMount/RetroMount.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application: ERIC LEOR BUTLER (ZJ9GEQ36AH)";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RetroMount/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -965,6 +1038,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.app;
 				PRODUCT_NAME = RetroMount;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				"PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*]" = "Eric RetroMount App";
 				SDKROOT = macosx;
 			};
 			name = Release;
@@ -1004,10 +1079,12 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -1021,6 +1098,7 @@
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 6.0;
@@ -1031,7 +1109,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application: ERIC LEOR BUTLER (ZJ9GEQ36AH)";
 				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1048,21 +1129,27 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				ENABLE_MODULE_VERIFIER = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu11 gnu++14";
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.utilities;
 				PRODUCT_NAME = Utilities;
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -1073,21 +1160,27 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
 				DEFINES_MODULE = YES;
-				DEVELOPMENT_TEAM = ZJ9GEQ36AH;
+				DEVELOPMENT_TEAM = "";
+				"DEVELOPMENT_TEAM[sdk=macosx*]" = ZJ9GEQ36AH;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				ENABLE_MODULE_VERIFIER = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu11 gnu++14";
 				PRODUCT_BUNDLE_IDENTIFIER = com.retromount.shared;
 				PRODUCT_NAME = Shared;
+				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -1161,6 +1254,13 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		07002F3D2F04D8D3002BF72E /* XCLocalSwiftPackageReference "../RetroMount" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../RetroMount;
+		};
+/* End XCLocalSwiftPackageReference section */
 	};
 	rootObject = EA020B9439C012107FE6FED3 /* Project object */;
 }

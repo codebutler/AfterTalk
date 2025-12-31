@@ -78,23 +78,13 @@ public actor AFPClient {
     public func disconnect() async {
         logger.info("Disconnecting from AFP server...")
 
-        // Close all open forks
-        for forkRefNum in openForks.keys {
-            try? await closeFork(forkRefNum)
-        }
+        // Clear local state immediately - don't try to send close commands
+        // as the connection may be in a bad state
+        openForks.removeAll()
+        openVolumes.removeAll()
+        isLoggedIn = false
 
-        // Close all volumes
-        for volumeID in openVolumes.keys {
-            try? await closeVolume(volumeID)
-        }
-
-        // Logout if logged in
-        if isLoggedIn {
-            let logoutCmd = AFPCommandBuilder.logout()
-            _ = try? await dsi.sendAFPCommand(logoutCmd)
-            isLoggedIn = false
-        }
-
+        // DSI disconnect will send close session packet (fire-and-forget)
         await dsi.disconnect()
     }
 
@@ -259,9 +249,6 @@ public actor AFPClient {
         )
         let response = try await dsi.sendAFPCommand(cmd)
 
-        print("[DEBUG] openVolume response: \(response.count) bytes")
-        print("[DEBUG] hex: \(response.map { String(format: "%02x", $0) }.joined(separator: " "))")
-
         let volumeInfo = try AFPCommandBuilder.parseOpenVolume(
             data: response,
             bitmap: bitmap
@@ -269,7 +256,6 @@ public actor AFPClient {
 
         openVolumes[volumeInfo.volumeID] = volumeInfo
 
-        print("[DEBUG] Parsed volumeID: \(volumeInfo.volumeID)")
         logger.info("Opened volume '\(name)' (ID: \(volumeInfo.volumeID))")
         return volumeInfo.volumeID
     }
@@ -335,7 +321,7 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws -> AFPFileInfo {
-        // Use simpler bitmap for AFP 2.x compatibility
+        // Use bitmap with useful fields for AFP 2.x / HFS compatibility
         let fileBitmap: FileBitmap = [
             .attributes,
             .finderInfo,
@@ -355,9 +341,6 @@ public actor AFPClient {
         // Convert Unix-style path separators to HFS-style
         let hfsPath = path.replacingOccurrences(of: "/", with: ":")
 
-        print("[DEBUG] getFileDirParams: vol=\(volumeID), dir=\(directoryID), path='\(hfsPath)'")
-        print("[DEBUG] fileBitmap=0x\(String(fileBitmap.rawValue, radix: 16)), dirBitmap=0x\(String(dirBitmap.rawValue, radix: 16))")
-
         let cmd = AFPCommandBuilder.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -366,11 +349,7 @@ public actor AFPClient {
             path: hfsPath
         )
 
-        print("[DEBUG] cmd bytes: \(cmd.map { String(format: "%02x", $0) }.joined(separator: " "))")
-
         let response = try await dsi.sendAFPCommand(cmd)
-        print("[DEBUG] getFileDirParams response: \(response.count) bytes")
-        print("[DEBUG] hex: \(response.prefix(48).map { String(format: "%02x", $0) }.joined(separator: " "))")
         return try parseFileDirParams(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
     }
 
@@ -381,10 +360,13 @@ public actor AFPClient {
         path: String,
         finderInfo: FinderInfo
     ) async throws {
+        // Convert Unix-style path separators to HFS-style
+        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
+
         let cmd = AFPCommandBuilder.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: path,
+            path: hfsPath,
             bitmap: [.finderInfo],
             finderInfo: finderInfo.data
         )
@@ -439,10 +421,13 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws {
+        // Convert Unix-style path separators to HFS-style
+        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
+
         let cmd = AFPCommandBuilder.delete(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: path
+            path: hfsPath
         )
 
         _ = try await dsi.sendAFPCommand(cmd)
@@ -456,10 +441,13 @@ public actor AFPClient {
         oldPath: String,
         newName: String
     ) async throws {
+        // Convert Unix-style path separators to HFS-style
+        let hfsOldPath = oldPath.replacingOccurrences(of: "/", with: ":")
+
         let cmd = AFPCommandBuilder.rename(
             volumeID: volumeID,
             directoryID: directoryID,
-            oldPath: oldPath,
+            oldPath: hfsOldPath,
             newName: newName
         )
 
@@ -477,10 +465,13 @@ public actor AFPClient {
         resourceFork: Bool = false,
         accessMode: ForkAccessMode = .readOnly
     ) async throws -> UInt16 {
+        // Convert Unix-style path separators to HFS-style
+        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
+
         let cmd = AFPCommandBuilder.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: path,
+            path: hfsPath,
             resourceFork: resourceFork,
             accessMode: accessMode
         )
@@ -580,7 +571,7 @@ public actor AFPClient {
             try reader.seek(to: entryStart)
 
             let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
-            let info = try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory)
+            let info = try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory, hasPadByte: false)
             items.append(info)
 
             // Move to next entry - entry length INCLUDES the length byte itself
@@ -609,21 +600,26 @@ public actor AFPClient {
         try reader.seek(to: 4)  // After bitmaps
 
         let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
-        return try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory)
+        return try parseFileInfo(reader: &reader, bitmap: bitmap, isDirectory: isDirectory, hasPadByte: true)
     }
 
     private func parseFileInfo(
         reader: inout DataReader,
         bitmap: FileBitmap,
-        isDirectory: Bool
+        isDirectory: Bool,
+        hasPadByte: Bool
     ) throws -> AFPFileInfo {
         var info = AFPFileInfo()
         info.isDirectory = isDirectory
 
-        // Skip padding byte (contains isDirectory flag in high bit)
+        // Skip FileDirFlag byte (contains isDirectory flag in high bit)
         _ = try reader.readUInt8()
+        // Skip pad byte for word alignment (FPGetFileDirParams has this, FPEnumerate doesn't)
+        if hasPadByte {
+            _ = try reader.readUInt8()
+        }
 
-        // Record position after pad - this is where fixed params start
+        // Record position after flags - this is where fixed params start
         // Name offsets are relative to this position
         let fixedParamsStart = reader.offset
 

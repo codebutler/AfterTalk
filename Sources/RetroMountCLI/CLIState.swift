@@ -86,51 +86,65 @@ final class CLIState: @unchecked Sendable {
                 return  // Already at root
             }
 
-            // Get parent directory
             pathComponents.removeLast()
+
             if pathComponents.isEmpty {
+                // Going back to volume root
                 currentDirectoryID = 2
             } else {
-                // Need to navigate to parent
-                let parentPath = pathComponents.joined(separator: "/")
-                let info = try await client.getFileDirParams(
-                    volumeID: volID,
-                    directoryID: 2,
-                    path: parentPath
-                )
-                currentDirectoryID = info.nodeID
+                // Navigate from root to get parent directory ID
+                var dirID: UInt32 = 2
+                for component in pathComponents {
+                    let info = try await client.getFileDirParams(
+                        volumeID: volID,
+                        directoryID: dirID,
+                        path: component
+                    )
+                    dirID = info.nodeID
+                }
+                currentDirectoryID = dirID
             }
             return
         }
 
-        // Resolve the path
-        let targetPath: String
-        let newComponents: [String]
+        // Split path into components
+        let components: [String]
+        var startDirID: UInt32
+        var startComponents: [String]
 
         if path.hasPrefix("/") {
             // Absolute path (relative to volume root)
-            let cleanPath = String(path.dropFirst())
-            newComponents = cleanPath.split(separator: "/").map(String.init)
-            targetPath = cleanPath
+            components = path.dropFirst().split(separator: "/").map(String.init)
+            startDirID = 2
+            startComponents = []
         } else {
             // Relative path
-            newComponents = pathComponents + path.split(separator: "/").map(String.init)
-            targetPath = newComponents.joined(separator: "/")
+            components = path.split(separator: "/").map(String.init)
+            startDirID = currentDirectoryID
+            startComponents = pathComponents
         }
 
-        // Verify the directory exists
-        let info = try await client.getFileDirParams(
-            volumeID: volID,
-            directoryID: 2,
-            path: targetPath
-        )
+        // Navigate one component at a time
+        var dirID = startDirID
+        var builtComponents = startComponents
 
-        guard info.isDirectory else {
-            throw CLIError.notADirectory(path)
+        for component in components {
+            let info = try await client.getFileDirParams(
+                volumeID: volID,
+                directoryID: dirID,
+                path: component
+            )
+
+            guard info.isDirectory else {
+                throw CLIError.notADirectory(component)
+            }
+
+            dirID = info.nodeID
+            builtComponents.append(component)
         }
 
-        currentDirectoryID = info.nodeID
-        pathComponents = newComponents
+        currentDirectoryID = dirID
+        pathComponents = builtComponents
     }
 
     // MARK: - Directory Listing
@@ -296,16 +310,116 @@ final class CLIState: @unchecked Sendable {
         }
     }
 
+    func deleteFile(_ path: String) async throws {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        try await client.delete(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: path
+        )
+    }
+
+    func createDirectory(_ name: String) async throws {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        try await client.createDirectory(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            name: name
+        )
+    }
+
+    func renameFile(_ oldName: String, to newName: String) async throws {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        try await client.rename(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            oldPath: oldName,
+            newName: newName
+        )
+    }
+
+    func setFileType(_ path: String, type: String, creator: String) async throws {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        var info = FinderInfo()
+        info.fileType = FourCharCode(type)
+        info.creator = FourCharCode(creator)
+
+        try await client.setFileDirParams(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: path,
+            finderInfo: info
+        )
+    }
+
     // MARK: - Tab Completion
 
     func completeRemotePath(_ partial: String, directoriesOnly: Bool) -> [String] {
-        // Use cached contents if available and in current directory
-        guard cacheDirectoryID == currentDirectoryID else {
+        // Strip leading quote if present
+        var isQuoted = false
+        var cleanPartial = partial
+        if cleanPartial.hasPrefix("\"") {
+            isQuoted = true
+            cleanPartial = String(cleanPartial.dropFirst())
+        }
+
+        // Split into directory path and name prefix
+        let components = cleanPartial.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+
+        if components.count <= 1 {
+            // No subdirectory - complete in current directory
+            return completeInDirectory(
+                currentDirectoryID,
+                prefix: cleanPartial,
+                directoriesOnly: directoriesOnly,
+                pathPrefix: "",
+                isQuoted: isQuoted
+            )
+        }
+
+        // Has subdirectory prefix - resolve and complete inside it
+        let dirComponents = Array(components.dropLast())
+        let namePrefix = components.last ?? ""
+        let pathPrefix = dirComponents.joined(separator: "/") + "/"
+
+        // Resolve the subdirectory path
+        guard let targetDirID = resolveDirectorySync(dirComponents) else {
             return []
         }
 
-        let items = cachedContents.filter { item in
-            let nameMatches = item.name.lowercased().hasPrefix(partial.lowercased())
+        return completeInDirectory(
+            targetDirID,
+            prefix: namePrefix,
+            directoriesOnly: directoriesOnly,
+            pathPrefix: pathPrefix,
+            isQuoted: isQuoted
+        )
+    }
+
+    private func completeInDirectory(
+        _ dirID: UInt32,
+        prefix: String,
+        directoriesOnly: Bool,
+        pathPrefix: String,
+        isQuoted: Bool
+    ) -> [String] {
+        // Fetch directory contents
+        let contents = fetchDirectorySync(dirID)
+
+        let items = contents.filter { item in
+            let nameMatches = item.name.lowercased().hasPrefix(prefix.lowercased())
             if directoriesOnly {
                 return nameMatches && item.isDirectory
             }
@@ -313,8 +427,86 @@ final class CLIState: @unchecked Sendable {
         }
 
         return items.map { item in
-            item.isDirectory ? item.name + "/" : item.name
+            let name = item.isDirectory ? item.name + "/" : item.name
+            let fullPath = pathPrefix + name
+
+            // Quote if path contains space or was already quoted
+            if fullPath.contains(" ") || isQuoted {
+                return "\"" + fullPath + "\""
+            }
+            return fullPath
         }
+    }
+
+    /// Resolve a path of directory components to a directory ID
+    private func resolveDirectorySync(_ components: [String]) -> UInt32? {
+        guard let volID = volumeID else { return nil }
+
+        var dirID = currentDirectoryID
+
+        for component in components {
+            guard let info = getFileDirParamsSync(volumeID: volID, dirID: dirID, name: component) else {
+                return nil
+            }
+            guard info.isDirectory else {
+                return nil
+            }
+            dirID = info.nodeID
+        }
+
+        return dirID
+    }
+
+    /// Synchronously fetch directory contents
+    private func fetchDirectorySync(_ dirID: UInt32) -> [AFPFileInfo] {
+        guard let volID = volumeID else { return [] }
+
+        // Use cache if available
+        if dirID == cacheDirectoryID {
+            return cachedContents
+        }
+
+        var result: [AFPFileInfo] = []
+        let semaphore = DispatchSemaphore(value: 0)
+
+        Task {
+            do {
+                result = try await client.enumerate(volumeID: volID, directoryID: dirID)
+                // Cache if it's the current directory
+                if dirID == self.currentDirectoryID {
+                    self.cachedContents = result
+                    self.cacheDirectoryID = dirID
+                }
+            } catch {
+                // Ignore errors
+            }
+            semaphore.signal()
+        }
+
+        _ = semaphore.wait(timeout: .now() + 2.0)
+        return result
+    }
+
+    /// Synchronously get file/directory info
+    private func getFileDirParamsSync(volumeID: UInt16, dirID: UInt32, name: String) -> AFPFileInfo? {
+        var result: AFPFileInfo?
+        let semaphore = DispatchSemaphore(value: 0)
+
+        Task {
+            do {
+                result = try await client.getFileDirParams(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: name
+                )
+            } catch {
+                // Ignore errors
+            }
+            semaphore.signal()
+        }
+
+        _ = semaphore.wait(timeout: .now() + 2.0)
+        return result
     }
 }
 

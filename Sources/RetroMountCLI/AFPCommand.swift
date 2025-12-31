@@ -31,17 +31,27 @@ struct AFPCommand: AsyncParsableCommand {
     @Flag(name: .shortAndLong, help: "Connect as guest")
     var guest: Bool = false
 
+    @Option(name: .shortAndLong, help: "Volume name to open")
+    var volume: String?
+
+    @Option(name: .shortAndLong, help: "Execute command and exit (non-interactive)")
+    var command: String?
+
+    @Flag(name: .shortAndLong, help: "List available volumes and exit")
+    var listVolumes: Bool = false
+
     func run() async throws {
         let state = CLIState(host: host, port: port)
+        let nonInteractive = command != nil || listVolumes
 
         // Connect
-        print("Connecting to \(host):\(port)...")
+        if !nonInteractive { print("Connecting to \(host):\(port)...") }
         try await state.connect()
-        print("Connected to \(await state.serverName)")
+        if !nonInteractive { print("Connected to \(await state.serverName)") }
 
         // Authenticate
         if guest {
-            print("Logging in as guest...")
+            if !nonInteractive { print("Logging in as guest...") }
             try await state.loginGuest()
         } else if let username = user {
             let password: String
@@ -52,13 +62,13 @@ struct AFPCommand: AsyncParsableCommand {
                 print("Password: ", terminator: "")
                 password = TerminalHelpers.readPassword() ?? ""
             }
-            print("Logging in as \(username)...")
+            if !nonInteractive { print("Logging in as \(username)...") }
             try await state.login(username: username, password: password)
         } else {
-            print("Logging in as guest...")
+            if !nonInteractive { print("Logging in as guest...") }
             try await state.loginGuest()
         }
-        print("Logged in.")
+        if !nonInteractive { print("Logged in.") }
 
         // List and select volume
         let volumes = try await state.getVolumes()
@@ -68,70 +78,126 @@ struct AFPCommand: AsyncParsableCommand {
             return
         }
 
-        print("\nAvailable volumes:")
-        for (index, vol) in volumes.enumerated() {
-            let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-            print("  \(index + 1). \(vol.name)\(passwordIndicator)")
+        // List volumes and exit if requested
+        if listVolumes {
+            for vol in volumes {
+                let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                print("\(vol.name)\(passwordIndicator)")
+            }
+            await state.disconnect()
+            return
         }
 
         // Select volume
-        let volumeIndex: Int
-        if volumes.count == 1 {
-            volumeIndex = 0
-            print("\nAuto-selecting: \(volumes[0].name)")
+        let selectedVolumeName: String
+        if let vol = volume {
+            // Use specified volume
+            guard volumes.contains(where: { $0.name == vol }) else {
+                print("Volume not found: \(vol)")
+                print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
+                await state.disconnect()
+                return
+            }
+            selectedVolumeName = vol
+        } else if volumes.count == 1 {
+            // Auto-select single volume
+            selectedVolumeName = volumes[0].name
+            if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
+        } else if nonInteractive {
+            // Non-interactive mode requires volume selection
+            print("Multiple volumes available. Use -v to specify:")
+            for vol in volumes {
+                print("  \(vol.name)")
+            }
+            await state.disconnect()
+            return
         } else {
+            // Interactive volume selection
+            print("\nAvailable volumes:")
+            for (index, vol) in volumes.enumerated() {
+                let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                print("  \(index + 1). \(vol.name)\(passwordIndicator)")
+            }
             print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
             if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
-                volumeIndex = idx - 1
+                selectedVolumeName = volumes[idx - 1].name
             } else {
-                volumeIndex = 0
+                selectedVolumeName = volumes[0].name
             }
         }
 
-        let selectedVolume = volumes[volumeIndex]
-        print("Opening volume: \(selectedVolume.name)")
-        // Don't pass volume password - user authentication should be sufficient
-        try await state.openVolume(selectedVolume.name, password: nil)
-        print("Volume opened.\n")
+        if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
+        try await state.openVolume(selectedVolumeName, password: nil)
+        if !nonInteractive { print("Volume opened.\n") }
 
-        // Start REPL
-        let ln = LineNoise()
-        ln.setHistoryMaxLength(100)
-
-        // Load history
-        let historyPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".afp_cli_history").path
-        try? ln.loadHistory(fromFile: historyPath)
-
-        // Set up tab completion
-        ln.setCompletionCallback { buffer in
-            CommandHelpers.completions(for: buffer, state: state)
-        }
-
-        print("Type 'help' for available commands.\n")
-
-        while true {
-            let prompt = "afp:\(state.currentPath)> "
-            guard let line = try? ln.getLine(prompt: prompt) else {
-                break
-            }
-            print("")  // Newline after input
-
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-
-            ln.addHistory(trimmed)
-
+        // Non-interactive: execute single command and exit
+        if let cmd = command {
             do {
-                let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
-                if !shouldContinue { break }
+                _ = try await CommandHelpers.executeCommand(cmd, state: state)
             } catch {
                 print("Error: \(error.localizedDescription)")
             }
+            await state.disconnect()
+            return
         }
 
-        // Save history
-        try? ln.saveHistory(toFile: historyPath)
+        // Interactive mode
+        print("Type 'help' for available commands.\n")
+
+        // Check if we have a real TTY for interactive mode
+        let isInteractive = isatty(STDIN_FILENO) != 0
+
+        if isInteractive {
+            // Use LineNoise for interactive mode with history and completion
+            let ln = LineNoise()
+            ln.setHistoryMaxLength(100)
+
+            // Load history
+            let historyPath = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".afp_cli_history").path
+            try? ln.loadHistory(fromFile: historyPath)
+
+            // Set up tab completion
+            ln.setCompletionCallback { buffer in
+                CommandHelpers.completions(for: buffer, state: state)
+            }
+
+            while true {
+                let prompt = "afp:\(state.currentPath)> "
+                guard let line = try? ln.getLine(prompt: prompt) else {
+                    break
+                }
+                print("")  // Newline after input
+
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+
+                ln.addHistory(trimmed)
+
+                do {
+                    let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                    if !shouldContinue { break }
+                } catch {
+                    print("Error: \(error.localizedDescription)")
+                }
+            }
+
+            // Save history
+            try? ln.saveHistory(toFile: historyPath)
+        } else {
+            // Simple mode for piped input (no TTY)
+            while let line = readLine() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+
+                do {
+                    let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                    if !shouldContinue { break }
+                } catch {
+                    print("Error: \(error.localizedDescription)")
+                }
+            }
+        }
 
         // Disconnect
         print("\nDisconnecting...")
@@ -213,6 +279,13 @@ enum CommandHelpers {
             }
             try await CLICommands.cd(state: state, path: path)
 
+        case "cat":
+            guard let remotePath = args.first else {
+                print("Usage: cat <file>")
+                return true
+            }
+            try await CLICommands.cat(state: state, path: remotePath)
+
         case "get":
             guard let remotePath = args.first else {
                 print("Usage: get <remote_file> [local_file]")
@@ -229,6 +302,34 @@ enum CommandHelpers {
             let remotePath = args.count > 1 ? args[1] : nil
             try await CLICommands.put(state: state, localPath: localPath, remotePath: remotePath)
 
+        case "rm":
+            guard let path = args.first else {
+                print("Usage: rm <file>")
+                return true
+            }
+            try await CLICommands.rm(state: state, path: path)
+
+        case "mkdir":
+            guard let name = args.first else {
+                print("Usage: mkdir <name>")
+                return true
+            }
+            try await CLICommands.mkdir(state: state, name: name)
+
+        case "mv":
+            guard args.count >= 2 else {
+                print("Usage: mv <oldname> <newname>")
+                return true
+            }
+            try await CLICommands.mv(state: state, oldName: args[0], newName: args[1])
+
+        case "settype":
+            guard args.count >= 3 else {
+                print("Usage: settype <file> <type> <creator>")
+                return true
+            }
+            try await CLICommands.settype(state: state, path: args[0], type: args[1], creator: args[2])
+
         default:
             print("Unknown command: \(command). Type 'help' for available commands.")
         }
@@ -239,12 +340,17 @@ enum CommandHelpers {
     private static func printHelp() {
         print("""
         Available commands:
-          ls [path]              List directory contents
-          cd <path>              Change directory
-          get <remote> [local]   Download file
-          put <local> [remote]   Upload file
-          help                   Show this help
-          quit                   Disconnect and exit
+          ls [path]                        List directory contents
+          cd <path>                        Change directory
+          cat <file>                       Display file contents
+          get <remote> [local]             Download file
+          put <local> [remote]             Upload file
+          rm <file>                        Delete file
+          mkdir <name>                     Create directory
+          mv <old> <new>                   Rename file or directory
+          settype <file> <type> <creator>  Set file type/creator codes
+          help                             Show this help
+          quit                             Disconnect and exit
         """)
     }
 
@@ -285,12 +391,13 @@ enum CommandHelpers {
     }
 
     /// Tab completion callback
+    /// LineNoise expects full line replacements, not partial completions
     static func completions(for buffer: String, state: CLIState) -> [String] {
         let parts = parseCommandLine(buffer)
 
         if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
             // Complete command names
-            let commands = ["ls", "cd", "get", "put", "help", "quit"]
+            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "settype", "help", "quit"]
             let prefix = parts.first ?? ""
             return commands.filter { $0.hasPrefix(prefix) }
         }
@@ -301,22 +408,43 @@ enum CommandHelpers {
 
         let partial = parts.count > 1 && !buffer.hasSuffix(" ") ? parts.last! : ""
 
+        // Build the prefix that stays constant (command + any complete args)
+        let linePrefix: String
+        if buffer.hasSuffix(" ") {
+            // Completing a new argument
+            linePrefix = buffer
+        } else if parts.count > 1 {
+            // Completing partial argument - rebuild line without the partial part
+            let completeArgs = parts.dropFirst().dropLast()
+            if completeArgs.isEmpty {
+                linePrefix = command + " "
+            } else {
+                linePrefix = command + " " + completeArgs.joined(separator: " ") + " "
+            }
+        } else {
+            linePrefix = command + " "
+        }
+
+        let completions: [String]
         switch command {
         case "cd":
             // Complete directories only
-            return state.completeRemotePath(partial, directoriesOnly: true)
+            completions = state.completeRemotePath(partial, directoriesOnly: true)
 
-        case "ls", "get":
+        case "ls", "cat", "get", "rm", "mv":
             // Complete files and directories
-            return state.completeRemotePath(partial, directoriesOnly: false)
+            completions = state.completeRemotePath(partial, directoriesOnly: false)
 
         case "put":
             // Complete local files
-            return completeLocalPath(partial)
+            completions = completeLocalPath(partial)
 
         default:
             return []
         }
+
+        // Return full lines by prepending the line prefix to each completion
+        return completions.map { linePrefix + $0 }
     }
 
     /// Complete local file paths

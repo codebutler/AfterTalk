@@ -20,9 +20,6 @@
     <key>CFBundleName</key>
     <string>$(PRODUCT_NAME)</string>
 
-    <key>CFBundlePackageType</key>
-    <string>XPC!</string>
-
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
 
@@ -35,53 +32,53 @@
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2024. All rights reserved.</string>
 
-    <!-- EXAppExtensionAttributes for FSKit -->
+    <!-- EXAppExtensionAttributes for FSKit (matching Apple's FTP pattern) -->
     <key>EXAppExtensionAttributes</key>
     <dict>
-        <!-- Extension identification -->
         <key>EXExtensionPointIdentifier</key>
         <string>com.apple.fskit.fsmodule</string>
 
-        <!-- FSKit Configuration -->
-        <key>FSFileSystemType</key>
-        <string>retroafp</string>
-
+        <!-- FSKit Configuration for URL-based filesystem -->
         <key>FSShortName</key>
         <string>retroafp</string>
 
-        <!-- FSKit Personalities -->
-        <key>FSPersonalities</key>
+        <key>FSActivateOptionSyntax</key>
         <dict>
-            <key>RetroAFPPersonality</key>
-            <dict>
-                <key>FSName</key>
-                <string>retroafp</string>
-                <key>FSfileObjectsAreCaseSensitive</key>
-                <false/>
-            </dict>
+            <key>shortOptions</key>
+            <string>g:m:o:u:</string>
         </dict>
+        <key>FSCheckOptionSyntax</key>
+        <dict>
+            <key>shortOptions</key>
+            <string>nqy</string>
+        </dict>
+        <key>FSFormatOptionSyntax</key>
+        <dict>
+            <key>shortOptions</key>
+            <string>v</string>
+        </dict>
+        <key>FSMediaTypes</key>
+        <dict/>
 
-        <!-- Resource support flags -->
-        <key>FSSupportsBlockResources</key>
-        <false/>
-        <key>FSSupportsGenericURLResources</key>
-        <true/>
-        <key>FSSupportsPathURLs</key>
-        <false/>
-        <key>FSSupportsServerURLs</key>
-        <false/>
+        <key>FSPersonalities</key>
+        <dict/>
+
         <key>FSRequiresSecurityScopedPathURLResources</key>
         <false/>
 
-        <!-- Supported URL Schemes -->
         <key>FSSupportedSchemes</key>
         <array>
             <string>retroafp</string>
         </array>
 
-        <!-- Media Types (empty for URL-based) -->
-        <key>FSMediaTypes</key>
-        <dict/>
+        <key>FSSupportsBlockResources</key>
+        <false/>
+
+        <key>FSSupportsGenericURLResources</key>
+        <true/>
+
+        <key>FSSupportsPathURLs</key>
+        <false/>
     </dict>
 </dict>
 </plist>

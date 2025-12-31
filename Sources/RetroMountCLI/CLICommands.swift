@@ -65,6 +65,22 @@ enum CLICommands {
         try await state.changeDirectory(path)
     }
 
+    // MARK: - cat
+
+    static func cat(state: CLIState, path: String) async throws {
+        let result = try await state.downloadFile(path)
+
+        // Print file contents as text
+        if let text = String(data: result.data, encoding: .utf8) {
+            print(text, terminator: text.hasSuffix("\n") ? "" : "\n")
+        } else if let text = String(data: result.data, encoding: .macOSRoman) {
+            // Try MacRoman encoding for Classic Mac files
+            print(text, terminator: text.hasSuffix("\n") ? "" : "\n")
+        } else {
+            print("(binary file, \(result.data.count) bytes)")
+        }
+    }
+
     // MARK: - get
 
     static func get(state: CLIState, remotePath: String, localPath: String?) async throws {
@@ -110,14 +126,16 @@ enum CLICommands {
         var finderInfo = MetadataPreserver.getFinderInfo(at: url.path)
 
         if finderInfo == nil {
-            // Infer type/creator from extension
+            // Infer type/creator from extension, or use TEXT/ttxt as default
+            var info = FinderInfo()
             let ext = url.pathExtension
             if !ext.isEmpty {
-                var info = FinderInfo()
                 info.fileType = FourCharCode.fromExtension(ext)
-                info.creator = FourCharCode.simpleText
-                finderInfo = info
+            } else {
+                info.fileType = FourCharCode.text  // Default to TEXT for unknown files
             }
+            info.creator = FourCharCode.simpleText
+            finderInfo = info
         }
 
         try await state.uploadFile(
@@ -134,6 +152,34 @@ enum CLICommands {
         } else {
             print("Uploaded: \(targetName) [\(formatSize(Int64(data.count)))]")
         }
+    }
+
+    // MARK: - rm
+
+    static func rm(state: CLIState, path: String) async throws {
+        try await state.deleteFile(path)
+        print("Deleted: \(path)")
+    }
+
+    // MARK: - mkdir
+
+    static func mkdir(state: CLIState, name: String) async throws {
+        try await state.createDirectory(name)
+        print("Created: \(name)")
+    }
+
+    // MARK: - mv
+
+    static func mv(state: CLIState, oldName: String, newName: String) async throws {
+        try await state.renameFile(oldName, to: newName)
+        print("Renamed: \(oldName) -> \(newName)")
+    }
+
+    // MARK: - settype
+
+    static func settype(state: CLIState, path: String, type: String, creator: String) async throws {
+        try await state.setFileType(path, type: type, creator: creator)
+        print("Set type/creator: \(path) -> \(type)/\(creator)")
     }
 
     // MARK: - Helpers
