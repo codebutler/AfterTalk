@@ -46,6 +46,20 @@ Build the project in Xcode (⌘B).
 4. Choose guest access or enter credentials
 5. Select a volume to mount
 
+### CLI Examples
+
+List AppleTalk servers (Chooser-like):
+
+```bash
+afp --list-servers --transport ethertalk
+```
+
+Connect via EtherTalk using a server address (net.node.socket):
+
+```bash
+afp --transport ethertalk --host 0.42.4 --interface en0
+```
+
 ### Finding Your Vintage Mac's IP Address
 
 On your Classic Mac:
@@ -89,8 +103,10 @@ ClassicShare.app
 
 ### Not Supported
 - AFP 3.x features (Unicode filenames, >2GB files)
-- AppleTalk (DDP) - TCP/IP only
 - Bonjour discovery (manual IP entry only)
+
+### Experimental
+- AppleTalk (DDP) over EtherTalk via a privileged XPC helper
 
 ## Testing
 
@@ -109,6 +125,15 @@ AFP_TEST_HOST=192.168.1.100 swift test --filter AFPServerTests
 ```
 
 See [Testing-With-Basilisk.md](Documentation/Testing-With-Basilisk.md) for emulator setup.
+
+## AppleTalk (EtherTalk) Notes
+
+AppleTalk support uses raw EtherTalk frames and requires a privileged XPC helper
+to access BPF. The CLI can list AppleTalk servers with:
+
+```bash
+afp --list-servers --transport ethertalk
+```
 
 ## Project Structure
 

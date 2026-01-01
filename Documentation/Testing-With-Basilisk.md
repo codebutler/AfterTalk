@@ -126,6 +126,23 @@ redir tcp 10548:10.0.2.15:548
 
 Then connect to `localhost:10548` in ClassicShare.
 
+## EtherTalk (AppleTalk over Ethernet) Testing
+
+ClassicShare's EtherTalk support uses raw Ethernet frames via a privileged XPC helper.
+To test AppleTalk discovery and AFP over DDP:
+
+1. Configure Basilisk II to use a bridged Ethernet interface (not SLiRP).
+2. Enable AppleTalk in the Chooser on the emulated Mac.
+3. Ensure the host Mac and emulator are on the same L2 segment.
+4. Run the CLI on the host:
+
+```bash
+afp --list-servers --transport ethertalk
+```
+
+If servers do not appear, verify the host interface is the correct bridge and that
+AppleTalk is enabled in the guest OS.
+
 ## Troubleshooting
 
 ### Can't See the Emulated Mac

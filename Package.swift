@@ -36,8 +36,14 @@ let package = Package(
         // AFP Protocol implementation
         .target(
             name: "AFPProtocol",
-            dependencies: ["Shared", "Utilities"],
+            dependencies: ["Shared", "Utilities", "AppleTalkCore"],
             path: "ClassicShareFS/Protocol"
+        ),
+
+        .target(
+            name: "AppleTalkCore",
+            dependencies: ["Utilities"],
+            path: "Shared/AppleTalkCore"
         ),
 
         // Utilities
@@ -57,6 +63,7 @@ let package = Package(
             name: "ClassicShareCLI",
             dependencies: [
                 "AFPProtocol",
+                "AppleTalkCore",
                 "Utilities",
                 "Shared",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -68,7 +75,7 @@ let package = Package(
         // Tests
         .testTarget(
             name: "AFPProtocolTests",
-            dependencies: ["AFPProtocol", "Utilities"],
+            dependencies: ["AFPProtocol", "Utilities", "ClassicShareCLI"],
             path: "Tests/ClassicShareFSTests"
         ),
     ]

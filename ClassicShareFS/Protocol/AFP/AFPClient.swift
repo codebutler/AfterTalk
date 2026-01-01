@@ -13,7 +13,7 @@ import os.log
 public actor AFPClient {
     private let logger = Logger(subsystem: "com.classicshare.fs", category: "AFP")
 
-    private let dsi: DSISession
+    private let transport: AFPTransport
     private var isLoggedIn = false
     private var negotiatedVersion: AFPVersion = .afp22
     private var serverInfo: AFPServerInfo?
@@ -35,7 +35,15 @@ public actor AFPClient {
     // MARK: - Initialization
 
     public init(host: String, port: UInt16 = 548) {
-        self.dsi = DSISession(host: host, port: port)
+        self.transport = DSITransport(host: host, port: port)
+    }
+
+    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1) {
+        self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+    }
+
+    init(transport: AFPTransport) {
+        self.transport = transport
     }
 
     // MARK: - Connection
@@ -47,10 +55,10 @@ public actor AFPClient {
         // Step 1: Establish TCP connection and get server info
         // Note: Some servers (like Mac OS 9) close the connection after GetStatus,
         // so we need to be prepared to reconnect
-        try await dsi.connect()
+        try await transport.connect()
 
         // Step 2: Get server info (server may close connection after this)
-        let statusData = try await dsi.getServerStatus()
+        let statusData = try await transport.getServerStatus()
         serverInfo = try AFPServerInfo(data: statusData)
 
         if let info = serverInfo {
@@ -70,9 +78,9 @@ public actor AFPClient {
 
         // Step 3: Reconnect and open the DSI session
         // Classic Mac OS servers close the connection after GetStatus
-        await dsi.disconnect()
-        try await dsi.connect()
-        try await dsi.openSession()
+        await transport.disconnect()
+        try await transport.connect()
+        try await transport.openSession()
     }
 
     /// Disconnect from the server
@@ -86,7 +94,7 @@ public actor AFPClient {
         isLoggedIn = false
 
         // DSI disconnect will send close session packet (fire-and-forget)
-        await dsi.disconnect()
+        await transport.disconnect()
     }
 
     // MARK: - Server Info
@@ -133,7 +141,7 @@ public actor AFPClient {
         }
 
         let loginCmd = AFPCommandBuilder.loginGuest(afpVersion: negotiatedVersion.rawValue)
-        _ = try await dsi.sendAFPCommand(loginCmd)
+        _ = try await transport.sendAFPCommand(loginCmd)
 
         isLoggedIn = true
         logger.info("Logged in as guest")
@@ -163,7 +171,7 @@ public actor AFPClient {
             username: username,
             password: password
         )
-        _ = try await dsi.sendAFPCommand(loginCmd)
+        _ = try await transport.sendAFPCommand(loginCmd)
 
         isLoggedIn = true
         logger.info("Logged in as '\(username)' (cleartext)")
@@ -183,7 +191,7 @@ public actor AFPClient {
         let challengeData: Data
         do {
             // Some servers return success with challenge in payload
-            challengeData = try await dsi.sendAFPCommand(stage1Cmd)
+            challengeData = try await transport.sendAFPCommand(stage1Cmd)
         } catch let error as AFPError {
             if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 8 {
                 // Expected - authContinue with challenge in payload
@@ -210,7 +218,7 @@ public actor AFPClient {
         )
 
         let stage2Cmd = AFPCommandBuilder.loginRandNumStage2(encryptedChallenge: encryptedResponse)
-        _ = try await dsi.sendAFPCommand(stage2Cmd)
+        _ = try await transport.sendAFPCommand(stage2Cmd)
 
         isLoggedIn = true
         logger.info("Logged in as '\(username)' (Randnum Exchange)")
@@ -225,7 +233,7 @@ public actor AFPClient {
         }
 
         let cmd = AFPCommandBuilder.getServerParams()
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
 
         let result = try AFPCommandBuilder.parseServerParams(data: response)
         return result.volumes
@@ -248,7 +256,7 @@ public actor AFPClient {
             bitmap: bitmap,
             password: password
         )
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
 
         let volumeInfo = try AFPCommandBuilder.parseOpenVolume(
             data: response,
@@ -268,7 +276,7 @@ public actor AFPClient {
         }
 
         let cmd = AFPCommandBuilder.closeVolume(volumeID: volumeID)
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
 
         openVolumes.removeValue(forKey: volumeID)
         logger.info("Closed volume \(volumeID)")
@@ -312,7 +320,7 @@ public actor AFPClient {
             path: ""
         )
 
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
         return try parseEnumerateResponse(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
     }
 
@@ -350,7 +358,7 @@ public actor AFPClient {
             path: hfsPath
         )
 
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
         return try parseFileDirParams(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
     }
 
@@ -372,7 +380,7 @@ public actor AFPClient {
             finderInfo: finderInfo.data
         )
 
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
         logger.debug("Set FinderInfo for '\(path)'")
     }
 
@@ -388,7 +396,7 @@ public actor AFPClient {
             name: name
         )
 
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
 
         // Response is just the new directory ID
         guard response.count >= 4 else {
@@ -412,7 +420,7 @@ public actor AFPClient {
             softCreate: true
         )
 
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
         logger.debug("Created file '\(name)'")
     }
 
@@ -431,7 +439,7 @@ public actor AFPClient {
             path: hfsPath
         )
 
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
         logger.debug("Deleted '\(path)'")
     }
 
@@ -452,7 +460,7 @@ public actor AFPClient {
             newName: newName
         )
 
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
         logger.debug("Renamed '\(oldPath)' to '\(newName)'")
     }
 
@@ -477,7 +485,7 @@ public actor AFPClient {
             accessMode: accessMode
         )
 
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
         let result = try AFPCommandBuilder.parseOpenFork(data: response)
 
         openForks[result.forkRefNum] = OpenForkInfo(
@@ -497,7 +505,7 @@ public actor AFPClient {
     /// Close an open fork
     public func closeFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.closeFork(forkRefNum: forkRefNum)
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
 
         openForks.removeValue(forKey: forkRefNum)
         logger.debug("Closed fork \(forkRefNum)")
@@ -513,7 +521,7 @@ public actor AFPClient {
             length: length
         )
 
-        let response = try await dsi.sendAFPCommand(cmd)
+        let response = try await transport.sendAFPCommand(cmd)
         return response
     }
 
@@ -528,7 +536,7 @@ public actor AFPClient {
         )
 
         // Use DSI write command which sends command + data
-        let response = try await dsi.sendAFPWrite(cmd, writeData: data)
+        let response = try await transport.sendAFPWrite(cmd, writeData: data)
 
         // Response contains the last written offset
         guard response.count >= 4 else {
@@ -540,7 +548,7 @@ public actor AFPClient {
     /// Flush fork to disk
     public func flushFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.flushFork(forkRefNum: forkRefNum)
-        _ = try await dsi.sendAFPCommand(cmd)
+        _ = try await transport.sendAFPCommand(cmd)
     }
 
     // MARK: - Response Parsing

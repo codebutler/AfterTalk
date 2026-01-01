@@ -17,10 +17,22 @@ struct AFPCommand: AsyncParsableCommand {
     )
 
     @Option(name: [.customShort("H"), .long], help: "AFP server hostname or IP")
-    var host: String
+    var host: String?
 
     @Option(name: .shortAndLong, help: "Port number (default: 548)")
     var port: UInt16 = 548
+
+    @Option(name: .long, help: "Transport (tcp or ethertalk)")
+    var transport: String = "tcp"
+
+    @Option(name: .long, help: "Ethernet interface for EtherTalk (default: auto)")
+    var interface: String?
+
+    @Option(name: .long, help: "NBP object name for server discovery (default: '=')")
+    var nbpName: String?
+
+    @Option(name: .long, help: "NBP zone for server discovery (default: '*')")
+    var zone: String?
 
     @Option(name: .shortAndLong, help: "Username for authentication")
     var user: String?
@@ -40,8 +52,49 @@ struct AFPCommand: AsyncParsableCommand {
     @Flag(name: .shortAndLong, help: "List available volumes and exit")
     var listVolumes: Bool = false
 
+    @Flag(name: .long, help: "List available AppleTalk servers and exit")
+    var listServers: Bool = false
+
+    func validate() throws {
+        let transportMode = transport.lowercased()
+        if transportMode != "tcp" && transportMode != "ethertalk" {
+            throw ValidationError("Invalid transport. Use 'tcp' or 'ethertalk'.")
+        }
+        if !listServers && (host?.isEmpty ?? true) {
+            throw ValidationError("Missing required option: --host")
+        }
+    }
+
     func run() async throws {
-        let state = CLIState(host: host, port: port)
+        if listServers {
+            let servers = try await AppleTalkDiscovery.listServers(
+                interface: interface,
+                objectName: nbpName,
+                zone: zone
+            )
+            if servers.isEmpty {
+                print("No AppleTalk servers found.")
+            } else {
+                for server in servers {
+                    print(server.displayName)
+                }
+            }
+            return
+        }
+
+        guard let host else {
+            throw ValidationError("Missing required option: --host")
+        }
+
+        let transportMode = transport.lowercased()
+        let state: CLIState
+        if transportMode == "ethertalk" {
+            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+            let address = try AppleTalkAddressParser.parse(host)
+            state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: 1)
+        } else {
+            state = CLIState(host: host, port: port)
+        }
         let nonInteractive = command != nil || listVolumes
 
         // Connect

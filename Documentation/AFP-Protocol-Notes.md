@@ -10,9 +10,21 @@ Apple Filing Protocol (AFP) is Apple's proprietary file sharing protocol used by
 ┌─────────────────────────┐
 │      AFP Commands       │  Application Layer
 ├─────────────────────────┤
-│         DSI             │  Session Layer
+│         DSI             │  Session Layer (AFP over TCP)
 ├─────────────────────────┤
 │         TCP             │  Transport Layer
+└─────────────────────────┘
+
+┌─────────────────────────┐
+│      AFP Commands       │  Application Layer
+├─────────────────────────┤
+│         ASP             │  Session Layer (AFP over AppleTalk)
+├─────────────────────────┤
+│         ATP             │  Transport Layer
+├─────────────────────────┤
+│         DDP             │  Network Layer
+├─────────────────────────┤
+│        EtherTalk        │  Data Link (802.2 SNAP)
 └─────────────────────────┘
 ```
 

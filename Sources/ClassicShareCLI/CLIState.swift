@@ -23,6 +23,10 @@ final class CLIState: @unchecked Sendable {
         self.client = AFPClient(host: host, port: port)
     }
 
+    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8) {
+        self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+    }
+
     var serverName: String {
         get async { await client.serverName }
     }

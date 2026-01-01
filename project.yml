@@ -43,6 +43,11 @@ targets:
         codeSign: true
         copyPhase:
           destination: extensions
+      - target: ClassicShareEtherTalkHelper
+        embed: true
+        codeSign: true
+        copyPhase:
+          destination: xpcServices
 
   ClassicShareFS:
     type: extensionkit-extension
@@ -90,8 +95,23 @@ targets:
         DEFINES_MODULE: YES
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
+      - target: AppleTalkCore
       - target: Utilities
       - target: Shared
+
+  AppleTalkCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Shared/AppleTalkCore
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.appletalkcore
+        PRODUCT_NAME: AppleTalkCore
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
 
   Utilities:
     type: framework
@@ -135,6 +155,23 @@ targets:
     dependencies:
       - target: AFPProtocol
       - target: Utilities
+
+  ClassicShareEtherTalkHelper:
+    type: xpc-service
+    platform: macOS
+    sources:
+      - path: ClassicShareEtherTalkHelper
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.app.ethertalkhelper
+        PRODUCT_NAME: ClassicShareEtherTalkHelper
+        INFOPLIST_FILE: ClassicShareEtherTalkHelper/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - target: AppleTalkCore
 
 schemes:
   ClassicShare:

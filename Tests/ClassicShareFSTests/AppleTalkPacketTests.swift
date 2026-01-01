@@ -1,0 +1,61 @@
+import XCTest
+@testable import ClassicShareCLI
+
+final class AppleTalkPacketTests: XCTestCase {
+    func testNBPLookupPacketBuild() {
+        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7)
+        XCTAssertEqual(packet.first, NBPConstants.lookup)
+        XCTAssertGreaterThan(packet.count, 10)
+    }
+
+    func testNBPLookupReplyParse() {
+        var data = Data()
+        data.append(NBPConstants.lookupReply)
+        data.append(1)
+        data.append(0x01)
+        data.append(contentsOf: [0x00, 0x10])
+        data.append(0x22)
+        data.append(0x04)
+        data.append(0x00)
+        data.append(4)
+        data.append(contentsOf: Array("Test".utf8))
+        data.append(9)
+        data.append(contentsOf: Array("AFPServer".utf8))
+        data.append(1)
+        data.append(UInt8(ascii: "*"))
+
+        let tuples = NBPParser.parseLookupReply(data)
+        XCTAssertEqual(tuples.count, 1)
+        XCTAssertEqual(tuples.first?.object, "Test")
+        XCTAssertEqual(tuples.first?.type, "AFPServer")
+    }
+
+    func testDDPShortHeaderBuild() {
+        let payload = Data([0x01, 0x02, 0x03])
+        let ddp = DDPBuilder.buildShortHeader(destinationSocket: 2, sourceSocket: 4, protocolType: 0x02, payload: payload)
+        XCTAssertEqual(ddp.count, 5 + payload.count)
+        XCTAssertEqual(ddp[2], 2)
+        XCTAssertEqual(ddp[3], 4)
+        XCTAssertEqual(ddp[4], 0x02)
+    }
+
+    func testEtherTalkFrameRoundTrip() {
+        let src = MacAddress([0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
+        let dst = MacAddress([0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
+        let payload = Data([0xDE, 0xAD, 0xBE, 0xEF])
+        let frame = EtherTalkFraming.buildAppleTalkFrame(destination: dst, source: src, payload: payload)
+        let parsed = EtherTalkFraming.parseEtherTalkPayload(frame)
+        XCTAssertNotNil(parsed)
+        XCTAssertTrue(parsed?.isAppleTalk ?? false)
+        XCTAssertEqual(parsed?.payload.prefix(4), payload)
+    }
+
+    func testAARPProbeFormat() {
+        let mac = MacAddress([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
+        let proto = [UInt8(0), 0, 0, 0x01]
+        let data = AARPBuilder.probe(sourceMac: mac, protocolAddress: proto)
+        XCTAssertEqual(data.count, 28)
+        XCTAssertEqual(data[6], 0x00)
+        XCTAssertEqual(data[7], 0x03)
+    }
+}

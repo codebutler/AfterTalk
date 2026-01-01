@@ -1,5 +1,5 @@
 {
-  "originHash" : "e411aa09d48b8001dcfb26f87486abeb9c21e77f78b8106a8651d77ed61f3658",
+  "originHash" : "b94850843a127a3f65a3ec07fbfa8b4ddfc5844d6fba0abd0a530f8a013c2641",
   "pins" : [
     {
       "identity" : "linenoise-swift",
@@ -26,6 +26,15 @@
       "state" : {
         "revision" : "c5d11a805e765f52ba34ec7284bd4fcd6ba68615",
         "version" : "1.7.0"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "4799286537280063c85a32f09884cfbca301b1a1",
+        "version" : "602.0.0"
       }
     }
   ],
