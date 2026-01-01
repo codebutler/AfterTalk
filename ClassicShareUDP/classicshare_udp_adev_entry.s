@@ -10,7 +10,7 @@
      *
      * This file stays minimal: all UI and PRAM logic lives in C.
      */
-    .text
+    .section .rsrcheader
     .globl __Startup__
     .globl csudpSelectADEV
 
@@ -32,6 +32,9 @@ myname:
     .byte 16
     .ascii "ClassicShare UDP"
 
+    /* Ensure the entry code is word-aligned. */
+    .even
+
 start:
     /* D0 contains the call selector. */
     cmp #0x65,%d0
@@ -43,37 +46,12 @@ start:
 myGetADEV:
     /* Return the name pointer in A0. */
     lea myname,%a0
-    /* D2 is used to enumerate multiple entries per ADEV. We only have one. */
-    addq.w #1,%d2
-    cmp #1,%d2
-    bne.s .Lnomore
-    /* Check if parameter RAM indicates this ADEV was selected.
-     * D1 contains the PRAM value; the high word holds our 'CS' signature.
-     */
-    move.l %d1,%d3
-    swap %d3
-    cmp.w #0x4353,%d3
-    bne.s .Lnotme
-    /* D0 = -1 (0xFF) means "this is the current selection". */
+    /* Always advertise the entry (same approach as AppleTalk over IP). */
     move.b #0xFF,%d0
-    rts
-.Lnotme:
-    /* D0 = 0 means "available, but not selected". */
-    clr.b %d0
-    rts
-.Lnomore:
-    /* D0 = 1 means "no more selections". */
-    move.b #1,%d0
+    moveq #1,%d2
     rts
 
 mySelectADEV:
-    /* Call into C to show options and compute PRAM value.
-     * We pass D1 (current PRAM) and D2 (GetADEV token) on the stack.
-     * Return value is in D0 and must be moved to D1 for the caller.
-     */
-    move.l %d1,-(%sp)
-    move.l %d2,-(%sp)
-    jsr csudpSelectADEV
-    addq.l #8,%sp
-    move.l %d0,%d1
+    /* Minimal path for debugging: don't call into C. */
+    move.l #0x43530001,%d1
     rts

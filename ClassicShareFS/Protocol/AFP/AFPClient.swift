@@ -290,7 +290,7 @@ public actor AFPClient {
 
     // MARK: - Directory Operations
 
-    /// Enumerate directory contents
+    /// Enumerate directory contents (handles pagination automatically)
     public func enumerate(
         volumeID: UInt16,
         directoryID: UInt32,
@@ -301,6 +301,7 @@ public actor AFPClient {
             .attributes,
             .finderInfo,
             .dataForkLength,
+            .resourceForkLength,
             .longName,
         ]
 
@@ -311,18 +312,47 @@ public actor AFPClient {
             .longName,
         ]
 
-        let cmd = AFPCommandBuilder.enumerate(
-            volumeID: volumeID,
-            directoryID: directoryID,
-            fileBitmap: fileBitmap,
-            directoryBitmap: dirBitmap,
-            reqCount: 100,
-            startIndex: startIndex,
-            path: ""
-        )
+        let reqCount: UInt16 = 100
+        var allItems: [AFPFileInfo] = []
+        var currentIndex = startIndex
 
-        let response = try await transport.sendAFPCommand(cmd)
-        return try parseEnumerateResponse(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
+        // Loop to handle pagination - AFP may return fewer items than reqCount
+        // due to MaxReplySize limits, so continue as long as we get ANY items
+        while true {
+            let cmd = AFPCommandBuilder.enumerate(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                fileBitmap: fileBitmap,
+                directoryBitmap: dirBitmap,
+                reqCount: reqCount,
+                startIndex: currentIndex,
+                path: ""
+            )
+
+            do {
+                let response = try await transport.sendAFPCommand(cmd)
+                let items = try parseEnumerateResponse(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
+
+                // No more items - we're done
+                if items.isEmpty {
+                    break
+                }
+
+                allItems.append(contentsOf: items)
+
+                // Move to next batch
+                currentIndex += UInt16(items.count)
+            } catch let error as AFPError {
+                // objectNotFound means we've enumerated past the end - that's OK
+                if case .afpError(let code, _) = error,
+                   code == AFPResultCode.objectNotFound.rawValue {
+                    break
+                }
+                throw error
+            }
+        }
+
+        return allItems
     }
 
     /// Get file or directory parameters

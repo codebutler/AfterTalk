@@ -175,20 +175,6 @@ enum TerminalProgress {
         printLine(line)
     }
 
-    /// Show file download error
-    static func showFileError(name: String, error: String) {
-        let maxNameLen = 35
-        let displayName: String
-        if name.count > maxNameLen {
-            displayName = "…" + String(name.suffix(maxNameLen - 1))
-        } else {
-            displayName = name
-        }
-
-        let line = "\(colorRed)\(iconCross)\(colorReset) \(displayName) \(colorRed)\(error)\(colorReset)"
-        printLine(line)
-    }
-
     // MARK: - Directory Progress
 
     /// Show directory download starting
@@ -231,24 +217,26 @@ enum TerminalProgress {
         printProgress(line)
     }
 
-    /// Show overall download progress (line 1 of two-line display)
-    static func showOverallProgress(
-        currentFile: Int,
-        totalFiles: Int,
-        currentBytes: Int64,
-        totalBytes: Int64
-    ) {
-        let bar = progressBar(current: currentBytes, total: totalBytes, width: 20)
-        let pct = percentage(currentBytes, of: totalBytes)
-        let sizeInfo = "\(formatSize(currentBytes))/\(formatSize(totalBytes))"
+    // MARK: - Two-Line Progress Display
+    // Line 1: Current file with spinner
+    // Line 2: Overall progress bar with speed
 
-        let line = "\(colorBlue)\(iconDownload)\(colorReset) [\(colorBlue)\(bar)\(colorReset)] \(pct) \(currentFile)/\(totalFiles) \(colorDim)(\(sizeInfo))\(colorReset)"
-        printProgress(line)
+    nonisolated(unsafe) private static var spinnerFrame = 0
+
+    /// Format speed in bytes per second
+    static func formatSpeed(_ bytesPerSecond: Double) -> String {
+        if bytesPerSecond < 1024 {
+            return String(format: "%.0f B/s", bytesPerSecond)
+        } else if bytesPerSecond < 1024 * 1024 {
+            return String(format: "%.1f K/s", bytesPerSecond / 1024)
+        } else {
+            return String(format: "%.1f M/s", bytesPerSecond / (1024 * 1024))
+        }
     }
 
-    /// Show current file progress (line 2 of two-line display, indented)
-    static func showCurrentFileProgress(name: String, current: Int64, total: Int64) {
-        let maxNameLen = 25
+    /// Show current file being downloaded (line 1) with spinner
+    static func showCurrentFile(name: String) {
+        let maxNameLen = 40
         let displayName: String
         if name.count > maxNameLen {
             displayName = "…" + String(name.suffix(maxNameLen - 1))
@@ -256,24 +244,41 @@ enum TerminalProgress {
             displayName = name
         }
 
-        let bar = progressBar(current: current, total: total, width: 15)
-        let pct = percentage(current, of: total)
-        let sizeInfo = "\(formatSize(current))/\(formatSize(total))"
+        spinnerFrame = (spinnerFrame + 1) % iconSpinner.count
+        let spinner = iconSpinner[spinnerFrame]
 
-        // Move down, print, move back up
-        let line = "\n\(clearLine)  \(colorDim)\(displayName)\(colorReset) [\(colorCyan)\(bar)\(colorReset)] \(pct) \(colorDim)\(sizeInfo)\(colorReset)\(cursorUp)"
+        let line = "\(cursorStart)\(clearLine)  \(colorCyan)\(spinner)\(colorReset) \(displayName)"
         print(line, terminator: "")
         fflush(stdout)
     }
 
-    /// Show current file completion (replaces file progress line with completion)
-    static func showCurrentFileComplete(
+    /// Show overall progress bar (line 2) with speed
+    static func showProgressBar(
+        currentFile: Int,
+        totalFiles: Int,
+        currentBytes: Int64,
+        totalBytes: Int64,
+        speed: Double = 0
+    ) {
+        let bar = progressBar(current: currentBytes, total: totalBytes, width: 20)
+        let pct = percentage(currentBytes, of: totalBytes)
+        let sizeInfo = "\(formatSize(currentBytes))/\(formatSize(totalBytes))"
+        let speedInfo = speed > 0 ? " \(formatSpeed(speed))" : ""
+
+        // Move to line 2, print progress, move back to line 1
+        let line = "\n\(clearLine)\(colorBlue)\(iconDownload)\(colorReset) [\(colorBlue)\(bar)\(colorReset)] \(pct) \(currentFile)/\(totalFiles) \(colorDim)(\(sizeInfo))\(colorReset)\(colorGreen)\(speedInfo)\(colorReset)\(cursorUp)"
+        print(line, terminator: "")
+        fflush(stdout)
+    }
+
+    /// Show file completion - replaces spinner line with checkmark
+    static func showFileCompleted(
         name: String,
         typeCreator: String?,
         dataSize: Int64,
         rsrcSize: Int64
     ) {
-        let maxNameLen = 30
+        let maxNameLen = 35
         let displayName: String
         if name.count > maxNameLen {
             displayName = "…" + String(name.suffix(maxNameLen - 1))
@@ -289,15 +294,14 @@ enum TerminalProgress {
 
         let typeInfo = typeCreator.map { " \(colorDim)(\($0))\(colorReset)" } ?? ""
 
-        // Move down, clear and print completion, then newline (don't go back up)
-        let line = "\n\(clearLine)  \(colorGreen)\(iconCheck)\(colorReset) \(displayName)\(typeInfo) \(colorDim)\(info)\(colorReset)"
-        print(line)
+        // Replace current line (spinner) with completion, stay on same line
+        print("\(cursorStart)\(clearLine)  \(colorGreen)\(iconCheck)\(colorReset) \(displayName)\(typeInfo) \(colorDim)\(info)\(colorReset)")
         fflush(stdout)
     }
 
-    /// Show current file error
-    static func showCurrentFileError(name: String, error: String) {
-        let maxNameLen = 30
+    /// Show file error - replaces spinner line with error
+    static func showFileError(name: String, error: String) {
+        let maxNameLen = 35
         let displayName: String
         if name.count > maxNameLen {
             displayName = "…" + String(name.suffix(maxNameLen - 1))
@@ -305,9 +309,15 @@ enum TerminalProgress {
             displayName = name
         }
 
-        // Move down, clear and print error, then newline
-        let line = "\n\(clearLine)  \(colorRed)\(iconCross)\(colorReset) \(displayName) \(colorDim)\(error)\(colorReset)"
-        print(line)
+        // Replace current line (spinner) with error
+        print("\(cursorStart)\(clearLine)  \(colorRed)\(iconCross)\(colorReset) \(displayName) \(colorDim)\(error)\(colorReset)")
+        fflush(stdout)
+    }
+
+    /// Finalize progress display (clear the progress bar line)
+    static func finishProgressDisplay() {
+        // Move to progress bar line and clear it
+        print("\n\(clearLine)\(cursorUp)", terminator: "")
         fflush(stdout)
     }
 

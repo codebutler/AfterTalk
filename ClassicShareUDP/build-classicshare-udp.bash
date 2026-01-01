@@ -25,7 +25,7 @@ set_finderinfo() {
   fi
 }
 
-set_finderinfo build-m68k/ClassicShareUDP.bin 61646576 61746c6b
+set_finderinfo build-m68k/ClassicShareUDP.bin 61646576 52434232
 set_finderinfo build-m68k/ClassicShareUDP.dsk 64496d67 6464736b
 
 echo "done."

@@ -393,115 +393,91 @@ enum CommandHelpers {
         guard let command = parts.first?.lowercased() else { return true }
         let args = Array(parts.dropFirst())
 
-        switch command {
-        case "help", "?":
-            printHelp()
+        do {
+            switch command {
+            case "help", "?":
+                printHelp()
 
-        case "quit", "exit":
-            return false
+            case "quit", "exit":
+                return false
 
-        case "ls":
-            let path = args.first
-            try await CLICommands.ls(state: state, path: path)
+            case "ls":
+                let cmd = try InternalCommands.Ls.parse(args)
+                try await CLICommands.ls(state: state, path: cmd.path)
 
-        case "cd":
-            guard let path = args.first else {
-                print("Usage: cd <path>")
-                return true
+            case "cd":
+                let cmd = try InternalCommands.Cd.parse(args)
+                try await CLICommands.cd(state: state, path: cmd.path)
+
+            case "cat":
+                let cmd = try InternalCommands.Cat.parse(args)
+                try await CLICommands.cat(state: state, path: cmd.path)
+
+            case "get":
+                let cmd = try InternalCommands.Get.parse(args)
+                try await CLICommands.get(state: state, remotePath: cmd.remotePath, localPath: cmd.localPath)
+
+            case "put":
+                let cmd = try InternalCommands.Put.parse(args)
+                try await CLICommands.put(state: state, localPath: cmd.localPath, remotePath: cmd.remotePath)
+
+            case "rm":
+                let cmd = try InternalCommands.Rm.parse(args)
+                try await CLICommands.rm(state: state, path: cmd.path)
+
+            case "mkdir":
+                let cmd = try InternalCommands.Mkdir.parse(args)
+                try await CLICommands.mkdir(state: state, name: cmd.name)
+
+            case "mv":
+                let cmd = try InternalCommands.Mv.parse(args)
+                try await CLICommands.mv(state: state, oldName: cmd.oldName, newName: cmd.newName)
+
+            case "size":
+                let cmd = try InternalCommands.Size.parse(args)
+                try await CLICommands.size(state: state, path: cmd.path)
+
+            case "settype":
+                let cmd = try InternalCommands.Settype.parse(args)
+                try await CLICommands.settype(state: state, path: cmd.path, type: cmd.type, creator: cmd.creator)
+
+            case "detecttype":
+                let cmd = try InternalCommands.Detecttype.parse(args)
+                try await CLICommands.detecttype(state: state, path: cmd.path, apply: cmd.apply)
+
+            case "ldetecttype":
+                let cmd = try InternalCommands.Ldetecttype.parse(args)
+                try CLICommands.ldetecttype(path: cmd.path, apply: cmd.apply)
+
+            default:
+                print("Unknown command: \(command). Type 'help' for available commands.")
             }
-            try await CLICommands.cd(state: state, path: path)
-
-        case "cat":
-            guard let remotePath = args.first else {
-                print("Usage: cat <file>")
-                return true
-            }
-            try await CLICommands.cat(state: state, path: remotePath)
-
-        case "get":
-            guard let remotePath = args.first else {
-                print("Usage: get <remote_file> [local_file]")
-                return true
-            }
-            let localPath = args.count > 1 ? args[1] : nil
-            try await CLICommands.get(state: state, remotePath: remotePath, localPath: localPath)
-
-        case "put":
-            guard let localPath = args.first else {
-                print("Usage: put <local_file> [remote_file]")
-                return true
-            }
-            let remotePath = args.count > 1 ? args[1] : nil
-            try await CLICommands.put(state: state, localPath: localPath, remotePath: remotePath)
-
-        case "rm":
-            guard let path = args.first else {
-                print("Usage: rm <file>")
-                return true
-            }
-            try await CLICommands.rm(state: state, path: path)
-
-        case "mkdir":
-            guard let name = args.first else {
-                print("Usage: mkdir <name>")
-                return true
-            }
-            try await CLICommands.mkdir(state: state, name: name)
-
-        case "mv":
-            guard args.count >= 2 else {
-                print("Usage: mv <oldname> <newname>")
-                return true
-            }
-            try await CLICommands.mv(state: state, oldName: args[0], newName: args[1])
-
-        case "settype":
-            guard args.count >= 3 else {
-                print("Usage: settype <file> <type> <creator>")
-                return true
-            }
-            try await CLICommands.settype(state: state, path: args[0], type: args[1], creator: args[2])
-
-        case "detecttype":
-            guard let path = args.first else {
-                print("Usage: detecttype <remote_file> [--apply]")
-                return true
-            }
-            let apply = args.contains("--apply") || args.contains("-a")
-            try await CLICommands.detecttype(state: state, path: path, apply: apply)
-
-        case "ldetecttype":
-            guard let path = args.first else {
-                print("Usage: ldetecttype <local_file> [--apply]")
-                return true
-            }
-            let apply = args.contains("--apply") || args.contains("-a")
-            try CLICommands.ldetecttype(path: path, apply: apply)
-
-        default:
-            print("Unknown command: \(command). Type 'help' for available commands.")
+        } catch is CleanExit {
+            // --help was requested - handled by ArgumentParser
+            return true
+        } catch let error as AFPError {
+            // AFP protocol errors - re-throw to be handled by caller
+            throw error
+        } catch let error as CLIError {
+            // CLI errors - re-throw to be handled by caller
+            throw error
+        } catch {
+            // ArgumentParser errors (missing arguments, etc.) - print and continue
+            print("Error: \(error)")
+            return true
         }
 
         return true
     }
 
     private static func printHelp() {
-        print("""
-        Available commands:
-          ls [path]                        List directory contents
-          cd <path>                        Change directory
-          cat <file>                       Display file contents
-          get <remote> [local]             Download file
-          put <local> [remote]             Upload file
-          rm <file>                        Delete file
-          mkdir <name>                     Create directory
-          mv <old> <new>                   Rename file or directory
-          settype <file> <type> <creator>  Set file type/creator codes
-          detecttype <remote> [--apply]    Detect type/creator of remote file
-          ldetecttype <local> [--apply]   Detect type/creator of local file
-          help                             Show this help
-          quit                             Disconnect and exit
-        """)
+        print("Commands:")
+        for subcommand in InternalCommands.Root.configuration.subcommands {
+            let name = subcommand.configuration.commandName ?? String(describing: subcommand).lowercased()
+            let abstract = subcommand.configuration.abstract
+            let padded = name.padding(toLength: 14, withPad: " ", startingAt: 0)
+            print("  \(padded) \(abstract)")
+        }
     }
 
     /// Parse command line respecting quotes
@@ -581,7 +557,7 @@ enum CommandHelpers {
             // Complete directories only
             completions = state.completeRemotePath(partial, directoriesOnly: true)
 
-        case "ls", "cat", "get", "rm", "mv", "settype":
+        case "ls", "cat", "get", "rm", "mv", "settype", "size":
             // Complete files and directories
             completions = state.completeRemotePath(partial, directoriesOnly: false)
 

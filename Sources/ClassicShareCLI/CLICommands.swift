@@ -98,7 +98,7 @@ enum CLICommands {
         var files: [FileEntry] = []
         var directories: [String] = []  // Local paths for creating dirs
         var totalBytes: Int64 = 0
-        var scanErrors: Int = 0
+        var skippedDirs: [String] = []  // Directories that couldn't be accessed
         var fileCount: Int { files.count }
         var dirCount: Int { directories.count }
     }
@@ -181,6 +181,14 @@ enum CLICommands {
 
         TerminalProgress.finishLine()
 
+        // Show scan summary
+        if !scan.skippedDirs.isEmpty {
+            print("\(TerminalProgress.colorYellow)\(TerminalProgress.iconWarning)\(TerminalProgress.colorReset) Skipped \(scan.skippedDirs.count) inaccessible directories:")
+            for dir in scan.skippedDirs {
+                print("  \(TerminalProgress.colorDim)\(dir)\(TerminalProgress.colorReset)")
+            }
+        }
+
         // Show directory name
         TerminalProgress.showDirectoryStart(name: dirName)
 
@@ -199,6 +207,13 @@ enum CLICommands {
         var currentDirPath: [String] = []
         var skipDirPath: [String]? = nil  // If set, skip files in this directory (navigation failed)
 
+        // Speed tracking
+        let downloadStartTime = Date()
+        func currentSpeed() -> Double {
+            let elapsed = Date().timeIntervalSince(downloadStartTime)
+            return elapsed > 0 ? Double(downloadedBytes) / elapsed : 0
+        }
+
         // Navigate into the root download directory
         try await state.changeDirectory(remotePath)
 
@@ -215,36 +230,49 @@ enum CLICommands {
 
             // Navigate to the file's directory if different from current
             if file.dirPath != currentDirPath {
-                do {
-                    // Go back to root first
-                    for _ in currentDirPath {
-                        try await state.changeDirectory("..")
-                    }
-                    currentDirPath = []
+                // Go back to root first (ignore errors - best effort)
+                for _ in currentDirPath {
+                    try? await state.changeDirectory("..")
+                }
+                currentDirPath = []
 
-                    // Navigate to new directory
-                    for component in file.dirPath {
+                // Navigate to new directory
+                var navigationFailed = false
+                for component in file.dirPath {
+                    do {
                         try await state.changeDirectory(component)
                         currentDirPath.append(component)
+                    } catch {
+                        // Navigation failed - go back to root and skip this directory tree
+                        for _ in currentDirPath {
+                            try? await state.changeDirectory("..")
+                        }
+                        currentDirPath = []
+
+                        TerminalProgress.showFileError(
+                            name: file.dirPath.joined(separator: "/"),
+                            error: "can't access directory"
+                        )
+                        skipDirPath = file.dirPath
+                        downloadErrors += 1
+                        navigationFailed = true
+                        break
                     }
-                } catch {
-                    // Navigation failed - skip all files in this directory tree
-                    TerminalProgress.showCurrentFileError(
-                        name: file.dirPath.joined(separator: "/"),
-                        error: "can't access directory"
-                    )
-                    skipDirPath = file.dirPath
-                    downloadErrors += 1
+                }
+
+                if navigationFailed {
                     continue
                 }
             }
 
-            // Show overall progress
-            TerminalProgress.showOverallProgress(
+            // Show current file with spinner and progress bar
+            TerminalProgress.showCurrentFile(name: file.fileName)
+            TerminalProgress.showProgressBar(
                 currentFile: index + 1,
                 totalFiles: scan.fileCount,
                 currentBytes: downloadedBytes,
-                totalBytes: scan.totalBytes
+                totalBytes: scan.totalBytes,
+                speed: currentSpeed()
             )
 
             do {
@@ -254,10 +282,15 @@ enum CLICommands {
                 if file.totalSize >= TerminalProgress.progressBarThreshold {
                     result = try await state.downloadFileWithProgress(file.fileName) { current, _, isResourceFork in
                         let combinedCurrent = isResourceFork ? file.dataSize + current : current
-                        TerminalProgress.showCurrentFileProgress(
-                            name: file.fileName,
-                            current: combinedCurrent,
-                            total: file.totalSize
+
+                        // Update display with overall speed
+                        TerminalProgress.showCurrentFile(name: file.fileName)
+                        TerminalProgress.showProgressBar(
+                            currentFile: index + 1,
+                            totalFiles: scan.fileCount,
+                            currentBytes: downloadedBytes + combinedCurrent,
+                            totalBytes: scan.totalBytes,
+                            speed: currentSpeed()
                         )
                     }
                 } else {
@@ -267,23 +300,27 @@ enum CLICommands {
                 // Write file
                 try writeDownloadedFile(result: result, localPath: file.localPath)
 
-                // Show file completion
+                let fileBytes = Int64(result.data.count) + Int64(result.resourceFork.count)
+                downloadedBytes += fileBytes
+                downloadedFiles += 1
+
+                // Show file completion (replaces spinner with checkmark)
                 let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
-                TerminalProgress.showCurrentFileComplete(
+                TerminalProgress.showFileCompleted(
                     name: file.fileName,
                     typeCreator: typeCreator,
                     dataSize: Int64(result.data.count),
                     rsrcSize: Int64(result.resourceFork.count)
                 )
 
-                downloadedBytes += Int64(result.data.count) + Int64(result.resourceFork.count)
-                downloadedFiles += 1
-
             } catch {
-                TerminalProgress.showCurrentFileError(name: file.fileName, error: "\(error)")
+                TerminalProgress.showFileError(name: file.fileName, error: "\(error)")
                 downloadErrors += 1
             }
         }
+
+        // Clean up progress display
+        TerminalProgress.finishProgressDisplay()
 
         // Navigate back to original directory
         for _ in currentDirPath {
@@ -297,7 +334,7 @@ enum CLICommands {
             totalFiles: downloadedFiles,
             totalDirs: scan.dirCount,
             totalBytes: downloadedBytes,
-            errors: downloadErrors + scan.scanErrors,
+            errors: downloadErrors + scan.skippedDirs.count,
             duration: duration
         )
     }
@@ -317,48 +354,49 @@ enum CLICommands {
         // Navigate into directory
         try await state.changeDirectory(remotePath)
 
-        // Use defer to ensure we always navigate back up, even on error
-        defer {
-            Task {
-                try? await state.changeDirectory("..")
-            }
-        }
+        // List contents - wrap in do/catch to ensure we navigate back on error
+        do {
+            let contents = try await state.listDirectory()
 
-        // List contents
-        let contents = try await state.listDirectory()
+            for item in contents {
+                let localItemName = item.name.replacingOccurrences(of: "/", with: ":")
+                let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
 
-        for item in contents {
-            let localItemName = item.name.replacingOccurrences(of: "/", with: ":")
-            let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
-
-            if item.isDirectory {
-                do {
-                    try await scanDirectory(
-                        state: state,
-                        remotePath: item.name,
+                if item.isDirectory {
+                    do {
+                        try await scanDirectory(
+                            state: state,
+                            remotePath: item.name,
+                            localPath: localItemPath,
+                            currentDirPath: currentDirPath + [item.name],
+                            scan: &scan,
+                            updateStatus: updateStatus
+                        )
+                    } catch {
+                        // Skip inaccessible directories - scanDirectory handles its own navigation
+                        let fullPath = (currentDirPath + [item.name]).joined(separator: "/")
+                        scan.skippedDirs.append(fullPath)
+                    }
+                } else {
+                    let entry = FileEntry(
+                        fileName: item.name,
+                        dirPath: currentDirPath,
                         localPath: localItemPath,
-                        currentDirPath: currentDirPath + [item.name],
-                        scan: &scan,
-                        updateStatus: updateStatus
+                        dataSize: item.dataForkLength,
+                        rsrcSize: item.resourceForkLength
                     )
-                } catch {
-                    // Skip inaccessible directories
-                    TerminalProgress.finishLine()
-                    TerminalProgress.showScanError(name: item.name)
-                    scan.scanErrors += 1
+                    scan.files.append(entry)
+                    scan.totalBytes += entry.totalSize
+                    updateStatus(scan.fileCount, scan.totalBytes)
                 }
-            } else {
-                let entry = FileEntry(
-                    fileName: item.name,
-                    dirPath: currentDirPath,
-                    localPath: localItemPath,
-                    dataSize: item.dataForkLength,
-                    rsrcSize: item.resourceForkLength
-                )
-                scan.files.append(entry)
-                scan.totalBytes += entry.totalSize
-                updateStatus(scan.fileCount, scan.totalBytes)
             }
+
+            // Navigate back up after successful scan
+            try await state.changeDirectory("..")
+        } catch {
+            // Ensure we navigate back up even on error
+            try? await state.changeDirectory("..")
+            throw error
         }
     }
 
@@ -513,6 +551,90 @@ enum CLICommands {
             finderInfo.creator = FourCharCode(result.creator)
             MetadataPreserver.setFinderInfo(finderInfo, at: path)
             print("Applied xattr to: \(path)")
+        }
+    }
+
+    // MARK: - size
+
+    /// Size statistics for a file or directory
+    private struct SizeStats {
+        var fileCount: Int = 0
+        var dirCount: Int = 0
+        var dataBytes: Int64 = 0
+        var rsrcBytes: Int64 = 0
+        var totalBytes: Int64 { dataBytes + rsrcBytes }
+    }
+
+    static func size(state: CLIState, path: String) async throws {
+        // Strip trailing slash (added by tab completion for directories)
+        let cleanPath = path.hasSuffix("/") ? String(path.dropLast()) : path
+        let info = try await state.getFileInfo(cleanPath)
+
+        if info.isDirectory {
+            // Recursive directory size
+            print("Calculating size of \(cleanPath)/...")
+
+            var stats = SizeStats()
+            try await calculateDirectorySize(state: state, path: cleanPath, stats: &stats)
+
+            print("")
+            print("  Files:         \(stats.fileCount)")
+            print("  Directories:   \(stats.dirCount)")
+            print("  Data forks:    \(formatSize(stats.dataBytes))")
+            print("  Resource forks: \(formatSize(stats.rsrcBytes))")
+            print("  Total:         \(formatSize(stats.totalBytes))")
+        } else {
+            // Single file info
+            let dataSize = info.dataForkLength
+            let rsrcSize = info.resourceForkLength
+
+            print("  Name:          \(info.name)")
+            if let finderInfo = info.finderInfo {
+                print("  Type/Creator:  \(finderInfo.fileType.stringValue)/\(finderInfo.creator.stringValue)")
+            }
+            print("  Data fork:     \(formatSize(dataSize))")
+            print("  Resource fork: \(formatSize(rsrcSize))")
+            print("  Total:         \(formatSize(dataSize + rsrcSize))")
+        }
+    }
+
+    private static func calculateDirectorySize(
+        state: CLIState,
+        path: String,
+        stats: inout SizeStats
+    ) async throws {
+        // Navigate into directory
+        try await state.changeDirectory(path)
+        stats.dirCount += 1
+
+        do {
+            let contents = try await state.listDirectory()
+
+            for item in contents {
+                if item.isDirectory {
+                    do {
+                        try await calculateDirectorySize(
+                            state: state,
+                            path: item.name,
+                            stats: &stats
+                        )
+                    } catch {
+                        // Skip inaccessible directories
+                        print("  (skipped: \(item.name))")
+                    }
+                } else {
+                    stats.fileCount += 1
+                    stats.dataBytes += item.dataForkLength
+                    stats.rsrcBytes += item.resourceForkLength
+                }
+            }
+
+            // Navigate back up
+            try await state.changeDirectory("..")
+        } catch {
+            // Ensure we navigate back up even on error
+            try? await state.changeDirectory("..")
+            throw error
         }
     }
 

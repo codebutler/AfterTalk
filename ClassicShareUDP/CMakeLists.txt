@@ -4,14 +4,14 @@ project(ClassicShareUDP)
 enable_language(ASM)
 
 add_executable(ClassicShareUDP_ADEV
-    classicshare_udp.c
     classicshare_udp_adev_entry.s
+    classicshare_udp.c
     classicshare_udp_stubs.c
 )
 
 add_executable(ClassicShareUDP_ATLK
-    classicshare_udp_atlk.c
     classicshare_udp_atlk_entry.s
+    classicshare_udp_atlk.c
     classicshare_udp_stubs.c
 )
 
@@ -42,7 +42,7 @@ if(CMAKE_SYSTEM_NAME MATCHES Retro68)
                 --cc ClassicShareUDP.dsk
                 --cc ClassicShareUDP
                 -t adev
-                -c atlk
+                -c RCB2
         DEPENDS ClassicShareUDP_ADEV ClassicShareUDP_ATLK classicshare_udp.r)
     add_custom_target(ClassicShareUDP_ADEV_BUILD ALL DEPENDS ClassicShareUDP.dsk)
 endif()

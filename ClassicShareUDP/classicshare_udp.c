@@ -80,6 +80,7 @@ typedef struct {
     Boolean tracePackets;
     short serialRefNum;
     OSErr lastError;
+    Boolean debugPopupShown;
 } ClassicShareUDPContext;
 
 static ClassicShareUDPContext gContext;
@@ -107,6 +108,7 @@ static short csudpOpenPrefsFile(void);
 static void csudpSavePrefs(UInt8 bridgeFlags, UInt8 debugMode);
 static UInt32 csudpBuildPramValue(UInt8 bridgeFlags);
 static void csudpShowFatalError(OSErr err);
+static void csudpShowDebugPopup(void);
 static void csudpUpdateStatusText(DialogPtr dialog);
 static void csudpAppendCString(Str255 dst, const char *src);
 static void csudpAppendPString(Str255 dst, const Str255 src);
@@ -408,6 +410,10 @@ static void csudpShowOptionsDialog(void) {
 unsigned long csudpSelectADEV(unsigned long currentD1, unsigned long token) {
     (void)currentD1;
     (void)token;
+    if (!gContext.debugPopupShown) {
+        csudpShowDebugPopup();
+        gContext.debugPopupShown = true;
+    }
     csudpLoadBridgePrefs();
     csudpShowOptionsDialog();
     return csudpBuildPramValue(gContext.bridgeFlags);
@@ -454,6 +460,10 @@ static void csudpShowFatalError(OSErr err) {
     BlockMoveData(suffix, message + 1 + prefixLen + errStr[0], suffixLen);
     ParamText(message, NULL, NULL, NULL);
     StopAlert(129, NULL);
+}
+
+static void csudpShowDebugPopup(void) {
+    StopAlert(130, NULL);
 }
 
 static void csudpUpdateStatusText(DialogPtr dialog) {
@@ -615,6 +625,7 @@ static void csudpSerialWrite(const char *message) {
     PBWriteSync((ParmBlkPtr)&pb);
 }
 
+__attribute__((section(".text.csudp_main")))
 short main(IOParamPtr p, DCtlPtr d, short cmd) {
     switch (cmd) {
     case 0:

@@ -306,7 +306,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(directoryBitmap.rawValue)
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
-        cmd.writeUInt16(4096)  // MaxReplySize - use conservative value for older servers
+        cmd.writeUInt16(4096)  // MaxReplySize - conservative for older servers
         cmd.writePathname(path, type: .longName)
         // AFP 2.x requires even-byte alignment
         if cmd.count % 2 != 0 {

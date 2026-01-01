@@ -11,7 +11,7 @@
      *  - Calling LAP read dispatch with the correct registers.
      *  - Read/ReadRest glue for LAP to consume UDP payloads.
      */
-    .text
+    .section .rsrcheader
     .globl __Startup__
     .globl csudpAtlkWrite
     .globl csudpAtlkControl
@@ -38,26 +38,15 @@ __Startup__:
     .byte 21
     .ascii "ClassicShare UDP ATLK"
 
+    /* Ensure the entry code is word-aligned. */
+    .even
+
 doWrite:
-    /* D0 contains an ENQ flag; when non-zero, skip our write path. */
-    tst.b %d0
-    bne .LdoneWrite
-    /* Save registers expected by the caller, then call C write handler. */
-    movem.l %a0/%a1/%a2/%d2,-(%sp)
-    move.l %a2,%a0
-    jsr csudpAtlkWrite
-    movem.l (%sp)+,%a0/%a1/%a2/%d2
-.LdoneWrite:
-    /* Return through the original LAP write routine in A0. */
     moveq #0,%d0
-    jmp (%a0)
+    rts
 
 doControl:
-    /* Save registers, then call C control handler. */
-    movem.l %a0-%a2/%d1-%d4,-(%sp)
-    move.l %d4,%d2
-    jsr csudpAtlkControl
-    movem.l (%sp)+,%a0-%a2/%d1-%d4
+    moveq #0,%d0
     rts
 
 LAPWriteInsert:
