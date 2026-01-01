@@ -8,6 +8,7 @@ import BinaryParsing
 import Foundation
 import Network
 import os.log
+import Shared
 import Utilities
 
 /// Manages a DSI connection to an AFP server
@@ -274,6 +275,7 @@ actor DSISession {
         packet.append(payload)
 
         logger.debug("Sending DSI \(command) request \(reqID), \(payload.count) bytes")
+        debugHexDump("DSI SEND \(command)", packet)
 
         return try await withCheckedThrowingContinuation { continuation in
             // Register pending request before sending
@@ -310,12 +312,14 @@ actor DSISession {
             do {
                 // Read 16-byte DSI header
                 let headerData = try await receive(exactly: 16, from: connection)
+                debugHexDump("DSI RECV header", headerData)
                 let header = try DSIHeader(data: headerData)
 
                 // Read payload if any
                 let payload: Data
                 if header.totalLength > 0 {
                     payload = try await receive(exactly: Int(header.totalLength), from: connection)
+                    debugHexDump("DSI RECV payload", payload)
                 } else {
                     payload = Data()
                 }

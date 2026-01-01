@@ -1,5 +1,6 @@
 import Foundation
 import AFPProtocol
+import AppleTalkCore
 
 @objc(EtherTalkHelperProtocol)
 protocol EtherTalkHelperProtocol {
@@ -20,7 +21,7 @@ protocol EtherTalkHelperProtocol {
     func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void)
 }
 
-actor EtherTalkHelperClient {
+actor EtherTalkHelperClient: AppleTalkDatagramIO, AppleTalkFrameIO {
     private let connection: NSXPCConnection
     private let proxy: EtherTalkHelperProtocol
 
@@ -97,6 +98,14 @@ actor EtherTalkHelperClient {
         }
     }
 
+    func sendFrame(_ frame: Data) async throws {
+        try await send(frame: frame)
+    }
+
+    func readFrame() async throws -> Data? {
+        try await readOnce()
+    }
+
     func setLocalAddress(network: UInt16, node: UInt8) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let result = XPCContinuation(continuation)
@@ -169,6 +178,22 @@ actor EtherTalkHelperClient {
                 }
             }
         }
+    }
+
+    func sendDDP(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payload: Data
+    ) async throws {
+        try await sendDDP(
+            destinationNet: destination.network,
+            destinationNode: destination.node,
+            destinationSocket: destination.socket,
+            sourceSocket: sourceSocket,
+            protocolType: protocolType,
+            payload: payload
+        )
     }
 
     func close() async {

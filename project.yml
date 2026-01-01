@@ -112,6 +112,13 @@ targets:
         PRODUCT_NAME: AppleTalkCore
         DEFINES_MODULE: YES
         GENERATE_INFOPLIST_FILE: YES
+      configs:
+        Debug:
+          OTHER_LDFLAGS:
+            - "-lpcap"
+        Release:
+          OTHER_LDFLAGS:
+            - "-lpcap"
 
   Utilities:
     type: framework

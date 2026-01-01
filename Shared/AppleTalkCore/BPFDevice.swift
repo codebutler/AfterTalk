@@ -15,13 +15,16 @@ final class BPFDevice {
     private(set) var bufferLength: Int = 0
     private(set) var interfaceName: String
 
-    init(interfaceName: String, promiscuous: Bool = true) throws {
+    init(interfaceName: String, promiscuous: Bool = true, enableSNAPFilter: Bool = true) throws {
         self.interfaceName = interfaceName
         self.fd = try BPFDevice.openBPFDevice()
         try configureInterface(interfaceName)
         try configureImmediateMode()
         try configureHeaderComplete()
-        try configureSNAPFilter()
+        try configureReadTimeout(seconds: 0, microseconds: 200_000)
+        if enableSNAPFilter {
+            try configureSNAPFilter()
+        }
         if promiscuous {
             try configurePromiscuousMode()
         }
@@ -42,9 +45,10 @@ final class BPFDevice {
     func readPackets() throws -> [BPFPacket] {
         guard fd >= 0 else { throw BPFError.notOpen }
         var buffer = [UInt8](repeating: 0, count: bufferLength)
+        let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.read(fd, baseAddress, buffer.count)
+            return Darwin.read(fd, baseAddress, bufferCount)
         }
         if bytesRead < 0 {
             throw BPFError.readFailed(errno)
@@ -71,7 +75,7 @@ final class BPFDevice {
         let nameBytes = Array(name.utf8)
         withUnsafeMutableBytes(of: &ifr.ifr_name) { rawBuffer in
             rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
-            _ = nameBytes.withUnsafeBytes { srcBuffer in
+            nameBytes.withUnsafeBytes { srcBuffer in
                 let count = min(nameBytes.count, rawBuffer.count - 1)
                 rawBuffer.copyBytes(from: srcBuffer.prefix(count))
             }
@@ -88,6 +92,15 @@ final class BPFDevice {
         }
     }
 
+    private func configureReadTimeout(seconds: Int32, microseconds: Int32) throws {
+        var timeout = timeval(tv_sec: __darwin_time_t(seconds), tv_usec: microseconds)
+        if ioctl(fd, BIOCSRTIMEOUT, &timeout) < 0 {
+            if errno != EINVAL {
+                throw BPFError.ioctlFailed("BIOCSRTIMEOUT", errno)
+            }
+        }
+    }
+
     private func configureHeaderComplete() throws {
         var complete: UInt32 = 1
         if ioctl(fd, BIOCSHDRCMPLT, &complete) < 0 {
@@ -96,25 +109,35 @@ final class BPFDevice {
     }
 
     private func configurePromiscuousMode() throws {
-        if ioctl(fd, BIOCPROMISC, nil) < 0 {
-            throw BPFError.ioctlFailed("BIOCPROMISC", errno)
+        if ioctl(fd, BIOCPROMISC, 0) < 0 {
+            if errno != EINVAL {
+                throw BPFError.ioctlFailed("BIOCPROMISC", errno)
+            }
         }
     }
 
     private func configureSNAPFilter() throws {
         var instructions = [
+            bpf_insn(code: UInt16(BPF_LD + BPF_H + BPF_ABS), jt: 0, jf: 0, k: 12),
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 7, jf: 0, k: 0x809B),
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 6, jf: 0, k: 0x80F3),
             bpf_insn(code: UInt16(BPF_LD + BPF_B + BPF_ABS), jt: 0, jf: 0, k: 14),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 6, k: 0xAA),
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 5, k: 0xAA),
             bpf_insn(code: UInt16(BPF_LD + BPF_B + BPF_ABS), jt: 0, jf: 0, k: 15),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 4, k: 0xAA),
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 3, k: 0xAA),
             bpf_insn(code: UInt16(BPF_LD + BPF_B + BPF_ABS), jt: 0, jf: 0, k: 16),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 2, k: 0x03),
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 1, k: 0x03),
             bpf_insn(code: UInt16(BPF_RET + BPF_K), jt: 0, jf: 0, k: UInt32.max),
             bpf_insn(code: UInt16(BPF_RET + BPF_K), jt: 0, jf: 0, k: 0)
         ]
-        var program = bpf_program(bf_len: UInt32(instructions.count), bf_insns: &instructions)
-        if ioctl(fd, BIOCSETF, &program) < 0 {
-            throw BPFError.ioctlFailed("BIOCSETF", errno)
+        let instructionCount = instructions.count
+        try instructions.withUnsafeMutableBufferPointer { buffer in
+            var program = bpf_program(bf_len: UInt32(instructionCount), bf_insns: buffer.baseAddress)
+            if ioctl(fd, BIOCSETF, &program) < 0 {
+                if errno != EINVAL {
+                    throw BPFError.ioctlFailed("BIOCSETF", errno)
+                }
+            }
         }
     }
 
@@ -144,7 +167,9 @@ final class BPFDevice {
                 break
             }
             let packetData = Data(buffer[packetStart..<packetEnd])
-            packets.append(BPFPacket(data: packetData, timestamp: bpfHeader.bh_tstamp))
+            let seconds = Double(bpfHeader.bh_tstamp.tv_sec)
+            let usec = Double(bpfHeader.bh_tstamp.tv_usec)
+            packets.append(BPFPacket(data: packetData, timestamp: seconds + usec / 1_000_000))
             offset += bpfWordAlign(headerLength + capturedLength)
         }
         return packets
@@ -167,7 +192,7 @@ final class BPFDevice {
 
 struct BPFPacket {
     let data: Data
-    let timestamp: timeval
+    let timestamp: Double
 }
 
 private let bpfAlignment = MemoryLayout<UInt32>.alignment
@@ -175,3 +200,32 @@ private let bpfAlignment = MemoryLayout<UInt32>.alignment
 private func bpfWordAlign(_ length: Int) -> Int {
     (length + (bpfAlignment - 1)) & ~(bpfAlignment - 1)
 }
+
+private let IOC_IN: UInt = 0x80000000
+private let IOC_OUT: UInt = 0x40000000
+private let IOC_INOUT: UInt = IOC_IN | IOC_OUT
+private let IOCPARM_MASK: UInt = 0x1FFF
+
+private func IOC(_ inoutFlag: UInt, _ group: UInt8, _ num: UInt8, _ length: UInt) -> UInt {
+    inoutFlag | ((length & IOCPARM_MASK) << 16) | (UInt(group) << 8) | UInt(num)
+}
+
+private func IOW(_ group: UInt8, _ num: UInt8, _ length: UInt) -> UInt {
+    IOC(IOC_IN, group, num, length)
+}
+
+private func IOR(_ group: UInt8, _ num: UInt8, _ length: UInt) -> UInt {
+    IOC(IOC_OUT, group, num, length)
+}
+
+private func IO(_ group: UInt8, _ num: UInt8) -> UInt {
+    IOC(0, group, num, 0)
+}
+
+private let BIOCSETIF: UInt = IOW(0x42, 108, UInt(MemoryLayout<ifreq>.size))
+private let BIOCSRTIMEOUT: UInt = IOW(0x42, 109, UInt(MemoryLayout<timeval>.size))
+private let BIOCIMMEDIATE: UInt = IOW(0x42, 112, UInt(MemoryLayout<UInt32>.size))
+private let BIOCSHDRCMPLT: UInt = IOW(0x42, 117, UInt(MemoryLayout<UInt32>.size))
+private let BIOCPROMISC: UInt = IO(0x42, 105)
+private let BIOCSETF: UInt = IOW(0x42, 103, UInt(MemoryLayout<bpf_program>.size))
+private let BIOCGBLEN: UInt = IOR(0x42, 102, UInt(MemoryLayout<UInt32>.size))

@@ -83,26 +83,302 @@ enum CLICommands {
 
     // MARK: - get
 
+    /// Entry in the file tree for download planning
+    private struct FileEntry {
+        let fileName: String        // Just the filename
+        let dirPath: [String]       // Path components from root to parent directory
+        let localPath: String       // Full local destination path
+        let dataSize: Int64
+        let rsrcSize: Int64
+        var totalSize: Int64 { dataSize + rsrcSize }
+    }
+
+    /// Result of directory tree scan
+    private struct DirectoryScan {
+        var files: [FileEntry] = []
+        var directories: [String] = []  // Local paths for creating dirs
+        var totalBytes: Int64 = 0
+        var scanErrors: Int = 0
+        var fileCount: Int { files.count }
+        var dirCount: Int { directories.count }
+    }
+
     static func get(state: CLIState, remotePath: String, localPath: String?) async throws {
-        let targetPath = localPath ?? URL(fileURLWithPath: remotePath).lastPathComponent
+        // Strip trailing slash (added by tab completion for directories)
+        let cleanPath = remotePath.hasSuffix("/") ? String(remotePath.dropLast()) : remotePath
 
-        print("Downloading: \(remotePath)")
+        // Convert Mac filename to local: replace / with : (macOS swaps these)
+        let localName = cleanPath.replacingOccurrences(of: "/", with: ":")
+        let targetPath = localPath ?? localName
 
-        let result = try await state.downloadFile(remotePath)
+        // Check if it's a directory
+        let info = try await state.getFileInfo(cleanPath)
 
-        // Write data to local file
-        let url = URL(fileURLWithPath: targetPath)
+        if info.isDirectory {
+            try await getDirectoryWithScan(state: state, remotePath: cleanPath, localPath: targetPath)
+        } else {
+            try await getSingleFile(state: state, remotePath: cleanPath, localPath: targetPath)
+        }
+    }
+
+    /// Download a single file (not part of a directory scan)
+    private static func getSingleFile(state: CLIState, remotePath: String, localPath: String) async throws {
+        let fileName = (remotePath as NSString).lastPathComponent
+
+        // Check file size to decide whether to show progress bar
+        let sizes = try await state.getFileSizes(remotePath)
+        let totalSize = sizes.dataFork + sizes.resourceFork
+        let showProgress = totalSize >= TerminalProgress.progressBarThreshold
+
+        let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
+
+        if showProgress {
+            result = try await state.downloadFileWithProgress(remotePath) { current, _, isResourceFork in
+                let combinedCurrent = isResourceFork ? sizes.dataFork + current : current
+                TerminalProgress.showFileProgress(
+                    name: fileName,
+                    current: combinedCurrent,
+                    total: totalSize,
+                    isResourceFork: isResourceFork
+                )
+            }
+        } else {
+            TerminalProgress.showFileStart(name: fileName)
+            result = try await state.downloadFile(remotePath)
+        }
+
+        // Write file
+        try writeDownloadedFile(result: result, localPath: localPath)
+
+        // Show completion
+        let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
+        TerminalProgress.showFileComplete(
+            name: fileName,
+            typeCreator: typeCreator,
+            dataSize: Int64(result.data.count),
+            rsrcSize: Int64(result.resourceFork.count)
+        )
+    }
+
+    /// Download a directory using scan-then-download approach
+    private static func getDirectoryWithScan(state: CLIState, remotePath: String, localPath: String) async throws {
+        let dirName = (remotePath as NSString).lastPathComponent
+        let startTime = Date()
+
+        // Phase 1: Scan directory tree
+        var scan = DirectoryScan()
+        TerminalProgress.showScanning(name: dirName, fileCount: 0, totalBytes: 0)
+
+        try await scanDirectory(
+            state: state,
+            remotePath: remotePath,
+            localPath: localPath,
+            currentDirPath: [],
+            scan: &scan
+        ) { fileCount, totalBytes in
+            TerminalProgress.showScanning(name: dirName, fileCount: fileCount, totalBytes: totalBytes)
+        }
+
+        TerminalProgress.finishLine()
+
+        // Show directory name
+        TerminalProgress.showDirectoryStart(name: dirName)
+
+        // Create all directories upfront
+        for dir in scan.directories {
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+
+        // Phase 2: Download files with two-level progress
+        // Sort files by directory path for efficient navigation
+        let sortedFiles = scan.files.sorted { $0.dirPath.joined() < $1.dirPath.joined() }
+
+        var downloadedBytes: Int64 = 0
+        var downloadedFiles = 0
+        var downloadErrors = 0
+        var currentDirPath: [String] = []
+        var skipDirPath: [String]? = nil  // If set, skip files in this directory (navigation failed)
+
+        // Navigate into the root download directory
+        try await state.changeDirectory(remotePath)
+
+        for (index, file) in sortedFiles.enumerated() {
+            // Skip files in directories we couldn't navigate to
+            if let skipPath = skipDirPath {
+                if file.dirPath.starts(with: skipPath) {
+                    downloadErrors += 1
+                    continue
+                }
+                // We've moved past the skipped directory
+                skipDirPath = nil
+            }
+
+            // Navigate to the file's directory if different from current
+            if file.dirPath != currentDirPath {
+                do {
+                    // Go back to root first
+                    for _ in currentDirPath {
+                        try await state.changeDirectory("..")
+                    }
+                    currentDirPath = []
+
+                    // Navigate to new directory
+                    for component in file.dirPath {
+                        try await state.changeDirectory(component)
+                        currentDirPath.append(component)
+                    }
+                } catch {
+                    // Navigation failed - skip all files in this directory tree
+                    TerminalProgress.showCurrentFileError(
+                        name: file.dirPath.joined(separator: "/"),
+                        error: "can't access directory"
+                    )
+                    skipDirPath = file.dirPath
+                    downloadErrors += 1
+                    continue
+                }
+            }
+
+            // Show overall progress
+            TerminalProgress.showOverallProgress(
+                currentFile: index + 1,
+                totalFiles: scan.fileCount,
+                currentBytes: downloadedBytes,
+                totalBytes: scan.totalBytes
+            )
+
+            do {
+                // Download with per-file progress for large files
+                let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
+
+                if file.totalSize >= TerminalProgress.progressBarThreshold {
+                    result = try await state.downloadFileWithProgress(file.fileName) { current, _, isResourceFork in
+                        let combinedCurrent = isResourceFork ? file.dataSize + current : current
+                        TerminalProgress.showCurrentFileProgress(
+                            name: file.fileName,
+                            current: combinedCurrent,
+                            total: file.totalSize
+                        )
+                    }
+                } else {
+                    result = try await state.downloadFile(file.fileName)
+                }
+
+                // Write file
+                try writeDownloadedFile(result: result, localPath: file.localPath)
+
+                // Show file completion
+                let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
+                TerminalProgress.showCurrentFileComplete(
+                    name: file.fileName,
+                    typeCreator: typeCreator,
+                    dataSize: Int64(result.data.count),
+                    rsrcSize: Int64(result.resourceFork.count)
+                )
+
+                downloadedBytes += Int64(result.data.count) + Int64(result.resourceFork.count)
+                downloadedFiles += 1
+
+            } catch {
+                TerminalProgress.showCurrentFileError(name: file.fileName, error: "\(error)")
+                downloadErrors += 1
+            }
+        }
+
+        // Navigate back to original directory
+        for _ in currentDirPath {
+            try? await state.changeDirectory("..")
+        }
+        try? await state.changeDirectory("..")
+
+        // Show summary
+        let duration = Date().timeIntervalSince(startTime)
+        TerminalProgress.showSummary(
+            totalFiles: downloadedFiles,
+            totalDirs: scan.dirCount,
+            totalBytes: downloadedBytes,
+            errors: downloadErrors + scan.scanErrors,
+            duration: duration
+        )
+    }
+
+    /// Recursively scan a directory tree to build file list
+    private static func scanDirectory(
+        state: CLIState,
+        remotePath: String,
+        localPath: String,
+        currentDirPath: [String],
+        scan: inout DirectoryScan,
+        updateStatus: (Int, Int64) -> Void
+    ) async throws {
+        // Record this directory
+        scan.directories.append(localPath)
+
+        // Navigate into directory
+        try await state.changeDirectory(remotePath)
+
+        // Use defer to ensure we always navigate back up, even on error
+        defer {
+            Task {
+                try? await state.changeDirectory("..")
+            }
+        }
+
+        // List contents
+        let contents = try await state.listDirectory()
+
+        for item in contents {
+            let localItemName = item.name.replacingOccurrences(of: "/", with: ":")
+            let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
+
+            if item.isDirectory {
+                do {
+                    try await scanDirectory(
+                        state: state,
+                        remotePath: item.name,
+                        localPath: localItemPath,
+                        currentDirPath: currentDirPath + [item.name],
+                        scan: &scan,
+                        updateStatus: updateStatus
+                    )
+                } catch {
+                    // Skip inaccessible directories
+                    TerminalProgress.finishLine()
+                    TerminalProgress.showScanError(name: item.name)
+                    scan.scanErrors += 1
+                }
+            } else {
+                let entry = FileEntry(
+                    fileName: item.name,
+                    dirPath: currentDirPath,
+                    localPath: localItemPath,
+                    dataSize: item.dataForkLength,
+                    rsrcSize: item.resourceForkLength
+                )
+                scan.files.append(entry)
+                scan.totalBytes += entry.totalSize
+                updateStatus(scan.fileCount, scan.totalBytes)
+            }
+        }
+    }
+
+    /// Write downloaded file data to disk
+    private static func writeDownloadedFile(
+        result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?),
+        localPath: String
+    ) throws {
+        let url = URL(fileURLWithPath: localPath)
         try result.data.write(to: url)
+
+        // Write resource fork if present
+        if !result.resourceFork.isEmpty {
+            let rsrcPath = localPath + "/..namedfork/rsrc"
+            try result.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
+        }
 
         // Save FinderInfo as extended attribute
         if let finderInfo = result.finderInfo {
             MetadataPreserver.setFinderInfo(finderInfo, at: url.path)
-
-            let typeStr = finderInfo.fileType.stringValue
-            let creatorStr = finderInfo.creator.stringValue
-            print("Downloaded: \(targetPath) (\(typeStr)/\(creatorStr)) [\(formatSize(Int64(result.data.count)))]")
-        } else {
-            print("Downloaded: \(targetPath) [\(formatSize(Int64(result.data.count)))]")
         }
     }
 
@@ -110,7 +386,9 @@ enum CLICommands {
 
     static func put(state: CLIState, localPath: String, remotePath: String?) async throws {
         let url = URL(fileURLWithPath: localPath)
-        let targetName = remotePath ?? url.lastPathComponent
+        // Convert local filename to Mac: replace : with / (macOS swaps these)
+        let remoteName = url.lastPathComponent.replacingOccurrences(of: ":", with: "/")
+        let targetName = remotePath ?? remoteName
 
         // Validate file exists
         guard FileManager.default.fileExists(atPath: localPath) else {
@@ -119,8 +397,12 @@ enum CLICommands {
 
         print("Uploading: \(localPath)")
 
-        // Read local file
+        // Read data fork
         let data = try Data(contentsOf: url)
+
+        // Read resource fork (macOS stores at path/..namedfork/rsrc)
+        let rsrcPath = localPath + "/..namedfork/rsrc"
+        let resourceFork = (try? Data(contentsOf: URL(fileURLWithPath: rsrcPath))) ?? Data()
 
         // Get FinderInfo from xattr or infer from extension
         var finderInfo = MetadataPreserver.getFinderInfo(at: url.path)
@@ -142,15 +424,17 @@ enum CLICommands {
             localPath,
             remoteName: targetName,
             data: data,
+            resourceFork: resourceFork,
             finderInfo: finderInfo
         )
 
+        let rsrcInfo = resourceFork.isEmpty ? "" : " +\(formatSize(Int64(resourceFork.count))) rsrc"
         if let info = finderInfo {
             let typeStr = info.fileType.stringValue
             let creatorStr = info.creator.stringValue
-            print("Uploaded: \(targetName) (\(typeStr)/\(creatorStr)) [\(formatSize(Int64(data.count)))]")
+            print("Uploaded: \(targetName) (\(typeStr)/\(creatorStr)) [\(formatSize(Int64(data.count)))\(rsrcInfo)]")
         } else {
-            print("Uploaded: \(targetName) [\(formatSize(Int64(data.count)))]")
+            print("Uploaded: \(targetName) [\(formatSize(Int64(data.count)))\(rsrcInfo)]")
         }
     }
 
@@ -180,6 +464,56 @@ enum CLICommands {
     static func settype(state: CLIState, path: String, type: String, creator: String) async throws {
         try await state.setFileType(path, type: type, creator: creator)
         print("Set type/creator: \(path) -> \(type)/\(creator)")
+    }
+
+    // MARK: - detecttype (remote)
+
+    static func detecttype(state: CLIState, path: String, apply: Bool) async throws {
+        let data = try await state.readFileHead(path, length: 1024)
+
+        guard let result = FileTypeDetector.detect(data: data, filename: path) else {
+            print("Unknown file type (no signature match)")
+            return
+        }
+
+        print("Detected: \(result.displayString)")
+
+        if apply {
+            try await state.setFileType(path, type: result.type, creator: result.creator)
+            print("Applied to: \(path)")
+        }
+    }
+
+    // MARK: - ldetecttype (local)
+
+    static func ldetecttype(path: String, apply: Bool) throws {
+        let url = URL(fileURLWithPath: path)
+
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw CLIError.fileNotFound(path)
+        }
+
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            throw CLIError.fileNotFound(path)
+        }
+        defer { try? handle.close() }
+
+        let data = handle.readData(ofLength: 1024)
+
+        guard let result = FileTypeDetector.detect(data: data, filename: url.lastPathComponent) else {
+            print("Unknown file type (no signature match)")
+            return
+        }
+
+        print("Detected: \(result.displayString)")
+
+        if apply {
+            var finderInfo = FinderInfo()
+            finderInfo.fileType = FourCharCode(result.type)
+            finderInfo.creator = FourCharCode(result.creator)
+            MetadataPreserver.setFinderInfo(finderInfo, at: path)
+            print("Applied xattr to: \(path)")
+        }
     }
 
     // MARK: - Helpers

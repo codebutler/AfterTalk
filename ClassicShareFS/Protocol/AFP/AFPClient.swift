@@ -8,6 +8,7 @@ import BinaryParsing
 import Foundation
 import Utilities
 import os.log
+import AppleTalkCore
 
 /// AFP client for connecting to vintage Mac file servers
 public actor AFPClient {
@@ -38,8 +39,8 @@ public actor AFPClient {
         self.transport = DSITransport(host: host, port: port)
     }
 
-    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1) {
-        self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
+        self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
     }
 
     init(transport: AFPTransport) {
@@ -347,15 +348,12 @@ public actor AFPClient {
             .offspringCount,
         ]
 
-        // Convert Unix-style path separators to HFS-style
-        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
-
         let cmd = AFPCommandBuilder.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             fileBitmap: fileBitmap,
             directoryBitmap: dirBitmap,
-            path: hfsPath
+            path: path
         )
 
         let response = try await transport.sendAFPCommand(cmd)
@@ -369,13 +367,10 @@ public actor AFPClient {
         path: String,
         finderInfo: FinderInfo
     ) async throws {
-        // Convert Unix-style path separators to HFS-style
-        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
-
         let cmd = AFPCommandBuilder.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: hfsPath,
+            path: path,
             bitmap: [.finderInfo],
             finderInfo: finderInfo.data
         )
@@ -430,13 +425,10 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws {
-        // Convert Unix-style path separators to HFS-style
-        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
-
         let cmd = AFPCommandBuilder.delete(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: hfsPath
+            path: path
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -450,13 +442,10 @@ public actor AFPClient {
         oldPath: String,
         newName: String
     ) async throws {
-        // Convert Unix-style path separators to HFS-style
-        let hfsOldPath = oldPath.replacingOccurrences(of: "/", with: ":")
-
         let cmd = AFPCommandBuilder.rename(
             volumeID: volumeID,
             directoryID: directoryID,
-            oldPath: hfsOldPath,
+            oldPath: oldPath,
             newName: newName
         )
 
@@ -474,13 +463,10 @@ public actor AFPClient {
         resourceFork: Bool = false,
         accessMode: ForkAccessMode = .readOnly
     ) async throws -> UInt16 {
-        // Convert Unix-style path separators to HFS-style
-        let hfsPath = path.replacingOccurrences(of: "/", with: ":")
-
         let cmd = AFPCommandBuilder.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: hfsPath,
+            path: path,
             resourceFork: resourceFork,
             accessMode: accessMode
         )

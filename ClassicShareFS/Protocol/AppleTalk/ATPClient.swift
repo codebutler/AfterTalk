@@ -1,4 +1,5 @@
 import Foundation
+import AppleTalkCore
 
 struct ATPResponse {
     let userBytes: UInt32
@@ -6,11 +7,11 @@ struct ATPResponse {
 }
 
 actor ATPClient {
-    private let helper: EtherTalkHelperClient
+    private let helper: AppleTalkDatagramIO
     private let sourceSocket: UInt8
     private var nextTransactionID: UInt16 = 1
 
-    init(helper: EtherTalkHelperClient, sourceSocket: UInt8) {
+    init(helper: AppleTalkDatagramIO, sourceSocket: UInt8) {
         self.helper = helper
         self.sourceSocket = sourceSocket
     }

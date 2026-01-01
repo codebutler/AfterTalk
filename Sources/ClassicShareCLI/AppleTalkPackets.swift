@@ -1,5 +1,6 @@
 import Foundation
 import Utilities
+import AppleTalkCore
 
 struct MacAddress: Equatable {
     let bytes: [UInt8]
@@ -174,14 +175,21 @@ enum DDPBuilder {
 }
 
 enum NBPBuilder {
-    static func lookupPacket(object: String, type: String, zone: String, id: UInt8) -> Data {
+    static func lookupPacket(
+        object: String,
+        type: String,
+        zone: String,
+        id: UInt8,
+        address: AppleTalkAddress
+    ) -> Data {
         var data = Data()
-        data.append(NBPConstants.lookup)
-        data.append(1)
+        let functionAndCount = UInt8((NBPConstants.lookup << 4) | 0x01)
+        data.append(functionAndCount)
         data.append(id)
-        data.append(contentsOf: [0x00, 0x00])
-        data.append(0x00)
-        data.append(0x00)
+        data.append(UInt8((address.network >> 8) & 0xFF))
+        data.append(UInt8(address.network & 0xFF))
+        data.append(address.node)
+        data.append(address.socket)
         data.append(0x00)
         data.append(pascalString(object))
         data.append(pascalString(type))
@@ -202,9 +210,12 @@ enum NBPBuilder {
 enum NBPParser {
     static func parseLookupReply(_ data: Data) -> [NBPTuple] {
         var reader = DataReader(data: data)
-        guard let control = try? reader.readUInt8(),
-              control == NBPConstants.lookupReply,
-              let count = try? reader.readUInt8(),
+        guard let control = try? reader.readUInt8() else {
+            return []
+        }
+        let function = control >> 4
+        let count = control & 0x0F
+        guard function == NBPConstants.lookupReply,
               let _ = try? reader.readUInt8() else {
             return []
         }

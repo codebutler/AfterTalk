@@ -33,6 +33,7 @@ enum EtherTalkConstants {
 
 enum DDPConstants {
     static let shortHeaderSize = 5
+    static let longHeaderSize = 13
     static let lengthMask: UInt16 = 0x03FF
 }
 
@@ -53,6 +54,26 @@ enum EtherTalkFramer {
     }
 
     static func parse(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
+        if let parsed = parseEthernetFrame(frame) {
+            return parsed
+        }
+        if let snapped = findSNAPPayload(in: frame) {
+            return snapped
+        }
+        return nil
+    }
+
+    private static func parseEthernetFrame(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
+        guard frame.count >= 14 else { return nil }
+        let typeOrLength = UInt16(frame[12]) << 8 | UInt16(frame[13])
+        if typeOrLength == EtherTalkConstants.appleTalkPID || typeOrLength == EtherTalkConstants.aarpPID {
+            let payload = frame.subdata(in: 14..<frame.count)
+            if typeOrLength == EtherTalkConstants.appleTalkPID {
+                return (true, payload)
+            }
+            return (false, payload)
+        }
+
         guard frame.count >= 22 else { return nil }
         let dsap = frame[14]
         let ssap = frame[15]
@@ -70,6 +91,52 @@ enum EtherTalkFramer {
         }
         if oui == EtherTalkConstants.aarpOUI && pid == EtherTalkConstants.aarpPID {
             return (false, payload)
+        }
+        return nil
+    }
+
+    private static func findSNAPPayload(in frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
+        guard frame.count >= 22 else { return nil }
+        let snapHeaderLength = 8
+        for index in 0..<(frame.count - snapHeaderLength) {
+            if frame[index] == EtherTalkConstants.dsap,
+               frame[index + 1] == EtherTalkConstants.ssap,
+               frame[index + 2] == EtherTalkConstants.control {
+                let oui = [frame[index + 3], frame[index + 4], frame[index + 5]]
+                let pid = UInt16(frame[index + 6]) << 8 | UInt16(frame[index + 7])
+                let payloadStart = index + snapHeaderLength
+                guard payloadStart <= frame.count else { continue }
+                let payload = frame.subdata(in: payloadStart..<frame.count)
+                if oui == EtherTalkConstants.appleTalkOUI && pid == EtherTalkConstants.appleTalkPID {
+                    return (true, payload)
+                }
+                if oui == EtherTalkConstants.aarpOUI && pid == EtherTalkConstants.aarpPID {
+                    return (false, payload)
+                }
+            }
+        }
+        if let index = findSequence(in: frame, sequence: EtherTalkConstants.appleTalkOUI + [UInt8(EtherTalkConstants.appleTalkPID >> 8), UInt8(EtherTalkConstants.appleTalkPID & 0xFF)]) {
+            let payloadStart = index + 5
+            if payloadStart <= frame.count {
+                return (true, frame.subdata(in: payloadStart..<frame.count))
+            }
+        }
+        if let index = findSequence(in: frame, sequence: EtherTalkConstants.aarpOUI + [UInt8(EtherTalkConstants.aarpPID >> 8), UInt8(EtherTalkConstants.aarpPID & 0xFF)]) {
+            let payloadStart = index + 5
+            if payloadStart <= frame.count {
+                return (false, frame.subdata(in: payloadStart..<frame.count))
+            }
+        }
+        return nil
+    }
+
+    private static func findSequence(in data: Data, sequence: [UInt8]) -> Int? {
+        guard !sequence.isEmpty, data.count >= sequence.count else { return nil }
+        let bytes = [UInt8](data)
+        for index in 0...(bytes.count - sequence.count) {
+            if bytes[index..<(index + sequence.count)].elementsEqual(sequence) {
+                return index
+            }
         }
         return nil
     }
@@ -112,9 +179,38 @@ enum DDPHelper {
         payload: Data
     ) -> Data {
         let length = UInt16(DDPConstants.shortHeaderSize + payload.count)
+        let lengthWord = length & DDPConstants.lengthMask
         var data = Data()
-        data.append(UInt8((length >> 8) & 0xFF))
-        data.append(UInt8(length & 0xFF))
+        data.append(UInt8((lengthWord >> 8) & 0xFF))
+        data.append(UInt8(lengthWord & 0xFF))
+        data.append(destination.socket)
+        data.append(source.socket)
+        data.append(protocolType)
+        data.append(payload)
+        return data
+    }
+
+    static func buildLongHeader(
+        destination: AppleTalkAddress,
+        source: AppleTalkAddress,
+        protocolType: UInt8,
+        payload: Data,
+        hopCount: UInt8 = 0
+    ) -> Data {
+        let length = UInt16(DDPConstants.longHeaderSize + payload.count)
+        let hopBits = UInt16(hopCount & 0x3F) << 10
+        let lengthWord = hopBits | (length & DDPConstants.lengthMask)
+        var data = Data()
+        data.append(UInt8((lengthWord >> 8) & 0xFF))
+        data.append(UInt8(lengthWord & 0xFF))
+        data.append(0x00)
+        data.append(0x00)
+        data.append(UInt8((destination.network >> 8) & 0xFF))
+        data.append(UInt8(destination.network & 0xFF))
+        data.append(UInt8((source.network >> 8) & 0xFF))
+        data.append(UInt8(source.network & 0xFF))
+        data.append(destination.node)
+        data.append(source.node)
         data.append(destination.socket)
         data.append(source.socket)
         data.append(protocolType)
@@ -130,7 +226,7 @@ enum DDPHelper {
               length <= data.count else {
             return nil
         }
-        if length >= 13, data.count >= 13 {
+        if length >= DDPConstants.longHeaderSize, data.count >= DDPConstants.longHeaderSize {
             let destNet = UInt16(data[4]) << 8 | UInt16(data[5])
             let srcNet = UInt16(data[6]) << 8 | UInt16(data[7])
             let destNode = data[8]
@@ -155,6 +251,10 @@ enum DDPHelper {
 }
 
 enum AARPHelper {
+    static func buildProbe(sourceMac: MacAddress, sourceProto: [UInt8]) -> Data {
+        buildPacket(function: 3, sourceMac: sourceMac, sourceProto: sourceProto, targetMac: MacAddress(bytes: [0, 0, 0, 0, 0, 0]), targetProto: sourceProto)
+    }
+
     static func buildRequest(sourceMac: MacAddress, sourceProto: [UInt8], targetProto: [UInt8]) -> Data {
         buildPacket(function: 1, sourceMac: sourceMac, sourceProto: sourceProto, targetMac: MacAddress(bytes: [0, 0, 0, 0, 0, 0]), targetProto: targetProto)
     }

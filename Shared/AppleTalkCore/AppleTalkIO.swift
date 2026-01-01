@@ -13,3 +13,7 @@ public protocol AppleTalkDatagramIO: Sendable {
     func readDDP() async throws -> AppleTalkDatagram?
 }
 
+public protocol AppleTalkFrameIO: Sendable {
+    func sendFrame(_ frame: Data) async throws
+    func readFrame() async throws -> Data?
+}

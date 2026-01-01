@@ -7,7 +7,9 @@ import ArgumentParser
 import Foundation
 import LineNoise
 import AFPProtocol
+import Shared
 import Utilities
+import AppleTalkCore
 
 @main
 struct AFPCommand: AsyncParsableCommand {
@@ -16,17 +18,29 @@ struct AFPCommand: AsyncParsableCommand {
         abstract: "AFP client for Classic Mac OS file servers"
     )
 
-    @Option(name: [.customShort("H"), .long], help: "AFP server hostname or IP")
+    @Option(
+        name: [.customShort("H"), .long],
+        help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/udp)"
+    )
     var host: String?
 
     @Option(name: .shortAndLong, help: "Port number (default: 548)")
     var port: UInt16 = 548
 
-    @Option(name: .long, help: "Transport (tcp or ethertalk)")
+    @Option(name: .long, help: "Transport (tcp, ethertalk, or udp)")
     var transport: String = "tcp"
 
     @Option(name: .long, help: "Ethernet interface for EtherTalk (default: auto)")
     var interface: String?
+
+    @Option(name: .long, help: "UDP bind address for AppleTalk tunnel (default: 0.0.0.0)")
+    var udpBind: String = "0.0.0.0"
+
+    @Option(name: .long, help: "UDP port for AppleTalk tunnel (default: 1029)")
+    var udpPort: UInt16 = 1029
+
+    @Option(name: [.customLong("appletalk-recv-interface"), .customLong("apple-talk-recv-interface")], help: "Interface for AppleTalk receive path in local mode (e.g. pktap)")
+    var appleTalkReceiveInterface: String?
 
     @Option(name: .long, help: "NBP object name for server discovery (default: '=')")
     var nbpName: String?
@@ -34,6 +48,11 @@ struct AFPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "NBP zone for server discovery (default: '*')")
     var zone: String?
 
+    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/udp (default: 1)")
+    var localNode: UInt8?
+
+    @Option(name: [.customLong("apple-talk-mode"), .customLong("appletalk-mode")], help: "AppleTalk mode (xpc or local)")
+    var appleTalkMode: String = "xpc"
     @Option(name: .shortAndLong, help: "Username for authentication")
     var user: String?
 
@@ -55,10 +74,17 @@ struct AFPCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "List available AppleTalk servers and exit")
     var listServers: Bool = false
 
+    @Flag(name: [.customShort("d"), .long], help: "Print network data in hex for debugging")
+    var debug: Bool = false
+
     func validate() throws {
         let transportMode = transport.lowercased()
-        if transportMode != "tcp" && transportMode != "ethertalk" {
-            throw ValidationError("Invalid transport. Use 'tcp' or 'ethertalk'.")
+        if transportMode != "tcp" && transportMode != "ethertalk" && transportMode != "udp" {
+            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
+        }
+        let mode = appleTalkMode.lowercased()
+        if mode != "xpc" && mode != "local" {
+            throw ValidationError("Invalid AppleTalk mode. Use 'xpc' or 'local'.")
         }
         if !listServers && (host?.isEmpty ?? true) {
             throw ValidationError("Missing required option: --host")
@@ -66,12 +92,42 @@ struct AFPCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
+        // Enable debug logging if requested
+        if debug {
+            debugNetworkTraffic = true
+            debugAppleTalkTraffic = true
+        }
+
+        let transportMode = transport.lowercased()
+
         if listServers {
-            let servers = try await AppleTalkDiscovery.listServers(
-                interface: interface,
-                objectName: nbpName,
-                zone: zone
-            )
+            let servers: [AppleTalkServer]
+            if transportMode == "udp" {
+                let bindSpec = "\(udpBind):\(udpPort)"
+                let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
+                    AppleTalkUDPTunnelService(defaultPort: udpPort)
+                }
+                servers = try await AppleTalkDiscovery.listServers(
+                    interface: bindSpec,
+                    objectName: nbpName,
+                    zone: zone,
+                    mode: .local,
+                    receiveInterface: nil,
+                    ioFactory: ioFactory,
+                    modeLabel: "udp",
+                    waitForever: true,
+                    localNode: localNode
+                )
+            } else {
+                servers = try await AppleTalkDiscovery.listServers(
+                    interface: interface,
+                    objectName: nbpName,
+                    zone: zone,
+                    mode: AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc,
+                    receiveInterface: appleTalkReceiveInterface,
+                    localNode: localNode
+                )
+            }
             if servers.isEmpty {
                 print("No AppleTalk servers found.")
             } else {
@@ -86,12 +142,21 @@ struct AFPCommand: AsyncParsableCommand {
             throw ValidationError("Missing required option: --host")
         }
 
-        let transportMode = transport.lowercased()
         let state: CLIState
         if transportMode == "ethertalk" {
             let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
             let address = try AppleTalkAddressParser.parse(host)
-            state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: 1)
+            let mode = AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc
+            let node = localNode ?? 1
+            state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: node, mode: mode, receiveInterface: appleTalkReceiveInterface)
+        } else if transportMode == "udp" {
+            let bindSpec = "\(udpBind):\(udpPort)"
+            let address = try AppleTalkAddressParser.parse(host)
+            let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
+                AppleTalkUDPTunnelService(defaultPort: udpPort)
+            }
+            let node = localNode ?? 1
+            state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory)
         } else {
             state = CLIState(host: host, port: port)
         }
@@ -189,6 +254,9 @@ struct AFPCommand: AsyncParsableCommand {
                 _ = try await CommandHelpers.executeCommand(cmd, state: state)
             } catch {
                 print("Error: \(error.localizedDescription)")
+                await state.disconnect()
+                // In command mode, any error is fatal
+                Self.exit(withError: ExitCode(1))
             }
             await state.disconnect()
             return
@@ -232,6 +300,12 @@ struct AFPCommand: AsyncParsableCommand {
                     if !shouldContinue { break }
                 } catch {
                     print("Error: \(error.localizedDescription)")
+                    // Exit on unexpected errors - they usually indicate unrecoverable state
+                    if !ErrorHelpers.isRecoverableError(error) {
+                        try? ln.saveHistory(toFile: historyPath)
+                        await state.disconnect()
+                        Self.exit(withError: ExitCode(1))
+                    }
                 }
             }
 
@@ -248,6 +322,11 @@ struct AFPCommand: AsyncParsableCommand {
                     if !shouldContinue { break }
                 } catch {
                     print("Error: \(error.localizedDescription)")
+                    // Exit on unexpected errors - they usually indicate unrecoverable state
+                    if !ErrorHelpers.isRecoverableError(error) {
+                        await state.disconnect()
+                        Self.exit(withError: ExitCode(1))
+                    }
                 }
             }
         }
@@ -383,6 +462,22 @@ enum CommandHelpers {
             }
             try await CLICommands.settype(state: state, path: args[0], type: args[1], creator: args[2])
 
+        case "detecttype":
+            guard let path = args.first else {
+                print("Usage: detecttype <remote_file> [--apply]")
+                return true
+            }
+            let apply = args.contains("--apply") || args.contains("-a")
+            try await CLICommands.detecttype(state: state, path: path, apply: apply)
+
+        case "ldetecttype":
+            guard let path = args.first else {
+                print("Usage: ldetecttype <local_file> [--apply]")
+                return true
+            }
+            let apply = args.contains("--apply") || args.contains("-a")
+            try CLICommands.ldetecttype(path: path, apply: apply)
+
         default:
             print("Unknown command: \(command). Type 'help' for available commands.")
         }
@@ -402,6 +497,8 @@ enum CommandHelpers {
           mkdir <name>                     Create directory
           mv <old> <new>                   Rename file or directory
           settype <file> <type> <creator>  Set file type/creator codes
+          detecttype <remote> [--apply]    Detect type/creator of remote file
+          ldetecttype <local> [--apply]   Detect type/creator of local file
           help                             Show this help
           quit                             Disconnect and exit
         """)
@@ -450,7 +547,7 @@ enum CommandHelpers {
 
         if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
             // Complete command names
-            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "settype", "help", "quit"]
+            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "settype", "detecttype", "ldetecttype", "help", "quit"]
             let prefix = parts.first ?? ""
             return commands.filter { $0.hasPrefix(prefix) }
         }
@@ -484,13 +581,17 @@ enum CommandHelpers {
             // Complete directories only
             completions = state.completeRemotePath(partial, directoriesOnly: true)
 
-        case "ls", "cat", "get", "rm", "mv":
+        case "ls", "cat", "get", "rm", "mv", "settype":
             // Complete files and directories
             completions = state.completeRemotePath(partial, directoriesOnly: false)
 
-        case "put":
+        case "put", "ldetecttype":
             // Complete local files
             completions = completeLocalPath(partial)
+
+        case "detecttype":
+            // Complete remote files
+            completions = state.completeRemotePath(partial, directoriesOnly: false)
 
         default:
             return []
@@ -528,5 +629,55 @@ enum CommandHelpers {
                 fm.fileExists(atPath: fullPath, isDirectory: &isDir)
                 return isDir.boolValue ? name + "/" : name
             }
+    }
+}
+
+// MARK: - Error Classification
+
+enum ErrorHelpers {
+    /// Check if an error is recoverable (expected operational errors vs unexpected protocol/connection errors)
+    ///
+    /// Recoverable errors are normal operational errors like "file not found" or "access denied".
+    /// Unrecoverable errors are protocol errors, connection errors, etc. that indicate the AFP
+    /// session is likely in a bad state and we should exit.
+    static func isRecoverableError(_ error: Error) -> Bool {
+        // CLIError cases are all recoverable (user errors)
+        if error is CLIError {
+            return true
+        }
+
+        // AFPError - check the specific type
+        if let afpError = error as? AFPError {
+            switch afpError {
+            case .afpError(let code, _):
+                // These AFP result codes are expected operational errors
+                let recoverableCodes: Set<Int32> = [
+                    AFPResultCode.objectNotFound.rawValue,      // -5018: File/dir not found
+                    AFPResultCode.itemNotFound.rawValue,        // -5012: Item not found
+                    AFPResultCode.dirNotFound.rawValue,         // -5029: Directory not found
+                    AFPResultCode.accessDenied.rawValue,        // -5000: Permission denied
+                    AFPResultCode.objectExists.rawValue,        // -5017: Already exists
+                    AFPResultCode.dirNotEmpty.rawValue,         // -5007: Directory not empty
+                    AFPResultCode.objectLocked.rawValue,        // -5032: File is locked
+                    AFPResultCode.lockErr.rawValue,             // -5013: Lock error
+                    AFPResultCode.volLocked.rawValue,           // -5031: Volume is read-only
+                    AFPResultCode.diskFull.rawValue,            // -5008: No space left
+                    AFPResultCode.fileBusy.rawValue,            // -5010: File in use
+                    AFPResultCode.denyConflict.rawValue,        // -5006: Sharing violation
+                    AFPResultCode.badUAM.rawValue,              // -5002: Auth method error
+                    AFPResultCode.userNotAuth.rawValue,         // -5023: Not authenticated
+                    AFPResultCode.cantMove.rawValue,            // -5005: Can't move
+                    AFPResultCode.cantRename.rawValue,          // -5028: Can't rename
+                ]
+                return recoverableCodes.contains(code)
+
+            case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM:
+                // These are unrecoverable - session is broken
+                return false
+            }
+        }
+
+        // Any other error type is considered unrecoverable
+        return false
     }
 }

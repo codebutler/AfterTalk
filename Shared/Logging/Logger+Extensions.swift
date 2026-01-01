@@ -6,6 +6,19 @@
 import Foundation
 import os.log
 
+// MARK: - Debug Network Traffic
+
+/// Global flag to enable network traffic hex dumps to stdout
+/// Using nonisolated(unsafe) since this is set once at startup before any concurrent access
+public nonisolated(unsafe) var debugNetworkTraffic = false
+
+/// Print hex dump to stdout if debug mode is enabled
+public func debugHexDump(_ label: String, _ data: Data) {
+    guard debugNetworkTraffic else { return }
+    print("[\(label)] \(data.count) bytes:")
+    print(data.hexDump(bytesPerLine: 16, maxLines: 50))
+}
+
 /// Logging subsystems
 public enum LogSubsystem {
     public static let app = "com.classicshare.app"

@@ -1,36 +1,44 @@
 import Foundation
+import AppleTalkCore
 
 actor AppleTalkTransport: AFPTransport {
     private let interface: String
     private let serverSLS: AppleTalkAddress
     private let sourceSocket: UInt8
     private let localNode: UInt8
-    private var helper: EtherTalkHelperClient?
+    private let ioFactory: @Sendable () throws -> AppleTalkDatagramIO
+    private var io: AppleTalkDatagramIO?
     private var aspClient: ASPClient?
 
-    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 0x20, localNode: UInt8 = 1) {
+    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 0x20, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
         self.interface = interface
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
         self.localNode = localNode
+        self.ioFactory = ioFactory ?? { try EtherTalkHelperClient() }
     }
 
     func connect() async throws {
-        let helper = try EtherTalkHelperClient()
-        try await helper.open(interface: interface, promiscuous: true)
-        try await helper.setLocalAddress(network: 0, node: localNode)
-        self.helper = helper
-        self.aspClient = ASPClient(helper: helper, serverSLS: serverSLS, sourceSocket: sourceSocket)
+        let io = try ioFactory()
+        try await io.open(interface: interface, promiscuous: true)
+        var localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
+            ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
+        if localAddress.network == 0, io is AppleTalkUDPTunnelService {
+            localAddress = AppleTalkAddress(network: 0x0001, node: localAddress.node, socket: 0)
+        }
+        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+        self.io = io
+        self.aspClient = ASPClient(helper: io, serverSLS: serverSLS, sourceSocket: sourceSocket)
     }
 
     func disconnect() async {
         if let aspClient {
             try? await aspClient.closeSession()
         }
-        if let helper {
-            await helper.close()
+        if let io {
+            await io.close()
         }
-        helper = nil
+        self.io = nil
         aspClient = nil
     }
 

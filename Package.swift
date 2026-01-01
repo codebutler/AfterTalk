@@ -30,7 +30,8 @@ let package = Package(
         .target(
             name: "Shared",
             dependencies: [],
-            path: "Shared"
+            path: "Shared",
+            exclude: ["AppleTalkCore"]
         ),
 
         // AFP Protocol implementation
@@ -43,7 +44,10 @@ let package = Package(
         .target(
             name: "AppleTalkCore",
             dependencies: ["Utilities"],
-            path: "Shared/AppleTalkCore"
+            path: "Shared/AppleTalkCore",
+            linkerSettings: [
+                .linkedLibrary("pcap")
+            ]
         ),
 
         // Utilities

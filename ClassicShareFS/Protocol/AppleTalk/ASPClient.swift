@@ -1,4 +1,5 @@
 import Foundation
+import AppleTalkCore
 
 struct ASPCommandResponse {
     let resultCode: UInt32
@@ -11,7 +12,7 @@ struct ASPWriteResponse {
 }
 
 actor ASPClient {
-    private let helper: EtherTalkHelperClient
+    private let helper: AppleTalkDatagramIO
     private let atpClient: ATPClient
     private let sourceSocket: UInt8
     private let serverSLS: AppleTalkAddress
@@ -19,7 +20,7 @@ actor ASPClient {
     private var sessionID: UInt8 = 0
     private var sequenceNumber: UInt16 = 0
 
-    init(helper: EtherTalkHelperClient, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
+    init(helper: AppleTalkDatagramIO, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
         self.helper = helper
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket

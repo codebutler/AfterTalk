@@ -1,0 +1,1 @@
+This is an 'adev' that will tunnel AppleTalk packets over UDP/IP.The 'adev' file should be installed in the Extensions folder.The server address is stored as the 4 byte quantity in the 'ADDR' resource.  You can edit this resource in ResEdit.  It is stored as a big endian 32bit quantity.The protocol uses UDP port 1029.

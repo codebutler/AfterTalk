@@ -1,4 +1,5 @@
 import Foundation
+import AppleTalkCore
 
 struct AppleTalkServer {
     let object: String
@@ -28,46 +29,117 @@ enum AppleTalkDiscoveryError: LocalizedError {
 }
 
 enum AppleTalkDiscovery {
-    static func listServers(interface: String?, objectName: String?, zone: String?) async throws -> [AppleTalkServer] {
+    static func listServers(
+        interface: String?,
+        objectName: String?,
+        zone: String?,
+        mode: AppleTalkMode,
+        receiveInterface: String?,
+        ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil,
+        modeLabel: String? = nil,
+        waitForever: Bool = false,
+        localNode: UInt8? = nil
+    ) async throws -> [AppleTalkServer] {
         let interface = interface ?? NetworkInterfaces.defaultEthernetInterface()
-        let helper = try EtherTalkHelperClient()
-        try await helper.open(interface: interface, promiscuous: true)
+        let label = modeLabel ?? mode.rawValue
+        print("AppleTalk: mode=\(label), interface=\(interface)")
+        let io: AppleTalkDatagramIO = try ioFactory?() ?? {
+            switch mode {
+            case .local:
+                return LocalAppleTalkService()
+            case .xpc:
+                return try EtherTalkHelperClient()
+            }
+        }()
+        print("AppleTalk: opening interface")
+        let interfaceSpec = (ioFactory == nil && mode == .local && receiveInterface != nil)
+            ? "\(interface),\(receiveInterface!)"
+            : interface
+        try await io.open(interface: interfaceSpec, promiscuous: true)
 
-        defer { Task { await helper.close() } }
+        defer { Task { await io.close() } }
 
-        let nodeID = try await acquireNodeID(helper: helper, interface: interface)
-        try await helper.setLocalAddress(network: 0, node: nodeID)
-        let nbpRequest = buildNBPLookup(objectName: objectName ?? "=", zone: zone ?? "*")
-        try await helper.sendDDP(
-            destinationNet: 0,
-            destinationNode: 0xFF,
-            destinationSocket: NBPConstants.nisSocket,
-            sourceSocket: 0x20,
-            protocolType: DDPConstants.protocolNBP,
-            payload: nbpRequest
+        print("AppleTalk: acquiring node ID")
+        var localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
+        if localAddress.network == 0, io is AppleTalkUDPTunnelService {
+            let node = localNode ?? localAddress.node
+            localAddress = AppleTalkAddress(network: 0x0001, node: node, socket: 0)
+        } else if let node = localNode, localAddress.network != 0 {
+            localAddress = AppleTalkAddress(network: localAddress.network, node: node, socket: 0)
+        }
+        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+        print("AppleTalk: using address \(localAddress.network).\(localAddress.node)")
+        let nbpRequest = buildNBPLookup(
+            objectName: objectName ?? "=",
+            zone: zone ?? "*",
+            address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
         )
+        print("AppleTalk: sending NBP lookup")
+        if waitForever {
+            let tuples = try await receiveNBPReplies(
+                helper: io,
+                localAddress: localAddress,
+                nbpRequest: nbpRequest,
+                timeoutSeconds: nil
+            )
+            return tuples.map { tuple in
+                let address = "\(tuple.network).\(tuple.node).\(tuple.socket)"
+                return AppleTalkServer(object: tuple.object, type: tuple.type, zone: tuple.zone, address: address)
+            }
+        }
 
-        let tuples = try await receiveNBPReplies(helper: helper, timeoutSeconds: 2.0)
+        for attempt in 1...3 {
+            print("AppleTalk: sending NBP lookup attempt \(attempt)")
+            try await sendNBPLookup(helper: io, localAddress: localAddress, payload: nbpRequest)
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        print("AppleTalk: waiting for replies")
+        let tuples = try await receiveNBPReplies(
+            helper: io,
+            localAddress: localAddress,
+            nbpRequest: nbpRequest,
+            timeoutSeconds: 3.0
+        )
         return tuples.map { tuple in
             let address = "\(tuple.network).\(tuple.node).\(tuple.socket)"
             return AppleTalkServer(object: tuple.object, type: tuple.type, zone: tuple.zone, address: address)
         }
     }
 
-    private static func buildNBPLookup(objectName: String, zone: String) -> Data {
-        NBPBuilder.lookupPacket(object: objectName, type: "AFPServer", zone: zone, id: UInt8.random(in: 1...255))
+    private static func buildNBPLookup(objectName: String, zone: String, address: AppleTalkAddress) -> Data {
+        NBPBuilder.lookupPacket(
+            object: objectName,
+            type: "AFPServer",
+            zone: zone,
+            id: UInt8.random(in: 1...255),
+            address: address
+        )
     }
 
-    private static func receiveNBPReplies(helper: EtherTalkHelperClient, timeoutSeconds: Double) async throws -> [NBPTuple] {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
+    private static func receiveNBPReplies(
+        helper: AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        nbpRequest: Data,
+        timeoutSeconds: Double?
+    ) async throws -> [NBPTuple] {
+        let deadline = timeoutSeconds.map { Date().addingTimeInterval($0) }
         var tuples: [NBPTuple] = []
-        while Date() < deadline {
+        var lastLookup = Date.distantPast
+        while deadline.map({ Date() < $0 }) ?? true {
+            if Date().timeIntervalSince(lastLookup) >= 2.0 {
+                try await sendNBPLookup(helper: helper, localAddress: localAddress, payload: nbpRequest)
+                lastLookup = Date()
+            }
             if let datagram = try await helper.readDDP() {
                 guard datagram.protocolType == DDPConstants.protocolNBP else {
                     continue
                 }
                 if let replyTuples = optionalNBPTuples(from: datagram.payload) {
                     tuples.append(contentsOf: replyTuples)
+                    if deadline == nil && !tuples.isEmpty {
+                        return tuples
+                    }
                 }
             } else {
                 try await Task.sleep(nanoseconds: 100_000_000)
@@ -76,56 +148,29 @@ enum AppleTalkDiscovery {
         return tuples
     }
 
+    private static func sendNBPLookup(
+        helper: AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        payload: Data
+    ) async throws {
+        try await helper.sendDDP(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            sourceSocket: 0x20,
+            protocolType: DDPConstants.protocolNBP,
+            payload: payload
+        )
+        try await helper.sendDDP(
+            destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
+            sourceSocket: 0x20,
+            protocolType: DDPConstants.protocolNBP,
+            payload: payload
+        )
+    }
+
     private static func optionalNBPTuples(from data: Data) -> [NBPTuple]? {
         let tuples = NBPParser.parseLookupReply(data)
         return tuples.isEmpty ? nil : tuples
     }
 
-    private static func acquireNodeID(helper: EtherTalkHelperClient, interface: String) async throws -> UInt8 {
-        guard let macBytes = NetworkInterfaces.macAddress(for: interface) else {
-            return 1
-        }
-        let sourceMac = MacAddress(macBytes)
-        let candidates = Array(1...253).shuffled()
-        for node in candidates.prefix(10) {
-            if node == 0xFE || node == 0xFF {
-                continue
-            }
-            let address: [UInt8] = [0, 0, 0, UInt8(node)]
-            let probe = AARPBuilder.probe(sourceMac: sourceMac, protocolAddress: address)
-            let frame = EtherTalkFraming.buildAARPFrame(
-                destination: EtherTalkConstants.broadcastMac,
-                source: sourceMac,
-                payload: probe
-            )
-            try await helper.send(frame: frame)
-
-            let conflict = try await waitForAARPConflict(helper: helper, protocolAddress: address, timeoutSeconds: 0.2)
-            if !conflict {
-                return UInt8(node)
-            }
-        }
-        throw AppleTalkDiscoveryError.notAvailable("Unable to acquire AppleTalk node ID via AARP.")
-    }
-
-    private static func waitForAARPConflict(
-        helper: EtherTalkHelperClient,
-        protocolAddress: [UInt8],
-        timeoutSeconds: Double
-    ) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if let frame = try await helper.readOnce() {
-                if let parsed = EtherTalkFraming.parseEtherTalkPayload(frame), !parsed.isAppleTalk,
-                   let message = AARPParser.parse(parsed.payload) {
-                    if message.targetProto == protocolAddress || message.sourceProto == protocolAddress {
-                        return true
-                    }
-                }
-            } else {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        return false
-    }
+    
 }

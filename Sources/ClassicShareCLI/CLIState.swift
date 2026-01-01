@@ -6,6 +6,7 @@
 import Foundation
 import AFPProtocol
 import Utilities
+import AppleTalkCore
 
 /// Manages the state of an AFP CLI session
 final class CLIState: @unchecked Sendable {
@@ -25,6 +26,30 @@ final class CLIState: @unchecked Sendable {
 
     init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8) {
         self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+    }
+
+    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, mode: AppleTalkMode, receiveInterface: String?) {
+        let factory: @Sendable () throws -> AppleTalkDatagramIO = {
+            switch mode {
+            case .local:
+                return LocalAppleTalkService()
+            case .xpc:
+                return try EtherTalkHelperClient()
+            }
+        }
+        let interfaceSpec = (mode == .local && receiveInterface != nil)
+            ? "\(appleTalkInterface),\(receiveInterface!)"
+            : appleTalkInterface
+        self.client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: factory)
+    }
+
+    init(
+        appleTalkInterface: String,
+        serverSLS: AppleTalkAddress,
+        localNode: UInt8,
+        ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO
+    ) {
+        self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
     }
 
     var serverName: String {
@@ -203,7 +228,7 @@ final class CLIState: @unchecked Sendable {
 
     // MARK: - File Transfer
 
-    func downloadFile(_ remotePath: String) async throws -> (data: Data, finderInfo: FinderInfo?) {
+    func downloadFile(_ remotePath: String) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
         guard let volID = volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -219,12 +244,102 @@ final class CLIState: @unchecked Sendable {
             throw CLIError.isADirectory(remotePath)
         }
 
-        // Open the data fork
-        let forkRef = try await client.openFork(
+        // Download data fork
+        let data = try await downloadFork(
             volumeID: volID,
-            directoryID: currentDirectoryID,
             path: remotePath,
             resourceFork: false,
+            size: Int32(fileInfo.dataForkLength)
+        )
+
+        // Download resource fork
+        let rsrc = try await downloadFork(
+            volumeID: volID,
+            path: remotePath,
+            resourceFork: true,
+            size: Int32(fileInfo.resourceForkLength)
+        )
+
+        return (data: data, resourceFork: rsrc, finderInfo: fileInfo.finderInfo)
+    }
+
+    /// Download progress callback: (currentBytes, totalBytes, isResourceFork)
+    typealias DownloadProgressCallback = (Int64, Int64, Bool) -> Void
+
+    /// Download file with progress reporting
+    func downloadFileWithProgress(
+        _ remotePath: String,
+        progress: @escaping DownloadProgressCallback
+    ) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        // Get file info (including FinderInfo)
+        let fileInfo = try await client.getFileDirParams(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath
+        )
+
+        guard !fileInfo.isDirectory else {
+            throw CLIError.isADirectory(remotePath)
+        }
+
+        // Download data fork with progress
+        let data = try await downloadForkWithProgress(
+            volumeID: volID,
+            path: remotePath,
+            resourceFork: false,
+            size: Int32(fileInfo.dataForkLength),
+            progress: { current, total in
+                progress(current, total, false)
+            }
+        )
+
+        // Download resource fork with progress
+        let rsrc = try await downloadForkWithProgress(
+            volumeID: volID,
+            path: remotePath,
+            resourceFork: true,
+            size: Int32(fileInfo.resourceForkLength),
+            progress: { current, total in
+                progress(current, total, true)
+            }
+        )
+
+        return (data: data, resourceFork: rsrc, finderInfo: fileInfo.finderInfo)
+    }
+
+    /// Get file info without downloading (for checking size before download)
+    func getFileSizes(_ remotePath: String) async throws -> (dataFork: Int64, resourceFork: Int64) {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        let fileInfo = try await client.getFileDirParams(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath
+        )
+
+        return (dataFork: fileInfo.dataForkLength, resourceFork: fileInfo.resourceForkLength)
+    }
+
+    private func downloadForkWithProgress(
+        volumeID: UInt16,
+        path: String,
+        resourceFork: Bool,
+        size: Int32,
+        progress: (Int64, Int64) -> Void
+    ) async throws -> Data {
+        guard size > 0 else { return Data() }
+
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: resourceFork,
             accessMode: .readOnly
         )
 
@@ -234,14 +349,56 @@ final class CLIState: @unchecked Sendable {
             }
         }
 
-        // Read the entire file
-        let fileSize = Int32(fileInfo.dataForkLength)
+        var data = Data()
+        var offset: Int32 = 0
+        let chunkSize: Int32 = 65536  // 64KB chunks
+        let totalSize = Int64(size)
+
+        // Report initial progress
+        progress(0, totalSize)
+
+        while offset < size {
+            let toRead = min(chunkSize, size - offset)
+            let chunk = try await client.read(
+                forkRefNum: forkRef,
+                offset: offset,
+                length: toRead
+            )
+            data.append(chunk)
+            offset += Int32(chunk.count)
+
+            // Report progress
+            progress(Int64(offset), totalSize)
+
+            if chunk.isEmpty { break }
+        }
+
+        return data
+    }
+
+    private func downloadFork(volumeID: UInt16, path: String, resourceFork: Bool, size: Int32) async throws -> Data {
+        guard size > 0 else { return Data() }
+
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: resourceFork,
+            accessMode: .readOnly
+        )
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
         var data = Data()
         var offset: Int32 = 0
         let chunkSize: Int32 = 65536  // 64KB chunks
 
-        while offset < fileSize {
-            let toRead = min(chunkSize, fileSize - offset)
+        while offset < size {
+            let toRead = min(chunkSize, size - offset)
             let chunk = try await client.read(
                 forkRefNum: forkRef,
                 offset: offset,
@@ -253,10 +410,10 @@ final class CLIState: @unchecked Sendable {
             if chunk.isEmpty { break }
         }
 
-        return (data: data, finderInfo: fileInfo.finderInfo)
+        return data
     }
 
-    func uploadFile(_ localPath: String, remoteName: String, data: Data, finderInfo: FinderInfo?) async throws {
+    func uploadFile(_ localPath: String, remoteName: String, data: Data, resourceFork: Data, finderInfo: FinderInfo?) async throws {
         guard let volID = volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -268,12 +425,43 @@ final class CLIState: @unchecked Sendable {
             name: remoteName
         )
 
-        // Open the data fork for writing
+        // Upload data fork
+        if !data.isEmpty {
+            try await uploadFork(
+                volumeID: volID,
+                path: remoteName,
+                resourceFork: false,
+                data: data
+            )
+        }
+
+        // Upload resource fork
+        if !resourceFork.isEmpty {
+            try await uploadFork(
+                volumeID: volID,
+                path: remoteName,
+                resourceFork: true,
+                data: resourceFork
+            )
+        }
+
+        // Set FinderInfo if available
+        if let info = finderInfo {
+            try await client.setFileDirParams(
+                volumeID: volID,
+                directoryID: currentDirectoryID,
+                path: remoteName,
+                finderInfo: info
+            )
+        }
+    }
+
+    private func uploadFork(volumeID: UInt16, path: String, resourceFork: Bool, data: Data) async throws {
         let forkRef = try await client.openFork(
-            volumeID: volID,
+            volumeID: volumeID,
             directoryID: currentDirectoryID,
-            path: remoteName,
-            resourceFork: false,
+            path: path,
+            resourceFork: resourceFork,
             accessMode: .write
         )
 
@@ -284,8 +472,9 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Write data in chunks
+        // Note: Mac OS 9 Personal File Sharing has very limited buffer
         var offset: Int32 = 0
-        let chunkSize = 65536  // 64KB chunks
+        let chunkSize = 512  // Very small chunks for compatibility
 
         while offset < Int32(data.count) {
             let end = min(Int(offset) + chunkSize, data.count)
@@ -302,16 +491,6 @@ final class CLIState: @unchecked Sendable {
 
         // Flush
         try await client.flushFork(forkRef)
-
-        // Set FinderInfo if available
-        if let info = finderInfo {
-            try await client.setFileDirParams(
-                volumeID: volID,
-                directoryID: currentDirectoryID,
-                path: remoteName,
-                finderInfo: info
-            )
-        }
     }
 
     func deleteFile(_ path: String) async throws {
@@ -366,6 +545,49 @@ final class CLIState: @unchecked Sendable {
             path: path,
             finderInfo: info
         )
+    }
+
+    /// Read just the beginning of a remote file (for type detection)
+    func readFileHead(_ remotePath: String, length: Int) async throws -> Data {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        // Get file info to verify it exists
+        let fileInfo = try await client.getFileDirParams(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath
+        )
+
+        guard !fileInfo.isDirectory else {
+            throw CLIError.isADirectory(remotePath)
+        }
+
+        // Open the data fork
+        let forkRef = try await client.openFork(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath,
+            resourceFork: false,
+            accessMode: .readOnly
+        )
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        // Read just what we need
+        let toRead = min(Int32(length), Int32(fileInfo.dataForkLength))
+        let data = try await client.read(
+            forkRefNum: forkRef,
+            offset: 0,
+            length: toRead
+        )
+
+        return data
     }
 
     // MARK: - Tab Completion

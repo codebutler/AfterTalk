@@ -1,4 +1,5 @@
 import Foundation
+import AppleTalkCore
 
 @objc(EtherTalkHelperProtocol)
 protocol EtherTalkHelperProtocol {
@@ -19,7 +20,7 @@ protocol EtherTalkHelperProtocol {
     func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void)
 }
 
-actor EtherTalkHelperClient {
+actor EtherTalkHelperClient: AppleTalkDatagramIO {
     private let connection: NSXPCConnection
     private let proxy: EtherTalkHelperProtocol
 
