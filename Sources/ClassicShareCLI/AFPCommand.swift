@@ -396,7 +396,7 @@ enum CommandHelpers {
         do {
             switch command {
             case "help", "?":
-                printHelp()
+                printHelp(for: args.first)
 
             case "quit", "exit":
                 return false
@@ -437,6 +437,13 @@ enum CommandHelpers {
                 let cmd = try InternalCommands.Size.parse(args)
                 try await CLICommands.size(state: state, path: cmd.path)
 
+            case "stat":
+                if args.contains("--help") || args.contains("-h") {
+                    print(InternalCommands.Stat.helpMessage())
+                } else {
+                    try await CLICommands.stat(state: state)
+                }
+
             case "settype":
                 let cmd = try InternalCommands.Settype.parse(args)
                 try await CLICommands.settype(state: state, path: cmd.path, type: cmd.type, creator: cmd.creator)
@@ -453,30 +460,40 @@ enum CommandHelpers {
                 print("Unknown command: \(command). Type 'help' for available commands.")
             }
         } catch is CleanExit {
-            // --help was requested - handled by ArgumentParser
+            // --help was requested - print the help message for this command
+            if let cmdType = commandType(for: command) {
+                print(cmdType.helpMessage())
+            }
             return true
-        } catch let error as AFPError {
-            // AFP protocol errors - re-throw to be handled by caller
-            throw error
-        } catch let error as CLIError {
-            // CLI errors - re-throw to be handled by caller
-            throw error
         } catch {
-            // ArgumentParser errors (missing arguments, etc.) - print and continue
-            print("Error: \(error)")
-            return true
+            // All other errors - re-throw to be handled by caller
+            throw error
         }
 
         return true
     }
 
-    private static func printHelp() {
-        print("Commands:")
-        for subcommand in InternalCommands.Root.configuration.subcommands {
-            let name = subcommand.configuration.commandName ?? String(describing: subcommand).lowercased()
-            let abstract = subcommand.configuration.abstract
-            let padded = name.padding(toLength: 14, withPad: " ", startingAt: 0)
-            print("  \(padded) \(abstract)")
+    private static func commandType(for name: String) -> ParsableCommand.Type? {
+        InternalCommands.Root.configuration.subcommands.first { $0.configuration.commandName == name }
+    }
+
+    private static func printHelp(for commandName: String? = nil) {
+        if let commandName = commandName {
+            // Find the specific command and show its help
+            if let cmd = commandType(for: commandName) {
+                print(cmd.helpMessage())
+            } else {
+                print("Unknown command: \(commandName)")
+            }
+        } else {
+            // Show all commands
+            print("Commands:")
+            for subcommand in InternalCommands.Root.configuration.subcommands {
+                let name = subcommand.configuration.commandName ?? String(describing: subcommand).lowercased()
+                let abstract = subcommand.configuration.abstract
+                let padded = name.padding(toLength: 14, withPad: " ", startingAt: 0)
+                print("  \(padded) \(abstract)")
+            }
         }
     }
 
@@ -523,7 +540,7 @@ enum CommandHelpers {
 
         if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
             // Complete command names
-            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "settype", "detecttype", "ldetecttype", "help", "quit"]
+            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "size", "stat", "settype", "detecttype", "ldetecttype", "help", "quit"]
             let prefix = parts.first ?? ""
             return commands.filter { $0.hasPrefix(prefix) }
         }

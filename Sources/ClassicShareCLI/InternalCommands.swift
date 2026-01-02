@@ -16,7 +16,7 @@ enum InternalCommands {
             abstract: "AFP client commands",
             subcommands: [
                 Ls.self, Cd.self, Cat.self, Get.self, Put.self,
-                Rm.self, Mkdir.self, Mv.self, Size.self,
+                Rm.self, Mkdir.self, Mv.self, Size.self, Stat.self,
                 Settype.self, Detecttype.self, Ldetecttype.self,
                 Help.self, Quit.self
             ]
@@ -77,6 +77,10 @@ enum InternalCommands {
     struct Size: ParsableCommand {
         static let configuration = CommandConfiguration(commandName: "size", abstract: "Show file/directory size")
         @Argument(help: "Path (default: current directory)") var path: String = "."
+    }
+
+    struct Stat: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "stat", abstract: "Show volume statistics")
     }
 
     struct Settype: ParsableCommand {

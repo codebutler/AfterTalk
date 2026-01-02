@@ -264,37 +264,41 @@ struct AFPServerInfo: Sendable {
 
 /// Information about an AFP volume
 public struct AFPVolumeInfo: Sendable {
-    var volumeID: UInt16 = 0
-    var attributes: VolumeAttributes = []
-    var signature: UInt16 = 0
-    var creationDate: Date?
-    var modificationDate: Date?
-    var backupDate: Date?
+    public var volumeID: UInt16 = 0
+    public var attributes: VolumeAttributes = []
+    public var signature: UInt16 = 0
+    public var creationDate: Date?
+    public var modificationDate: Date?
+    public var backupDate: Date?
 
-    var totalBytes: UInt64 = 0
-    var freeBytes: UInt64 = 0
-    var blockSize: UInt32 = 512
+    public var totalBytes: UInt64 = 0
+    public var freeBytes: UInt64 = 0
+    public var blockSize: UInt32 = 512
 
-    var name: String = ""
-    var extendedAttributes: UInt16 = 0
+    public var name: String = ""
+    public var extendedAttributes: UInt16 = 0
 
-    struct VolumeAttributes: OptionSet, Sendable {
-        let rawValue: UInt16
+    public struct VolumeAttributes: OptionSet, Sendable {
+        public let rawValue: UInt16
 
-        static let readOnly = VolumeAttributes(rawValue: 0x0001)
-        static let hasVolumePassword = VolumeAttributes(rawValue: 0x0002)
-        static let supportsFileIDs = VolumeAttributes(rawValue: 0x0004)
-        static let supportsCatSearch = VolumeAttributes(rawValue: 0x0008)
-        static let supportsBlankAccessPrivs = VolumeAttributes(rawValue: 0x0010)
-        static let supportsUnixPrivs = VolumeAttributes(rawValue: 0x0020)
-        static let supportsUTF8Names = VolumeAttributes(rawValue: 0x0040)
-        static let noNetworkUserIDs = VolumeAttributes(rawValue: 0x0080)
-        static let defaultPrivsFromParent = VolumeAttributes(rawValue: 0x0100)
-        static let noExchangeFiles = VolumeAttributes(rawValue: 0x0200)
-        static let supportsExtAttrs = VolumeAttributes(rawValue: 0x0400)
-        static let supportsACLs = VolumeAttributes(rawValue: 0x0800)
-        static let caseSensitive = VolumeAttributes(rawValue: 0x1000)
-        static let supportsTMLockSteal = VolumeAttributes(rawValue: 0x2000)
+        public init(rawValue: UInt16) {
+            self.rawValue = rawValue
+        }
+
+        public static let readOnly = VolumeAttributes(rawValue: 0x0001)
+        public static let hasVolumePassword = VolumeAttributes(rawValue: 0x0002)
+        public static let supportsFileIDs = VolumeAttributes(rawValue: 0x0004)
+        public static let supportsCatSearch = VolumeAttributes(rawValue: 0x0008)
+        public static let supportsBlankAccessPrivs = VolumeAttributes(rawValue: 0x0010)
+        public static let supportsUnixPrivs = VolumeAttributes(rawValue: 0x0020)
+        public static let supportsUTF8Names = VolumeAttributes(rawValue: 0x0040)
+        public static let noNetworkUserIDs = VolumeAttributes(rawValue: 0x0080)
+        public static let defaultPrivsFromParent = VolumeAttributes(rawValue: 0x0100)
+        public static let noExchangeFiles = VolumeAttributes(rawValue: 0x0200)
+        public static let supportsExtAttrs = VolumeAttributes(rawValue: 0x0400)
+        public static let supportsACLs = VolumeAttributes(rawValue: 0x0800)
+        public static let caseSensitive = VolumeAttributes(rawValue: 0x1000)
+        public static let supportsTMLockSteal = VolumeAttributes(rawValue: 0x2000)
     }
 }
 

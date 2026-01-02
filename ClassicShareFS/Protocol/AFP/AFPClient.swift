@@ -283,9 +283,29 @@ public actor AFPClient {
         logger.info("Closed volume \(volumeID)")
     }
 
-    /// Get volume information
+    /// Get cached volume information
     public func getVolumeInfo(_ volumeID: UInt16) -> AFPVolumeInfo? {
         return openVolumes[volumeID]
+    }
+
+    /// Get fresh volume parameters from server (includes free/total bytes)
+    public func getVolumeParams(_ volumeID: UInt16) async throws -> AFPVolumeInfo {
+        guard openVolumes[volumeID] != nil else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+
+        // Don't request .name - we already have it from openVolume
+        // Requesting it with other fields causes offset parsing issues
+        let bitmap: VolumeBitmap = [
+            .volumeID, .attributes,
+            .bytesFree, .bytesTotal, .blockSize,
+            .creationDate, .modificationDate
+        ]
+
+        let cmd = AFPCommandBuilder.getVolumeParams(volumeID: volumeID, bitmap: bitmap)
+        let response = try await transport.sendAFPCommand(cmd)
+
+        return try AFPCommandBuilder.parseOpenVolume(data: response, bitmap: bitmap)
     }
 
     // MARK: - Directory Operations

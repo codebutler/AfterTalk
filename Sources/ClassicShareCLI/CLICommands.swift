@@ -91,6 +91,14 @@ enum CLICommands {
         let dataSize: Int64
         let rsrcSize: Int64
         var totalSize: Int64 { dataSize + rsrcSize }
+
+        /// Full relative path from download root (e.g., "Interfaces/AIncludes/ADSP.a")
+        var relativePath: String {
+            if dirPath.isEmpty {
+                return fileName
+            }
+            return dirPath.joined(separator: "/") + "/" + fileName
+        }
     }
 
     /// Result of directory tree scan
@@ -266,7 +274,7 @@ enum CLICommands {
             }
 
             // Show current file with spinner and progress bar
-            TerminalProgress.showCurrentFile(name: file.fileName)
+            TerminalProgress.showCurrentFile(name: file.relativePath)
             TerminalProgress.showProgressBar(
                 currentFile: index + 1,
                 totalFiles: scan.fileCount,
@@ -284,7 +292,7 @@ enum CLICommands {
                         let combinedCurrent = isResourceFork ? file.dataSize + current : current
 
                         // Update display with overall speed
-                        TerminalProgress.showCurrentFile(name: file.fileName)
+                        TerminalProgress.showCurrentFile(name: file.relativePath)
                         TerminalProgress.showProgressBar(
                             currentFile: index + 1,
                             totalFiles: scan.fileCount,
@@ -307,14 +315,14 @@ enum CLICommands {
                 // Show file completion (replaces spinner with checkmark)
                 let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
                 TerminalProgress.showFileCompleted(
-                    name: file.fileName,
+                    name: file.relativePath,
                     typeCreator: typeCreator,
                     dataSize: Int64(result.data.count),
                     rsrcSize: Int64(result.resourceFork.count)
                 )
 
             } catch {
-                TerminalProgress.showFileError(name: file.fileName, error: "\(error)")
+                TerminalProgress.showFileError(name: file.relativePath, error: "\(error)")
                 downloadErrors += 1
             }
         }
@@ -568,6 +576,39 @@ enum CLICommands {
     static func size(state: CLIState, path: String) async throws {
         // Strip trailing slash (added by tab completion for directories)
         let cleanPath = path.hasSuffix("/") ? String(path.dropLast()) : path
+
+        // Handle "." as current directory
+        if cleanPath == "." {
+            // Calculate size of current directory
+            let displayPath = state.currentPath.isEmpty ? "/" : state.currentPath
+            print("Calculating size of \(displayPath)...")
+
+            var stats = SizeStats()
+            // List current directory and calculate sizes
+            let contents = try await state.listDirectory()
+            for item in contents {
+                if item.isDirectory {
+                    do {
+                        try await calculateDirectorySize(state: state, path: item.name, stats: &stats)
+                    } catch {
+                        print("  (skipped: \(item.name))")
+                    }
+                } else {
+                    stats.fileCount += 1
+                    stats.dataBytes += item.dataForkLength
+                    stats.rsrcBytes += item.resourceForkLength
+                }
+            }
+
+            print("")
+            print("  Files:         \(stats.fileCount)")
+            print("  Directories:   \(stats.dirCount)")
+            print("  Data forks:    \(formatSize(stats.dataBytes))")
+            print("  Resource forks: \(formatSize(stats.rsrcBytes))")
+            print("  Total:         \(formatSize(stats.totalBytes))")
+            return
+        }
+
         let info = try await state.getFileInfo(cleanPath)
 
         if info.isDirectory {
@@ -638,6 +679,44 @@ enum CLICommands {
         }
     }
 
+    // MARK: - stat
+
+    static func stat(state: CLIState) async throws {
+        let info = try await state.getVolumeStats()
+
+        print("Volume Statistics:")
+        print("  Name:          \(state.volumeName)")
+        print("  Total:         \(formatSize(Int64(info.totalBytes)))")
+        print("  Free:          \(formatSize(Int64(info.freeBytes)))")
+        print("  Used:          \(formatSize(Int64(info.totalBytes - info.freeBytes)))")
+
+        if info.totalBytes > 0 {
+            let usedPercent = Double(info.totalBytes - info.freeBytes) / Double(info.totalBytes) * 100
+            print("  Usage:         \(String(format: "%.1f", usedPercent))%")
+        }
+
+        if info.blockSize > 0 {
+            print("  Block size:    \(info.blockSize) bytes")
+        }
+        if let created = info.creationDate {
+            print("  Created:       \(formatDate(created))")
+        }
+        if let modified = info.modificationDate {
+            print("  Modified:      \(formatDate(modified))")
+        }
+
+        // Show attributes
+        var attrs: [String] = []
+        if info.attributes.contains(.readOnly) { attrs.append("read-only") }
+        if info.attributes.contains(.hasVolumePassword) { attrs.append("password-protected") }
+        if info.attributes.contains(.supportsFileIDs) { attrs.append("file-ids") }
+        if info.attributes.contains(.supportsCatSearch) { attrs.append("cat-search") }
+        if info.attributes.contains(.supportsBlankAccessPrivs) { attrs.append("blank-privs") }
+        if !attrs.isEmpty {
+            print("  Attributes:    \(attrs.joined(separator: ", "))")
+        }
+    }
+
     // MARK: - Helpers
 
     private static func formatSize(_ bytes: Int64) -> String {
@@ -650,6 +729,13 @@ enum CLICommands {
         } else {
             return String(format: "%.1fG", Double(bytes) / (1024 * 1024 * 1024))
         }
+    }
+
+    private static func formatDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 }
 

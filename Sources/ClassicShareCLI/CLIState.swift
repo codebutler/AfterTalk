@@ -12,7 +12,7 @@ import AppleTalkCore
 final class CLIState: @unchecked Sendable {
     private let client: AFPClient
     private var volumeID: UInt16?
-    private var volumeName: String = ""
+    private(set) var volumeName: String = ""
     private var currentDirectoryID: UInt32 = 2  // Root directory
     private var pathComponents: [String] = []
 
@@ -93,6 +93,13 @@ final class CLIState: @unchecked Sendable {
         volumeName = name
         currentDirectoryID = 2  // Root
         pathComponents = []
+    }
+
+    func getVolumeStats() async throws -> AFPVolumeInfo {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+        return try await client.getVolumeParams(volID)
     }
 
     // MARK: - Navigation
