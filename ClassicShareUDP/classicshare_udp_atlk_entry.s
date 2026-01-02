@@ -42,11 +42,67 @@ __Startup__:
     .even
 
 doWrite:
+    /*
+     * LAP Manager write dispatch entry point.
+     * Registers on entry:
+     *   D0.b = ENQ flag (0 = process write, non-zero = skip)
+     *   D2   = destination address
+     *   A0   = return address (use jmp, NOT rts!)
+     *   A1   = WDS pointer
+     *   A2   = MPP variables pointer
+     */
+    tst.b %d0
+    bne.s .LdoneWrite
+
+    /* Save registers including A0 (return address) */
+    movem.l %d0-%d2/%a0-%a2,-(%sp)
+
+    /* Push arguments for csudpAtlkWrite(long destaddr, Ptr wds, Ptr mppvars)
+     * GCC 68k: args pushed right-to-left, each as 32-bit value
+     */
+    move.l %a2,-(%sp)       /* mppvars */
+    move.l %a1,-(%sp)       /* wds */
+    move.l %d2,-(%sp)       /* destaddr */
+
+    jsr csudpAtlkWrite
+
+    lea 12(%sp),%sp         /* Pop 3 args (12 bytes) */
+    movem.l (%sp)+,%d0-%d2/%a0-%a2
+
+.LdoneWrite:
     moveq #0,%d0
-    rts
+    jmp (%a0)               /* Return via A0, not rts! */
 
 doControl:
-    moveq #0,%d0
+    /*
+     * LAP Manager control dispatch entry point.
+     * Registers on entry:
+     *   D0.w = command (AInstall, AShutdown, AGetInfo, etc.)
+     *   D1.l = context
+     *   D4.l = port
+     *   A0   = pbuff (parameter block)
+     *   A1   = buffer
+     * Returns: D0 = result code
+     */
+    /* Save registers (not D0 - we need it for return value) */
+    movem.l %d1-%d4/%a0-%a2,-(%sp)
+
+    /* Push arguments for csudpAtlkControl(short cmd, long ctx, long port, char *buffer, char *pbuff)
+     * GCC 68k: args pushed right-to-left
+     */
+    move.l %a0,-(%sp)       /* pbuff */
+    move.l %a1,-(%sp)       /* buffer */
+    move.l %d4,-(%sp)       /* port (note: D4, not D2!) */
+    move.l %d1,-(%sp)       /* ctx */
+    ext.l %d0               /* Sign-extend cmd from word to long */
+    move.l %d0,-(%sp)       /* cmd */
+
+    jsr csudpAtlkControl
+
+    /* D0 now contains the return value - don't clobber it */
+    lea 20(%sp),%sp         /* Pop 5 args (20 bytes) */
+    movem.l (%sp)+,%d1-%d4/%a0-%a2
+
     rts
 
 LAPWriteInsert:

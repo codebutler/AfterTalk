@@ -52,6 +52,24 @@ myGetADEV:
     rts
 
 mySelectADEV:
-    /* Minimal path for debugging: don't call into C. */
-    move.l #0x43530001,%d1
+    /*
+     * SelectADEV: User selected this ADEV in the control panel.
+     * Registers on entry:
+     *   D1.l = current PRAM value
+     *   D2.l = token from GetADEV
+     * Returns:
+     *   D1.l = new PRAM value to store
+     */
+    movem.l %d0/%d2/%a0-%a2,-(%sp)
+
+    /* Push arguments for csudpSelectADEV(unsigned long currentD1, unsigned long token) */
+    move.l %d2,-(%sp)       /* token */
+    move.l %d1,-(%sp)       /* currentD1 */
+
+    jsr csudpSelectADEV
+
+    lea 8(%sp),%sp          /* Pop 2 args */
+    move.l %d0,%d1          /* Return value goes in D1 */
+
+    movem.l (%sp)+,%d0/%d2/%a0-%a2
     rts
