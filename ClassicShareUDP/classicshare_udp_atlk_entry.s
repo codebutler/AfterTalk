@@ -10,6 +10,9 @@
      *  - Storing a global context pointer.
      *  - Calling LAP read dispatch with the correct registers.
      *  - Read/ReadRest glue for LAP to consume UDP payloads.
+     *
+     * NOTE: All LEA instructions MUST use PC-relative addressing for
+     * position-independent code in flat binaries.
      */
     .section .rsrcheader
     .globl __Startup__
@@ -34,9 +37,9 @@ __Startup__:
     .word 0x8000
     .word 0
     .byte 3
-    .ascii "1.0"
-    .byte 21
-    .ascii "ClassicShare UDP ATLK"
+    .ascii "0.1"
+    .byte 16
+    .ascii "ClassicShare UDP"
 
     /* Ensure the entry code is word-aligned. */
     .even
@@ -106,33 +109,43 @@ doControl:
     rts
 
 LAPWriteInsert:
-    /* Call LAPMgr with command 2 to install our write hook. */
-    move.l %d0,%d4
+    /* Call LAPMgr with command 2 to install our write hook.
+     * C calling convention: first arg in D0 (ctx), second in D1 (port)
+     * But we need port in D4 for LAPMgr.
+     */
+    move.l %d1,%d4          /* port -> D4 */
     move.b #0,%d1
-    moveq #2,%d0
+    move.l %d0,-(%sp)       /* save ctx (though we don't use it) */
+    moveq #2,%d0            /* command 2 = insert */
     moveq #0,%d2
-    lea __Startup__,%a0
+    lea __Startup__(%pc),%a0  /* PC-relative! */
     move.l 0xB18,%a1
     jsr 2(%a1)
+    move.l (%sp)+,%d0
     rts
 
 LAPWriteRemove:
-    /* Call LAPMgr with command 3 to remove our write hook. */
-    move.l %d0,%d4
+    /* Call LAPMgr with command 3 to remove our write hook.
+     * C calling convention: first arg in D0 (port)
+     */
+    move.l %d0,%d4          /* port -> D4 */
     moveq #3,%d0
     move.l 0xB18,%a1
     jsr 2(%a1)
     rts
 
 GetSetContextPointer:
-    /* Small global pointer storage for the ATLK context. */
-    cmp #0,%d0
+    /* Small global pointer storage for the ATLK context.
+     * C calling convention: first arg (ctx) in A0, second arg (set) in D0
+     * If set != 0, store ctx; otherwise return stored ctx in A0.
+     */
+    tst.b %d0
     bne .Lsetpointer
-    lea .Lpointerdata,%a0
-    move.l (%a0),%a0
+    lea .Lpointerdata(%pc),%a1  /* PC-relative! */
+    move.l (%a1),%a0
     bra .Lexit
 .Lsetpointer:
-    lea .Lpointerdata,%a1
+    lea .Lpointerdata(%pc),%a1  /* PC-relative! */
     move.l %a0,(%a1)
 .Lexit:
     rts
@@ -147,11 +160,11 @@ CallLAPReadDispatch:
      *  12(sp)  = length
      *  16(sp)  = laptype (byte)
      */
-    lea Read,%a4
+    lea Read(%pc),%a4       /* PC-relative! */
     move.l 4(%sp),%a2
     move.l 8(%sp),%a3
     move.l #0xFFFF0000,%d2
-    move.b 16(%sp),%d2
+    move.b 19(%sp),%d2      /* laptype is 4th byte of 4th arg */
     move.l 12(%sp),%d1
     moveq #1,%d0
     move.l 0xB18,%a1
