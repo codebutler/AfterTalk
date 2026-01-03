@@ -13,6 +13,10 @@ type 'atlk' {
     RETRO68_CODE_TYPE
 };
 
+type 'DRVR' {
+    RETRO68_CODE_TYPE
+};
+
 resource 'adev' (172, "adev", locked) {
     dontBreakAtEntry, $$read(ADEV_FLT)
 };
@@ -20,6 +24,12 @@ resource 'adev' (172, "adev", locked) {
 resource 'atlk' (172, "atlk", locked, sysHeap) {
     dontBreakAtEntry, $$read(ATLK_FLT)
 };
+
+/* DRVR resource disabled - testing if format causes crash
+resource 'DRVR' (128, ".CSUDP", locked, sysHeap) {
+    dontBreakAtEntry, $$read(DRVR_FLT)
+};
+*/
 
 resource 'STR ' (131, "servername") {
     "255.255.255.255"

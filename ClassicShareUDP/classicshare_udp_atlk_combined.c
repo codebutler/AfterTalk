@@ -1,8 +1,17 @@
 /* ClassicShare UDP ATLK combined C file.
- * Step 1+5: Minimal ATLK with LAPWriteInsert to register write hook.
+ * Two-level architecture: ATLK handles LAP, custom driver handles TCP/IP.
+ *
+ * Context structure (32 bytes):
+ *   0: tcpRefNum (2 bytes) - filled by driver
+ *   2: drvrRefNum (2 bytes) - custom driver refnum
+ *   4: udpStream (4 bytes) - filled by driver
+ *   8: recvBuf (4 bytes)
+ *  12: destIP (4 bytes) = 0xFFFFFFFF (broadcast)
+ *  16: destPort (2 bytes) = 1029
+ *  18: srcNode (1 byte)
+ *  19: reserved (13 bytes)
  */
 
-/* Entry point with LAPWriteInsert call in install handler */
 asm(
     "    .section .rsrcheader\n"
     "    .globl __Startup__\n"
@@ -21,70 +30,47 @@ asm(
     "    .ascii \"ClassicShare UDP\"\n"
     "myContext:\n"
     "    .long 0\n"
-    "\n"
+    "customDriverName:\n"
+    "    .byte 6\n"
+    "    .ascii \".CSUDP\"\n"
     "    .even\n"
     "\n"
     "doWrite:\n"
-    "    /* LAP write - just return success for now */\n"
     "    moveq #0,%d0\n"
     "    jmp (%a0)\n"
     "\n"
     "doControl:\n"
-    "    /* Handle control commands */\n"
     "    cmp.w #1,%d0\n"
-    "    beq.s install\n"
+    "    beq.s doControl_install\n"
     "    cmp.w #2,%d0\n"
-    "    beq.s shutdown\n"
+    "    beq.s doControl_shutdown\n"
     "    cmp.w #3,%d0\n"
     "    beq.s getinfo\n"
     "    cmp.w #9,%d0\n"
     "    beq.s addnode\n"
     "    cmp.w #11,%d0\n"
     "    beq.s getnoderef\n"
-    "    /* Default: return paramErr */\n"
     "    moveq #-50,%d0\n"
     "    rts\n"
     "\n"
-    "install:\n"
-    "    /* Save D4 (port) for LAPWriteInsert */\n"
-    "    move.l %d4,-(%sp)\n"
-    "    move.l %d1,-(%sp)\n"
-    "    /* Call LAPWriteInsert: D0=2 (insert), D1=laptype, D2=0, A0=handler */\n"
-    "    move.l %d4,%d1\n"           /* port -> D1 (laptype) */
-    "    moveq #2,%d0\n"             /* LAPWriteInsert selector */
-    "    moveq #0,%d2\n"             /* flags = 0 */
-    "    lea __Startup__(%pc),%a0\n" /* handler = our entry point */
-    "    move.l 0xB18,%a1\n"         /* LAP Manager dispatch */
-    "    jsr 2(%a1)\n"               /* Call LAPMgr+2 */
-    "    move.l (%sp)+,%d1\n"
-    "    move.l (%sp)+,%d4\n"
-    "    moveq #0,%d0\n"
-    "    rts\n"
-    "\n"
-    "shutdown:\n"
-    "    /* Call LAPWriteRemove: D0=3 (remove), D4=port */\n"
-    "    move.l %d4,-(%sp)\n"
-    "    moveq #3,%d0\n"             /* LAPWriteRemove selector */
-    "    move.l 0xB18,%a1\n"         /* LAP Manager dispatch */
-    "    jsr 2(%a1)\n"               /* Call LAPMgr+2 */
-    "    move.l (%sp)+,%d4\n"
-    "    moveq #0,%d0\n"
-    "    rts\n"
+    "doControl_install:\n"
+    "    bra install\n"
+    "doControl_shutdown:\n"
+    "    bra shutdown\n"
     "\n"
     "getinfo:\n"
-    "    /* Fill AInfo at A1 */\n"
-    "    move.w #3,(%a1)\n"          /* version = 3 */
-    "    move.w #22,2(%a1)\n"        /* size */
-    "    move.l #9600,4(%a1)\n"      /* speed */
-    "    clr.b 8(%a1)\n"             /* bandwidth */
-    "    clr.b 9(%a1)\n"             /* pad1 */
-    "    clr.b 10(%a1)\n"            /* pad2 */
-    "    clr.b 11(%a1)\n"            /* pad3 */
-    "    clr.b 12(%a1)\n"            /* flags */
-    "    move.b #1,13(%a1)\n"        /* laplen = 1 */
-    "    clr.l 14(%a1)\n"            /* linkaddr[0-3] */
-    "    clr.w 18(%a1)\n"            /* linkaddr[4-5] */
-    "    move.w #1,20(%a1)\n"        /* maxnodes = 1 */
+    "    move.w #3,(%a1)\n"
+    "    move.w #22,2(%a1)\n"
+    "    move.l #9600,4(%a1)\n"
+    "    clr.b 8(%a1)\n"
+    "    clr.b 9(%a1)\n"
+    "    clr.b 10(%a1)\n"
+    "    clr.b 11(%a1)\n"
+    "    clr.b 12(%a1)\n"
+    "    move.b #1,13(%a1)\n"
+    "    clr.l 14(%a1)\n"
+    "    clr.w 18(%a1)\n"
+    "    move.w #1,20(%a1)\n"
     "    moveq #0,%d0\n"
     "    rts\n"
     "\n"
@@ -94,6 +80,64 @@ asm(
     "\n"
     "getnoderef:\n"
     "    move.w #0xFFFF,0x2A(%a0)\n"
+    "    moveq #0,%d0\n"
+    "    rts\n"
+    "\n"
+    "install:\n"
+    "    movem.l %d1-%d2/%a0-%a3,-(%sp)\n"
+    /* Allocate context (32 bytes) */
+    "    move.l #32,%d0\n"
+    "    .short 0xA71E\n"
+    "    tst.l %a0\n"
+    "    beq install_fail\n"
+    "    move.l %a0,%a2\n"
+    "    lea myContext(%pc),%a1\n"
+    "    move.l %a0,(%a1)\n"
+    /* Set default dest IP and port */
+    "    move.l #0xFFFFFFFF,12(%a2)\n"
+    "    move.w #1029,16(%a2)\n"
+    /* Allocate receive buffer (2048 bytes) for driver */
+    "    move.l #2048,%d0\n"
+    "    .short 0xA71E\n"
+    "    move.l %a0,8(%a2)\n"
+    /* LAPWriteInsert */
+    "    move.l 20(%sp),%d1\n"
+    "    moveq #2,%d0\n"
+    "    moveq #0,%d2\n"
+    "    lea __Startup__(%pc),%a0\n"
+    "    move.l 0xB18,%a1\n"
+    "    jsr 2(%a1)\n"
+    /* Success */
+    "    movem.l (%sp)+,%d1-%d2/%a0-%a3\n"
+    "    moveq #0,%d0\n"
+    "    rts\n"
+    "\n"
+    "install_fail:\n"
+    "    movem.l (%sp)+,%d1-%d2/%a0-%a3\n"
+    "    moveq #-1,%d0\n"
+    "    rts\n"
+    "\n"
+    "shutdown:\n"
+    "    movem.l %a0-%a2,-(%sp)\n"
+    "    moveq #3,%d0\n"
+    "    move.l 0xB18,%a1\n"
+    "    jsr 2(%a1)\n"
+    "    lea myContext(%pc),%a1\n"
+    "    move.l (%a1),%a2\n"
+    "    tst.l %a2\n"
+    "    beq.s shutdown_done\n"
+    "    clr.l (%a1)\n"
+    /* Free receive buffer if allocated */
+    "    move.l 8(%a2),%a0\n"
+    "    tst.l %a0\n"
+    "    beq.s shutdown_no_buf\n"
+    "    .short 0xA01F\n"
+    "shutdown_no_buf:\n"
+    /* Free context */
+    "    move.l %a2,%a0\n"
+    "    .short 0xA01F\n"
+    "shutdown_done:\n"
+    "    movem.l (%sp)+,%a0-%a2\n"
     "    moveq #0,%d0\n"
     "    rts\n"
     "\n"

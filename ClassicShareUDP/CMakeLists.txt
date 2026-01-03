@@ -11,6 +11,10 @@ add_executable(ClassicShareUDP_ATLK
     classicshare_udp_atlk_combined.c
 )
 
+add_executable(ClassicShareUDP_DRVR
+    classicshare_udp_driver.c
+)
+
 if(CMAKE_SYSTEM_NAME MATCHES Retro68)
     set_target_properties(ClassicShareUDP_ADEV PROPERTIES
         OUTPUT_NAME ClassicShareUDP_ADEV.flt
@@ -18,6 +22,10 @@ if(CMAKE_SYSTEM_NAME MATCHES Retro68)
         LINK_FLAGS "-Wl,--mac-flat -nostdlib")
     set_target_properties(ClassicShareUDP_ATLK PROPERTIES
         OUTPUT_NAME ClassicShareUDP_ATLK.flt
+        COMPILE_FLAGS "-ffunction-sections -mcpu=68020 -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -mpcrel"
+        LINK_FLAGS "-Wl,--mac-flat -nostdlib")
+    set_target_properties(ClassicShareUDP_DRVR PROPERTIES
+        OUTPUT_NAME ClassicShareUDP_DRVR.flt
         COMPILE_FLAGS "-ffunction-sections -mcpu=68020 -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -mpcrel"
         LINK_FLAGS "-Wl,--mac-flat -nostdlib")
 
@@ -33,11 +41,12 @@ if(CMAKE_SYSTEM_NAME MATCHES Retro68)
                 ${CMAKE_CURRENT_SOURCE_DIR}/classicshare_udp.r
                 -D ADEV_FLT=\\"ClassicShareUDP_ADEV.flt\\"
                 -D ATLK_FLT=\\"ClassicShareUDP_ATLK.flt\\"
+                -D DRVR_FLT=\\"ClassicShareUDP_DRVR.flt\\"
                 -o ClassicShareUDP.bin
                 --cc ClassicShareUDP.dsk
                 --cc ClassicShareUDP
                 -t adev
                 -c RCB2
-        DEPENDS ClassicShareUDP_ADEV ClassicShareUDP_ATLK classicshare_udp.r)
+        DEPENDS ClassicShareUDP_ADEV ClassicShareUDP_ATLK ClassicShareUDP_DRVR classicshare_udp.r)
     add_custom_target(ClassicShareUDP_ADEV_BUILD ALL DEPENDS ClassicShareUDP.dsk)
 endif()
