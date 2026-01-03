@@ -67,7 +67,9 @@ doWrite:
     move.l %a1,-(%sp)       /* wds */
     move.l %d2,-(%sp)       /* destaddr */
 
-    jsr csudpAtlkWrite
+    /* Must use PC-relative call for position-independent code */
+    lea csudpAtlkWrite(%pc),%a3
+    jsr (%a3)
 
     lea 12(%sp),%sp         /* Pop 3 args (12 bytes) */
     movem.l (%sp)+,%d0-%d2/%a0-%a2
@@ -100,7 +102,9 @@ doControl:
     ext.l %d0               /* Sign-extend cmd from word to long */
     move.l %d0,-(%sp)       /* cmd */
 
-    jsr csudpAtlkControl
+    /* Must use PC-relative call for position-independent code */
+    lea csudpAtlkControl(%pc),%a3
+    jsr (%a3)
 
     /* D0 now contains the return value - don't clobber it */
     lea 20(%sp),%sp         /* Pop 5 args (20 bytes) */
@@ -136,18 +140,21 @@ LAPWriteRemove:
 
 GetSetContextPointer:
     /* Small global pointer storage for the ATLK context.
-     * C calling convention: first arg (ctx) in A0, second arg (set) in D0
-     * If set != 0, store ctx; otherwise return stored ctx in A0.
+     * GCC 68k stack-based calling convention:
+     *   4(sp) = ctx (Ptr, 4 bytes)
+     *   8(sp) = set (char, passed as 4-byte value, actual byte at 11(sp))
+     * Returns stored pointer in D0.
      */
+    move.b 11(%sp),%d0      /* get 'set' flag (low byte of 4-byte arg) */
     tst.b %d0
     bne .Lsetpointer
     lea .Lpointerdata(%pc),%a1  /* PC-relative! */
-    move.l (%a1),%a0
-    bra .Lexit
+    move.l (%a1),%d0        /* return stored pointer in D0 */
+    rts
 .Lsetpointer:
     lea .Lpointerdata(%pc),%a1  /* PC-relative! */
-    move.l %a0,(%a1)
-.Lexit:
+    move.l 4(%sp),%d0       /* get ctx from stack */
+    move.l %d0,(%a1)        /* store it */
     rts
 .Lpointerdata:
     .long 0
@@ -176,31 +183,39 @@ Read:
     bra.s .LRdPkt
     bra.s .LRdRest
 .LRdPkt:
-    /* ReadPacket returns remaining byte count in D0. */
+    /* ReadPacket: LAP Manager calls with D3=len, A3=buffer
+     * C function: unsigned long ReadPacket(Ptr buffer, unsigned long len)
+     * Returns remaining byte count in D1, advances A3 by bytes read.
+     */
     movem.l %d2/%a0-%a3,-(%sp)
-    move.l %d3,%d0
-    move.l %a3,%a0
-    move.l %d3,-(%sp)
-    jsr ReadPacket
-    move.l %d0,%d1
-    move.l #0,%d3
-    move.l (%sp)+,%d0
+    move.l %d3,-(%sp)           /* push len (2nd arg) */
+    move.l %a3,-(%sp)           /* push buffer (1st arg) */
+    /* Must use PC-relative call for position-independent code */
+    lea ReadPacket(%pc),%a0
+    jsr (%a0)
+    addq.l #8,%sp               /* pop 2 args */
+    move.l %d0,%d1              /* remaining count -> D1 */
     movem.l (%sp)+,%d2/%a0-%a3
-    add.l %d0,%a3
-    tst.l %d3
+    add.l %d3,%a3               /* advance A3 by requested len */
+    sub.l %d1,%a3               /* back up by remaining (not read) */
+    tst.l %d1                   /* set Z flag based on remaining */
     rts
 .LRdRest:
-    /* ReadRest returns a signed delta between requested and actual bytes. */
-    movem.l %d2/%a0-%a3,-(%sp)
-    move.l %d3,%d0
-    move.l %a3,%a0
-    move.l %d3,-(%sp)
-    jsr ReadRest
-    move.l %d0,%d3
-    move.l (%sp)+,%d0
-    sub.l %d3,%d0
-    movem.l (%sp)+,%d2/%a0-%a3
-    add.l %d0,%a3
-    move.l #0,%d0
-    tst.l %d0
+    /* ReadRest: LAP Manager calls with D3=len, A3=buffer
+     * C function: long ReadRest(Ptr buffer, unsigned long len)
+     * Returns delta (requested - actual) in D3, advances A3 by bytes read.
+     */
+    movem.l %d2/%a0-%a2,-(%sp)
+    move.l %d3,-(%sp)           /* push len (2nd arg) */
+    move.l %a3,-(%sp)           /* push buffer (1st arg) */
+    /* Must use PC-relative call for position-independent code */
+    lea ReadRest(%pc),%a0
+    jsr (%a0)
+    addq.l #8,%sp               /* pop 2 args */
+    move.l %d3,%d1              /* save original len */
+    move.l %d0,%d3              /* delta -> D3 */
+    movem.l (%sp)+,%d2/%a0-%a2
+    sub.l %d3,%d1               /* actual bytes = len - delta */
+    add.l %d1,%a3               /* advance A3 by actual bytes read */
+    moveq #0,%d0                /* clear D0 (success) */
     rts

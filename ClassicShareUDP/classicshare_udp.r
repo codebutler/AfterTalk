@@ -13,7 +13,7 @@ type 'atlk' {
     RETRO68_CODE_TYPE
 };
 
-resource 'adev' (172, "adev", purgeable, locked) {
+resource 'adev' (172, "adev", locked) {
     dontBreakAtEntry, $$read(ADEV_FLT)
 };
 

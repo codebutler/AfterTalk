@@ -8,8 +8,7 @@ add_executable(ClassicShareUDP_ADEV
 )
 
 add_executable(ClassicShareUDP_ATLK
-    classicshare_udp_atlk_entry.s
-    classicshare_udp_atlk.c
+    classicshare_udp_atlk_combined.c
 )
 
 if(CMAKE_SYSTEM_NAME MATCHES Retro68)
@@ -19,16 +18,13 @@ if(CMAKE_SYSTEM_NAME MATCHES Retro68)
         LINK_FLAGS "-Wl,--mac-flat -nostdlib")
     set_target_properties(ClassicShareUDP_ATLK PROPERTIES
         OUTPUT_NAME ClassicShareUDP_ATLK.flt
-        LINK_FLAGS "-Wl,--mac-flat")
-    # C file needs -mpcrel for position-independent code
-    set_source_files_properties(classicshare_udp_atlk.c PROPERTIES
+        LINK_FLAGS "-Wl,--mac-flat -nostdlib")
+    # Combined file needs -mpcrel for position-independent code
+    set_source_files_properties(classicshare_udp_atlk_combined.c PROPERTIES
         COMPILE_FLAGS "-ffunction-sections -mcpu=68020 -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -mpcrel")
-    # Assembly file uses explicit PC-relative where needed, no -mpcrel flag
-    set_source_files_properties(classicshare_udp_atlk_entry.s PROPERTIES
-        COMPILE_FLAGS "-mcpu=68020")
 
-    # ATLK needs OpenTransport libraries for UDP networking
-    target_link_libraries(ClassicShareUDP_ATLK Interface OpenTransportApp OpenTransport OpenTptInet OpenTptATalk)
+    # ATLK uses MacTCP API (Device Manager traps), only needs Interface for types
+    target_link_libraries(ClassicShareUDP_ATLK Interface)
 
     if (REZ_INCLUDE_PATH)
         set(REZ_INCLUDE_FLAG -I${REZ_INCLUDE_PATH})
