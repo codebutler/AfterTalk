@@ -25,7 +25,7 @@ resource 'atlk' (172, "atlk", locked, sysHeap) {
     dontBreakAtEntry, $$read(ATLK_FLT)
 };
 
-/* DRVR resource disabled - testing if format causes crash
+/* DRVR disabled - format causes crash when control panel scans resources
 resource 'DRVR' (128, ".CSUDP", locked, sysHeap) {
     dontBreakAtEntry, $$read(DRVR_FLT)
 };

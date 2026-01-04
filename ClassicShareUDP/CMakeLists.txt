@@ -8,7 +8,7 @@ add_executable(ClassicShareUDP_ADEV
 )
 
 add_executable(ClassicShareUDP_ATLK
-    classicshare_udp_atlk_combined.c
+    classicshare_udp_atlk.s
 )
 
 add_executable(ClassicShareUDP_DRVR
@@ -29,7 +29,7 @@ if(CMAKE_SYSTEM_NAME MATCHES Retro68)
         COMPILE_FLAGS "-ffunction-sections -mcpu=68020 -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -mpcrel"
         LINK_FLAGS "-Wl,--mac-flat -nostdlib")
 
-    # ADEV is pure assembly, ATLK is combined C with inline asm - no libraries needed
+    # ADEV and ATLK are pure assembly - no libraries needed
 
     if (REZ_INCLUDE_PATH)
         set(REZ_INCLUDE_FLAG -I${REZ_INCLUDE_PATH})
