@@ -249,6 +249,7 @@ pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 	struct SharedQueues *queues;
 	short slot;
 	short len = 0;
+	short ddpLen;
 	char i;
 
 	if (!myctx) return;
@@ -261,15 +262,41 @@ pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 	slot = queues->outHead;
 	if (queues->outQueue[slot].length != 0) return;  /* Queue full */
 
-	/* Build packet: 4-byte header + DDP data */
+	/* Build packet: 4-byte header + 5-byte RHA + DDP with length */
 	queues->outQueue[slot].data[0] = 0;           /* status */
 	queues->outQueue[slot].data[1] = kProtData;   /* command */
 	queues->outQueue[slot].data[2] = *(unsigned char *)mppvars;  /* LAP type */
 	queues->outQueue[slot].data[3] = (unsigned char)destaddr;    /* dest node */
 	len = 4;
 
-	/* Copy WDS entries */
-	for (i = 0; wds[i].length; i++) {
+	/* Copy RHA from first 5 bytes of wds[0] */
+	if (wds[0].length >= 5) {
+		BlockMoveData(wds[0].ptr, queues->outQueue[slot].data + len, 5);
+		len += 5;
+	}
+
+	/* Calculate total DDP length: rest of wds[0] + all other WDS entries + 2 for length field */
+	ddpLen = 2;
+	if (wds[0].length > 5) {
+		ddpLen += wds[0].length - 5;  /* Remaining bytes in wds[0] after RHA */
+	}
+	for (i = 1; wds[i].length; i++) {
+		ddpLen += wds[i].length;
+	}
+
+	/* Write DDP length field (big-endian) */
+	queues->outQueue[slot].data[len] = (ddpLen >> 8) & 0xFF;
+	queues->outQueue[slot].data[len + 1] = ddpLen & 0xFF;
+	len += 2;
+
+	/* Copy remaining bytes from wds[0] (after RHA: dst, src, type) */
+	if (wds[0].length > 5) {
+		BlockMoveData(wds[0].ptr + 5, queues->outQueue[slot].data + len, wds[0].length - 5);
+		len += wds[0].length - 5;
+	}
+
+	/* Copy remaining WDS entries (DDP payload) */
+	for (i = 1; wds[i].length; i++) {
 		BlockMoveData(wds[i].ptr, queues->outQueue[slot].data + len, wds[i].length);
 		len += wds[i].length;
 	}

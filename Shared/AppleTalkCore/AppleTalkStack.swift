@@ -219,6 +219,11 @@ enum DDPHelper {
     }
 
     static func parse(_ data: Data) -> DDPDatagram? {
+        // Auto-detect based on length (original behavior)
+        parse(data, lapType: nil)
+    }
+
+    static func parse(_ data: Data, lapType: UInt8?) -> DDPDatagram? {
         guard data.count >= DDPConstants.shortHeaderSize else { return nil }
         let lengthWord = UInt16(data[0]) << 8 | UInt16(data[1])
         let length = Int(lengthWord & DDPConstants.lengthMask)
@@ -226,7 +231,18 @@ enum DDPHelper {
               length <= data.count else {
             return nil
         }
-        if length >= DDPConstants.longHeaderSize, data.count >= DDPConstants.longHeaderSize {
+
+        // LAP type 1 = short DDP, LAP type 2 = long DDP
+        // If lapType provided, use it; otherwise fall back to length-based detection
+        let useLongHeader: Bool
+        if let lapType = lapType {
+            useLongHeader = (lapType == 2)
+        } else {
+            useLongHeader = (length >= DDPConstants.longHeaderSize && data.count >= DDPConstants.longHeaderSize)
+        }
+
+        if useLongHeader {
+            guard data.count >= DDPConstants.longHeaderSize else { return nil }
             let destNet = UInt16(data[4]) << 8 | UInt16(data[5])
             let srcNet = UInt16(data[6]) << 8 | UInt16(data[7])
             let destNode = data[8]

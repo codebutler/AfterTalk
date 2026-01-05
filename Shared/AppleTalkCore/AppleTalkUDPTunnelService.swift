@@ -309,25 +309,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             endpointsByNode[srcNode] = endpoint
         }
 
-        // Try parsing as-is first (includes DDP length field)
-        var ddp = DDPHelper.parse(ddpPayload)
-
-        // If that fails, try Classic Mac format where DDP length is omitted
-        // (length is in RHA, DDP data starts with dst socket, src socket, type)
-        if ddp == nil && ddpPayload.count >= 3 {
-            // Reconstruct DDP with length field from RHA
-            let ddpLen = UInt16(ddpPayload.count + 2)  // +2 for length field we're adding
-            var reconstructed = Data()
-            reconstructed.append(UInt8((ddpLen >> 8) & 0xFF))
-            reconstructed.append(UInt8(ddpLen & 0xFF))
-            reconstructed.append(ddpPayload)
-            ddp = DDPHelper.parse(reconstructed)
-            if debugAppleTalkTraffic && ddp != nil {
-                print("        DDP: reconstructed with length=\(ddpLen) (Classic Mac format)")
-            }
-        }
-
-        guard let ddp else {
+        guard let ddp = DDPHelper.parse(ddpPayload, lapType: lapType) else {
             if debugAppleTalkTraffic {
                 let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
                 print("        DDP PARSE FAILED: \(ddpHex)")
