@@ -230,7 +230,8 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 	if (packet[1] == kProtData && packet[0] == 0 && ctx->recvbuf != NULL && len < 1024) {
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
-		ctx->recvoff = kHeaderLen + 5;
+		/* Skip header (4) + RHA (5) + DDP length field (2) = 11 */
+		ctx->recvoff = kHeaderLen + 5 + 2;
 
 		if (ctx->mppvars != NULL) {
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
@@ -265,7 +266,7 @@ pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 	/* Build packet: 4-byte header + 5-byte RHA + DDP with length */
 	queues->outQueue[slot].data[0] = 0;           /* status */
 	queues->outQueue[slot].data[1] = kProtData;   /* command */
-	queues->outQueue[slot].data[2] = *(unsigned char *)mppvars;  /* LAP type */
+	queues->outQueue[slot].data[2] = wds[0].ptr[2];  /* LAP type from RHA */
 	queues->outQueue[slot].data[3] = (unsigned char)destaddr;    /* dest node */
 	len = 4;
 

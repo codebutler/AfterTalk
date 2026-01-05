@@ -63,7 +63,7 @@ enum AppleTalkDiscovery {
         var localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
         if localAddress.network == 0, io is AppleTalkUDPTunnelService {
             let node = localNode ?? localAddress.node
-            localAddress = AppleTalkAddress(network: 0x0001, node: node, socket: 0)
+            localAddress = AppleTalkAddress(network: 0, node: node, socket: 0)
         } else if let node = localNode, localAddress.network != 0 {
             localAddress = AppleTalkAddress(network: localAddress.network, node: node, socket: 0)
         }
@@ -168,6 +168,18 @@ enum AppleTalkDiscovery {
     }
 
     private static func optionalNBPTuples(from data: Data) -> [NBPTuple]? {
+        if debugAppleTalkTraffic, data.count >= 2 {
+            let function = data[0] >> 4
+            let count = data[0] & 0x0F
+            let funcName: String
+            switch function {
+            case 1: funcName = "BrRq"
+            case 2: funcName = "LkUp"
+            case 3: funcName = "LkUp-Reply"
+            default: funcName = "Unknown(\(function))"
+            }
+            print("        NBP: function=\(funcName) count=\(count)")
+        }
         let tuples = NBPParser.parseLookupReply(data)
         return tuples.isEmpty ? nil : tuples
     }
