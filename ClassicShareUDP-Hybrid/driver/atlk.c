@@ -223,6 +223,24 @@ long ReadRest(Ptr buffer, unsigned long len) {
 	return ret;
 }
 
+/* ATLKDispatchPacket - Called by DRVR to dispatch received packets
+ * This runs in ATLK's code space, so LAP Manager callbacks work correctly.
+ */
+void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
+	if (packet[1] == kProtData && packet[0] == 0 && ctx->recvbuf != NULL && len < 1024) {
+		ctx->recvlen = len;
+		BlockMoveData(packet, ctx->recvbuf, len);
+		ctx->recvoff = kHeaderLen + 5;
+
+		if (ctx->mppvars != NULL) {
+			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
+			GetSetMyPointer((Ptr)ctx, 1);
+			CallLAPReadDispatch(ctx->mppvars, ctx->mppvars + 6,
+				len - ctx->recvoff, ctx->recvbuf[kHeaderLen + 2]);
+		}
+	}
+}
+
 /* MyWrite - Send packet via shared queue to CFM app */
 #pragma parameter MyWrite(__D2, __A1, __A0)
 pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
@@ -286,6 +304,9 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 			return memFullErr;
 		}
 		myctx->queues->magic = kGestaltCSUP;
+
+		/* Set dispatch function pointer - DRVR calls this to dispatch packets */
+		myctx->dispatchPacket = ATLKDispatchPacket;
 
 		/* Store context pointer BEFORE registering Gestalt (callback needs it) */
 		GetSetMyPointer((Ptr)myctx, 1);

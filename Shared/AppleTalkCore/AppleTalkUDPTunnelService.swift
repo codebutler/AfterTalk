@@ -116,13 +116,13 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         )
         let lapType: UInt8 = 1
         var packet = Data()
+        // 4-byte header (matches ClassicShare UDP driver format)
         packet.append(0) // status
-        packet.append(UInt8(AppleTalkUDPConstants.protocolData))
-        packet.append(localAddress.node)
-        packet.append(destination.node)
-        let cookie = cookieForNode(destination.node)
-        packet.append(contentsOf: cookie)
+        packet.append(UInt8(AppleTalkUDPConstants.protocolData)) // command
+        packet.append(lapType) // LAP type
+        packet.append(destination.node) // dest node
 
+        // RHA (5 bytes): dest, src, lapType, lengthHi, lengthLo
         let length = UInt16(ddp.count)
         packet.append(destination.node)
         packet.append(localAddress.node)
@@ -163,13 +163,43 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
 
         let endpoint = Endpoint(address: networkToHostLong(addr.sin_addr.s_addr), port: networkToHostShort(addr.sin_port))
         let packet = Data(buffer.prefix(bytesRead))
+        // Skip our own broadcast packets
+        if endpoint.address == networkToHostLong(boundAddress) ||
+           (boundAddress == in_addr_t(INADDR_ANY) && isLocalAddress(endpoint.address)) {
+            return nil
+        }
+        if debugAppleTalkTraffic {
+            let addrStr = formatIPAddress(endpoint.address)
+            let hexDump = packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
+            print("UDP RX: \(bytesRead) bytes from \(addrStr):\(endpoint.port)")
+            print("        \(hexDump)")
+        }
         return try handlePacket(packet, from: endpoint)
     }
 
     private func handlePacket(_ packet: Data, from endpoint: Endpoint) throws -> AppleTalkDatagram? {
-        guard packet.count >= 2 else { return nil }
+        guard packet.count >= 2 else {
+            if debugAppleTalkTraffic {
+                print("        PARSE: packet too short (\(packet.count) bytes)")
+            }
+            return nil
+        }
+        let status = packet[0]
         let command = packet[1]
         let now = Date()
+
+        if debugAppleTalkTraffic {
+            let cmdName: String
+            switch command {
+            case AppleTalkUDPConstants.protocolENQ: cmdName = "ENQ"
+            case AppleTalkUDPConstants.protocolData: cmdName = "DATA"
+            case AppleTalkUDPConstants.protocolLogoff: cmdName = "LOGOFF"
+            case AppleTalkUDPConstants.protocolKeepalive: cmdName = "KEEPALIVE"
+            case AppleTalkUDPConstants.protocolAuth: cmdName = "AUTH"
+            default: cmdName = "UNKNOWN(\(command))"
+            }
+            print("        PARSE: status=\(status) cmd=\(cmdName)")
+        }
 
         switch command {
         case AppleTalkUDPConstants.protocolAuth:
@@ -235,7 +265,13 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     }
 
     private func handleData(_ packet: Data, endpoint: Endpoint, now: Date) throws -> AppleTalkDatagram? {
-        guard packet.count >= AppleTalkUDPConstants.headerLength + 5 else { return nil }
+        // 4-byte header + 5-byte RHA minimum
+        guard packet.count >= AppleTalkUDPConstants.headerLength + 5 else {
+            if debugAppleTalkTraffic {
+                print("        DATA: too short for RHA (\(packet.count) bytes, need \(AppleTalkUDPConstants.headerLength + 5))")
+            }
+            return nil
+        }
         if stateless, boundAddress != in_addr_t(INADDR_ANY), endpoint.address == networkToHostLong(boundAddress) {
             return nil
         }
@@ -244,16 +280,27 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
                 return nil
             }
         }
+        // RHA starts right after 4-byte header
         let rhaOffset = AppleTalkUDPConstants.headerLength
         let destNode = packet[rhaOffset]
         let srcNode = packet[rhaOffset + 1]
         let lapType = packet[rhaOffset + 2]
-        _ = lapType
 
-        let size = UInt16(packet[rhaOffset + 3]) << 8 | UInt16(packet[rhaOffset + 4])
+        let rhaSize = UInt16(packet[rhaOffset + 3]) << 8 | UInt16(packet[rhaOffset + 4])
         let ddpStart = rhaOffset + 5
-        let ddpEnd = min(packet.count, ddpStart + Int(size == 0 ? UInt16(packet.count - ddpStart) : size))
-        guard ddpStart < ddpEnd else { return nil }
+        let ddpEnd = min(packet.count, ddpStart + Int(rhaSize == 0 ? UInt16(packet.count - ddpStart) : rhaSize))
+
+        if debugAppleTalkTraffic {
+            print("        RHA: destNode=\(destNode) srcNode=\(srcNode) lapType=\(lapType) size=\(rhaSize)")
+            print("        DDP: offset=\(ddpStart) end=\(ddpEnd) len=\(ddpEnd - ddpStart)")
+        }
+
+        guard ddpStart < ddpEnd else {
+            if debugAppleTalkTraffic {
+                print("        DATA: invalid DDP bounds")
+            }
+            return nil
+        }
         let ddpPayload = packet.subdata(in: ddpStart..<ddpEnd)
 
         if !stateless {
@@ -262,7 +309,35 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             endpointsByNode[srcNode] = endpoint
         }
 
-        guard let ddp = DDPHelper.parse(ddpPayload) else { return nil }
+        // Try parsing as-is first (includes DDP length field)
+        var ddp = DDPHelper.parse(ddpPayload)
+
+        // If that fails, try Classic Mac format where DDP length is omitted
+        // (length is in RHA, DDP data starts with dst socket, src socket, type)
+        if ddp == nil && ddpPayload.count >= 3 {
+            // Reconstruct DDP with length field from RHA
+            let ddpLen = UInt16(ddpPayload.count + 2)  // +2 for length field we're adding
+            var reconstructed = Data()
+            reconstructed.append(UInt8((ddpLen >> 8) & 0xFF))
+            reconstructed.append(UInt8(ddpLen & 0xFF))
+            reconstructed.append(ddpPayload)
+            ddp = DDPHelper.parse(reconstructed)
+            if debugAppleTalkTraffic && ddp != nil {
+                print("        DDP: reconstructed with length=\(ddpLen) (Classic Mac format)")
+            }
+        }
+
+        guard let ddp else {
+            if debugAppleTalkTraffic {
+                let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
+                print("        DDP PARSE FAILED: \(ddpHex)")
+            }
+            return nil
+        }
+
+        if debugAppleTalkTraffic {
+            print("        DDP: src=\(ddp.source.network).\(ddp.source.node):\(ddp.source.socket) dst=\(ddp.destination.network).\(ddp.destination.node):\(ddp.destination.socket) type=\(ddp.protocolType) payload=\(ddp.payload.count)b")
+        }
         let source = AppleTalkAddress(network: localAddress.network, node: srcNode, socket: ddp.source.socket)
         let destination = AppleTalkAddress(network: localAddress.network, node: destNode, socket: ddp.destination.socket)
         return AppleTalkDatagram(
@@ -304,17 +379,6 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
     }
 
-    private func cookieForNode(_ node: UInt8) -> [UInt8] {
-        if stateless {
-            return [UInt8](repeating: 0, count: AppleTalkUDPConstants.cookieLength)
-        }
-        if let endpoint = endpointsByNode[node], let client = clientsByEndpoint[endpoint] {
-            if client.cookie.count == AppleTalkUDPConstants.cookieLength {
-                return client.cookie
-            }
-        }
-        return [UInt8](repeating: 0, count: AppleTalkUDPConstants.cookieLength)
-    }
 
     private func targetEndpointsStateless() -> [Endpoint] {
         if let busEndpoint {
@@ -357,6 +421,12 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         if result < 0 {
             throw errnoError("UDP sendto failed")
         }
+        if debugAppleTalkTraffic {
+            let addrStr = formatIPAddress(endpoint.address)
+            let hexDump = packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
+            print("UDP TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
+            print("        \(hexDump)")
+        }
     }
 
     private func parseBindSpec(_ spec: String, defaultPort: UInt16) -> (String, UInt16) {
@@ -386,7 +456,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     }
 
     private func randomCookie() -> [UInt8] {
-        (0..<AppleTalkUDPConstants.cookieLength).map { _ in UInt8.random(in: 0...255) }
+        (0..<AppleTalkUDPConstants.authCookieLength).map { _ in UInt8.random(in: 0...255) }
     }
 
     private func errnoError(_ message: String) -> NSError {
@@ -408,11 +478,39 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     private func networkToHostLong(_ value: UInt32) -> UInt32 {
         UInt32(bigEndian: value)
     }
+
+    private func formatIPAddress(_ addr: UInt32) -> String {
+        let b0 = (addr >> 24) & 0xFF
+        let b1 = (addr >> 16) & 0xFF
+        let b2 = (addr >> 8) & 0xFF
+        let b3 = addr & 0xFF
+        return "\(b0).\(b1).\(b2).\(b3)"
+    }
+
+    private func isLocalAddress(_ addr: UInt32) -> Bool {
+        // Check if address matches any local interface
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0 else { return false }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr = ifaddr
+        while let ifa = ptr {
+            if ifa.pointee.ifa_addr?.pointee.sa_family == sa_family_t(AF_INET) {
+                let sockaddr = ifa.pointee.ifa_addr!.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let localAddr = networkToHostLong(sockaddr.sin_addr.s_addr)
+                if localAddr == addr {
+                    return true
+                }
+            }
+            ptr = ifa.pointee.ifa_next
+        }
+        return false
+    }
 }
 
 private enum AppleTalkUDPConstants {
-    static let headerLength = 12
-    static let cookieLength = 8
+    static let headerLength = 4  // Simplified: status, command, lapType, destNode
+    static let authCookieLength = 8  // Only used for non-stateless auth handshake
     static let protocolENQ: UInt8 = 1
     static let protocolData: UInt8 = 2
     static let protocolLogoff: UInt8 = 3

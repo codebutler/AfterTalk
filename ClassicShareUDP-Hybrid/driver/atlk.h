@@ -55,4 +55,7 @@ struct mycontext {
 
 	/* Hybrid architecture: pointer to shared queues (found via Gestalt 'CSUP') */
 	struct SharedQueues *queues;
+
+	/* Function pointer for LAP dispatch - called by DRVR, implemented in ATLK */
+	void (*dispatchPacket)(struct mycontext *ctx, Ptr packet, short len);
 };

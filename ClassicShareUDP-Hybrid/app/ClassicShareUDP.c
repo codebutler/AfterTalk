@@ -27,6 +27,16 @@ static struct SharedQueues *gQueues = NULL;
 static EndpointRef gEndpoint = NULL;
 static Boolean gRunning = true;
 static unsigned long gLastGestaltCheck = 0;
+static InetHost gLocalIP = 0;  /* Our local IP address */
+
+/* Format IP address as string */
+static void FormatIP(InetHost ip, char *buf) {
+	sprintf(buf, "%d.%d.%d.%d",
+		(int)((ip >> 24) & 0xFF),
+		(int)((ip >> 16) & 0xFF),
+		(int)((ip >> 8) & 0xFF),
+		(int)(ip & 0xFF));
+}
 
 /* Forward declarations */
 OSStatus InitUDP(void);
@@ -162,6 +172,18 @@ OSStatus InitUDP(void) {
 		return err;
 	}
 
+	/* Get our local IP address for self-packet filtering */
+	{
+		InetInterfaceInfo ifInfo;
+		err = OTInetGetInterfaceInfo(&ifInfo, kDefaultInetInterface);
+		if (err == noErr) {
+			char ipBuf[20];
+			gLocalIP = ifInfo.fAddress;
+			FormatIP(gLocalIP, ipBuf);
+			printf("Local IP: %s\n", ipBuf);
+		}
+	}
+
 	/* Set non-blocking mode */
 	err = OTSetNonBlocking(gEndpoint);
 	if (err != noErr) {
@@ -217,7 +239,7 @@ void ProcessOutgoing(void) {
 
 	slot = gQueues->outTail;
 	while (gQueues->outQueue[slot].length != 0) {
-		printf("TX: %d bytes from slot %d\n", gQueues->outQueue[slot].length, slot);
+		printf("TX: %d bytes to 255.255.255.255:%d\n", gQueues->outQueue[slot].length, kUDPPort);
 
 		/* Send to broadcast address on port 1029 */
 		OTInitInetAddress(&destAddr, kUDPPort, 0xFFFFFFFF);
@@ -247,6 +269,8 @@ void ProcessIncoming(void) {
 	OTResult result;
 	short slot;
 	unsigned char buffer[kMaxPacketSize];
+	char ipBuf[20];
+	InetHost srcIP;
 
 	if (!gQueues || !gEndpoint) return;
 
@@ -268,11 +292,20 @@ void ProcessIncoming(void) {
 	result = OTRcvUData(gEndpoint, &udata, &flags);
 	if (result != noErr) return;
 
+	/* Get source IP */
+	srcIP = srcAddr.fHost;
+
+	/* Skip packets from self */
+	if (gLocalIP != 0 && srcIP == gLocalIP) {
+		return;
+	}
+
 	/* Find next slot in inQueue */
 	slot = gQueues->inHead;
 	if (gQueues->inQueue[slot].length != 0) {
-		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet\n",
-		       gQueues->driverRunCount, gQueues->inTail, (int)udata.udata.len);
+		FormatIP(srcIP, ipBuf);
+		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet from %s\n",
+		       gQueues->driverRunCount, gQueues->inTail, (int)udata.udata.len, ipBuf);
 		return;
 	}
 
@@ -281,5 +314,6 @@ void ProcessIncoming(void) {
 	gQueues->inQueue[slot].length = udata.udata.len;
 	gQueues->inHead = (slot + 1) % kMaxPackets;
 
-	printf("RX: %d bytes to slot %d\n", (int)udata.udata.len, slot);
+	FormatIP(srcIP, ipBuf);
+	printf("RX: %d bytes from %s:%d\n", (int)udata.udata.len, ipBuf, (int)srcAddr.fPort);
 }
