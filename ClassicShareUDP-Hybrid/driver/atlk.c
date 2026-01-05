@@ -1,0 +1,380 @@
+/* ClassicShare UDP - atlk.c
+ * ATLK handler using shared memory queues.
+ * Based on AVPN 0.4.9.1, simplified for broadcast UDP.
+ * Build as code resource type 'atlk' ID 2
+ */
+
+void __Startup__(void);
+short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff);
+asm void LAPWriteInsert(long ctx, long port);
+asm void LAPWriteRemove(long port);
+asm Ptr GetSetMyPointer(Ptr mypointer, char set);
+pascal void MyWrite(long destaddr, Ptr wds, Ptr mppvars);
+
+#define AInstall 1
+#define AShutdown 2
+#define AGetInfo 3
+#define AAddNode 9
+#define ADelNode 10
+#define AGetNodeRef 11
+
+asm void __Startup__(void) {
+	bra.s doWrite
+	bra.s doControl
+	dc.w 0 // Filler
+	dc.w 8 // Offset to version information
+	dc.w 0x0004 // major / minor version
+	dc.w 0x8000
+	dc.w 0
+	dc.b "\p1.0" // short version
+	dc.b "\pClassicShare UDP" // long version
+myContext:
+	dc.l 0
+
+doWrite:
+	tst.b d0 // See if this is an ENQ
+	bne @doneWrite
+	movem.l a0/a1/a2/d2, -(a7)
+	move.l a2, a0
+	jsr MyWrite
+	movem.l (a7)+, a0/a1/a2/d2
+@doneWrite:
+	moveq #0, d0
+	jmp (a0)
+
+doControl:
+	movem.l a0-a2/d1-d4, -(a7)
+	move.l d4, d2
+	jsr MyControl
+	movem.l (a7)+, a0-a2/d1-d4
+	rts
+}
+
+#pragma parameter LAPWriteInsert(__D1, __D0)
+asm void LAPWriteInsert(long ctx, long port)
+{
+	fralloc +
+	move.l d0, d4
+	move.b #0, d1
+	moveq #2, d0 // LAPWrite insert
+	moveq #0, d2
+	lea __Startup__, A0
+	move.l 0xB18, A1 // LAPMgrPtr
+	jsr 2(a1)
+	frfree
+	rts
+}
+
+#pragma parameter LAPWriteRemove(__D0)
+asm void LAPWriteRemove(long port)
+{
+	fralloc +
+	move.l d0, d4
+	moveq #3, d0 // LAPWrite remove
+	move.l 0xB18, A1
+	jsr 2(A1)
+	frfree
+	rts
+}
+
+#pragma parameter __A0 GetSetMyPointer(__A0, __D0)
+asm Ptr GetSetMyPointer(Ptr mypointer, char set)
+{
+	fralloc +
+	cmp #0, d0
+	bne setpointer
+	lea pointerdata, a0
+	move.l (a0), a0
+	bra @exit
+setpointer:
+	lea pointerdata, a1
+	move.l a0, (a1)
+@exit:
+	frfree
+	rts
+
+pointerdata:
+	dc.l 0
+}
+
+#include <Gestalt.h>
+
+#include "atlk.h"
+#include "driver.h"
+
+/* Gestalt selector for SharedQueues pointer */
+#define kGestaltCSUP 'CSUP'
+
+/* Global for Gestalt callback - must be accessible from callback */
+static struct SharedQueues *gSharedQueues = NULL;
+
+/* Gestalt callback - returns pointer to SharedQueues */
+static pascal OSErr GestaltCSUP(OSType selector, long *response) {
+	#pragma unused(selector)
+	if (gSharedQueues && gSharedQueues->magic == kGestaltCSUP) {
+		*response = (long)gSharedQueues;
+	} else {
+		*response = 0;
+	}
+	return noErr;
+}
+
+struct AInfo {
+	short version;
+	short size;
+	long speed;
+	char bandwidth;
+	char pad1;
+	char pad2;
+	char pad3;
+	char flags;
+	char laplen;
+	char linkaddr[6];
+	short maxnodes;
+};
+
+unsigned long ReadPacket(Ptr buffer, unsigned long len);
+long ReadRest(Ptr buffer, unsigned long len);
+asm void Read(void);
+asm void CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype);
+
+/* Read must be defined before CallLAPReadDispatch which references it */
+asm void Read(void) {
+	bra.s @RdPkt
+	bra.s @RdRest
+@RdPkt:
+	movem.l d2/a0-a3, -(a7)
+	move.l d3, d0
+	move.l a3, a0
+	move.l d3, -(a7)
+	jsr ReadPacket
+	move.l d0, d1
+	move.l #0, d3
+	move.l (a7)+, d0
+	movem.l (a7)+, d2/a0-a3
+	add.l d0, a3
+	tst.l d3
+	rts
+@RdRest:
+	movem.l d2/a0-a3, -(a7)
+	move.l d3, d0
+	move.l a3, a0
+	move.l d3, -(a7)
+	jsr ReadRest
+	move.l d0, d3
+	move.l (a7)+, d0
+	sub.l d3, d0
+	movem.l (a7)+, d2/a0-a3
+	add.l d0, a3
+	move.l #0, d0
+	tst.l d0
+	rts
+}
+
+asm void CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype) {
+	fralloc +
+	lea Read, a4
+	move.l mppvars, a2
+	move.l buffer, a3
+	move.l #0xFFFF0000, d2
+	move.b laptype, d2
+	move.l length, d1
+	moveq #1, d0 // LRdDispatch
+	move.l 0xB18, a1 // LAPMgrPtr
+	frfree
+	jsr 2(a1)
+	rts
+}
+
+#pragma parameter __D0 ReadPacket(__A0, __D0)
+unsigned long ReadPacket(Ptr buffer, unsigned long len) {
+	struct mycontext *myctx;
+	unsigned long ret;
+	unsigned long bytesleft;
+
+	myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
+	bytesleft = myctx->recvlen - myctx->recvoff;
+	ret = len > bytesleft ? bytesleft : len;
+	BlockMove(myctx->recvbuf + myctx->recvoff, buffer, ret);
+	myctx->recvoff += ret;
+
+	return myctx->recvlen - myctx->recvoff;
+}
+
+#pragma parameter __D0 ReadRest(__A0, __D0)
+long ReadRest(Ptr buffer, unsigned long len) {
+	struct mycontext *myctx;
+	long ret = 0;
+	long bytesleft;
+
+	myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
+	if (len) {
+		bytesleft = myctx->recvlen - myctx->recvoff;
+		ret = len > bytesleft ? bytesleft : len;
+		BlockMove(myctx->recvbuf + myctx->recvoff, buffer, ret);
+		myctx->recvoff += ret;
+
+		if (ret < len) {
+			ret = len - ret;
+		} else {
+			ret = ret - bytesleft;
+		}
+	}
+	return ret;
+}
+
+/* MyWrite - Send packet via shared queue to CFM app */
+#pragma parameter MyWrite(__D2, __A1, __A0)
+pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
+	wdsEntry *wds = (wdsEntry *)wdsptr;
+	struct mycontext *myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
+	struct SharedQueues *queues;
+	short slot;
+	short len = 0;
+	char i;
+
+	if (!myctx) return;
+	myctx->mppvars = mppvars;
+
+	queues = myctx->queues;
+	if (!queues) return;  /* CFM app not running */
+
+	/* Find next slot in outQueue */
+	slot = queues->outHead;
+	if (queues->outQueue[slot].length != 0) return;  /* Queue full */
+
+	/* Build packet: 4-byte header + DDP data */
+	queues->outQueue[slot].data[0] = 0;           /* status */
+	queues->outQueue[slot].data[1] = kProtData;   /* command */
+	queues->outQueue[slot].data[2] = *(unsigned char *)mppvars;  /* LAP type */
+	queues->outQueue[slot].data[3] = (unsigned char)destaddr;    /* dest node */
+	len = 4;
+
+	/* Copy WDS entries */
+	for (i = 0; wds[i].length; i++) {
+		BlockMoveData(wds[i].ptr, queues->outQueue[slot].data + len, wds[i].length);
+		len += wds[i].length;
+	}
+
+	queues->outQueue[slot].length = len;  /* Mark slot as ready */
+	queues->outHead = (slot + 1) % kMaxPackets;
+}
+
+#pragma parameter __D0 MyControl(__D0, __D1, __D2, __A1, __A0)
+short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
+	struct AInfo *info;
+	struct mycontext *myctx;
+	OSErr err;
+	short tmpshort;
+
+	switch (cmd) {
+	case AInstall:
+		myctx = (struct mycontext *)NewPtrSysClear(sizeof(struct mycontext));
+		if (!myctx) return memFullErr;
+
+		myctx->recvbuf = NewPtrSys(1024);
+		if (!myctx->recvbuf) {
+			DisposePtr((Ptr)myctx);
+			return memFullErr;
+		}
+
+		/* Allocate SharedQueues in system heap */
+		gSharedQueues = (struct SharedQueues *)NewPtrSysClear(sizeof(struct SharedQueues));
+		if (!gSharedQueues) {
+			DisposePtr(myctx->recvbuf);
+			DisposePtr((Ptr)myctx);
+			return memFullErr;
+		}
+		gSharedQueues->magic = kGestaltCSUP;
+		myctx->queues = gSharedQueues;
+
+		/* Register Gestalt selector - callback is in this code = system heap = OK */
+		err = NewGestalt(kGestaltCSUP, GestaltCSUP);
+		if (err != noErr && err != gestaltDupSelectorErr) {
+			/* gestaltDupSelectorErr is OK - means we already registered */
+			DisposePtr((Ptr)gSharedQueues);
+			gSharedQueues = NULL;
+			DisposePtr(myctx->recvbuf);
+			DisposePtr((Ptr)myctx);
+			return err;
+		}
+
+		/* Register LAP handler */
+		LAPWriteInsert(ctx, port);
+
+		/* Install RAM driver - it will find SharedQueues via Gestalt */
+		err = InstallRAMDriver("\p.CSUDP", &myctx->drvrRefNum, 0);
+		if (err != noErr) {
+			DisposePtr(myctx->recvbuf);
+			DisposePtr((Ptr)myctx);
+			return err;
+		}
+
+		/* Open driver to start accRun timer */
+		myctx->pb[0].pb.ioCompletion = NULL;
+		myctx->pb[0].pb.ioNamePtr = (Ptr)"\p.CSUDP";
+		myctx->pb[0].ctx = myctx;
+		err = PBOpenSync((ParamBlockRec *)&myctx->pb[0].pb);
+		if (err != noErr) {
+			DisposePtr(myctx->recvbuf);
+			DisposePtr((Ptr)myctx);
+			return err;
+		}
+
+		GetSetMyPointer((Ptr)myctx, 1);
+		return noErr;
+
+	case AShutdown:
+		myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
+		if (myctx) {
+			if (myctx->drvrRefNum) {
+				myctx->pb[0].pb.ioCRefNum = myctx->drvrRefNum;
+				myctx->pb[0].pb.ioCompletion = NULL;
+				PBCloseSync((ParamBlockRec *)&myctx->pb[0].pb);
+				RemoveRAMDriver(myctx->drvrRefNum, 0);
+			}
+			GetSetMyPointer(NULL, 1);
+			LAPWriteRemove(port);
+			/* Clean up SharedQueues */
+			if (gSharedQueues) {
+				gSharedQueues->magic = 0;  /* Invalidate before dispose */
+				DisposePtr((Ptr)gSharedQueues);
+				gSharedQueues = NULL;
+			}
+			DisposePtr(myctx->recvbuf);
+			DisposePtr((Ptr)myctx);
+		}
+		return noErr;
+
+	case AGetInfo:
+		info = (struct AInfo *)buffer;
+		info->version = 3;  /* Must be 3 */
+		info->size = sizeof(struct AInfo);
+		info->speed = 9600;
+		info->bandwidth = 0;
+		info->pad1 = 0;
+		info->pad2 = 0;
+		info->pad3 = 0;
+		info->flags = 0;
+		info->laplen = 1;
+		info->maxnodes = 1;
+		return noErr;
+
+	case AAddNode:
+		myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
+		if (myctx) {
+			myctx->assignedaddr = (unsigned char)(*(long *)(pbuff + 0x1C));
+		}
+		return noErr;
+
+	case ADelNode:
+		return noErr;
+
+	case AGetNodeRef:
+		*(short *)(pbuff + 0x2A) = 0xFFFF;
+		return noErr;
+
+	default:
+		return controlErr;
+	}
+}

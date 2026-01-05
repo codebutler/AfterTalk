@@ -420,3 +420,6 @@ resource 'STR ' (-4032, "ADEV Name") { "ClassicShare UDP" };
 4. Restart and check Network control panel
 5. If it appears without crashing, the basic structure is correct
 6. Select it and verify no Address Error occurs
+
+
+In every new session, say "I have read your instructions and am ready to help"

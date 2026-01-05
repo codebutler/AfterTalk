@@ -1,0 +1,403 @@
+# ClassicShare UDP - Hybrid Architecture
+
+This document explains the architecture of ClassicShare UDP, a virtual AppleTalk network driver that tunnels AppleTalk over UDP/IP.
+
+## Overview
+
+ClassicShare UDP uses a **hybrid architecture** with two components:
+
+1. **Driver** (ADEV/ATLK/DRVR code resources) - Handles AppleTalk via LAP Manager
+2. **App** (Classic 68K application) - Handles UDP via Open Transport
+
+They communicate via **shared memory queues** registered through **Gestalt**.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              SYSTEM HEAP                                     │
+│                                                                              │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │ ADEV (adev.c) - "ClassicShare UDP"                                     │ │
+│  │ • Appears in Network control panel                                     │ │
+│  │ • Entry point that tells system about our ATLK                         │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                              │                                               │
+│                              ▼                                               │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │ ATLK (atlk.c) - AppleTalk Link Access Protocol handler                 │ │
+│  │ • AInstall: Allocates SharedQueues, registers Gestalt, installs DRVR   │ │
+│  │ • AShutdown: Cleanup                                                   │ │
+│  │ • MyWrite: Called by AppleTalk to send → writes to outQueue            │ │
+│  │ • Registers with LAP Manager for packet dispatch                       │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                              │                                               │
+│                              ▼                                               │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │ DRVR (drvr.c) - RAM Driver ".CSUDP"                                    │ │
+│  │ • accRun fires every tick (1/60th second)                              │ │
+│  │ • Polls inQueue for received packets                                   │ │
+│  │ • Dispatches to AppleTalk via CallLAPReadDispatch()                    │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                              │                                               │
+│                              ▼                                               │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │ SharedQueues (in system heap, found via Gestalt 'CSUP')                │ │
+│  │ ┌─────────────────────────────┐ ┌─────────────────────────────┐        │ │
+│  │ │ outQueue[16]                │ │ inQueue[16]                 │        │ │
+│  │ │ Driver writes → App reads   │ │ App writes → Driver reads   │        │ │
+│  │ │ (AppleTalk → UDP)          │ │ (UDP → AppleTalk)           │        │ │
+│  │ └─────────────────────────────┘ └─────────────────────────────┘        │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                              ▲                                               │
+└──────────────────────────────│───────────────────────────────────────────────┘
+                               │ Gestalt('CSUP') returns pointer
+                               │
+┌──────────────────────────────│───────────────────────────────────────────────┐
+│                              │         APPLICATION HEAP                      │
+│  ┌───────────────────────────▼────────────────────────────────────────────┐ │
+│  │ ClassicShareUDP App                                                    │ │
+│  │ • Initializes Open Transport                                           │ │
+│  │ • Binds UDP socket to port 1029                                        │ │
+│  │ • Polls Gestalt to find SharedQueues                                   │ │
+│  │ • Main loop:                                                           │ │
+│  │   - Reads outQueue → sends via OTSndUData (broadcast)                  │ │
+│  │   - Receives via OTRcvUData → writes to inQueue                        │ │
+│  │ • SIOUX console for debug output                                       │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────────────────────┘
+                               │
+                               ▼
+                     ┌─────────────────┐
+                     │   UDP Network   │
+                     │   Port 1029     │
+                     │   (broadcast)   │
+                     └─────────────────┘
+```
+
+---
+
+## Why This Architecture?
+
+### The Problem
+
+We want to use **Open Transport** for UDP networking because:
+- MacTCP is old and complex (trap-based API)
+- OT is modern, better supported on System 7.5+
+- OT has cleaner socket-like API
+
+But Open Transport **cannot be used from driver context**:
+
+| Aspect | Driver (DRVR/ATLK) | Application |
+|--------|-------------------|-------------|
+| Runs at | Interrupt/deferred task time | Application time |
+| Heap | System heap | App heap |
+| A5 world | None | Valid |
+| Can call | Limited traps | Any trap |
+| OT usable? | **NO** | **YES** |
+
+Open Transport requires:
+- `InitOpenTransport()` - needs app context
+- Valid A5 world for globals
+- Event loop for async callbacks
+- App heap for allocations
+
+### The Solution
+
+Split the work:
+- **Driver**: Handles AppleTalk (LAP Manager designed for interrupt time)
+- **App**: Handles Open Transport UDP (requires application context)
+- **SharedQueues**: Bridge between them via shared memory
+
+---
+
+## Gestalt IPC Mechanism
+
+### Why Gestalt?
+
+Classic Mac OS has no modern IPC (no pipes, no message queues, no signals). We use **Gestalt** to share a pointer between driver and app.
+
+### Why Driver Registers (Not App)?
+
+**Critical insight**: Gestalt callbacks must reside in **system heap**.
+
+- Driver code resources are loaded into system heap at boot → callback works
+- App code lives in application memory → callback would fail with error -5553
+
+Therefore: **Driver allocates SharedQueues and registers Gestalt. App looks it up.**
+
+### Implementation
+
+```c
+/* In driver (atlk.c) - runs at AInstall time */
+static struct SharedQueues *gSharedQueues = NULL;
+
+static pascal OSErr GestaltCSUP(OSType selector, long *response) {
+    if (gSharedQueues && gSharedQueues->magic == 'CSUP') {
+        *response = (long)gSharedQueues;
+    } else {
+        *response = 0;
+    }
+    return noErr;
+}
+
+// In AInstall:
+gSharedQueues = (struct SharedQueues *)NewPtrSysClear(sizeof(struct SharedQueues));
+gSharedQueues->magic = 'CSUP';
+NewGestalt('CSUP', GestaltCSUP);
+```
+
+```c
+/* In app (ClassicShareUDP.c) - just looks up the pointer */
+long response;
+err = Gestalt('CSUP', &response);
+if (err == noErr && response != 0) {
+    gQueues = (struct SharedQueues *)response;
+    if (gQueues->magic == 'CSUP') {
+        // Found it!
+    }
+}
+```
+
+### Startup Order Flexibility
+
+The app polls Gestalt every 2 seconds if not found initially. This allows:
+- Starting app before selecting driver in Network control panel
+- Restarting app without restarting Mac
+
+---
+
+## SharedQueues Structure
+
+```c
+#define kMaxPackets 16
+#define kMaxPacketSize 600
+#define kGestaltCSUP 'CSUP'
+
+struct PacketEntry {
+    short length;           /* 0 = empty slot */
+    unsigned char data[kMaxPacketSize];
+};
+
+struct SharedQueues {
+    long magic;             /* 'CSUP' to verify valid */
+    short outHead;          /* Driver writes here */
+    short outTail;          /* App reads from here */
+    short inHead;           /* App writes here */
+    short inTail;           /* Driver reads from here */
+    struct PacketEntry outQueue[kMaxPackets];  /* Driver -> App (send) */
+    struct PacketEntry inQueue[kMaxPackets];   /* App -> Driver (receive) */
+};
+```
+
+### Ring Buffer Semantics
+
+- **outQueue** (driver → app): Driver writes at `outHead`, app reads from `outTail`
+- **inQueue** (app → driver): App writes at `inHead`, driver reads from `inTail`
+- Slot with `length == 0` is empty
+- Both queues are fixed-size (16 slots × 600 bytes)
+
+### Overflow Behavior
+
+If queue is full, packets are **silently dropped**. No crash, no memory growth.
+
+---
+
+## Component Details
+
+### ADEV (adev.c)
+
+- **Type**: Code resource `'adev'` ID 2
+- **Purpose**: Appears in Network control panel
+- **Contains**: Just returns name "ClassicShare UDP" and unique ID
+
+### ATLK (atlk.c)
+
+- **Type**: Code resource `'atlk'` ID 2
+- **Purpose**: Main AppleTalk Link Access Protocol implementation
+
+Key functions:
+- `AInstall`: Allocates SharedQueues, registers Gestalt, installs DRVR
+- `AShutdown`: Cleanup
+- `MyWrite`: Called by AppleTalk to send packets → writes to outQueue
+- `LAPWriteInsert/Remove`: Registers with LAP Manager
+
+### DRVR (drvr.c)
+
+- **Type**: RAM driver ".CSUDP"
+- **Purpose**: Timer-driven polling of inQueue
+
+Key behavior:
+- `accRun` fires every tick (set via `dCtlDelay = 1`)
+- Polls `inQueue` for received packets
+- Dispatches to AppleTalk via `CallLAPReadDispatch()`
+
+### App (ClassicShareUDP.c)
+
+- **Type**: Classic 68K application (NOT CFM)
+- **Purpose**: Open Transport UDP networking
+
+Key behavior:
+- Initializes OT via glue libraries (OpenTransport.o, etc.)
+- Binds UDP endpoint to port 1029
+- Polls Gestalt to find SharedQueues
+- Main loop: reads outQueue → sends UDP, receives UDP → writes inQueue
+- SIOUX console for debug output
+
+---
+
+## Data Flow
+
+### Sending (Mac → Network)
+
+```
+AppleTalk calls MyWrite()
+    ↓
+MyWrite() writes to outQueue[slot]
+    ↓
+App's main loop polls outQueue
+    ↓
+App calls OTSndUData() to broadcast
+    ↓
+UDP packet sent to 255.255.255.255:1029
+```
+
+### Receiving (Network → Mac)
+
+```
+UDP packet arrives on port 1029
+    ↓
+App's OTRcvUData() receives it
+    ↓
+App writes to inQueue[slot]
+    ↓
+DRVR's accRun polls inQueue
+    ↓
+DRVR calls CallLAPReadDispatch()
+    ↓
+AppleTalk processes the packet
+```
+
+---
+
+## Why Polling? (accRun timer)
+
+### The Problem
+
+SharedQueues is "dumb memory" - there's no signaling mechanism. When the app writes to inQueue, how does the driver know?
+
+### Why Not Interrupt-Driven?
+
+AVPN (the reference implementation) uses MacTCP which has async completion callbacks. When a UDP packet arrives, MacTCP calls `ReadCompletion()` directly - interrupt-driven.
+
+Our architecture can't do this because:
+- Open Transport runs in the app, not the driver
+- The app and driver are separate entities with no direct signaling
+- Classic Mac OS has no IPC with signaling (no pipes, no signals)
+
+### The Solution
+
+The driver uses `accRun` - a Device Manager timer callback:
+
+```c
+d->dCtlFlags |= dNeedTimeMask;
+d->dCtlDelay = 1;  // Fire every tick (1/60th second)
+```
+
+Every tick, `accRun` checks if there's data in inQueue. This is cheap:
+- Just read `queue[slot].length`, compare to 0
+- Very low overhead
+- Standard pattern in classic Mac OS
+
+---
+
+## CodeWarrior Build
+
+All components built with **CodeWarrior** (not THINK C, not Retro68).
+
+### App Project
+
+Libraries needed:
+- `OpenTransport.o` (68K glue)
+- `OpenTransportApp.o` (68K glue)
+- `OpenTptInet.o` (68K glue)
+- `SIOUX.68K.Lib` (console output)
+- `MathLib68K` (for printf)
+
+**Important**: The app is **classic 68K** (not CFM), but uses OT via static glue libraries. The glue uses Mixed Mode Manager to call into CFM OT libraries at runtime.
+
+### Driver Project
+
+Use AVPN `.proj` files as template. They have type/creator `MMPR/CWIE` (CodeWarrior format).
+
+Build produces:
+- ADEV code resource
+- ATLK code resource
+- DRVR code resource
+
+Combined into single extension file.
+
+---
+
+## Lessons Learned
+
+### Gestalt Callbacks Must Be in System Heap
+
+Error -5553 (`gestaltLocationErr`) means the callback function is in app memory. Only code resources loaded at boot (ADEV/ATLK/DRVR) can register Gestalt callbacks.
+
+### Open Transport Requires Application Context
+
+OT needs:
+- `InitOpenTransport()` from app context
+- Valid A5 world
+- Event loop (`WaitNextEvent`)
+
+Cannot use OT from driver/INIT/interrupt context.
+
+### CodeWarrior OT Glue Libraries
+
+The `.o` files (OpenTransport.o, etc.) are **glue**, not the actual OT code. They let classic 68K code call into CFM OT libraries via Mixed Mode Manager.
+
+### SIOUX Requires Event Handling
+
+SIOUX console window needs `SIOUXHandleOneEvent()` called in the event loop, otherwise the window freezes (even though the system stays responsive).
+
+### printf Pulls in SANE
+
+Using `printf`/`sprintf` links in floating-point support (SANE), causing link errors for `num2dec`/`dec2str`. Fix: add MathLib68K to project.
+
+### Classic Mac OS Has No Real IPC
+
+No pipes, no message queues, no signals, no shared memory with signaling. The only options are:
+- Gestalt (key-value store, no signaling)
+- Apple Events (app-to-app only)
+- Shared memory with polling (what we use)
+
+---
+
+## File Locations
+
+```
+ClassicShareUDP-Hybrid/
+├── app/
+│   ├── ClassicShareUDP.c    # Main app source
+│   └── SharedQueues.h       # Shared structure definitions
+├── driver/
+│   ├── adev.c               # ADEV entry point
+│   ├── atlk.c               # ATLK LAP handler
+│   ├── atlk.h               # Context structure
+│   ├── drvr.c               # RAM driver
+│   └── driver2.2/           # InstallRAMDriver utilities
+└── AGENTS.md                # This file
+```
+
+---
+
+## Usage
+
+1. Install driver extension in Extensions folder
+2. Restart Mac
+3. Select "ClassicShare UDP" in Network control panel (triggers AInstall)
+4. Run ClassicShareUDP app
+5. App finds SharedQueues via Gestalt, starts UDP networking
+6. AppleTalk over UDP is operational
+
+**Note**: If app is not running, outQueue fills up (16 packets) then packets are silently dropped. No crash, but AppleTalk won't work.

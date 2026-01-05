@@ -41,5 +41,5 @@ nomore:
     rts
 
 mySelectADEV:
-    move.l #0x00010000,%d1
+    move.l #0x00AC0000,%d1    /* ATLK resource ID 172 (0xAC) in high word */
     rts

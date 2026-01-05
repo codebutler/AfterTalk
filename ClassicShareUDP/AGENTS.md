@@ -31,6 +31,14 @@ tst.l %d0
 beq.s label
 ```
 
+### Synchronous MacTCP calls from LAP handler freeze system (2026-01-03)
+
+**Problem**: System freezes completely on boot when extension is present.
+
+**Cause**: LAP write handlers run at interrupt/deferred task level. Calling synchronous MacTCP routines (PBOpenSync, PBControlSync for init) from this context blocks indefinitely.
+
+**Solution**: Do MacTCP initialization during `install` (AInstall control call), which runs at safe application level. The LAP handler (`doWrite`) should only do quick non-blocking operations.
+
 ### Get1Resource trap causes crash (previous session)
 
 **Problem**: Adding Get1Resource trap (0xA81F) to ATLK code causes control panel crash even when ClassicShare UDP is NOT selected.

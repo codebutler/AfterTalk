@@ -1,0 +1,57 @@
+/* ClassicShare UDP - atlk.h
+ * Hybrid architecture: driver communicates with CFM app via shared queues.
+ * Based on AVPN 0.4.9.1, simplified for broadcast UDP without auth.
+ */
+
+#include <MacTCP.h>
+
+/* Shared memory packet queue - allocated by CFM app, found via Gestalt 'CSUP' */
+#define kMaxPackets 16
+#define kMaxPacketSize 600
+
+struct PacketEntry {
+	short length;           /* 0 = empty slot */
+	unsigned char data[kMaxPacketSize];
+};
+
+struct SharedQueues {
+	long magic;             /* 'CSUP' to verify valid */
+	short outHead;          /* Driver writes here */
+	short outTail;          /* App reads from here */
+	short inHead;           /* App writes here */
+	short inTail;           /* Driver reads from here */
+	struct PacketEntry outQueue[kMaxPackets];  /* Driver -> App (send) */
+	struct PacketEntry inQueue[kMaxPackets];   /* App -> Driver (receive) */
+};
+
+/* Protocol command */
+#define kProtData      2
+
+/* Simplified header is 4 bytes (no DES cookie) */
+#define kHeaderLen 4
+
+struct mycontext;
+
+struct MyUDPPB {
+	UDPiopb pb;
+	struct mycontext *ctx;
+};
+typedef struct MyUDPPB MyUDPPB;
+
+struct mycontext {
+	/* AppleTalk state */
+	unsigned char assignedaddr;
+	Ptr recvbuf;
+	unsigned short recvlen;
+	unsigned short recvoff;
+	Ptr mppvars;
+
+	/* RAM driver */
+	short drvrRefNum;
+
+	/* For compatibility with driver.c InstallRAMDriver */
+	MyUDPPB pb[1];
+
+	/* Hybrid architecture: pointer to shared queues (found via Gestalt 'CSUP') */
+	struct SharedQueues *queues;
+};
