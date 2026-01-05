@@ -419,6 +419,116 @@ Registers on entry:
 
 Our virtual LAP must set up these registers correctly before `LRdDispatch` for the socket listener to work.
 
+## Packet Format Deep Dive (2026-01-05) - DO NOT REVISIT
+
+### The recvoff Investigation Was a Dead End
+
+Significant time was spent investigating whether `recvoff` in `atlk.c` was wrong. **Conclusion: recvoff=11 is CORRECT. Do not change it.**
+
+### How ReadPacket Works
+
+The Mac's LAP/DDP layer uses a **callback-based streaming interface**, NOT a buffer:
+
+```c
+// Our ReadPacket implementation in atlk.c
+static void readfunction(short count, Ptr dest) {
+    BlockMoveData(ctx->recvbuf + ctx->recvoff, dest, count);
+    ctx->recvoff += count;  // Advances for each call
+}
+```
+
+`recvoff` is the starting position. Each `ReadPacket` call advances the offset. The Mac's DDP layer calls `ReadPacket` multiple times to read the packet incrementally.
+
+### The Packet Format Has a DUPLICATE Length Field
+
+```
+Bytes 0-3:   Header (status, cmd, lapType, destNode)
+Bytes 4-8:   RHA (destNode, srcNode, lapType, lenHi, lenLo)  ← LENGTH HERE
+Bytes 9-10:  DDP length word (from buildShortHeader)         ← DUPLICATE!
+Byte 11:     destSocket
+Byte 12:     srcSocket
+Byte 13:     ddpType
+Bytes 14+:   payload
+```
+
+The Swift client builds a **complete DDP frame** (including its own length word) and appends it after the RHA. So the length appears twice:
+1. In RHA bytes 7-8 (used by Mac to know total packet size)
+2. In DDP bytes 9-10 (part of standard short DDP header format)
+
+### Why recvoff=11 Is Correct
+
+When `LRdDispatch` is called:
+1. Mac gets length from RHA (bytes 7-8 of our packet, which we copy to `mppvars+1`)
+2. Mac calls `ReadPacket` expecting to receive: **destSocket, srcSocket, ddpType, payload**
+3. Mac does NOT need the DDP length word again - it already has it from RHA
+
+With `recvoff=11`:
+- First `ReadPacket` call returns: `f8 20 03 ...` = destSocket(248), srcSocket(32), ddpType(ATP), ...
+- This is exactly what the Mac expects
+
+With `recvoff=9` (WRONG):
+- First `ReadPacket` call returns: `00 33 f8 20 03 ...` = length word first!
+- Mac would interpret `00` as destSocket, `33` as srcSocket - GARBLED
+
+### Changes Attempted and Results
+
+| Change | Result | Why |
+|--------|--------|-----|
+| `recvoff=9` only | NBP still works (!) | Unknown - maybe NBP is more tolerant |
+| `recvoff=9` + remove MyWrite length | NBP breaks | MyWrite format also matters |
+| `recvoff=11` (original) | NBP works, SSS still broken | Correct format, issue is elsewhere |
+
+### Why NBP Works With Wrong Offset (Unexplained)
+
+When testing `recvoff=9` alone (without MyWrite changes), NBP lookup still worked. This is surprising and unexplained. Possibilities:
+1. NBP packets happen to be parseable even with 2-byte offset
+2. NBP socket listener is more tolerant of format variations
+3. Something else compensates
+
+**Do not rely on this - recvoff=11 is correct per protocol analysis.**
+
+### What NOT To Waste Time On
+
+1. **DO NOT change recvoff** - The value of 11 is correct. The issue is not packet format.
+
+2. **DO NOT remove the DDP length field from MyWrite** - The Swift client expects packets with DDP starting at byte 9 (with length word). Both sides must agree.
+
+3. **DO NOT assume packet format is the issue** - Packets are correctly formatted. Evidence:
+   - NBP works (bidirectional)
+   - GetStatus works (request to SLS, response from SLS)
+   - OpenSession works (request to SLS, response from SLS)
+   - Tickle responses work (response TO SSS socket 248)
+
+4. **DO NOT add delays after OpenSession** - Already tried 200ms, 1s, 3s. Doesn't help.
+
+### The ACTUAL Problem (Still Unsolved)
+
+The issue is **ATP REQUEST handling to SSS**, not packet format:
+
+| Packet Type | To Socket | Works? |
+|------------|-----------|--------|
+| ATP Request | SLS (251) | ✓ |
+| ATP Response | SLS (251) | ✓ |
+| ATP Response | SSS (248) | ✓ |
+| **ATP Request** | **SSS (248)** | **✗** |
+
+The Mac's ATP layer on SSS correctly:
+- Sends ATP requests (tickles TO us)
+- Receives ATP responses (our tickle responses)
+
+But does NOT:
+- Respond to incoming ATP requests (our FPLogin, our tickle requests)
+
+### Remaining Hypotheses
+
+1. **ATP endpoint registration** - The Mac's ATP layer uses "endpoints" to handle incoming requests. SSS's endpoint might not be properly accessible via our virtual LAP.
+
+2. **Socket listener vs ATP listener confusion** - The socket listener dispatches to ATP, but ATP might have separate registration for handling incoming requests vs responses.
+
+3. **Virtual LAP integration gap** - Our LAP correctly triggers DDP socket dispatch, but something in how ATP receives the dispatched packet differs from native LAP.
+
+4. **IPTalk approach might work** - Map each AppleTalk socket to a different UDP port. This bypasses the Mac's internal socket dispatch entirely - each socket gets packets directly on its dedicated UDP port.
+
 ## External Resources
 
 - **System 7.1 Source** - `/Users/eric/Sources/sys71src` - Apple's actual source code for socket table implementation
