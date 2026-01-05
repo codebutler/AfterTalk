@@ -105,14 +105,14 @@ pointerdata:
 /* Gestalt selector for SharedQueues pointer */
 #define kGestaltCSUP 'CSUP'
 
-/* Global for Gestalt callback - must be accessible from callback */
-static struct SharedQueues *gSharedQueues = NULL;
-
-/* Gestalt callback - returns pointer to SharedQueues */
+/* Gestalt callback - returns pointer to SharedQueues via GetSetMyPointer */
 static pascal OSErr GestaltCSUP(OSType selector, long *response) {
+	struct mycontext *myctx;
 	#pragma unused(selector)
-	if (gSharedQueues && gSharedQueues->magic == kGestaltCSUP) {
-		*response = (long)gSharedQueues;
+
+	myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
+	if (myctx && myctx->queues && myctx->queues->magic == kGestaltCSUP) {
+		*response = (long)myctx->queues;
 	} else {
 		*response = 0;
 	}
@@ -279,23 +279,25 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 		}
 
 		/* Allocate SharedQueues in system heap */
-		gSharedQueues = (struct SharedQueues *)NewPtrSysClear(sizeof(struct SharedQueues));
-		if (!gSharedQueues) {
+		myctx->queues = (struct SharedQueues *)NewPtrSysClear(sizeof(struct SharedQueues));
+		if (!myctx->queues) {
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);
 			return memFullErr;
 		}
-		gSharedQueues->magic = kGestaltCSUP;
-		myctx->queues = gSharedQueues;
+		myctx->queues->magic = kGestaltCSUP;
 
-		/* Register Gestalt selector - callback is in this code = system heap = OK */
+		/* Store context pointer BEFORE registering Gestalt (callback needs it) */
+		GetSetMyPointer((Ptr)myctx, 1);
+
+		/* Register Gestalt selector - callback uses GetSetMyPointer to find queues */
 		err = NewGestalt(kGestaltCSUP, GestaltCSUP);
 		if (err != noErr && err != gestaltDupSelectorErr) {
 			/* gestaltDupSelectorErr is OK - means we already registered */
-			DisposePtr((Ptr)gSharedQueues);
-			gSharedQueues = NULL;
+			DisposePtr((Ptr)myctx->queues);
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);
+			GetSetMyPointer(NULL, 1);
 			return err;
 		}
 
@@ -305,6 +307,7 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 		/* Install RAM driver - it will find SharedQueues via Gestalt */
 		err = InstallRAMDriver("\p.CSUDP", &myctx->drvrRefNum, 0);
 		if (err != noErr) {
+			DisposePtr((Ptr)myctx->queues);
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);
 			return err;
@@ -316,12 +319,12 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 		myctx->pb[0].ctx = myctx;
 		err = PBOpenSync((ParamBlockRec *)&myctx->pb[0].pb);
 		if (err != noErr) {
+			DisposePtr((Ptr)myctx->queues);
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);
 			return err;
 		}
 
-		GetSetMyPointer((Ptr)myctx, 1);
 		return noErr;
 
 	case AShutdown:
@@ -336,10 +339,9 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 			GetSetMyPointer(NULL, 1);
 			LAPWriteRemove(port);
 			/* Clean up SharedQueues */
-			if (gSharedQueues) {
-				gSharedQueues->magic = 0;  /* Invalidate before dispose */
-				DisposePtr((Ptr)gSharedQueues);
-				gSharedQueues = NULL;
+			if (myctx->queues) {
+				myctx->queues->magic = 0;  /* Invalidate before dispose */
+				DisposePtr((Ptr)myctx->queues);
 			}
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);

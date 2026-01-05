@@ -69,8 +69,7 @@ void main(void) {
 		if (gQueues->magic == kGestaltCSUP) {
 			printf("Found SharedQueues from driver at 0x%lx\n", (long)gQueues);
 		} else {
-			printf("SharedQueues magic mismatch (got 0x%lx, expected 0x%lx)\n",
-			       gQueues->magic, (long)kGestaltCSUP);
+			printf("SharedQueues magic mismatch\n");
 			gQueues = NULL;
 		}
 	} else {
@@ -272,7 +271,8 @@ void ProcessIncoming(void) {
 	/* Find next slot in inQueue */
 	slot = gQueues->inHead;
 	if (gQueues->inQueue[slot].length != 0) {
-		printf("RX: queue full, dropping %d byte packet\n", (int)udata.udata.len);
+		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet\n",
+		       gQueues->driverRunCount, gQueues->inTail, (int)udata.udata.len);
 		return;
 	}
 

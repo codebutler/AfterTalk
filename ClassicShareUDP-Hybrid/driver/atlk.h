@@ -20,6 +20,7 @@ struct SharedQueues {
 	short outTail;          /* App reads from here */
 	short inHead;           /* App writes here */
 	short inTail;           /* Driver reads from here */
+	long driverRunCount;    /* Incremented each time driver accRun executes */
 	struct PacketEntry outQueue[kMaxPackets];  /* Driver -> App (send) */
 	struct PacketEntry inQueue[kMaxPackets];   /* App -> Driver (receive) */
 };
