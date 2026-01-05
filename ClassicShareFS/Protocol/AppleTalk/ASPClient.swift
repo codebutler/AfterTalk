@@ -28,17 +28,32 @@ actor ASPClient {
     }
 
     func openSession() async throws {
+        print("ASP openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         let userBytes = ASPConstants.openSessionUserBytes(wssSocket: sourceSocket, version: ASPConstants.version)
         let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true)
-        let error = UInt16(response.userBytes >> 16)
-        let sessID = UInt8((response.userBytes >> 8) & 0xFF)
-        let sss = UInt8(response.userBytes & 0xFF)
+        // Classic Mac returns: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
+        let sss = UInt8((response.userBytes >> 24) & 0xFF)
+        let sessID = UInt8((response.userBytes >> 16) & 0xFF)
+        let error = UInt16(response.userBytes & 0xFFFF)
+        print("ASP openSession response: userBytes=0x\(String(response.userBytes, radix: 16)), SSS=\(sss), sessID=\(sessID), error=\(error)")
         if error != 0 {
             throw AFPError.protocolError("ASP OpenSess failed: \(error)")
         }
         sessionID = sessID
         serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: sss)
         sequenceNumber = 0
+        print("ASP session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
+
+        // TODO: SSS socket doesn't respond to ATP requests from us.
+        // See Documentation/UDP_AFP_Login_Debug.md for investigation details.
+    }
+
+    func sendTickle() async throws {
+        let userBytes = ASPConstants.tickleUserBytes(sessionID: sessionID)
+        print("ASP sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
+        // Tickle is ALO (at-least-once), not XO - use exactlyOnce: false
+        // Don't wait for response - just send
+        _ = try await atpClient.sendRequestWithoutWait(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
     }
 
     func closeSession() async throws {
@@ -57,8 +72,12 @@ actor ASPClient {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: nextSequence())
+        let seq = nextSequence()
+        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
+        print("ASP sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), payload=\(commandBlock.count) bytes")
+        print("  AFP payload: \(commandBlock.map { String(format: "%02x", $0) }.joined(separator: " "))")
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
+        print("ASP command response: resultCode=0x\(String(response.userBytes, radix: 16)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -91,7 +110,6 @@ actor ASPClient {
         }
         return sequenceNumber
     }
-
 }
 
 enum ASPConstants {
@@ -114,6 +132,11 @@ enum ASPConstants {
 
     static func getStatusUserBytes() -> UInt32 {
         UInt32(functionGetStatus) << 24
+    }
+
+    static func tickleUserBytes(sessionID: UInt8) -> UInt32 {
+        // Tickle format: function (1) + sessionID (1) + unused (2)
+        UInt32(functionTickle) << 24 | UInt32(sessionID) << 16
     }
 }
 

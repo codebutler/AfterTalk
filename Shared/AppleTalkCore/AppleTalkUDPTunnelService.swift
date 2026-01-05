@@ -96,9 +96,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
-        let resolvedNetwork: UInt16 = network == 0 ? 0x0001 : network
+        // Keep network 0 as-is for UDP tunnel (matches Classic Mac on network 0)
         let resolvedNode: UInt8 = node == 0 ? 1 : node
-        localAddress = AppleTalkAddress(network: resolvedNetwork, node: resolvedNode, socket: 0)
+        localAddress = AppleTalkAddress(network: network, node: resolvedNode, socket: 0)
     }
 
     public func sendDDP(

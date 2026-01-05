@@ -67,13 +67,15 @@ public actor AFPClient {
             logger.debug("Supported versions: \(info.afpVersions)")
             logger.debug("Supported UAMs: \(info.uamList)")
 
-            // Negotiate version (prefer AFP 2.2, fall back to 2.1)
+            // Negotiate version (prefer AFP 2.2, fall back to 2.1, then 2.0)
             if info.afpVersions.contains("AFP2.2") {
                 negotiatedVersion = .afp22
             } else if info.afpVersions.contains("AFP2.1") {
                 negotiatedVersion = .afp21
+            } else if info.afpVersions.contains("AFPVersion 2.0") {
+                negotiatedVersion = .afp20
             } else {
-                throw AFPError.unsupportedVersion("Server does not support AFP 2.1 or 2.2")
+                throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
             }
         }
 

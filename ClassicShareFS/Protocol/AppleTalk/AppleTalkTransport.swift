@@ -21,11 +21,9 @@ actor AppleTalkTransport: AFPTransport {
     func connect() async throws {
         let io = try ioFactory()
         try await io.open(interface: interface, promiscuous: true)
-        var localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
+        let localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
             ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
-        if localAddress.network == 0, io is AppleTalkUDPTunnelService {
-            localAddress = AppleTalkAddress(network: 0x0001, node: localAddress.node, socket: 0)
-        }
+        // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
         try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
         self.io = io
         self.aspClient = ASPClient(helper: io, serverSLS: serverSLS, sourceSocket: sourceSocket)

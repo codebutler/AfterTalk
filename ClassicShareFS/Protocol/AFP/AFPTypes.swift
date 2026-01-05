@@ -11,6 +11,7 @@ import Utilities
 
 /// Supported AFP protocol versions
 enum AFPVersion: String, Comparable, CaseIterable, Sendable {
+    case afp20 = "AFPVersion 2.0"  // System 7, AppleShare 2.0
     case afp21 = "AFP2.1"  // Mac OS 8.1, AppleShare 3.0
     case afp22 = "AFP2.2"  // Mac OS 8.5, AppleShare 3.8
     case afp30 = "AFP3.0"  // Mac OS X 10.0
@@ -20,7 +21,7 @@ enum AFPVersion: String, Comparable, CaseIterable, Sendable {
     case afp34 = "AFP3.4"  // Mac OS X 10.5+
 
     static func < (lhs: AFPVersion, rhs: AFPVersion) -> Bool {
-        let order: [AFPVersion] = [.afp21, .afp22, .afp30, .afp31, .afp32, .afp33, .afp34]
+        let order: [AFPVersion] = [.afp20, .afp21, .afp22, .afp30, .afp31, .afp32, .afp33, .afp34]
         guard let lIndex = order.firstIndex(of: lhs),
             let rIndex = order.firstIndex(of: rhs)
         else {
@@ -94,13 +95,13 @@ struct AFPServerInfo: Sendable {
     /// Find the best AFP version that both client and server support
     var bestSupportedVersion: AFPVersion {
         // We prefer the newest version available
-        let clientVersions: [AFPVersion] = [.afp34, .afp33, .afp32, .afp31, .afp30, .afp22, .afp21]
+        let clientVersions: [AFPVersion] = [.afp34, .afp33, .afp32, .afp31, .afp30, .afp22, .afp21, .afp20]
         for version in clientVersions {
             if afpVersions.contains(version.rawValue) {
                 return version
             }
         }
-        return .afp22  // Fallback for very old servers
+        return .afp20  // Fallback for very old servers
     }
 
     init(data: Data) throws {
