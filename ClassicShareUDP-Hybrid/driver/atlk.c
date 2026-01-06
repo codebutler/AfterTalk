@@ -101,6 +101,7 @@ pointerdata:
 
 #include "atlk.h"
 #include "driver.h"
+#include "vlog.h"
 
 /* Gestalt selector for SharedQueues pointer */
 #define kGestaltCSUP 'CSUP'
@@ -192,12 +193,24 @@ unsigned long ReadPacket(Ptr buffer, unsigned long len) {
 	unsigned long ret;
 	unsigned long bytesleft;
 
+	/*
+	 * ReadPacket is called by socket listeners to read packet data.
+	 * If we see this log, it means:
+	 *   1. LRdDispatch successfully dispatched to DDP
+	 *   2. DDP found the socket in its socket table
+	 *   3. DDP called the socket listener
+	 *   4. The socket listener is now reading the packet
+	 */
+	VLogC("    ReadPacket called!");
+	VLogHex("    requested len=", len);
+
 	myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
 	bytesleft = myctx->recvlen - myctx->recvoff;
 	ret = len > bytesleft ? bytesleft : len;
 	BlockMove(myctx->recvbuf + myctx->recvoff, buffer, ret);
 	myctx->recvoff += ret;
 
+	VLogHex("    returning bytesleft=", myctx->recvlen - myctx->recvoff);
 	return myctx->recvlen - myctx->recvoff;
 }
 
@@ -225,24 +238,80 @@ long ReadRest(Ptr buffer, unsigned long len) {
 
 /* ATLKDispatchPacket - Called by DRVR to dispatch received packets
  * This runs in ATLK's code space, so LAP Manager callbacks work correctly.
+ *
+ * Packet format (from Swift client):
+ *   Bytes 0-3:   Header (status, cmd, lapType, destNode)
+ *   Bytes 4-8:   RHA (destNode, srcNode, lapType, lenHi, lenLo)
+ *   Bytes 9-10:  DDP length word
+ *   Byte 11:     destSocket
+ *   Byte 12:     srcSocket
+ *   Byte 13:     ddpType (1=RTMP, 2=NBP, 3=ATP, 4=AEP, 6=ZIP)
+ *   Bytes 14+:   Payload (ATP header if ddpType=3)
+ *
+ * ATP control byte (byte 14 when ddpType=3):
+ *   0x40 = TReq (transaction request)
+ *   0x80 = TResp (transaction response)
+ *   0x60 = TReq + XO (exactly-once request)
+ *   0xC0 = TRel (transaction release)
  */
 void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
+	unsigned char destSocket, srcSocket, ddpType, atpControl;
+
 	if (packet[1] == kProtData && packet[0] == 0 && ctx->recvbuf != NULL && len < 1024) {
+		/* Extract key fields for logging */
+		destSocket = (unsigned char)packet[11];
+		srcSocket = (unsigned char)packet[12];
+		ddpType = (unsigned char)packet[13];
+
+		/* Log every incoming packet */
+		VLogC("=== ATLKDispatchPacket ===");
+		VLogHex("  len=", len);
+		VLogHex("  destSocket=", destSocket);
+		VLogHex("  srcSocket=", srcSocket);
+		VLogHex("  ddpType=", ddpType);
+
+		/* If ATP packet (type 3), log the control byte */
+		if (ddpType == 3 && len > 14) {
+			atpControl = (unsigned char)packet[14];
+			VLogHex("  atpControl=", atpControl);
+			/* Decode ATP control for easier reading */
+			if ((atpControl & 0xC0) == 0x40) {
+				VLogC("  -> ATP TReq (request)");
+			} else if ((atpControl & 0xC0) == 0x80) {
+				VLogC("  -> ATP TResp (response)");
+			} else if ((atpControl & 0xC0) == 0xC0) {
+				VLogC("  -> ATP TRel (release)");
+			}
+		}
+
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
 		/* Skip header (4) + RHA (5) + DDP length field (2) = 11 */
 		ctx->recvoff = kHeaderLen + 5 + 2;
 
 		if (ctx->mppvars != NULL) {
+			VLogC("  Calling LRdDispatch...");
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
 			GetSetMyPointer((Ptr)ctx, 1);
 			CallLAPReadDispatch(ctx->mppvars, ctx->mppvars + 6,
 				len - ctx->recvoff, ctx->recvbuf[kHeaderLen + 2]);
+			VLogC("  LRdDispatch returned");
+		} else {
+			VLogC("  ERROR: mppvars is NULL!");
 		}
 	}
 }
 
-/* MyWrite - Send packet via shared queue to CFM app */
+/* MyWrite - Send packet via shared queue to CFM app
+ *
+ * Called by the Mac's AppleTalk stack when it wants to send a packet.
+ * We capture mppvars here so we can use it later in ATLKDispatchPacket.
+ *
+ * WDS (Write Data Structure) format:
+ *   wds[0]: RHA (5 bytes) + DDP header (3 bytes: dst, src, type)
+ *   wds[1..n]: DDP payload segments
+ *   Terminated by wds[n].length == 0
+ */
 #pragma parameter MyWrite(__D2, __A1, __A0)
 pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 	wdsEntry *wds = (wdsEntry *)wdsptr;
@@ -252,9 +321,30 @@ pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 	short len = 0;
 	short ddpLen;
 	char i;
+	unsigned char destSocket, srcSocket, ddpType;
 
 	if (!myctx) return;
 	myctx->mppvars = mppvars;
+
+	/* Log outgoing packet details */
+	if (wds[0].length >= 8) {
+		/* WDS[0] contains: RHA (5 bytes) + destSocket, srcSocket, ddpType */
+		destSocket = (unsigned char)wds[0].ptr[5];
+		srcSocket = (unsigned char)wds[0].ptr[6];
+		ddpType = (unsigned char)wds[0].ptr[7];
+
+		VLogC("=== MyWrite (outgoing) ===");
+		VLogHex("  destNode=", (unsigned char)destaddr);
+		VLogHex("  destSocket=", destSocket);
+		VLogHex("  srcSocket=", srcSocket);
+		VLogHex("  ddpType=", ddpType);
+
+		/* If ATP, log control byte from payload */
+		if (ddpType == 3 && wds[1].length >= 1) {
+			unsigned char atpControl = (unsigned char)wds[1].ptr[0];
+			VLogHex("  atpControl=", atpControl);
+		}
+	}
 
 	queues = myctx->queues;
 	if (!queues) return;  /* CFM app not running */
@@ -315,6 +405,8 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 
 	switch (cmd) {
 	case AInstall:
+		VLogC("=== ATLK AInstall ===");
+
 		myctx = (struct mycontext *)NewPtrSysClear(sizeof(struct mycontext));
 		if (!myctx) return memFullErr;
 
@@ -368,12 +460,14 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 		myctx->pb[0].ctx = myctx;
 		err = PBOpenSync((ParamBlockRec *)&myctx->pb[0].pb);
 		if (err != noErr) {
+			VLogC("  PBOpenSync failed!");
 			DisposePtr((Ptr)myctx->queues);
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);
 			return err;
 		}
 
+		VLogC("=== ATLK AInstall complete ===");
 		return noErr;
 
 	case AShutdown:

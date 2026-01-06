@@ -529,6 +529,84 @@ But does NOT:
 
 4. **IPTalk approach might work** - Map each AppleTalk socket to a different UDP port. This bypasses the Mac's internal socket dispatch entirely - each socket gets packets directly on its dedicated UDP port.
 
+## VLog Trace Analysis (2026-01-05)
+
+### Latest Trace with ReadPacket Byte Logging
+
+```
+APP TX: len=26 dst=2 src=FD type=2        # NBP lookups (type 2)
+APP TX: len=26 dst=2 src=FD type=2
+APP TX: len=26 dst=2 src=FD type=2
+APP TX: len=26 dst=2 src=FD type=2
+
+# GetStatus to SLS (socket 251/0xFB) - WORKS
+APP RX: len=16 dst=FB src=20 type=3
+ATLK RX: len=16 dst=FB src=20 type=3 atp=40 TReq
+ATLK ReadPkt: req=3 ret=3 data=FB 20 3
+ATLK ReadRest: req=252 ret=8
+ATLK TX: node=1 dst=20 src=FB type=3 atp=90 TResp  ← RESPONSE SENT
+APP TX: len=1B3 dst=20 src=FB type=3
+
+# OpenSession to SLS (socket 251/0xFB) - WORKS
+APP RX: len=16 dst=FB src=20 type=3
+ATLK RX: len=16 dst=FB src=20 type=3 atp=60 TReq
+ATLK ReadPkt: req=3 ret=3 data=FB 20 3
+ATLK ReadRest: req=252 ret=8
+ATLK TX: node=1 dst=20 src=FB type=3 atp=80 TResp  ← RESPONSE SENT
+APP TX: len=16 dst=20 src=FB type=3
+
+# FPLogin to SSS (socket 250/0xFA) - FAILS
+APP RX: len=3C dst=FA src=20 type=3
+ATLK RX: len=3C dst=FA src=20 type=3 atp=60 TReq
+ATLK ReadPkt: req=3 ret=3 data=FA 20 3             ← Socket listener IS called!
+ATLK ReadRest: req=252 ret=2E                       ← Reads 0x2E (46) bytes of ATP/AFP data
+ATLK TX: node=1 dst=4 src=F7 type=4                ← NO ATP RESPONSE! AEP instead!
+APP TX: len=110 dst=4 src=F7 type=4
+
+# Retry 1
+APP RX: len=3C dst=FA src=20 type=3
+ATLK RX: len=3C dst=FA src=20 type=3 atp=60 TReq
+ATLK ReadPkt: req=3 ret=3 data=FA 20 3
+ATLK ReadRest: req=252 ret=2E
+                                                    ← Still no ATP response
+
+# Retry 2-3
+APP RX: len=3C dst=FA src=20 type=3
+ATLK RX: len=3C dst=FA src=20 type=3 atp=60 TReq
+ATLK ReadPkt: req=3 ret=3 data=FA 20 3
+ATLK ReadRest: req=252 ret=2E
+ATLK TX: node=1 dst=4 src=F7 type=4
+APP TX: len=110 dst=4 src=F7 type=4
+...
+```
+
+### Key Observations
+
+1. **ReadPacket data is correct**: `data=FA 20 3` = destSocket(250), srcSocket(32), ddpType(3/ATP) ✓
+2. **Socket listener IS being called**: ReadPkt and ReadRest are both invoked for SSS packets
+3. **No ATP response generated**: After ReadRest, NO ATP response appears - just unrelated AEP traffic
+4. **The mystery AEP traffic**: `dst=4 src=F7 type=4 len=110` (272 bytes to socket 4, DDP type 4)
+
+### What We Need to See
+
+The ReadRest data contains the **ATP header** which should show:
+- Byte 0: ATP control (0x60 = TReq+XO)
+- Byte 1: Bitmap/sequence
+- Bytes 2-3: Transaction ID
+- Bytes 4-7: User bytes (for TReq)
+
+If these are corrupted, AFP may be silently rejecting the request.
+
+### Comparison: Working vs Failing
+
+| Field | SLS (251) WORKS | SSS (250) FAILS |
+|-------|-----------------|-----------------|
+| ReadPkt data | FB 20 3 | FA 20 3 |
+| ReadRest ret | 8 bytes | 46 bytes (0x2E) |
+| Response | ATP TResp sent | NO response, AEP sent instead |
+
+The only difference is destination socket and payload size. The ATP header bytes should reveal if data is corrupted.
+
 ## External Resources
 
 - **System 7.1 Source** - `/Users/eric/Sources/sys71src` - Apple's actual source code for socket table implementation

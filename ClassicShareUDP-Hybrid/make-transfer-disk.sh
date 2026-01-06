@@ -25,6 +25,7 @@ hmkdir :app
 hcopy driver/adev.c :driver:
 hcopy driver/atlk.c :driver:
 hcopy driver/atlk.h :driver:
+hcopy driver/vlog.h :driver:
 hcopy driver/drvr.c :driver:
 hcopy driver/driver2.2/driver.c :driver:driver2.2:
 hcopy driver/driver2.2/driver.h :driver:driver2.2:
@@ -34,12 +35,14 @@ hcopy driver/driver2.2/THINKProc.c :driver:driver2.2:
 # Copy app files
 hcopy app/ClassicShareUDP.c :app:
 hcopy app/SharedQueues.h :app:
+hcopy driver/vlog.h :app:
 
 # Set file types to TEXT/CWIE (CodeWarrior)
 echo "Setting file types..."
 hattrib -t TEXT -c CWIE :driver:adev.c
 hattrib -t TEXT -c CWIE :driver:atlk.c
 hattrib -t TEXT -c CWIE :driver:atlk.h
+hattrib -t TEXT -c CWIE :driver:vlog.h
 hattrib -t TEXT -c CWIE :driver:drvr.c
 hattrib -t TEXT -c CWIE :driver:driver2.2:driver.c
 hattrib -t TEXT -c CWIE :driver:driver2.2:driver.h
@@ -47,6 +50,7 @@ hattrib -t TEXT -c CWIE :driver:driver2.2:drvrincludes.h
 hattrib -t TEXT -c CWIE :driver:driver2.2:THINKProc.c
 hattrib -t TEXT -c CWIE :app:ClassicShareUDP.c
 hattrib -t TEXT -c CWIE :app:SharedQueues.h
+hattrib -t TEXT -c CWIE :app:vlog.h
 
 humount
 

@@ -22,6 +22,7 @@
 extern Boolean SIOUXQuitting;
 
 #include "SharedQueues.h"
+#include "vlog.h"
 
 static struct SharedQueues *gQueues = NULL;
 static EndpointRef gEndpoint = NULL;
@@ -234,11 +235,28 @@ void ProcessOutgoing(void) {
 	InetAddress destAddr;
 	TUnitData udata;
 	short slot;
+	unsigned char *pkt;
+	unsigned char destSocket, srcSocket, ddpType;
 
 	if (!gQueues || !gEndpoint) return;
 
 	slot = gQueues->outTail;
 	while (gQueues->outQueue[slot].length != 0) {
+		pkt = gQueues->outQueue[slot].data;
+
+		/* Log packet details: header(4) + RHA(5) + len(2) + dst,src,type */
+		if (gQueues->outQueue[slot].length >= 14) {
+			destSocket = pkt[11];
+			srcSocket = pkt[12];
+			ddpType = pkt[13];
+
+			VLogStr("APP TX: len="); VLogHexVal(gQueues->outQueue[slot].length);
+			VLogStr(" dst="); VLogHexVal(destSocket);
+			VLogStr(" src="); VLogHexVal(srcSocket);
+			VLogStr(" type="); VLogHexVal(ddpType);
+			VLogNL();
+		}
+
 		printf("TX: %d bytes to 255.255.255.255:%d\n", gQueues->outQueue[slot].length, kUDPPort);
 
 		/* Send to broadcast address on port 1029 */
@@ -271,6 +289,7 @@ void ProcessIncoming(void) {
 	unsigned char buffer[kMaxPacketSize];
 	char ipBuf[20];
 	InetHost srcIP;
+	unsigned char destSocket, srcSocket, ddpType;
 
 	if (!gQueues || !gEndpoint) return;
 
@@ -300,12 +319,26 @@ void ProcessIncoming(void) {
 		return;
 	}
 
+	/* Log packet details */
+	if (udata.udata.len >= 14) {
+		destSocket = buffer[11];
+		srcSocket = buffer[12];
+		ddpType = buffer[13];
+
+		VLogStr("APP RX: len="); VLogHexVal(udata.udata.len);
+		VLogStr(" dst="); VLogHexVal(destSocket);
+		VLogStr(" src="); VLogHexVal(srcSocket);
+		VLogStr(" type="); VLogHexVal(ddpType);
+		VLogNL();
+	}
+
 	/* Find next slot in inQueue */
 	slot = gQueues->inHead;
 	if (gQueues->inQueue[slot].length != 0) {
 		FormatIP(srcIP, ipBuf);
 		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet from %s\n",
 		       gQueues->driverRunCount, gQueues->inTail, (int)udata.udata.len, ipBuf);
+		VLogC("APP RX: QUEUE FULL - dropping packet!");
 		return;
 	}
 
