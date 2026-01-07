@@ -8,9 +8,10 @@ actor AppleTalkTransport: AFPTransport {
     private let localNode: UInt8
     private let ioFactory: @Sendable () throws -> AppleTalkDatagramIO
     private var io: AppleTalkDatagramIO?
+    private var dispatcher: AppleTalkPacketDispatcher?
     private var aspClient: ASPClient?
 
-    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 0x20, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
+    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 200, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
         self.interface = interface
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
@@ -26,17 +27,36 @@ actor AppleTalkTransport: AFPTransport {
         // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
         try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
         self.io = io
-        self.aspClient = ASPClient(helper: io, serverSLS: serverSLS, sourceSocket: sourceSocket)
+
+        // Create and configure the packet dispatcher
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: sourceSocket)
+        await dispatcher.setServerNode(serverSLS.node)
+
+        // Register background handlers for AEP, Tickle, and CloseSession
+        await dispatcher.registerBackgroundHandler(AEPHandler())
+        await dispatcher.registerBackgroundHandler(TickleHandler())
+        await dispatcher.registerBackgroundHandler(CloseSessionHandler())
+
+        // Start the dispatcher's read loop
+        await dispatcher.start()
+        self.dispatcher = dispatcher
+
+        // Create ASP client using the dispatcher
+        self.aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverSLS, sourceSocket: sourceSocket)
     }
 
     func disconnect() async {
         if let aspClient {
             try? await aspClient.closeSession()
         }
+        if let dispatcher {
+            await dispatcher.stop()
+        }
         if let io {
             await io.close()
         }
         self.io = nil
+        self.dispatcher = nil
         aspClient = nil
     }
 

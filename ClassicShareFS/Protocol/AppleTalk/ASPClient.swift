@@ -12,7 +12,7 @@ struct ASPWriteResponse {
 }
 
 actor ASPClient {
-    private let helper: AppleTalkDatagramIO
+    private let dispatcher: AppleTalkPacketDispatcher
     private let atpClient: ATPClient
     private let sourceSocket: UInt8
     private let serverSLS: AppleTalkAddress
@@ -20,32 +20,46 @@ actor ASPClient {
     private var sessionID: UInt8 = 0
     private var sequenceNumber: UInt16 = 0
 
-    init(helper: AppleTalkDatagramIO, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
-        self.helper = helper
+    init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
+        self.dispatcher = dispatcher
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
-        self.atpClient = ATPClient(helper: helper, sourceSocket: sourceSocket)
+        self.atpClient = ATPClient(dispatcher: dispatcher, sourceSocket: sourceSocket)
     }
 
     func openSession() async throws {
         print("ASP openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         let userBytes = ASPConstants.openSessionUserBytes(wssSocket: sourceSocket, version: ASPConstants.version)
+        print("ASP openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPConstants.functionOpen), WSS=\(sourceSocket), ver=0x\(String(ASPConstants.version, radix: 16)))")
+
         let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true)
+
         // Classic Mac returns: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
         let sss = UInt8((response.userBytes >> 24) & 0xFF)
         let sessID = UInt8((response.userBytes >> 16) & 0xFF)
         let error = UInt16(response.userBytes & 0xFFFF)
-        print("ASP openSession response: userBytes=0x\(String(response.userBytes, radix: 16)), SSS=\(sss), sessID=\(sessID), error=\(error)")
+
+        print("ASP openSession RESPONSE raw userBytes: 0x\(String(format: "%08X", response.userBytes))")
+        print("  Parsed: SSS=\(sss) (0x\(String(format: "%02X", sss))), sessionID=\(sessID) (0x\(String(format: "%02X", sessID))), error=\(error)")
+
         if error != 0 {
             throw AFPError.protocolError("ASP OpenSess failed: \(error)")
         }
+
         sessionID = sessID
         serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: sss)
         sequenceNumber = 0
+
+        // Tell dispatcher our session ID so background handlers filter correctly
+        await dispatcher.setSessionID(sessID)
+
         print("ASP session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
 
-        // TODO: SSS socket doesn't respond to ATP requests from us.
-        // See Documentation/UDP_AFP_Login_Debug.md for investigation details.
+        // Short delay to let server initialize
+        // Background handlers automatically respond to AEP/Tickle/CloseSession during this time
+        print("ASP: Waiting briefly for server to initialize session...")
+        try await Task.sleep(nanoseconds: 500_000_000) // 500ms
+        print("ASP: Session ready, sending commands")
     }
 
     func sendTickle() async throws {
@@ -74,10 +88,12 @@ actor ASPClient {
         }
         let seq = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
-        print("ASP sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), payload=\(commandBlock.count) bytes")
-        print("  AFP payload: \(commandBlock.map { String(format: "%02x", $0) }.joined(separator: " "))")
+        print("ASP sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
+        print("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPConstants.functionCommand), sess=\(sessionID), seq=\(seq))")
+        print("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))\(commandBlock.count > 20 ? "..." : "")")
+
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
-        print("ASP command response: resultCode=0x\(String(response.userBytes, radix: 16)), payload=\(response.payload.count) bytes")
+        print("ASP command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -88,6 +104,13 @@ actor ASPClient {
         let sequence = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
         let requestPayload = buildWritePayload(commandBlock: commandBlock)
+
+        // Enable WriteContinue capture before sending
+        await dispatcher.beginWriteCapture(sequence: sequence)
+        defer {
+            Task { await dispatcher.endWriteCapture(sequence: sequence) }
+        }
+
         let transactionID = try await atpClient.sendRequestWithoutWait(
             destination: serverSSS,
             userBytes: userBytes,
@@ -157,42 +180,37 @@ private extension ASPClient {
     ) async throws -> ASPWriteResponse {
         let deadline = Date().addingTimeInterval(4.0)
         var offset = 0
+
         while Date() < deadline {
-            if let datagram = try await helper.readDDP() {
-                guard datagram.protocolType == ATPConstants.protocolType else { continue }
-                if let header = atpClient.parseHeader(datagram.payload) {
-                    let destination = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
-                    if (header.control & ATPConstants.controlMask) == ATPConstants.responseControl,
-                       header.transactionID == transactionID {
-                        return ASPWriteResponse(resultCode: header.userBytes, payload: header.payload)
-                    }
-                    if (header.control & ATPConstants.controlMask) == ATPConstants.requestControl {
-                        let function = UInt8(header.userBytes >> 24)
-                        let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
-                        let reqSequence = UInt16(header.userBytes & 0xFFFF)
-                        if function == ASPConstants.functionWriteContinue,
-                           sessionID == self.sessionID,
-                           reqSequence == sequence {
-                            let available = header.payload.count >= 2
-                                ? (Int(header.payload[0]) << 8 | Int(header.payload[1]))
-                                : (writeData.count - offset)
-                            let end = min(writeData.count, offset + available)
-                            let chunk = writeData.subdata(in: offset..<end)
-                            offset = end
-                            try await atpClient.sendResponse(
-                                destination: destination,
-                                transactionID: header.transactionID,
-                                userBytes: 0,
-                                payload: chunk,
-                                endOfMessage: true
-                            )
-                        }
-                    }
-                }
-            } else {
-                try await Task.sleep(nanoseconds: 50_000_000)
+            // Check for WriteContinue requests
+            if let request = await dispatcher.pollWriteContinue(sequence: sequence) {
+                // Respond with data chunk
+                let available = request.bufferSize
+                let end = min(writeData.count, offset + available)
+                let chunk = writeData.subdata(in: offset..<end)
+                offset = end
+
+                print("ASP Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(offset))")
+
+                try await atpClient.sendResponse(
+                    destination: request.destination,
+                    transactionID: request.transactionID,
+                    userBytes: 0,
+                    payload: chunk,
+                    endOfMessage: true
+                )
             }
+
+            // Check for final response (non-blocking poll via dispatcher)
+            // The response will be matched by our original transactionID
+            if let response = await dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 0.05) {
+                print("ASP Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
+                return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
+            }
+
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
+
         throw AFPError.protocolError("ASP Write timeout.")
     }
 }

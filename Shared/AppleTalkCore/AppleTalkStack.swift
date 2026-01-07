@@ -171,8 +171,8 @@ enum EtherTalkFramer {
     }
 }
 
-enum DDPHelper {
-    static func buildShortHeader(
+public enum DDPHelper {
+    public static func buildShortHeader(
         destination: AppleTalkAddress,
         source: AppleTalkAddress,
         protocolType: UInt8,
@@ -263,6 +263,57 @@ enum DDPHelper {
             let destination = AppleTalkAddress(network: 0, node: 0, socket: destSocket)
             return DDPDatagram(source: source, destination: destination, protocolType: type, payload: payload)
         }
+    }
+
+    /// Human-readable name for DDP protocol type
+    public static func protocolTypeName(_ type: UInt8) -> String {
+        switch type {
+        case 1: return "RTMP"
+        case 2: return "NBP"
+        case 3: return "ATP"
+        case 4: return "AEP"
+        case 5: return "RTMP-Req"
+        case 6: return "ZIP"
+        case 7: return "ADSP"
+        default: return "?"
+        }
+    }
+
+    /// Human-readable name for ATP control byte
+    public static func atpControlName(_ control: UInt8) -> String {
+        let ctrlBits = control & 0xC0
+        var name: String
+        switch ctrlBits {
+        case 0x40: name = "TReq"
+        case 0x80: name = "TResp"
+        case 0xC0: name = "TRel"
+        default: name = "?"
+        }
+        if control & 0x20 != 0 { name += "+XO" }
+        if control & 0x10 != 0 { name += "+EOM" }
+        return name
+    }
+
+    /// Human-readable name for ASP function code
+    public static func aspFunctionName(_ function: UInt8) -> String {
+        switch function {
+        case 1: return "CloseSess"
+        case 2: return "Command"
+        case 3: return "GetStatus"
+        case 4: return "OpenSess"
+        case 5: return "Tickle"
+        case 6: return "Write"
+        case 7: return "WriteCont"
+        case 8: return "Attention"
+        default: return "?"
+        }
+    }
+}
+
+public extension Data {
+    /// Hex dump of data for logging
+    var hexDump: String {
+        self.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }
 

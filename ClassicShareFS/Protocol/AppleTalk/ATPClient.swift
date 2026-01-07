@@ -1,19 +1,18 @@
 import Foundation
 import AppleTalkCore
 
-struct ATPResponse {
-    let userBytes: UInt32
-    let payload: Data
+public struct ATPResponse: Sendable {
+    public let userBytes: UInt32
+    public let payload: Data
 }
 
 actor ATPClient {
-    private let helper: AppleTalkDatagramIO
+    private let dispatcher: AppleTalkPacketDispatcher
     private let sourceSocket: UInt8
     private var nextTransactionID: UInt16
-    private var knownServerNode: UInt8 = 0  // Store the server node for sending responses
 
-    init(helper: AppleTalkDatagramIO, sourceSocket: UInt8) {
-        self.helper = helper
+    init(dispatcher: AppleTalkPacketDispatcher, sourceSocket: UInt8) {
+        self.dispatcher = dispatcher
         self.sourceSocket = sourceSocket
         // Start with random TID to avoid conflicts with cached responses from previous connections
         self.nextTransactionID = UInt16.random(in: 1...65535)
@@ -27,90 +26,39 @@ actor ATPClient {
         timeoutSeconds: Double = 10.0,
         retries: Int = 3
     ) async throws -> ATPResponse {
-        // Remember the server node for responding to incoming requests
-        if destination.node != 0 {
-            knownServerNode = destination.node
-        }
-
         let transactionID = nextTransaction()
-        let header = buildHeader(
-            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
-            bitmapOrSeq: ATPConstants.bitmapAll,
+        let packet = buildRequestPacket(
             transactionID: transactionID,
-            userBytes: userBytes
+            userBytes: userBytes,
+            payload: payload,
+            exactlyOnce: exactlyOnce
         )
-        var packet = Data()
-        packet.append(header)
-        packet.append(payload)
 
         // Retry loop with exponential backoff
         let retryInterval = timeoutSeconds / Double(retries + 1)
         for attempt in 0...retries {
-            print("ATP: sending TID=0x\(String(transactionID, radix: 16)) to \(destination.node).\(destination.socket) (attempt \(attempt + 1))")
-            try await helper.sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: ATPConstants.protocolType, payload: packet)
+            print("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
+            print("  ATP: ctrl=0x\(String(format: "%02X", packet[0])) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
 
-            if let response = try await waitForResponseWithTimeout(transactionID: transactionID, timeoutSeconds: retryInterval) {
+            try await dispatcher.sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: ATPConstants.protocolType,
+                payload: packet
+            )
+
+            if let response = await dispatcher.waitForResponse(
+                transactionID: transactionID,
+                timeoutSeconds: retryInterval
+            ) {
+                // For XO transactions, send TRel to release the transaction
+                if exactlyOnce {
+                    try await sendTRel(destination: destination, transactionID: transactionID)
+                }
                 return response
             }
         }
         throw AFPError.protocolError("ATP response timeout after \(retries + 1) attempts.")
-    }
-
-    private func waitForResponseWithTimeout(transactionID: UInt16, timeoutSeconds: Double) async throws -> ATPResponse? {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        var responses: [UInt8: Data] = [:]
-        var userBytes: UInt32?
-        var sawEOM = false
-        print("ATP: waiting for TID 0x\(String(transactionID, radix: 16)) (timeout: \(timeoutSeconds)s)")
-        while Date() < deadline {
-            if let datagram = try await helper.readDDP() {
-                print("ATP: got DDP type=\(datagram.protocolType) from \(datagram.sourceSocket) to \(datagram.destinationSocket)")
-                guard datagram.protocolType == ATPConstants.protocolType else {
-                    continue
-                }
-                if datagram.payload.count >= ATPConstants.headerSize {
-                    let control = datagram.payload[0]
-                    let rxTID = UInt16(datagram.payload[2]) << 8 | UInt16(datagram.payload[3])
-                    let ctrlType = (control & 0xC0) == 0x80 ? "RESP" : ((control & 0xC0) == 0x40 ? "REQ" : "???")
-                    print("ATP: \(ctrlType) TID=0x\(String(rxTID, radix: 16)), looking for 0x\(String(transactionID, radix: 16))")
-
-                    // Handle incoming requests (tickle) while waiting for our response
-                    if (control & ATPConstants.controlMask) == ATPConstants.requestControl {
-                        let reqUserBytes = UInt32(datagram.payload[4]) << 24 | UInt32(datagram.payload[5]) << 16 | UInt32(datagram.payload[6]) << 8 | UInt32(datagram.payload[7])
-                        let function = UInt8(reqUserBytes >> 24)
-
-                        // ASP Tickle (function 5) - respond to keep session alive
-                        if function == 5 {
-                            // Use knownServerNode if datagram's source node is 0 (Classic Mac doesn't set srcNode in RHA)
-                            let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : knownServerNode
-                            print("ATP: responding to ASP Tickle TID=0x\(String(rxTID, radix: 16)) to node \(destNode)")
-                            let destination = AppleTalkAddress(network: datagram.sourceNet, node: destNode, socket: datagram.sourceSocket)
-                            try await sendResponse(destination: destination, transactionID: rxTID, userBytes: reqUserBytes, payload: Data(), endOfMessage: true)
-                        }
-                        continue
-                    }
-                }
-                if let response = parseResponse(datagram.payload, transactionID: transactionID) {
-                    responses[response.sequence] = response.payload
-                    if userBytes == nil {
-                        userBytes = response.userBytes
-                    }
-                    if response.isEndOfMessage {
-                        sawEOM = true
-                    }
-                    // Return immediately if EOM set, or if we got sequence 0 (single-packet response)
-                    // Classic Mac often doesn't set EOM for simple responses
-                    if sawEOM || response.sequence == 0 {
-                        let assembled = responses.keys.sorted().compactMap { responses[$0] }
-                        let payload = assembled.reduce(Data(), +)
-                        return ATPResponse(userBytes: userBytes ?? 0, payload: payload)
-                    }
-                }
-            } else {
-                try await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-        return nil  // Timeout, return nil to allow retry
     }
 
     func sendRequestWithoutWait(
@@ -121,42 +69,21 @@ actor ATPClient {
     ) async throws -> UInt16 {
         let transactionID = nextTransaction()
         print("ATP: sending TID=0x\(String(transactionID, radix: 16)) to \(destination.node).\(destination.socket)")
-        let header = buildHeader(
-            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
-            bitmapOrSeq: ATPConstants.bitmapAll,
+
+        let packet = buildRequestPacket(
             transactionID: transactionID,
-            userBytes: userBytes
+            userBytes: userBytes,
+            payload: payload,
+            exactlyOnce: exactlyOnce
         )
-        var packet = Data()
-        packet.append(header)
-        packet.append(payload)
 
-        try await helper.sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: ATPConstants.protocolType, payload: packet)
+        try await dispatcher.sendDDP(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: ATPConstants.protocolType,
+            payload: packet
+        )
         return transactionID
-    }
-
-
-    nonisolated func parseHeader(_ data: Data) -> ATPHeader? {
-        guard data.count >= ATPConstants.headerSize else { return nil }
-        let control = data[0]
-        let bitmapOrSeq = data[1]
-        let tid = UInt16(data[2]) << 8 | UInt16(data[3])
-        let userBytes = UInt32(data[4]) << 24 | UInt32(data[5]) << 16 | UInt32(data[6]) << 8 | UInt32(data[7])
-        let payload = data.subdata(in: 8..<data.count)
-        return ATPHeader(control: control, bitmapOrSeq: bitmapOrSeq, transactionID: tid, userBytes: userBytes, payload: payload)
-    }
-
-    private func parseResponse(_ data: Data, transactionID: UInt16) -> ATPParsedResponse? {
-        guard data.count >= ATPConstants.headerSize else { return nil }
-        let control = data[0]
-        guard (control & ATPConstants.controlMask) == ATPConstants.responseControl else { return nil }
-        let isEOM = (control & ATPConstants.endOfMessageBit) != 0
-        let tid = UInt16(data[2]) << 8 | UInt16(data[3])
-        guard tid == transactionID else { return nil }
-        let sequence = data[1]
-        let userBytes = UInt32(data[4]) << 24 | UInt32(data[5]) << 16 | UInt32(data[6]) << 8 | UInt32(data[7])
-        let payload = data.subdata(in: 8..<data.count)
-        return ATPParsedResponse(sequence: sequence, userBytes: userBytes, payload: payload, isEndOfMessage: isEOM)
     }
 
     func sendResponse(
@@ -174,7 +101,58 @@ actor ATPClient {
         var packet = Data()
         packet.append(header)
         packet.append(payload)
-        try await helper.sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: ATPConstants.protocolType, payload: packet)
+        try await dispatcher.sendDDP(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: ATPConstants.protocolType,
+            payload: packet
+        )
+    }
+
+    nonisolated func parseHeader(_ data: Data) -> ATPHeader? {
+        guard data.count >= ATPConstants.headerSize else { return nil }
+        let control = data[0]
+        let bitmapOrSeq = data[1]
+        let tid = UInt16(data[2]) << 8 | UInt16(data[3])
+        let userBytes = UInt32(data[4]) << 24 | UInt32(data[5]) << 16 | UInt32(data[6]) << 8 | UInt32(data[7])
+        let payload = data.subdata(in: 8..<data.count)
+        return ATPHeader(control: control, bitmapOrSeq: bitmapOrSeq, transactionID: tid, userBytes: userBytes, payload: payload)
+    }
+
+    // MARK: - Private
+
+    private func sendTRel(destination: AppleTalkAddress, transactionID: UInt16) async throws {
+        let header = buildHeader(
+            control: ATPConstants.releaseControl,
+            bitmapOrSeq: 0,
+            transactionID: transactionID,
+            userBytes: 0
+        )
+        print("TX: TRel TID=0x\(String(format: "%04X", transactionID)) to \(destination.node):\(destination.socket)")
+        try await dispatcher.sendDDP(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: ATPConstants.protocolType,
+            payload: header
+        )
+    }
+
+    private func buildRequestPacket(
+        transactionID: UInt16,
+        userBytes: UInt32,
+        payload: Data,
+        exactlyOnce: Bool
+    ) -> Data {
+        let header = buildHeader(
+            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
+            bitmapOrSeq: ATPConstants.bitmapAll,
+            transactionID: transactionID,
+            userBytes: userBytes
+        )
+        var packet = Data()
+        packet.append(header)
+        packet.append(payload)
+        return packet
     }
 
     private func buildHeader(control: UInt8, bitmapOrSeq: UInt8, transactionID: UInt16, userBytes: UInt32) -> Data {
@@ -205,6 +183,7 @@ enum ATPConstants {
     static let headerSize = 8
     static let requestControl: UInt8 = 0x40
     static let responseControl: UInt8 = 0x80
+    static let releaseControl: UInt8 = 0xC0  // TRel - Transaction Release
     static let controlMask: UInt8 = 0xC0
     static let exactlyOnceBit: UInt8 = 0x20
     static let endOfMessageBit: UInt8 = 0x10
@@ -215,6 +194,13 @@ enum ATPConstants {
     }
 }
 
+enum AEPConstants {
+    static let protocolType: UInt8 = 0x04  // DDP type for AEP
+    static let echoerSocket: UInt8 = 4     // Well-known Echoer socket
+    static let echoRequest: UInt8 = 1      // AEP function: Echo Request
+    static let echoReply: UInt8 = 2        // AEP function: Echo Reply
+}
+
 struct ATPParsedResponse {
     let sequence: UInt8
     let userBytes: UInt32
@@ -222,10 +208,10 @@ struct ATPParsedResponse {
     let isEndOfMessage: Bool
 }
 
-struct ATPHeader {
-    let control: UInt8
-    let bitmapOrSeq: UInt8
-    let transactionID: UInt16
-    let userBytes: UInt32
-    let payload: Data
+public struct ATPHeader: Sendable {
+    public let control: UInt8
+    public let bitmapOrSeq: UInt8
+    public let transactionID: UInt16
+    public let userBytes: UInt32
+    public let payload: Data
 }

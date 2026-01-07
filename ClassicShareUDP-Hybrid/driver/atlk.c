@@ -192,25 +192,28 @@ unsigned long ReadPacket(Ptr buffer, unsigned long len) {
 	struct mycontext *myctx;
 	unsigned long ret;
 	unsigned long bytesleft;
-
-	/*
-	 * ReadPacket is called by socket listeners to read packet data.
-	 * If we see this log, it means:
-	 *   1. LRdDispatch successfully dispatched to DDP
-	 *   2. DDP found the socket in its socket table
-	 *   3. DDP called the socket listener
-	 *   4. The socket listener is now reading the packet
-	 */
-	VLogC("    ReadPacket called!");
-	VLogHex("    requested len=", len);
+	unsigned char *src;
 
 	myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
 	bytesleft = myctx->recvlen - myctx->recvoff;
 	ret = len > bytesleft ? bytesleft : len;
-	BlockMove(myctx->recvbuf + myctx->recvoff, buffer, ret);
+	src = (unsigned char *)(myctx->recvbuf + myctx->recvoff);
+	BlockMove(src, buffer, ret);
 	myctx->recvoff += ret;
 
-	VLogHex("    returning bytesleft=", myctx->recvlen - myctx->recvoff);
+	VLogStr("ATLK ReadPkt: req="); VLogHexVal(len);
+	VLogStr(" ret="); VLogHexVal(ret);
+	VLogStr(" data=");
+	if (ret >= 1) { VLogHexVal(src[0]); VLogStr(" "); }
+	if (ret >= 2) { VLogHexVal(src[1]); VLogStr(" "); }
+	if (ret >= 3) { VLogHexVal(src[2]); VLogStr(" "); }
+	if (ret >= 4) { VLogHexVal(src[3]); VLogStr(" "); }
+	if (ret >= 5) { VLogHexVal(src[4]); VLogStr(" "); }
+	if (ret >= 6) { VLogHexVal(src[5]); VLogStr(" "); }
+	if (ret >= 7) { VLogHexVal(src[6]); VLogStr(" "); }
+	if (ret >= 8) { VLogHexVal(src[7]); }
+	VLogNL();
+
 	return myctx->recvlen - myctx->recvoff;
 }
 
@@ -219,13 +222,28 @@ long ReadRest(Ptr buffer, unsigned long len) {
 	struct mycontext *myctx;
 	long ret = 0;
 	long bytesleft;
+	unsigned char *src;
 
 	myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
 	if (len) {
 		bytesleft = myctx->recvlen - myctx->recvoff;
 		ret = len > bytesleft ? bytesleft : len;
-		BlockMove(myctx->recvbuf + myctx->recvoff, buffer, ret);
+		src = (unsigned char *)(myctx->recvbuf + myctx->recvoff);
+		BlockMove(src, buffer, ret);
 		myctx->recvoff += ret;
+
+		VLogStr("ATLK ReadRest: req="); VLogHexVal(len);
+		VLogStr(" ret="); VLogHexVal(ret);
+		VLogStr(" data=");
+		if (ret >= 1) { VLogHexVal(src[0]); VLogStr(" "); }
+		if (ret >= 2) { VLogHexVal(src[1]); VLogStr(" "); }
+		if (ret >= 3) { VLogHexVal(src[2]); VLogStr(" "); }
+		if (ret >= 4) { VLogHexVal(src[3]); VLogStr(" "); }
+		if (ret >= 5) { VLogHexVal(src[4]); VLogStr(" "); }
+		if (ret >= 6) { VLogHexVal(src[5]); VLogStr(" "); }
+		if (ret >= 7) { VLogHexVal(src[6]); VLogStr(" "); }
+		if (ret >= 8) { VLogHexVal(src[7]); }
+		VLogNL();
 
 		if (ret < len) {
 			ret = len - ret;
@@ -263,26 +281,34 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 		srcSocket = (unsigned char)packet[12];
 		ddpType = (unsigned char)packet[13];
 
-		/* Log every incoming packet */
-		VLogC("=== ATLKDispatchPacket ===");
-		VLogHex("  len=", len);
-		VLogHex("  destSocket=", destSocket);
-		VLogHex("  srcSocket=", srcSocket);
-		VLogHex("  ddpType=", ddpType);
+		/* Log incoming packet on single line */
+		VLogStr("ATLK RX: len="); VLogHexVal(len);
+		VLogStr(" dst="); VLogHexVal(destSocket);
+		VLogStr(" src="); VLogHexVal(srcSocket);
+		VLogStr(" type="); VLogHexVal(ddpType);
 
-		/* If ATP packet (type 3), log the control byte */
-		if (ddpType == 3 && len > 14) {
+		/* If ATP packet (type 3), log control byte, TID, and user bytes */
+		if (ddpType == 3 && len > 17) {
 			atpControl = (unsigned char)packet[14];
-			VLogHex("  atpControl=", atpControl);
-			/* Decode ATP control for easier reading */
+			VLogStr(" atp="); VLogHexVal(atpControl);
+			VLogStr(" tid="); VLogHexVal(((unsigned char)packet[16] << 8) | (unsigned char)packet[17]);
 			if ((atpControl & 0xC0) == 0x40) {
-				VLogC("  -> ATP TReq (request)");
+				VLogStr(" TReq");
 			} else if ((atpControl & 0xC0) == 0x80) {
-				VLogC("  -> ATP TResp (response)");
+				VLogStr(" TResp");
 			} else if ((atpControl & 0xC0) == 0xC0) {
-				VLogC("  -> ATP TRel (release)");
+				VLogStr(" TRel");
+			}
+			/* Log user bytes (bytes 18-21) - contains ASP header in response */
+			if (len > 21) {
+				VLogStr(" ub=");
+				VLogHexVal((unsigned char)packet[18]); VLogStr(" ");
+				VLogHexVal((unsigned char)packet[19]); VLogStr(" ");
+				VLogHexVal((unsigned char)packet[20]); VLogStr(" ");
+				VLogHexVal((unsigned char)packet[21]);
 			}
 		}
+		VLogNL();
 
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
@@ -290,14 +316,14 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 		ctx->recvoff = kHeaderLen + 5 + 2;
 
 		if (ctx->mppvars != NULL) {
-			VLogC("  Calling LRdDispatch...");
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
 			GetSetMyPointer((Ptr)ctx, 1);
+			VLogStr("ATLK: >>LRdDispatch sock="); VLogHexVal(destSocket); VLogNL();
 			CallLAPReadDispatch(ctx->mppvars, ctx->mppvars + 6,
 				len - ctx->recvoff, ctx->recvbuf[kHeaderLen + 2]);
-			VLogC("  LRdDispatch returned");
+			VLogStr("ATLK: <<LRdDispatch sock="); VLogHexVal(destSocket); VLogNL();
 		} else {
-			VLogC("  ERROR: mppvars is NULL!");
+			VLogC("ATLK RX: ERROR mppvars NULL!");
 		}
 	}
 }
@@ -322,36 +348,78 @@ pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 	short ddpLen;
 	char i;
 	unsigned char destSocket, srcSocket, ddpType;
+	unsigned char atpCtl;
+	unsigned short tid;
+	unsigned char *p;
 
 	if (!myctx) return;
 	myctx->mppvars = mppvars;
 
-	/* Log outgoing packet details */
+	/* Log outgoing packet on single line */
 	if (wds[0].length >= 8) {
 		/* WDS[0] contains: RHA (5 bytes) + destSocket, srcSocket, ddpType */
 		destSocket = (unsigned char)wds[0].ptr[5];
 		srcSocket = (unsigned char)wds[0].ptr[6];
 		ddpType = (unsigned char)wds[0].ptr[7];
 
-		VLogC("=== MyWrite (outgoing) ===");
-		VLogHex("  destNode=", (unsigned char)destaddr);
-		VLogHex("  destSocket=", destSocket);
-		VLogHex("  srcSocket=", srcSocket);
-		VLogHex("  ddpType=", ddpType);
+		VLogStr("ATLK TX: node="); VLogHexVal((unsigned char)destaddr);
+		VLogStr(" dst="); VLogHexVal(destSocket);
+		VLogStr(" src="); VLogHexVal(srcSocket);
+		VLogStr(" type="); VLogHexVal(ddpType);
 
-		/* If ATP, log control byte from payload */
-		if (ddpType == 3 && wds[1].length >= 1) {
-			unsigned char atpControl = (unsigned char)wds[1].ptr[0];
-			VLogHex("  atpControl=", atpControl);
+		/* If ATP, log control byte, TID, and user bytes from payload */
+		if (ddpType == 3 && wds[1].length >= 8) {
+			atpCtl = (unsigned char)wds[1].ptr[0];
+			tid = ((unsigned char)wds[1].ptr[2] << 8) | (unsigned char)wds[1].ptr[3];
+			VLogStr(" atp="); VLogHexVal(atpCtl);
+			VLogStr(" tid="); VLogHexVal(tid);
+			if ((atpCtl & 0xC0) == 0x40) {
+				VLogStr(" TReq");
+			} else if ((atpCtl & 0xC0) == 0x80) {
+				VLogStr(" TResp");
+			} else if ((atpCtl & 0xC0) == 0xC0) {
+				VLogStr(" TRel");
+			}
+			/* Log user bytes (bytes 4-7) - contains ASP header */
+			VLogStr(" ub=");
+			VLogHexVal((unsigned char)wds[1].ptr[4]); VLogStr(" ");
+			VLogHexVal((unsigned char)wds[1].ptr[5]); VLogStr(" ");
+			VLogHexVal((unsigned char)wds[1].ptr[6]); VLogStr(" ");
+			VLogHexVal((unsigned char)wds[1].ptr[7]);
+		} else if (ddpType == 3 && wds[1].length >= 4) {
+			atpCtl = (unsigned char)wds[1].ptr[0];
+			tid = ((unsigned char)wds[1].ptr[2] << 8) | (unsigned char)wds[1].ptr[3];
+			VLogStr(" atp="); VLogHexVal(atpCtl);
+			VLogStr(" tid="); VLogHexVal(tid);
 		}
+		/* For non-ATP, log first 8 bytes of wds[1] payload */
+		else if (wds[1].length >= 8) {
+			p = (unsigned char *)wds[1].ptr;
+			VLogStr(" payload=");
+			VLogHexVal(p[0]); VLogStr(" ");
+			VLogHexVal(p[1]); VLogStr(" ");
+			VLogHexVal(p[2]); VLogStr(" ");
+			VLogHexVal(p[3]); VLogStr(" ");
+			VLogHexVal(p[4]); VLogStr(" ");
+			VLogHexVal(p[5]); VLogStr(" ");
+			VLogHexVal(p[6]); VLogStr(" ");
+			VLogHexVal(p[7]);
+		}
+		VLogNL();
 	}
 
 	queues = myctx->queues;
-	if (!queues) return;  /* CFM app not running */
+	if (!queues) {
+		VLogC("ATLK TX: ERROR queues NULL!");
+		return;
+	}
 
 	/* Find next slot in outQueue */
 	slot = queues->outHead;
-	if (queues->outQueue[slot].length != 0) return;  /* Queue full */
+	if (queues->outQueue[slot].length != 0) {
+		VLogC("ATLK TX: ERROR queue full!");
+		return;
+	}
 
 	/* Build packet: 4-byte header + 5-byte RHA + DDP with length */
 	queues->outQueue[slot].data[0] = 0;           /* status */
@@ -405,7 +473,7 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 
 	switch (cmd) {
 	case AInstall:
-		VLogC("=== ATLK AInstall ===");
+		VLogC("ATLK: AInstall starting");
 
 		myctx = (struct mycontext *)NewPtrSysClear(sizeof(struct mycontext));
 		if (!myctx) return memFullErr;
@@ -460,14 +528,14 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 		myctx->pb[0].ctx = myctx;
 		err = PBOpenSync((ParamBlockRec *)&myctx->pb[0].pb);
 		if (err != noErr) {
-			VLogC("  PBOpenSync failed!");
+			VLogC("ATLK: PBOpenSync failed!");
 			DisposePtr((Ptr)myctx->queues);
 			DisposePtr(myctx->recvbuf);
 			DisposePtr((Ptr)myctx);
 			return err;
 		}
 
-		VLogC("=== ATLK AInstall complete ===");
+		VLogC("ATLK: AInstall complete");
 		return noErr;
 
 	case AShutdown:

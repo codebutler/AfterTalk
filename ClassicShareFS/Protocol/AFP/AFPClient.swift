@@ -155,10 +155,13 @@ public actor AFPClient {
         // Determine best available UAM (use actual name from server for exact match)
         let uams = serverInfo?.uamList ?? []
 
-        if let uamName = getMatchingUAM("Randnum Exchange") {
-            try await loginRandNum(username: username, password: password, uamName: uamName)
-        } else if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+        // Try Cleartxt first for debugging (simpler protocol, single round-trip)
+        if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+            print("AFP: Using Cleartxt Passwrd authentication")
             try await loginCleartext(username: username, password: password, uamName: uamName)
+        } else if let uamName = getMatchingUAM("Randnum Exchange") {
+            print("AFP: Using Randnum Exchange authentication")
+            try await loginRandNum(username: username, password: password, uamName: uamName)
         } else {
             throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
         }

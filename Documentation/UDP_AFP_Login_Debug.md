@@ -531,81 +531,285 @@ But does NOT:
 
 ## VLog Trace Analysis (2026-01-05)
 
-### Latest Trace with ReadPacket Byte Logging
+### CRITICAL FINDING: LRdDispatch Timing Reveals Root Cause
 
+Added `>>LRdDispatch` (before) and `<<LRdDispatch` (after) logging to track when the protocol handler returns.
+
+**SLS (socket 251) - WORKS:**
 ```
-APP TX: len=26 dst=2 src=FD type=2        # NBP lookups (type 2)
-APP TX: len=26 dst=2 src=FD type=2
-APP TX: len=26 dst=2 src=FD type=2
-APP TX: len=26 dst=2 src=FD type=2
-
-# GetStatus to SLS (socket 251/0xFB) - WORKS
-APP RX: len=16 dst=FB src=20 type=3
-ATLK RX: len=16 dst=FB src=20 type=3 atp=40 TReq
+ATLK: >>LRdDispatch sock=FB
 ATLK ReadPkt: req=3 ret=3 data=FB 20 3
-ATLK ReadRest: req=252 ret=8
-ATLK TX: node=1 dst=20 src=FB type=3 atp=90 TResp  ← RESPONSE SENT
-APP TX: len=1B3 dst=20 src=FB type=3
-
-# OpenSession to SLS (socket 251/0xFB) - WORKS
-APP RX: len=16 dst=FB src=20 type=3
-ATLK RX: len=16 dst=FB src=20 type=3 atp=60 TReq
-ATLK ReadPkt: req=3 ret=3 data=FB 20 3
-ATLK ReadRest: req=252 ret=8
-ATLK TX: node=1 dst=20 src=FB type=3 atp=80 TResp  ← RESPONSE SENT
-APP TX: len=16 dst=20 src=FB type=3
-
-# FPLogin to SSS (socket 250/0xFA) - FAILS
-APP RX: len=3C dst=FA src=20 type=3
-ATLK RX: len=3C dst=FA src=20 type=3 atp=60 TReq
-ATLK ReadPkt: req=3 ret=3 data=FA 20 3             ← Socket listener IS called!
-ATLK ReadRest: req=252 ret=2E                       ← Reads 0x2E (46) bytes of ATP/AFP data
-ATLK TX: node=1 dst=4 src=F7 type=4                ← NO ATP RESPONSE! AEP instead!
-APP TX: len=110 dst=4 src=F7 type=4
-
-# Retry 1
-APP RX: len=3C dst=FA src=20 type=3
-ATLK RX: len=3C dst=FA src=20 type=3 atp=60 TReq
-ATLK ReadPkt: req=3 ret=3 data=FA 20 3
-ATLK ReadRest: req=252 ret=2E
-                                                    ← Still no ATP response
-
-# Retry 2-3
-APP RX: len=3C dst=FA src=20 type=3
-ATLK RX: len=3C dst=FA src=20 type=3 atp=60 TReq
-ATLK ReadPkt: req=3 ret=3 data=FA 20 3
-ATLK ReadRest: req=252 ret=2E
-ATLK TX: node=1 dst=4 src=F7 type=4
-APP TX: len=110 dst=4 src=F7 type=4
-...
+ATLK ReadRest: req=252 ret=8 data=60 FF 8 24 4 20 1 0
+ATLK TX: node=1 dst=20 src=FB type=3 atp=80 tid=824 TResp   ← INSIDE dispatch!
+ATLK: <<LRdDispatch sock=FB
 ```
 
-### Key Observations
+**SSS (socket 250) - FAILS:**
+```
+ATLK: >>LRdDispatch sock=FA
+ATLK ReadPkt: req=3 ret=3 data=FA 20 3
+ATLK ReadRest: req=252 ret=2E data=60 FF 8 25 2 1 0 1
+ATLK: <<LRdDispatch sock=FA                                 ← Returns WITHOUT response!
+ATLK TX: node=1 dst=4 src=F7 type=4 payload=1 1 0 10 F C3 E1 D3   ← THEN AEP sent
+```
 
-1. **ReadPacket data is correct**: `data=FA 20 3` = destSocket(250), srcSocket(32), ddpType(3/ATP) ✓
-2. **Socket listener IS being called**: ReadPkt and ReadRest are both invoked for SSS packets
-3. **No ATP response generated**: After ReadRest, NO ATP response appears - just unrelated AEP traffic
-4. **The mystery AEP traffic**: `dst=4 src=F7 type=4 len=110` (272 bytes to socket 4, DDP type 4)
+### The Smoking Gun
 
-### What We Need to See
+| Metric | SLS (251) | SSS (250) |
+|--------|-----------|-----------|
+| ATP Response | Sent **during** LRdDispatch | **NOT sent** |
+| LRdDispatch returns | After TX | Before any TX |
+| Post-dispatch traffic | None | AEP to socket 4 |
 
-The ReadRest data contains the **ATP header** which should show:
-- Byte 0: ATP control (0x60 = TReq+XO)
-- Byte 1: Bitmap/sequence
-- Bytes 2-3: Transaction ID
-- Bytes 4-7: User bytes (for TReq)
+**For SLS**: The ATP response is generated **synchronously inside** the LRdDispatch call - the response is sent before the protocol handler returns.
 
-If these are corrupted, AFP may be silently rejecting the request.
+**For SSS**: The protocol handler **returns without generating any ATP response**. Then afterward, an AEP packet is sent to socket 4 (the Echoer socket).
 
-### Comparison: Working vs Failing
+### What This Means
 
-| Field | SLS (251) WORKS | SSS (250) FAILS |
-|-------|-----------------|-----------------|
-| ReadPkt data | FB 20 3 | FA 20 3 |
-| ReadRest ret | 8 bytes | 46 bytes (0x2E) |
-| Response | ATP TResp sent | NO response, AEP sent instead |
+1. **The socket listener IS being called** - ReadPkt/ReadRest work correctly
+2. **The data IS correct** - ATP header shows valid TReq, TID, ASP Command header
+3. **AFP/ASP reads our request but silently rejects it** - no response generated
+4. **The AEP traffic is probably AFP error handling** - probing or cleanup
 
-The only difference is destination socket and payload size. The ATP header bytes should reveal if data is corrupted.
+### ATP/ASP Header Analysis
+
+**OpenSession Request (WORKS):**
+```
+data=60 FF 8 24 4 20 1 0
+     ^^ ATP ctrl (TReq+XO)
+        ^^ bitmap
+           ^^^^^ TID=0x0824
+                 ^ ASP OpenSession (0x04)
+                   ^^ WSS=32
+                      ^^^^ version=0x0100
+```
+
+**FPLogin Request (FAILS):**
+```
+data=60 FF 8 25 2 1 0 1
+     ^^ ATP ctrl (TReq+XO) ✓
+        ^^ bitmap ✓
+           ^^^^^ TID=0x0825 ✓
+                 ^ ASP Command (0x02) ✓
+                   ^ SessionID=1
+                     ^^^^ Seq=1
+```
+
+The headers look valid. The question is: **did the server actually assign sessionID=1?**
+
+### The Mystery AEP Packet
+
+After each failed FPLogin, the Mac sends:
+```
+ATLK TX: node=1 dst=4 src=F7 type=4 payload=1 1 0 10 F C3 E1 D3
+```
+
+- Destination: node 1 (us), socket 4 (Echoer)
+- Source: socket 247 (0xF7)
+- DDP type: 4 (AEP)
+- Length: 272 bytes (0x110)
+- Payload starts: `01 01 00 10 0F C3 E1 D3`
+
+This is NOT a normal AEP echo (which would be small). The payload `01` is AEP Echo Request function code. This might be AFP/ASP error handling trying to probe the network or send an error via the wrong protocol.
+
+### Remaining Hypotheses
+
+1. **Session ID mismatch** - We send sessionID=1, but maybe server assigned a different ID in the OpenSession response. Need to log the response user bytes.
+
+2. **AFP payload issue** - Something wrong with the actual AFP command data (after byte 8). The FPLogin might have malformed UAM or user data.
+
+3. **ASP state machine** - The SSS socket's ASP layer might not be in the right state to receive commands.
+
+### Next Steps (Updated 2026-01-05)
+
+1. ~~**Log OpenSession RESPONSE** - Add logging to see what session ID the server actually assigned~~ ✓ Done - added ATP user bytes logging to RX path
+2. ~~**Log more FPLogin payload** - See bytes 8+ to verify AFP command structure~~ ✓ Done - added ATP user bytes logging to TX path
+3. **Compare with working AFP** - Capture real EtherTalk AFP login for comparison (still pending)
+4. **Run test with new logging** - Rebuild driver on Mac, capture VLog trace with user bytes
+5. **Verify SSS/session ID match** - Compare OpenSession response ub= with FPLogin request dst= and ub=
+
+## Testing Session ID and SSS Hypothesis (2026-01-05)
+
+### Protocol Documentation Finding
+
+From Inside AppleTalk Chapter 11 (ASP):
+> If an SPGetRequest was pending, ASP passes the command block to the server and sends a reply to the workstation; otherwise, the packet is **silently ignored**.
+
+This explains why no response is generated. The ASP layer silently drops packets when no SPGetRequest is pending.
+
+### Attempts Made
+
+1. **2-second delay after OpenSession** - Added wait after OpenSession completes:
+   ```swift
+   print("ASP: Waiting 2 seconds for server to initialize SSS...")
+   try await Task.sleep(nanoseconds: 2_000_000_000)
+   ```
+   **Result**: Still fails. 2 seconds should be more than enough for server initialization.
+
+2. **Cleartxt Passwrd UAM** - Switched from Randnum Exchange to simpler auth:
+   ```swift
+   // Try Cleartxt first for debugging (simpler protocol, single round-trip)
+   if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+       print("AFP: Using Cleartxt Passwrd authentication")
+       try await loginCleartext(...)
+   }
+   ```
+   **Result**: Also fails. Confirms the issue is NOT the AFP payload content or UAM complexity.
+
+3. **Mac restart** - Clear any stale sessions that might be holding state.
+   **Result**: Did not help (and solution needs to be robust anyway).
+
+### Current Hypothesis: Socket/Session ID Mismatch
+
+We're now investigating whether there's a mismatch between:
+- The SSS socket and session ID the server assigns in OpenSession response
+- The socket and session ID we use when sending FPLogin
+
+### Added Diagnostic Logging
+
+Added ATP user bytes logging to **both TX and RX paths** in atlk.c:
+
+**RX path (ATLKDispatchPacket):**
+```c
+/* Log user bytes (bytes 18-21) - contains ASP header in response */
+if (len > 21) {
+    VLogStr(" ub=");
+    VLogHexVal((unsigned char)packet[18]); VLogStr(" ");
+    VLogHexVal((unsigned char)packet[19]); VLogStr(" ");
+    VLogHexVal((unsigned char)packet[20]); VLogStr(" ");
+    VLogHexVal((unsigned char)packet[21]);
+}
+```
+
+**TX path (MyWrite):**
+```c
+/* Log user bytes (bytes 4-7) - contains ASP header */
+VLogStr(" ub=");
+VLogHexVal((unsigned char)wds[1].ptr[4]); VLogStr(" ");
+VLogHexVal((unsigned char)wds[1].ptr[5]); VLogStr(" ");
+VLogHexVal((unsigned char)wds[1].ptr[6]); VLogStr(" ");
+VLogHexVal((unsigned char)wds[1].ptr[7]);
+```
+
+### What To Look For in Next Test
+
+**OpenSession response** (RX TResp from SLS):
+```
+ATLK RX: ... dst=FB src=?? type=3 atp=80 TResp ub=XX YY 00 00
+                                               ^^ SSS socket
+                                                  ^^ Session ID
+                                                     ^^^^^ Error (should be 0)
+```
+
+**FPLogin request** (TX TReq to SSS):
+```
+ATLK TX: ... dst=XX src=?? type=3 atp=60 TReq ub=02 YY 00 01
+                  ^^ Should match SSS from response
+                                               ^^ ASP Command (0x02)
+                                                  ^^ Should match session ID
+                                                     ^^^^^ Sequence (0x0001)
+```
+
+If SSS socket in TX dst doesn't match SSS from response ub[0], or if session ID in TX ub[1] doesn't match response ub[1], we found the bug.
+
+### Observations from VLog Traces
+
+Multiple sessions visible in traces - Mac has stale sessions from previous connections:
+- Session from socket 250 sending tickles
+- Session from socket 248 sending tickles
+- Our new session attempting to use socket 250
+
+This suggests the AFP server reuses socket numbers, and our session might be conflicting with a stale session's state.
+
+### Key Insight: SSS Can SEND But Not RECEIVE Requests
+
+From earlier traces:
+| Direction | Packet Type | Result |
+|-----------|-------------|--------|
+| SSS → Us | ATP Request (tickle) | Works ✓ |
+| Us → SSS | ATP Response (tickle reply) | Works ✓ |
+| Us → SSS | ATP Request (FPLogin) | **Fails** ✗ |
+
+The SSS socket can:
+- Send ATP requests through our virtual LAP
+- Receive ATP responses through our virtual LAP
+
+The SSS socket cannot:
+- Receive ATP requests through our virtual LAP
+
+This asymmetry suggests something specific to how ATP request handlers are registered vs response handlers.
+
+## AEP Echo Discovery (2026-01-05)
+
+### CRITICAL FINDING: Server Sends AEP Echo Requests
+
+VLog trace with user bytes revealed:
+
+**OpenSession Response (correct):**
+```
+ATLK TX: ... atp=80 tid=412B TResp ub=FA 1 0 0
+                                      ^^ ^^ ^^^^
+                                      |  |  Error=0 (success)
+                                      |  SessionID=1
+                                      SSS=0xFA (250)
+```
+
+**FPLogin Request (correct):**
+```
+ATLK RX: ... dst=FA ... atp=60 tid=412C TReq ub=2 1 0 1
+              ^^                            ^^ ^^ ^^^^
+              SSS=250 ✓                     |  |  Seq=1
+                                            |  SessionID=1 ✓
+                                            ASP Command
+```
+
+SSS and Session ID match perfectly! But after each OpenSession and failed FPLogin, the Mac sends:
+```
+ATLK TX: node=1 dst=4 src=F7 type=4 payload=1 1 0 10 F C3 E1 D3
+```
+
+This is **AEP Echo Request** (DDP type=4, function=0x01) to socket 4 (Echoer) on node 1 (us).
+
+### Hypothesis: AFP Server Verifies Reachability via AEP
+
+The AFP server may send AEP Echo Requests to verify the client is reachable before posting `SPGetRequest` on the SSS. Since we weren't responding to AEP, the server thought we were unreachable and didn't post SPGetRequest, causing our FPLogin to be silently ignored.
+
+### Fix Applied
+
+Added AEP Echo Reply handling to `ATPClient.swift`:
+
+```swift
+// Handle AEP Echo Requests (protocolType 4)
+if datagram.protocolType == AEPConstants.protocolType {
+    if datagram.payload.count >= 1 && datagram.payload[0] == AEPConstants.echoRequest {
+        let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : knownServerNode
+        print("AEP: responding to Echo Request from node \(destNode):\(datagram.sourceSocket)")
+        var reply = Data([AEPConstants.echoReply])
+        if datagram.payload.count > 1 {
+            reply.append(datagram.payload.subdata(in: 1..<datagram.payload.count))
+        }
+        let destination = AppleTalkAddress(network: datagram.sourceNet, node: destNode, socket: datagram.sourceSocket)
+        try await helper.sendDDP(destination: destination, sourceSocket: AEPConstants.echoerSocket, protocolType: AEPConstants.protocolType, payload: reply)
+    }
+    continue
+}
+```
+
+AEP format:
+- Function byte: 1 = Echo Request, 2 = Echo Reply
+- Data: echoed back verbatim
+
+### Testing
+
+Rebuild Swift client and test:
+```bash
+cd /Users/eric/Code/ClassicShare
+swift build
+.build/debug/csafp --transport udp --host 0.226.251 --user Eric -d
+```
+
+Should now see "AEP: responding to Echo Request" in output, and FPLogin should succeed.
 
 ## External Resources
 

@@ -155,17 +155,21 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             if errno == EAGAIN || errno == EWOULDBLOCK {
                 return nil
             }
+            print("UDP: recvfrom error: \(errno) \(String(cString: strerror(errno)))")
             throw errnoError("UDP recvfrom failed")
         }
         if bytesRead == 0 {
+            print("UDP: recvfrom returned 0 bytes")
             return nil
         }
 
         let endpoint = Endpoint(address: networkToHostLong(addr.sin_addr.s_addr), port: networkToHostShort(addr.sin_port))
         let packet = Data(buffer.prefix(bytesRead))
+        print("UDP RX: \(bytesRead) bytes from \(formatIPAddress(endpoint.address)):\(endpoint.port)")
         // Skip our own broadcast packets
         if endpoint.address == networkToHostLong(boundAddress) ||
            (boundAddress == in_addr_t(INADDR_ANY) && isLocalAddress(endpoint.address)) {
+            print("UDP: filtering own packet (boundAddr=\(formatIPAddress(networkToHostLong(boundAddress))))")
             return nil
         }
         if debugAppleTalkTraffic {
