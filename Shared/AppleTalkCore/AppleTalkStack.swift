@@ -179,7 +179,7 @@ public enum DDPHelper {
         payload: Data
     ) -> Data {
         let length = UInt16(DDPConstants.shortHeaderSize + payload.count)
-        let lengthWord = length & DDPConstants.lengthMask
+        let lengthWord = 0x4000 | (length & DDPConstants.lengthMask)  // short header type bit
         var data = Data()
         data.append(UInt8((lengthWord >> 8) & 0xFF))
         data.append(UInt8(lengthWord & 0xFF))

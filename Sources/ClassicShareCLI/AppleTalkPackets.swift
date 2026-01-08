@@ -163,9 +163,10 @@ enum DDPBuilder {
         payload: Data
     ) -> Data {
         let length = UInt16(DDPConstants.shortHeaderSize + payload.count)
+        let lengthWord = 0x4000 | (length & DDPConstants.lengthMask)  // short header type bit
         var data = Data()
-        data.append(UInt8((length >> 8) & 0xFF))
-        data.append(UInt8(length & 0xFF))
+        data.append(UInt8((lengthWord >> 8) & 0xFF))
+        data.append(UInt8(lengthWord & 0xFF))
         data.append(destinationSocket)
         data.append(sourceSocket)
         data.append(protocolType)
