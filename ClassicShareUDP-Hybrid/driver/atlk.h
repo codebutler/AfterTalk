@@ -4,10 +4,14 @@
  */
 
 #include <MacTCP.h>
+#include <OSUtils.h>
 
 /* Shared memory packet queue - allocated by CFM app, found via Gestalt 'CSUP' */
 #define kMaxPackets 16
 #define kMaxPacketSize 600
+
+/* Driver control code to notify/kick processing */
+#define kCSUDPKick 0x4353  /* 'CS' */
 
 struct PacketEntry {
 	short length;           /* 0 = empty slot */
@@ -46,6 +50,7 @@ struct mycontext {
 	unsigned short recvlen;
 	unsigned short recvoff;
 	Ptr mppvars;
+	unsigned long lapPort; /* Port/LAP type passed by LAP Manager at install */
 
 	/* RAM driver */
 	short drvrRefNum;
@@ -58,4 +63,9 @@ struct mycontext {
 
 	/* Function pointer for LAP dispatch - called by DRVR, implemented in ATLK */
 	void (*dispatchPacket)(struct mycontext *ctx, Ptr packet, short len);
+
+	/* Deferred task for draining inbound queue at task time */
+	DeferredTask dt;
+	unsigned char dtScheduled;
+	unsigned char drainActive;
 };

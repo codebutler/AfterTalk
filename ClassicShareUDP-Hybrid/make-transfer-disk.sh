@@ -56,3 +56,5 @@ humount
 
 echo "Done! Attach $DISK to QEMU as a hard drive."
 echo "Files will appear on a volume named '$LABEL'"
+
+mv -v transfer.dsk  ~/macemu/shared/

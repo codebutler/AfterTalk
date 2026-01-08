@@ -274,15 +274,26 @@ long ReadRest(Ptr buffer, unsigned long len) {
  */
 void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 	unsigned char destSocket, srcSocket, ddpType, atpControl;
+	unsigned char lapType;
+	unsigned short rhaLen, ddpLen;
+	unsigned short actualLen;
 
 	if (packet[1] == kProtData && packet[0] == 0 && ctx->recvbuf != NULL && len < 1024) {
 		/* Extract key fields for logging */
+		lapType = (unsigned char)packet[kHeaderLen + 2];
+		rhaLen = ((unsigned char)packet[kHeaderLen + 3] << 8) | (unsigned char)packet[kHeaderLen + 4];
+		ddpLen = ((unsigned char)packet[kHeaderLen + 5] << 8) | (unsigned char)packet[kHeaderLen + 6];
 		destSocket = (unsigned char)packet[11];
 		srcSocket = (unsigned char)packet[12];
 		ddpType = (unsigned char)packet[13];
 
 		/* Log incoming packet on single line */
 		VLogStr("ATLK RX: len="); VLogHexVal(len);
+		VLogStr(" lap="); VLogHexVal(lapType);
+		VLogStr(" port="); VLogHexVal((unsigned char)ctx->lapPort);
+		if ((unsigned char)ctx->lapPort != lapType) { VLogStr(" [lapMismatch]"); }
+		VLogStr(" rhaLen="); VLogHexVal(rhaLen);
+		VLogStr(" ddpLen="); VLogHexVal(ddpLen);
 		VLogStr(" dst="); VLogHexVal(destSocket);
 		VLogStr(" src="); VLogHexVal(srcSocket);
 		VLogStr(" type="); VLogHexVal(ddpType);
@@ -314,6 +325,7 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 		BlockMoveData(packet, ctx->recvbuf, len);
 		/* Skip header (4) + RHA (5) + DDP length field (2) = 11 */
 		ctx->recvoff = kHeaderLen + 5 + 2;
+		actualLen = (unsigned short)(len - ctx->recvoff);
 
 		if (ctx->mppvars != NULL) {
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
@@ -509,6 +521,10 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 			GetSetMyPointer(NULL, 1);
 			return err;
 		}
+
+		/* Record the port/LAP type assigned by LAP Manager */
+		myctx->lapPort = (unsigned long)port;
+		VLogStr("ATLK: AInstall port="); VLogHexVal((unsigned char)myctx->lapPort); VLogNL();
 
 		/* Register LAP handler */
 		LAPWriteInsert(ctx, port);

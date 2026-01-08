@@ -13,6 +13,9 @@
 /* Gestalt selector for SharedQueues pointer */
 #define kGestaltCSUP 'CSUP'
 
+/* Driver control code to notify/kick processing */
+#define kCSUDPKick 0x4353  /* 'CS' */
+
 /* Protocol command */
 #define kProtData 2
 

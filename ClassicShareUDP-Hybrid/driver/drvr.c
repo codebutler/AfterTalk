@@ -7,7 +7,129 @@
 #include <Memory.h>
 #include <Devices.h>
 #include <Errors.h>
+#include <OSUtils.h>
 #include "atlk.h"
+#include "vlog.h"
+
+static void DrainIncoming(struct mycontext *ctx);
+static void ScheduleDrain(struct mycontext *ctx);
+static pascal void AdevDeferredTask(void);
+short AdevDrvOpen(IOParamPtr p, DCtlPtr d);
+short AdevDrvControl(CntrlParamPtr p, DCtlPtr d);
+short AdevDrvClose(IOParamPtr p, DCtlPtr d);
+pascal OSErr DTInstall(QElemPtr dtTaskPtr);
+
+static struct mycontext *gDeferredCtx = NULL;
+static pascal void (*gDeferredProc)(void) = NULL;
+
+static pascal void AdevDeferredTask(void) {
+	struct mycontext *ctx = gDeferredCtx;
+	if (!ctx) {
+		VLogC("ATLK DRVR: deferred ctx NULL");
+		return;
+	}
+	VLogStr("ATLK DRVR: deferred ctx="); VLogHexVal((unsigned long)ctx);
+	VLogStr(" sched="); VLogHexVal(ctx->dtScheduled);
+	VLogStr(" active="); VLogHexVal(ctx->drainActive);
+	if (ctx->queues) {
+		VLogStr(" head="); VLogHexVal(ctx->queues->inHead);
+		VLogStr(" tail="); VLogHexVal(ctx->queues->inTail);
+		VLogStr(" len="); VLogHexVal(ctx->queues->inQueue[ctx->queues->inTail].length);
+	} else {
+		VLogStr(" queues=NULL");
+	}
+	VLogNL();
+	ctx->dtScheduled = 0;
+	DrainIncoming(ctx);
+}
+
+static void ScheduleDrain(struct mycontext *ctx) {
+	OSErr err;
+
+	if (!ctx) return;
+	if (ctx->dtScheduled) {
+		VLogC("ATLK DRVR: schedule skipped (dtScheduled)");
+		return;
+	}
+	if (ctx->drainActive) {
+		VLogC("ATLK DRVR: schedule skipped (drainActive)");
+		return;
+	}
+
+	ctx->dt.qType = dtQType;
+	ctx->dt.dtFlags = 0;
+	if (!gDeferredProc) {
+		gDeferredProc = AdevDeferredTask;
+	}
+	ctx->dt.dtAddr = (ProcPtr)gDeferredProc;
+	ctx->dt.dtParam = (long)ctx;
+	ctx->dt.dtReserved = 0;
+
+	gDeferredCtx = ctx;
+	err = DTInstall((QElemPtr)&ctx->dt);
+	if (err == noErr) {
+		ctx->dtScheduled = 1;
+		VLogC("ATLK DRVR: scheduled deferred drain");
+	} else {
+		VLogStr("ATLK DRVR: DTInstall err="); VLogHexVal((unsigned long)err); VLogNL();
+	}
+}
+
+static void DrainIncoming(struct mycontext *ctx) {
+	struct SharedQueues *queues;
+	short slot;
+	short drained = 0;
+
+	if (!ctx || ctx->drainActive) return;
+	queues = ctx->queues;
+	if (!queues) return;
+
+	VLogStr("ATLK DRVR: drain start head="); VLogHexVal(queues->inHead);
+	VLogStr(" tail="); VLogHexVal(queues->inTail);
+	VLogStr(" len="); VLogHexVal(queues->inQueue[queues->inTail].length);
+	VLogNL();
+
+	ctx->drainActive = 1;
+
+	while (queues->inQueue[queues->inTail].length != 0) {
+		slot = queues->inTail;
+		VLogStr("ATLK DRVR: drain slot="); VLogHexVal(slot);
+		VLogStr(" len="); VLogHexVal(queues->inQueue[slot].length); VLogNL();
+
+		if (ctx->dispatchPacket) {
+			ctx->dispatchPacket(ctx,
+				(Ptr)queues->inQueue[slot].data,
+				queues->inQueue[slot].length);
+		} else {
+			VLogC("ATLK DRVR: dispatchPacket NULL, dropping");
+		}
+
+		queues->inQueue[slot].length = 0;
+		queues->inTail = (slot + 1) % kMaxPackets;
+		drained++;
+
+		if (drained >= kMaxPackets) {
+			VLogC("ATLK DRVR: drain capped at kMaxPackets");
+			break;
+		}
+	}
+
+	if (drained) {
+		VLogStr("ATLK DRVR: drained="); VLogHexVal(drained);
+		VLogStr(" tail="); VLogHexVal(queues->inTail);
+		VLogNL();
+	}
+	VLogStr("ATLK DRVR: drain end head="); VLogHexVal(queues->inHead);
+	VLogStr(" tail="); VLogHexVal(queues->inTail);
+	VLogStr(" len="); VLogHexVal(queues->inQueue[queues->inTail].length);
+	VLogNL();
+
+	ctx->drainActive = 0;
+
+	if (queues->inQueue[queues->inTail].length != 0) {
+		ScheduleDrain(ctx);
+	}
+}
 
 short AdevDrvOpen(IOParamPtr p, DCtlPtr d) {
 	MyUDPPB *mypb = (MyUDPPB*)p;
@@ -24,7 +146,6 @@ short AdevDrvOpen(IOParamPtr p, DCtlPtr d) {
 short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 	struct mycontext *ctx = (struct mycontext *)d->dCtlStorage;
 	struct SharedQueues *queues;
-	short slot;
 
 	switch(p->csCode) {
 	case accRun:
@@ -41,25 +162,23 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 
 		/* Mark that driver has run - app can check this */
 		queues->driverRunCount++;
-
-		/* Poll inQueue for received packets */
-		for (slot = 0; slot < 16; slot++) {
-			if (queues->inQueue[slot].length != 0) {
-				/* Call into ATLK for dispatch - this is the key change!
-				 * All LAP Manager interaction happens in ATLK's code space.
-				 */
-				if (ctx->dispatchPacket) {
-					ctx->dispatchPacket(ctx,
-						(Ptr)queues->inQueue[slot].data,
-						queues->inQueue[slot].length);
-				}
-
-				queues->inQueue[slot].length = 0;  /* Clear slot */
-			}
+		/* accRun is interrupt-time; do not schedule drains here */
+		if (queues->inQueue[queues->inTail].length != 0) {
+			VLogC("ATLK DRVR: accRun pending (no schedule)");
 		}
-		queues->inTail = queues->inHead;
 
 		d->dCtlDelay = 1;
+		return noErr;
+
+	case kCSUDPKick:
+		if (!ctx) return noErr;
+		queues = ctx->queues;
+		if (!queues) return noErr;
+		VLogStr("ATLK DRVR: kick head="); VLogHexVal(queues->inHead);
+		VLogStr(" tail="); VLogHexVal(queues->inTail);
+		VLogStr(" len="); VLogHexVal(queues->inQueue[queues->inTail].length);
+		VLogNL();
+		DrainIncoming(ctx);
 		return noErr;
 
 	default:

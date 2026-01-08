@@ -33,12 +33,16 @@ actor ATPClient {
             payload: payload,
             exactlyOnce: exactlyOnce
         )
+        let ctrl = packet[0]
 
         // Retry loop with exponential backoff
         let retryInterval = timeoutSeconds / Double(retries + 1)
         for attempt in 0...retries {
             print("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
-            print("  ATP: ctrl=0x\(String(format: "%02X", packet[0])) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
+            print("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
+            if (ctrl & ATPConstants.endOfMessageBit) == 0 {
+                print("  ATP: WARNING request missing EOM bit")
+            }
 
             try await dispatcher.sendDDP(
                 destination: destination,
@@ -143,8 +147,9 @@ actor ATPClient {
         payload: Data,
         exactlyOnce: Bool
     ) -> Data {
+        // We only send single-packet ATP requests, so mark EOM on the request.
         let header = buildHeader(
-            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
+            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce) | ATPConstants.endOfMessageBit,
             bitmapOrSeq: ATPConstants.bitmapAll,
             transactionID: transactionID,
             userBytes: userBytes

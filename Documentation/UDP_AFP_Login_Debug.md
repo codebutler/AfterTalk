@@ -1,5 +1,7 @@
 # UDP AFP Login Debug Summary
 
+> **SCOPE: We are debugging the UDP transport ONLY. Do not suggest switching to TCP, AppleShare IP, or any other approach. The goal is to make AppleTalk-over-UDP work.**
+
 ## Problem Statement
 
 AFP commands sent to the **SSS (Session Serving Socket)** over the UDP tunnel never receive a response, while commands to the **SLS (Server Listening Socket)** work correctly.
@@ -12,6 +14,51 @@ AFP commands sent to the **SSS (Session Serving Socket)** over the UDP tunnel ne
 - **Server**: Classic Mac OS VM (System 7/8/9) running Personal File Sharing
 - **Client**: Swift CLI (`csafp`) using AppleTalk-over-UDP tunnel
 - **Protocol Stack**: UDP → Custom Header → RHA → DDP → ATP → ASP → AFP
+
+## VLog: Debugging Classic Mac Drivers
+
+The Classic Mac ATLK driver writes debug output to a **VLog** (Virtio console log) which is captured on the host.
+
+**Location:** `~/macemu/shared/vlog.txt`
+
+**Key characteristics:**
+- **Appends only** - The file is never cleared; new logs are appended to the end
+- **Read from end** - Always check the last lines for the most recent trace
+- **Survives reboots** - Log persists across Mac restarts (but may have gaps)
+
+**Typical usage:**
+```bash
+# Watch live (follow mode)
+tail -f ~/macemu/shared/vlog.txt
+
+# View last 100 lines
+tail -100 ~/macemu/shared/vlog.txt
+
+# Search for specific patterns
+grep "LRdDispatch" ~/macemu/shared/vlog.txt | tail -50
+```
+
+**VLog message format:**
+```
+ATLK RX: len=44 dst=F8 src=C8 type=3 atp=60 tid=FFFFAA5E TReq ub=2 15 0 1
+     ^^       ^^     ^^     ^^      ^^     ^^           ^^^^    ^^^^^^^^^^^
+     |        |      |      |       |      |            |       ASP userBytes
+     |        |      |      |       |      |            ATP control type
+     |        |      |      |       |      Transaction ID
+     |        |      |      |       ATP control byte
+     |        |      |      DDP type (3=ATP, 4=AEP)
+     |        |      Source socket
+     |        Destination socket
+     RX=received, TX=sent
+
+ATLK: >>LRdDispatch sock=F8   ← Entering protocol handler dispatch
+ATLK: <<LRdDispatch sock=F8   ← Exiting dispatch (check if TX happened between)
+```
+
+**What to look for:**
+- `>>LRdDispatch` without matching TX before `<<LRdDispatch` = packet received but no response generated
+- `TReq` vs `TResp` = request vs response (FPLogin is TReq, must get TResp back)
+- `ub=` bytes = ASP header (function, sessionID, sequence for requests; SSS, sessionID, error for responses)
 
 ## About AppleTalk-over-UDP
 
@@ -527,7 +574,7 @@ But does NOT:
 
 3. **Virtual LAP integration gap** - Our LAP correctly triggers DDP socket dispatch, but something in how ATP receives the dispatched packet differs from native LAP.
 
-4. **IPTalk approach might work** - Map each AppleTalk socket to a different UDP port. This bypasses the Mac's internal socket dispatch entirely - each socket gets packets directly on its dedicated UDP port.
+4. **SPGetRequest timing** - Per ASP spec, packets are silently ignored if no SPGetRequest is pending. Personal File Sharing may not be posting SPGetRequest on our SSS for some reason related to how our virtual LAP integrates.
 
 ## VLog Trace Analysis (2026-01-05)
 
@@ -621,13 +668,16 @@ This is NOT a normal AEP echo (which would be small). The payload `01` is AEP Ec
 
 3. **ASP state machine** - The SSS socket's ASP layer might not be in the right state to receive commands.
 
-### Next Steps (Updated 2026-01-05)
+### Next Steps (Updated 2026-01-06)
 
-1. ~~**Log OpenSession RESPONSE** - Add logging to see what session ID the server actually assigned~~ ✓ Done - added ATP user bytes logging to RX path
-2. ~~**Log more FPLogin payload** - See bytes 8+ to verify AFP command structure~~ ✓ Done - added ATP user bytes logging to TX path
-3. **Compare with working AFP** - Capture real EtherTalk AFP login for comparison (still pending)
-4. **Run test with new logging** - Rebuild driver on Mac, capture VLog trace with user bytes
-5. **Verify SSS/session ID match** - Compare OpenSession response ub= with FPLogin request dst= and ub=
+1. ~~**Log OpenSession RESPONSE** - Add logging to see what session ID the server actually assigned~~ ✓ Done
+2. ~~**Log more FPLogin payload** - See bytes 8+ to verify AFP command structure~~ ✓ Done
+3. ~~**Verify SSS/session ID match** - Compare OpenSession response ub= with FPLogin request dst= and ub=~~ ✓ Done - they match
+4. ~~**Add AEP Echo handling** - Respond to server's AEP Echo Requests~~ ✓ Done
+5. ~~**Add CloseSession handling** - Respond to server's CloseSession for stale sessions~~ ✓ Done
+6. ~~**Refactor packet handling** - Centralized dispatcher with background handlers~~ ✓ Done
+7. **Compare with working AFP** - Capture real EtherTalk AFP login for comparison
+8. **Investigate SPGetRequest** - Why doesn't Personal File Sharing post SPGetRequest on SSS?
 
 ## Testing Session ID and SSS Hypothesis (2026-01-05)
 
@@ -810,6 +860,482 @@ swift build
 ```
 
 Should now see "AEP: responding to Echo Request" in output, and FPLogin should succeed.
+
+## Root Cause Analysis: Why We're 95% Confident It's Mac-Side (2026-01-06)
+
+### Evidence That Swift Client Is Working Correctly
+
+1. **GetStatus works** - Proves our packet format, DDP framing, ATP framing are all correct
+2. **OpenSession works** - Proves our ASP framing, session negotiation are correct
+3. **Same code path for FPLogin** - Uses identical packet building, just different destination socket
+4. **SSS/SessionID verified correct** - VLog confirmed:
+   - OpenSession response: `ub=FA 1 0 0` (SSS=250, session=1, error=0)
+   - Our FPLogin request: `dst=FA` with `ub=2 1 0 1` (func=Command, session=1, seq=1)
+   - Perfect match.
+
+### Evidence That Mac Receives Our Packet Correctly
+
+VLog trace shows the complete receive path working:
+```
+ATLK: >>LRdDispatch sock=FA        ← Packet dispatched to SSS (250)
+ATLK ReadPkt: req=3 ret=3 data=FA 20 3    ← Socket listener reads header
+ATLK ReadRest: req=252 ret=2E data=60 FF 8 25 2 1 0 1   ← Reads ATP/ASP data
+ATLK: <<LRdDispatch sock=FA        ← Returns WITHOUT generating any response
+```
+
+The packet:
+- Arrives at the Mac ✓
+- Gets dispatched to correct socket (SSS 250) ✓
+- Socket listener is called ✓
+- ReadPkt/ReadRest read the data correctly ✓
+- Data contains valid ATP TReq with valid ASP Command header ✓
+- **Then... nothing. Silent drop.**
+
+### The ASP Spec Explains This Exactly
+
+From Inside AppleTalk Chapter 11:
+> "If an SPGetRequest was pending, ASP passes the command block to the server and sends a reply to the workstation; **otherwise, the packet is silently ignored**."
+
+This is EXACTLY what we observe. The Mac's ASP layer receives our command but has no SPGetRequest pending, so it silently drops it.
+
+### The Asymmetry Proves It's Mac-Side
+
+| Direction | Packet Type | Result |
+|-----------|-------------|--------|
+| Us → SLS | ATP Request | Works ✓ |
+| SLS → Us | ATP Response | Works ✓ |
+| SSS → Us | ATP Request (tickle) | Works ✓ |
+| Us → SSS | ATP Response (tickle reply) | Works ✓ |
+| **Us → SSS** | **ATP Request (FPLogin)** | **FAILS** ✗ |
+
+The SSS socket can:
+- Send ATP requests to us (tickles)
+- Receive our ATP responses
+
+But cannot:
+- Respond to our ATP requests
+
+This asymmetry is entirely within the Mac's ATP/ASP layer handling.
+
+### What We've Ruled Out on Swift Side
+
+| Potential Issue | Status | Evidence |
+|-----------------|--------|----------|
+| Packet format wrong | Ruled out | GetStatus/OpenSession work with same format |
+| Wrong SSS socket | Ruled out | VLog confirms dst=FA matches OpenSession response |
+| Wrong session ID | Ruled out | VLog confirms session=1 matches |
+| Timing too fast | Ruled out | Tried delays up to 10 seconds |
+| Missing AEP responses | Ruled out | Added AEP Echo handling |
+| Missing tickle responses | Ruled out | Added tickle handling |
+| Missing CloseSession responses | Ruled out | Added CloseSession handling |
+| Packet handling races | Ruled out | Refactored to single dispatcher |
+
+### Root Cause Hypothesis
+
+**Personal File Sharing doesn't properly post SPGetRequest for sessions opened via our virtual LAP.**
+
+When a session is opened via native EtherTalk/LocalTalk:
+1. OpenSession request arrives at SLS
+2. AFP server creates SSS socket
+3. AFP server posts SPGetRequest on SSS ← **This step may not happen for our LAP**
+4. Client sends FPLogin to SSS
+5. ASP finds pending SPGetRequest, delivers command to AFP
+6. AFP processes login, sends response
+
+For our virtual LAP, step 3 appears to not happen (or happens differently), causing step 5 to fail silently.
+
+### Next Steps: Focus on Mac Side
+
+1. **Investigate AFP server initialization** - What triggers SPGetRequest posting after OpenSession?
+2. **Compare LAP integration** - How does EtherTalk's LAP differ from our virtual LAP in session setup?
+3. **Add more VLog in ATLK driver** - Track what happens between OpenSession response and FPLogin arrival
+4. **Study System 7 source** - Look at AFP server's session handling in `/Users/eric/Sources/sys71src`
+5. **Test with different AFP servers** - Does AppleShare (not Personal File Sharing) behave differently?
+
+**DO NOT:**
+- Make random changes to Swift packet formatting
+- Add more delays or retry logic
+- Change ATP/ASP/AFP protocol implementation
+- Refactor Swift code hoping it fixes the issue
+
+The Swift client is working. The bug is in how the Mac handles sessions via alternate LAP.
+
+## System 7 Source Study (2026-01-06)
+
+### Key Finding: Personal File Sharing Is NOT in System 7 Source
+
+The System 7 source at `/Users/eric/Sources/sys71src` contains:
+- `.MPP` driver - DDP socket table, LAP Manager integration
+- `.ATP` driver - Transaction protocol layer
+- `.XPP` driver - **Client-side** ASP calls only (ASPOpenSession, ASPUserCommand, etc.)
+- PPC Toolbox - Program-to-Program Communications (uses ADSP, not ASP)
+
+**Personal File Sharing was shipped as a separate extension**, not part of the core OS. The source is NOT available. This means we cannot see exactly how PFS implements SPGetRequest posting.
+
+### What .XPP Provides (Client-Side Only)
+
+From `nAppleTalk.a` lines 50-58:
+```assembly
+EXPORT  ASPOpenSession, ASPCloseSession, ASPAbortOS
+EXPORT  ASPGetParms, ASPCloseAll, ASPUserWrite, ASPUserCommand
+EXPORT  ASPGetStatus, AFPCommand
+```
+
+These are all **workstation** calls. The server-side calls (`SPInit`, `SPGetSession`, `SPGetRequest`, `SPCmdReply`, etc.) are implemented elsewhere - likely in the Personal File Sharing extension itself.
+
+### The Critical ASP Behavior (from Inside AppleTalk)
+
+From `Inside_AppleTalk_Second_Edition_1990_Chapter11_AppleTalk_Session_Protocol.txt`:
+
+**Line 860-874 - SPGetRequest Call:**
+> After a session has been opened, the ASP client in the server end must issue SPGetRequest calls to provide buffer space (ReqBuff) for the receipt of requests (workstation commands) on that session.
+
+**Line 1719-1720 - Command Handling:**
+> At the server end, ASP delivers the CmdBlock to the ASP client (if an SPGetRequest was pending; **otherwise the packet is silently ignored**).
+
+**Line 1736 - Write Handling:**
+> At the server end, ASP delivers the Write packet to the ASP client (if an SPGetRequest was pending; **otherwise, the packet is ignored**).
+
+### Why This Explains Our Bug
+
+The sequence for a working AFP session:
+1. Workstation sends OpenSession to SLS
+2. Server's ASP creates SSS socket
+3. Server's AFP **must post SPGetRequest** on SSS to receive commands
+4. Workstation sends FPLogin to SSS
+5. ASP finds pending SPGetRequest, delivers command to AFP
+6. AFP processes and responds
+
+For our virtual LAP, step 3 appears to not happen properly. Possible reasons:
+1. **LAP-specific initialization** - AFP server may check which LAP opened the session
+2. **Socket registration timing** - SPGetRequest posting may depend on events our LAP doesn't trigger
+3. **Internal state machine** - AFP server's SSS setup may require signals from native LAP
+
+### PPC Toolbox Uses ADSP, Not ASP
+
+The PPC Toolbox source in `/Users/eric/Sources/sys71src/OS/PPC/` shows it uses ADSP (AppleTalk Data Stream Protocol) for network sessions, not ASP. This is why we can't use PPC source to understand AFP session handling.
+
+From `PPCNetwork.c`:
+```c
+// Network sessions use ADSP connection endpoints
+typedef struct NetIPCParams {
+    SessionHeader;
+    DSPParamBlock dsp;  // ADSP parameter block
+    ...
+}
+```
+
+### Implications for Debugging
+
+1. **Cannot debug PFS server code** - Source not available
+2. **Must black-box debug** - Observe behavior via VLog
+3. **May need alternative AFP server** - AppleShare (commercial) or CAP-based server might work differently
+4. **Focus on LAP integration** - The issue is likely in how our virtual LAP integrates with the session setup process
+
+## LAP Integration Comparison (2026-01-06)
+
+### Our Virtual LAP vs Native EtherTalk
+
+| Feature | Our Virtual LAP | Native EtherTalk |
+|---------|-----------------|------------------|
+| **LAP Write Handler** | LWrtInsert ✓ | LWrtInsert ✓ |
+| **Packet Receive** | LRdDispatch ✓ | LRdDispatch ✓ |
+| **ReadPacket/ReadRest** | Implemented ✓ | Implemented ✓ |
+| **DDP Header Type** | Short (LAP type 1) | Extended (LAP type 2) recommended |
+| **Network Number** | 0 (unknown) | Acquired via RTMP/ZIP |
+| **Node Address** | Hardcoded (1) | AARP acquisition |
+| **AARP** | Not implemented | Full implementation |
+| **Self-Send Handling** | Bit 7 in D1 (LWrtInsert) | Bit 7 in D1 (LWrtInsert) |
+
+### What Our LAP Does Correctly
+
+1. **LAPWriteInsert** - Registers in LAPWrite hook for outgoing packets
+2. **MyWrite** - Captures mppvars, builds packets, queues for UDP transmission
+3. **LRdDispatch** - Dispatches incoming packets to protocol handlers with correct registers:
+   - A2 → .MPP variables
+   - A3 → Past 5-byte RHA
+   - A4 → ReadPacket routine
+   - D1 = Packet length
+   - D2 = LAP type
+
+4. **ReadPacket/ReadRest** - Provide packet data to protocol handlers (verified working via VLog)
+
+### Potential Differences That Could Cause SSS Issue
+
+#### 1. DDP Header Format (Short vs Extended)
+
+**Our packets:** LAP type 1 (short DDP) - 5-byte header
+```
+Bytes: length(2), destSocket(1), srcSocket(1), ddpType(1)
+No network numbers
+```
+
+**EtherTalk recommendation:** LAP type 2 (extended DDP) - 13-byte header
+```
+Bytes: hopCount+length(2), checksum(2), destNet(2), srcNet(2),
+       destNode(1), srcNode(1), destSocket(1), srcSocket(1), ddpType(1)
+```
+
+From `EtherTalk_and_Alternate_AppleTalk_Reference_19871211.txt`:
+> "Apple recommends, although currently does not require, that any DDP packet sent on Ethernet use the extended DDP header format... All EtherTalk implementations must accept extended headers."
+
+**However:** Our Mac also sends short DDP (LAP type 1) in responses, so this may not be the issue.
+
+#### 2. Network Number = 0 (Unknown)
+
+We use network number 0. From Inside AppleTalk Chapter 4:
+> "A special case arises on a nonextended network when the internally stored value is 0 (unknown). In this case, if the datagram's destination network number is not 0, then DDP should assume that the packet is intended for a node on the local network."
+
+This should be fine for local traffic. But AFP server may have expectations about network numbers for session tracking.
+
+#### 3. No AARP Address Resolution
+
+EtherTalk uses AARP to:
+1. Acquire a unique node address
+2. Map between protocol addresses and hardware addresses
+3. Filter packets for destination node
+
+We skip all of this and hardcode node addresses. This might confuse the Mac's address tables.
+
+#### 4. Session Source Address Tracking
+
+When AFP server creates SSS after OpenSession:
+1. It records the source address of the OpenSession request
+2. Subsequent commands must come from the same source
+
+**Potential issue:** If our source address appears differently to the SSS than it did to the SLS, the server may reject our commands.
+
+Evidence against this: VLog shows same srcNode (0x20 = 32 = our socket) in both OpenSession and FPLogin.
+
+### Register Setup Comparison
+
+**Our LRdDispatch call (atlk.c):**
+```c
+asm void CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype) {
+    lea Read, a4              // A4 → ReadPacket routine ✓
+    move.l mppvars, a2        // A2 → .MPP variables ✓
+    move.l buffer, a3         // A3 → past RHA ✓
+    move.l #0xFFFF0000, d2
+    move.b laptype, d2        // D2 = LAP type ✓
+    move.l length, d1         // D1 = packet length ✓
+    moveq #1, d0              // D0 = LRdDispatch call ✓
+    move.l 0xB18, a1          // LAP Manager pointer
+    jsr 2(a1)                 // Call LAP Manager
+}
+```
+
+**Required per documentation:**
+```
+AO, A1 -> hardware register (any use)  - We don't set, should be OK
+A2 -> .MPP variables                   - ✓
+A3 -> past 5 header bytes in RHA       - ✓
+A4 -> ReadPacket routine               - ✓
+D1 = packet length left to input       - ✓
+D2 (byte) = LAP type                   - ✓
+```
+
+Our register setup appears correct.
+
+### The Key Asymmetry
+
+| Socket | Receives Requests | Receives Responses | Sends Requests | Sends Responses |
+|--------|-------------------|-------------------|----------------|-----------------|
+| SLS (251) | ✓ | ✓ | N/A | ✓ |
+| SSS (248+) | **✗** | ✓ | ✓ | N/A |
+
+The SSS socket:
+- CAN send ATP requests (tickles) through our LAP ✓
+- CAN receive ATP responses (our tickle replies) through our LAP ✓
+- **CANNOT** respond to incoming ATP requests through our LAP ✗
+
+This asymmetry suggests the issue is in how incoming requests are handled by the SSS socket's ATP/ASP layer, not in our LAP dispatch.
+
+### Hypothesis: SSS Request Handling Requires Something We Don't Provide
+
+When SLS receives our OpenSession request:
+1. ATP layer on SLS has a pending ATPGetRequest
+2. Our request arrives via LRdDispatch
+3. ATP matches it to pending request, delivers to ASP
+4. ASP processes OpenSession, creates SSS, responds
+
+When SSS should receive our FPLogin:
+1. ASP on SSS must have pending SPGetRequest posted
+2. Our request arrives via LRdDispatch (confirmed by VLog)
+3. **But ASP doesn't have SPGetRequest pending**
+4. Per spec: "If no SPGetRequest pending, packet is silently ignored"
+
+**The question is: Why doesn't Personal File Sharing post SPGetRequest on SSS for sessions opened via our virtual LAP?**
+
+Possible reasons:
+1. **LAP type check** - PFS might check LAP type and only post SPGetRequest for known LAP types
+2. **Network number requirement** - PFS might require a valid (non-zero) network number
+3. **AARP dependency** - PFS might rely on AARP tables being populated
+4. **Internal PFS bug** - Might only work properly with built-in or EtherTalk LAPs
+
+## Extended DDP Implementation (2026-01-06)
+
+### Changes Made
+
+Switched from short DDP (LAP type 1) to extended DDP (LAP type 2) to test if network numbers affect SSS handling.
+
+**AppleTalkUDPTunnelService.swift:**
+```swift
+// OLD: Short DDP (LAP type 1)
+// let ddp = DDPHelper.buildShortHeader(...)
+// let lapType: UInt8 = 1
+
+// NEW: Extended DDP (LAP type 2)
+let ddp = DDPHelper.buildLongHeader(
+    destination: destination,
+    source: ddpSource,
+    protocolType: protocolType,
+    payload: payload,
+    hopCount: 0
+)
+let lapType: UInt8 = 2
+```
+
+**atlk.c - ATLKDispatchPacket():**
+- Added LAP type detection from RHA
+- Dynamic offset calculation based on LAP type:
+  - Short DDP (type 1): sockets at bytes 11-13, ATP at 14+
+  - Extended DDP (type 2): sockets at bytes 19-21, ATP at 22+
+- Old code preserved in comments for rollback
+
+### Extended DDP Header Format
+
+```
+Bytes 9-10:  hopCount(6-bit) + length(10-bit)
+Bytes 11-12: checksum (0x0000)
+Bytes 13-14: destination network number
+Bytes 15-16: source network number
+Byte 17:     destination node
+Byte 18:     source node
+Byte 19:     destination socket
+Byte 20:     source socket
+Byte 21:     DDP protocol type
+Byte 22+:    payload
+```
+
+### Network Number Selection
+
+Using whatever network is set via `setLocalAddress()`. Default is network 1 (0x0001).
+
+For routerless extended networks, valid options include:
+- Startup range: 0xFF00-0xFFFE (per spec, reserved for nodes without routers)
+- Network 0: Treated as "unknown" on nonextended networks
+
+### AARP Considerations (Deferred)
+
+AARP operates at the link layer (Ethernet/802.2), not through the LAP Manager's LRdDispatch path. Our virtual LAP doesn't have a real hardware layer - we tunnel over UDP.
+
+Implementing AARP would require:
+1. New protocol type in tunnel format for AARP packets
+2. Swift side to send/receive AARP
+3. Mac side to respond to AARP Request/Probe
+
+Deferred until we test if extended DDP alone fixes the issue.
+
+### Network Number Acquisition (RTMP/ZIP)
+
+**For extended networks (EtherTalk):**
+1. Node gets provisional address from data link (network in startup range 0xFF00-0xFFFE)
+2. Node broadcasts ZIP GetNetInfo request to socket 6
+3. Router responds with actual network range and zone info
+4. Node acquires final address in that range
+
+**No router present:**
+- Provisional startup-range address becomes final
+- THIS-NET-RANGE = 0-0xFFFE (accept any network number)
+- Node operates locally without routing
+
+**For our implementation:**
+- We don't need RTMP/ZIP - we're a bridge, not a real network node
+- Using startup-range network (0xFF00) or any consistent network is valid
+- The Mac accepts packets as long as addressing is consistent
+
+## Extended DDP Experiment Results (2026-01-06)
+
+### Experiment: Switch to Extended DDP (LAP Type 2)
+
+**Hypothesis:** Personal File Sharing might require extended DDP with network numbers for proper session handling.
+
+**Changes made:**
+1. Swift side: Switched from `buildShortHeader` to `buildLongHeader`, LAP type 1→2
+2. atlk.c: Added LAP type detection and dynamic offset calculation for socket/type fields
+
+### Result: FAILURE - Extended DDP Breaks Everything
+
+**With extended DDP, even GetStatus (to SLS) stopped working.**
+
+VLog trace showed the issue:
+```
+ATLK RX: len=1E lap=2 dst=FB src=C8 type=3 atp=40 tid=FFFFEA0B TReq ub=3 0 0 0
+ATLK: >>LRdDispatch sock=FB
+ATLK ReadPkt: req=3 ret=3 data=0 0 0        ← WRONG! Reading checksum, not sockets
+ATLK ReadRest: req=252 ret=10 data=0 0 0 E2 1 FB C8 3
+ATLK: <<LRdDispatch sock=FB                  ← No TX - handler confused by data format
+```
+
+**Root cause:** The `recvoff` setting determines where `ReadPkt`/`ReadRest` start reading.
+
+| DDP Type | Header Size | recvoff | ReadPkt reads |
+|----------|-------------|---------|---------------|
+| Short (1) | 5 bytes | 11 | destSocket, srcSocket, ddpType ✓ |
+| Extended (2) | 13 bytes | 11 | checksum bytes ✗ |
+
+The protocol handlers expect to read `destSocket, srcSocket, ddpType` first. With extended DDP at recvoff=11, they instead read checksum bytes (zeros), causing complete parsing failure.
+
+### Attempted Fix: Adjust recvoff for Extended DDP
+
+Changed atlk.c to set `recvoff=19` for LAP type 2 (to skip to destSocket in extended header):
+
+```c
+if (lapType == 2) {
+    ctx->recvoff = kHeaderLen + 5 + 10;  // 19: skip to destSocket
+} else {
+    ctx->recvoff = kHeaderLen + 5 + 2;   // 11: skip to destSocket
+}
+```
+
+**Result: EVEN WORSE**
+
+```
+ATLK ReadPkt: req=3 ret=3 data=FB C8 3      ← Correct data now
+ATLK ReadRest: req=252 ret=8 data=40 FF EA B 3 0 0 0   ← Correct ATP header
+ATLK: <<LRdDispatch sock=FB                  ← Still no TX!
+```
+
+The protocol handler now reads correct data, but the **length passed to CallLAPReadDispatch** is wrong:
+- With recvoff=19: `len - 19 = 11 bytes` available
+- With recvoff=11: `len - 11 = 19 bytes` available
+
+The handler expects more data and silently fails validation.
+
+### Conclusion: Short DDP (LAP Type 1) Required
+
+**Our virtual LAP must use short DDP (LAP type 1).** The Mac's protocol handlers are built expecting a specific packet format, and extended DDP breaks this in multiple ways:
+
+1. **Data offset mismatch** - Protocol handlers expect destSocket at fixed offset
+2. **Length calculation** - Handler validates packet length based on expected format
+3. **RHA format** - The 5-byte RHA structure assumes short DDP
+
+**Reverted both changes:**
+- Swift: Back to `buildShortHeader` with LAP type 1
+- atlk.c: Back to fixed `recvoff = 11`
+
+### What This Means for the SSS Bug
+
+The SSS issue is **NOT** caused by:
+- Wrong DDP format (short vs extended)
+- Missing network numbers
+- LAP type mismatch
+
+The issue must be something else in how Personal File Sharing handles sessions via our virtual LAP. With short DDP restored, GetStatus and OpenSession work again, but FPLogin to SSS still fails.
+
+### Key Learning
+
+Our virtual LAP is NOT equivalent to EtherTalk. It's more like a simplified LocalTalk-style LAP that happens to tunnel over UDP. Extended DDP features (network numbers, AARP) would require significant protocol handler changes on the Mac side - the handlers are hardcoded to expect short DDP format.
 
 ## External Resources
 

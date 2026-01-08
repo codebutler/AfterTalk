@@ -16,6 +16,9 @@
 #include <TextEdit.h>
 #include <Dialogs.h>
 #include <SIOUX.h>
+#include <Errors.h>
+#include <OSUtils.h>
+#include <Devices.h>
 #include <stdio.h>
 
 /* From SIOUXGlobals.h - not in standard include path */
@@ -29,6 +32,8 @@ static EndpointRef gEndpoint = NULL;
 static Boolean gRunning = true;
 static unsigned long gLastGestaltCheck = 0;
 static InetHost gLocalIP = 0;  /* Our local IP address */
+static short gDriverRefNum = 0;
+static unsigned long gLastDriverOpenAttempt = 0;
 
 /* Format IP address as string */
 static void FormatIP(InetHost ip, char *buf) {
@@ -37,6 +42,49 @@ static void FormatIP(InetHost ip, char *buf) {
 		(int)((ip >> 16) & 0xFF),
 		(int)((ip >> 8) & 0xFF),
 		(int)(ip & 0xFF));
+}
+
+static void EnsureDriverOpen(void) {
+	OSErr err;
+
+	if (gDriverRefNum != 0) return;
+	if (TickCount() - gLastDriverOpenAttempt < 120) return;
+	gLastDriverOpenAttempt = TickCount();
+
+	VLogC("APP: OpenDriver .CSUDP attempt");
+	err = OpenDriver("\p.CSUDP", &gDriverRefNum);
+	if (err != noErr) {
+		VLogStr("APP: OpenDriver .CSUDP err="); VLogHexVal((unsigned long)err); VLogNL();
+	} else {
+		VLogStr("APP: OpenDriver .CSUDP ok ref="); VLogHexVal((unsigned long)gDriverRefNum); VLogNL();
+	}
+}
+
+static void KickDriver(void) {
+	CntrlParam pb;
+	OSErr err;
+	unsigned char *p;
+	short i;
+
+	if (gDriverRefNum == 0) return;
+
+	p = (unsigned char *)&pb;
+	for (i = 0; i < (short)sizeof(pb); i++) {
+		p[i] = 0;
+	}
+	pb.ioCompletion = NULL;
+	pb.ioNamePtr = NULL;
+	pb.ioVRefNum = 0;
+	pb.ioCRefNum = gDriverRefNum;
+	pb.csCode = kCSUDPKick;
+	pb.csParam[0] = 0;
+	pb.csParam[1] = 0;
+
+	VLogStr("APP: kick ref="); VLogHexVal((unsigned long)gDriverRefNum); VLogNL();
+	err = PBControlSync((ParmBlkPtr)&pb);
+	if (err != noErr) {
+		VLogStr("APP: kick PBControlSync err="); VLogHexVal((unsigned long)err); VLogNL();
+	}
 }
 
 /* Forward declarations */
@@ -121,6 +169,7 @@ void main(void) {
 
 		/* Process packets if we have both endpoint and queues */
 		if (gEndpoint != NULL && gQueues != NULL) {
+			EnsureDriverOpen();
 			ProcessOutgoing();
 			ProcessIncoming();
 		}
@@ -128,6 +177,10 @@ void main(void) {
 
 	printf("Shutting down...\n");
 	CleanupUDP();
+	if (gDriverRefNum != 0) {
+		CloseDriver(gDriverRefNum);
+		gDriverRefNum = 0;
+	}
 }
 
 OSStatus InitUDP(void) {
@@ -255,6 +308,7 @@ void ProcessOutgoing(void) {
 			VLogStr(" src="); VLogHexVal(srcSocket);
 			VLogStr(" type="); VLogHexVal(ddpType);
 			VLogNL();
+
 		}
 
 		printf("TX: %d bytes to 255.255.255.255:%d\n", gQueues->outQueue[slot].length, kUDPPort);
@@ -330,6 +384,7 @@ void ProcessIncoming(void) {
 		VLogStr(" src="); VLogHexVal(srcSocket);
 		VLogStr(" type="); VLogHexVal(ddpType);
 		VLogNL();
+
 	}
 
 	/* Find next slot in inQueue */
@@ -338,6 +393,8 @@ void ProcessIncoming(void) {
 		FormatIP(srcIP, ipBuf);
 		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet from %s\n",
 		       gQueues->driverRunCount, gQueues->inTail, (int)udata.udata.len, ipBuf);
+		VLogStr("APP RX: FULL head="); VLogHexVal(gQueues->inHead);
+		VLogStr(" tail="); VLogHexVal(gQueues->inTail); VLogNL();
 		VLogC("APP RX: QUEUE FULL - dropping packet!");
 		return;
 	}
@@ -346,6 +403,12 @@ void ProcessIncoming(void) {
 	BlockMoveData(buffer, gQueues->inQueue[slot].data, udata.udata.len);
 	gQueues->inQueue[slot].length = udata.udata.len;
 	gQueues->inHead = (slot + 1) % kMaxPackets;
+	VLogStr("APP RX: enq slot="); VLogHexVal(slot);
+	VLogStr(" head="); VLogHexVal(gQueues->inHead);
+	VLogStr(" tail="); VLogHexVal(gQueues->inTail);
+	VLogStr(" len="); VLogHexVal(gQueues->inQueue[slot].length);
+	VLogNL();
+	KickDriver();
 
 	FormatIP(srcIP, ipBuf);
 	printf("RX: %d bytes from %s:%d\n", (int)udata.udata.len, ipBuf, (int)srcAddr.fPort);
