@@ -443,9 +443,11 @@ public actor AFPClient {
         logger.debug("Got 2-Way server challenge: \(serverChallenge.map { String(format: "%02x", $0) }.joined())")
 
         // Stage 2: Encrypt server's challenge + send our challenge
+        // 2-Way Randnum uses shifted key (each byte << 1) per AFP 2.1 spec
         let encryptedServerChallenge = try RandNumAuth.encryptChallenge(
             challenge: serverChallenge,
-            password: password
+            password: password,
+            shiftKey: true
         )
 
         let stage2Cmd = AFPCommandBuilder.loginTwoWayRandNumStage2(
