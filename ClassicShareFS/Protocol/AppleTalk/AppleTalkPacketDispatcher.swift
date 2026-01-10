@@ -44,6 +44,9 @@ public actor AppleTalkPacketDispatcher {
     private var writeContinueEnabled = false
     private var expectedWriteSequence: UInt16 = 0
 
+    // Track TRel received for WriteContinue TIDs (implies server got our data)
+    private var receivedTRelForWriteContinue: Set<UInt16> = []
+
     private var isRunning = false
     private var readTask: Task<Void, Never>?
 

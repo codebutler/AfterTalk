@@ -135,7 +135,7 @@ actor ATPClient {
 
     // MARK: - Private
 
-    private func sendTRel(destination: AppleTalkAddress, transactionID: UInt16) async throws {
+    func sendTRel(destination: AppleTalkAddress, transactionID: UInt16) async throws {
         let header = buildHeader(
             control: ATPConstants.releaseControl,
             bitmapOrSeq: 0,

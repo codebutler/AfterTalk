@@ -317,6 +317,8 @@ private extension ASPClient {
             // The response will be matched by our original transactionID
             if let response = await dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 0.05) {
                 logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
+                // Send TRel to release the XO transaction
+                try? await atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
                 return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
             }
 

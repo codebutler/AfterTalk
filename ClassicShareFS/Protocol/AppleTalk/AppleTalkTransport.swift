@@ -13,7 +13,7 @@ actor AppleTalkTransport: AFPTransport {
     private var isConnected = false
     private var hasSession = false
 
-    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 200, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
+    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
         self.interface = interface
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
