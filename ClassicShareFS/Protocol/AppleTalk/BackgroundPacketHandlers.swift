@@ -1,5 +1,8 @@
 import Foundation
 import AppleTalkCore
+import Logging
+
+private let logger = Logger(label: "com.classicshare.handlers")
 
 // MARK: - AEP Handler
 
@@ -19,7 +22,7 @@ public struct AEPHandler: BackgroundPacketHandler {
         let serverNode = await dispatcher.serverNode
         let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
 
-        print("  AEP: Echo Request, responding to node \(destNode):\(datagram.sourceSocket)")
+        logger.trace("AEP: Echo Request, responding to node \(destNode):\(datagram.sourceSocket)")
 
         var reply = Data([AEPConstants.echoReply])
         if datagram.payload.count > 1 {
@@ -40,7 +43,7 @@ public struct AEPHandler: BackgroundPacketHandler {
                 payload: reply
             )
         } catch {
-            print("  AEP: Failed to send echo reply: \(error)")
+            logger.warning("AEP: Failed to send echo reply: \(error)")
         }
 
         return .consumed
@@ -71,14 +74,14 @@ public struct TickleHandler: BackgroundPacketHandler {
 
         // Only respond to tickles for our session (or session 0 before established)
         guard reqSessionID == currentSession || currentSession == 0 else {
-            print("  -> Ignoring Tickle (wrong session, ours=\(currentSession))")
+            logger.trace("-> Ignoring Tickle (wrong session, ours=\(currentSession))")
             return .ignored
         }
 
         let datagram = packet.datagram
         let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
 
-        print("  -> Responding to Tickle for session \(reqSessionID)")
+        logger.trace("-> Responding to Tickle for session \(reqSessionID)")
 
         let destination = AppleTalkAddress(
             network: datagram.sourceNet,
@@ -102,7 +105,7 @@ public struct TickleHandler: BackgroundPacketHandler {
                 payload: response
             )
         } catch {
-            print("  Tickle: Failed to send response: \(error)")
+            logger.warning("Tickle: Failed to send response: \(error)")
         }
 
         return .consumed
@@ -132,7 +135,7 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
         let sourceSocket = dispatcher.sourceSocket
         let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
 
-        print("  -> Responding to CloseSession for session \(reqSessionID)")
+        logger.trace("-> Responding to CloseSession for session \(reqSessionID)")
 
         let destination = AppleTalkAddress(
             network: datagram.sourceNet,
@@ -155,7 +158,7 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
                 payload: response
             )
         } catch {
-            print("  CloseSession: Failed to send response: \(error)")
+            logger.warning("CloseSession: Failed to send response: \(error)")
         }
 
         return .consumed

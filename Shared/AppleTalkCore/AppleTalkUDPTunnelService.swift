@@ -1,7 +1,9 @@
 import Foundation
 import Darwin
+import Logging
 
 public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
+    private let logger = Logger(label: "com.classicshare.udp")
     private enum AuthState {
         case none
         case challenged
@@ -81,9 +83,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             // (e.g., 239.x.y.z) for the UDP bus. This needs IP_ADD_MEMBERSHIP,
             // TTL configuration, and a config surface to pick the group.
         }
-        if debugAppleTalkTraffic {
-            print("AppleTalk: UDP tunnel bound to \(bindAddress):\(bindPort)")
-        }
+        logger.info("UDP tunnel bound to \(bindAddress):\(bindPort)")
     }
 
     public func close() async {
@@ -155,55 +155,47 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             if errno == EAGAIN || errno == EWOULDBLOCK {
                 return nil
             }
-            print("UDP: recvfrom error: \(errno) \(String(cString: strerror(errno)))")
+            logger.error("recvfrom error: \(errno) \(String(cString: strerror(errno)))")
             throw errnoError("UDP recvfrom failed")
         }
         if bytesRead == 0 {
-            print("UDP: recvfrom returned 0 bytes")
+            logger.trace("recvfrom returned 0 bytes")
             return nil
         }
 
         let endpoint = Endpoint(address: networkToHostLong(addr.sin_addr.s_addr), port: networkToHostShort(addr.sin_port))
         let packet = Data(buffer.prefix(bytesRead))
-        print("UDP RX: \(bytesRead) bytes from \(formatIPAddress(endpoint.address)):\(endpoint.port)")
         // Skip packets sent from the bound address (avoid loopback)
         if boundAddress != in_addr_t(INADDR_ANY),
            endpoint.address == networkToHostLong(boundAddress) {
-            print("UDP: filtering own packet (boundAddr=\(formatIPAddress(networkToHostLong(boundAddress))))")
+            logger.trace("filtering own packet (boundAddr=\(formatIPAddress(networkToHostLong(boundAddress))))")
             return nil
         }
-        if debugAppleTalkTraffic {
-            let addrStr = formatIPAddress(endpoint.address)
-            let hexDump = packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
-            print("UDP RX: \(bytesRead) bytes from \(addrStr):\(endpoint.port)")
-            print("        \(hexDump)")
-        }
+        let addrStr = formatIPAddress(endpoint.address)
+        logger.debug("RX: \(bytesRead) bytes from \(addrStr):\(endpoint.port)")
+        logger.trace("RX: \(packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " "))")
         return try handlePacket(packet, from: endpoint)
     }
 
     private func handlePacket(_ packet: Data, from endpoint: Endpoint) throws -> AppleTalkDatagram? {
         guard packet.count >= 2 else {
-            if debugAppleTalkTraffic {
-                print("        PARSE: packet too short (\(packet.count) bytes)")
-            }
+            logger.trace("PARSE: packet too short (\(packet.count) bytes)")
             return nil
         }
         let status = packet[0]
         let command = packet[1]
         let now = Date()
 
-        if debugAppleTalkTraffic {
-            let cmdName: String
-            switch command {
-            case AppleTalkUDPConstants.protocolENQ: cmdName = "ENQ"
-            case AppleTalkUDPConstants.protocolData: cmdName = "DATA"
-            case AppleTalkUDPConstants.protocolLogoff: cmdName = "LOGOFF"
-            case AppleTalkUDPConstants.protocolKeepalive: cmdName = "KEEPALIVE"
-            case AppleTalkUDPConstants.protocolAuth: cmdName = "AUTH"
-            default: cmdName = "UNKNOWN(\(command))"
-            }
-            print("        PARSE: status=\(status) cmd=\(cmdName)")
+        let cmdName: String
+        switch command {
+        case AppleTalkUDPConstants.protocolENQ: cmdName = "ENQ"
+        case AppleTalkUDPConstants.protocolData: cmdName = "DATA"
+        case AppleTalkUDPConstants.protocolLogoff: cmdName = "LOGOFF"
+        case AppleTalkUDPConstants.protocolKeepalive: cmdName = "KEEPALIVE"
+        case AppleTalkUDPConstants.protocolAuth: cmdName = "AUTH"
+        default: cmdName = "UNKNOWN(\(command))"
         }
+        logger.trace("PARSE: status=\(status) cmd=\(cmdName)")
 
         switch command {
         case AppleTalkUDPConstants.protocolAuth:
@@ -271,22 +263,16 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     private func handleData(_ packet: Data, endpoint: Endpoint, now: Date) throws -> AppleTalkDatagram? {
         // 4-byte header + 5-byte RHA minimum
         guard packet.count >= AppleTalkUDPConstants.headerLength + 5 else {
-            if debugAppleTalkTraffic {
-                print("        DATA: too short for RHA (\(packet.count) bytes, need \(AppleTalkUDPConstants.headerLength + 5))")
-            }
+            logger.trace("DATA: too short for RHA (\(packet.count) bytes, need \(AppleTalkUDPConstants.headerLength + 5))")
             return nil
         }
         if stateless, boundAddress != in_addr_t(INADDR_ANY), endpoint.address == networkToHostLong(boundAddress) {
-            if debugAppleTalkTraffic {
-                print("        DATA: drop packet from bound address \(formatIPAddress(endpoint.address))")
-            }
+            logger.trace("DATA: drop packet from bound address \(formatIPAddress(endpoint.address))")
             return nil
         }
         if !stateless {
             guard let client = clientsByEndpoint[endpoint], client.authState == .authed else {
-                if debugAppleTalkTraffic {
-                    print("        DATA: drop packet from unauthenticated endpoint \(formatIPAddress(endpoint.address))")
-                }
+                logger.trace("DATA: drop packet from unauthenticated endpoint \(formatIPAddress(endpoint.address))")
                 return nil
             }
         }
@@ -303,18 +289,14 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let ddpStart = rhaOffset + 5
         let ddpEnd = min(packet.count, ddpStart + Int(rhaSize))
 
-        if debugAppleTalkTraffic {
-            print("        RHA: destNode=\(destNode) srcNode=\(srcNode) lapType=\(lapType) size=\(rhaSize)")
-            print("        DDP: offset=\(ddpStart) end=\(ddpEnd) len=\(ddpEnd - ddpStart)")
-            if ddpStart + Int(rhaSize) > packet.count {
-                print("        DATA: RHA length exceeds packet (\(ddpStart + Int(rhaSize)) > \(packet.count))")
-            }
+        logger.trace("RHA: destNode=\(destNode) srcNode=\(srcNode) lapType=\(lapType) size=\(rhaSize)")
+        logger.trace("DDP: offset=\(ddpStart) end=\(ddpEnd) len=\(ddpEnd - ddpStart)")
+        if ddpStart + Int(rhaSize) > packet.count {
+            logger.trace("DATA: RHA length exceeds packet (\(ddpStart + Int(rhaSize)) > \(packet.count))")
         }
 
         guard ddpStart < ddpEnd else {
-            if debugAppleTalkTraffic {
-                print("        DATA: invalid DDP bounds")
-            }
+            logger.trace("DATA: invalid DDP bounds")
             return nil
         }
         let ddpPayload = packet.subdata(in: ddpStart..<ddpEnd)
@@ -326,16 +308,12 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
 
         guard let ddp = DDPHelper.parse(ddpPayload, lapType: lapType) else {
-            if debugAppleTalkTraffic {
-                let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
-                print("        DDP PARSE FAILED: \(ddpHex)")
-            }
+            let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
+            logger.trace("DDP PARSE FAILED: \(ddpHex)")
             return nil
         }
 
-        if debugAppleTalkTraffic {
-            print("        DDP: src=\(ddp.source.network).\(ddp.source.node):\(ddp.source.socket) dst=\(ddp.destination.network).\(ddp.destination.node):\(ddp.destination.socket) type=\(ddp.protocolType) payload=\(ddp.payload.count)b")
-        }
+        logger.trace("DDP: src=\(ddp.source.network).\(ddp.source.node):\(ddp.source.socket) dst=\(ddp.destination.network).\(ddp.destination.node):\(ddp.destination.socket) type=\(ddp.protocolType) payload=\(ddp.payload.count)b")
         let source = AppleTalkAddress(network: localAddress.network, node: srcNode, socket: ddp.source.socket)
         let destination = AppleTalkAddress(network: localAddress.network, node: destNode, socket: ddp.destination.socket)
         return AppleTalkDatagram(
@@ -419,12 +397,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         if result < 0 {
             throw errnoError("UDP sendto failed")
         }
-        if debugAppleTalkTraffic {
-            let addrStr = formatIPAddress(endpoint.address)
-            let hexDump = packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
-            print("UDP TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
-            print("        \(hexDump)")
-        }
+        let addrStr = formatIPAddress(endpoint.address)
+        logger.debug("TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
+        logger.trace("TX: \(packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " "))")
     }
 
     private func parseBindSpec(_ spec: String, defaultPort: UInt16) -> (String, UInt16) {

@@ -253,6 +253,30 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
+    /// FPLogin - 2-Way Randnum Exchange login (Stage 1: send username)
+    static func loginTwoWayRandNumStage1(afpVersion: String = "AFP2.2",
+                                          uamName: String = "2-Way Randnum exchange",
+                                          username: String) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .login)
+        cmd.writePascalString(afpVersion)
+        cmd.writePascalString(uamName)
+        cmd.writePascalString(username)
+        return cmd.build()
+    }
+
+    /// FPLoginCont - 2-Way Randnum Exchange (Stage 2: send encrypted challenge + our challenge)
+    static func loginTwoWayRandNumStage2(encryptedServerChallenge: Data,
+                                          clientChallenge: Data,
+                                          contID: UInt16 = 0) -> Data {
+        var cmd = AFPCommandBuilder(command: .loginCont)
+        // ID field (2 bytes) - continuation ID from server
+        cmd.writeUInt16(contID)
+        // Encrypted server challenge (8 bytes) + client challenge (8 bytes)
+        cmd.writeData(encryptedServerChallenge)
+        cmd.writeData(clientChallenge)
+        return cmd.build()
+    }
+
     /// FPLogout
     static func logout() -> Data {
         let cmd = AFPCommandBuilder(command: .logout)

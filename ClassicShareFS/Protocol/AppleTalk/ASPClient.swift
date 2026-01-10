@@ -1,5 +1,6 @@
 import Foundation
 import AppleTalkCore
+import Logging
 
 struct ASPCommandResponse {
     let resultCode: UInt32
@@ -12,6 +13,7 @@ struct ASPWriteResponse {
 }
 
 actor ASPClient {
+    private let logger = Logger(label: "com.classicshare.asp")
     private let dispatcher: AppleTalkPacketDispatcher
     private let atpClient: ATPClient
     private let sourceSocket: UInt8
@@ -28,9 +30,9 @@ actor ASPClient {
     }
 
     func openSession() async throws {
-        print("ASP openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
+        logger.debug("openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         let userBytes = ASPConstants.openSessionUserBytes(wssSocket: sourceSocket, version: ASPConstants.version)
-        print("ASP openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPConstants.functionOpen), WSS=\(sourceSocket), ver=0x\(String(ASPConstants.version, radix: 16)))")
+        logger.trace("openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPConstants.functionOpen), WSS=\(sourceSocket), ver=0x\(String(ASPConstants.version, radix: 16)))")
 
         let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true)
 
@@ -39,8 +41,8 @@ actor ASPClient {
         let sessID = UInt8((response.userBytes >> 16) & 0xFF)
         let error = UInt16(response.userBytes & 0xFFFF)
 
-        print("ASP openSession RESPONSE raw userBytes: 0x\(String(format: "%08X", response.userBytes))")
-        print("  Parsed: SSS=\(sss) (0x\(String(format: "%02X", sss))), sessionID=\(sessID) (0x\(String(format: "%02X", sessID))), error=\(error)")
+        logger.trace("openSession RESPONSE raw userBytes: 0x\(String(format: "%08X", response.userBytes))")
+        logger.trace("  Parsed: SSS=\(sss) (0x\(String(format: "%02X", sss))), sessionID=\(sessID) (0x\(String(format: "%02X", sessID))), error=\(error)")
 
         if error != 0 {
             throw AFPError.protocolError("ASP OpenSess failed: \(error)")
@@ -53,18 +55,18 @@ actor ASPClient {
         // Tell dispatcher our session ID so background handlers filter correctly
         await dispatcher.setSessionID(sessID)
 
-        print("ASP session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
+        logger.info("session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
 
         // Short delay to let server initialize
         // Background handlers automatically respond to AEP/Tickle/CloseSession during this time
-        print("ASP: Waiting briefly for server to initialize session...")
+        logger.debug("Waiting briefly for server to initialize session...")
         try await Task.sleep(nanoseconds: 500_000_000) // 500ms
-        print("ASP: Session ready, sending commands")
+        logger.debug("Session ready, sending commands")
     }
 
     func sendTickle() async throws {
         let userBytes = ASPConstants.tickleUserBytes(sessionID: sessionID)
-        print("ASP sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
+        logger.trace("sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
         // Tickle is ALO (at-least-once), not XO - use exactlyOnce: false
         // Don't wait for response - just send
         _ = try await atpClient.sendRequestWithoutWait(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
@@ -88,12 +90,12 @@ actor ASPClient {
         }
         let seq = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
-        print("ASP sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
-        print("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPConstants.functionCommand), sess=\(sessionID), seq=\(seq))")
-        print("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))\(commandBlock.count > 20 ? "..." : "")")
+        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
+        logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPConstants.functionCommand), sess=\(sessionID), seq=\(seq))")
+        logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))\(commandBlock.count > 20 ? "..." : "")")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
-        print("ASP command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
+        logger.debug("command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -190,7 +192,7 @@ private extension ASPClient {
                 let chunk = writeData.subdata(in: offset..<end)
                 offset = end
 
-                print("ASP Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(offset))")
+                logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(offset))")
 
                 try await atpClient.sendResponse(
                     destination: request.destination,
@@ -204,7 +206,7 @@ private extension ASPClient {
             // Check for final response (non-blocking poll via dispatcher)
             // The response will be matched by our original transactionID
             if let response = await dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 0.05) {
-                print("ASP Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
+                logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
                 return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
             }
 

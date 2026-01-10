@@ -23,13 +23,16 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
         .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
+        .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
         .package(path: "/Users/eric/Sources/swift-binary-parsing"),
     ],
     targets: [
         // Shared AFP Protocol definitions
         .target(
             name: "Shared",
-            dependencies: [],
+            dependencies: [
+                .product(name: "Logging", package: "swift-log"),
+            ],
             path: "Shared",
             exclude: ["AppleTalkCore"]
         ),
@@ -37,13 +40,21 @@ let package = Package(
         // AFP Protocol implementation
         .target(
             name: "AFPProtocol",
-            dependencies: ["Shared", "Utilities", "AppleTalkCore"],
+            dependencies: [
+                "Shared",
+                "Utilities",
+                "AppleTalkCore",
+                .product(name: "Logging", package: "swift-log"),
+            ],
             path: "ClassicShareFS/Protocol"
         ),
 
         .target(
             name: "AppleTalkCore",
-            dependencies: ["Utilities"],
+            dependencies: [
+                "Utilities",
+                .product(name: "Logging", package: "swift-log"),
+            ],
             path: "Shared/AppleTalkCore",
             linkerSettings: [
                 .linkedLibrary("pcap")
@@ -72,6 +83,7 @@ let package = Package(
                 "Shared",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "LineNoise", package: "linenoise-swift"),
+                .product(name: "Logging", package: "swift-log"),
             ],
             path: "Sources/ClassicShareCLI"
         ),

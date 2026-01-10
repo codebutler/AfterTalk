@@ -5,18 +5,20 @@
 
 import Foundation
 import os.log
+import Logging
 
 // MARK: - Debug Network Traffic
 
 /// Global flag to enable network traffic hex dumps to stdout
 /// Using nonisolated(unsafe) since this is set once at startup before any concurrent access
+@available(*, deprecated, message: "Use swift-log Logger with .trace level instead")
 public nonisolated(unsafe) var debugNetworkTraffic = false
+
+private let hexDumpLogger = Logging.Logger(label: "com.classicshare.hexdump")
 
 /// Print hex dump to stdout if debug mode is enabled
 public func debugHexDump(_ label: String, _ data: Data) {
-    guard debugNetworkTraffic else { return }
-    print("[\(label)] \(data.count) bytes:")
-    print(data.hexDump(bytesPerLine: 16, maxLines: 50))
+    hexDumpLogger.trace("[\(label)] \(data.count) bytes:\n\(data.hexDump(bytesPerLine: 16, maxLines: 50))")
 }
 
 /// Logging subsystems
@@ -38,8 +40,8 @@ public enum LogCategory {
 }
 
 /// Create a logger for a specific subsystem and category
-public func makeLogger(subsystem: String = LogSubsystem.fs, category: String) -> Logger {
-    return Logger(subsystem: subsystem, category: category)
+public func makeLogger(subsystem: String = LogSubsystem.fs, category: String) -> os.Logger {
+    return os.Logger(subsystem: subsystem, category: category)
 }
 
 // MARK: - Data Logging Extension

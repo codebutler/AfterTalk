@@ -1,5 +1,6 @@
 import Foundation
 import AppleTalkCore
+import Logging
 
 /// Parsed incoming packet with optional ATP header
 public struct IncomingPacket: Sendable {
@@ -27,6 +28,7 @@ public struct WriteContinueRequest: Sendable {
 
 /// Central packet dispatcher that owns the read loop and dispatches to handlers
 public actor AppleTalkPacketDispatcher {
+    private let logger = Logger(label: "com.classicshare.dispatch")
     private let io: AppleTalkDatagramIO
     public let sourceSocket: UInt8
     public private(set) var localNode: UInt8 = 0
@@ -70,7 +72,7 @@ public actor AppleTalkPacketDispatcher {
         guard !isRunning else { return }
         isRunning = true
         readTask = Task { await runLoop() }
-        print("PacketDispatcher: started")
+        logger.info("PacketDispatcher started")
     }
 
     public func stop() {
@@ -83,7 +85,7 @@ public actor AppleTalkPacketDispatcher {
         }
         responseWaiters.removeAll()
         writeContinueQueue.removeAll()
-        print("PacketDispatcher: stopped")
+        logger.info("PacketDispatcher stopped")
     }
 
     /// Send a DDP packet
@@ -167,7 +169,7 @@ public actor AppleTalkPacketDispatcher {
                 }
             } catch {
                 if !Task.isCancelled {
-                    print("PacketDispatcher: read error: \(error)")
+                    logger.warning("read error: \(error)")
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
             }
@@ -185,11 +187,11 @@ public actor AppleTalkPacketDispatcher {
 
         // Log the packet
         let ddpTypeName = DDPHelper.protocolTypeName(datagram.protocolType)
-        print("RX: DDP type=\(datagram.protocolType)(\(ddpTypeName)) src=\(datagram.sourceNode):\(datagram.sourceSocket) dst=\(datagram.destinationNode):\(datagram.destinationSocket) len=\(datagram.payload.count)")
+        logger.debug("RX: DDP type=\(datagram.protocolType)(\(ddpTypeName)) src=\(datagram.sourceNode):\(datagram.sourceSocket) dst=\(datagram.destinationNode):\(datagram.destinationSocket) len=\(datagram.payload.count)")
 
         if let header = atpHeader {
             let ctrlType = DDPHelper.atpControlName(header.control)
-            print("  ATP: ctrl=0x\(String(format: "%02X", header.control))(\(ctrlType)) TID=0x\(String(format: "%04X", header.transactionID)) ub=0x\(String(format: "%08X", header.userBytes))")
+            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", header.control))(\(ctrlType)) TID=0x\(String(format: "%04X", header.transactionID)) ub=0x\(String(format: "%08X", header.userBytes))")
         }
 
         // Try background handlers first
@@ -203,12 +205,12 @@ public actor AppleTalkPacketDispatcher {
         if let header = atpHeader,
            (header.control & ATPConstants.controlMask) == ATPConstants.responseControl {
             if let continuation = responseWaiters.removeValue(forKey: header.transactionID) {
-                print("  -> Matched response waiter for TID 0x\(String(format: "%04X", header.transactionID))")
+                logger.trace("  -> Matched response waiter for TID 0x\(String(format: "%04X", header.transactionID))")
                 let response = ATPResponse(userBytes: header.userBytes, payload: header.payload)
                 continuation.resume(returning: response)
                 return
             } else {
-                print("  -> TID not in waiters, caching response")
+                logger.trace("  -> TID not in waiters, caching response")
                 if earlyResponses.count > 64 {
                     earlyResponses.removeAll()
                 }
@@ -252,7 +254,7 @@ public actor AppleTalkPacketDispatcher {
                     writeContinueQueue[key] = [request]
                 }
 
-                print("  -> Queued WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(bufferSize)")
+                logger.trace("  -> Queued WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(bufferSize)")
                 return
             }
         }
@@ -262,7 +264,7 @@ public actor AppleTalkPacketDispatcher {
             if let header = atpHeader {
                 let function = UInt8(header.userBytes >> 24)
                 let aspFuncName = DDPHelper.aspFunctionName(function)
-                print("  ASP: func=\(function)(\(aspFuncName)) - not handled")
+                logger.trace("  ASP: func=\(function)(\(aspFuncName)) - not handled")
             }
         }
     }

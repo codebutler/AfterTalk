@@ -13,6 +13,7 @@ public enum AFPError: Error, LocalizedError {
     case protocolError(String)
     case unsupportedVersion(String)
     case unsupportedUAM(String)
+    case authenticationFailed(String)
 
     // AFP result codes (from server)
     case afpError(code: Int32, payload: Data = Data())
@@ -34,6 +35,8 @@ public enum AFPError: Error, LocalizedError {
             return "Unsupported AFP version: \(version)"
         case .unsupportedUAM(let uam):
             return "Unsupported authentication method: \(uam)"
+        case .authenticationFailed(let message):
+            return "Authentication failed: \(message)"
         case .afpError(let code, _):
             return "AFP error \(code): \(AFPResultCode(rawValue: code)?.description ?? "Unknown")"
         }

@@ -1,5 +1,8 @@
 import Foundation
 import Darwin
+import Logging
+
+private let logger = Logger(label: "com.classicshare.local")
 
 public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     private var device: BPFDevice?
@@ -62,24 +65,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     public func readDDP() async throws -> AppleTalkDatagram? {
         if let pcap = receivePcap {
             if let packet = try pcap.readPacket() {
-                if debugAppleTalkTraffic {
-                    print("AppleTalk: received frame (\(packet.count) bytes)")
-                }
+                logger.trace("received frame (\(packet.count) bytes)")
                 if let sourceMac, isSelfFrame(packet, mac: sourceMac) {
-                    if debugAppleTalkTraffic {
-                        print("AppleTalk: skipping self-sent frame")
-                    }
+                    logger.trace("skipping self-sent frame")
                     return nil
                 }
                 if let parsed = EtherTalkFramer.parse(packet) {
-                    if debugAppleTalkTraffic {
-                        let kind = parsed.isAppleTalk ? "AppleTalk" : "AARP"
-                        print("AppleTalk: parsed \(kind) frame")
-                    }
+                    let kind = parsed.isAppleTalk ? "AppleTalk" : "AARP"
+                    logger.trace("parsed \(kind) frame")
                     if parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) {
-                        if debugAppleTalkTraffic {
-                            print("AppleTalk: DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
-                        }
+                        logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
                         return AppleTalkDatagram(
                             sourceNet: ddp.source.network,
                             sourceNode: ddp.source.node,
@@ -94,7 +89,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                     if !parsed.isAppleTalk, let message = AARPHelper.parse(parsed.payload), let device {
                         handleAARP(message, device: device)
                     }
-                } else if debugAppleTalkTraffic {
+                } else {
                     logSNAPSearch(in: packet)
                 }
             }
@@ -106,18 +101,12 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         }
         let packets = try readDevice.readPackets()
         for packet in packets {
-            if debugAppleTalkTraffic {
-                print("AppleTalk: received frame (\(packet.data.count) bytes)")
-            }
+            logger.trace("received frame (\(packet.data.count) bytes)")
             if let parsed = EtherTalkFramer.parse(packet.data) {
-                if debugAppleTalkTraffic {
-                    let kind = parsed.isAppleTalk ? "AppleTalk" : "AARP"
-                    print("AppleTalk: parsed \(kind) frame")
-                }
+                let kind = parsed.isAppleTalk ? "AppleTalk" : "AARP"
+                logger.trace("parsed \(kind) frame")
                 if parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) {
-                    if debugAppleTalkTraffic {
-                        print("AppleTalk: DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
-                    }
+                    logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
                     return AppleTalkDatagram(
                         sourceNet: ddp.source.network,
                         sourceNode: ddp.source.node,
@@ -210,13 +199,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                 let start = max(0, index - 8)
                 let end = min(bytes.count, index + 16)
                 let slice = bytes[start..<end].map { String(format: "%02x", $0) }.joined(separator: " ")
-                print("AppleTalk: SNAP candidate at \(index) bytes: \(slice)")
+                logger.trace("SNAP candidate at \(index) bytes: \(slice)")
                 return
             }
         }
         let maxDump = min(bytes.count, 64)
         let head = bytes.prefix(maxDump).map { String(format: "%02x", $0) }.joined(separator: " ")
-        print("AppleTalk: no SNAP header found in frame; head=\(head)")
+        logger.trace("no SNAP header found in frame; head=\(head)")
     }
 
     private func isSelfFrame(_ data: Data, mac: MacAddress) -> Bool {

@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import LineNoise
+import Logging
 import AFPProtocol
 import Shared
 import Utilities
@@ -92,10 +93,12 @@ struct AFPCommand: AsyncParsableCommand {
     }
 
     func run() async throws {
-        // Enable debug logging if requested
-        if debug {
-            debugNetworkTraffic = true
-            debugAppleTalkTraffic = true
+        // Configure logging level based on --debug flag
+        let logLevel: Logger.Level = debug ? .trace : .warning
+        LoggingSystem.bootstrap { label in
+            var handler = StreamLogHandler.standardError(label: label)
+            handler.logLevel = logLevel
+            return handler
         }
 
         let transportMode = transport.lowercased()
@@ -664,7 +667,7 @@ enum ErrorHelpers {
                 ]
                 return recoverableCodes.contains(code)
 
-            case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM:
+            case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM, .authenticationFailed:
                 // These are unrecoverable - session is broken
                 return false
             }

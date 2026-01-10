@@ -1,5 +1,6 @@
 import Foundation
 import AppleTalkCore
+import Logging
 
 public struct ATPResponse: Sendable {
     public let userBytes: UInt32
@@ -7,6 +8,7 @@ public struct ATPResponse: Sendable {
 }
 
 actor ATPClient {
+    private let logger = Logger(label: "com.classicshare.atp")
     private let dispatcher: AppleTalkPacketDispatcher
     private let sourceSocket: UInt8
     private var nextTransactionID: UInt16
@@ -38,10 +40,10 @@ actor ATPClient {
         // Retry loop with exponential backoff
         let retryInterval = timeoutSeconds / Double(retries + 1)
         for attempt in 0...retries {
-            print("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
-            print("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
+            logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
+            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
             if (ctrl & ATPConstants.endOfMessageBit) == 0 {
-                print("  ATP: WARNING request missing EOM bit")
+                logger.warning("  ATP: request missing EOM bit")
             }
 
             try await dispatcher.sendDDP(
@@ -72,7 +74,7 @@ actor ATPClient {
         exactlyOnce: Bool = true
     ) async throws -> UInt16 {
         let transactionID = nextTransaction()
-        print("ATP: sending TID=0x\(String(transactionID, radix: 16)) to \(destination.node).\(destination.socket)")
+        logger.debug("ATP: sending TID=0x\(String(transactionID, radix: 16)) to \(destination.node).\(destination.socket)")
 
         let packet = buildRequestPacket(
             transactionID: transactionID,
@@ -132,7 +134,7 @@ actor ATPClient {
             transactionID: transactionID,
             userBytes: 0
         )
-        print("TX: TRel TID=0x\(String(format: "%04X", transactionID)) to \(destination.node):\(destination.socket)")
+        logger.trace("TX: TRel TID=0x\(String(format: "%04X", transactionID)) to \(destination.node):\(destination.socket)")
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,

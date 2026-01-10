@@ -7,12 +7,12 @@
 import BinaryParsing
 import Foundation
 import Utilities
-import os.log
+import Logging
 import AppleTalkCore
 
 /// AFP client for connecting to vintage Mac file servers
 public actor AFPClient {
-    private let logger = Logger(subsystem: "com.classicshare.fs", category: "AFP")
+    private let logger = Logger(label: "com.classicshare.afp")
 
     private let transport: AFPTransport
     private let transportKind: TransportKind
@@ -93,7 +93,7 @@ public actor AFPClient {
             } else {
                 throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
             }
-            print("AFP: Negotiated version \(negotiatedVersion.rawValue)")
+            logger.info("Negotiated version \(negotiatedVersion.rawValue)")
         }
 
         // Step 3: Reconnect and open the DSI session
@@ -168,20 +168,70 @@ public actor AFPClient {
     }
 
     /// Login with username and password
+    /// Tries all supported authentication methods until one succeeds
     public func login(username: String, password: String) async throws {
         // Determine best available UAM (use actual name from server for exact match)
         let uams = serverInfo?.uamList ?? []
 
-        // Try Cleartxt first for debugging (simpler protocol, single round-trip)
+        // Build list of available methods to try (in order of preference)
+        var methods: [(name: String, uam: String, login: () async throws -> Void)] = []
+
         if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-            print("AFP: Using Cleartxt Passwrd authentication")
-            try await loginCleartext(username: username, password: password, uamName: uamName)
-        } else if let uamName = getMatchingUAM("Randnum Exchange") {
-            print("AFP: Using Randnum Exchange authentication")
-            try await loginRandNum(username: username, password: password, uamName: uamName)
-        } else {
+            methods.append((
+                name: "Cleartxt Passwrd",
+                uam: uamName,
+                login: { [self] in try await loginCleartext(username: username, password: password, uamName: uamName) }
+            ))
+        }
+        if let uamName = getMatchingUAM("Randnum Exchange") {
+            methods.append((
+                name: "Randnum Exchange",
+                uam: uamName,
+                login: { [self] in try await loginRandNum(username: username, password: password, uamName: uamName) }
+            ))
+        }
+        if let uamName = getMatchingUAM("2-Way Randnum exchange") {
+            methods.append((
+                name: "2-Way Randnum exchange",
+                uam: uamName,
+                login: { [self] in try await loginTwoWayRandNum(username: username, password: password, uamName: uamName) }
+            ))
+        }
+
+        guard !methods.isEmpty else {
             throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
         }
+
+        // Try each method until one succeeds
+        var lastError: Error?
+        for method in methods {
+            logger.debug("Trying \(method.name) authentication...")
+            do {
+                try await method.login()
+                logger.info("\(method.name) authentication succeeded")
+                return
+            } catch {
+                logger.debug("\(method.name) failed: \(error)")
+                lastError = error
+
+                // Some errors should not be retried (access denied, bad password, etc.)
+                if let afpError = error as? AFPError {
+                    if case .afpError(let code, _) = afpError {
+                        switch AFPResultCode(rawValue: code) {
+                        case .accessDenied, .userNotAuth:
+                            // These indicate wrong credentials, don't try other methods
+                            throw error
+                        default:
+                            break
+                        }
+                    }
+                }
+                // Continue to next method
+            }
+        }
+
+        // All methods failed
+        throw lastError ?? AFPError.unsupportedUAM("All authentication methods failed. Server UAMs: \(uams)")
     }
 
     /// Login with cleartext password (for very old servers)
@@ -252,7 +302,7 @@ public actor AFPClient {
         var lastError: AFPError?
         for (label, build) in variants {
             let cmd = build()
-            print("AFP: Login command (\(label)) (\(cmd.count) bytes): \(cmd.hexDump)")
+            logger.trace("Login command (\(label)) (\(cmd.count) bytes): \(cmd.hexDump)")
             do {
                 _ = try await transport.sendAFPCommand(cmd)
                 lastError = nil
@@ -262,9 +312,9 @@ public actor AFPClient {
                 if shouldRetry(error, allowBadVers: allowBadVersRetry) {
                     if case .afpError(let code, _) = error,
                        code == AFPResultCode.badVersNum.rawValue {
-                        print("AFP: Login rejected (BadVersNum), trying next format")
+                        logger.debug("Login rejected (BadVersNum), trying next format")
                     } else {
-                        print("AFP: Login timeout, trying next format")
+                        logger.debug("Login timeout, trying next format")
                     }
                     continue
                 }
@@ -324,6 +374,84 @@ public actor AFPClient {
 
         isLoggedIn = true
         logger.info("Logged in as '\(username)' (Randnum Exchange)")
+    }
+
+    /// Login with 2-Way Randnum Exchange (mutual authentication)
+    private func loginTwoWayRandNum(username: String, password: String, uamName: String) async throws {
+        logger.debug("Attempting 2-Way Randnum Exchange login for '\(username)' with UAM '\(uamName)'")
+
+        // Create session with our random challenge
+        let session = RandNumAuth.TwoWaySession()
+
+        // Stage 1: Send username, get server's challenge
+        let stage1Cmd = AFPCommandBuilder.loginTwoWayRandNumStage1(
+            afpVersion: negotiatedVersion.rawValue,
+            uamName: uamName,
+            username: username
+        )
+
+        let challengeData: Data
+        do {
+            challengeData = try await transport.sendAFPCommand(stage1Cmd)
+        } catch let error as AFPError {
+            if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 8 {
+                challengeData = payload
+            } else {
+                throw error
+            }
+        }
+
+        // Response format: ID (2 bytes) + Server challenge (8 bytes)
+        guard challengeData.count >= 10 else {
+            throw AFPError.protocolError("Invalid 2-Way Randnum challenge (got \(challengeData.count) bytes, need 10)")
+        }
+
+        let contID = UInt16(challengeData[0]) << 8 | UInt16(challengeData[1])
+        let serverChallenge = Data(challengeData[2..<10])
+        logger.debug("Got 2-Way server challenge: \(serverChallenge.map { String(format: "%02x", $0) }.joined())")
+
+        // Stage 2: Encrypt server's challenge + send our challenge
+        let encryptedServerChallenge = try RandNumAuth.encryptChallenge(
+            challenge: serverChallenge,
+            password: password
+        )
+
+        let stage2Cmd = AFPCommandBuilder.loginTwoWayRandNumStage2(
+            encryptedServerChallenge: encryptedServerChallenge,
+            clientChallenge: session.clientChallenge,
+            contID: contID
+        )
+
+        let serverResponse: Data
+        do {
+            serverResponse = try await transport.sendAFPCommand(stage2Cmd)
+        } catch let error as AFPError {
+            // Check if this is a success with response payload
+            if error.isAuthContinue, let payload = error.responsePayload {
+                serverResponse = payload
+            } else {
+                throw error
+            }
+        }
+
+        // Verify server's response (server should have encrypted our challenge)
+        guard serverResponse.count >= 8 else {
+            throw AFPError.protocolError("Invalid 2-Way Randnum server response (got \(serverResponse.count) bytes, need 8)")
+        }
+
+        let encryptedClientChallenge = Data(serverResponse.prefix(8))
+        let verified = try RandNumAuth.verifyTwoWayResponse(
+            serverResponse: encryptedClientChallenge,
+            password: password,
+            session: session
+        )
+
+        guard verified else {
+            throw AFPError.authenticationFailed("Server failed mutual authentication")
+        }
+
+        isLoggedIn = true
+        logger.info("Logged in as '\(username)' (2-Way Randnum Exchange)")
     }
 
     // MARK: - Volume Operations
