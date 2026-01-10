@@ -34,6 +34,7 @@ public actor AppleTalkPacketDispatcher {
 
     private var backgroundHandlers: [any BackgroundPacketHandler] = []
     private var responseWaiters: [UInt16: CheckedContinuation<ATPResponse?, Never>] = [:]
+    private var earlyResponses: [UInt16: ATPResponse] = [:]
 
     // For Write flow: pending WriteContinue requests keyed by (sessionID, sequence)
     private var writeContinueQueue: [UInt32: [WriteContinueRequest]] = [:]
@@ -97,7 +98,10 @@ public actor AppleTalkPacketDispatcher {
 
     /// Wait for ATP response matching transaction ID
     public func waitForResponse(transactionID: UInt16, timeoutSeconds: Double) async -> ATPResponse? {
-        await withCheckedContinuation { continuation in
+        if let response = earlyResponses.removeValue(forKey: transactionID) {
+            return response
+        }
+        return await withCheckedContinuation { continuation in
             responseWaiters[transactionID] = continuation
 
             // Set up timeout in a detached task to avoid actor isolation issues
@@ -194,7 +198,11 @@ public actor AppleTalkPacketDispatcher {
                 continuation.resume(returning: response)
                 return
             } else {
-                print("  -> TID not in waiters, ignoring response")
+                print("  -> TID not in waiters, caching response")
+                if earlyResponses.count > 64 {
+                    earlyResponses.removeAll()
+                }
+                earlyResponses[header.transactionID] = ATPResponse(userBytes: header.userBytes, payload: header.payload)
             }
         }
 

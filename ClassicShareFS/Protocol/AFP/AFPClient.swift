@@ -15,6 +15,7 @@ public actor AFPClient {
     private let logger = Logger(subsystem: "com.classicshare.fs", category: "AFP")
 
     private let transport: AFPTransport
+    private let transportKind: TransportKind
     private var isLoggedIn = false
     private var negotiatedVersion: AFPVersion = .afp22
     private var serverInfo: AFPServerInfo?
@@ -33,18 +34,33 @@ public actor AFPClient {
         let accessMode: ForkAccessMode
     }
 
+    private enum TransportKind {
+        case dsi
+        case appleTalk
+        case unknown
+    }
+
     // MARK: - Initialization
 
     public init(host: String, port: UInt16 = 548) {
         self.transport = DSITransport(host: host, port: port)
+        self.transportKind = .dsi
     }
 
     public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
         self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
+        self.transportKind = .appleTalk
     }
 
     init(transport: AFPTransport) {
         self.transport = transport
+        if transport is AppleTalkTransport {
+            self.transportKind = .appleTalk
+        } else if transport is DSITransport {
+            self.transportKind = .dsi
+        } else {
+            self.transportKind = .unknown
+        }
     }
 
     // MARK: - Connection
@@ -77,6 +93,7 @@ public actor AFPClient {
             } else {
                 throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
             }
+            print("AFP: Negotiated version \(negotiatedVersion.rawValue)")
         }
 
         // Step 3: Reconnect and open the DSI session
@@ -171,13 +188,92 @@ public actor AFPClient {
     private func loginCleartext(username: String, password: String, uamName: String) async throws {
         logger.debug("Attempting cleartext login for '\(username)' with UAM '\(uamName)'")
 
-        let loginCmd = AFPCommandBuilder.loginCleartext(
-            afpVersion: negotiatedVersion.rawValue,
-            uamName: uamName,
-            username: username,
-            password: password
-        )
-        _ = try await transport.sendAFPCommand(loginCmd)
+        func shouldRetry(_ error: AFPError, allowBadVers: Bool) -> Bool {
+            if case .protocolError(let message) = error,
+               message.contains("ATP response timeout") {
+                return true
+            }
+            if allowBadVers,
+               case .afpError(let code, _) = error,
+               code == AFPResultCode.badVersNum.rawValue {
+                return true
+            }
+            return false
+        }
+
+        let allowBadVersRetry = (transportKind != .dsi)
+        let versionString = negotiatedVersion.rawValue
+        let variants: [(String, () -> Data)] = (transportKind == .appleTalk)
+            ? [
+                ("flags byte", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password,
+                    padAfterCommand: true
+                ) }),
+                ("no flags", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password
+                ) }),
+                ("id field", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password,
+                    includeID: true
+                ) })
+            ]
+            : [
+                ("no flags", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password
+                ) }),
+                ("flags byte", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password,
+                    padAfterCommand: true
+                ) }),
+                ("id field", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password,
+                    includeID: true
+                ) })
+            ]
+
+        var lastError: AFPError?
+        for (label, build) in variants {
+            let cmd = build()
+            print("AFP: Login command (\(label)) (\(cmd.count) bytes): \(cmd.hexDump)")
+            do {
+                _ = try await transport.sendAFPCommand(cmd)
+                lastError = nil
+                break
+            } catch let error as AFPError {
+                lastError = error
+                if shouldRetry(error, allowBadVers: allowBadVersRetry) {
+                    if case .afpError(let code, _) = error,
+                       code == AFPResultCode.badVersNum.rawValue {
+                        print("AFP: Login rejected (BadVersNum), trying next format")
+                    } else {
+                        print("AFP: Login timeout, trying next format")
+                    }
+                    continue
+                }
+                throw error
+            }
+        }
+        if let lastError {
+            throw lastError
+        }
 
         isLoggedIn = true
         logger.info("Logged in as '\(username)' (cleartext)")

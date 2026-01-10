@@ -166,9 +166,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let endpoint = Endpoint(address: networkToHostLong(addr.sin_addr.s_addr), port: networkToHostShort(addr.sin_port))
         let packet = Data(buffer.prefix(bytesRead))
         print("UDP RX: \(bytesRead) bytes from \(formatIPAddress(endpoint.address)):\(endpoint.port)")
-        // Skip our own broadcast packets
-        if endpoint.address == networkToHostLong(boundAddress) ||
-           (boundAddress == in_addr_t(INADDR_ANY) && isLocalAddress(endpoint.address)) {
+        // Skip packets sent from the bound address (avoid loopback)
+        if boundAddress != in_addr_t(INADDR_ANY),
+           endpoint.address == networkToHostLong(boundAddress) {
             print("UDP: filtering own packet (boundAddr=\(formatIPAddress(networkToHostLong(boundAddress))))")
             return nil
         }
@@ -290,9 +290,17 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let srcNode = packet[rhaOffset + 1]
         let lapType = packet[rhaOffset + 2]
 
+        // If we are bound to INADDR_ANY, only drop packets that clearly originated from us
+        if boundAddress == in_addr_t(INADDR_ANY),
+           isLocalAddress(endpoint.address),
+           srcNode == localAddress.node {
+            print("UDP: filtering own packet (srcNode=\(srcNode))")
+            return nil
+        }
+
         let rhaSize = UInt16(packet[rhaOffset + 3]) << 8 | UInt16(packet[rhaOffset + 4])
         let ddpStart = rhaOffset + 5
-        let ddpEnd = min(packet.count, ddpStart + Int(rhaSize == 0 ? UInt16(packet.count - ddpStart) : rhaSize))
+        let ddpEnd = min(packet.count, ddpStart + Int(rhaSize))
 
         if debugAppleTalkTraffic {
             print("        RHA: destNode=\(destNode) srcNode=\(srcNode) lapType=\(lapType) size=\(rhaSize)")

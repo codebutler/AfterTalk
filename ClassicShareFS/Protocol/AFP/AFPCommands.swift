@@ -215,9 +215,17 @@ extension AFPCommandBuilder {
     static func loginCleartext(afpVersion: String = "AFP2.2",
                                 uamName: String = "Cleartxt Passwrd",
                                 username: String,
-                                password: String) -> Data {
-        var cmd = AFPCommandBuilder(commandRaw: .login)
+                                password: String,
+                                padAfterCommand: Bool = false,
+                                includeID: Bool = false,
+                                idNumber: UInt16 = 0) -> Data {
+        var cmd = padAfterCommand
+            ? AFPCommandBuilder(command: .login)
+            : AFPCommandBuilder(commandRaw: .login)
         cmd.writePascalString(afpVersion)
+        if includeID {
+            cmd.writeUInt16(idNumber)
+        }
         cmd.writePascalString(uamName)
         cmd.writePascalString(username)
         cmd.padToEven()

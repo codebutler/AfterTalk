@@ -276,7 +276,6 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 	unsigned char destSocket, srcSocket, ddpType, atpControl;
 	unsigned char lapType;
 	unsigned short rhaLen, ddpLen;
-	unsigned short actualLen;
 
 	if (packet[1] == kProtData && packet[0] == 0 && ctx->recvbuf != NULL && len < 1024) {
 		/* Extract key fields for logging */
@@ -323,10 +322,8 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
-		/* Skip header (4) + RHA (5) + DDP length field (2) = 11 */
-		ctx->recvoff = kHeaderLen + 5 + 2;
-		actualLen = (unsigned short)(len - ctx->recvoff);
-
+		/* Skip header (kHeaderLen=4) + RHA (5) = 9; leave DDP length word intact */
+		ctx->recvoff = kHeaderLen + 5;
 		if (ctx->mppvars != NULL) {
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
 			GetSetMyPointer((Ptr)ctx, 1);
