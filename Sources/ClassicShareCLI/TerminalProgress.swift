@@ -13,6 +13,7 @@ enum TerminalProgress {
     static let iconFolderOpen = "\u{f07c}"  //
     static let iconFile = "\u{f15b}"        //
     static let iconDownload = "\u{f019}"    //
+    static let iconUpload = "\u{f093}"      //
     static let iconCheck = "\u{f00c}"       //
     static let iconCross = "\u{f00d}"       //
     static let iconWarning = "\u{f071}"     //
@@ -150,6 +151,74 @@ enum TerminalProgress {
 
     /// Show file download complete
     static func showFileComplete(
+        name: String,
+        typeCreator: String?,
+        dataSize: Int64,
+        rsrcSize: Int64
+    ) {
+        let maxNameLen = 35
+        let displayName: String
+        if name.count > maxNameLen {
+            displayName = "…" + String(name.suffix(maxNameLen - 1))
+        } else {
+            displayName = name
+        }
+
+        var info = "[\(formatSize(dataSize))"
+        if rsrcSize > 0 {
+            info += " +\(formatSize(rsrcSize)) rsrc"
+        }
+        info += "]"
+
+        let typeInfo = typeCreator.map { " \(colorDim)(\($0))\(colorReset)" } ?? ""
+
+        let line = "\(colorGreen)\(iconCheck)\(colorReset) \(displayName)\(typeInfo) \(colorDim)\(info)\(colorReset)"
+        printLine(line)
+    }
+
+    // MARK: - File Upload Progress
+
+    /// Show file upload progress (single line, updates in place)
+    static func showUploadProgress(
+        name: String,
+        current: Int64,
+        total: Int64,
+        isResourceFork: Bool = false
+    ) {
+        let sizeInfo = "\(formatSize(current))/\(formatSize(total))"
+        let pct = percentage(current, of: total)
+        let bar = progressBar(current: current, total: total)
+
+        // Truncate name if too long (keep last 30 chars with ellipsis)
+        let maxNameLen = 30
+        let displayName: String
+        if name.count > maxNameLen {
+            displayName = "…" + String(name.suffix(maxNameLen - 1))
+        } else {
+            displayName = name
+        }
+
+        let forkIndicator = isResourceFork ? " \(colorDim)(rsrc)\(colorReset)" : ""
+        let line = "\(colorMagenta)\(iconUpload)\(colorReset) \(displayName)\(forkIndicator) [\(colorMagenta)\(bar)\(colorReset)] \(pct) \(colorDim)\(sizeInfo)\(colorReset)"
+        printProgress(line)
+    }
+
+    /// Show file upload starting (for small files without progress)
+    static func showUploadStart(name: String) {
+        let maxNameLen = 40
+        let displayName: String
+        if name.count > maxNameLen {
+            displayName = "…" + String(name.suffix(maxNameLen - 1))
+        } else {
+            displayName = name
+        }
+
+        let line = "\(colorMagenta)\(iconUpload)\(colorReset) \(displayName) \(colorDim)...\(colorReset)"
+        printProgress(line)
+    }
+
+    /// Show file upload complete
+    static func showUploadComplete(
         name: String,
         typeCreator: String?,
         dataSize: Int64,

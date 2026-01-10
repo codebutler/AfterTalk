@@ -500,6 +500,114 @@ final class CLIState: @unchecked Sendable {
         try await client.flushFork(forkRef)
     }
 
+    /// Upload progress callback: (currentBytes, totalBytes, isResourceFork)
+    typealias UploadProgressCallback = (Int64, Int64, Bool) -> Void
+
+    /// Upload file with progress reporting
+    func uploadFileWithProgress(
+        _ localPath: String,
+        remoteName: String,
+        data: Data,
+        resourceFork: Data,
+        finderInfo: FinderInfo?,
+        progress: @escaping UploadProgressCallback
+    ) async throws {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        // Create the file
+        try await client.createFile(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            name: remoteName
+        )
+
+        let totalSize = Int64(data.count + resourceFork.count)
+
+        // Upload data fork with progress
+        if !data.isEmpty {
+            try await uploadForkWithProgress(
+                volumeID: volID,
+                path: remoteName,
+                resourceFork: false,
+                data: data,
+                progress: { current, total in
+                    progress(current, totalSize, false)
+                }
+            )
+        }
+
+        // Upload resource fork with progress
+        if !resourceFork.isEmpty {
+            try await uploadForkWithProgress(
+                volumeID: volID,
+                path: remoteName,
+                resourceFork: true,
+                data: resourceFork,
+                progress: { current, total in
+                    // Add data fork size to show combined progress
+                    progress(Int64(data.count) + current, totalSize, true)
+                }
+            )
+        }
+
+        // Set FinderInfo if available
+        if let info = finderInfo {
+            try await client.setFileDirParams(
+                volumeID: volID,
+                directoryID: currentDirectoryID,
+                path: remoteName,
+                finderInfo: info
+            )
+        }
+    }
+
+    private func uploadForkWithProgress(
+        volumeID: UInt16,
+        path: String,
+        resourceFork: Bool,
+        data: Data,
+        progress: (Int64, Int64) -> Void
+    ) async throws {
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: resourceFork,
+            accessMode: .write
+        )
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        // Write data in chunks
+        var offset: Int32 = 0
+        let chunkSize = 512
+
+        let total = Int64(data.count)
+
+        while offset < Int32(data.count) {
+            let end = min(Int(offset) + chunkSize, data.count)
+            let chunk = data.subdata(in: Int(offset)..<end)
+
+            _ = try await client.write(
+                forkRefNum: forkRef,
+                offset: offset,
+                data: chunk
+            )
+
+            offset += Int32(chunk.count)
+            progress(Int64(offset), total)
+        }
+
+        // Flush
+        try await client.flushFork(forkRef)
+    }
+
     func deleteFile(_ path: String) async throws {
         guard let volID = volumeID else {
             throw CLIError.noVolumeOpen

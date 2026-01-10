@@ -441,8 +441,6 @@ enum CLICommands {
             throw CLIError.fileNotFound(localPath)
         }
 
-        print("Uploading: \(localPath)")
-
         // Read data fork
         let data = try Data(contentsOf: url)
 
@@ -466,21 +464,57 @@ enum CLICommands {
             finderInfo = info
         }
 
-        try await state.uploadFile(
-            localPath,
-            remoteName: targetName,
-            data: data,
-            resourceFork: resourceFork,
-            finderInfo: finderInfo
-        )
+        // Check if we should show progress (interactive mode + large file)
+        let totalSize = Int64(data.count + resourceFork.count)
+        let isInteractive = isatty(STDOUT_FILENO) != 0
+        let showProgress = isInteractive && totalSize >= TerminalProgress.progressBarThreshold
 
-        let rsrcInfo = resourceFork.isEmpty ? "" : " +\(formatSize(Int64(resourceFork.count))) rsrc"
-        if let info = finderInfo {
-            let typeStr = info.fileType.stringValue
-            let creatorStr = info.creator.stringValue
-            print("Uploaded: \(targetName) (\(typeStr)/\(creatorStr)) [\(formatSize(Int64(data.count)))\(rsrcInfo)]")
+        if showProgress {
+            try await state.uploadFileWithProgress(
+                localPath,
+                remoteName: targetName,
+                data: data,
+                resourceFork: resourceFork,
+                finderInfo: finderInfo
+            ) { current, total, isResourceFork in
+                TerminalProgress.showUploadProgress(
+                    name: targetName,
+                    current: current,
+                    total: total,
+                    isResourceFork: isResourceFork
+                )
+            }
         } else {
-            print("Uploaded: \(targetName) [\(formatSize(Int64(data.count)))\(rsrcInfo)]")
+            if isInteractive {
+                TerminalProgress.showUploadStart(name: targetName)
+            } else {
+                print("Uploading: \(localPath)")
+            }
+            try await state.uploadFile(
+                localPath,
+                remoteName: targetName,
+                data: data,
+                resourceFork: resourceFork,
+                finderInfo: finderInfo
+            )
+        }
+
+        // Show completion
+        let typeCreator = finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
+        if isInteractive {
+            TerminalProgress.showUploadComplete(
+                name: targetName,
+                typeCreator: typeCreator,
+                dataSize: Int64(data.count),
+                rsrcSize: Int64(resourceFork.count)
+            )
+        } else {
+            let rsrcInfo = resourceFork.isEmpty ? "" : " +\(formatSize(Int64(resourceFork.count))) rsrc"
+            if let tc = typeCreator {
+                print("Uploaded: \(targetName) (\(tc)) [\(formatSize(Int64(data.count)))\(rsrcInfo)]")
+            } else {
+                print("Uploaded: \(targetName) [\(formatSize(Int64(data.count)))\(rsrcInfo)]")
+            }
         }
     }
 
