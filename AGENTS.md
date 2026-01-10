@@ -103,6 +103,13 @@ AVPN 0.4.9.1 (`avpn0.4.9.1/sources/`) provides a working reference:
 - `atlk.c` - ATLK resource with inline assembly
 - `drvr.c` - MacTCP UDP usage patterns
 
+### Current Driver Implementation
+
+The active ClassicShare UDP driver is in `ClassicShareUDP-Hybrid/driver/`:
+- `atlk.c` - Main ATLK driver implementation with UDP tunneling
+- `adev.c` - ADEV control panel component
+- Build outputs go to `ClassicShareUDP-Hybrid/build-m68k/`
+
 
 ### Build Structure (3-Step Process)
 
