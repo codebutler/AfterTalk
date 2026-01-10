@@ -167,7 +167,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         if address.node == 0xFF {
             return EtherTalkConstants.broadcastMac
         }
-        if let cached = aarpCache.mac(for: address) {
+        // AARP cache is keyed by (network, node) only - socket is not part of MAC resolution
+        let cacheKey = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        if let cached = aarpCache.mac(for: cacheKey) {
             return cached
         }
         let readDevice = receiveDevice ?? device
@@ -185,8 +187,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                    let parsed = EtherTalkFramer.parse(packet), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {
                     handleAARP(message, device: device)
-                    let mapped = AppleTalkAddress(network: address.network, node: message.sourceProto.last ?? 0, socket: address.socket)
-                    if mapped.node == address.node, let cached = aarpCache.mac(for: mapped) {
+                    if message.sourceProto.last == address.node, let cached = aarpCache.mac(for: cacheKey) {
                         return cached
                     }
                 }
@@ -196,8 +197,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                     if let parsed = EtherTalkFramer.parse(packet.data), !parsed.isAppleTalk,
                        let message = AARPHelper.parse(parsed.payload) {
                         handleAARP(message, device: device)
-                        let mapped = AppleTalkAddress(network: address.network, node: message.sourceProto.last ?? 0, socket: address.socket)
-                        if mapped.node == address.node, let cached = aarpCache.mac(for: mapped) {
+                        if message.sourceProto.last == address.node, let cached = aarpCache.mac(for: cacheKey) {
                             return cached
                         }
                     }
