@@ -277,10 +277,16 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             return nil
         }
         if stateless, boundAddress != in_addr_t(INADDR_ANY), endpoint.address == networkToHostLong(boundAddress) {
+            if debugAppleTalkTraffic {
+                print("        DATA: drop packet from bound address \(formatIPAddress(endpoint.address))")
+            }
             return nil
         }
         if !stateless {
             guard let client = clientsByEndpoint[endpoint], client.authState == .authed else {
+                if debugAppleTalkTraffic {
+                    print("        DATA: drop packet from unauthenticated endpoint \(formatIPAddress(endpoint.address))")
+                }
                 return nil
             }
         }
@@ -290,13 +296,8 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let srcNode = packet[rhaOffset + 1]
         let lapType = packet[rhaOffset + 2]
 
-        // If we are bound to INADDR_ANY, only drop packets that clearly originated from us
-        if boundAddress == in_addr_t(INADDR_ANY),
-           isLocalAddress(endpoint.address),
-           srcNode == localAddress.node {
-            print("UDP: filtering own packet (srcNode=\(srcNode))")
-            return nil
-        }
+        // When bound to INADDR_ANY, accept packets even if the srcNode matches
+        // (the UDP bus can have multiple nodes using the same AppleTalk node ID).
 
         let rhaSize = UInt16(packet[rhaOffset + 3]) << 8 | UInt16(packet[rhaOffset + 4])
         let ddpStart = rhaOffset + 5
@@ -305,6 +306,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         if debugAppleTalkTraffic {
             print("        RHA: destNode=\(destNode) srcNode=\(srcNode) lapType=\(lapType) size=\(rhaSize)")
             print("        DDP: offset=\(ddpStart) end=\(ddpEnd) len=\(ddpEnd - ddpStart)")
+            if ddpStart + Int(rhaSize) > packet.count {
+                print("        DATA: RHA length exceeds packet (\(ddpStart + Int(rhaSize)) > \(packet.count))")
+            }
         }
 
         guard ddpStart < ddpEnd else {

@@ -155,7 +155,7 @@ struct AFPCommand: AsyncParsableCommand {
             let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
                 AppleTalkUDPTunnelService(defaultPort: udpPort)
             }
-            let node = localNode ?? 1
+            let node = localNode ?? 0xC8
             state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory)
         } else {
             state = CLIState(host: host, port: port)

@@ -62,7 +62,7 @@ enum AppleTalkDiscovery {
         print("AppleTalk: acquiring node ID")
         var localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
         if localAddress.network == 0, io is AppleTalkUDPTunnelService {
-            let node = localNode ?? localAddress.node
+            let node = localNode ?? 0xC8
             localAddress = AppleTalkAddress(network: 0, node: node, socket: 0)
         } else if let node = localNode, localAddress.network != 0 {
             localAddress = AppleTalkAddress(network: localAddress.network, node: node, socket: 0)
@@ -133,12 +133,31 @@ enum AppleTalkDiscovery {
             }
             if let datagram = try await helper.readDDP() {
                 guard datagram.protocolType == DDPConstants.protocolNBP else {
+                    if debugAppleTalkTraffic {
+                        print("AppleTalk: ignoring DDP type \(datagram.protocolType) src=\(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) dst=\(datagram.destinationNet).\(datagram.destinationNode):\(datagram.destinationSocket) payload=\(datagram.payload.count)b")
+                    }
                     continue
                 }
                 if let replyTuples = optionalNBPTuples(from: datagram.payload) {
                     tuples.append(contentsOf: replyTuples)
                     if deadline == nil && !tuples.isEmpty {
                         return tuples
+                    }
+                } else if debugAppleTalkTraffic {
+                    if let firstByte = datagram.payload.first {
+                        let function = firstByte >> 4
+                        let count = firstByte & 0x0F
+                        let funcName: String
+                        switch function {
+                        case 1: funcName = "BrRq"
+                        case 2: funcName = "LkUp"
+                        case 3: funcName = "LkUp-Reply"
+                        case 4: funcName = "FwdReq"
+                        default: funcName = "Unknown(\(function))"
+                        }
+                        print("AppleTalk: ignoring NBP packet func=\(funcName) count=\(count) payload=\(datagram.payload.count)b")
+                    } else {
+                        print("AppleTalk: ignoring NBP packet (empty payload)")
                     }
                 }
             } else {
