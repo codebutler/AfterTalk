@@ -157,12 +157,19 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		/* Mark that driver has run - app can check this */
 		queues->driverRunCount++;
 
-		/* Try draining at interrupt time (accRun is low-level timer interrupt).
-		 * Real AppleTalk drivers dispatch from interrupt context. */
+		/* DISABLED: VBL task now handles packet dispatch at TRUE interrupt time.
+		 * accRun runs at "system task time" which is NOT true interrupt context.
+		 * VBL runs during vertical blank which IS true interrupt context.
+		 * AFP may require true interrupt context for command dispatch.
+		 *
+		 * Keep accRun enabled but only for driverRunCount increment.
+		 */
+#if 0
 		if (queues->inQueue[queues->inTail].length != 0) {
 			VLogC("ATLK DRVR: accRun draining");
 			DrainIncoming(ctx);
 		}
+#endif
 
 		d->dCtlDelay = 1;
 		return noErr;

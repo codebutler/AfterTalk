@@ -5,6 +5,7 @@
 
 #include <MacTCP.h>
 #include <OSUtils.h>
+#include <Retrace.h>
 
 /* Shared memory packet queue - allocated by CFM app, found via Gestalt 'CSUP' */
 #define kMaxPackets 16
@@ -68,4 +69,8 @@ struct mycontext {
 	DeferredTask dt;
 	unsigned char dtScheduled;
 	unsigned char drainActive;
+
+	/* VBL task for draining at TRUE interrupt time */
+	VBLTask vbl;
+	unsigned char vblInstalled;
 };

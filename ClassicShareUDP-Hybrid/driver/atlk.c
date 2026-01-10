@@ -106,6 +106,44 @@ pointerdata:
 /* Gestalt selector for SharedQueues pointer */
 #define kGestaltCSUP 'CSUP'
 
+/* Global context pointer for VBL callback (can't pass context to VBL) */
+static struct mycontext *gVBLContext = NULL;
+
+/* VBL task callback - runs at TRUE interrupt time (vertical blank) */
+static pascal void VBLDrainTask(void) {
+	struct mycontext *ctx = gVBLContext;
+	struct SharedQueues *queues;
+	short slot;
+
+	if (!ctx) return;
+	queues = ctx->queues;
+	if (!queues) return;
+
+	/* Re-install VBL to fire again next frame */
+	ctx->vbl.vblCount = 1;
+
+	/* Check if there's a packet to drain */
+	if (queues->inQueue[queues->inTail].length == 0) return;
+	if (ctx->drainActive) return;
+
+	ctx->drainActive = 1;
+	slot = queues->inTail;
+
+	VLogStr("ATLK VBL: drain slot="); VLogDecVal(slot);
+	VLogStr(" len="); VLogDecVal(queues->inQueue[slot].length); VLogNL();
+
+	if (ctx->dispatchPacket) {
+		ctx->dispatchPacket(ctx,
+			(Ptr)queues->inQueue[slot].data,
+			queues->inQueue[slot].length);
+	}
+
+	queues->inQueue[slot].length = 0;
+	queues->inTail = (slot + 1) % kMaxPackets;
+
+	ctx->drainActive = 0;
+}
+
 /* Gestalt callback - returns pointer to SharedQueues via GetSetMyPointer */
 static pascal OSErr GestaltCSUP(OSType selector, long *response) {
 	struct mycontext *myctx;
@@ -634,12 +672,36 @@ short MyControl(short cmd, long ctx, long port, char *buffer, char *pbuff) {
 			return err;
 		}
 
+		/* Install VBL task for TRUE interrupt time packet dispatch.
+		 * VBL runs during vertical blank - real interrupt context.
+		 * This is different from accRun which runs at system task time.
+		 */
+		gVBLContext = myctx;
+		myctx->vbl.qType = vType;
+		myctx->vbl.vblAddr = (VBLUPP)VBLDrainTask;
+		myctx->vbl.vblCount = 1;  /* Fire every frame (~60Hz) */
+		myctx->vbl.vblPhase = 0;
+		err = VInstall((QElemPtr)&myctx->vbl);
+		if (err == noErr) {
+			myctx->vblInstalled = 1;
+			VLogC("ATLK: VBL installed for interrupt-time dispatch");
+		} else {
+			VLogStr("ATLK: VInstall err="); VLogHexVal((unsigned short)err); VLogNL();
+			/* Non-fatal - accRun will still work */
+		}
+
 		VLogC("ATLK: AInstall complete");
 		return noErr;
 
 	case AShutdown:
 		myctx = (struct mycontext *)GetSetMyPointer(NULL, 0);
 		if (myctx) {
+			/* Remove VBL task first */
+			if (myctx->vblInstalled) {
+				VRemove((QElemPtr)&myctx->vbl);
+				myctx->vblInstalled = 0;
+				gVBLContext = NULL;
+			}
 			if (myctx->drvrRefNum) {
 				myctx->pb[0].pb.ioCRefNum = myctx->drvrRefNum;
 				myctx->pb[0].pb.ioCompletion = NULL;
