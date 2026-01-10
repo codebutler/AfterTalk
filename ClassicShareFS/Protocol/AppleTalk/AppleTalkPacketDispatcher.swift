@@ -220,13 +220,21 @@ public actor AppleTalkPacketDispatcher {
 
         // Check if this is a WriteContinue request we should capture
         if let header = atpHeader,
-           (header.control & ATPConstants.controlMask) == ATPConstants.requestControl,
-           writeContinueEnabled {
+           (header.control & ATPConstants.controlMask) == ATPConstants.requestControl {
             let function = UInt8(header.userBytes >> 24)
             let reqSessionID = UInt8((header.userBytes >> 16) & 0xFF)
             let reqSequence = UInt16(header.userBytes & 0xFFFF)
 
-            if function == ASPConstants.functionWriteContinue,
+            // Log WriteContinue matching details
+            if function == ASPConstants.functionWriteContinue {
+                let payloadHex = header.payload.map { String(format: "%02X", $0) }.joined(separator: " ")
+                logger.debug("  WriteContinue RX: ctrl=0x\(String(format: "%02X", header.control)) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) TID=0x\(String(format: "%04X", header.transactionID))")
+                logger.trace("    userBytes=0x\(String(format: "%08X", header.userBytes)) payload=\(payloadHex)")
+                logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(reqSessionID) ourSess=\(sessionID) reqSeq=\(reqSequence) expectedSeq=\(expectedWriteSequence)")
+            }
+
+            if writeContinueEnabled,
+               function == ASPConstants.functionWriteContinue,
                reqSessionID == sessionID,
                reqSequence == expectedWriteSequence {
                 // Queue this WriteContinue request

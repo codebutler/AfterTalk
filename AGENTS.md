@@ -344,16 +344,62 @@ EtherTalk mode is useful for debugging because:
 2. If EtherTalk works but UDP doesn't, the bug is in our driver
 3. If both fail the same way, the bug is in the Swift AFP/ASP/ATP code
 
-**Current Status**: EtherTalk works fully (authentication, volume operations). UDP tunnel still has issues - see "Protocol Implementation Notes" section for the fixes that made EtherTalk work.
+**Current Status**: EtherTalk works for authentication and read operations. File writes have ASP protocol issues (server doesn't send final response after WriteContinue). UDP tunnel has separate issues - see "Protocol Implementation Notes" section.
 
+
+---
+
+## Transport Protocols
+
+The `csafp` CLI supports **three different transport protocols** for connecting to AFP servers:
+
+### 1. TCP/DSI (Default)
+AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
+
+```bash
+# Connect via TCP (default transport)
+.build/debug/csafp --host 192.168.1.100 --user Eric --pass password
+
+# Explicitly specify TCP transport
+.build/debug/csafp --transport tcp --host 192.168.1.100 --user Eric --pass password
+```
+
+**Status**: Fully working (authentication, directory listing, file read/write)
+
+### 2. EtherTalk (Raw Ethernet)
+Raw AppleTalk frames over Ethernet using BPF (Berkeley Packet Filter). Communicates directly with Classic Mac systems using native AppleTalk.
+
+```bash
+# Discover servers via NBP
+.build/debug/csafp --list-servers --transport ethertalk --interface en0 --appletalk-mode local
+
+# Connect to discovered server
+.build/debug/csafp --transport ethertalk --interface en0 --host 65280.128.250 \
+  --local-node 1 --appletalk-mode local --user Eric --pass password
+```
+
+**Status**: Authentication and reads work. File writes have ASP protocol issues being debugged.
+
+### 3. UDP Tunnel (Custom Driver)
+AppleTalk tunneled over UDP, used with the ClassicShareUDP-Hybrid driver on Classic Mac.
+
+```bash
+# Connect via UDP tunnel
+.build/debug/csafp --transport udp --host 0.226.251 --user Eric --pass password
+```
+
+**Status**: Experimental. Has dispatch context issues with FPLogin.
 
 ---
 
 ## Current Status and Known Issues
 
+### TCP/DSI Status
+**WORKING** - Full AFP functionality over TCP/IP.
+
 ### EtherTalk AFP Status (as of 2026-01-10)
 
-**WORKING** - Full AFP authentication and file operations over EtherTalk!
+**PARTIALLY WORKING** - Authentication and file reads work over EtherTalk. File writes currently fail with ASP Write protocol issues.
 
 **Test Command**:
 ```bash

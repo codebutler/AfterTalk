@@ -106,7 +106,17 @@ actor AppleTalkTransport: AFPTransport {
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }
-        let response = try await aspClient.sendWrite(commandData, writeData: writeData)
+
+        // Per AFP spec: "FPWrite and FPAddIcon are transmitted as ASP SPWrite calls"
+        // Use ASP Write (function 6) with WriteContinue flow
+        let response = try await aspClient.sendWriteNoCBSize(commandData, writeData: writeData)
+
+        // Check for AFP error in result code
+        if response.resultCode != 0 {
+            let signedCode = Int32(bitPattern: response.resultCode)
+            throw AFPError.afpError(code: signedCode, payload: response.payload)
+        }
+
         return response.payload
     }
 }

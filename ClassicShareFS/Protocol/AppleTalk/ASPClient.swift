@@ -93,6 +93,109 @@ actor ASPClient {
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
+    /// Send an AFP command with write data inline (command + data concatenated).
+    /// This is similar to how DSI Write works, avoiding the WriteContinue flow.
+    /// For small data (< 566 bytes), this may work better with Personal File Sharing.
+    func sendCommandWithInlineData(_ commandBlock: Data, writeData: Data) async throws -> ASPCommandResponse {
+        guard let serverSSS else {
+            throw AFPError.protocolError("ASP session not open")
+        }
+        let seq = nextSequence()
+        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
+
+        // Concatenate command and data like DSI does
+        var inlinePayload = Data()
+        inlinePayload.append(commandBlock)
+        inlinePayload.append(writeData)
+
+        let payloadHex = inlinePayload.prefix(40).map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("sendCommandWithInlineData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
+        logger.debug("  payload (\(inlinePayload.count) bytes): \(payloadHex)\(inlinePayload.count > 40 ? "..." : "")")
+
+        let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true)
+        logger.debug("inline command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
+        return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
+    }
+
+    /// Send an AFP command that requires write data (like FPWrite) via ASP Command,
+    /// then handle the WriteContinue response to send the actual data.
+    /// Mac OS 9 Personal File Sharing doesn't support ASP Write (function 6),
+    /// but it does send WriteContinue when it sees FPWrite in an ASP Command.
+    func sendCommandWithWriteData(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
+        guard let serverSSS else {
+            throw AFPError.protocolError("ASP session not open")
+        }
+        let sequence = nextSequence()
+        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: sequence)
+
+        logger.debug("sendCommandWithWriteData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
+        let cmdHex = commandBlock.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
+        logger.debug("  writeData size: \(writeData.count) bytes")
+
+        // Enable WriteContinue capture before sending
+        await dispatcher.beginWriteCapture(sequence: sequence)
+        defer {
+            Task { await dispatcher.endWriteCapture(sequence: sequence) }
+        }
+
+        // Send command via ASP Command (function 2), not ASP Write (function 6)
+        let transactionID = try await atpClient.sendRequestWithoutWait(
+            destination: serverSSS,
+            userBytes: userBytes,
+            payload: commandBlock,  // Just the command, no CBSize prefix
+            exactlyOnce: true
+        )
+
+        logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
+
+        // Handle WriteContinue responses (same as sendWrite)
+        return try await handleWriteFlow(
+            transactionID: transactionID,
+            writeData: writeData,
+            serverSSS: serverSSS,
+            sequence: sequence
+        )
+    }
+
+    /// Send ASP Write (function 6) WITHOUT the CBSize prefix - command block sent directly.
+    /// Some servers (like Mac OS 9) may expect this format.
+    func sendWriteNoCBSize(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
+        guard let serverSSS else {
+            throw AFPError.protocolError("ASP session not open")
+        }
+        let sequence = nextSequence()
+        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
+
+        logger.debug("sendWriteNoCBSize: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
+        let cmdHex = commandBlock.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
+        logger.debug("  writeData size: \(writeData.count) bytes")
+
+        // Enable WriteContinue capture before sending
+        await dispatcher.beginWriteCapture(sequence: sequence)
+        defer {
+            Task { await dispatcher.endWriteCapture(sequence: sequence) }
+        }
+
+        // Send command directly (no CBSize prefix) via ASP Write (function 6)
+        let transactionID = try await atpClient.sendRequestWithoutWait(
+            destination: serverSSS,
+            userBytes: userBytes,
+            payload: commandBlock,  // Command block directly, no size prefix
+            exactlyOnce: true
+        )
+
+        logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
+
+        return try await handleWriteFlow(
+            transactionID: transactionID,
+            writeData: writeData,
+            serverSSS: serverSSS,
+            sequence: sequence
+        )
+    }
+
     func sendWrite(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
@@ -100,6 +203,14 @@ actor ASPClient {
         let sequence = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
         let requestPayload = buildWritePayload(commandBlock: commandBlock)
+
+        // Log the exact bytes we're sending
+        let cmdHex = commandBlock.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let payloadHex = requestPayload.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("sendWrite: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
+        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
+        logger.debug("  requestPayload (\(requestPayload.count) bytes): \(payloadHex)")
+        logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Enable WriteContinue capture before sending
         await dispatcher.beginWriteCapture(sequence: sequence)
@@ -192,6 +303,7 @@ private extension ASPClient {
 
                 logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(offset))")
 
+                // Standard TResp with EOM for single-packet response
                 try await atpClient.sendResponse(
                     destination: request.destination,
                     transactionID: request.transactionID,

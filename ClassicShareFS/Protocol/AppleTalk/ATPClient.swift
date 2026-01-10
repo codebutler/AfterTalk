@@ -104,6 +104,14 @@ actor ATPClient {
         var packet = Data()
         packet.append(header)
         packet.append(payload)
+
+        // Detailed logging for debugging WriteContinue response
+        let headerHex = header.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let payloadHex = payload.prefix(32).map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("TX TResp: dst=\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) TID=0x\(String(format: "%04X", transactionID))")
+        logger.trace("  header: \(headerHex)")
+        logger.trace("  payload(\(payload.count) bytes): \(payloadHex)\(payload.count > 32 ? "..." : "")")
+
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
