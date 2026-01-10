@@ -78,26 +78,24 @@ enum AppleTalkDiscovery {
             address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
         )
         logger.debug("sending NBP lookup")
+        let tuples: [NBPTuple]
         if waitForever {
-            let tuples = try await receiveNBPReplies(
+            tuples = try await receiveNBPReplies(
                 helper: io,
                 localAddress: localAddress,
                 nbpRequest: nbpRequest,
                 timeoutSeconds: nil
             )
-            return tuples.map { tuple in
-                let address = "\(tuple.network).\(tuple.node).\(tuple.socket)"
-                return AppleTalkServer(object: tuple.object, type: tuple.type, zone: tuple.zone, address: address)
-            }
+        } else {
+            tuples = try await receiveNBPReplies(
+                helper: io,
+                localAddress: localAddress,
+                nbpRequest: nbpRequest,
+                timeoutSeconds: 3.0
+            )
         }
 
-        logger.debug("sending NBP lookup")
-        let tuples = try await receiveNBPReplies(
-            helper: io,
-            localAddress: localAddress,
-            nbpRequest: nbpRequest,
-            timeoutSeconds: 3.0
-        )
+        // Convert tuples to servers
         return tuples.map { tuple in
             let address = "\(tuple.network).\(tuple.node).\(tuple.socket)"
             return AppleTalkServer(object: tuple.object, type: tuple.type, zone: tuple.zone, address: address)

@@ -75,6 +75,9 @@ struct AFPCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "List available AppleTalk servers and exit")
     var listServers: Bool = false
 
+    @Option(name: .long, help: "Resolve AppleTalk address to MAC via AARP (e.g., 65280.128.250)")
+    var resolve: String?
+
     @Flag(name: [.customShort("d"), .long], help: "Print network data in hex for debugging")
     var debug: Bool = false
 
@@ -87,7 +90,7 @@ struct AFPCommand: AsyncParsableCommand {
         if mode != "xpc" && mode != "local" {
             throw ValidationError("Invalid AppleTalk mode. Use 'xpc' or 'local'.")
         }
-        if !listServers && (host?.isEmpty ?? true) {
+        if !listServers && resolve == nil && (host?.isEmpty ?? true) {
             throw ValidationError("Missing required option: --host")
         }
     }
@@ -137,6 +140,28 @@ struct AFPCommand: AsyncParsableCommand {
                 for server in servers {
                     print(server.displayName)
                 }
+            }
+            return
+        }
+
+        // Handle --resolve: AARP address resolution
+        if let resolveAddress = resolve {
+            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+            let address = try AppleTalkAddressParser.parse(resolveAddress)
+
+            let io = LocalAppleTalkService()
+            try await io.open(interface: interfaceName, promiscuous: false)
+            defer { Task { await io.close() } }
+
+            // Set local address (use same network as target)
+            let myNode = localNode ?? 1
+            try await io.setLocalAddress(network: address.network, node: myNode)
+
+            // Try to resolve with 2 second timeout
+            if let mac = try await io.resolveMACAddress(for: address, timeoutSeconds: 2.0) {
+                print("\(resolveAddress) -> \(mac)")
+            } else {
+                print("\(resolveAddress) -> (timeout)")
             }
             return
         }

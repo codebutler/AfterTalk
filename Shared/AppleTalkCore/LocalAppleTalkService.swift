@@ -259,5 +259,68 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         }
     }
 
-    
+    /// Attempt to resolve MAC address for given AppleTalk address via AARP.
+    /// Returns the MAC address as a string (e.g., "00:1A:2B:3C:4D:5E") if resolution succeeded, nil if timeout.
+    public func resolveMACAddress(for address: AppleTalkAddress, timeoutSeconds: Double) async throws -> String? {
+        guard let device, let sourceMac else {
+            return nil
+        }
+
+        // Check cache first (normalized to socket=0)
+        let cacheKey = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        if let cached = aarpCache.mac(for: cacheKey) {
+            return formatMAC(cached)
+        }
+
+        // Build and send AARP request
+        let readDevice = receiveDevice ?? device
+        let localNet = localAddress?.network ?? address.network
+        let sourceProto = [UInt8(0), UInt8(localNet >> 8), UInt8(localNet & 0xFF), localAddress?.node ?? 1]
+        let targetProto = [UInt8(0), UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node]
+        let request = AARPHelper.buildRequest(sourceMac: sourceMac, sourceProto: sourceProto, targetProto: targetProto)
+        let frame = EtherTalkFramer.buildAARPFrame(destination: EtherTalkConstants.broadcastMac, source: sourceMac, payload: request)
+        try device.writeFrame(frame)
+
+        // Wait for response
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if let pcap = receivePcap {
+                if let packet = try pcap.readPacket(),
+                   let parsed = EtherTalkFramer.parse(packet), !parsed.isAppleTalk,
+                   let message = AARPHelper.parse(parsed.payload) {
+                    handleAARP(message, device: device)
+                    if message.sourceProto.count == 4 && message.sourceProto[3] == address.node {
+                        if let mac = aarpCache.mac(for: cacheKey) {
+                            return formatMAC(mac)
+                        }
+                    }
+                }
+            } else {
+                let packets = try readDevice.readPackets()
+                for packet in packets {
+                    if let parsed = EtherTalkFramer.parse(packet.data), !parsed.isAppleTalk,
+                       let message = AARPHelper.parse(parsed.payload) {
+                        handleAARP(message, device: device)
+                        if message.sourceProto.count == 4 && message.sourceProto[3] == address.node {
+                            if let mac = aarpCache.mac(for: cacheKey) {
+                                return formatMAC(mac)
+                            }
+                        }
+                    }
+                }
+            }
+            try await Task.sleep(nanoseconds: 10_000_000) // 10ms
+        }
+        return nil
+    }
+
+    private func formatMAC(_ mac: MacAddress) -> String {
+        mac.bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    /// Attempt to resolve MAC address for given AppleTalk address via AARP.
+    /// Returns true if resolution succeeded within timeout, false otherwise.
+    public func resolveMAC(for address: AppleTalkAddress, timeoutSeconds: Double) async throws -> Bool {
+        try await resolveMACAddress(for: address, timeoutSeconds: timeoutSeconds) != nil
+    }
 }
