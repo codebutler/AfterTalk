@@ -37,6 +37,7 @@ public actor AppleTalkPacketDispatcher {
 
     private var backgroundHandlers: [any BackgroundPacketHandler] = []
     private var responseWaiters: [UInt16: CheckedContinuation<ATPResponse?, Never>] = [:]
+    private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
     private var earlyResponses: [UInt16: ATPResponse] = [:]
 
     // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
@@ -79,6 +80,11 @@ public actor AppleTalkPacketDispatcher {
         isRunning = false
         readTask?.cancel()
         readTask = nil
+        // Cancel all timeout tasks
+        for (_, task) in timeoutTasks {
+            task.cancel()
+        }
+        timeoutTasks.removeAll()
         // Cancel all pending waiters
         for (_, continuation) in responseWaiters {
             continuation.resume(returning: nil)
@@ -115,17 +121,25 @@ public actor AppleTalkPacketDispatcher {
         return await withCheckedContinuation { continuation in
             responseWaiters[transactionID] = continuation
 
-            // Set up timeout in a detached task to avoid actor isolation issues
-            Task.detached { [weak self] in
+            // Set up timeout task (stored so we can cancel it when response arrives)
+            let timeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
                 await self?.timeoutResponse(transactionID: transactionID)
             }
+            timeoutTasks[transactionID] = timeoutTask
         }
     }
 
     private func timeoutResponse(transactionID: UInt16) {
+        timeoutTasks.removeValue(forKey: transactionID)
         if let cont = responseWaiters.removeValue(forKey: transactionID) {
             cont.resume(returning: nil)
+        }
+    }
+
+    private func cancelTimeout(for transactionID: UInt16) {
+        if let task = timeoutTasks.removeValue(forKey: transactionID) {
+            task.cancel()
         }
     }
 
@@ -224,6 +238,7 @@ public actor AppleTalkPacketDispatcher {
         if let header = atpHeader,
            (header.control & ATPConstants.controlMask) == ATPConstants.responseControl {
             if let continuation = responseWaiters.removeValue(forKey: header.transactionID) {
+                cancelTimeout(for: header.transactionID)
                 logger.trace("  -> Matched response waiter for TID 0x\(String(format: "%04X", header.transactionID))")
                 let response = ATPResponse(userBytes: header.userBytes, payload: header.payload)
                 continuation.resume(returning: response)
