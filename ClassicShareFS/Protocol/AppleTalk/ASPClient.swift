@@ -133,8 +133,8 @@ actor ASPClient {
         logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
-        // Enable WriteContinue capture before sending
-        await dispatcher.beginWriteCapture(sequence: sequence)
+        // Get WriteContinue stream before sending (event-driven)
+        let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
         defer {
             Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
@@ -149,12 +149,12 @@ actor ASPClient {
 
         logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
 
-        // Handle WriteContinue responses (same as sendWrite)
+        // Handle WriteContinue responses via stream (event-driven)
         return try await handleWriteFlow(
             transactionID: transactionID,
             writeData: writeData,
             serverSSS: serverSSS,
-            sequence: sequence
+            writeContinueStream: writeContinueStream
         )
     }
 
@@ -172,8 +172,8 @@ actor ASPClient {
         logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
-        // Enable WriteContinue capture before sending
-        await dispatcher.beginWriteCapture(sequence: sequence)
+        // Get WriteContinue stream before sending (event-driven)
+        let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
         defer {
             Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
@@ -192,7 +192,7 @@ actor ASPClient {
             transactionID: transactionID,
             writeData: writeData,
             serverSSS: serverSSS,
-            sequence: sequence
+            writeContinueStream: writeContinueStream
         )
     }
 
@@ -212,8 +212,8 @@ actor ASPClient {
         logger.debug("  requestPayload (\(requestPayload.count) bytes): \(payloadHex)")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
-        // Enable WriteContinue capture before sending
-        await dispatcher.beginWriteCapture(sequence: sequence)
+        // Get WriteContinue stream before sending (event-driven)
+        let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
         defer {
             Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
@@ -229,7 +229,7 @@ actor ASPClient {
             transactionID: transactionID,
             writeData: writeData,
             serverSSS: serverSSS,
-            sequence: sequence
+            writeContinueStream: writeContinueStream
         )
     }
 
@@ -287,43 +287,63 @@ private extension ASPClient {
         transactionID: UInt16,
         writeData: Data,
         serverSSS: AppleTalkAddress,
-        sequence: UInt16
+        writeContinueStream: AsyncStream<WriteContinueRequest>
     ) async throws -> ASPWriteResponse {
-        let deadline = Date().addingTimeInterval(4.0)
-        var offset = 0
+        // Use actor-isolated state for offset tracking
+        actor WriteState {
+            var offset = 0
+            func advance(by amount: Int) { offset += amount }
+            func currentOffset() -> Int { offset }
+        }
+        let state = WriteState()
 
-        while Date() < deadline {
-            // Check for WriteContinue requests
-            if let request = await dispatcher.pollWriteContinue(sequence: sequence) {
-                // Respond with data chunk
-                let available = request.bufferSize
-                let end = min(writeData.count, offset + available)
-                let chunk = writeData.subdata(in: offset..<end)
-                offset = end
+        // Use TaskGroup to concurrently handle WriteContinue requests and wait for final response
+        return try await withThrowingTaskGroup(of: ASPWriteResponse?.self) { group in
+            // Task 1: Handle WriteContinue requests from the stream
+            group.addTask {
+                for await request in writeContinueStream {
+                    let currentOffset = await state.currentOffset()
+                    let available = request.bufferSize
+                    let end = min(writeData.count, currentOffset + available)
+                    let chunk = writeData.subdata(in: currentOffset..<end)
+                    await state.advance(by: chunk.count)
+                    let newOffset = await state.currentOffset()
 
-                logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(offset))")
+                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(newOffset))")
 
-                // Standard TResp with EOM for single-packet response
-                try await atpClient.sendResponse(
-                    destination: request.destination,
-                    transactionID: request.transactionID,
-                    userBytes: 0,
-                    payload: chunk,
-                    endOfMessage: true
-                )
+                    // Standard TResp with EOM for single-packet response
+                    try await self.atpClient.sendResponse(
+                        destination: request.destination,
+                        transactionID: request.transactionID,
+                        userBytes: 0,
+                        payload: chunk,
+                        endOfMessage: true
+                    )
+                }
+                // Stream ended without getting final response
+                return nil
             }
 
-            // Check for final response (non-blocking poll via dispatcher)
-            if let response = await dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 0.005) {
-                logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
+            // Task 2: Wait for final response (with 4 second timeout)
+            group.addTask {
+                guard let response = await self.dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 4.0) else {
+                    return nil
+                }
+                self.logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
                 // Send TRel to release the XO transaction
-                try? await atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
+                try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
                 return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
             }
 
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+            // Wait for the first non-nil result (the final response)
+            for try await result in group {
+                if let response = result {
+                    group.cancelAll()
+                    return response
+                }
+            }
 
-        throw AFPError.protocolError("ASP Write timeout.")
+            throw AFPError.protocolError("ASP Write timeout.")
+        }
     }
 }

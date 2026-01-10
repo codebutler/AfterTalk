@@ -39,13 +39,10 @@ public actor AppleTalkPacketDispatcher {
     private var responseWaiters: [UInt16: CheckedContinuation<ATPResponse?, Never>] = [:]
     private var earlyResponses: [UInt16: ATPResponse] = [:]
 
-    // For Write flow: pending WriteContinue requests keyed by (sessionID, sequence)
-    private var writeContinueQueue: [UInt32: [WriteContinueRequest]] = [:]
+    // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
+    private var writeContinueContinuations: [UInt32: AsyncStream<WriteContinueRequest>.Continuation] = [:]
     private var writeContinueEnabled = false
     private var expectedWriteSequence: UInt16 = 0
-
-    // Track TRel received for WriteContinue TIDs (implies server got our data)
-    private var receivedTRelForWriteContinue: Set<UInt16> = []
 
     private var isRunning = false
     private var readTask: Task<Void, Never>?
@@ -87,7 +84,11 @@ public actor AppleTalkPacketDispatcher {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
-        writeContinueQueue.removeAll()
+        // Finish all WriteContinue streams
+        for (_, continuation) in writeContinueContinuations {
+            continuation.finish()
+        }
+        writeContinueContinuations.removeAll()
         logger.info("PacketDispatcher stopped")
     }
 
@@ -130,30 +131,32 @@ public actor AppleTalkPacketDispatcher {
 
     // MARK: - Write Flow Support
 
-    /// Enable WriteContinue capture for a write operation
-    public func beginWriteCapture(sequence: UInt16) {
+    /// Get an AsyncStream that yields WriteContinue requests as they arrive.
+    /// Call this before sending the write command.
+    public func writeContinueStream(sequence: UInt16) -> AsyncStream<WriteContinueRequest> {
         writeContinueEnabled = true
         expectedWriteSequence = sequence
         let key = makeWriteKey(sessionID: sessionID, sequence: sequence)
-        writeContinueQueue[key] = []
+
+        return AsyncStream { continuation in
+            self.writeContinueContinuations[key] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.cleanupWriteContinuation(key: key) }
+            }
+        }
     }
 
-    /// Disable WriteContinue capture
+    /// Clean up WriteContinue stream when done
     public func endWriteCapture(sequence: UInt16) {
         writeContinueEnabled = false
         let key = makeWriteKey(sessionID: sessionID, sequence: sequence)
-        writeContinueQueue.removeValue(forKey: key)
+        if let continuation = writeContinueContinuations.removeValue(forKey: key) {
+            continuation.finish()
+        }
     }
 
-    /// Get next WriteContinue request (non-blocking)
-    public func pollWriteContinue(sequence: UInt16) -> WriteContinueRequest? {
-        let key = makeWriteKey(sessionID: sessionID, sequence: sequence)
-        guard var queue = writeContinueQueue[key], !queue.isEmpty else {
-            return nil
-        }
-        let request = queue.removeFirst()
-        writeContinueQueue[key] = queue
-        return request
+    private func cleanupWriteContinuation(key: UInt32) {
+        writeContinueContinuations.removeValue(forKey: key)
     }
 
     private func makeWriteKey(sessionID: UInt8, sequence: UInt16) -> UInt32 {
@@ -165,18 +168,31 @@ public actor AppleTalkPacketDispatcher {
     private func runLoop() async {
         while isRunning && !Task.isCancelled {
             do {
+                // readDDP blocks up to 1ms in BPF, no additional sleep needed
                 if let datagram = try await io.readDDP() {
                     await dispatch(datagram)
-                } else {
-                    try await Task.sleep(nanoseconds: 1_000_000)
                 }
+                // No sleep - BPF timeout provides natural pacing (returns nil on timeout)
             } catch {
+                // BPF errors are permanent - device closed, read failed, etc.
+                // Exit the loop instead of sleeping and retrying forever
                 if !Task.isCancelled {
-                    logger.warning("read error: \(error)")
-                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    logger.error("read error (stopping dispatcher): \(error)")
                 }
+                isRunning = false
+                break
             }
         }
+        // Clean shutdown: cancel all pending waiters
+        for (_, continuation) in responseWaiters {
+            continuation.resume(returning: nil)
+        }
+        responseWaiters.removeAll()
+        // Finish all WriteContinue streams
+        for (_, continuation) in writeContinueContinuations {
+            continuation.finish()
+        }
+        writeContinueContinuations.removeAll()
     }
 
     private func dispatch(_ datagram: AppleTalkDatagram) async {
@@ -257,14 +273,14 @@ public actor AppleTalkPacketDispatcher {
                     destination: destination
                 )
 
+                // Yield to the continuation immediately (event-driven, no queue)
                 let key = makeWriteKey(sessionID: sessionID, sequence: reqSequence)
-                if writeContinueQueue[key] != nil {
-                    writeContinueQueue[key]!.append(request)
+                if let continuation = writeContinueContinuations[key] {
+                    continuation.yield(request)
+                    logger.trace("  -> Yielded WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(bufferSize)")
                 } else {
-                    writeContinueQueue[key] = [request]
+                    logger.warning("  -> WriteContinue arrived but no listener for key \(key)")
                 }
-
-                logger.trace("  -> Queued WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(bufferSize)")
                 return
             }
         }

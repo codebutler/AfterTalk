@@ -51,7 +51,7 @@ public enum AppleTalkAddressAcquirer {
                     }
                 }
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            // No sleep needed - BPF 1ms timeout provides natural pacing
         }
         return false
     }

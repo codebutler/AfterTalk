@@ -160,9 +160,8 @@ enum AppleTalkDiscovery {
                         logger.trace("ignoring NBP packet (empty payload)")
                     }
                 }
-            } else {
-                try await Task.sleep(nanoseconds: 100_000_000)
             }
+            // No sleep needed when no packet - BPF 1ms timeout provides natural pacing
         }
         return tuples
     }

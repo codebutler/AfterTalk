@@ -219,7 +219,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                     }
                 }
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            // No sleep needed - BPF has 1ms read timeout that provides natural pacing
         }
         return EtherTalkConstants.broadcastMac
     }
@@ -335,7 +335,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                     }
                 }
             }
-            try await Task.sleep(nanoseconds: 10_000_000) // 10ms
+            // No sleep needed - BPF has 1ms read timeout that provides natural pacing
         }
         return nil
     }
