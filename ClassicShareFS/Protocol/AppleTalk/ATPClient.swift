@@ -25,8 +25,7 @@ actor ATPClient {
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        timeoutSeconds: Double = 10.0,
-        retries: Int = 1
+        timeoutSeconds: Double = 10.0
     ) async throws -> ATPResponse {
         let transactionID = nextTransaction()
         let packet = buildRequestPacket(
@@ -37,31 +36,28 @@ actor ATPClient {
         )
         let ctrl = packet[0]
 
-        // Retry loop with exponential backoff
-        let retryInterval = timeoutSeconds / Double(retries + 1)
-        for attempt in 0...retries {
-            logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
-            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
+        logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
+        logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
 
-            try await dispatcher.sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: ATPConstants.protocolType,
-                payload: packet
-            )
+        try await dispatcher.sendDDP(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: ATPConstants.protocolType,
+            payload: packet
+        )
 
-            if let response = await dispatcher.waitForResponse(
-                transactionID: transactionID,
-                timeoutSeconds: retryInterval
-            ) {
-                // For XO transactions, send TRel to release the transaction (fire-and-forget)
-                if exactlyOnce {
-                    Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
-                }
-                return response
-            }
+        guard let response = await dispatcher.waitForResponse(
+            transactionID: transactionID,
+            timeoutSeconds: timeoutSeconds
+        ) else {
+            throw AFPError.protocolError("ATP response timeout")
         }
-        throw AFPError.protocolError("ATP response timeout after \(retries + 1) attempts.")
+
+        // For XO transactions, send TRel to release the transaction (fire-and-forget)
+        if exactlyOnce {
+            Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
+        }
+        return response
     }
 
     func sendRequestWithoutWait(
@@ -71,7 +67,10 @@ actor ATPClient {
         exactlyOnce: Bool = true
     ) async throws -> UInt16 {
         let transactionID = nextTransaction()
-        logger.debug("ATP: sending TID=0x\(String(transactionID, radix: 16)) to \(destination.node).\(destination.socket)")
+        let ctrl = ATPConstants.requestControl(exactlyOnce: exactlyOnce)
+        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+        let payloadHex = payload.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("  payload (\(payload.count) bytes): \(payloadHex)\(payload.count > 20 ? "..." : "")")
 
         let packet = buildRequestPacket(
             transactionID: transactionID,
@@ -79,6 +78,10 @@ actor ATPClient {
             payload: payload,
             exactlyOnce: exactlyOnce
         )
+
+        // Log the full ATP packet for debugging
+        let packetHex = packet.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("  ATP packet (\(packet.count) bytes): \(packetHex)")
 
         try await dispatcher.sendDDP(
             destination: destination,
@@ -107,10 +110,10 @@ actor ATPClient {
 
         // Detailed logging for debugging WriteContinue response
         let headerHex = header.map { String(format: "%02X", $0) }.joined(separator: " ")
-        let payloadHex = payload.prefix(32).map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.debug("TX TResp: dst=\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) TID=0x\(String(format: "%04X", transactionID))")
-        logger.trace("  header: \(headerHex)")
-        logger.trace("  payload(\(payload.count) bytes): \(payloadHex)\(payload.count > 32 ? "..." : "")")
+        let payloadHex = payload.prefix(40).map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+        logger.debug("  ATP header: \(headerHex)")
+        logger.debug("  payload (\(payload.count) bytes): \(payloadHex)\(payload.count > 40 ? "..." : "")")
 
         try await dispatcher.sendDDP(
             destination: destination,
@@ -158,7 +161,7 @@ actor ATPClient {
         // Mac OS 9 sends TReq with ctrl=0x60 (TReq+XO), not 0x70 (TReq+XO+EOM).
         let header = buildHeader(
             control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
-            bitmapOrSeq: ATPConstants.bitmapAll,
+            bitmapOrSeq: ATPConstants.bitmapSingle,
             transactionID: transactionID,
             userBytes: userBytes
         )
@@ -200,7 +203,7 @@ enum ATPConstants {
     static let controlMask: UInt8 = 0xC0
     static let exactlyOnceBit: UInt8 = 0x20
     static let endOfMessageBit: UInt8 = 0x10
-    static let bitmapAll: UInt8 = 0xFF
+    static let bitmapSingle: UInt8 = 0x01  // Request only packet 0 (matches real Mac)
 
     static func requestControl(exactlyOnce: Bool) -> UInt8 {
         requestControl | (exactlyOnce ? exactlyOnceBit : 0)

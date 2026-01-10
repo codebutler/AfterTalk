@@ -107,8 +107,7 @@ actor AppleTalkTransport: AFPTransport {
             throw AFPError.protocolError("ASP client not configured.")
         }
 
-        // Per AFP spec: "FPWrite and FPAddIcon are transmitted as ASP SPWrite calls"
-        // Use ASP Write (function 6) with WriteContinue flow
+        // Use ASP Write (function 6) without CBSize prefix - matches real Mac OS 9 behavior
         let response = try await aspClient.sendWriteNoCBSize(commandData, writeData: writeData)
 
         // Check for AFP error in result code

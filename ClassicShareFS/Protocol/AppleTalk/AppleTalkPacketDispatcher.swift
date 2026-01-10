@@ -227,9 +227,8 @@ public actor AppleTalkPacketDispatcher {
 
             // Log WriteContinue matching details
             if function == ASPConstants.functionWriteContinue {
-                let payloadHex = header.payload.map { String(format: "%02X", $0) }.joined(separator: " ")
-                logger.debug("  WriteContinue RX: ctrl=0x\(String(format: "%02X", header.control)) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) TID=0x\(String(format: "%04X", header.transactionID))")
-                logger.trace("    userBytes=0x\(String(format: "%08X", header.userBytes)) payload=\(payloadHex)")
+                logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(header.payload.count >= 2 ? (Int(header.payload[0]) << 8 | Int(header.payload[1])) : 0)")
+                logger.debug("    ctrl=0x\(String(format: "%02X", header.control)) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) userBytes=0x\(String(format: "%08X", header.userBytes))")
                 logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(reqSessionID) ourSess=\(sessionID) reqSeq=\(reqSequence) expectedSeq=\(expectedWriteSequence)")
             }
 

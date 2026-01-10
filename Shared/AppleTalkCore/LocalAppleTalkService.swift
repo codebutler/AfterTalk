@@ -12,6 +12,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     private var localAddress: AppleTalkAddress?
     private let aarpCache = AARPCache()
 
+    // Queue for pending datagrams when multiple packets arrive in one BPF read
+    private var pendingDatagrams: [AppleTalkDatagram] = []
+
     public init() {}
 
     public func open(interface: String, promiscuous: Bool) async throws {
@@ -77,10 +80,18 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
         let mac = try resolveMac(for: destination, sourceMac: sourceMac, device: device)
         let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
+        // Log complete frame for debugging
+        let frameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("TX frame (\(frame.count) bytes): \(frameHex)")
         try device.writeFrame(frame)
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
+        // Return from pending queue first (from previous multi-packet BPF read)
+        if !pendingDatagrams.isEmpty {
+            return pendingDatagrams.removeFirst()
+        }
+
         if let pcap = receivePcap {
             if let packet = try pcap.readPacket() {
                 logger.trace("received frame (\(packet.count) bytes)")
@@ -125,7 +136,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                 logger.trace("parsed \(kind) frame")
                 if parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) {
                     logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
-                    return AppleTalkDatagram(
+                    // Queue the datagram instead of returning immediately
+                    pendingDatagrams.append(AppleTalkDatagram(
                         sourceNet: ddp.source.network,
                         sourceNode: ddp.source.node,
                         sourceSocket: ddp.source.socket,
@@ -134,7 +146,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                         destinationSocket: ddp.destination.socket,
                         protocolType: ddp.protocolType,
                         payload: ddp.payload
-                    )
+                    ))
                 }
                 if !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload),
@@ -142,6 +154,10 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                     handleAARP(message, device: device)
                 }
             }
+        }
+        // Return first pending datagram if any were queued
+        if !pendingDatagrams.isEmpty {
+            return pendingDatagrams.removeFirst()
         }
         return nil
     }
@@ -247,14 +263,24 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
             let targetNode = message.targetProto.count == 4 ? message.targetProto[3] : 0
             let targetNet = message.targetProto.count == 4 ? (UInt16(message.targetProto[1]) << 8 | UInt16(message.targetProto[2])) : 0
             logger.trace("AARP request for \(targetNet).\(targetNode), we are \(localAddress.network).\(localAddress.node)")
-            // Network 0 in AARP means "this network" (local/startup network) - should match any network
-            let networkMatches = targetNet == localAddress.network || targetNet == 0 || localAddress.network == 0
+            // Only respond to AARP requests for our exact network address.
+            // Network 0 requests ("this network") should be ignored - real Macs don't respond to them.
+            // The requester should use the full network address from previous exchanges.
+            let networkMatches = targetNet == localAddress.network
             if targetNode == localAddress.node && networkMatches {
                 let sourceProto = [UInt8(0), UInt8(localAddress.network >> 8), UInt8(localAddress.network & 0xFF), localAddress.node]
                 let response = AARPHelper.buildResponse(sourceMac: sourceMac, sourceProto: sourceProto, targetMac: message.sourceMac, targetProto: message.sourceProto)
                 let frame = EtherTalkFramer.buildAARPFrame(destination: message.sourceMac, source: sourceMac, payload: response)
-                logger.trace("AARP: responding to request from \(message.sourceMac)")
-                try? device.writeFrame(frame)
+                let protoHex = sourceProto.map { String(format: "%02X", $0) }.joined(separator: " ")
+                let frameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+                logger.debug("AARP: responding to \(message.sourceMac) with proto=[\(protoHex)] srcMac=\(sourceMac)")
+                logger.debug("AARP TX frame (\(frame.count) bytes): \(frameHex)")
+                do {
+                    try device.writeFrame(frame)
+                    logger.trace("AARP: response sent successfully")
+                } catch {
+                    logger.error("AARP: failed to send response: \(error)")
+                }
             }
         }
     }
