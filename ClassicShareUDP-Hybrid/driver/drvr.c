@@ -168,15 +168,26 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		return noErr;
 
 	case kCSUDPKick:
+		/* EXPERIMENT: Don't drain on kick. Let accRun handle ALL dispatch.
+		 *
+		 * The kick comes from application context (app calling PBControl).
+		 * accRun runs at interrupt time (Device Manager timer).
+		 *
+		 * AFP may expect packets to arrive from interrupt context, like
+		 * real hardware drivers. AVPN dispatches from MacTCP completion
+		 * routines which are also interrupt/callback context.
+		 *
+		 * By doing nothing here, packets wait in the queue until accRun
+		 * fires (every 1/60th second) and processes them at interrupt time.
+		 */
 		if (!ctx) return noErr;
 		queues = ctx->queues;
 		if (!queues) return noErr;
-		VLogStr("ATLK DRVR: kick head="); VLogDecVal(queues->inHead);
+		VLogStr("ATLK DRVR: kick ignored, waiting for accRun. head=");
+		VLogDecVal(queues->inHead);
 		VLogStr(" tail="); VLogDecVal(queues->inTail);
-		VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
 		VLogNL();
-		/* Synchronous drain - accRun also drains at interrupt time */
-		DrainIncoming(ctx);
+		/* Don't drain - let accRun handle it at interrupt time */
 		return noErr;
 
 	default:
