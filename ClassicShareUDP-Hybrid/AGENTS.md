@@ -522,7 +522,40 @@ This works for GetStatus and OpenSession. The FPLogin problem is UNRELATED to re
 
 5. **The bug is AFP-specific**: Something about how we deliver packets prevents AFP from processing commands, even though ASP (same socket infrastructure) works fine.
 
-### Remaining Hypotheses
+### Current Fix Being Tested (2026-01-10)
+
+**Hypothesis**: Batch draining prevents AFP from processing commands.
+
+**Analysis of AVPN**: AVPN uses MacTCP async I/O. When a UDP packet arrives:
+1. MacTCP calls `ReadCompletion()`
+2. `ReadCompletion()` dispatches ONE packet via `CallLAPReadDispatch()`
+3. Returns from completion routine
+4. MacTCP calls `BufRtrnCompletion()` which kicks off next read
+5. Next packet arrives → repeat
+
+**Key insight**: AVPN processes **one packet per completion callback**. Between packets, the system runs AFP's event loop, which processes queued commands.
+
+**Our old behavior**: `DrainIncoming()` had a while loop that processed ALL pending packets before returning. AFP's event loop never got CPU time between packets.
+
+**The fix**: Changed `DrainIncoming()` to process only ONE packet, then return. The next packet is handled on the next accRun tick (1/60th second later). This gives AFP time to process the command and send a response.
+
+```c
+/* Before: Drain all packets in a loop */
+while (queues->inQueue[queues->inTail].length != 0) {
+    // dispatch packet
+    // advance tail
+}
+
+/* After: Drain ONE packet, let accRun handle next one */
+if (queues->inQueue[queues->inTail].length == 0) return;
+// dispatch single packet
+// advance tail
+// return - let accRun handle remaining packets
+```
+
+**Why this might work**: AFP receives FPLogin, queues it, returns from socket listener. On real AppleTalk, the hardware interrupt returns, AFP's event loop runs, processes queue, sends response. In our old code, we immediately dispatched the next packet (if any) before AFP could run. Now we give AFP 1/60th second between packets to process.
+
+### Remaining Hypotheses (if single-packet drain doesn't work)
 
 1. **Execution context**: AFP might need packets delivered from a specific interrupt level or callback context that we're not providing.
 
@@ -532,11 +565,11 @@ This works for GetStatus and OpenSession. The FPLogin problem is UNRELATED to re
 
 4. **Missing setup**: There might be additional state or callbacks AFP expects that real AppleTalk drivers provide but we don't.
 
-### Next Steps to Investigate
+### Next Steps to Investigate (if current fix doesn't work)
 
 1. **Capture real AppleTalk traffic**: Sniff Ethernet to see exact FPLogin packet format from Mac OS 9
 
-2. **Study AVPN more deeply**: How does AVPN's MacTCP completion routine differ from our accRun/kCSUDPKick?
+2. **Study AVPN's completion routine context**: Understand what's special about MacTCP completion routine context vs accRun
 
 3. **Add AFP-level debugging**: If possible, add logging inside AFP to see what happens after dispatch
 

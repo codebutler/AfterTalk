@@ -77,57 +77,52 @@ static void ScheduleDrain(struct mycontext *ctx) {
 static void DrainIncoming(struct mycontext *ctx) {
 	struct SharedQueues *queues;
 	short slot;
-	short drained = 0;
 
 	if (!ctx || ctx->drainActive) return;
 	queues = ctx->queues;
 	if (!queues) return;
 
-	VLogStr("ATLK DRVR: drain start head="); VLogDecVal(queues->inHead);
-	VLogStr(" tail="); VLogDecVal(queues->inTail);
-	VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
-	VLogNL();
+	/* CRITICAL: Process only ONE packet per invocation!
+	 *
+	 * AVPN processes one packet per MacTCP completion routine call.
+	 * Between packets, the system can run AFP's event loop, which
+	 * processes queued commands and sends responses.
+	 *
+	 * Our original code drained ALL packets in a while loop. This
+	 * prevented AFP from ever getting CPU time between packets.
+	 * FPLogin would be queued but never processed because AFP's
+	 * event loop never ran.
+	 *
+	 * Now we process one packet and let accRun handle the next one
+	 * on the next timer tick. This gives AFP time to run.
+	 */
+	if (queues->inQueue[queues->inTail].length == 0) {
+		return;
+	}
 
 	ctx->drainActive = 1;
 
-	while (queues->inQueue[queues->inTail].length != 0) {
-		slot = queues->inTail;
-		VLogStr("ATLK DRVR: drain slot="); VLogDecVal(slot);
-		VLogStr(" len="); VLogDecVal(queues->inQueue[slot].length); VLogNL();
+	slot = queues->inTail;
+	VLogStr("ATLK DRVR: drain slot="); VLogDecVal(slot);
+	VLogStr(" len="); VLogDecVal(queues->inQueue[slot].length); VLogNL();
 
-		if (ctx->dispatchPacket) {
-			ctx->dispatchPacket(ctx,
-				(Ptr)queues->inQueue[slot].data,
-				queues->inQueue[slot].length);
-		} else {
-			VLogC("ATLK DRVR: dispatchPacket NULL, dropping");
-		}
-
-		queues->inQueue[slot].length = 0;
-		queues->inTail = (slot + 1) % kMaxPackets;
-		drained++;
-
-		if (drained >= kMaxPackets) {
-			VLogC("ATLK DRVR: drain capped at kMaxPackets");
-			break;
-		}
+	if (ctx->dispatchPacket) {
+		ctx->dispatchPacket(ctx,
+			(Ptr)queues->inQueue[slot].data,
+			queues->inQueue[slot].length);
+	} else {
+		VLogC("ATLK DRVR: dispatchPacket NULL, dropping");
 	}
 
-	if (drained) {
-		VLogStr("ATLK DRVR: drained="); VLogDecVal(drained);
-		VLogStr(" tail="); VLogDecVal(queues->inTail);
-		VLogNL();
-	}
-	VLogStr("ATLK DRVR: drain end head="); VLogDecVal(queues->inHead);
-	VLogStr(" tail="); VLogDecVal(queues->inTail);
-	VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
-	VLogNL();
+	queues->inQueue[slot].length = 0;
+	queues->inTail = (slot + 1) % kMaxPackets;
+
+	VLogStr("ATLK DRVR: drain done tail="); VLogDecVal(queues->inTail); VLogNL();
 
 	ctx->drainActive = 0;
 
-	if (queues->inQueue[queues->inTail].length != 0) {
-		ScheduleDrain(ctx);
-	}
+	/* Don't schedule more drains - let accRun handle remaining packets
+	 * on the next timer tick. This gives AFP time to process. */
 }
 
 short AdevDrvOpen(IOParamPtr p, DCtlPtr d) {
