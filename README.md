@@ -16,9 +16,9 @@ ClassicShare allows modern Macs to connect to Classic Mac OS file servers using 
 
 ## Requirements
 
-- macOS 26 (Tahoe) or later
+- macOS 15 (Sequoia) or later for CLI; macOS 26 (Tahoe) for FSKit app
 - A vintage Mac running System 7, 8, or 9 with Personal File Sharing enabled
-- Network connectivity between the Macs (TCP/IP)
+- Network connectivity between the Macs (TCP/IP or EtherTalk)
 
 ## Installation
 
@@ -46,19 +46,45 @@ Build the project in Xcode (⌘B).
 4. Choose guest access or enter credentials
 5. Select a volume to mount
 
-### CLI Examples
+### CLI Tool (csafp)
 
-List AppleTalk servers (Chooser-like):
+The `csafp` command-line tool provides full AFP client functionality.
 
-```bash
-afp --list-servers --transport ethertalk
+```
+csafp [--debug] <command> [options]
 ```
 
-Connect via EtherTalk using a server address (net.node.socket):
+#### AppleTalk Operations
 
+**Discover servers** (Chooser-like discovery):
 ```bash
-afp --transport ethertalk --host 0.42.4 --interface en0
+csafp talk --interface vmenet0 discover
 ```
+
+**Resolve address to MAC** (AARP lookup):
+```bash
+csafp talk --interface vmenet0 resolve 65280.226.254
+```
+
+#### AFP Connections
+
+**Connect via TCP/IP:**
+```bash
+csafp afp connect --host 192.168.1.100 --user Eric --pass password
+```
+
+**Connect via EtherTalk** (net.node.socket address):
+```bash
+csafp afp connect --transport ethertalk --host 65280.226.254 \
+  --interface vmenet0 --user Eric --pass password
+```
+
+**With debug logging:**
+```bash
+csafp --debug afp connect --host 192.168.1.100 --user Eric --pass password
+```
+
+**Interactive mode** supports `ls`, `cd`, `get`, `put`, and other commands with progress bars for large file transfers.
 
 ### Finding Your Vintage Mac's IP Address
 
@@ -90,6 +116,7 @@ ClassicShare.app
 - ✅ No User Authent (Guest)
 - ✅ Cleartxt Passwrd
 - ✅ Randnum Exchange
+- ✅ 2-Way Randnum Exchange
 - ❌ DHX/DHX2 (AFP 3.x only)
 
 ### File Operations
@@ -101,12 +128,14 @@ ClassicShare.app
 - ✅ Rename files/folders
 - ✅ Resource fork access
 
+### Transport Protocols
+- ✅ TCP/IP (DSI) - AFP over TCP port 548
+- ✅ EtherTalk - Native AppleTalk over Ethernet (requires BPF access)
+- 🔬 UDP Tunnel - Experimental AppleTalk-over-UDP for Classic Mac driver
+
 ### Not Supported
 - AFP 3.x features (Unicode filenames, >2GB files)
 - Bonjour discovery (manual IP entry only)
-
-### Experimental
-- AppleTalk (DDP) over EtherTalk via a privileged XPC helper
 
 ## Testing
 
@@ -126,14 +155,29 @@ AFP_TEST_HOST=192.168.1.100 swift test --filter AFPServerTests
 
 See [Testing-With-Basilisk.md](Documentation/Testing-With-Basilisk.md) for emulator setup.
 
-## AppleTalk (EtherTalk) Notes
+## AppleTalk (EtherTalk) Support
 
-AppleTalk support uses raw EtherTalk frames and requires a privileged XPC helper
-to access BPF. The CLI can list AppleTalk servers with:
+ClassicShare supports native AppleTalk over Ethernet using raw EtherTalk frames via BPF (Berkeley Packet Filter). This enables direct communication with Classic Mac systems without TCP/IP.
 
+**Features:**
+- NBP (Name Binding Protocol) for server discovery
+- AARP (AppleTalk Address Resolution Protocol) for node addressing
+- Full AFP functionality including file reads and writes
+
+**Usage:**
+
+Discover AppleTalk servers on the network:
 ```bash
-afp --list-servers --transport ethertalk
+csafp talk --interface vmenet0 discover
 ```
+
+Connect to a discovered server:
+```bash
+csafp afp connect --transport ethertalk --host 65280.226.254 \
+  --interface vmenet0 --user Eric --pass password
+```
+
+**Note:** On virtual machine interfaces (vmenet), BPF access works without elevated privileges. Physical interfaces may require root or membership in the `access_bpf` group.
 
 ## Project Structure
 
@@ -146,15 +190,18 @@ ClassicShare/
 │   └── Services/         # Business logic
 ├── ClassicShareFS/         # FSKit extension
 │   ├── Extension/        # FSKit entry point
-│   ├── Protocol/         # AFP/DSI implementation
-│   │   ├── DSI/          # Data Stream Interface
+│   ├── Protocol/         # AFP/DSI/AppleTalk implementation
+│   │   ├── DSI/          # Data Stream Interface (TCP)
 │   │   ├── AFP/          # Apple Filing Protocol
+│   │   ├── AppleTalk/    # EtherTalk transport (ATP/ASP/DDP)
 │   │   └── Authentication/
 │   ├── FileSystem/       # FSKit volume/item
 │   └── Utilities/        # Helpers
+├── Sources/
+│   └── ClassicShareCLI/  # CLI tool (csafp)
 ├── Shared/               # Shared code
 ├── Tests/                # Unit & integration tests
-└── Documentation/        # Protocol notes
+└── Documentation/        # Protocol notes & specs
 ```
 
 ## Contributing

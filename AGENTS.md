@@ -272,7 +272,7 @@ Error indicators:
 3. FPLogin (ASP func 2, AFP cmd 0x12) → Authentication response
 4. Further AFP commands...
 
-**Current Issue**: FPLogin dispatches successfully but AFP doesn't respond. GetStatus and OpenSession work because they're handled synchronously by ASP layer.
+**Note**: UDP tunnel has not been verified since the I/O refactoring. Previous issues included FPLogin packets dispatching but AFP not responding.
 
 #### EtherTalk Protocol Testing (Direct Ethernet)
 
@@ -298,8 +298,8 @@ ifconfig | grep vmenet
 
 **Discover servers via NBP**:
 ```bash
-# List AFP servers on vmenet0 (use --appletalk-mode local for BPF)
-./.build/debug/csafp --list-servers --transport ethertalk --interface vmenet0 --host 0.0.0 --appletalk-mode local
+# List AFP servers on vmenet0
+./.build/debug/csafp talk --interface vmenet0 discover
 
 # Example output:
 # Mac7:AFPServer:* (65280.226.254)
@@ -313,11 +313,8 @@ The address format is `network.node.socket`:
 **Test AFP connection**:
 ```bash
 # Connect to discovered server
-./.build/debug/csafp --debug --transport ethertalk --interface vmenet0 \
-  --host 65280.226.254 --user Eric --pass password --appletalk-mode local
-
-# Note: --appletalk-mode local is required for BPF-based EtherTalk
-# The XPC mode (default) requires additional setup
+./.build/debug/csafp --debug afp connect --transport ethertalk --interface vmenet0 \
+  --host 65280.226.254 --user Eric --pass password
 ```
 
 **Capture EtherTalk traffic**:
@@ -344,8 +341,41 @@ EtherTalk mode is useful for debugging because:
 2. If EtherTalk works but UDP doesn't, the bug is in our driver
 3. If both fail the same way, the bug is in the Swift AFP/ASP/ATP code
 
-**Current Status**: EtherTalk works for authentication and read operations. File writes have ASP protocol issues (server doesn't send final response after WriteContinue). UDP tunnel has separate issues - see "Protocol Implementation Notes" section.
+**Current Status**: EtherTalk is fully working - authentication, file reads, and file writes all work correctly. UDP tunnel has separate issues - see "UDP Tunnel Status" section.
 
+
+---
+
+## CLI Command Structure
+
+The `csafp` CLI uses a subcommand pattern:
+
+```
+csafp [--debug] <command> [command-options] <subcommand> [subcommand-options]
+```
+
+**Commands:**
+- `talk` - AppleTalk network operations (requires `--interface`)
+  - `discover` - Discover servers via NBP
+  - `resolve <address>` - Resolve AppleTalk address to MAC via AARP
+- `afp` - AFP operations
+  - `connect` - Connect to an AFP server
+
+**Examples:**
+```bash
+# Discover AppleTalk servers
+csafp talk --interface vmenet1 discover
+
+# Resolve an AppleTalk address
+csafp talk --interface vmenet1 resolve 65280.226.254
+
+# Connect via TCP
+csafp afp connect --host 192.168.1.100 --user Eric --pass password
+
+# Connect via EtherTalk with debug logging
+csafp --debug afp connect --transport ethertalk --host 65280.226.254 \
+  --interface vmenet1 --user Eric --pass password
+```
 
 ---
 
@@ -358,10 +388,10 @@ AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
 
 ```bash
 # Connect via TCP (default transport)
-.build/debug/csafp --host 192.168.1.100 --user Eric --pass password
+.build/debug/csafp afp connect --host 192.168.1.100 --user Eric --pass password
 
 # Explicitly specify TCP transport
-.build/debug/csafp --transport tcp --host 192.168.1.100 --user Eric --pass password
+.build/debug/csafp afp connect --transport tcp --host 192.168.1.100 --user Eric --pass password
 ```
 
 **Status**: Fully working (authentication, directory listing, file read/write)
@@ -371,24 +401,24 @@ Raw AppleTalk frames over Ethernet using BPF (Berkeley Packet Filter). Communica
 
 ```bash
 # Discover servers via NBP
-.build/debug/csafp --list-servers --transport ethertalk --interface en0 --appletalk-mode local
+.build/debug/csafp talk --interface en0 discover
 
 # Connect to discovered server
-.build/debug/csafp --transport ethertalk --interface en0 --host 65280.128.250 \
-  --local-node 1 --appletalk-mode local --user Eric --pass password
+.build/debug/csafp afp connect --transport ethertalk --interface en0 --host 65280.128.250 \
+  --local-node 1 --user Eric --pass password
 ```
 
-**Status**: Authentication and reads work. File writes have ASP protocol issues being debugged.
+**Status**: Fully working (authentication, directory listing, file read/write)
 
 ### 3. UDP Tunnel (Custom Driver)
 AppleTalk tunneled over UDP, used with the ClassicShareUDP-Hybrid driver on Classic Mac.
 
 ```bash
 # Connect via UDP tunnel
-.build/debug/csafp --transport udp --host 0.226.251 --user Eric --pass password
+.build/debug/csafp afp connect --transport udp --host 0.226.251 --user Eric --pass password
 ```
 
-**Status**: Experimental. Has dispatch context issues with FPLogin.
+**Status**: Experimental, not yet verified after recent I/O refactoring. May have dispatch context issues.
 
 ---
 
@@ -399,12 +429,12 @@ AppleTalk tunneled over UDP, used with the ClassicShareUDP-Hybrid driver on Clas
 
 ### EtherTalk AFP Status (as of 2026-01-10)
 
-**PARTIALLY WORKING** - Authentication and file reads work over EtherTalk. File writes currently fail with ASP Write protocol issues.
+**FULLY WORKING** - Authentication, file reads, and file writes all work over EtherTalk. The ASP Write protocol issues have been resolved.
 
 **Test Command**:
 ```bash
-.build/debug/csafp --transport ethertalk --host 65280.226.254 --interface vmenet1 \
-  --local-node 1 --appletalk-mode local --user Eric --pass password
+.build/debug/csafp afp connect --transport ethertalk --host 65280.226.254 --interface vmenet1 \
+  --local-node 1 --user Eric --pass password
 ```
 
 **No Helper App Needed**: Raw Ethernet frame access works directly on vmenet virtual interfaces without elevated privileges or a helper application. The vmenet interfaces are virtual network interfaces for VM communication and don't have the same security restrictions as physical hardware.
@@ -467,9 +497,18 @@ Our client uses security-based preference order:
 
 We check `getMatchingUAM()` against the server's list, but try methods in our preferred order.
 
+#### 6. ASP Write Flow and Event-Driven I/O
+The ASP Write flow requires handling WriteContinue requests from the server while simultaneously waiting for the final response. Key implementation details:
+
+- **AsyncStream for WriteContinue**: The dispatcher yields WriteContinue requests via an AsyncStream, allowing the client to await them event-driven (no polling).
+- **TaskGroup for concurrent operations**: The write handler uses a TaskGroup with two tasks - one handles WriteContinue requests, the other waits for the final response.
+- **BPF provides natural pacing**: The BPF device has a 1ms read timeout, so no additional sleep is needed in the read loop.
+- **Error handling**: BPF errors (device closed, read failed) are permanent failures - the dispatcher exits the loop instead of sleeping and retrying.
+- **Timeout cancellation**: When a response arrives before timeout, the timeout task is cancelled to avoid resource leaks.
+
 ### UDP Tunnel Status
 
-The UDP tunnel driver (`ClassicShareUDP-Hybrid`) still has issues with FPLogin - packets dispatch but AFP doesn't respond. The EtherTalk success confirms the Swift AFP/ASP/ATP code is correct; the issue is specific to the UDP tunnel's dispatch context.
+**NOT YET VERIFIED** - The UDP tunnel driver (`ClassicShareUDP-Hybrid`) has not been tested since the event-driven I/O refactoring. Previous issues included FPLogin packets dispatching but AFP not responding. The EtherTalk success confirms the Swift AFP/ASP/ATP code is correct; any remaining issues are specific to the UDP tunnel's dispatch context.
 
 **VLog Implementation** (vlog.h):
 - Header-only library, no .c file

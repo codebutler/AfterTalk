@@ -12,128 +12,78 @@ import Shared
 import Utilities
 import AppleTalkCore
 
-@main
-struct AFPCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "afp",
-        abstract: "AFP client for Classic Mac OS file servers"
-    )
+// MARK: - Global Options
 
-    @Option(
-        name: [.customShort("H"), .long],
-        help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/udp)"
-    )
-    var host: String?
-
-    @Option(name: .shortAndLong, help: "Port number (default: 548)")
-    var port: UInt16 = 548
-
-    @Option(name: .long, help: "Transport (tcp, ethertalk, or udp)")
-    var transport: String = "tcp"
-
-    @Option(name: .long, help: "Ethernet interface for EtherTalk (default: auto)")
-    var interface: String?
-
-    @Option(name: .long, help: "UDP bind address for AppleTalk tunnel (default: 0.0.0.0)")
-    var udpBind: String = "0.0.0.0"
-
-    @Option(name: .long, help: "UDP port for AppleTalk tunnel (default: 1029)")
-    var udpPort: UInt16 = 1029
-
-    @Option(name: [.customLong("appletalk-recv-interface"), .customLong("apple-talk-recv-interface")], help: "Interface for AppleTalk receive path in local mode (e.g. pktap)")
-    var appleTalkReceiveInterface: String?
-
-    @Option(name: .long, help: "NBP object name for server discovery (default: '=')")
-    var nbpName: String?
-
-    @Option(name: .long, help: "NBP zone for server discovery (default: '*')")
-    var zone: String?
-
-    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/udp (default: 1)")
-    var localNode: UInt8?
-
-    @Option(name: [.customLong("apple-talk-mode"), .customLong("appletalk-mode")], help: "AppleTalk mode (xpc or local)")
-    var appleTalkMode: String = "local"
-    @Option(name: .shortAndLong, help: "Username for authentication")
-    var user: String?
-
-    @Option(name: [.customShort("P"), .long], help: "Password")
-    var pass: String?
-
-    @Flag(name: .shortAndLong, help: "Connect as guest")
-    var guest: Bool = false
-
-    @Option(name: .shortAndLong, help: "Volume name to open")
-    var volume: String?
-
-    @Option(name: .shortAndLong, help: "Execute command and exit (non-interactive)")
-    var command: String?
-
-    @Flag(name: .shortAndLong, help: "List available volumes and exit")
-    var listVolumes: Bool = false
-
-    @Flag(name: .long, help: "List available AppleTalk servers and exit")
-    var listServers: Bool = false
-
-    @Option(name: .long, help: "Resolve AppleTalk address to MAC via AARP (e.g., 65280.128.250)")
-    var resolve: String?
-
+/// Shared options available to all commands
+struct GlobalOptions: ParsableArguments {
     @Flag(name: [.customShort("d"), .long], help: "Print network data in hex for debugging")
     var debug: Bool = false
 
-    func validate() throws {
-        let transportMode = transport.lowercased()
-        if transportMode != "tcp" && transportMode != "ethertalk" && transportMode != "udp" {
-            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
-        }
-        let mode = appleTalkMode.lowercased()
-        if mode != "xpc" && mode != "local" {
-            throw ValidationError("Invalid AppleTalk mode. Use 'xpc' or 'local'.")
-        }
-        if !listServers && resolve == nil && (host?.isEmpty ?? true) {
-            throw ValidationError("Missing required option: --host")
-        }
-    }
-
-    func run() async throws {
-        // Configure logging level based on --debug flag
+    func configureLogging() {
         let logLevel: Logger.Level = debug ? .trace : .warning
         LoggingSystem.bootstrap { label in
             var handler = StreamLogHandler.standardError(label: label)
             handler.logLevel = logLevel
             return handler
         }
+    }
+}
 
-        let transportMode = transport.lowercased()
+// MARK: - Root Command
 
-        if listServers {
-            let servers: [AppleTalkServer]
-            if transportMode == "udp" {
-                let bindSpec = "\(udpBind):\(udpPort)"
-                let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
-                    AppleTalkUDPTunnelService(defaultPort: udpPort)
-                }
-                servers = try await AppleTalkDiscovery.listServers(
-                    interface: bindSpec,
-                    objectName: nbpName,
-                    zone: zone,
-                    mode: .local,
-                    receiveInterface: nil,
-                    ioFactory: ioFactory,
-                    modeLabel: "udp",
-                    waitForever: true,
-                    localNode: localNode
-                )
-            } else {
-                servers = try await AppleTalkDiscovery.listServers(
-                    interface: interface,
-                    objectName: nbpName,
-                    zone: zone,
-                    mode: AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc,
-                    receiveInterface: appleTalkReceiveInterface,
-                    localNode: localNode
-                )
-            }
+@main
+struct CSAFPCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "csafp",
+        abstract: "AFP client for Classic Mac OS file servers",
+        subcommands: [TalkCommand.self, AFPCommand.self]
+    )
+
+    @OptionGroup var globalOptions: GlobalOptions
+}
+
+// MARK: - Talk Command (AppleTalk operations)
+
+struct TalkCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "talk",
+        abstract: "AppleTalk network operations",
+        subcommands: [Discover.self, Resolve.self]
+    )
+
+    @OptionGroup var root: CSAFPCommand
+
+    @Option(name: [.short, .long], help: "Ethernet interface (e.g., en0, vmenet1)")
+    var interface: String
+
+    // MARK: - Discover Subcommand
+
+    struct Discover: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "discover",
+            abstract: "Discover AppleTalk servers via NBP"
+        )
+
+        @OptionGroup var parent: TalkCommand
+
+        @Option(name: .long, help: "NBP zone for server discovery (default: '*')")
+        var zone: String = "*"
+
+        @Option(name: .long, help: "NBP object name filter (default: '=')")
+        var name: String = "="
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            let servers = try await AppleTalkDiscovery.listServers(
+                interface: parent.interface,
+                objectName: name == "=" ? nil : name,
+                zone: zone == "*" ? nil : zone,
+                mode: .local,
+                receiveInterface: nil,
+                localNode: nil
+            )
+
             if servers.isEmpty {
                 print("No AppleTalk servers found.")
             } else {
@@ -141,228 +91,454 @@ struct AFPCommand: AsyncParsableCommand {
                     print(server.displayName)
                 }
             }
-            return
         }
+    }
 
-        // Handle --resolve: AARP address resolution
-        if let resolveAddress = resolve {
-            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-            let address = try AppleTalkAddressParser.parse(resolveAddress)
+    // MARK: - Resolve Subcommand
+
+    struct Resolve: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "resolve",
+            abstract: "Resolve AppleTalk address to MAC via AARP"
+        )
+
+        @OptionGroup var parent: TalkCommand
+
+        @Argument(help: "AppleTalk address (e.g., 65280.128.250)")
+        var address: String
+
+        @Option(name: .long, help: "Local AppleTalk node ID (default: 1)")
+        var localNode: UInt8 = 1
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            let parsedAddress = try AppleTalkAddressParser.parse(address)
 
             let io = LocalAppleTalkService()
-            try await io.open(interface: interfaceName, promiscuous: false)
+            try await io.open(interface: parent.interface, promiscuous: false)
             defer { Task { await io.close() } }
 
             // Set local address (use same network as target)
-            let myNode = localNode ?? 1
-            try await io.setLocalAddress(network: address.network, node: myNode)
+            try await io.setLocalAddress(network: parsedAddress.network, node: localNode)
 
             // Try to resolve with 2 second timeout
-            if let mac = try await io.resolveMACAddress(for: address, timeoutSeconds: 2.0) {
-                print("\(resolveAddress) -> \(mac)")
+            if let mac = try await io.resolveMACAddress(for: parsedAddress, timeoutSeconds: 2.0) {
+                print("\(address) -> \(mac)")
             } else {
-                print("\(resolveAddress) -> (timeout)")
+                print("\(address) -> (timeout)")
             }
-            return
         }
+    }
+}
 
-        guard let host else {
-            throw ValidationError("Missing required option: --host")
-        }
+// MARK: - AFP Command (AFP server operations)
 
-        let state: CLIState
-        if transportMode == "ethertalk" {
-            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-            let address = try AppleTalkAddressParser.parse(host)
-            let mode = AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc
-            let node = localNode ?? 1
-            state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: node, mode: mode, receiveInterface: appleTalkReceiveInterface)
-        } else if transportMode == "udp" {
-            let bindSpec = "\(udpBind):\(udpPort)"
-            let address = try AppleTalkAddressParser.parse(host)
-            let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
-                AppleTalkUDPTunnelService(defaultPort: udpPort)
+struct AFPCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "afp",
+        abstract: "AFP operations",
+        subcommands: [Connect.self, Serve.self]
+    )
+
+    @OptionGroup var root: CSAFPCommand
+
+    // MARK: - Connect Subcommand
+
+    struct Connect: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "connect",
+            abstract: "Connect to an AFP server"
+        )
+
+        @OptionGroup var parent: AFPCommand
+
+        @Option(
+            name: [.customShort("H"), .long],
+            help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/udp)"
+        )
+        var host: String
+
+        @Option(name: .shortAndLong, help: "Port number (default: 548)")
+        var port: UInt16 = 548
+
+        @Option(name: .long, help: "Transport (tcp, ethertalk, or udp)")
+        var transport: String = "tcp"
+
+        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
+        var interface: String?
+
+        @Option(name: .long, help: "UDP bind address for AppleTalk tunnel (default: 0.0.0.0)")
+        var udpBind: String = "0.0.0.0"
+
+        @Option(name: .long, help: "UDP port for AppleTalk tunnel (default: 1029)")
+        var udpPort: UInt16 = 1029
+
+        @Option(name: [.customLong("appletalk-recv-interface"), .customLong("apple-talk-recv-interface")], help: "Interface for AppleTalk receive path in local mode (e.g. pktap)")
+        var appleTalkReceiveInterface: String?
+
+        @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/udp (default: 1)")
+        var localNode: UInt8?
+
+        @Option(name: [.customLong("apple-talk-mode"), .customLong("appletalk-mode")], help: "AppleTalk mode (xpc or local)")
+        var appleTalkMode: String = "local"
+
+        @Option(name: .shortAndLong, help: "Username for authentication")
+        var user: String?
+
+        @Option(name: [.customShort("P"), .long], help: "Password")
+        var pass: String?
+
+        @Flag(name: .shortAndLong, help: "Connect as guest")
+        var guest: Bool = false
+
+        @Option(name: .shortAndLong, help: "Volume name to open")
+        var volume: String?
+
+        @Option(name: .shortAndLong, help: "Execute command and exit (non-interactive)")
+        var command: String?
+
+        @Flag(name: .shortAndLong, help: "List available volumes and exit")
+        var listVolumes: Bool = false
+
+        func validate() throws {
+            let transportMode = transport.lowercased()
+            if transportMode != "tcp" && transportMode != "ethertalk" && transportMode != "udp" {
+                throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
             }
-            let node = localNode ?? 0xC8
-            state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory)
-        } else {
-            state = CLIState(host: host, port: port)
+            let mode = appleTalkMode.lowercased()
+            if mode != "xpc" && mode != "local" {
+                throw ValidationError("Invalid AppleTalk mode. Use 'xpc' or 'local'.")
+            }
         }
-        let nonInteractive = command != nil || listVolumes
 
-        // Connect
-        if !nonInteractive { print("Connecting to \(host):\(port)...") }
-        try await state.connect()
-        if !nonInteractive { print("Connected to \(await state.serverName)") }
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
 
-        // Authenticate
-        if guest {
-            if !nonInteractive { print("Logging in as guest...") }
-            try await state.loginGuest()
-        } else if let username = user {
-            let password: String
-            if let p = pass {
-                password = p
+            let transportMode = transport.lowercased()
+
+            let state: CLIState
+            if transportMode == "ethertalk" {
+                let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+                let address = try AppleTalkAddressParser.parse(host)
+                let mode = AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc
+                let node = localNode ?? 1
+                state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: node, mode: mode, receiveInterface: appleTalkReceiveInterface)
+            } else if transportMode == "udp" {
+                let bindSpec = "\(udpBind):\(udpPort)"
+                let address = try AppleTalkAddressParser.parse(host)
+                let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
+                    AppleTalkUDPTunnelService(defaultPort: udpPort)
+                }
+                let node = localNode ?? 0xC8
+                state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory)
             } else {
-                // Prompt for password
-                print("Password: ", terminator: "")
-                password = TerminalHelpers.readPassword() ?? ""
+                state = CLIState(host: host, port: port)
             }
-            if !nonInteractive { print("Logging in as \(username)...") }
-            try await state.login(username: username, password: password)
-        } else {
-            if !nonInteractive { print("Logging in as guest...") }
-            try await state.loginGuest()
-        }
-        if !nonInteractive { print("Logged in.") }
+            let nonInteractive = command != nil || listVolumes
 
-        // List and select volume
-        let volumes = try await state.getVolumes()
-        if volumes.isEmpty {
-            print("No volumes available.")
-            await state.disconnect()
-            return
-        }
+            // Connect
+            if !nonInteractive { print("Connecting to \(host):\(port)...") }
+            try await state.connect()
+            if !nonInteractive { print("Connected to \(await state.serverName)") }
 
-        // List volumes and exit if requested
-        if listVolumes {
-            for vol in volumes {
-                let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                print("\(vol.name)\(passwordIndicator)")
+            // Authenticate
+            if guest {
+                if !nonInteractive { print("Logging in as guest...") }
+                try await state.loginGuest()
+            } else if let username = user {
+                let password: String
+                if let p = pass {
+                    password = p
+                } else {
+                    // Prompt for password
+                    print("Password: ", terminator: "")
+                    password = TerminalHelpers.readPassword() ?? ""
+                }
+                if !nonInteractive { print("Logging in as \(username)...") }
+                try await state.login(username: username, password: password)
+            } else {
+                if !nonInteractive { print("Logging in as guest...") }
+                try await state.loginGuest()
             }
-            await state.disconnect()
-            return
-        }
+            if !nonInteractive { print("Logged in.") }
 
-        // Select volume
-        let selectedVolumeName: String
-        if let vol = volume {
-            // Use specified volume
-            guard volumes.contains(where: { $0.name == vol }) else {
-                print("Volume not found: \(vol)")
-                print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
+            // List and select volume
+            let volumes = try await state.getVolumes()
+            if volumes.isEmpty {
+                print("No volumes available.")
                 await state.disconnect()
                 return
             }
-            selectedVolumeName = vol
-        } else if volumes.count == 1 {
-            // Auto-select single volume
-            selectedVolumeName = volumes[0].name
-            if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
-        } else if nonInteractive {
-            // Non-interactive mode requires volume selection
-            print("Multiple volumes available. Use -v to specify:")
-            for vol in volumes {
-                print("  \(vol.name)")
+
+            // List volumes and exit if requested
+            if listVolumes {
+                for vol in volumes {
+                    let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                    print("\(vol.name)\(passwordIndicator)")
+                }
+                await state.disconnect()
+                return
             }
-            await state.disconnect()
-            return
-        } else {
-            // Interactive volume selection
-            print("\nAvailable volumes:")
-            for (index, vol) in volumes.enumerated() {
-                let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                print("  \(index + 1). \(vol.name)\(passwordIndicator)")
-            }
-            print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
-            if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
-                selectedVolumeName = volumes[idx - 1].name
-            } else {
+
+            // Select volume
+            let selectedVolumeName: String
+            if let vol = volume {
+                // Use specified volume
+                guard volumes.contains(where: { $0.name == vol }) else {
+                    print("Volume not found: \(vol)")
+                    print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
+                    await state.disconnect()
+                    return
+                }
+                selectedVolumeName = vol
+            } else if volumes.count == 1 {
+                // Auto-select single volume
                 selectedVolumeName = volumes[0].name
+                if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
+            } else if nonInteractive {
+                // Non-interactive mode requires volume selection
+                print("Multiple volumes available. Use -v to specify:")
+                for vol in volumes {
+                    print("  \(vol.name)")
+                }
+                await state.disconnect()
+                return
+            } else {
+                // Interactive volume selection
+                print("\nAvailable volumes:")
+                for (index, vol) in volumes.enumerated() {
+                    let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                    print("  \(index + 1). \(vol.name)\(passwordIndicator)")
+                }
+                print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
+                if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
+                    selectedVolumeName = volumes[idx - 1].name
+                } else {
+                    selectedVolumeName = volumes[0].name
+                }
+            }
+
+            if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
+            try await state.openVolume(selectedVolumeName, password: nil)
+            if !nonInteractive { print("Volume opened.\n") }
+
+            // Non-interactive: execute single command and exit
+            if let cmd = command {
+                do {
+                    _ = try await CommandHelpers.executeCommand(cmd, state: state)
+                } catch {
+                    print("Error: \(error.localizedDescription)")
+                    await state.disconnect()
+                    // In command mode, any error is fatal
+                    Self.exit(withError: ExitCode(1))
+                }
+                await state.disconnect()
+                return
+            }
+
+            // Interactive mode
+            print("Type 'help' for available commands.\n")
+
+            // Check if we have a real TTY for interactive mode
+            let isInteractive = isatty(STDIN_FILENO) != 0
+
+            if isInteractive {
+                // Use LineNoise for interactive mode with history and completion
+                let ln = LineNoise()
+                ln.setHistoryMaxLength(100)
+
+                // Load history
+                let historyPath = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent(".afp_cli_history").path
+                try? ln.loadHistory(fromFile: historyPath)
+
+                // Set up tab completion
+                ln.setCompletionCallback { buffer in
+                    CommandHelpers.completions(for: buffer, state: state)
+                }
+
+                while true {
+                    let prompt = "afp:\(state.currentPath)> "
+                    guard let line = try? ln.getLine(prompt: prompt) else {
+                        break
+                    }
+                    print("")  // Newline after input
+
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty { continue }
+
+                    ln.addHistory(trimmed)
+
+                    do {
+                        let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                        if !shouldContinue { break }
+                    } catch {
+                        print("Error: \(error.localizedDescription)")
+                        // Exit on unexpected errors - they usually indicate unrecoverable state
+                        if !ErrorHelpers.isRecoverableError(error) {
+                            try? ln.saveHistory(toFile: historyPath)
+                            await state.disconnect()
+                            Self.exit(withError: ExitCode(1))
+                        }
+                    }
+                }
+
+                // Save history
+                try? ln.saveHistory(toFile: historyPath)
+            } else {
+                // Simple mode for piped input (no TTY)
+                while let line = readLine() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty { continue }
+
+                    do {
+                        let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                        if !shouldContinue { break }
+                    } catch {
+                        print("Error: \(error.localizedDescription)")
+                        // Exit on unexpected errors - they usually indicate unrecoverable state
+                        if !ErrorHelpers.isRecoverableError(error) {
+                            await state.disconnect()
+                            Self.exit(withError: ExitCode(1))
+                        }
+                    }
+                }
+            }
+
+            // Disconnect
+            print("\nDisconnecting...")
+            await state.disconnect()
+            print("Goodbye.")
+        }
+    }
+
+    // MARK: - Serve Subcommand
+
+    struct Serve: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "serve",
+            abstract: "Start an AFP server"
+        )
+
+        @OptionGroup var parent: AFPCommand
+
+        @Option(name: .long, help: "Server name for NBP registration")
+        var name: String = "ClassicShare"
+
+        @Option(name: [.short, .long], parsing: .upToNextOption, help: "Volume spec: local_path:VolumeName (can specify multiple)")
+        var volume: [String] = []
+
+        @Option(name: .long, help: "Transport (ethertalk or tcp)")
+        var transport: String = "ethertalk"
+
+        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk")
+        var interface: String?
+
+        @Option(name: .long, help: "TCP port (default: 548)")
+        var port: UInt16 = 548
+
+        @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk")
+        var localNode: UInt8 = 128
+
+        @Option(name: .long, help: "AppleTalk network number (default: 65280/0xFF00)")
+        var network: UInt16 = 0xFF00
+
+        @Flag(name: .long, help: "Read-only mode (no writes allowed)")
+        var readOnly: Bool = false
+
+        func validate() throws {
+            if volume.isEmpty {
+                throw ValidationError("At least one --volume is required")
+            }
+
+            let transportMode = transport.lowercased()
+            if transportMode != "ethertalk" && transportMode != "tcp" {
+                throw ValidationError("Invalid transport. Use 'ethertalk' or 'tcp'.")
+            }
+
+            if transportMode == "ethertalk" && interface == nil {
+                throw ValidationError("--interface is required for EtherTalk transport")
             }
         }
 
-        if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
-        try await state.openVolume(selectedVolumeName, password: nil)
-        if !nonInteractive { print("Volume opened.\n") }
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
 
-        // Non-interactive: execute single command and exit
-        if let cmd = command {
-            do {
-                _ = try await CommandHelpers.executeCommand(cmd, state: state)
-            } catch {
-                print("Error: \(error.localizedDescription)")
-                await state.disconnect()
-                // In command mode, any error is fatal
+            // Parse volume specs
+            var volumes: [AFPServerVolume] = []
+            var volumeID: UInt16 = 1
+
+            for spec in volume {
+                let parts = spec.split(separator: ":", maxSplits: 1)
+                guard parts.count == 2 else {
+                    print("Invalid volume spec: \(spec)")
+                    print("Expected format: local_path:VolumeName")
+                    Self.exit(withError: ExitCode(1))
+                }
+
+                let localPath = String(parts[0])
+                let volumeName = String(parts[1])
+
+                // Expand ~ in path
+                let expandedPath = NSString(string: localPath).expandingTildeInPath
+                let url = URL(fileURLWithPath: expandedPath)
+
+                // Verify path exists
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+                      isDir.boolValue else {
+                    print("Volume path does not exist or is not a directory: \(localPath)")
+                    Self.exit(withError: ExitCode(1))
+                }
+
+                let vol = LocalFilesystemVolume(
+                    name: volumeName,
+                    volumeID: volumeID,
+                    rootPath: url,
+                    readOnly: readOnly
+                )
+                volumes.append(vol)
+                volumeID += 1
+
+                print("Volume: \(volumeName) -> \(url.path)")
+            }
+
+            let transportMode = transport.lowercased()
+
+            if transportMode == "ethertalk" {
+                guard let interfaceName = interface else {
+                    print("--interface is required for EtherTalk")
+                    Self.exit(withError: ExitCode(1))
+                }
+
+                print("Starting AFP server '\(name)' on \(interfaceName) (\(network).\(localNode))...")
+
+                do {
+                    let server = try await AFPServerCore(
+                        name: name,
+                        interface: interfaceName,
+                        localNode: localNode,
+                        network: network,
+                        volumes: volumes
+                    )
+
+                    print("Server started. Press Ctrl+C to stop.")
+                    print("Server should appear in Chooser as '\(name)'")
+
+                    // Run until interrupted
+                    try await server.start()
+
+                } catch {
+                    print("Server error: \(error)")
+                    Self.exit(withError: ExitCode(1))
+                }
+
+            } else {
+                print("TCP transport not yet implemented")
                 Self.exit(withError: ExitCode(1))
             }
-            await state.disconnect()
-            return
         }
-
-        // Interactive mode
-        print("Type 'help' for available commands.\n")
-
-        // Check if we have a real TTY for interactive mode
-        let isInteractive = isatty(STDIN_FILENO) != 0
-
-        if isInteractive {
-            // Use LineNoise for interactive mode with history and completion
-            let ln = LineNoise()
-            ln.setHistoryMaxLength(100)
-
-            // Load history
-            let historyPath = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".afp_cli_history").path
-            try? ln.loadHistory(fromFile: historyPath)
-
-            // Set up tab completion
-            ln.setCompletionCallback { buffer in
-                CommandHelpers.completions(for: buffer, state: state)
-            }
-
-            while true {
-                let prompt = "afp:\(state.currentPath)> "
-                guard let line = try? ln.getLine(prompt: prompt) else {
-                    break
-                }
-                print("")  // Newline after input
-
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-
-                ln.addHistory(trimmed)
-
-                do {
-                    let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
-                    if !shouldContinue { break }
-                } catch {
-                    print("Error: \(error.localizedDescription)")
-                    // Exit on unexpected errors - they usually indicate unrecoverable state
-                    if !ErrorHelpers.isRecoverableError(error) {
-                        try? ln.saveHistory(toFile: historyPath)
-                        await state.disconnect()
-                        Self.exit(withError: ExitCode(1))
-                    }
-                }
-            }
-
-            // Save history
-            try? ln.saveHistory(toFile: historyPath)
-        } else {
-            // Simple mode for piped input (no TTY)
-            while let line = readLine() {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-
-                do {
-                    let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
-                    if !shouldContinue { break }
-                } catch {
-                    print("Error: \(error.localizedDescription)")
-                    // Exit on unexpected errors - they usually indicate unrecoverable state
-                    if !ErrorHelpers.isRecoverableError(error) {
-                        await state.disconnect()
-                        Self.exit(withError: ExitCode(1))
-                    }
-                }
-            }
-        }
-
-        // Disconnect
-        print("\nDisconnecting...")
-        await state.disconnect()
-        print("Goodbye.")
     }
 }
 
