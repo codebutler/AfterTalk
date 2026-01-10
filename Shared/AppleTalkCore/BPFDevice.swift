@@ -21,7 +21,7 @@ final class BPFDevice {
         try configureInterface(interfaceName)
         try configureImmediateMode()
         try configureHeaderComplete()
-        try configureReadTimeout(seconds: 0, microseconds: 50_000)
+        try configureReadTimeout(seconds: 0, microseconds: 1_000)
         if enableSNAPFilter {
             try configureSNAPFilter()
         }

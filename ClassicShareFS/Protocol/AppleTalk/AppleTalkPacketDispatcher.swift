@@ -168,7 +168,7 @@ public actor AppleTalkPacketDispatcher {
                 if let datagram = try await io.readDDP() {
                     await dispatch(datagram)
                 } else {
-                    try await Task.sleep(nanoseconds: 50_000_000)
+                    try await Task.sleep(nanoseconds: 1_000_000)
                 }
             } catch {
                 if !Task.isCancelled {
