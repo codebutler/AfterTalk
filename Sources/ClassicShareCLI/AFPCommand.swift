@@ -53,7 +53,7 @@ struct AFPCommand: AsyncParsableCommand {
     var localNode: UInt8?
 
     @Option(name: [.customLong("apple-talk-mode"), .customLong("appletalk-mode")], help: "AppleTalk mode (xpc or local)")
-    var appleTalkMode: String = "xpc"
+    var appleTalkMode: String = "local"
     @Option(name: .shortAndLong, help: "Username for authentication")
     var user: String?
 

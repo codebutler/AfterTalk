@@ -25,7 +25,7 @@ actor ATPClient {
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        timeoutSeconds: Double = 10.0,
+        timeoutSeconds: Double = 20.0,
         retries: Int = 3
     ) async throws -> ATPResponse {
         let transactionID = nextTransaction()
@@ -54,9 +54,9 @@ actor ATPClient {
                 transactionID: transactionID,
                 timeoutSeconds: retryInterval
             ) {
-                // For XO transactions, send TRel to release the transaction
+                // For XO transactions, send TRel to release the transaction (fire-and-forget)
                 if exactlyOnce {
-                    try await sendTRel(destination: destination, transactionID: transactionID)
+                    Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
                 }
                 return response
             }

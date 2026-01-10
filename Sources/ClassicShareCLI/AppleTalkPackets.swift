@@ -227,9 +227,9 @@ enum NBPParser {
                   let node = try? reader.readUInt8(),
                   let socket = try? reader.readUInt8(),
                   let _ = try? reader.readUInt8(),
-                  let object = try? reader.readPascalString(),
-                  let type = try? reader.readPascalString(),
-                  let zone = try? reader.readPascalString() else {
+                  let object = try? reader.readMacRomanPascalString(),
+                  let type = try? reader.readMacRomanPascalString(),
+                  let zone = try? reader.readMacRomanPascalString() else {
                 break
             }
             tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))

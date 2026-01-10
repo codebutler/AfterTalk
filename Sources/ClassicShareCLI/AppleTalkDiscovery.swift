@@ -91,13 +91,7 @@ enum AppleTalkDiscovery {
             }
         }
 
-        for attempt in 1...3 {
-            logger.debug("sending NBP lookup attempt \(attempt)")
-            try await sendNBPLookup(helper: io, localAddress: localAddress, payload: nbpRequest)
-            try await Task.sleep(nanoseconds: 200_000_000)
-        }
-
-        logger.debug("waiting for replies")
+        logger.debug("sending NBP lookup")
         let tuples = try await receiveNBPReplies(
             helper: io,
             localAddress: localAddress,
@@ -128,6 +122,7 @@ enum AppleTalkDiscovery {
     ) async throws -> [NBPTuple] {
         let deadline = timeoutSeconds.map { Date().addingTimeInterval($0) }
         var tuples: [NBPTuple] = []
+        var seen: Set<String> = []  // Deduplicate by "object:type:zone@net.node.socket"
         var lastLookup = Date.distantPast
         while deadline.map({ Date() < $0 }) ?? true {
             if Date().timeIntervalSince(lastLookup) >= 2.0 {
@@ -140,7 +135,13 @@ enum AppleTalkDiscovery {
                     continue
                 }
                 if let replyTuples = optionalNBPTuples(from: datagram.payload) {
-                    tuples.append(contentsOf: replyTuples)
+                    for tuple in replyTuples {
+                        let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
+                        if !seen.contains(key) {
+                            seen.insert(key)
+                            tuples.append(tuple)
+                        }
+                    }
                     if deadline == nil && !tuples.isEmpty {
                         return tuples
                     }
@@ -201,6 +202,10 @@ enum AppleTalkDiscovery {
             logger.trace("NBP: function=\(funcName) count=\(count)")
         }
         let tuples = NBPParser.parseLookupReply(data)
+        if tuples.isEmpty && data.count > 2 {
+            let hex = data.map { String(format: "%02x", $0) }.joined(separator: " ")
+            logger.debug("NBP parse failed, raw bytes: \(hex)")
+        }
         return tuples.isEmpty ? nil : tuples
     }
 

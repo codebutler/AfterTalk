@@ -44,6 +44,24 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
         localAddress = AppleTalkAddress(network: network, node: node, socket: 0)
+
+        // Send gratuitous AARP announcement to inform the network of our address
+        // This helps avoid delays when other nodes need to resolve our MAC
+        if let device, let sourceMac {
+            let sourceProto = [UInt8(0), UInt8(network >> 8), UInt8(network & 0xFF), node]
+            let announce = AARPHelper.buildResponse(
+                sourceMac: sourceMac,
+                sourceProto: sourceProto,
+                targetMac: sourceMac,
+                targetProto: sourceProto
+            )
+            let frame = EtherTalkFramer.buildAARPFrame(
+                destination: EtherTalkConstants.broadcastMac,
+                source: sourceMac,
+                payload: announce
+            )
+            try? device.writeFrame(frame)
+        }
     }
 
     public func sendDDP(

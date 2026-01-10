@@ -56,12 +56,6 @@ actor ASPClient {
         await dispatcher.setSessionID(sessID)
 
         logger.info("session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
-
-        // Short delay to let server initialize
-        // Background handlers automatically respond to AEP/Tickle/CloseSession during this time
-        logger.debug("Waiting briefly for server to initialize session...")
-        try await Task.sleep(nanoseconds: 500_000_000) // 500ms
-        logger.debug("Session ready, sending commands")
     }
 
     func sendTickle() async throws {

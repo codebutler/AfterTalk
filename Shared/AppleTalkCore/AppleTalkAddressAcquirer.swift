@@ -23,7 +23,7 @@ public enum AppleTalkAddressAcquirer {
                 frameIO: frameIO,
                 localMac: sourceMac,
                 protocolAddress: protocolAddress,
-                timeoutSeconds: 0.3
+                timeoutSeconds: 0.1
             )
             if !conflict {
                 return AppleTalkAddress(network: network, node: node, socket: 0)
