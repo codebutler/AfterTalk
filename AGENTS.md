@@ -368,11 +368,11 @@ EtherTalk mode is useful for debugging because:
 These bugs were discovered by comparing our packets byte-for-byte against working Mac OS 9 traffic captures.
 
 #### 1. AFP Version String Format
-Classic Mac servers (System 7/8/9) use `"AFPVersion X.X"` format, NOT `"AFPX.X"`:
-- Correct: `"AFPVersion 2.1"`, `"AFPVersion 2.0"`
-- Wrong: `"AFP2.1"`, `"AFP2.0"`
+Different servers use different version string formats:
+- **Classic AppleTalk** (System 7-9 over EtherTalk): `"AFPVersion 2.1"`
+- **DSI/TCP** (Mac OS 9 File Sharing over TCP/IP): `"AFP2.1"`
 
-The server advertises its versions in GetStatus. Check `serverInfo.afpVersions` and match against both formats.
+**Critical**: You must use the **exact string the server advertises** in FPLogin. Store the actual string from GetStatus, don't assume a format based on the version number.
 
 #### 2. ATP Control Byte (TReq)
 ATP Transaction Request packets should NOT have the EOM (End of Message) bit set:

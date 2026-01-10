@@ -735,9 +735,17 @@ public actor AFPClient {
             var items: [AFPFileInfo] = []
 
             for _ in 0..<actualCount {
+                // Check if we have enough data for another entry
+                // Server may return fewer entries than count due to MaxReplySize
+                guard input.count >= 2 else { break }
+
                 // Each entry starts with length byte
                 let entryLengthPos = input.startPosition
                 let entryLength = try UInt8(parsing: &input)
+
+                // Verify we have enough data for this entry
+                guard input.count >= Int(entryLength) - 1 else { break }
+
                 let entryStart = input.startPosition
 
                 // First byte of parameters contains isDirectory flag
