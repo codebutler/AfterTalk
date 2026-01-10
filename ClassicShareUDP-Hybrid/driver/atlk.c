@@ -261,16 +261,16 @@ long ReadRest(Ptr buffer, unsigned long len) {
  * Packet format (from Swift client):
  *   Bytes 0-3:   Header (status, cmd, lapType, destNode)
  *   Bytes 4-8:   RHA (destNode, srcNode, lapType, lenHi, lenLo) - copied to mppvars+1
- *   Bytes 9+:    DDP packet (passed to AppleTalk stack via ReadPacket)
+ *   Bytes 9-10:  DDP length word (redundant with RHA, skipped by ReadPacket)
+ *   Byte 11:     destSocket  <-- ReadPacket starts here
+ *   Byte 12:     srcSocket
+ *   Byte 13:     ddpType (1=RTMP, 2=NBP, 3=ATP, 4=AEP, 6=ZIP)
+ *   Bytes 14+:   Payload (ATP header if ddpType=3)
  *
- * DDP short header format (what ReadPacket returns, starting at byte 9):
- *   Bytes 0-1:   Length word (10-bit length + 6 reserved bits)
- *   Byte 2:      destSocket
- *   Byte 3:      srcSocket
- *   Byte 4:      ddpType (1=RTMP, 2=NBP, 3=ATP, 4=AEP, 6=ZIP)
- *   Bytes 5+:    Payload (ATP header if ddpType=3)
+ * Note: The RHA already contains the length, so we skip the DDP length word.
+ * ReadPacket returns destSocket, srcSocket, ddpType, payload.
  *
- * ATP control byte (byte 5 of DDP, i.e., packet byte 14):
+ * ATP control byte (packet byte 14 when ddpType=3):
  *   0x40 = TReq (transaction request)
  *   0x80 = TResp (transaction response)
  *   0x60 = TReq + XO (exactly-once request)
@@ -372,11 +372,11 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
-		/* Skip header (kHeaderLen=4) + RHA (5) = 9
-		 * ReadPacket must return full DDP including length word (bytes 9-10).
-		 * Previous +2 was wrong - it skipped the DDP length word which
-		 * corrupted DDP parsing by the AppleTalk stack. */
-		ctx->recvoff = kHeaderLen + 5;
+		/* Skip header (kHeaderLen=4) + RHA (5) + DDP length word (2) = 11
+		 * The RHA already contains the length (bytes 7-8), so the AppleTalk
+		 * stack doesn't need to read it again. ReadPacket returns data
+		 * starting at destSocket (byte 11). */
+		ctx->recvoff = kHeaderLen + 5 + 2;
 		if (ctx->mppvars != NULL) {
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
 			GetSetMyPointer((Ptr)ctx, 1);

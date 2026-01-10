@@ -151,11 +151,12 @@ static void VLogHexVal(unsigned long value) {
 
 /*
  * VLogDecVal - Write a decimal value without newline.
+ * Uses repeated subtraction to avoid division (no libgcc dependency).
  */
 static void VLogDecVal(unsigned long value) {
     volatile char *reg;
-    char buf[12];
-    int i = 0;
+    int started = 0;
+    char digit;
 
     reg = VLogFindConsole();
     if (!reg) return;
@@ -165,14 +166,46 @@ static void VLogDecVal(unsigned long value) {
         return;
     }
 
-    while (value > 0) {
-        buf[i++] = '0' + (value % 10);
-        value /= 10;
-    }
+    /* Process each decimal place using subtraction */
+    digit = '0';
+    while (value >= 1000000000UL) { value -= 1000000000UL; digit++; }
+    if (digit != '0') { *reg = digit; started = 1; }
 
-    while (--i >= 0) {
-        *reg = buf[i];
-    }
+    digit = '0';
+    while (value >= 100000000UL) { value -= 100000000UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 10000000UL) { value -= 10000000UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 1000000UL) { value -= 1000000UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 100000UL) { value -= 100000UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 10000UL) { value -= 10000UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 1000UL) { value -= 1000UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 100UL) { value -= 100UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 10UL) { value -= 10UL; digit++; }
+    if (digit != '0' || started) { *reg = digit; started = 1; }
+
+    digit = '0';
+    while (value >= 1UL) { value -= 1UL; digit++; }
+    *reg = digit;
 }
 
 /*
