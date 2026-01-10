@@ -6,6 +6,7 @@
 #include <MacTCP.h>
 #include <OSUtils.h>
 #include <Retrace.h>
+#include <Errors.h>
 
 /* Shared memory packet queue - allocated by CFM app, found via Gestalt 'CSUP' */
 #define kMaxPackets 16

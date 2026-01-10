@@ -157,44 +157,25 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		/* Mark that driver has run - app can check this */
 		queues->driverRunCount++;
 
-		/* DISABLED: VBL task now handles packet dispatch at TRUE interrupt time.
-		 * accRun runs at "system task time" which is NOT true interrupt context.
-		 * VBL runs during vertical blank which IS true interrupt context.
-		 * AFP may require true interrupt context for command dispatch.
-		 *
-		 * Keep accRun enabled but only for driverRunCount increment.
-		 */
-#if 0
+		/* Check for incoming packets and dispatch them */
 		if (queues->inQueue[queues->inTail].length != 0) {
-			VLogC("ATLK DRVR: accRun draining");
 			DrainIncoming(ctx);
 		}
-#endif
 
 		d->dCtlDelay = 1;
 		return noErr;
 
 	case kCSUDPKick:
-		/* EXPERIMENT: Don't drain on kick. Let accRun handle ALL dispatch.
-		 *
-		 * The kick comes from application context (app calling PBControl).
-		 * accRun runs at interrupt time (Device Manager timer).
-		 *
-		 * AFP may expect packets to arrive from interrupt context, like
-		 * real hardware drivers. AVPN dispatches from MacTCP completion
-		 * routines which are also interrupt/callback context.
-		 *
-		 * By doing nothing here, packets wait in the queue until accRun
-		 * fires (every 1/60th second) and processes them at interrupt time.
-		 */
 		if (!ctx) return noErr;
 		queues = ctx->queues;
 		if (!queues) return noErr;
-		VLogStr("ATLK DRVR: kick ignored, waiting for accRun. head=");
-		VLogDecVal(queues->inHead);
+
+		VLogStr("ATLK DRVR: kick head="); VLogDecVal(queues->inHead);
 		VLogStr(" tail="); VLogDecVal(queues->inTail);
 		VLogNL();
-		/* Don't drain - let accRun handle it at interrupt time */
+
+		/* Drain incoming packets */
+		DrainIncoming(ctx);
 		return noErr;
 
 	default:

@@ -118,7 +118,7 @@ The active ClassicShare UDP driver uses a **hybrid architecture** with two compo
 - `drvr.c` - RAM driver (DRVR resource), polls SharedQueues and dispatches to ATLK
 - `adev.c` - ADEV resource for Network control panel
 - `atlk.h` - Shared definitions including `SharedQueues` structure
-- `vlog.c/h` - Logging library (writes to file via low-level PBWrite)
+- `vlog.h` - Header-only logging library (MMIO writes to QEMU virtio console, interrupt-safe)
 - Built with CodeWarrior on Classic Mac (see `BUILD.md`)
 
 **SharedQueues Mechanism**:
@@ -141,6 +141,33 @@ The active ClassicShare UDP driver uses a **hybrid architecture** with two compo
 3. Build each project (Cmd+M)
 4. Combine resources using ResEdit or build script
 5. Install extension and restart
+
+#### Transferring Source Files to Classic Mac
+
+Use the `make-transfer-disk.sh` script to create an HFS disk image with source files:
+
+```bash
+cd ClassicShareUDP-Hybrid
+./make-transfer-disk.sh
+```
+
+**Prerequisites** (macOS):
+- `hfsutils` package: `brew install hfsutils`
+
+**What it does**:
+1. Creates a 10MB HFS disk image (`transfer.dsk`)
+2. Copies driver source files (`driver/*.c`, `driver/*.h`)
+3. Copies app source files (`app/*.c`, `app/*.h`)
+4. Sets file types to `TEXT/CWIE` (CodeWarrior recognizes these)
+5. Moves the disk to `~/macemu/shared/`
+
+**Using with QEMU**:
+- Attach `transfer.dsk` as an additional hard drive in QEMU
+- The volume appears as "Transfer" on the Classic Mac desktop
+- Copy files from Transfer to your CodeWarrior project folder
+
+**Manual file transfer alternative**:
+If hfsutils isn't available, use a shared folder or network transfer to copy files.
 
 
 ### Build Structure (3-Step Process)
@@ -191,12 +218,61 @@ resource 'STR ' (-4032, "ADEV Name") { "ClassicShare UDP" };
 
 ### Testing
 
+#### Basic ADEV Testing (Retro68 build)
 1. Build with `make` in `ClassicShareUDP/build-m68k/`
 2. Copy `ClassicShareUDP.dsk` to emulator or real Mac
 3. Install the ADEV in Extensions folder
 4. Restart and check Network control panel
 5. If it appears without crashing, the basic structure is correct
 6. Select it and verify no Address Error occurs
+
+#### AFP Protocol Testing (ClassicShareUDP-Hybrid)
+
+**Prerequisites**:
+- Classic Mac running with ClassicShare UDP driver installed
+- CFM app (`ClassicShareUDP`) running on the Classic Mac
+- Personal File Sharing enabled on the Classic Mac
+- macOS host with test script
+
+**Test Script**:
+```bash
+# Run AFP test against Classic Mac
+./test-csafp.sh --debug --transport udp --host <net>.<node>.<socket> --user <username> --pass <password>
+
+# Example:
+./test-csafp.sh --debug --transport udp --host 0.226.251 --user Eric --pass password
+```
+
+**Address Format**: AppleTalk address is `net.node.socket`:
+- `net`: Network number (0 for non-extended networks)
+- `node`: Node number of the Classic Mac (e.g., 226)
+- `socket`: Socket number (251 = SLS for GetStatus, session socket for commands)
+
+**Log Files** (created in `./logs/`):
+- `csafp_YYYYMMDD_HHMMSS.log` - Client-side AFP protocol log
+- `vlog_YYYYMMDD_HHMMSS.log` - Driver-side log from Classic Mac (via VLog)
+
+**What to Look For in vlog**:
+
+Success indicators:
+- `ATLK RX: len=X lap=1 ...` - Packet received
+- `ATLK: >>LRdDispatch sock=X` - Dispatching to socket listener
+- `ATLK: <<LRdDispatch sock=X result=0` - Dispatch succeeded (0 = no error)
+- `ATLK TX: node=X dst=Y src=Z type=3 atp=0x80 TResp` - Response sent (TResp = ATP response)
+
+Error indicators:
+- `result=FFXX` - Dispatch failed (negative error code)
+- No `ATLK TX:` after `ATLK RX:` with `ASP=Command` - AFP not responding
+- `queues=NULL` or garbage pointer values - Memory corruption
+- Crash/freeze after VBL logging - Interrupt context issue
+
+**Test Sequence** (what should happen):
+1. GetStatus (ASP func 3) → Server info returned
+2. OpenSession (ASP func 4) → Session ID assigned
+3. FPLogin (ASP func 2, AFP cmd 0x12) → Authentication response
+4. Further AFP commands...
+
+**Current Issue**: FPLogin dispatches successfully but AFP doesn't respond. GetStatus and OpenSession work because they're handled synchronously by ASP layer.
 
 
 ---
@@ -209,23 +285,66 @@ resource 'STR ' (-4032, "ADEV Name") { "ClassicShare UDP" };
 - NBP lookups (list-servers command finds the Mac)
 - GetStatus (returns server info, AFP version, UAMs)
 - OpenSession (ASP session opens successfully)
+- Tickle packets (keep-alive)
 
 **Not Working**:
 - FPLogin - packets reach the Classic Mac's Session Socket (SSS), dispatch succeeds (returns 0x0), but AFP (Personal File Sharing) never responds
 
 **Root Cause Hypothesis**:
-Real AppleTalk drivers call socket listeners from CPU interrupt context. Our UDP tunnel was calling `LRdDispatch` from synchronous application context when `kCSUDPKick` was received. AFP may expect callbacks in interrupt/deferred task context.
+Real AppleTalk drivers call socket listeners from CPU interrupt context. Our UDP tunnel calls `LRdDispatch` from various contexts, but AFP may expect true hardware interrupt context.
 
-**Fix Applied** (needs testing):
-Changed `kCSUDPKick` handler in `drvr.c` from `DrainIncoming(ctx)` to `ScheduleDrain(ctx)`, which posts a deferred task via `DTInstall`. This should dispatch packets from deferred task context, similar to how AVPN calls `LRdDispatch` from MacTCP completion routines.
+**Experiments Tried**:
+
+1. **Single-packet drain** - Process one packet per DrainIncoming call instead of draining all. Result: Did not fix FPLogin.
+
+2. **accRun-only dispatch** - Disable kick handler draining, only dispatch from accRun timer. Result: Did not fix FPLogin. Note: accRun runs at "system task time", not true interrupt time.
+
+3. **VBL interrupt-time dispatch** (in progress) - Use Vertical Blank interrupt task (60Hz) for true interrupt context dispatch.
+   - Challenge: Static globals (like `gVBLContext`) are NOT accessible at VBL interrupt time due to A5 register issues
+   - Solution: Use A0 register which points to VBLTask, compute context via `ctx = A0 - offsetof(mycontext, vbl)`
+   - Offset verified to be **112 bytes**
+
+**Key Technical Discovery**:
+From EtherTalk reference on LRdDispatch:
+> "Generally the LRdDispatch routine, even though it is called with a JSR, will not return to the caller, but will jump to the protocol handler attached to the protocol... If the routine does return, doing so indicates an error."
+
+This means on successful dispatch, control should NOT return to our code - the protocol handler takes over. But we ARE getting `result=0` returned, which is suspicious.
+
+**VBL Implementation Notes** (drvr.c):
+- VBL task cannot use static globals (A5 not valid at interrupt time)
+- Use assembly wrapper to capture A0 before C prologue clobbers it
+- A0 points to VBLTask embedded in mycontext at offset 112
+- VBL installed on first `kCSUDPKick` (not at boot - causes crash)
+
+```c
+asm static pascal void VBLDrainTask(void) {
+    subi.l #112, a0      /* A0 - offset = ctx pointer */
+    move.l a0, -(sp)
+    jsr VBLDrainTaskImpl
+    addq.l #4, sp
+    rts
+}
+```
 
 **Evidence from Documentation** (DDP.txt lines 357-358, 754-755):
 > "When a frame addressed to a particular node arrives at that node, the **node's CPU is interrupted** and the .MPP driver's interrupt handler gets control to service the interrupt."
 
-**If Deferred Task Fix Doesn't Work**:
-- Try calling `ScheduleDrain` from `accRun` (but DTInstall may not be interrupt-safe)
-- Try synchronous `DrainIncoming` from `accRun` interrupt context
-- Try adding delay in CFM app before kicking driver
+**VBL Crash Analysis** (2026-01-10):
+VBL dispatch successfully processed GetStatus and OpenSession, then crashed during TRel (Transaction Release) with "Unimplemented Instruction at 0FE5D386" (opcode $FC00).
+
+Possible causes (VLog is NOT the issue - it uses interrupt-safe MMIO):
+1. **Cross-resource function call**: VBL (in DRVR) calls `ctx->dispatchPacket` which points to ATLKDispatchPacket (in ATLK). Cross-code-resource calls at interrupt time may have issues.
+2. **A5 globals in ATLK**: If ATLKDispatchPacket or CallLAPReadDispatch access globals, A5 won't be valid at VBL time.
+3. **TRel-specific handling**: TRel (ATP ctrl=0xC0) might trigger different code paths in ATP/ASP that aren't interrupt-safe.
+4. **Protocol stack reentrancy**: VBL fires 60Hz - may interrupt ongoing protocol processing.
+
+**VLog Implementation** (vlog.h):
+- Header-only library, no .c file
+- Uses MMIO writes to QEMU virtio console emergency write register
+- Scans NuBus slots for "Virtio" device, finds console device (deviceID=3)
+- Writes single bytes to register at device+0x108
+- Completely interrupt-safe (just memory writes, no File Manager calls)
+- Uses subtraction loops for decimal conversion (avoids libgcc division)
 
 ---
 

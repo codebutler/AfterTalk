@@ -555,15 +555,59 @@ if (queues->inQueue[queues->inTail].length == 0) return;
 
 **Why this might work**: AFP receives FPLogin, queues it, returns from socket listener. On real AppleTalk, the hardware interrupt returns, AFP's event loop runs, processes queue, sends response. In our old code, we immediately dispatched the next packet (if any) before AFP could run. Now we give AFP 1/60th second between packets to process.
 
-### Remaining Hypotheses (if single-packet drain doesn't work)
+### Failed Experiments (continued)
 
-1. **Execution context**: AFP might need packets delivered from a specific interrupt level or callback context that we're not providing.
+#### VBL Interrupt-Time Dispatch (CRASHES)
 
-2. **Completion routine expectation**: AFP might expect to be called from an ATP/ASP completion routine context, not directly from LRdDispatch.
+**Date**: 2026-01-10
+**Hypothesis**: AFP needs packets dispatched from true interrupt context (VBL runs at interrupt time). The AVPN reference mentions LRdDispatch is called from MacTCP completion routines, which run at interrupt time.
 
-3. **Internal queuing**: AFP might queue commands for later processing by a VBL/Time Manager task that never runs because of something our driver does.
+**Implementation**:
+- Added `VBLTask` field to `mycontext` struct
+- VBL handler at offset 112 from mycontext
+- VBL entry assembly wrapper to recover ctx from A0:
+  ```asm
+  suba.l #112, a0      ; A0 points to VBLTask, subtract offset to get ctx
+  move.l a0, -(sp)     ; Push ctx
+  jsr VBLDrainTaskImpl
+  addq.l #4, sp
+  rts
+  ```
+- Installed VBL on first kick, fires every frame (60 Hz)
 
-4. **Missing setup**: There might be additional state or callbacks AFP expects that real AppleTalk drivers provide but we don't.
+**Result**: **Partially worked, then crashed!**
+
+VBL dispatch successfully processed:
+- GetStatus (worked)
+- OpenSession (worked)
+- TRel (release) (worked)
+- Tickle (started, then crashed)
+
+**Crash details**:
+- MacsBug: "Undefined A-Trap at 26155D96"
+- A5 register: `FFFFFF8F` (garbage)
+- The crash occurred when VBL dispatch called into ATLK code
+
+**Root cause**: A5 globals are NOT valid at VBL interrupt time. The ATLK code resource uses static globals that require a valid A5 world. When VBL handler (in DRVR) calls `dispatchPacket` (function pointer to ATLK code), the ATLK code tries to access its globals through A5, which is garbage at interrupt time.
+
+**Why AVPN works**: AVPN uses MacTCP completion routines, which run with the application's A5 world set up by the Mixed Mode Manager. Our VBL handler runs at raw interrupt time with no A5 setup.
+
+**Lesson learned**: Cross-code-resource function calls at VBL interrupt time are fundamentally broken if the target code needs globals. The only way to fix this would be to:
+1. Move ALL dispatch logic into the DRVR code resource (not feasible)
+2. Save/restore A5 in the VBL handler (would need to know the correct A5 value)
+3. Use deferred tasks instead of VBL (but we tried that - different problem)
+
+**Key insight**: VBL DID successfully dispatch GetStatus, OpenSession, and TRel before crashing. This proves that interrupt-time dispatch CAN work for some operations. The crash happened during later packet processing when ATLK code needed its globals.
+
+### Remaining Hypotheses
+
+1. **Completion routine expectation**: AFP might expect to be called from an ATP/ASP completion routine context, not directly from LRdDispatch. MacTCP completion routines have special A5 handling that we lack.
+
+2. **Internal queuing**: AFP might queue commands for later processing by a VBL/Time Manager task that never runs because of something our driver does.
+
+3. **Missing setup**: There might be additional state or callbacks AFP expects that real AppleTalk drivers provide but we don't.
+
+4. **A5 world preservation**: We might need to capture and restore the correct A5 value when calling from driver context to ATLK code.
 
 ### Next Steps to Investigate (if current fix doesn't work)
 
