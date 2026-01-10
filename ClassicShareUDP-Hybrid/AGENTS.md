@@ -401,3 +401,81 @@ ClassicShareUDP-Hybrid/
 6. AppleTalk over UDP is operational
 
 **Note**: If app is not running, outQueue fills up (16 packets) then packets are silently dropped. No crash, but AppleTalk won't work.
+
+---
+
+## Current Debugging Status (2026-01-10)
+
+### What Works
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| NBP Lookups | ✅ Works | `list-servers` command finds the Mac |
+| GetStatus | ✅ Works | Returns server info, AFP version, UAMs |
+| OpenSession | ✅ Works | ASP session opens, SSS assigned |
+| Tickles | ✅ Works | Server sends keep-alives, we respond |
+| FPLogin | ❌ Fails | Packets dispatch OK, but no AFP response |
+
+### Mac Configuration (Verified)
+
+- **User**: "Eric" exists in Users & Groups
+- **Password**: "password" (8 chars)
+- **File Sharing**: ON, all permissions enabled
+- **Guest**: `<Guest>` user exists but server doesn't advertise "No User Authent" UAM
+- **Supported UAMs**: Cleartxt passwrd, Randnum exchange, 2-Way Randnum exchange
+
+### FPLogin Issue Details
+
+**Symptom**: FPLogin commands reach the Classic Mac's Session Socket (SSS=250), `LRdDispatch` returns 0 (success), but AFP (Personal File Sharing) never responds.
+
+**What the logs show**:
+```
+ATLK RX: len=70 ... dst=0xFA src=0xC8 type=0x3 atp=0x70 tid=0x66CD TReq ub=0x2 0x1 0x0 0x1 ASP=Command AFP=Login
+ATLK: >>LRdDispatch sock=0xFA
+ATLK ReadPkt: req=3 ret=3 data=0xFA 0xC8 0x3
+ATLK ReadRest: req=594 ret=56 data=0x70 0xFF 0x66 0xCD 0x2 0x1 0x0 0x1
+ATLK: <<LRdDispatch sock=0xFA result=0x0   <-- Dispatch succeeds!
+```
+
+But there's NO `ATLK TX:` line after dispatch - AFP doesn't generate a response.
+
+**Key observation**: The server IS alive on the session socket because it sends Tickles:
+```
+ATLK TX: node=0x1 dst=0xC8 src=0xFA type=0x3 atp=0x40 tid=0x21C TReq ub=0x5 0x1 0x0 0x0
+```
+
+### Hypotheses Tested
+
+| Hypothesis | Result |
+|------------|--------|
+| Deferred task context needed | ❌ Crashed (function pointer invalid in code resource) |
+| accRun interrupt context | ⚠️ Packets dispatch OK, no crash, but still no response |
+| Wrong user/password | ❌ Mac config verified correct |
+| Packet format wrong | ❓ Format looks correct per AFP spec |
+
+### What's Different from GetStatus/OpenSession
+
+| Request | Socket | Handler | Response |
+|---------|--------|---------|----------|
+| GetStatus | SLS (251) | ASP layer itself | ✅ Yes |
+| OpenSession | SLS (251) | ASP layer itself | ✅ Yes |
+| FPLogin | SSS (250) | AFP via ASP callback | ❌ No |
+
+**Insight**: GetStatus and OpenSession are handled synchronously by the ASP layer at the SLS. FPLogin goes to the SSS where ASP passes it to AFP's socket listener, but AFP doesn't respond.
+
+### Next Steps to Investigate
+
+1. **ReadRest return value**: The vlog shows `req=594 ret=56` - is the socket listener being told the packet is truncated?
+
+2. **AFP error without response**: AFP may be rejecting the command silently (wrong format, auth issue) without sending an error response
+
+3. **Compare with real AppleTalk capture**: Use a real Mac with LocalTalk/EtherTalk to capture a working FPLogin sequence
+
+4. **Try AFP 1.1 format**: The packet uses AFP 2.0 format - older servers may expect simpler format
+
+### Files to Reference
+
+- `driver/atlk.c` - `ATLKDispatchPacket()`, `ReadPacket()`, `ReadRest()`
+- `driver/drvr.c` - `DrainIncoming()`, `accRun` handler
+- `Documentation/AppleTalk/AFP.txt` - AFP command formats
+- `Documentation/AppleTalk/ASP.txt` - ASP protocol details

@@ -17,7 +17,6 @@ static pascal void AdevDeferredTask(void);
 short AdevDrvOpen(IOParamPtr p, DCtlPtr d);
 short AdevDrvControl(CntrlParamPtr p, DCtlPtr d);
 short AdevDrvClose(IOParamPtr p, DCtlPtr d);
-pascal OSErr DTInstall(QElemPtr dtTaskPtr);
 
 static struct mycontext *gDeferredCtx = NULL;
 static pascal void (*gDeferredProc)(void) = NULL;
@@ -61,12 +60,12 @@ static void ScheduleDrain(struct mycontext *ctx) {
 	if (!gDeferredProc) {
 		gDeferredProc = AdevDeferredTask;
 	}
-	ctx->dt.dtAddr = (ProcPtr)gDeferredProc;
+	ctx->dt.dtAddr = gDeferredProc;
 	ctx->dt.dtParam = (long)ctx;
 	ctx->dt.dtReserved = 0;
 
 	gDeferredCtx = ctx;
-	err = DTInstall((QElemPtr)&ctx->dt);
+	err = DTInstall(&ctx->dt);
 	if (err == noErr) {
 		ctx->dtScheduled = 1;
 		VLogC("ATLK DRVR: scheduled deferred drain");
@@ -162,9 +161,12 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 
 		/* Mark that driver has run - app can check this */
 		queues->driverRunCount++;
-		/* accRun is interrupt-time; do not schedule drains here */
+
+		/* Try draining at interrupt time (accRun is low-level timer interrupt).
+		 * Real AppleTalk drivers dispatch from interrupt context. */
 		if (queues->inQueue[queues->inTail].length != 0) {
-			VLogC("ATLK DRVR: accRun pending (no schedule)");
+			VLogC("ATLK DRVR: accRun draining");
+			DrainIncoming(ctx);
 		}
 
 		d->dCtlDelay = 1;
@@ -178,6 +180,7 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		VLogStr(" tail="); VLogDecVal(queues->inTail);
 		VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
 		VLogNL();
+		/* Synchronous drain - accRun also drains at interrupt time */
 		DrainIncoming(ctx);
 		return noErr;
 

@@ -103,12 +103,44 @@ AVPN 0.4.9.1 (`avpn0.4.9.1/sources/`) provides a working reference:
 - `atlk.c` - ATLK resource with inline assembly
 - `drvr.c` - MacTCP UDP usage patterns
 
-### Current Driver Implementation
+### Current Driver Implementation (ClassicShareUDP-Hybrid)
 
-The active ClassicShare UDP driver is in `ClassicShareUDP-Hybrid/driver/`:
-- `atlk.c` - Main ATLK driver implementation with UDP tunneling
-- `adev.c` - ADEV control panel component
-- Build outputs go to `ClassicShareUDP-Hybrid/build-m68k/`
+The active ClassicShare UDP driver uses a **hybrid architecture** with two components:
+
+**CFM Application** (`ClassicShareUDP-Hybrid/app/`):
+- `ClassicShareUDP.c` - Main CFM app using Open Transport for UDP
+- Handles actual UDP send/receive via OT APIs
+- Polls `SharedQueues` via Gestalt `'CSUP'` for communication with driver
+- Built with CodeWarrior as 68K application
+
+**ATLK/DRVR Driver** (`ClassicShareUDP-Hybrid/driver/`):
+- `atlk.c` - ATLK resource, handles LAP Manager callbacks and packet dispatch
+- `drvr.c` - RAM driver (DRVR resource), polls SharedQueues and dispatches to ATLK
+- `adev.c` - ADEV resource for Network control panel
+- `atlk.h` - Shared definitions including `SharedQueues` structure
+- `vlog.c/h` - Logging library (writes to file via low-level PBWrite)
+- Built with CodeWarrior on Classic Mac (see `BUILD.md`)
+
+**SharedQueues Mechanism**:
+- Driver allocates `SharedQueues` structure and registers via Gestalt `'CSUP'`
+- CFM app finds queues via Gestalt lookup
+- `outQueue[]`: Driver → App (packets to send via UDP)
+- `inQueue[]`: App → Driver (received UDP packets)
+- App calls `kCSUDPKick` control code to notify driver of incoming packets
+- Driver uses deferred tasks (`DTInstall`) to dispatch packets at task time
+
+**Key Technical Notes**:
+- Real AppleTalk drivers call socket listeners from **interrupt context**
+- Our driver simulates this using deferred tasks via `ScheduleDrain()`
+- The `accRun` timer callback runs at interrupt time (cannot call DTInstall safely)
+- Packet dispatch happens via `LRdDispatch` in ATLK code
+
+**Build Process** (on Classic Mac):
+1. Copy source files to Classic Mac (use `make-transfer-disk.sh`)
+2. Open CodeWarrior projects: `ATLK.µ`, `DRVR.µ`, `App.µ`
+3. Build each project (Cmd+M)
+4. Combine resources using ResEdit or build script
+5. Install extension and restart
 
 
 ### Build Structure (3-Step Process)
@@ -166,5 +198,35 @@ resource 'STR ' (-4032, "ADEV Name") { "ClassicShare UDP" };
 5. If it appears without crashing, the basic structure is correct
 6. Select it and verify no Address Error occurs
 
+
+---
+
+## Current Status and Known Issues
+
+### AFP over UDP Tunnel Status (as of 2026-01-10)
+
+**Working**:
+- NBP lookups (list-servers command finds the Mac)
+- GetStatus (returns server info, AFP version, UAMs)
+- OpenSession (ASP session opens successfully)
+
+**Not Working**:
+- FPLogin - packets reach the Classic Mac's Session Socket (SSS), dispatch succeeds (returns 0x0), but AFP (Personal File Sharing) never responds
+
+**Root Cause Hypothesis**:
+Real AppleTalk drivers call socket listeners from CPU interrupt context. Our UDP tunnel was calling `LRdDispatch` from synchronous application context when `kCSUDPKick` was received. AFP may expect callbacks in interrupt/deferred task context.
+
+**Fix Applied** (needs testing):
+Changed `kCSUDPKick` handler in `drvr.c` from `DrainIncoming(ctx)` to `ScheduleDrain(ctx)`, which posts a deferred task via `DTInstall`. This should dispatch packets from deferred task context, similar to how AVPN calls `LRdDispatch` from MacTCP completion routines.
+
+**Evidence from Documentation** (DDP.txt lines 357-358, 754-755):
+> "When a frame addressed to a particular node arrives at that node, the **node's CPU is interrupted** and the .MPP driver's interrupt handler gets control to service the interrupt."
+
+**If Deferred Task Fix Doesn't Work**:
+- Try calling `ScheduleDrain` from `accRun` (but DTInstall may not be interrupt-safe)
+- Try synchronous `DrainIncoming` from `accRun` interrupt context
+- Try adding delay in CFM app before kicking driver
+
+---
 
 In every new session, say "I have read your instructions and am ready to help"
