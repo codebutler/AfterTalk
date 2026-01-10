@@ -406,7 +406,7 @@ ClassicShareUDP-Hybrid/
 
 ## Current Debugging Status (2026-01-10)
 
-### What Works
+### What Works (Updated 2026-01-10)
 
 | Feature | Status | Notes |
 |---------|--------|-------|
@@ -414,7 +414,8 @@ ClassicShareUDP-Hybrid/
 | GetStatus | ✅ Works | Returns server info, AFP version, UAMs |
 | OpenSession | ✅ Works | ASP session opens, SSS assigned |
 | Tickles | ✅ Works | Server sends keep-alives, we respond |
-| FPLogin | ❌ Fails | Packets dispatch OK, but no AFP response |
+| FPLogin | ✅ Works | Server returns challenge (2-Way Randnum) |
+| FPLoginCont | ⚠️ Auth fails | -5023 user not authenticated (DES encryption issue) |
 
 ### Mac Configuration (Verified)
 
@@ -609,15 +610,102 @@ VBL dispatch successfully processed:
 
 4. **A5 world preservation**: We might need to capture and restore the correct A5 value when calling from driver context to ATLK code.
 
-### Next Steps to Investigate (if current fix doesn't work)
+### EtherTalk Capture Analysis (2026-01-10)
 
-1. **Capture real AppleTalk traffic**: Sniff Ethernet to see exact FPLogin packet format from Mac OS 9
+**Key finding**: Real EtherTalk AFP over Mac OS 9 → Mac 7 was captured and analyzed.
 
-2. **Study AVPN's completion routine context**: Understand what's special about MacTCP completion routine context vs accRun
+**Test setup**:
+- Mac 7 VM using EtherTalk (real AppleTalk over Ethernet)
+- Mac OS 9 VM as client
+- Captured on vmenet0 interface (QEMU VM network)
 
-3. **Add AFP-level debugging**: If possible, add logging inside AFP to see what happens after dispatch
+**Successful login flow captured** (2-Way Randnum exchange):
+```
+1. GetStatus to SLS (254) → Server info response
+2. OpenSession → SSS=253 assigned
+3. FPLogin: 12 0E "AFPVersion 2.1" 16 "2-Way Randnum exchange" 04 "Eric"
+4. Server sends: 8-byte challenge
+5. FPLoginCont: encrypted response + client challenge
+6. Server sends: encrypted client challenge + success
+```
 
-4. **Test with different AFP versions**: Try AFP 1.1 instead of 2.0 to see if format requirements differ
+**Swift code bugs found and fixed**:
+
+1. **FPLogin padding byte**: Swift code was sending extra `0x00` byte after command code:
+   - Wrong: `12 00 0E "AFPVersion 2.0"...`
+   - Correct: `12 0E "AFPVersion 2.0"...`
+   - Fix: Changed AFPClient.swift to try "no flags" variant first for AppleTalk
+
+2. **UAM priority**: Changed UAM selection order for AppleTalk transport:
+   - Before: Cleartext → Randnum → 2-Way Randnum
+   - After: 2-Way Randnum → Randnum → Cleartext
+   - Reason: 2-Way Randnum confirmed working from packet capture
+
+**After additional fixes (below)**: Protocol now works! FPLogin gets a response. See "Swift Protocol Bug Fixes" section.
+
+**Capture files** (in `logs/` directory):
+- `ethertalk_vmenet0.pcap` - Mac 7 server traffic
+- `ethertalk_vmenet1.pcap` - Mac 9 client traffic (successful login)
+
+### Swift Protocol Bug Fixes (2026-01-10)
+
+After careful byte-by-byte comparison with working Mac OS 9 capture, these bugs were found and fixed:
+
+1. **AFP Version String Format**
+   - Bug: Code checked for "AFP2.1" but server uses "AFPVersion 2.1"
+   - Fix: Updated version negotiation to check both formats
+   - Files: `AFPClient.swift`, `AFPTypes.swift`
+
+2. **ATP Control Byte (EOM bit)**
+   - Bug: TReq packets had EOM bit set (ctrl=0x70)
+   - Mac OS 9: TReq uses ctrl=0x60 (no EOM on requests)
+   - Fix: Removed EOM bit from request packets
+   - File: `ATPClient.swift:buildRequestPacket()`
+
+3. **ASP Sequence Number**
+   - Bug: First command used seq=1 (pre-increment bug)
+   - Mac OS 9: First command uses seq=0
+   - Fix: Changed to post-increment sequence numbering
+   - File: `ASPClient.swift:nextSequence()`
+
+**Current Status (after fixes)**:
+- GetStatus: ✅ Works
+- OpenSession: ✅ Works
+- Tickle: ✅ Works
+- FPLogin: ✅ Gets challenge response from server!
+- FPLoginCont: ❌ Fails with -5023 (user not authenticated)
+
+The protocol layer now works! FPLogin successfully receives an 8-byte challenge. The remaining issue is the 2-Way Randnum password encryption - either wrong password or DES key derivation difference.
+
+### Next Steps to Investigate
+
+1. **A5 Preservation (Most Promising)**
+
+   Save A5 during AInstall (when ATLK runs in valid context), restore it before calling `dispatchPacket`. This is a standard Classic Mac pattern for calling code that needs globals from interrupt context.
+
+   ```c
+   // In atlk.c AInstall:
+   ctx->savedA5 = SetCurrentA5();  // Capture valid A5
+
+   // In drvr.c before dispatch:
+   long oldA5 = SetA5(ctx->savedA5);
+   ctx->dispatchPacket(ctx, packet, len);
+   SetA5(oldA5);
+   ```
+
+   **Why this might work**: The VBL experiment proved interrupt-time dispatch CAN work (GetStatus, OpenSession, TRel all succeeded). It only crashed when ATLK code tried to access globals through invalid A5. Preserving A5 would fix that.
+
+2. **Inline Dispatch in DRVR**
+
+   Move the LRdDispatch call directly into drvr.c so there's no cross-code-resource function pointer call. DRVR would need mppvars pointer passed via ctx. This avoids A5 issues entirely.
+
+3. **Capture real AppleTalk traffic**: Sniff Ethernet to see exact FPLogin packet format from Mac OS 9
+
+4. **Study AVPN's completion routine context**: Understand what's special about MacTCP completion routine context vs accRun
+
+5. **Add AFP-level debugging**: If possible, add logging inside AFP to see what happens after dispatch
+
+6. **Test with different AFP versions**: Try AFP 1.1 instead of 2.0 to see if format requirements differ
 
 ### Files to Reference
 

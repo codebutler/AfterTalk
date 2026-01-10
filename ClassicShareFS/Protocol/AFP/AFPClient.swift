@@ -83,12 +83,13 @@ public actor AFPClient {
             logger.debug("Supported versions: \(info.afpVersions)")
             logger.debug("Supported UAMs: \(info.uamList)")
 
-            // Negotiate version (prefer AFP 2.2, fall back to 2.1, then 2.0)
-            if info.afpVersions.contains("AFP2.2") {
+            // Negotiate version (prefer highest supported)
+            // Note: Classic servers use "AFPVersion X.X" format, modern use "AFPX.X"
+            if info.afpVersions.contains("AFP2.2") || info.afpVersions.contains("AFPVersion 2.2") {
                 negotiatedVersion = .afp22
-            } else if info.afpVersions.contains("AFP2.1") {
+            } else if info.afpVersions.contains("AFP2.1") || info.afpVersions.contains("AFPVersion 2.1") {
                 negotiatedVersion = .afp21
-            } else if info.afpVersions.contains("AFPVersion 2.0") {
+            } else if info.afpVersions.contains("AFP2.0") || info.afpVersions.contains("AFPVersion 2.0") {
                 negotiatedVersion = .afp20
             } else {
                 throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
@@ -174,28 +175,56 @@ public actor AFPClient {
         let uams = serverInfo?.uamList ?? []
 
         // Build list of available methods to try (in order of preference)
+        // For AppleTalk: prioritize 2-Way Randnum since it's confirmed working from packet captures
+        // For DSI: prioritize Cleartext since modern servers handle it fine
         var methods: [(name: String, uam: String, login: () async throws -> Void)] = []
 
-        if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-            methods.append((
-                name: "Cleartxt Passwrd",
-                uam: uamName,
-                login: { [self] in try await loginCleartext(username: username, password: password, uamName: uamName) }
-            ))
-        }
-        if let uamName = getMatchingUAM("Randnum Exchange") {
-            methods.append((
-                name: "Randnum Exchange",
-                uam: uamName,
-                login: { [self] in try await loginRandNum(username: username, password: password, uamName: uamName) }
-            ))
-        }
-        if let uamName = getMatchingUAM("2-Way Randnum exchange") {
-            methods.append((
-                name: "2-Way Randnum exchange",
-                uam: uamName,
-                login: { [self] in try await loginTwoWayRandNum(username: username, password: password, uamName: uamName) }
-            ))
+        if transportKind == .appleTalk {
+            // AppleTalk: 2-Way Randnum first (confirmed working via EtherTalk capture)
+            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
+                methods.append((
+                    name: "2-Way Randnum exchange",
+                    uam: uamName,
+                    login: { [self] in try await loginTwoWayRandNum(username: username, password: password, uamName: uamName) }
+                ))
+            }
+            if let uamName = getMatchingUAM("Randnum Exchange") {
+                methods.append((
+                    name: "Randnum Exchange",
+                    uam: uamName,
+                    login: { [self] in try await loginRandNum(username: username, password: password, uamName: uamName) }
+                ))
+            }
+            if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+                methods.append((
+                    name: "Cleartxt Passwrd",
+                    uam: uamName,
+                    login: { [self] in try await loginCleartext(username: username, password: password, uamName: uamName) }
+                ))
+            }
+        } else {
+            // DSI/TCP: Cleartext first (works fine over encrypted/local connections)
+            if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+                methods.append((
+                    name: "Cleartxt Passwrd",
+                    uam: uamName,
+                    login: { [self] in try await loginCleartext(username: username, password: password, uamName: uamName) }
+                ))
+            }
+            if let uamName = getMatchingUAM("Randnum Exchange") {
+                methods.append((
+                    name: "Randnum Exchange",
+                    uam: uamName,
+                    login: { [self] in try await loginRandNum(username: username, password: password, uamName: uamName) }
+                ))
+            }
+            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
+                methods.append((
+                    name: "2-Way Randnum exchange",
+                    uam: uamName,
+                    login: { [self] in try await loginTwoWayRandNum(username: username, password: password, uamName: uamName) }
+                ))
+            }
         }
 
         guard !methods.isEmpty else {
@@ -253,20 +282,23 @@ public actor AFPClient {
 
         let allowBadVersRetry = (transportKind != .dsi)
         let versionString = negotiatedVersion.rawValue
+        // FPLogin format: CommandCode + AFPVersion + UAM + Username + Password
+        // Real AppleTalk (captured from Mac OS 9) has NO padding byte after command.
+        // Try "no flags" first for AppleTalk since that's the correct format.
         let variants: [(String, () -> Data)] = (transportKind == .appleTalk)
             ? [
+                ("no flags", { AFPCommandBuilder.loginCleartext(
+                    afpVersion: versionString,
+                    uamName: uamName,
+                    username: username,
+                    password: password
+                ) }),
                 ("flags byte", { AFPCommandBuilder.loginCleartext(
                     afpVersion: versionString,
                     uamName: uamName,
                     username: username,
                     password: password,
                     padAfterCommand: true
-                ) }),
-                ("no flags", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password
                 ) }),
                 ("id field", { AFPCommandBuilder.loginCleartext(
                     afpVersion: versionString,

@@ -15,14 +15,16 @@ enum RandNumAuth {
     /// - Parameters:
     ///   - challenge: 8-byte random challenge from server
     ///   - password: User's password (up to 8 characters used)
+    ///   - shiftKey: For 2-Way Randnum UAM, set to true to shift password left per AFP 2.1 spec
     /// - Returns: 8-byte encrypted response
-    static func encryptChallenge(challenge: Data, password: String) throws -> Data {
+    static func encryptChallenge(challenge: Data, password: String, shiftKey: Bool = false) throws -> Data {
         guard challenge.count == 8 else {
             throw AuthError.invalidChallenge
         }
 
         // Prepare password as DES key (8 bytes, null-padded)
-        let keyData = preparePasswordKey(password)
+        // For 2-Way Randnum, shift each byte left per AFP 2.1 spec
+        let keyData = preparePasswordKey(password, shiftLeft: shiftKey)
 
         // DES encrypt the challenge
         let encrypted = try desEncrypt(data: challenge, key: keyData)
@@ -34,7 +36,9 @@ enum RandNumAuth {
     /// - Takes up to 8 characters
     /// - Pads with nulls if shorter
     /// - Uses MacRoman encoding for consistency with Classic Mac OS
-    private static func preparePasswordKey(_ password: String) -> Data {
+    /// - shiftLeft: For 2-Way Randnum UAM, each byte must be shifted left 1 bit (68000 LSL instruction)
+    ///   per AFP 2.1 spec. Regular Randnum Exchange uses the password without change.
+    private static func preparePasswordKey(_ password: String, shiftLeft: Bool = false) -> Data {
         // Convert to MacRoman (Classic Mac OS encoding)
         var keyBytes: [UInt8]
         if let macRoman = password.data(using: .macOSRoman) {
@@ -47,6 +51,14 @@ enum RandNumAuth {
         // Pad to 8 bytes with nulls
         while keyBytes.count < 8 {
             keyBytes.append(0)
+        }
+
+        // For 2-Way Randnum: shift each byte left one bit (68000 LSL instruction)
+        // This makes the high-order bit ignored, per AFP 2.1 spec
+        if shiftLeft {
+            for i in 0..<keyBytes.count {
+                keyBytes[i] = keyBytes[i] << 1
+            }
         }
 
         return Data(keyBytes)
@@ -135,14 +147,17 @@ extension RandNumAuth {
     }
 
     /// Create response for two-way randnum exchange
+    /// Uses shifted password key per AFP 2.1 spec (68000 LSL instruction)
     static func createTwoWayResponse(
         serverChallenge: Data,
         password: String,
         session: TwoWaySession
     ) throws -> Data {
+        // 2-Way Randnum uses shifted key (each byte << 1) per AFP 2.1 spec
         let encryptedServerChallenge = try encryptChallenge(
             challenge: serverChallenge,
-            password: password
+            password: password,
+            shiftKey: true
         )
 
         // Response is: encrypted server challenge (8 bytes) + our challenge (8 bytes)
@@ -152,6 +167,7 @@ extension RandNumAuth {
     }
 
     /// Verify server's response in two-way randnum
+    /// Uses shifted password key per AFP 2.1 spec (68000 LSL instruction)
     static func verifyTwoWayResponse(
         serverResponse: Data,
         password: String,
@@ -161,10 +177,11 @@ extension RandNumAuth {
             throw AuthError.invalidChallenge
         }
 
-        // Server should have encrypted our challenge with the same password
+        // Server should have encrypted our challenge with the same shifted password key
         let expected = try encryptChallenge(
             challenge: session.clientChallenge,
-            password: password
+            password: password,
+            shiftKey: true
         )
 
         return serverResponse == expected

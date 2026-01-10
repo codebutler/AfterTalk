@@ -274,6 +274,78 @@ Error indicators:
 
 **Current Issue**: FPLogin dispatches successfully but AFP doesn't respond. GetStatus and OpenSession work because they're handled synchronously by ASP layer.
 
+#### EtherTalk Protocol Testing (Direct Ethernet)
+
+EtherTalk mode sends raw AppleTalk frames directly over Ethernet using BPF (Berkeley Packet Filter). This bypasses our UDP tunnel driver entirely and communicates directly with Classic Mac VMs using real AppleTalk over Ethernet.
+
+**Prerequisites**:
+- Classic Mac VM configured to use "Ethernet" (not "ClassicShare UDP") in Network control panel
+- QEMU/UTM VMs use vmenet interfaces for networking
+- macOS host with root privileges (BPF requires sudo or permissions)
+
+**Find the correct interface**:
+```bash
+# List running QEMU processes to find VM network interfaces
+ps aux | grep -i qemu
+
+# Look for vmenet interfaces
+ifconfig | grep vmenet
+
+# Typically:
+# - vmenet0: First VM's network interface
+# - vmenet1: Second VM's network interface
+```
+
+**Discover servers via NBP**:
+```bash
+# List AFP servers on vmenet0 (use --appletalk-mode local for BPF)
+./.build/debug/csafp --list-servers --transport ethertalk --interface vmenet0 --host 0.0.0 --appletalk-mode local
+
+# Example output:
+# Mac7:AFPServer:* (65280.226.254)
+```
+
+The address format is `network.node.socket`:
+- `65280` = Network number (0xFF00 in hex, typical for EtherTalk)
+- `226` = Node number of the server
+- `254` = SLS (Server Listening Socket) for AFP
+
+**Test AFP connection**:
+```bash
+# Connect to discovered server
+./.build/debug/csafp --debug --transport ethertalk --interface vmenet0 \
+  --host 65280.226.254 --user Eric --pass password --appletalk-mode local
+
+# Note: --appletalk-mode local is required for BPF-based EtherTalk
+# The XPC mode (default) requires additional setup
+```
+
+**Capture EtherTalk traffic**:
+```bash
+# Capture AppleTalk frames on vmenet0
+sudo tcpdump -i vmenet0 -w logs/ethertalk_capture.pcap
+
+# Filter for AppleTalk only (EtherType 0x809B or AARP 0x80F3)
+sudo tcpdump -i vmenet0 -w logs/ethertalk_capture.pcap 'ether proto 0x809b or ether proto 0x80f3'
+```
+
+**Analyze captures**:
+```bash
+# View with tshark (text mode)
+tshark -r logs/ethertalk_capture.pcap -V
+
+# Open with Wireshark for GUI analysis
+open logs/ethertalk_capture.pcap
+```
+
+**Comparing EtherTalk vs UDP Tunnel**:
+EtherTalk mode is useful for debugging because:
+1. It bypasses our UDP tunnel driver code entirely
+2. If EtherTalk works but UDP doesn't, the bug is in our driver
+3. If both fail the same way, the bug is in the Swift AFP/ASP/ATP code
+
+**Current Status**: Both EtherTalk and UDP tunnel fail at FPLogin with the same symptom - no response from AFP server. This indicates the bug is in the Swift code, not the Classic Mac driver.
+
 
 ---
 

@@ -42,9 +42,6 @@ actor ATPClient {
         for attempt in 0...retries {
             logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
             logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes)) (attempt \(attempt + 1))")
-            if (ctrl & ATPConstants.endOfMessageBit) == 0 {
-                logger.warning("  ATP: request missing EOM bit")
-            }
 
             try await dispatcher.sendDDP(
                 destination: destination,
@@ -149,9 +146,10 @@ actor ATPClient {
         payload: Data,
         exactlyOnce: Bool
     ) -> Data {
-        // We only send single-packet ATP requests, so mark EOM on the request.
+        // NOTE: Do NOT set EOM bit on TReq - EOM is for TResp only.
+        // Mac OS 9 sends TReq with ctrl=0x60 (TReq+XO), not 0x70 (TReq+XO+EOM).
         let header = buildHeader(
-            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce) | ATPConstants.endOfMessageBit,
+            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
             bitmapOrSeq: ATPConstants.bitmapAll,
             transactionID: transactionID,
             userBytes: userBytes

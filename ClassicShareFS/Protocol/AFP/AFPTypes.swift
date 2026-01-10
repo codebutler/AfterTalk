@@ -10,10 +10,13 @@ import Utilities
 // MARK: - AFP Version
 
 /// Supported AFP protocol versions
+/// Note: Classic Mac OS servers (System 7-9) use "AFPVersion X.X" format
+/// Modern servers (Mac OS X) use "AFPX.X" format
+/// We use the classic format in rawValue since it's the common denominator
 enum AFPVersion: String, Comparable, CaseIterable, Sendable {
     case afp20 = "AFPVersion 2.0"  // System 7, AppleShare 2.0
-    case afp21 = "AFP2.1"  // Mac OS 8.1, AppleShare 3.0
-    case afp22 = "AFP2.2"  // Mac OS 8.5, AppleShare 3.8
+    case afp21 = "AFPVersion 2.1"  // System 7.5+, AppleShare 3.0
+    case afp22 = "AFPVersion 2.2"  // Mac OS 8.5, AppleShare 3.8
     case afp30 = "AFP3.0"  // Mac OS X 10.0
     case afp31 = "AFP3.1"  // Mac OS X 10.2
     case afp32 = "AFP3.2"  // Mac OS X 10.3

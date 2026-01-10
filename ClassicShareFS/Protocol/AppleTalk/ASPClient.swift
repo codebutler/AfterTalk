@@ -129,11 +129,15 @@ actor ASPClient {
     }
 
     private func nextSequence() -> UInt16 {
+        // Return current value, then increment for next call
+        // Mac OS 9 sends seq=0 for the first command, so we must start at 0
+        let current = sequenceNumber
         sequenceNumber &+= 1
+        // After wrap, skip 0 since 0 should only be used for the first command
         if sequenceNumber == 0 {
             sequenceNumber = 1
         }
-        return sequenceNumber
+        return current
     }
 }
 
