@@ -198,6 +198,39 @@ enum NBPBuilder {
         return data
     }
 
+    /// Build NBP lookup reply packet with one or more tuples
+    /// Used by server to respond to client discovery requests
+    static func lookupReplyPacket(
+        id: UInt8,
+        tuples: [NBPTuple]
+    ) -> Data {
+        var data = Data()
+        let count = min(tuples.count, 15)  // Max 15 tuples per packet
+        let functionAndCount = UInt8((NBPConstants.lookupReply << 4) | UInt8(count))
+        data.append(functionAndCount)
+        data.append(id)
+
+        for tuple in tuples.prefix(count) {
+            // Network (2 bytes big-endian)
+            data.append(UInt8((tuple.network >> 8) & 0xFF))
+            data.append(UInt8(tuple.network & 0xFF))
+            // Node (1 byte)
+            data.append(tuple.node)
+            // Socket (1 byte)
+            data.append(tuple.socket)
+            // Enumerator (1 byte) - unique ID for this name on this socket
+            data.append(0x01)
+            // Object name (Pascal string)
+            data.append(pascalString(tuple.object))
+            // Type name (Pascal string)
+            data.append(pascalString(tuple.type))
+            // Zone name (Pascal string)
+            data.append(pascalString(tuple.zone))
+        }
+
+        return data
+    }
+
     private static func pascalString(_ string: String) -> Data {
         let bytes = [UInt8](string.utf8)
         let length = min(bytes.count, 255)
@@ -209,6 +242,15 @@ enum NBPBuilder {
 }
 
 enum NBPParser {
+    /// Parsed NBP lookup request
+    struct LookupRequest {
+        let id: UInt8
+        let object: String   // Name to look up (or "=" for wildcard)
+        let type: String     // Type to look up (or "=" for wildcard)
+        let zone: String     // Zone to look up (or "*" for local zone)
+        let requestorAddress: AppleTalkAddress
+    }
+
     static func parseLookupReply(_ data: Data) -> [NBPTuple] {
         var reader = DataReader(data: data)
         guard let control = try? reader.readUInt8() else {
@@ -235,6 +277,37 @@ enum NBPParser {
             tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
         }
         return tuples
+    }
+
+    /// Parse NBP lookup request (LkUp or BrRq)
+    /// Used by server to understand what clients are searching for
+    static func parseLookupRequest(_ data: Data) -> LookupRequest? {
+        var reader = DataReader(data: data)
+        guard let control = try? reader.readUInt8() else {
+            return nil
+        }
+        let function = control >> 4
+
+        // Accept LkUp (2) or BrRq (1) - both are lookup requests
+        guard function == NBPConstants.lookup || function == 0x01,
+              let id = try? reader.readUInt8(),
+              let network = try? reader.readUInt16(),
+              let node = try? reader.readUInt8(),
+              let socket = try? reader.readUInt8(),
+              let _ = try? reader.readUInt8(),  // Enumerator (ignored in requests)
+              let object = try? reader.readMacRomanPascalString(),
+              let type = try? reader.readMacRomanPascalString(),
+              let zone = try? reader.readMacRomanPascalString() else {
+            return nil
+        }
+
+        return LookupRequest(
+            id: id,
+            object: object,
+            type: type,
+            zone: zone,
+            requestorAddress: AppleTalkAddress(network: network, node: node, socket: socket)
+        )
     }
 }
 
