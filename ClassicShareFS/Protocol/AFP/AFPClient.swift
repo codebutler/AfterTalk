@@ -18,6 +18,7 @@ public actor AFPClient {
     private let transportKind: TransportKind
     private var isLoggedIn = false
     private var negotiatedVersion: AFPVersion = .afp22
+    private var negotiatedVersionString: String = "AFP2.2"  // Exact string server advertised
     private var serverInfo: AFPServerInfo?
 
     // Volume tracking
@@ -84,17 +85,21 @@ public actor AFPClient {
             logger.debug("Supported UAMs: \(info.uamList)")
 
             // Negotiate version (prefer highest supported)
-            // Note: Classic servers use "AFPVersion X.X" format, modern use "AFPX.X"
-            if info.afpVersions.contains("AFP2.2") || info.afpVersions.contains("AFPVersion 2.2") {
+            // Note: Classic AppleTalk servers use "AFPVersion X.X" format, DSI/TCP use "AFPX.X"
+            // We must use the exact string the server advertises
+            if let v = info.afpVersions.first(where: { $0 == "AFP2.2" || $0 == "AFPVersion 2.2" }) {
                 negotiatedVersion = .afp22
-            } else if info.afpVersions.contains("AFP2.1") || info.afpVersions.contains("AFPVersion 2.1") {
+                negotiatedVersionString = v
+            } else if let v = info.afpVersions.first(where: { $0 == "AFP2.1" || $0 == "AFPVersion 2.1" }) {
                 negotiatedVersion = .afp21
-            } else if info.afpVersions.contains("AFP2.0") || info.afpVersions.contains("AFPVersion 2.0") {
+                negotiatedVersionString = v
+            } else if let v = info.afpVersions.first(where: { $0 == "AFP2.0" || $0 == "AFPVersion 2.0" }) {
                 negotiatedVersion = .afp20
+                negotiatedVersionString = v
             } else {
                 throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
             }
-            logger.info("Negotiated version \(negotiatedVersion.rawValue)")
+            logger.info("Negotiated version \(negotiatedVersionString)")
         }
 
         // Step 3: Reconnect and open the DSI session
@@ -161,7 +166,7 @@ public actor AFPClient {
             throw AFPError.unsupportedUAM("Guest login not supported. Server UAMs: \(uams)")
         }
 
-        let loginCmd = AFPCommandBuilder.loginGuest(afpVersion: negotiatedVersion.rawValue)
+        let loginCmd = AFPCommandBuilder.loginGuest(afpVersion: negotiatedVersionString)
         _ = try await transport.sendAFPCommand(loginCmd)
 
         isLoggedIn = true
@@ -169,193 +174,58 @@ public actor AFPClient {
     }
 
     /// Login with username and password
-    /// Tries all supported authentication methods until one succeeds
+    /// Uses the best available authentication method for the transport type
     public func login(username: String, password: String) async throws {
-        // Determine best available UAM (use actual name from server for exact match)
         let uams = serverInfo?.uamList ?? []
 
-        // Build list of available methods to try (in order of preference)
-        // For AppleTalk: prioritize 2-Way Randnum since it's confirmed working from packet captures
-        // For DSI: prioritize Cleartext since modern servers handle it fine
-        var methods: [(name: String, uam: String, login: () async throws -> Void)] = []
-
         if transportKind == .appleTalk {
-            // AppleTalk: 2-Way Randnum first (confirmed working via EtherTalk capture)
+            // AppleTalk: Use 2-Way Randnum (most secure, confirmed working)
             if let uamName = getMatchingUAM("2-Way Randnum exchange") {
-                methods.append((
-                    name: "2-Way Randnum exchange",
-                    uam: uamName,
-                    login: { [self] in try await loginTwoWayRandNum(username: username, password: password, uamName: uamName) }
-                ))
+                try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
+                return
             }
+            // Fallback to regular Randnum if 2-Way not available
             if let uamName = getMatchingUAM("Randnum Exchange") {
-                methods.append((
-                    name: "Randnum Exchange",
-                    uam: uamName,
-                    login: { [self] in try await loginRandNum(username: username, password: password, uamName: uamName) }
-                ))
+                try await loginRandNum(username: username, password: password, uamName: uamName)
+                return
             }
+            // Last resort: Cleartext
             if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-                methods.append((
-                    name: "Cleartxt Passwrd",
-                    uam: uamName,
-                    login: { [self] in try await loginCleartext(username: username, password: password, uamName: uamName) }
-                ))
+                try await loginCleartext(username: username, password: password, uamName: uamName)
+                return
             }
         } else {
-            // DSI/TCP: Cleartext first (works fine over encrypted/local connections)
+            // DSI/TCP: Cleartext is fine (typically over local/encrypted connections)
             if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-                methods.append((
-                    name: "Cleartxt Passwrd",
-                    uam: uamName,
-                    login: { [self] in try await loginCleartext(username: username, password: password, uamName: uamName) }
-                ))
+                try await loginCleartext(username: username, password: password, uamName: uamName)
+                return
+            }
+            // Fallback to Randnum methods
+            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
+                try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
+                return
             }
             if let uamName = getMatchingUAM("Randnum Exchange") {
-                methods.append((
-                    name: "Randnum Exchange",
-                    uam: uamName,
-                    login: { [self] in try await loginRandNum(username: username, password: password, uamName: uamName) }
-                ))
-            }
-            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
-                methods.append((
-                    name: "2-Way Randnum exchange",
-                    uam: uamName,
-                    login: { [self] in try await loginTwoWayRandNum(username: username, password: password, uamName: uamName) }
-                ))
-            }
-        }
-
-        guard !methods.isEmpty else {
-            throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
-        }
-
-        // Try each method until one succeeds
-        var lastError: Error?
-        for method in methods {
-            logger.debug("Trying \(method.name) authentication...")
-            do {
-                try await method.login()
-                logger.info("\(method.name) authentication succeeded")
+                try await loginRandNum(username: username, password: password, uamName: uamName)
                 return
-            } catch {
-                logger.debug("\(method.name) failed: \(error)")
-                lastError = error
-
-                // Some errors should not be retried (access denied, bad password, etc.)
-                if let afpError = error as? AFPError {
-                    if case .afpError(let code, _) = afpError {
-                        switch AFPResultCode(rawValue: code) {
-                        case .accessDenied, .userNotAuth:
-                            // These indicate wrong credentials, don't try other methods
-                            throw error
-                        default:
-                            break
-                        }
-                    }
-                }
-                // Continue to next method
             }
         }
 
-        // All methods failed
-        throw lastError ?? AFPError.unsupportedUAM("All authentication methods failed. Server UAMs: \(uams)")
+        throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
     }
 
     /// Login with cleartext password (for very old servers)
     private func loginCleartext(username: String, password: String, uamName: String) async throws {
         logger.debug("Attempting cleartext login for '\(username)' with UAM '\(uamName)'")
 
-        func shouldRetry(_ error: AFPError, allowBadVers: Bool) -> Bool {
-            if case .protocolError(let message) = error,
-               message.contains("ATP response timeout") {
-                return true
-            }
-            if allowBadVers,
-               case .afpError(let code, _) = error,
-               code == AFPResultCode.badVersNum.rawValue {
-                return true
-            }
-            return false
-        }
+        let cmd = AFPCommandBuilder.loginCleartext(
+            afpVersion: negotiatedVersionString,
+            uamName: uamName,
+            username: username,
+            password: password
+        )
 
-        let allowBadVersRetry = (transportKind != .dsi)
-        let versionString = negotiatedVersion.rawValue
-        // FPLogin format: CommandCode + AFPVersion + UAM + Username + Password
-        // Real AppleTalk (captured from Mac OS 9) has NO padding byte after command.
-        // Try "no flags" first for AppleTalk since that's the correct format.
-        let variants: [(String, () -> Data)] = (transportKind == .appleTalk)
-            ? [
-                ("no flags", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password
-                ) }),
-                ("flags byte", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password,
-                    padAfterCommand: true
-                ) }),
-                ("id field", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password,
-                    includeID: true
-                ) })
-            ]
-            : [
-                ("no flags", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password
-                ) }),
-                ("flags byte", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password,
-                    padAfterCommand: true
-                ) }),
-                ("id field", { AFPCommandBuilder.loginCleartext(
-                    afpVersion: versionString,
-                    uamName: uamName,
-                    username: username,
-                    password: password,
-                    includeID: true
-                ) })
-            ]
-
-        var lastError: AFPError?
-        for (label, build) in variants {
-            let cmd = build()
-            logger.trace("Login command (\(label)) (\(cmd.count) bytes): \(cmd.hexDump)")
-            do {
-                _ = try await transport.sendAFPCommand(cmd)
-                lastError = nil
-                break
-            } catch let error as AFPError {
-                lastError = error
-                if shouldRetry(error, allowBadVers: allowBadVersRetry) {
-                    if case .afpError(let code, _) = error,
-                       code == AFPResultCode.badVersNum.rawValue {
-                        logger.debug("Login rejected (BadVersNum), trying next format")
-                    } else {
-                        logger.debug("Login timeout, trying next format")
-                    }
-                    continue
-                }
-                throw error
-            }
-        }
-        if let lastError {
-            throw lastError
-        }
+        _ = try await transport.sendAFPCommand(cmd)
 
         isLoggedIn = true
         logger.info("Logged in as '\(username)' (cleartext)")
@@ -367,7 +237,7 @@ public actor AFPClient {
 
         // Stage 1: Send username, get challenge
         let stage1Cmd = AFPCommandBuilder.loginRandNumStage1(
-            afpVersion: negotiatedVersion.rawValue,
+            afpVersion: negotiatedVersionString,
             uamName: uamName,
             username: username
         )
@@ -417,7 +287,7 @@ public actor AFPClient {
 
         // Stage 1: Send username, get server's challenge
         let stage1Cmd = AFPCommandBuilder.loginTwoWayRandNumStage1(
-            afpVersion: negotiatedVersion.rawValue,
+            afpVersion: negotiatedVersionString,
             uamName: uamName,
             username: username
         )

@@ -344,71 +344,86 @@ EtherTalk mode is useful for debugging because:
 2. If EtherTalk works but UDP doesn't, the bug is in our driver
 3. If both fail the same way, the bug is in the Swift AFP/ASP/ATP code
 
-**Current Status**: Both EtherTalk and UDP tunnel fail at FPLogin with the same symptom - no response from AFP server. This indicates the bug is in the Swift code, not the Classic Mac driver.
+**Current Status**: EtherTalk works fully (authentication, volume operations). UDP tunnel still has issues - see "Protocol Implementation Notes" section for the fixes that made EtherTalk work.
 
 
 ---
 
 ## Current Status and Known Issues
 
-### AFP over UDP Tunnel Status (as of 2026-01-10)
+### EtherTalk AFP Status (as of 2026-01-10)
 
-**Working**:
-- NBP lookups (list-servers command finds the Mac)
-- GetStatus (returns server info, AFP version, UAMs)
-- OpenSession (ASP session opens successfully)
-- Tickle packets (keep-alive)
+**WORKING** - Full AFP authentication and file operations over EtherTalk!
 
-**Not Working**:
-- FPLogin - packets reach the Classic Mac's Session Socket (SSS), dispatch succeeds (returns 0x0), but AFP (Personal File Sharing) never responds
+**Test Command**:
+```bash
+.build/debug/csafp --transport ethertalk --host 65280.226.254 --interface vmenet1 \
+  --local-node 1 --appletalk-mode local --user Eric --pass password
+```
 
-**Root Cause Hypothesis**:
-Real AppleTalk drivers call socket listeners from CPU interrupt context. Our UDP tunnel calls `LRdDispatch` from various contexts, but AFP may expect true hardware interrupt context.
+**No Helper App Needed**: Raw Ethernet frame access works directly on vmenet virtual interfaces without elevated privileges or a helper application. The vmenet interfaces are virtual network interfaces for VM communication and don't have the same security restrictions as physical hardware.
 
-**Experiments Tried**:
+### Protocol Implementation Notes (Hard-Won Knowledge)
 
-1. **Single-packet drain** - Process one packet per DrainIncoming call instead of draining all. Result: Did not fix FPLogin.
+These bugs were discovered by comparing our packets byte-for-byte against working Mac OS 9 traffic captures.
 
-2. **accRun-only dispatch** - Disable kick handler draining, only dispatch from accRun timer. Result: Did not fix FPLogin. Note: accRun runs at "system task time", not true interrupt time.
+#### 1. AFP Version String Format
+Classic Mac servers (System 7/8/9) use `"AFPVersion X.X"` format, NOT `"AFPX.X"`:
+- Correct: `"AFPVersion 2.1"`, `"AFPVersion 2.0"`
+- Wrong: `"AFP2.1"`, `"AFP2.0"`
 
-3. **VBL interrupt-time dispatch** (in progress) - Use Vertical Blank interrupt task (60Hz) for true interrupt context dispatch.
-   - Challenge: Static globals (like `gVBLContext`) are NOT accessible at VBL interrupt time due to A5 register issues
-   - Solution: Use A0 register which points to VBLTask, compute context via `ctx = A0 - offsetof(mycontext, vbl)`
-   - Offset verified to be **112 bytes**
+The server advertises its versions in GetStatus. Check `serverInfo.afpVersions` and match against both formats.
 
-**Key Technical Discovery**:
-From EtherTalk reference on LRdDispatch:
-> "Generally the LRdDispatch routine, even though it is called with a JSR, will not return to the caller, but will jump to the protocol handler attached to the protocol... If the routine does return, doing so indicates an error."
+#### 2. ATP Control Byte (TReq)
+ATP Transaction Request packets should NOT have the EOM (End of Message) bit set:
+- Correct: `ctrl = 0x60` (TReq + XO)
+- Wrong: `ctrl = 0x70` (TReq + XO + EOM)
 
-This means on successful dispatch, control should NOT return to our code - the protocol handler takes over. But we ARE getting `result=0` returned, which is suspicious.
+The EOM bit is only for TResp (Transaction Response) packets, not TReq.
 
-**VBL Implementation Notes** (drvr.c):
-- VBL task cannot use static globals (A5 not valid at interrupt time)
-- Use assembly wrapper to capture A0 before C prologue clobbers it
-- A0 points to VBLTask embedded in mycontext at offset 112
-- VBL installed on first `kCSUDPKick` (not at boot - causes crash)
+#### 3. ASP Sequence Numbers
+ASP command sequence numbers start at 0, not 1:
+- First FPLogin command: `seq = 0`
+- Second command: `seq = 1`
+- etc.
 
-```c
-asm static pascal void VBLDrainTask(void) {
-    subi.l #112, a0      /* A0 - offset = ctx pointer */
-    move.l a0, -(sp)
-    jsr VBLDrainTaskImpl
-    addq.l #4, sp
-    rts
+Use post-increment: return current value, then increment for next call.
+
+#### 4. 2-Way Randnum Password Encryption (Critical!)
+The 2-Way Randnum (Two-Way Scrambled) UAM requires the password key to be **shifted left one bit** before use as the DES key. From AFP 2.1 spec:
+
+> "With the Two-Way Scrambled UAM, the key is shifted left one bit (that is, with the 68000 LSL instruction) before it is used, so that the high-order bit is ignored."
+
+```swift
+// For 2-Way Randnum: shift each byte left one bit (68000 LSL instruction)
+if shiftLeft {
+    for i in 0..<keyBytes.count {
+        keyBytes[i] = keyBytes[i] << 1
+    }
 }
 ```
 
-**Evidence from Documentation** (DDP.txt lines 357-358, 754-755):
-> "When a frame addressed to a particular node arrives at that node, the **node's CPU is interrupted** and the .MPP driver's interrupt handler gets control to service the interrupt."
+Example for password "password":
+- Original: `70 61 73 73 77 6f 72 64`
+- After LSL: `e0 c2 e6 e6 ee de e4 c8`
 
-**VBL Crash Analysis** (2026-01-10):
-VBL dispatch successfully processed GetStatus and OpenSession, then crashed during TRel (Transaction Release) with "Unimplemented Instruction at 0FE5D386" (opcode $FC00).
+Regular Randnum Exchange does NOT shift the key - only 2-Way Randnum does.
 
-Possible causes (VLog is NOT the issue - it uses interrupt-safe MMIO):
-1. **Cross-resource function call**: VBL (in DRVR) calls `ctx->dispatchPacket` which points to ATLKDispatchPacket (in ATLK). Cross-code-resource calls at interrupt time may have issues.
-2. **A5 globals in ATLK**: If ATLKDispatchPacket or CallLAPReadDispatch access globals, A5 won't be valid at VBL time.
-3. **TRel-specific handling**: TRel (ATP ctrl=0xC0) might trigger different code paths in ATP/ASP that aren't interrupt-safe.
-4. **Protocol stack reentrancy**: VBL fires 60Hz - may interrupt ongoing protocol processing.
+#### 5. Server UAM Preference Order
+The server advertises UAMs but in its own order (typically least secure first):
+```
+Supported UAMs: ["Cleartxt passwrd", "Randnum exchange", "2-Way Randnum exchange"]
+```
+
+Our client uses security-based preference order:
+1. **AppleTalk**: 2-Way Randnum → Randnum → Cleartext
+2. **DSI/TCP**: Cleartext (fine over local connections) → 2-Way Randnum → Randnum
+
+We check `getMatchingUAM()` against the server's list, but try methods in our preferred order.
+
+### UDP Tunnel Status
+
+The UDP tunnel driver (`ClassicShareUDP-Hybrid`) still has issues with FPLogin - packets dispatch but AFP doesn't respond. The EtherTalk success confirms the Swift AFP/ASP/ATP code is correct; the issue is specific to the UDP tunnel's dispatch context.
 
 **VLog Implementation** (vlog.h):
 - Header-only library, no .c file

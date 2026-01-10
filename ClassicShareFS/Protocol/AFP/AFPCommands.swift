@@ -211,21 +211,13 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
-    /// FPLogin - Cleartext password login (Stage 1)
+    /// FPLogin - Cleartext password login
     static func loginCleartext(afpVersion: String = "AFP2.2",
                                 uamName: String = "Cleartxt Passwrd",
                                 username: String,
-                                password: String,
-                                padAfterCommand: Bool = false,
-                                includeID: Bool = false,
-                                idNumber: UInt16 = 0) -> Data {
-        var cmd = padAfterCommand
-            ? AFPCommandBuilder(command: .login)
-            : AFPCommandBuilder(commandRaw: .login)
+                                password: String) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .login)
         cmd.writePascalString(afpVersion)
-        if includeID {
-            cmd.writeUInt16(idNumber)
-        }
         cmd.writePascalString(uamName)
         cmd.writePascalString(username)
         cmd.padToEven()
