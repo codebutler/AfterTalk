@@ -114,7 +114,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             protocolType: protocolType,
             payload: payload
         )
-        let lapType: UInt8 = 1
+        let lapType: UInt8 = 1  // LAP type 1 = short DDP header
         var packet = Data()
         // 4-byte header (matches ClassicShare UDP driver format)
         packet.append(0) // status

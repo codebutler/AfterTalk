@@ -11,3 +11,4 @@ DerivedData/
 *.xcworkspace/xcuserdata/
 **/*.xcuserdatad/
 .swiftpm/xcode/
+logs/
