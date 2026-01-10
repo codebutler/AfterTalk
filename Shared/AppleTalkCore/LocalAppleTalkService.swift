@@ -246,10 +246,14 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         if message.function == 1 || message.function == 3 {
             let targetNode = message.targetProto.count == 4 ? message.targetProto[3] : 0
             let targetNet = message.targetProto.count == 4 ? (UInt16(message.targetProto[1]) << 8 | UInt16(message.targetProto[2])) : 0
-            if targetNode == localAddress.node && targetNet == localAddress.network {
+            logger.trace("AARP request for \(targetNet).\(targetNode), we are \(localAddress.network).\(localAddress.node)")
+            // Network 0 in AARP means "this network" (local/startup network) - should match any network
+            let networkMatches = targetNet == localAddress.network || targetNet == 0 || localAddress.network == 0
+            if targetNode == localAddress.node && networkMatches {
                 let sourceProto = [UInt8(0), UInt8(localAddress.network >> 8), UInt8(localAddress.network & 0xFF), localAddress.node]
                 let response = AARPHelper.buildResponse(sourceMac: sourceMac, sourceProto: sourceProto, targetMac: message.sourceMac, targetProto: message.sourceProto)
                 let frame = EtherTalkFramer.buildAARPFrame(destination: message.sourceMac, source: sourceMac, payload: response)
+                logger.trace("AARP: responding to request from \(message.sourceMac)")
                 try? device.writeFrame(frame)
             }
         }

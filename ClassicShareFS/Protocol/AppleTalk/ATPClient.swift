@@ -25,8 +25,8 @@ actor ATPClient {
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        timeoutSeconds: Double = 20.0,
-        retries: Int = 3
+        timeoutSeconds: Double = 10.0,
+        retries: Int = 1
     ) async throws -> ATPResponse {
         let transactionID = nextTransaction()
         let packet = buildRequestPacket(
