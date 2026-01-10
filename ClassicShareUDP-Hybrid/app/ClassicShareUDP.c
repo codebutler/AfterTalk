@@ -303,7 +303,7 @@ void ProcessOutgoing(void) {
 			srcSocket = pkt[12];
 			ddpType = pkt[13];
 
-			VLogStr("APP TX: len="); VLogHexVal(gQueues->outQueue[slot].length);
+			VLogStr("APP TX: len="); VLogDecVal(gQueues->outQueue[slot].length);
 			VLogStr(" dst="); VLogHexVal(destSocket);
 			VLogStr(" src="); VLogHexVal(srcSocket);
 			VLogStr(" type="); VLogHexVal(ddpType);
@@ -344,6 +344,7 @@ void ProcessIncoming(void) {
 	char ipBuf[20];
 	InetHost srcIP;
 	unsigned char destSocket, srcSocket, ddpType;
+	short totalLen = 0;
 
 	if (!gQueues || !gEndpoint) return;
 
@@ -351,19 +352,36 @@ void ProcessIncoming(void) {
 	result = OTLook(gEndpoint);
 	if (result != T_DATA && result != T_UDERR) return;
 
-	/* Try to receive a packet */
-	udata.addr.len = 0;
-	udata.addr.maxlen = sizeof(srcAddr);
-	udata.addr.buf = (UInt8*)&srcAddr;
-	udata.opt.len = 0;
-	udata.opt.maxlen = 0;
-	udata.opt.buf = NULL;
-	udata.udata.len = 0;
-	udata.udata.maxlen = sizeof(buffer);
-	udata.udata.buf = buffer;
+	/* Try to receive a packet - loop while T_MORE is set */
+	do {
+		udata.addr.len = 0;
+		udata.addr.maxlen = sizeof(srcAddr);
+		udata.addr.buf = (UInt8*)&srcAddr;
+		udata.opt.len = 0;
+		udata.opt.maxlen = 0;
+		udata.opt.buf = NULL;
+		udata.udata.len = 0;
+		udata.udata.maxlen = sizeof(buffer) - totalLen;
+		udata.udata.buf = buffer + totalLen;
 
-	result = OTRcvUData(gEndpoint, &udata, &flags);
-	if (result != noErr) return;
+		flags = 0;
+		result = OTRcvUData(gEndpoint, &udata, &flags);
+		if (result != noErr) {
+			if (totalLen == 0) return;
+			break;
+		}
+
+		totalLen += udata.udata.len;
+
+		/* Debug: always log chunk info */
+		VLogStr("APP RX: chunk="); VLogDecVal(udata.udata.len);
+		VLogStr(" total="); VLogDecVal(totalLen);
+		VLogStr(" flags="); VLogHexVal(flags);
+		if (flags & T_MORE) {
+			VLogStr(" T_MORE");
+		}
+		VLogNL();
+	} while ((flags & T_MORE) && totalLen < kMaxPacketSize);
 
 	/* Get source IP */
 	srcIP = srcAddr.fHost;
@@ -374,17 +392,26 @@ void ProcessIncoming(void) {
 	}
 
 	/* Log packet details */
-	if (udata.udata.len >= 14) {
+	if (totalLen >= 14) {
 		destSocket = buffer[11];
 		srcSocket = buffer[12];
 		ddpType = buffer[13];
 
-		VLogStr("APP RX: len="); VLogHexVal(udata.udata.len);
+		VLogStr("APP RX: len="); VLogDecVal(totalLen);
 		VLogStr(" dst="); VLogHexVal(destSocket);
 		VLogStr(" src="); VLogHexVal(srcSocket);
 		VLogStr(" type="); VLogHexVal(ddpType);
 		VLogNL();
 
+		/* Debug: dump first 24 bytes to check for truncation pattern */
+		if (totalLen >= 20) {
+			short i;
+			VLogStr("APP RX: data=");
+			for (i = 0; i < 24 && i < totalLen; i++) {
+				VLogHexVal(buffer[i]); VLogStr(" ");
+			}
+			VLogNL();
+		}
 	}
 
 	/* Find next slot in inQueue */
@@ -392,24 +419,24 @@ void ProcessIncoming(void) {
 	if (gQueues->inQueue[slot].length != 0) {
 		FormatIP(srcIP, ipBuf);
 		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet from %s\n",
-		       gQueues->driverRunCount, gQueues->inTail, (int)udata.udata.len, ipBuf);
-		VLogStr("APP RX: FULL head="); VLogHexVal(gQueues->inHead);
-		VLogStr(" tail="); VLogHexVal(gQueues->inTail); VLogNL();
+		       gQueues->driverRunCount, gQueues->inTail, (int)totalLen, ipBuf);
+		VLogStr("APP RX: FULL head="); VLogDecVal(gQueues->inHead);
+		VLogStr(" tail="); VLogDecVal(gQueues->inTail); VLogNL();
 		VLogC("APP RX: QUEUE FULL - dropping packet!");
 		return;
 	}
 
 	/* Copy packet to queue */
-	BlockMoveData(buffer, gQueues->inQueue[slot].data, udata.udata.len);
-	gQueues->inQueue[slot].length = udata.udata.len;
+	BlockMoveData(buffer, gQueues->inQueue[slot].data, totalLen);
+	gQueues->inQueue[slot].length = totalLen;
 	gQueues->inHead = (slot + 1) % kMaxPackets;
-	VLogStr("APP RX: enq slot="); VLogHexVal(slot);
-	VLogStr(" head="); VLogHexVal(gQueues->inHead);
-	VLogStr(" tail="); VLogHexVal(gQueues->inTail);
-	VLogStr(" len="); VLogHexVal(gQueues->inQueue[slot].length);
+	VLogStr("APP RX: enq slot="); VLogDecVal(slot);
+	VLogStr(" head="); VLogDecVal(gQueues->inHead);
+	VLogStr(" tail="); VLogDecVal(gQueues->inTail);
+	VLogStr(" len="); VLogDecVal(gQueues->inQueue[slot].length);
 	VLogNL();
 	KickDriver();
 
 	FormatIP(srcIP, ipBuf);
-	printf("RX: %d bytes from %s:%d\n", (int)udata.udata.len, ipBuf, (int)srcAddr.fPort);
+	printf("RX: %d bytes from %s:%d\n", (int)totalLen, ipBuf, (int)srcAddr.fPort);
 }

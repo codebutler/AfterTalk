@@ -1,3 +1,3 @@
 import Foundation
 
-public nonisolated(unsafe) var debugAppleTalkTraffic = false
+public nonisolated(unsafe) var debugAppleTalkTraffic = true

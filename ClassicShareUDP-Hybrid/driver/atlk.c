@@ -137,7 +137,7 @@ struct AInfo {
 unsigned long ReadPacket(Ptr buffer, unsigned long len);
 long ReadRest(Ptr buffer, unsigned long len);
 asm void Read(void);
-asm void CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype);
+asm short CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype);
 
 /* Read must be defined before CallLAPReadDispatch which references it */
 asm void Read(void) {
@@ -172,7 +172,7 @@ asm void Read(void) {
 	rts
 }
 
-asm void CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype) {
+asm short CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsigned char laptype) {
 	fralloc +
 	lea Read, a4
 	move.l mppvars, a2
@@ -184,6 +184,7 @@ asm void CallLAPReadDispatch(Ptr mppvars, Ptr buffer, unsigned long length, unsi
 	move.l 0xB18, a1 // LAPMgrPtr
 	frfree
 	jsr 2(a1)
+	// D0 now contains result from LAP Manager
 	rts
 }
 
@@ -201,8 +202,8 @@ unsigned long ReadPacket(Ptr buffer, unsigned long len) {
 	BlockMove(src, buffer, ret);
 	myctx->recvoff += ret;
 
-	VLogStr("ATLK ReadPkt: req="); VLogHexVal(len);
-	VLogStr(" ret="); VLogHexVal(ret);
+	VLogStr("ATLK ReadPkt: req="); VLogDecVal(len);
+	VLogStr(" ret="); VLogDecVal(ret);
 	VLogStr(" data=");
 	if (ret >= 1) { VLogHexVal(src[0]); VLogStr(" "); }
 	if (ret >= 2) { VLogHexVal(src[1]); VLogStr(" "); }
@@ -232,8 +233,8 @@ long ReadRest(Ptr buffer, unsigned long len) {
 		BlockMove(src, buffer, ret);
 		myctx->recvoff += ret;
 
-		VLogStr("ATLK ReadRest: req="); VLogHexVal(len);
-		VLogStr(" ret="); VLogHexVal(ret);
+		VLogStr("ATLK ReadRest: req="); VLogDecVal(len);
+		VLogStr(" ret="); VLogDecVal(ret);
 		VLogStr(" data=");
 		if (ret >= 1) { VLogHexVal(src[0]); VLogStr(" "); }
 		if (ret >= 2) { VLogHexVal(src[1]); VLogStr(" "); }
@@ -259,14 +260,17 @@ long ReadRest(Ptr buffer, unsigned long len) {
  *
  * Packet format (from Swift client):
  *   Bytes 0-3:   Header (status, cmd, lapType, destNode)
- *   Bytes 4-8:   RHA (destNode, srcNode, lapType, lenHi, lenLo)
- *   Bytes 9-10:  DDP length word
- *   Byte 11:     destSocket
- *   Byte 12:     srcSocket
- *   Byte 13:     ddpType (1=RTMP, 2=NBP, 3=ATP, 4=AEP, 6=ZIP)
- *   Bytes 14+:   Payload (ATP header if ddpType=3)
+ *   Bytes 4-8:   RHA (destNode, srcNode, lapType, lenHi, lenLo) - copied to mppvars+1
+ *   Bytes 9+:    DDP packet (passed to AppleTalk stack via ReadPacket)
  *
- * ATP control byte (byte 14 when ddpType=3):
+ * DDP short header format (what ReadPacket returns, starting at byte 9):
+ *   Bytes 0-1:   Length word (10-bit length + 6 reserved bits)
+ *   Byte 2:      destSocket
+ *   Byte 3:      srcSocket
+ *   Byte 4:      ddpType (1=RTMP, 2=NBP, 3=ATP, 4=AEP, 6=ZIP)
+ *   Bytes 5+:    Payload (ATP header if ddpType=3)
+ *
+ * ATP control byte (byte 5 of DDP, i.e., packet byte 14):
  *   0x40 = TReq (transaction request)
  *   0x80 = TResp (transaction response)
  *   0x60 = TReq + XO (exactly-once request)
@@ -287,12 +291,12 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 		ddpType = (unsigned char)packet[13];
 
 		/* Log incoming packet on single line */
-		VLogStr("ATLK RX: len="); VLogHexVal(len);
+		VLogStr("ATLK RX: len="); VLogDecVal(len);
 		VLogStr(" lap="); VLogHexVal(lapType);
 		VLogStr(" port="); VLogHexVal((unsigned char)ctx->lapPort);
 		if ((unsigned char)ctx->lapPort != lapType) { VLogStr(" [lapMismatch]"); }
-		VLogStr(" rhaLen="); VLogHexVal(rhaLen);
-		VLogStr(" ddpLen="); VLogHexVal(ddpLen);
+		VLogStr(" rhaLen="); VLogDecVal(rhaLen);
+		VLogStr(" ddpLen="); VLogDecVal(ddpLen);
 		VLogStr(" dst="); VLogHexVal(destSocket);
 		VLogStr(" src="); VLogHexVal(srcSocket);
 		VLogStr(" type="); VLogHexVal(ddpType);
@@ -317,20 +321,75 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 				VLogHexVal((unsigned char)packet[20]); VLogStr(" ");
 				VLogHexVal((unsigned char)packet[21]);
 			}
+			/* Log ASP function from user bytes: byte 18 is function code */
+			if (len > 18) {
+				VLogStr(" ASP=");
+				switch ((unsigned char)packet[18]) {
+					case 1: VLogStr("CloseSession"); break;
+					case 2: VLogStr("Command"); break;
+					case 3: VLogStr("GetStatus"); break;
+					case 4: VLogStr("OpenSession"); break;
+					case 5: VLogStr("Tickle"); break;
+					case 6: VLogStr("Write"); break;
+					case 7: VLogStr("WriteContinue"); break;
+					case 8: VLogStr("Attention"); break;
+					default: VLogHexVal((unsigned char)packet[18]); break;
+				}
+			}
+			/* For ASP Command (func=2), log AFP command code at byte 22 */
+			if (len > 22 && (unsigned char)packet[18] == 2) {
+				VLogStr(" AFP=");
+				switch ((unsigned char)packet[22]) {
+					case 0x12: VLogStr("Login"); break;
+					case 0x14: VLogStr("Logout"); break;
+					case 0x10: VLogStr("GetSrvrInfo"); break;
+					case 0x0F: VLogStr("GetSrvrParms"); break;
+					case 0x18: VLogStr("OpenVol"); break;
+					case 0x02: VLogStr("CloseVol"); break;
+					default: VLogHexVal((unsigned char)packet[22]); break;
+				}
+				/* Dump first 16 bytes of AFP payload */
+				VLogStr(" data=");
+				if (len > 23) { VLogHexVal((unsigned char)packet[23]); VLogStr(" "); }
+				if (len > 24) { VLogHexVal((unsigned char)packet[24]); VLogStr(" "); }
+				if (len > 25) { VLogHexVal((unsigned char)packet[25]); VLogStr(" "); }
+				if (len > 26) { VLogHexVal((unsigned char)packet[26]); VLogStr(" "); }
+				if (len > 27) { VLogHexVal((unsigned char)packet[27]); VLogStr(" "); }
+				if (len > 28) { VLogHexVal((unsigned char)packet[28]); VLogStr(" "); }
+				if (len > 29) { VLogHexVal((unsigned char)packet[29]); VLogStr(" "); }
+				if (len > 30) { VLogHexVal((unsigned char)packet[30]); VLogStr(" "); }
+				if (len > 31) { VLogHexVal((unsigned char)packet[31]); VLogStr(" "); }
+				if (len > 32) { VLogHexVal((unsigned char)packet[32]); VLogStr(" "); }
+				if (len > 33) { VLogHexVal((unsigned char)packet[33]); VLogStr(" "); }
+				if (len > 34) { VLogHexVal((unsigned char)packet[34]); VLogStr(" "); }
+				if (len > 35) { VLogHexVal((unsigned char)packet[35]); VLogStr(" "); }
+				if (len > 36) { VLogHexVal((unsigned char)packet[36]); VLogStr(" "); }
+				if (len > 37) { VLogHexVal((unsigned char)packet[37]); VLogStr(" "); }
+				if (len > 38) { VLogHexVal((unsigned char)packet[38]); }
+			}
 		}
 		VLogNL();
 
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
-		/* Skip header (kHeaderLen=4) + RHA (5) = 9; leave DDP length word intact */
+		/* Skip header (kHeaderLen=4) + RHA (5) = 9
+		 * ReadPacket must return full DDP including length word (bytes 9-10).
+		 * Previous +2 was wrong - it skipped the DDP length word which
+		 * corrupted DDP parsing by the AppleTalk stack. */
 		ctx->recvoff = kHeaderLen + 5;
 		if (ctx->mppvars != NULL) {
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);
 			GetSetMyPointer((Ptr)ctx, 1);
 			VLogStr("ATLK: >>LRdDispatch sock="); VLogHexVal(destSocket); VLogNL();
-			CallLAPReadDispatch(ctx->mppvars, ctx->mppvars + 6,
-				len - ctx->recvoff, ctx->recvbuf[kHeaderLen + 2]);
-			VLogStr("ATLK: <<LRdDispatch sock="); VLogHexVal(destSocket); VLogNL();
+			{
+				short dispatchResult;
+				dispatchResult = CallLAPReadDispatch(ctx->mppvars, ctx->mppvars + 6,
+					len - ctx->recvoff, ctx->recvbuf[kHeaderLen + 2]);
+				VLogStr("ATLK: <<LRdDispatch sock="); VLogHexVal(destSocket);
+				VLogStr(" result="); VLogHexVal((unsigned short)dispatchResult);
+				if (dispatchResult != 0) { VLogStr(" ERROR"); }
+				VLogNL();
+			}
 		} else {
 			VLogC("ATLK RX: ERROR mppvars NULL!");
 		}
@@ -395,6 +454,18 @@ pascal void MyWrite(long destaddr, Ptr wdsptr, Ptr mppvars) {
 			VLogHexVal((unsigned char)wds[1].ptr[5]); VLogStr(" ");
 			VLogHexVal((unsigned char)wds[1].ptr[6]); VLogStr(" ");
 			VLogHexVal((unsigned char)wds[1].ptr[7]);
+			/* For TResp, byte 4-7 is result code; dump first 8 bytes of AFP reply payload */
+			if ((atpCtl & 0xC0) == 0x80 && wds[1].length > 8) {
+				VLogStr(" AFPReply=");
+				if (wds[1].length > 8) { VLogHexVal((unsigned char)wds[1].ptr[8]); VLogStr(" "); }
+				if (wds[1].length > 9) { VLogHexVal((unsigned char)wds[1].ptr[9]); VLogStr(" "); }
+				if (wds[1].length > 10) { VLogHexVal((unsigned char)wds[1].ptr[10]); VLogStr(" "); }
+				if (wds[1].length > 11) { VLogHexVal((unsigned char)wds[1].ptr[11]); VLogStr(" "); }
+				if (wds[1].length > 12) { VLogHexVal((unsigned char)wds[1].ptr[12]); VLogStr(" "); }
+				if (wds[1].length > 13) { VLogHexVal((unsigned char)wds[1].ptr[13]); VLogStr(" "); }
+				if (wds[1].length > 14) { VLogHexVal((unsigned char)wds[1].ptr[14]); VLogStr(" "); }
+				if (wds[1].length > 15) { VLogHexVal((unsigned char)wds[1].ptr[15]); }
+			}
 		} else if (ddpType == 3 && wds[1].length >= 4) {
 			atpCtl = (unsigned char)wds[1].ptr[0];
 			tid = ((unsigned char)wds[1].ptr[2] << 8) | (unsigned char)wds[1].ptr[3];

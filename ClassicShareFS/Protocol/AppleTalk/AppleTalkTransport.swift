@@ -30,6 +30,7 @@ actor AppleTalkTransport: AFPTransport {
 
         // Create and configure the packet dispatcher
         let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: sourceSocket)
+        await dispatcher.setLocalNode(localAddress.node)
         await dispatcher.setServerNode(serverSLS.node)
 
         // Register background handlers for AEP, Tickle, and CloseSession

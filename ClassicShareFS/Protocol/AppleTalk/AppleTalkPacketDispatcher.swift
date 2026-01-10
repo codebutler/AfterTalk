@@ -29,6 +29,7 @@ public struct WriteContinueRequest: Sendable {
 public actor AppleTalkPacketDispatcher {
     private let io: AppleTalkDatagramIO
     public let sourceSocket: UInt8
+    public private(set) var localNode: UInt8 = 0
     public private(set) var serverNode: UInt8 = 0
     public private(set) var sessionID: UInt8 = 0
 
@@ -47,6 +48,10 @@ public actor AppleTalkPacketDispatcher {
     public init(io: AppleTalkDatagramIO, sourceSocket: UInt8) {
         self.io = io
         self.sourceSocket = sourceSocket
+    }
+
+    public func setLocalNode(_ node: UInt8) {
+        localNode = node
     }
 
     public func setServerNode(_ node: UInt8) {
@@ -170,6 +175,11 @@ public actor AppleTalkPacketDispatcher {
     }
 
     private func dispatch(_ datagram: AppleTalkDatagram) async {
+        // Filter out self-echoed packets (common in broadcast UDP tunnel mode)
+        if localNode != 0 && datagram.sourceNode == localNode {
+            return
+        }
+
         let atpHeader = parseATPHeader(datagram)
         let packet = IncomingPacket(datagram: datagram, atpHeader: atpHeader)
 

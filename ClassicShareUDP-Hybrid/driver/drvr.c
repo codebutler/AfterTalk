@@ -29,12 +29,12 @@ static pascal void AdevDeferredTask(void) {
 		return;
 	}
 	VLogStr("ATLK DRVR: deferred ctx="); VLogHexVal((unsigned long)ctx);
-	VLogStr(" sched="); VLogHexVal(ctx->dtScheduled);
-	VLogStr(" active="); VLogHexVal(ctx->drainActive);
+	VLogStr(" sched="); VLogDecVal(ctx->dtScheduled);
+	VLogStr(" active="); VLogDecVal(ctx->drainActive);
 	if (ctx->queues) {
-		VLogStr(" head="); VLogHexVal(ctx->queues->inHead);
-		VLogStr(" tail="); VLogHexVal(ctx->queues->inTail);
-		VLogStr(" len="); VLogHexVal(ctx->queues->inQueue[ctx->queues->inTail].length);
+		VLogStr(" head="); VLogDecVal(ctx->queues->inHead);
+		VLogStr(" tail="); VLogDecVal(ctx->queues->inTail);
+		VLogStr(" len="); VLogDecVal(ctx->queues->inQueue[ctx->queues->inTail].length);
 	} else {
 		VLogStr(" queues=NULL");
 	}
@@ -84,17 +84,17 @@ static void DrainIncoming(struct mycontext *ctx) {
 	queues = ctx->queues;
 	if (!queues) return;
 
-	VLogStr("ATLK DRVR: drain start head="); VLogHexVal(queues->inHead);
-	VLogStr(" tail="); VLogHexVal(queues->inTail);
-	VLogStr(" len="); VLogHexVal(queues->inQueue[queues->inTail].length);
+	VLogStr("ATLK DRVR: drain start head="); VLogDecVal(queues->inHead);
+	VLogStr(" tail="); VLogDecVal(queues->inTail);
+	VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
 	VLogNL();
 
 	ctx->drainActive = 1;
 
 	while (queues->inQueue[queues->inTail].length != 0) {
 		slot = queues->inTail;
-		VLogStr("ATLK DRVR: drain slot="); VLogHexVal(slot);
-		VLogStr(" len="); VLogHexVal(queues->inQueue[slot].length); VLogNL();
+		VLogStr("ATLK DRVR: drain slot="); VLogDecVal(slot);
+		VLogStr(" len="); VLogDecVal(queues->inQueue[slot].length); VLogNL();
 
 		if (ctx->dispatchPacket) {
 			ctx->dispatchPacket(ctx,
@@ -115,13 +115,13 @@ static void DrainIncoming(struct mycontext *ctx) {
 	}
 
 	if (drained) {
-		VLogStr("ATLK DRVR: drained="); VLogHexVal(drained);
-		VLogStr(" tail="); VLogHexVal(queues->inTail);
+		VLogStr("ATLK DRVR: drained="); VLogDecVal(drained);
+		VLogStr(" tail="); VLogDecVal(queues->inTail);
 		VLogNL();
 	}
-	VLogStr("ATLK DRVR: drain end head="); VLogHexVal(queues->inHead);
-	VLogStr(" tail="); VLogHexVal(queues->inTail);
-	VLogStr(" len="); VLogHexVal(queues->inQueue[queues->inTail].length);
+	VLogStr("ATLK DRVR: drain end head="); VLogDecVal(queues->inHead);
+	VLogStr(" tail="); VLogDecVal(queues->inTail);
+	VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
 	VLogNL();
 
 	ctx->drainActive = 0;
@@ -174,9 +174,9 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		if (!ctx) return noErr;
 		queues = ctx->queues;
 		if (!queues) return noErr;
-		VLogStr("ATLK DRVR: kick head="); VLogHexVal(queues->inHead);
-		VLogStr(" tail="); VLogHexVal(queues->inTail);
-		VLogStr(" len="); VLogHexVal(queues->inQueue[queues->inTail].length);
+		VLogStr("ATLK DRVR: kick head="); VLogDecVal(queues->inHead);
+		VLogStr(" tail="); VLogDecVal(queues->inTail);
+		VLogStr(" len="); VLogDecVal(queues->inQueue[queues->inTail].length);
 		VLogNL();
 		DrainIncoming(ctx);
 		return noErr;

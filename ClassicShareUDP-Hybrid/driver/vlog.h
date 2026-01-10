@@ -127,7 +127,7 @@ static void VLogStr(const char *str) {
 }
 
 /*
- * VLogHexVal - Write a hex value without newline (compact: no leading zeros).
+ * VLogHexVal - Write a hex value without newline (compact: with 0x prefix, no leading zeros).
  */
 static void VLogHexVal(unsigned long value) {
     volatile char *reg;
@@ -136,6 +136,9 @@ static void VLogHexVal(unsigned long value) {
     reg = VLogFindConsole();
     if (!reg) return;
 
+    *reg = '0';
+    *reg = 'x';
+
     started = 0;
     for (i = 28; i >= 0; i -= 4) {
         digit = (value >> i) & 0xF;
@@ -143,6 +146,32 @@ static void VLogHexVal(unsigned long value) {
             *reg = (digit < 10) ? ('0' + digit) : ('A' + digit - 10);
             started = 1;
         }
+    }
+}
+
+/*
+ * VLogDecVal - Write a decimal value without newline.
+ */
+static void VLogDecVal(unsigned long value) {
+    volatile char *reg;
+    char buf[12];
+    int i = 0;
+
+    reg = VLogFindConsole();
+    if (!reg) return;
+
+    if (value == 0) {
+        *reg = '0';
+        return;
+    }
+
+    while (value > 0) {
+        buf[i++] = '0' + (value % 10);
+        value /= 10;
+    }
+
+    while (--i >= 0) {
+        *reg = buf[i];
     }
 }
 
