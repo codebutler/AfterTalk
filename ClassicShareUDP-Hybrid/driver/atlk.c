@@ -372,10 +372,25 @@ void ATLKDispatchPacket(struct mycontext *ctx, Ptr packet, short len) {
 
 		ctx->recvlen = len;
 		BlockMoveData(packet, ctx->recvbuf, len);
-		/* Skip header (kHeaderLen=4) + RHA (5) + DDP length word (2) = 11
-		 * The RHA already contains the length (bytes 7-8), so the AppleTalk
-		 * stack doesn't need to read it again. ReadPacket returns data
-		 * starting at destSocket (byte 11). */
+		/* CRITICAL: recvoff MUST be 11 (skip header + RHA + length word).
+		 *
+		 * DO NOT CHANGE THIS TO 9! We tried recvoff=9 (2026-01-10) thinking
+		 * the socket listener needed the DDP length word, but this BREAKS
+		 * GetStatus (list-servers fails). The socket listener expects to
+		 * read destSocket, srcSocket, ddpType first - NOT the length word.
+		 *
+		 * With recvoff=9: ReadPacket returns length(0x003D), then destSocket
+		 * gets misinterpreted as srcSocket, everything shifts by 2 bytes.
+		 *
+		 * With recvoff=11: ReadPacket returns destSocket, srcSocket, ddpType
+		 * correctly. GetStatus and OpenSession work. FPLogin still fails
+		 * but that's a DIFFERENT bug - not related to recvoff.
+		 *
+		 * The FPLogin issue is NOT about packet format. AFP receives the
+		 * command (dispatch returns 0) but doesn't generate a response.
+		 * Real Ethernet AppleTalk works for FPLogin on this same Mac,
+		 * so the issue is specific to how our driver delivers packets.
+		 */
 		ctx->recvoff = kHeaderLen + 5 + 2;
 		if (ctx->mppvars != NULL) {
 			BlockMoveData(ctx->recvbuf + kHeaderLen, ctx->mppvars + 1, 5);

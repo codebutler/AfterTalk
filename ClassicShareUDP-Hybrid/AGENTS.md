@@ -463,15 +463,84 @@ ATLK TX: node=0x1 dst=0xC8 src=0xFA type=0x3 atp=0x40 tid=0x21C TReq ub=0x5 0x1 
 
 **Insight**: GetStatus and OpenSession are handled synchronously by the ASP layer at the SLS. FPLogin goes to the SSS where ASP passes it to AFP's socket listener, but AFP doesn't respond.
 
+### Critical Test Result (2026-01-10)
+
+**AFP works over real Ethernet AppleTalk!**
+
+Test performed:
+1. Mac OS 7 VM: Changed AppleTalk from "ClassicShare UDP" to "Ethernet"
+2. Mac OS 9 VM: Opened Chooser → AppleShare → Selected "Mac7"
+3. Logged in as "Eric" with password "password"
+4. **Volume mounted successfully!**
+
+**Conclusion**: Personal File Sharing is configured correctly. The FPLogin failure is specific to our UDP tunnel driver, not the Mac configuration or AFP server.
+
+### What's Different About Our Driver?
+
+Since real AppleTalk works but our tunnel doesn't, the issue must be in how we deliver packets to AFP. Possible causes:
+
+1. **Packet data not fully accessible**: Maybe AFP's socket listener can't read all the data through our ReadPacket/ReadRest implementation
+
+2. **RHA/MPP vars format wrong**: The 5-byte RHA we copy to mppvars+1 might be incorrect
+
+3. **LAP type mismatch**: We use lapType=1, real Ethernet uses lapType=3 (or different)
+
+4. **Timing/context issue**: Even though dispatch returns 0, AFP might need something else to trigger command processing
+
+### Failed Experiments (DO NOT REPEAT)
+
+#### recvoff = 9 (BREAKS EVERYTHING)
+
+**Date**: 2026-01-10
+**Hypothesis**: Socket listener needs the DDP length word, so change recvoff from 11 to 9.
+**Result**: BROKE GetStatus (list-servers fails). The socket listener does NOT expect the length word.
+
+**Why it fails**: With recvoff=9, ReadPacket returns:
+- Byte 0-1: Length word (0x00 0x3D)
+- Byte 2: destSocket (0xFA)
+- Byte 3: srcSocket (0xC8)
+
+The socket listener interprets byte 0 as destSocket, byte 1 as srcSocket - everything shifts by 2 bytes and parsing fails completely.
+
+**Correct behavior**: recvoff=11 skips the length word. ReadPacket returns:
+- Byte 0: destSocket
+- Byte 1: srcSocket
+- Byte 2: ddpType
+- Byte 3+: ATP header and payload
+
+This works for GetStatus and OpenSession. The FPLogin problem is UNRELATED to recvoff.
+
+### What We Know For Certain
+
+1. **Packet format is correct**: GetStatus and OpenSession work, proving our packet assembly and dispatch are correct for those commands.
+
+2. **AFP receives FPLogin**: LRdDispatch returns 0 (success), meaning the socket listener was called.
+
+3. **AFP is alive on SSS**: Server sends Tickles from socket 250, proving AFP's session management is working.
+
+4. **Real AppleTalk works**: Mac OS 9 → Mac7 over Ethernet succeeds with same user/password.
+
+5. **The bug is AFP-specific**: Something about how we deliver packets prevents AFP from processing commands, even though ASP (same socket infrastructure) works fine.
+
+### Remaining Hypotheses
+
+1. **Execution context**: AFP might need packets delivered from a specific interrupt level or callback context that we're not providing.
+
+2. **Completion routine expectation**: AFP might expect to be called from an ATP/ASP completion routine context, not directly from LRdDispatch.
+
+3. **Internal queuing**: AFP might queue commands for later processing by a VBL/Time Manager task that never runs because of something our driver does.
+
+4. **Missing setup**: There might be additional state or callbacks AFP expects that real AppleTalk drivers provide but we don't.
+
 ### Next Steps to Investigate
 
-1. **ReadRest return value**: The vlog shows `req=594 ret=56` - is the socket listener being told the packet is truncated?
+1. **Capture real AppleTalk traffic**: Sniff Ethernet to see exact FPLogin packet format from Mac OS 9
 
-2. **AFP error without response**: AFP may be rejecting the command silently (wrong format, auth issue) without sending an error response
+2. **Study AVPN more deeply**: How does AVPN's MacTCP completion routine differ from our accRun/kCSUDPKick?
 
-3. **Compare with real AppleTalk capture**: Use a real Mac with LocalTalk/EtherTalk to capture a working FPLogin sequence
+3. **Add AFP-level debugging**: If possible, add logging inside AFP to see what happens after dispatch
 
-4. **Try AFP 1.1 format**: The packet uses AFP 2.0 format - older servers may expect simpler format
+4. **Test with different AFP versions**: Try AFP 1.1 instead of 2.0 to see if format requirements differ
 
 ### Files to Reference
 
