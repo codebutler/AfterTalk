@@ -20,7 +20,7 @@ struct GlobalOptions: ParsableArguments {
     var debug: Bool = false
 
     func configureLogging() {
-        let logLevel: Logger.Level = debug ? .trace : .warning
+        let logLevel: Logger.Level = debug ? .debug : .warning
         LoggingSystem.bootstrap { label in
             var handler = StreamLogHandler.standardError(label: label)
             handler.logLevel = logLevel

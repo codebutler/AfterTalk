@@ -60,7 +60,10 @@ struct ATPHeader {
 // MARK: - Helper Functions
 
 /// Maximum ATP payload size per packet (after 8-byte ATP header)
-let kATPMaxPayloadSize = 578
+/// LocalTalk limit was 578 bytes, but EtherTalk can handle larger packets.
+/// Ethernet MTU 1500 - LLC/SNAP 8 - DDP 13 - ATP 8 = 1471 bytes max
+/// Using 1400 to leave room for any additional framing
+let kATPMaxPayloadSize = 1400
 
 /// Build an ATP response packet with sequence number
 func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, sequence: UInt8, endOfMessage: Bool) -> Data {
@@ -481,7 +484,7 @@ public actor ASPServer: AFPServerTransport {
             }
         }
 
-        logger.debug("ASP \(isWrite ? "Write" : "Command") session=\(sessionID) seq=\(sequence) payload=\(commandPayload.count) bytes")
+        logger.trace("ASP \(isWrite ? "Write" : "Command") session=\(sessionID) seq=\(sequence) payload=\(commandPayload.count) bytes")
 
         // Queue command for the session to handle
         let source = AppleTalkAddress(
@@ -502,7 +505,7 @@ public actor ASPServer: AFPServerTransport {
     private func handleTickle(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
 
-        logger.debug("Tickle from session \(sessionID) userBytes=0x\(String(format: "%08X", header.userBytes))")
+        logger.trace("Tickle from session \(sessionID)")
 
         // Echo back the userBytes
         let destination = AppleTalkAddress(
@@ -691,7 +694,7 @@ public actor ASPServer: AFPServerTransport {
             return
         }
 
-        logger.debug("Sending \(packetCount) ATP packet(s) for \(payload.count) bytes")
+        logger.trace("Sending \(packetCount) ATP packet(s) for \(payload.count) bytes")
 
         for seq in 0..<packetCount {
             let start = seq * kATPMaxPayloadSize
@@ -708,7 +711,7 @@ public actor ASPServer: AFPServerTransport {
             )
             try await sendDDP(to: destination, payload: response)
         }
-        logger.debug("ASP response sent (\(packetCount) packet(s))")
+        logger.trace("ASP response sent (\(packetCount) packet(s))")
     }
 
     func sendWriteContinue(

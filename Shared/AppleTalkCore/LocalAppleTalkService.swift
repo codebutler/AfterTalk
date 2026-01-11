@@ -80,9 +80,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
         let mac = try resolveMac(for: destination, sourceMac: sourceMac, device: device)
         let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
-        // Log complete frame for debugging
+        // Log complete frame for verbose debugging (trace level to reduce noise)
         let frameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.debug("TX frame (\(frame.count) bytes): \(frameHex)")
+        logger.trace("TX frame (\(frame.count) bytes): \(frameHex)")
         try device.writeFrame(frame)
     }
 
@@ -273,8 +273,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                 let frame = EtherTalkFramer.buildAARPFrame(destination: message.sourceMac, source: sourceMac, payload: response)
                 let protoHex = sourceProto.map { String(format: "%02X", $0) }.joined(separator: " ")
                 let frameHex = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
-                logger.debug("AARP: responding to \(message.sourceMac) with proto=[\(protoHex)] srcMac=\(sourceMac)")
-                logger.debug("AARP TX frame (\(frame.count) bytes): \(frameHex)")
+                logger.trace("AARP: responding to \(message.sourceMac) with proto=[\(protoHex)] srcMac=\(sourceMac)")
+                logger.trace("AARP TX frame (\(frame.count) bytes): \(frameHex)")
                 do {
                     try device.writeFrame(frame)
                     logger.trace("AARP: response sent successfully")

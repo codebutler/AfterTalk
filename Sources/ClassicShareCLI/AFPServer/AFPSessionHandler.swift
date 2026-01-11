@@ -109,6 +109,8 @@ public actor AFPSessionHandler {
             return await handleRename(command.payload)
         case 0x11:  // FPGetVolParms
             return await handleGetVolParams(command.payload)
+        case 0x0A:  // FPFlush
+            return await handleFlush(command.payload)
         case 0x0E:  // FPGetUserInfo
             return await handleGetUserInfo(command.payload)
         case 0x23:  // FPSetFileDirParms
@@ -608,14 +610,20 @@ public actor AFPSessionHandler {
         let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
         let reqCount = Int32(bigEndian: payload.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Int32.self) })
 
-        logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount)")
+        // ATP can send 8 packets × 1400 bytes = 11200 bytes max per transaction on EtherTalk
+        // (LocalTalk was limited to 578 bytes/packet, but Ethernet allows larger frames)
+        // Limit read to this size; client will issue more reads for remainder
+        let maxReadSize: Int32 = 11200
+        let actualCount = min(reqCount, maxReadSize)
+
+        logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount))")
 
         guard let fork = openForks[forkRef] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            let data = try await fork.handle.read(offset: offset, length: reqCount)
+            let data = try await fork.handle.read(offset: offset, length: actualCount)
 
             if data.isEmpty && reqCount > 0 {
                 return .error(AFPServerResultCode.eofErr.rawValue)
@@ -973,6 +981,26 @@ public actor AFPSessionHandler {
         return entry
     }
 
+    // MARK: - Flush and Sync
+
+    private func handleFlush(_ payload: Data) async -> AFPServerResponse {
+        // FPFlush request:
+        // [0]: CommandCode (0x0A)
+        // [1]: Pad
+        // [2-3]: VolumeID
+
+        guard payload.count >= 4 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
+
+        logger.debug("Flush: volID=\(volumeID)")
+
+        // We don't buffer writes, so just return success
+        return .success()
+    }
+
     // MARK: - User Info and Server Messages
 
     private func handleGetUserInfo(_ payload: Data) async -> AFPServerResponse {
@@ -1113,6 +1141,7 @@ public actor AFPSessionHandler {
         case 0x07: return "CreateFile"
         case 0x08: return "Delete"
         case 0x09: return "Enumerate"
+        case 0x0A: return "Flush"
         case 0x0E: return "GetUserInfo"
         case 0x10: return "GetSrvrParms"
         case 0x11: return "GetVolParms"
