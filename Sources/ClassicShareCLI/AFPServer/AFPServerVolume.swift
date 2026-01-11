@@ -166,8 +166,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
         let relativePath = resolvePath(directoryID: directoryID, path: path)
+        print("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
 
-        if relativePath.isEmpty {
+        // Root directory check: empty path, or path equals volume name
+        // (Mac OS 7 sometimes passes the volume name as the path to query root)
+        let isRoot = relativePath.isEmpty || relativePath == name || path == name
+
+        if isRoot {
             // Root directory
             var info = ServerFileInfo()
             info.nodeID = 2
@@ -176,12 +181,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.name = name
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
+            logger.info("getFileDirParams: returning root directory info")
             return info
         }
 
         let fullPath = rootPath.appendingPathComponent(relativePath)
+        logger.info("getFileDirParams: checking path \(fullPath.path)")
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
+            logger.error("getFileDirParams: path not found: \(fullPath.path)")
             throw AFPVolumeError.objectNotFound
         }
 
@@ -303,16 +311,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
 
+        let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
+        logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(String(format: "%04X", accessMode)) calculated readOnly=\(readOnly)")
+
         if resourceFork {
             // Resource fork - use AppleDouble ._filename
             let rsrcPath = fullPath.deletingLastPathComponent()
                 .appendingPathComponent("._" + fullPath.lastPathComponent)
 
-            // For now, return empty handle for resource fork
-            return LocalForkHandle(url: rsrcPath, readOnly: true, isResourceFork: true)
+            logger.debug("openFork: resource fork at \(rsrcPath.path) readOnly=\(readOnly)")
+            return LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
         }
 
-        let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
         return LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
     }
 
@@ -412,7 +422,8 @@ actor LocalForkHandle: ForkHandle {
     }
 
     func write(offset: Int64, data: Data) async throws -> Int64 {
-        guard !readOnly else {
+        if readOnly {
+            print("LocalForkHandle.write: readOnly=\(readOnly) isResourceFork=\(isResourceFork) url=\(url.path)")
             throw AFPVolumeError.accessDenied
         }
 
@@ -444,19 +455,17 @@ actor LocalForkHandle: ForkHandle {
             return existing
         }
 
-        // For resource fork that doesn't exist, return empty handle
-        if isResourceFork && !FileManager.default.fileExists(atPath: url.path) {
-            // Create empty file for resource fork reads
-            return FileHandle(forReadingAtPath: "/dev/null")!
-        }
-
         if forWriting && !readOnly {
-            // Create file if it doesn't exist
+            // Create file if it doesn't exist (including resource fork AppleDouble files)
             if !FileManager.default.fileExists(atPath: url.path) {
                 FileManager.default.createFile(atPath: url.path, contents: nil)
             }
             fileHandle = try FileHandle(forUpdating: url)
         } else {
+            // For reading: if resource fork doesn't exist, return empty handle
+            if isResourceFork && !FileManager.default.fileExists(atPath: url.path) {
+                return FileHandle(forReadingAtPath: "/dev/null")!
+            }
             fileHandle = try FileHandle(forReadingFrom: url)
         }
 

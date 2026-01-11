@@ -39,16 +39,17 @@ public actor AFPSessionHandler {
 
     /// Main session loop
     public func run() async {
-        logger.info("Session \(session.sessionID) started from \(session.clientDescription)")
+        print("=== Session \(session.sessionID) started from \(session.clientDescription) ===")
 
         do {
             while true {
                 let command = try await session.receiveCommand()
                 let response = await handleCommand(command)
+                print("<<< Response: \(response)")
                 try await session.sendResponse(response)
             }
         } catch {
-            logger.info("Session \(session.sessionID) ended: \(error)")
+            print("=== Session \(session.sessionID) ended: \(error) ===")
         }
 
         await cleanup()
@@ -73,7 +74,7 @@ public actor AFPSessionHandler {
     private func handleCommand(_ command: AFPIncomingCommand) async -> AFPServerResponse {
         let code = command.commandCode
 
-        logger.debug("Session \(session.sessionID): AFP command 0x\(String(format: "%02X", code)) (\(afpCommandName(code)))")
+        print(">>> AFP command 0x\(String(format: "%02X", code)) (\(afpCommandName(code))) payload=\(command.payload.count) bytes")
 
         switch code {
         case 0x12:  // FPLogin
@@ -108,6 +109,12 @@ public actor AFPSessionHandler {
             return await handleRename(command.payload)
         case 0x11:  // FPGetVolParms
             return await handleGetVolParams(command.payload)
+        case 0x0E:  // FPGetUserInfo
+            return await handleGetUserInfo(command.payload)
+        case 0x23:  // FPSetFileDirParms
+            return await handleSetFileDirParms(command.payload)
+        case 0x30:  // FPGetSrvrMsg
+            return await handleGetServerMessage(command.payload)
         default:
             logger.warning("Unsupported AFP command: 0x\(String(format: "%02X", code))")
             return .error(AFPServerResultCode.callNotSupported.rawValue)
@@ -135,7 +142,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        logger.info("Login: version='\(afpVersion)' UAM='\(uamName)'")
+        print("Login: version='\(afpVersion)' UAM='\(uamName)'")
 
         // Validate version
         let supportedVersions = ["AFPVersion 2.0", "AFPVersion 2.1", "AFP2.0", "AFP2.1"]
@@ -229,7 +236,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(String(format: "%04X", bitmap))")
+        print("OpenVol: '\(volumeName)' bitmap=0x\(String(format: "%04X", bitmap))")
 
         // Find volume
         guard let volume = volumes.first(where: { $0.name == volumeName }) else {
@@ -279,6 +286,7 @@ public actor AFPSessionHandler {
 
         // Return the bitmap
         response.append(contentsOf: UInt16(bitmap).bigEndianBytes)
+        print("OpenVol/GetVolParms: bitmap=0x\(String(format: "%04X", bitmap))")
 
         // Get volume info
         let info = await volume.getVolumeInfo()
@@ -288,7 +296,11 @@ public actor AFPSessionHandler {
             response.append(contentsOf: info.attributes.bigEndianBytes)
         }
         if bitmap & 0x0002 != 0 {  // Signature
-            response.append(contentsOf: UInt16(1).bigEndianBytes)  // Non-flat volume
+            // Volume signature:
+            // 1 = flat (MFS - early Macintosh)
+            // 2 = fixed Directory ID (HFS - standard hierarchical)
+            // 3 = variable Directory ID
+            response.append(contentsOf: UInt16(2).bigEndianBytes)  // Fixed Directory ID (HFS)
         }
         if bitmap & 0x0004 != 0 {  // Creation date
             response.append(contentsOf: info.creationDate.bigEndianBytes)
@@ -324,6 +336,7 @@ public actor AFPSessionHandler {
             response.append(nameBytes.prefix(27))
         }
 
+        print("OpenVol/GetVolParms response: \(response.count) bytes = \(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
         return .success(response)
     }
 
@@ -368,7 +381,7 @@ public actor AFPSessionHandler {
         let pathType = (try? reader.readUInt8()) ?? 1
         let path = (try? reader.readMacRomanPascalString()) ?? ""
 
-        logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) path='\(path)' start=\(startIndex) count=\(reqCount)")
+        print("Enumerate: vol=\(volumeID) dir=\(directoryID) path='\(path)' start=\(startIndex) count=\(reqCount) fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -395,21 +408,30 @@ public actor AFPSessionHandler {
 
             for item in returnItems {
                 let entryData = buildFileDirEntry(item: item, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
-                // Entry length (includes the 2-byte length field)
-                let entryLen = UInt16(entryData.count + 2)
-                response.append(contentsOf: entryLen.bigEndianBytes)
+
+                // Calculate entry length including length byte itself and any padding
+                // Entry must be padded to even boundary, and length includes padding
+                let dataWithLengthByte = entryData.count + 1
+                let paddedLength = (dataWithLengthByte % 2 != 0) ? dataWithLengthByte + 1 : dataWithLengthByte
+                let entryLen = UInt8(min(paddedLength, 255))
+
+                logger.info("Enumerate entry: dataCount=\(entryData.count) dataWithLen=\(dataWithLengthByte) paddedLen=\(paddedLength) entryLen=\(entryLen)")
+
+                response.append(entryLen)
                 response.append(entryData)
 
-                // Pad to even boundary
+                // Pad to even boundary (this padding is included in entryLen)
                 if response.count % 2 != 0 {
                     response.append(0)
                 }
             }
 
+            logger.info("Enumerate response: \(returnItems.count) items, \(response.count) bytes")
+            logger.info("Enumerate hex: \(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
             return .success(response)
 
         } catch {
-            logger.error("Enumerate failed: \(error)")
+            print("Enumerate FAILED: \(error)")
             return .error(AFPServerResultCode.miscErr.rawValue)
         }
     }
@@ -437,7 +459,7 @@ public actor AFPSessionHandler {
         let pathType = (try? reader.readUInt8()) ?? 1
         let path = (try? reader.readMacRomanPascalString()) ?? ""
 
-        logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
+        print("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) path='\(path)' fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -456,14 +478,16 @@ public actor AFPSessionHandler {
             let entryData = buildFileDirEntry(
                 item: item,
                 fileBitmap: actualFileBitmap,
-                dirBitmap: actualDirBitmap
+                dirBitmap: actualDirBitmap,
+                includePadByte: true  // FPGetFileDirParams includes pad byte
             )
             response.append(entryData)
 
+            print("GetFileDirParams response: \(response.count) bytes, isDir=\(item.isDirectory), hex=\(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
             return .success(response)
 
         } catch {
-            logger.error("GetFileDirParams failed: \(error)")
+            print("GetFileDirParams FAILED: \(error)")
             if let afpError = error as? AFPVolumeError {
                 return .error(afpError.resultCode)
             }
@@ -652,6 +676,9 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("Write failed: \(error)")
+            if let afpError = error as? AFPVolumeError {
+                return .error(afpError.resultCode)
+            }
             return .error(AFPServerResultCode.miscErr.rawValue)
         }
     }
@@ -822,12 +849,15 @@ public actor AFPSessionHandler {
         return ref
     }
 
-    private func buildFileDirEntry(item: ServerFileInfo, fileBitmap: UInt16, dirBitmap: UInt16) -> Data {
+    private func buildFileDirEntry(item: ServerFileInfo, fileBitmap: UInt16, dirBitmap: UInt16, includePadByte: Bool = false) -> Data {
         var entry = Data()
 
-        // First byte indicates if it's a directory
+        // First byte indicates if it's a directory (FileDirFlag)
         entry.append(item.isDirectory ? 0x80 : 0x00)
-        entry.append(0x00)  // Pad
+        // Pad byte only for FPGetFileDirParams, NOT for FPEnumerate
+        if includePadByte {
+            entry.append(0x00)
+        }
 
         let bitmap = item.isDirectory ? dirBitmap : fileBitmap
 
@@ -851,10 +881,16 @@ public actor AFPSessionHandler {
             entry.append(item.finderInfo)
         }
 
-        // Store position for name offset
-        var nameOffset: Int? = nil
+        // Store position for name offsets
+        var longNameOffset: Int? = nil
+        var shortNameOffset: Int? = nil
+
         if bitmap & 0x0040 != 0 {  // Long name offset
-            nameOffset = entry.count
+            longNameOffset = entry.count
+            entry.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
+        }
+        if bitmap & 0x0080 != 0 {  // Short name offset
+            shortNameOffset = entry.count
             entry.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
         }
 
@@ -863,10 +899,37 @@ public actor AFPSessionHandler {
         }
 
         if item.isDirectory {
+            // Directory-specific parameters
             if bitmap & 0x0200 != 0 {  // Offspring count
                 entry.append(contentsOf: item.offspringCount.bigEndianBytes)
             }
+            if bitmap & 0x0400 != 0 {  // Owner ID (4 bytes)
+                // Use 0 (no owner) for guest access
+                entry.append(contentsOf: UInt32(0).bigEndianBytes)
+            }
+            if bitmap & 0x0800 != 0 {  // Group ID (4 bytes)
+                // Use 0 (no group) for guest access
+                entry.append(contentsOf: UInt32(0).bigEndianBytes)
+            }
+            if bitmap & 0x1000 != 0 {  // Access Rights (4 bytes)
+                // Access Rights format (big-endian):
+                // Byte 0: User Access Rights Summary
+                //   - Bit 7: Owner bit (user is owner)
+                //   - Bit 2: Write
+                //   - Bit 1: Read
+                //   - Bit 0: Search
+                // Byte 1: World rights (same bits 0-2)
+                // Byte 2: Group rights (same bits 0-2)
+                // Byte 3: Owner rights (same bits 0-2)
+                //
+                // For guest access with full permissions:
+                // User = 0x87 (owner + write + read + search)
+                // World/Group/Owner = 0x07 (write + read + search)
+                let accessRights: UInt32 = 0x87_07_07_07
+                entry.append(contentsOf: accessRights.bigEndianBytes)
+            }
         } else {
+            // File-specific parameters
             if bitmap & 0x0200 != 0 {  // Data fork length
                 entry.append(contentsOf: UInt32(min(item.dataForkLength, Int64(UInt32.max))).bigEndianBytes)
             }
@@ -875,19 +938,171 @@ public actor AFPSessionHandler {
             }
         }
 
-        // Append name at end and update offset
-        if let offsetPos = nameOffset {
-            let actualOffset = UInt16(entry.count)
-            entry[offsetPos] = UInt8((actualOffset >> 8) & 0xFF)
-            entry[offsetPos + 1] = UInt8(actualOffset & 0xFF)
+        // Append names at end and update offsets
+        // CRITICAL: The offset is relative to the position AFTER FileDirFlag (and pad byte if present)
+        // - For FPEnumerate (includePadByte=false): offset relative to position 1
+        // - For FPGetFileDirParams (includePadByte=true): offset relative to position 2
+        let baseOffset = includePadByte ? 2 : 1
+        let nameBytes = item.name.data(using: .macOSRoman) ?? item.name.data(using: .utf8) ?? Data()
 
-            // Name (Pascal string, MacRoman)
-            let nameBytes = item.name.data(using: .macOSRoman) ?? item.name.data(using: .utf8) ?? Data()
+        if let offsetPos = longNameOffset {
+            let namePosition = entry.count  // Absolute position in entry
+            let relativeOffset = UInt16(namePosition - baseOffset)  // Relative to client's fixedParamsStart
+            logger.info("buildFileDirEntry: longNameOffset pos=\(offsetPos), namePos=\(namePosition), relativeOffset=\(relativeOffset)")
+            entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
+            entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
+
+            // Long name (Pascal string, up to 31 chars)
             entry.append(UInt8(min(nameBytes.count, 31)))
             entry.append(nameBytes.prefix(31))
         }
 
+        if let offsetPos = shortNameOffset {
+            let namePosition = entry.count  // Absolute position in entry
+            let relativeOffset = UInt16(namePosition - baseOffset)  // Relative to client's fixedParamsStart
+            entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
+            entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
+
+            // Short name (Pascal string, up to 12 chars - 8.3 format)
+            // For simplicity, use truncated long name
+            entry.append(UInt8(min(nameBytes.count, 12)))
+            entry.append(nameBytes.prefix(12))
+        }
+
+        logger.info("buildFileDirEntry: name='\(item.name)' isDir=\(item.isDirectory) bitmap=0x\(String(format: "%04X", bitmap)) entry.count=\(entry.count) hex=\(entry.prefix(50).map { String(format: "%02X", $0) }.joined(separator: " "))")
         return entry
+    }
+
+    // MARK: - User Info and Server Messages
+
+    private func handleGetUserInfo(_ payload: Data) async -> AFPServerResponse {
+        // FPGetUserInfo request:
+        // [0]: CommandCode (0x0E)
+        // [1]: Flags (bit 0 = ThisUser)
+        // [2-5]: UserID (only if ThisUser bit is 0)
+        // [n-n+1]: Bitmap of requested info
+
+        guard payload.count >= 4 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        var reader = DataReader(data: payload)
+        _ = try? reader.readUInt8()  // Skip command code
+        let flags = (try? reader.readUInt8()) ?? 0
+        let thisUser = (flags & 0x01) != 0
+
+        var userID: UInt32 = 0
+        if !thisUser {
+            userID = (try? reader.readUInt32()) ?? 0
+        }
+
+        let bitmap = (try? reader.readUInt16()) ?? 0
+
+        logger.debug("GetUserInfo: flags=0x\(String(format: "%02X", flags)) thisUser=\(thisUser) userID=\(userID) bitmap=0x\(String(format: "%04X", bitmap))")
+
+        // Response format:
+        // [0-1]: Bitmap
+        // [2-5]: UserID (if bit 0 set)
+        // [6-7]: Primary Group ID (if bit 1 set)
+
+        var response = Data()
+        response.append(contentsOf: bitmap.bigEndianBytes)
+
+        // Bit 0: User ID
+        if bitmap & 0x0001 != 0 {
+            // For guest, use 0xFFFFFFFF (nobody)
+            let guestID: UInt32 = 0xFFFFFFFF
+            response.append(contentsOf: guestID.bigEndianBytes)
+        }
+
+        // Bit 1: Primary Group ID
+        if bitmap & 0x0002 != 0 {
+            // For guest, use 0xFFFFFFFF (nogroup)
+            let guestGroupID: UInt32 = 0xFFFFFFFF
+            response.append(contentsOf: guestGroupID.bigEndianBytes)
+        }
+
+        // Bit 2: UUID (AFP 3.0+, not supported here)
+        // Bit 3: UUID Group (AFP 3.2+, not supported here)
+
+        logger.debug("GetUserInfo response: \(response.count) bytes")
+        return .success(response)
+    }
+
+    private func handleSetFileDirParms(_ payload: Data) async -> AFPServerResponse {
+        // FPSetFileDirParms request:
+        // [0]: CommandCode (0x23)
+        // [1]: Pad
+        // [2-3]: VolumeID
+        // [4-7]: DirectoryID
+        // [8-9]: Bitmap
+        // [10+]: Pathname
+        // [n+]: Parameters based on bitmap
+
+        guard payload.count >= 10 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
+                          UInt32(payload[6]) << 8 | UInt32(payload[7])
+        let bitmap = UInt16(payload[8]) << 8 | UInt16(payload[9])
+
+        var reader = DataReader(data: payload.subdata(in: 10..<payload.count))
+        _ = try? reader.readUInt8()  // path type
+        let path = (try? reader.readMacRomanPascalString()) ?? ""
+
+        logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directoryID) bitmap=0x\(String(format: "%04X", bitmap)) path='\(path)'")
+
+        // For now, just return success without actually setting parameters
+        // A real implementation would parse the bitmap and update FinderInfo, dates, etc.
+        // This is acceptable since we're read-mostly and many parameters are transient
+
+        guard openVolumes[volumeID] != nil else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        logger.debug("SetFileDirParms: acknowledged (not persisted)")
+        return .success()
+    }
+
+    private func handleGetServerMessage(_ payload: Data) async -> AFPServerResponse {
+        // FPGetSrvrMsg request:
+        // [0]: CommandCode (0x30)
+        // [1]: Pad
+        // [2-3]: Message type (0 = login, 1 = server)
+        // [4-5]: Message bitmap
+
+        guard payload.count >= 6 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        var reader = DataReader(data: payload)
+        _ = try? reader.readUInt8()  // Skip command code
+        _ = try? reader.readUInt8()  // Skip pad
+        let messageType = (try? reader.readUInt16()) ?? 0
+        let bitmap = (try? reader.readUInt16()) ?? 0
+
+        logger.debug("GetSrvrMsg: type=\(messageType) bitmap=0x\(String(format: "%04X", bitmap))")
+
+        // Response format:
+        // [0-1]: Message type
+        // [2-3]: Bitmap
+        // [4+]: Message (if bitmap bit 0 set) - UTF-8 offset + string
+
+        var response = Data()
+        response.append(contentsOf: messageType.bigEndianBytes)
+        response.append(contentsOf: bitmap.bigEndianBytes)
+
+        // If requesting message text (bit 0), return empty message
+        if bitmap & 0x0001 != 0 {
+            // For AFP 2.x, this is a Pascal string
+            // Return empty string (length 0)
+            response.append(0)  // Empty Pascal string
+        }
+
+        logger.debug("GetSrvrMsg response: \(response.count) bytes")
+        return .success(response)
     }
 
     private func afpCommandName(_ code: UInt8) -> String {
@@ -898,6 +1113,7 @@ public actor AFPSessionHandler {
         case 0x07: return "CreateFile"
         case 0x08: return "Delete"
         case 0x09: return "Enumerate"
+        case 0x0E: return "GetUserInfo"
         case 0x10: return "GetSrvrParms"
         case 0x11: return "GetVolParms"
         case 0x12: return "Login"
@@ -908,6 +1124,8 @@ public actor AFPSessionHandler {
         case 0x1C: return "Rename"
         case 0x21: return "Write"
         case 0x22: return "GetFileDirParms"
+        case 0x23: return "SetFileDirParms"
+        case 0x30: return "GetSrvrMsg"
         default: return "Unknown"
         }
     }

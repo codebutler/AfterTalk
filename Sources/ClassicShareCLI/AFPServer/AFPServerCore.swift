@@ -14,7 +14,6 @@ public actor AFPServerCore {
 
     public let serverName: String
     private let transport: ASPServer
-    private let nbpService: NBPService
     private var volumes: [AFPServerVolume] = []
     private var sessionHandlers: [UInt8: AFPSessionHandler] = [:]
 
@@ -36,21 +35,13 @@ public actor AFPServerCore {
         self.serverName = name
         self.volumes = volumes
 
-        // Create ASP server transport
+        // Create ASP server transport (also handles NBP)
         self.transport = try await ASPServer(
             name: name,
             interface: interface,
             localNode: localNode,
             network: network
         )
-
-        // Create I/O for NBP service (shares the same network)
-        let nbpIO = LocalAppleTalkService()
-        try await nbpIO.open(interface: interface, promiscuous: true)
-        try await nbpIO.setLocalAddress(network: network, node: localNode)
-
-        let localAddress = AppleTalkAddress(network: network, node: localNode, socket: 250)
-        self.nbpService = NBPService(io: nbpIO, localAddress: localAddress, serverSocket: 250)
 
         logger.info("AFPServer '\(name)' initialized on \(network).\(localNode)")
     }
@@ -60,21 +51,27 @@ public actor AFPServerCore {
         guard !isRunning else { return }
         isRunning = true
 
+        print("AFP Server '\(serverName)' starting...")
+
         // Build and set server info
         let serverInfo = buildServerInfo()
         await transport.setServerInfo(serverInfo)
 
-        // Register with NBP for Chooser discovery
-        await nbpService.register(object: serverName, type: "AFPServer", zone: "*")
-        await nbpService.start()
+        // Register with NBP for Chooser discovery (handled by ASPServer)
+        await transport.registerNBP(object: serverName, type: "AFPServer", zone: "*")
+
+        // Set up session stream BEFORE starting to listen (to avoid race condition)
+        let sessionStream = transport.incomingSessions
+        // Give the Task in incomingSessions time to set the continuation
+        try await Task.sleep(nanoseconds: 100_000_000)  // 100ms
 
         // Start transport
         try await transport.startListening()
 
-        logger.info("AFPServer '\(serverName)' started")
+        print("AFP Server '\(serverName)' ready - listening for connections")
 
         // Process incoming sessions
-        for await session in transport.incomingSessions {
+        for await session in sessionStream {
             let handler = AFPSessionHandler(
                 session: session,
                 serverName: serverName,
@@ -93,7 +90,6 @@ public actor AFPServerCore {
     /// Stop the server
     public func stop() async {
         isRunning = false
-        await nbpService.stop()
         await transport.stopListening()
 
         for (_, handler) in sessionHandlers {

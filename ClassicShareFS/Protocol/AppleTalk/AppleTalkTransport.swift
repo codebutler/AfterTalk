@@ -99,6 +99,13 @@ actor AppleTalkTransport: AFPTransport {
             throw AFPError.protocolError("ASP client not configured.")
         }
         let response = try await aspClient.sendCommand(commandData)
+
+        // Check for AFP error in result code
+        if response.resultCode != 0 {
+            let signedCode = Int32(bitPattern: response.resultCode)
+            throw AFPError.afpError(code: signedCode, payload: response.payload)
+        }
+
         return response.payload
     }
 

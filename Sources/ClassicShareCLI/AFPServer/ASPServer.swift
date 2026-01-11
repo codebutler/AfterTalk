@@ -59,8 +59,11 @@ struct ATPHeader {
 
 // MARK: - Helper Functions
 
-/// Build an ATP response packet
-func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, endOfMessage: Bool) -> Data {
+/// Maximum ATP payload size per packet (after 8-byte ATP header)
+let kATPMaxPayloadSize = 578
+
+/// Build an ATP response packet with sequence number
+func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, sequence: UInt8, endOfMessage: Bool) -> Data {
     var control = ATPConstants.responseControl
     if endOfMessage {
         control |= ATPConstants.endOfMessageBit
@@ -68,7 +71,7 @@ func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, e
 
     var header = Data(capacity: ATPConstants.headerSize + payload.count)
     header.append(control)
-    header.append(0) // sequence
+    header.append(sequence)
     header.append(UInt8((transactionID >> 8) & 0xFF))
     header.append(UInt8(transactionID & 0xFF))
     header.append(UInt8((userBytes >> 24) & 0xFF))
@@ -77,6 +80,20 @@ func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, e
     header.append(UInt8(userBytes & 0xFF))
     header.append(payload)
     return header
+}
+
+// MARK: - OpenSession Cache Types (for ATP retransmission deduplication)
+
+struct OpenSessionCacheKey: Hashable {
+    let sourceNetwork: UInt16
+    let sourceNode: UInt8
+    let transactionID: UInt16
+}
+
+struct OpenSessionCacheEntry {
+    let responseUserBytes: UInt32
+    let sessionID: UInt8
+    let timestamp: Date
 }
 
 /// ASP server for AppleTalk (EtherTalk) connections
@@ -90,10 +107,19 @@ public actor ASPServer: AFPServerTransport {
 
     // Session management
     private var sessions: [UInt8: ASPServerSessionImpl] = [:]
-    private var nextSessionID: UInt8 = 1
+    private var nextSessionID: UInt8 = 2  // Start at 2 - Mac OS seems to expect this
+
+    // ATP transaction deduplication for OpenSession
+    // Key: (sourceNetwork, sourceNode, transactionID)
+    // Value: (responseUserBytes, sessionID, timestamp)
+    private var openSessionCache: [OpenSessionCacheKey: OpenSessionCacheEntry] = [:]
+    private let cacheExpirySeconds: TimeInterval = 60  // Keep entries for 60 seconds
 
     // Server info for GetStatus
     private var serverInfoPayload: Data = Data()
+
+    // NBP registration
+    private var registeredNames: [(object: String, type: String, zone: String)] = []
 
     // Continuation for yielding new sessions
     private var sessionContinuation: AsyncStream<any AFPServerSession>.Continuation?
@@ -137,6 +163,12 @@ public actor ASPServer: AFPServerTransport {
     /// Set the server info payload (built by AFPServer)
     public func setServerInfo(_ payload: Data) {
         self.serverInfoPayload = payload
+    }
+
+    /// Register a name for NBP advertisement
+    public func registerNBP(object: String, type: String = "AFPServer", zone: String = "*") {
+        registeredNames.append((object: object, type: type, zone: zone))
+        logger.info("Registered NBP name: \(object):\(type)@\(zone)")
     }
 
     public func startListening() async throws {
@@ -187,19 +219,40 @@ public actor ASPServer: AFPServerTransport {
     }
 
     private func handleDatagram(_ datagram: AppleTalkDatagram) async {
+        // Handle NBP packets (DDP type 2) - for Chooser discovery
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            await handleNBPPacket(datagram)
+            return
+        }
+
+        // Handle AEP packets (DDP type 4) - Echo Protocol for connectivity tests
+        if datagram.protocolType == 4 && datagram.destinationSocket == 4 {
+            await handleEchoPacket(datagram)
+            return
+        }
+
         // Only handle ATP packets to our SLS socket
         guard datagram.protocolType == ATPConstants.protocolType,
               datagram.destinationSocket == slsSocket || isSessionSocket(datagram.destinationSocket) else {
             return
         }
 
-        guard let header = parseATPHeader(datagram.payload) else { return }
+        guard let header = parseATPHeader(datagram.payload) else {
+            logger.warning("Failed to parse ATP header from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+            return
+        }
+
+        let controlType = header.control & ATPConstants.controlMask
 
         // Check if it's a request
-        guard (header.control & ATPConstants.controlMask) == ATPConstants.requestControl else {
+        guard controlType == ATPConstants.requestControl else {
             // Check if it's a response for a pending WriteContinue
-            if (header.control & ATPConstants.controlMask) == ATPConstants.responseControl {
+            if controlType == ATPConstants.responseControl {
                 await handleWriteContinueResponse(header: header, from: datagram)
+            } else if controlType == ATPConstants.releaseControl {
+                logger.trace("ATP TRel for tid=\(header.transactionID)")
+            } else {
+                logger.debug("Unknown ATP control: 0x\(String(format: "%02X", header.control)) tid=\(header.transactionID)")
             }
             return
         }
@@ -249,6 +302,7 @@ public actor ASPServer: AFPServerTransport {
             transactionID: header.transactionID,
             userBytes: 0,  // No error
             payload: serverInfoPayload,
+            sequence: 0,
             endOfMessage: true
         )
 
@@ -263,7 +317,39 @@ public actor ASPServer: AFPServerTransport {
         let wssSocket = UInt8((header.userBytes >> 16) & 0xFF)
         let version = UInt16(header.userBytes & 0xFFFF)
 
-        logger.debug("OpenSession from \(datagram.sourceNet).\(datagram.sourceNode):\(wssSocket) version=0x\(String(format: "%04X", version))")
+        logger.info("OpenSession request: userBytes=0x\(String(format: "%08X", header.userBytes)) WSS=\(wssSocket) version=0x\(String(format: "%04X", version)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+
+        // Clean up expired cache entries
+        cleanupOpenSessionCache()
+
+        // Check if this is a retransmission (same source + transaction ID)
+        let cacheKey = OpenSessionCacheKey(
+            sourceNetwork: datagram.sourceNet,
+            sourceNode: datagram.sourceNode,
+            transactionID: header.transactionID
+        )
+
+        let destination = AppleTalkAddress(
+            network: datagram.sourceNet,
+            node: datagram.sourceNode,
+            socket: datagram.sourceSocket
+        )
+
+        if let cached = openSessionCache[cacheKey] {
+            // Retransmission - send the same response without allocating a new session
+            logger.info("OpenSession retransmission detected (tid=\(header.transactionID)), resending cached response for session \(cached.sessionID)")
+
+            let response = buildATPResponse(
+                transactionID: header.transactionID,
+                userBytes: cached.responseUserBytes,
+                payload: Data(),
+                sequence: 0,
+                endOfMessage: true
+            )
+
+            try? await sendDDP(to: destination, payload: response)
+            return
+        }
 
         // Allocate session ID
         let sessionID = allocateSessionID()
@@ -294,18 +380,25 @@ public actor ASPServer: AFPServerTransport {
         // Send OpenSession response: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
         let responseUserBytes: UInt32 = UInt32(slsSocket) << 24 | UInt32(sessionID) << 16 | 0
 
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
+        // Cache the response for retransmission handling
+        openSessionCache[cacheKey] = OpenSessionCacheEntry(
+            responseUserBytes: responseUserBytes,
+            sessionID: sessionID,
+            timestamp: Date()
         )
+
+        logger.info("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) userBytes=0x\(String(format: "%08X", responseUserBytes)) tid=\(header.transactionID) -> \(destination.network).\(destination.node):\(destination.socket)")
 
         let response = buildATPResponse(
             transactionID: header.transactionID,
             userBytes: responseUserBytes,
             payload: Data(),
+            sequence: 0,
             endOfMessage: true
         )
+
+        let responseHex = response.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.debug("OpenSession ATP response: \(responseHex)")
 
         do {
             try await sendDDP(to: destination, payload: response)
@@ -316,6 +409,14 @@ public actor ASPServer: AFPServerTransport {
         } catch {
             logger.error("Failed to send OpenSession response: \(error)")
             sessions.removeValue(forKey: sessionID)
+            openSessionCache.removeValue(forKey: cacheKey)
+        }
+    }
+
+    private func cleanupOpenSessionCache() {
+        let now = Date()
+        openSessionCache = openSessionCache.filter { (_, entry) in
+            now.timeIntervalSince(entry.timestamp) < cacheExpirySeconds
         }
     }
 
@@ -331,6 +432,7 @@ public actor ASPServer: AFPServerTransport {
             transactionID: transactionID,
             userBytes: responseUserBytes,
             payload: Data(),
+            sequence: 0,
             endOfMessage: true
         )
 
@@ -342,8 +444,24 @@ public actor ASPServer: AFPServerTransport {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
         let sequence = UInt16(header.userBytes & 0xFFFF)
 
+        logger.info("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) userBytes=0x\(String(format: "%08X", header.userBytes))")
+
         guard let session = sessions[sessionID] else {
-            logger.warning("Command for unknown session \(sessionID)")
+            logger.warning("Command for unknown session \(sessionID), active sessions: \(Array(sessions.keys))")
+            // Send aspSessClosed error (-1077) so client knows to reconnect
+            let destination = AppleTalkAddress(
+                network: datagram.sourceNet,
+                node: datagram.sourceNode,
+                socket: datagram.sourceSocket
+            )
+            let errorResponse = buildATPResponse(
+                transactionID: header.transactionID,
+                userBytes: UInt32(bitPattern: -1077),  // aspSessClosed
+                payload: Data(),
+                sequence: 0,
+                endOfMessage: true
+            )
+            try? await sendDDP(to: destination, payload: errorResponse)
             return
         }
 
@@ -384,7 +502,7 @@ public actor ASPServer: AFPServerTransport {
     private func handleTickle(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
 
-        logger.trace("Tickle from session \(sessionID)")
+        logger.debug("Tickle from session \(sessionID) userBytes=0x\(String(format: "%08X", header.userBytes))")
 
         // Echo back the userBytes
         let destination = AppleTalkAddress(
@@ -397,6 +515,7 @@ public actor ASPServer: AFPServerTransport {
             transactionID: header.transactionID,
             userBytes: header.userBytes,
             payload: Data(),
+            sequence: 0,
             endOfMessage: true
         )
 
@@ -419,6 +538,7 @@ public actor ASPServer: AFPServerTransport {
             transactionID: header.transactionID,
             userBytes: 0,
             payload: Data(),
+            sequence: 0,
             endOfMessage: true
         )
 
@@ -441,6 +561,108 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
+    // MARK: - AEP (Echo Protocol) Support
+
+    private func handleEchoPacket(_ datagram: AppleTalkDatagram) async {
+        // AEP is simple: echo back the payload to the sender
+        // First byte is function: 1 = request, 2 = reply
+        guard datagram.payload.count >= 1, datagram.payload[0] == 1 else {
+            return  // Only respond to echo requests
+        }
+
+        logger.debug("AEP Echo request from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) (\(datagram.payload.count) bytes)")
+
+        // Build reply: change function byte to 2 (reply), keep rest of payload
+        var reply = datagram.payload
+        reply[0] = 2  // Echo reply
+
+        let destination = AppleTalkAddress(
+            network: datagram.sourceNet,
+            node: datagram.sourceNode,
+            socket: datagram.sourceSocket
+        )
+
+        do {
+            try await io.sendDDP(
+                destination: destination,
+                sourceSocket: 4,  // Echo socket
+                protocolType: 4,  // AEP
+                payload: reply
+            )
+        } catch {
+            logger.error("Failed to send AEP reply: \(error)")
+        }
+    }
+
+    // MARK: - NBP Support
+
+    private func handleNBPPacket(_ datagram: AppleTalkDatagram) async {
+        // Parse as lookup request
+        guard let request = NBPParser.parseLookupRequest(datagram.payload) else {
+            return
+        }
+
+        logger.debug("NBP lookup: object='\(request.object)' type='\(request.type)' zone='\(request.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+
+        // Check if any of our registered names match
+        var matchingTuples: [NBPTuple] = []
+
+        for (regObject, regType, regZone) in registeredNames {
+            if nbpMatches(pattern: request.object, value: regObject) &&
+               nbpMatches(pattern: request.type, value: regType) &&
+               nbpMatches(pattern: request.zone, value: regZone) {
+                let tuple = NBPTuple(
+                    network: localAddress.network,
+                    node: localAddress.node,
+                    socket: slsSocket,  // AFP server socket
+                    object: regObject,
+                    type: regType,
+                    zone: regZone
+                )
+                matchingTuples.append(tuple)
+                logger.debug("NBP match found: \(regObject):\(regType)@\(regZone)")
+            }
+        }
+
+        if !matchingTuples.isEmpty {
+            await sendNBPReply(
+                to: AppleTalkAddress(
+                    network: datagram.sourceNet,
+                    node: datagram.sourceNode,
+                    socket: datagram.sourceSocket
+                ),
+                id: request.id,
+                tuples: matchingTuples
+            )
+        }
+    }
+
+    private func nbpMatches(pattern: String, value: String) -> Bool {
+        // "=" matches any single name, "*" matches any zone
+        if pattern == "=" || pattern == "*" {
+            return true
+        }
+        // Case-insensitive comparison for names
+        return pattern.lowercased() == value.lowercased()
+    }
+
+    private func sendNBPReply(to destination: AppleTalkAddress, id: UInt8, tuples: [NBPTuple]) async {
+        let packet = NBPBuilder.lookupReplyPacket(id: id, tuples: tuples)
+
+        logger.debug("Sending NBP reply to \(destination.network).\(destination.node):\(destination.socket) with \(tuples.count) tuple(s)")
+
+        do {
+            try await io.sendDDP(
+                destination: destination,
+                sourceSocket: NBPConstants.nisSocket,  // Reply from NIS socket (2)
+                protocolType: DDPConstants.protocolNBP,
+                payload: packet
+            )
+        } catch {
+            logger.error("Failed to send NBP reply: \(error)")
+        }
+    }
+
     // MARK: - Session Support Methods (called by ASPServerSessionImpl)
 
     func sendResponse(
@@ -449,14 +671,44 @@ public actor ASPServer: AFPServerTransport {
         errorCode: Int32,
         payload: Data
     ) async throws {
+        logger.info("Sending ASP response: tid=\(transactionID) error=\(errorCode) payloadLen=\(payload.count) to \(destination.network).\(destination.node):\(destination.socket)")
         let userBytes = UInt32(bitPattern: errorCode)
-        let response = buildATPResponse(
-            transactionID: transactionID,
-            userBytes: userBytes,
-            payload: payload,
-            endOfMessage: true
-        )
-        try await sendDDP(to: destination, payload: response)
+
+        // Split large payloads across multiple ATP packets (max 578 bytes each)
+        let packetCount = max(1, (payload.count + kATPMaxPayloadSize - 1) / kATPMaxPayloadSize)
+
+        if packetCount > 8 {
+            logger.error("Response too large for ATP: \(payload.count) bytes (max is \(8 * kATPMaxPayloadSize))")
+            // Send error response instead
+            let errorResponse = buildATPResponse(
+                transactionID: transactionID,
+                userBytes: UInt32(bitPattern: Int32(-5014)),  // miscErr
+                payload: Data(),
+                sequence: 0,
+                endOfMessage: true
+            )
+            try await sendDDP(to: destination, payload: errorResponse)
+            return
+        }
+
+        logger.debug("Sending \(packetCount) ATP packet(s) for \(payload.count) bytes")
+
+        for seq in 0..<packetCount {
+            let start = seq * kATPMaxPayloadSize
+            let end = min(start + kATPMaxPayloadSize, payload.count)
+            let chunk = payload.subdata(in: start..<end)
+            let isLast = (seq == packetCount - 1)
+
+            let response = buildATPResponse(
+                transactionID: transactionID,
+                userBytes: userBytes,
+                payload: chunk,
+                sequence: UInt8(seq),
+                endOfMessage: isLast
+            )
+            try await sendDDP(to: destination, payload: response)
+        }
+        logger.debug("ASP response sent (\(packetCount) packet(s))")
     }
 
     func sendWriteContinue(
