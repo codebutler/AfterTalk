@@ -60,10 +60,9 @@ struct ATPHeader {
 // MARK: - Helper Functions
 
 /// Maximum ATP payload size per packet (after 8-byte ATP header)
-/// LocalTalk limit was 578 bytes, but EtherTalk can handle larger packets.
-/// Ethernet MTU 1500 - LLC/SNAP 8 - DDP 13 - ATP 8 = 1471 bytes max
-/// Using 1400 to leave room for any additional framing
-let kATPMaxPayloadSize = 1400
+/// Classic Mac OS ATP buffers are sized for LocalTalk's 578-byte limit,
+/// even when running over EtherTalk. Larger packets get truncated.
+let kATPMaxPayloadSize = 578
 
 /// Build an ATP response packet with sequence number
 func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, sequence: UInt8, endOfMessage: Bool) -> Data {
@@ -447,7 +446,7 @@ public actor ASPServer: AFPServerTransport {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
         let sequence = UInt16(header.userBytes & 0xFFFF)
 
-        logger.info("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) userBytes=0x\(String(format: "%08X", header.userBytes))")
+        logger.info("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         guard let session = sessions[sessionID] else {
             logger.warning("Command for unknown session \(sessionID), active sessions: \(Array(sessions.keys))")

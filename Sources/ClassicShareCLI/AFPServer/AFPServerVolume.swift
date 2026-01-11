@@ -378,6 +378,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         if !info.isDirectory {
             info.dataForkLength = Int64(resourceValues.fileSize ?? 0)
+            logger.info("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
 
             // Check for resource fork
             let rsrcPath = url.deletingLastPathComponent()

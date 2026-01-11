@@ -531,7 +531,7 @@ public actor AFPSessionHandler {
         let pathType = (try? reader.readUInt8()) ?? 1
         let path = (try? reader.readMacRomanPascalString()) ?? ""
 
-        logger.debug("OpenFork: vol=\(volumeID) dir=\(directoryID) path='\(path)' rsrc=\(isResourceFork) mode=0x\(String(format: "%04X", accessMode))")
+        logger.info("OpenFork: vol=\(volumeID) dir=\(directoryID) path='\(path)' rsrc=\(isResourceFork) mode=0x\(String(format: "%04X", accessMode)) bitmap=0x\(String(format: "%04X", bitmap))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -548,18 +548,96 @@ public actor AFPSessionHandler {
             let forkRef = allocateForkRef()
             openForks[forkRef] = OpenFork(volume: volume, handle: handle, isResourceFork: isResourceFork)
 
-            // Build response
+            // Build response with file parameters in bitmap order
+            // The FPOpenFork response uses the same FILE BITMAP as FPGetFileDirParams
             var response = Data()
             response.append(contentsOf: bitmap.bigEndianBytes)
             response.append(contentsOf: forkRef.bigEndianBytes)
 
-            // If bitmap requests fork length
-            if bitmap & 0x0001 != 0 {  // Data fork length
-                let length = await handle.getLength()
-                response.append(contentsOf: UInt32(min(length, Int64(UInt32.max))).bigEndianBytes)
+            // Get file info for requested parameters
+            let fileInfo = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+
+            // File parameters in bitmap order (same as buildFileDirEntry)
+            if bitmap & 0x0001 != 0 {  // Attributes
+                response.append(contentsOf: fileInfo.attributes.bigEndianBytes)
+            }
+            if bitmap & 0x0002 != 0 {  // Parent DirID
+                response.append(contentsOf: fileInfo.parentDirectoryID.bigEndianBytes)
+            }
+            if bitmap & 0x0004 != 0 {  // Creation date
+                response.append(contentsOf: fileInfo.creationDate.bigEndianBytes)
+            }
+            if bitmap & 0x0008 != 0 {  // Modification date
+                response.append(contentsOf: fileInfo.modificationDate.bigEndianBytes)
+            }
+            if bitmap & 0x0010 != 0 {  // Backup date
+                response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
+            }
+            if bitmap & 0x0020 != 0 {  // FinderInfo (32 bytes)
+                response.append(fileInfo.finderInfo)
             }
 
-            logger.debug("OpenFork: assigned ref=\(forkRef)")
+            // Track name offset positions for variable-length fields
+            var longNameOffsetPos: Int? = nil
+            var shortNameOffsetPos: Int? = nil
+            let paramsStart = 4  // After bitmap (2) + forkRef (2)
+
+            if bitmap & 0x0040 != 0 {  // Long name offset
+                longNameOffsetPos = response.count
+                response.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
+            }
+            if bitmap & 0x0080 != 0 {  // Short name offset
+                shortNameOffsetPos = response.count
+                response.append(contentsOf: UInt16(0).bigEndianBytes)  // Placeholder
+            }
+            if bitmap & 0x0100 != 0 {  // NodeID
+                response.append(contentsOf: fileInfo.nodeID.bigEndianBytes)
+            }
+
+            // Fork length - use the actual fork length from the handle
+            let forkLength = await handle.getLength()
+            if bitmap & 0x0200 != 0 {  // Data fork length
+                if !isResourceFork {
+                    let len = UInt32(min(forkLength, Int64(UInt32.max)))
+                    logger.info("OpenFork: returning data fork length=\(forkLength) as \(len)")
+                    response.append(contentsOf: len.bigEndianBytes)
+                } else {
+                    // Opening resource fork but requesting data fork length - return data fork length from file info
+                    let len = UInt32(min(fileInfo.dataForkLength, Int64(UInt32.max)))
+                    response.append(contentsOf: len.bigEndianBytes)
+                }
+            }
+            if bitmap & 0x0400 != 0 {  // Resource fork length
+                if isResourceFork {
+                    let len = UInt32(min(forkLength, Int64(UInt32.max)))
+                    logger.info("OpenFork: returning resource fork length=\(forkLength) as \(len)")
+                    response.append(contentsOf: len.bigEndianBytes)
+                } else {
+                    // Opening data fork but requesting resource fork length - return resource fork length from file info
+                    let len = UInt32(min(fileInfo.resourceForkLength, Int64(UInt32.max)))
+                    response.append(contentsOf: len.bigEndianBytes)
+                }
+            }
+
+            // Append variable-length names at end and update offsets
+            let nameBytes = fileInfo.name.data(using: .macOSRoman) ?? fileInfo.name.data(using: .utf8) ?? Data()
+            if let offsetPos = longNameOffsetPos {
+                let namePosition = response.count - paramsStart  // Relative to start of parameters
+                response[offsetPos] = UInt8((namePosition >> 8) & 0xFF)
+                response[offsetPos + 1] = UInt8(namePosition & 0xFF)
+                response.append(UInt8(min(nameBytes.count, 31)))
+                response.append(nameBytes.prefix(31))
+            }
+            if let offsetPos = shortNameOffsetPos {
+                let namePosition = response.count - paramsStart  // Relative to start of parameters
+                response[offsetPos] = UInt8((namePosition >> 8) & 0xFF)
+                response[offsetPos + 1] = UInt8(namePosition & 0xFF)
+                response.append(UInt8(min(nameBytes.count, 12)))
+                response.append(nameBytes.prefix(12))
+            }
+
+            let responseHex = response.map { String(format: "%02X", $0) }.joined(separator: " ")
+            logger.info("OpenFork: assigned ref=\(forkRef) response=\(responseHex)")
             return .success(response)
 
         } catch {
@@ -610,10 +688,9 @@ public actor AFPSessionHandler {
         let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
         let reqCount = Int32(bigEndian: payload.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Int32.self) })
 
-        // ATP can send 8 packets × 1400 bytes = 11200 bytes max per transaction on EtherTalk
-        // (LocalTalk was limited to 578 bytes/packet, but Ethernet allows larger frames)
-        // Limit read to this size; client will issue more reads for remainder
-        let maxReadSize: Int32 = 11200
+        // ATP can send 8 packets × 578 bytes = 4624 bytes max per transaction
+        // Classic Mac OS ATP buffers are sized for LocalTalk limits even on EtherTalk
+        let maxReadSize: Int32 = 4624
         let actualCount = min(reqCount, maxReadSize)
 
         logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount))")
@@ -939,7 +1016,9 @@ public actor AFPSessionHandler {
         } else {
             // File-specific parameters
             if bitmap & 0x0200 != 0 {  // Data fork length
-                entry.append(contentsOf: UInt32(min(item.dataForkLength, Int64(UInt32.max))).bigEndianBytes)
+                let dataLen = UInt32(min(item.dataForkLength, Int64(UInt32.max)))
+                logger.info("buildFileDirEntry: dataForkLength=\(item.dataForkLength) encoded as \(dataLen)")
+                entry.append(contentsOf: dataLen.bigEndianBytes)
             }
             if bitmap & 0x0400 != 0 {  // Resource fork length
                 entry.append(contentsOf: UInt32(min(item.resourceForkLength, Int64(UInt32.max))).bigEndianBytes)
@@ -977,7 +1056,7 @@ public actor AFPSessionHandler {
             entry.append(nameBytes.prefix(12))
         }
 
-        logger.info("buildFileDirEntry: name='\(item.name)' isDir=\(item.isDirectory) bitmap=0x\(String(format: "%04X", bitmap)) entry.count=\(entry.count) hex=\(entry.prefix(50).map { String(format: "%02X", $0) }.joined(separator: " "))")
+        logger.info("buildFileDirEntry: name='\(item.name)' isDir=\(item.isDirectory) bitmap=0x\(String(format: "%04X", bitmap)) entry.count=\(entry.count) fullHex=\(entry.map { String(format: "%02X", $0) }.joined(separator: " "))")
         return entry
     }
 
