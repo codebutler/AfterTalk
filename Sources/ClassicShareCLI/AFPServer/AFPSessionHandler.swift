@@ -111,12 +111,16 @@ public actor AFPSessionHandler {
             return await handleGetVolParams(command.payload)
         case 0x0A:  // FPFlush
             return await handleFlush(command.payload)
-        case 0x0E:  // FPGetUserInfo
+        case 0x0E:  // FPGetForkParms
+            return await handleGetForkParms(command.payload)
+        case 0x25:  // FPGetUserInfo (37)
             return await handleGetUserInfo(command.payload)
         case 0x23:  // FPSetFileDirParms
             return await handleSetFileDirParms(command.payload)
-        case 0x30:  // FPGetSrvrMsg
+        case 0x26:  // FPGetSrvrMsg (38)
             return await handleGetServerMessage(command.payload)
+        case 0x1F:  // FPSetForkParms
+            return await handleSetForkParms(command.payload)
         default:
             logger.warning("Unsupported AFP command: 0x\(String(format: "%02X", code))")
             return .error(AFPServerResultCode.callNotSupported.rawValue)
@@ -412,18 +416,19 @@ public actor AFPSessionHandler {
                 let entryData = buildFileDirEntry(item: item, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
 
                 // Calculate entry length including length byte itself and any padding
-                // Entry must be padded to even boundary, and length includes padding
-                let dataWithLengthByte = entryData.count + 1
-                let paddedLength = (dataWithLengthByte % 2 != 0) ? dataWithLengthByte + 1 : dataWithLengthByte
-                let entryLen = UInt8(min(paddedLength, 255))
+                // Entry length = 1 (length byte) + entryData.count + padding (if needed)
+                // The entry must be padded to an even total length
+                let entryWithLengthByte = entryData.count + 1
+                let needsPad = (entryWithLengthByte % 2 != 0)
+                let entryLen = needsPad ? entryWithLengthByte + 1 : entryWithLengthByte
 
-                logger.info("Enumerate entry: dataCount=\(entryData.count) dataWithLen=\(dataWithLengthByte) paddedLen=\(paddedLength) entryLen=\(entryLen)")
+                logger.info("Enumerate entry: dataCount=\(entryData.count) entryLen=\(entryLen) needsPad=\(needsPad)")
 
-                response.append(entryLen)
+                response.append(UInt8(min(entryLen, 255)))
                 response.append(entryData)
 
-                // Pad to even boundary (this padding is included in entryLen)
-                if response.count % 2 != 0 {
+                // Pad to even boundary - ALWAYS add pad if entry needs it
+                if needsPad {
                     response.append(0)
                 }
             }
@@ -666,6 +671,145 @@ public actor AFPSessionHandler {
         return .success()
     }
 
+    private func handleGetForkParms(_ payload: Data) async -> AFPServerResponse {
+        guard isLoggedIn else {
+            return .error(AFPServerResultCode.userNotAuth.rawValue)
+        }
+
+        // FPGetForkParms format:
+        // [0]: Command (0x0E)
+        // [1]: Pad
+        // [2-3]: OForkRefNum
+        // [4-5]: Bitmap
+
+        guard payload.count >= 6 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
+
+        logger.info("GetForkParms: ref=\(forkRef) bitmap=0x\(String(format: "%04X", bitmap))")
+
+        guard let fork = openForks[forkRef] else {
+            logger.error("GetForkParms: unknown fork ref \(forkRef)")
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Build response with requested parameters
+        var response = Data()
+        response.append(contentsOf: bitmap.bigEndianBytes)
+
+        // Get current fork length
+        let forkLength = await fork.handle.getLength()
+
+        // File parameters in bitmap order (same as FPGetFileDirParms file bitmap)
+        if bitmap & 0x0001 != 0 {  // Attributes
+            response.append(contentsOf: UInt16(0).bigEndianBytes)
+        }
+        if bitmap & 0x0002 != 0 {  // Parent DirID
+            response.append(contentsOf: UInt32(2).bigEndianBytes)  // Root as default
+        }
+        if bitmap & 0x0004 != 0 {  // Creation date
+            response.append(contentsOf: UInt32(0).bigEndianBytes)
+        }
+        if bitmap & 0x0008 != 0 {  // Modification date
+            response.append(contentsOf: UInt32(0).bigEndianBytes)
+        }
+        if bitmap & 0x0010 != 0 {  // Backup date
+            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)
+        }
+        if bitmap & 0x0020 != 0 {  // FinderInfo (32 bytes)
+            response.append(Data(count: 32))
+        }
+        if bitmap & 0x0040 != 0 {  // Long name offset - not supported here
+            response.append(contentsOf: UInt16(0).bigEndianBytes)
+        }
+        if bitmap & 0x0080 != 0 {  // Short name offset - not supported here
+            response.append(contentsOf: UInt16(0).bigEndianBytes)
+        }
+        if bitmap & 0x0100 != 0 {  // NodeID
+            response.append(contentsOf: UInt32(0).bigEndianBytes)
+        }
+
+        // Fork lengths - return the appropriate one based on which fork is open
+        if bitmap & 0x0200 != 0 {  // Data fork length
+            if !fork.isResourceFork {
+                let len = UInt32(min(forkLength, Int64(UInt32.max)))
+                logger.info("GetForkParms: returning data fork length=\(forkLength) as \(len)")
+                response.append(contentsOf: len.bigEndianBytes)
+            } else {
+                // Can't get data fork length when resource fork is open
+                return .error(AFPServerResultCode.bitmapErr.rawValue)
+            }
+        }
+        if bitmap & 0x0400 != 0 {  // Resource fork length
+            if fork.isResourceFork {
+                let len = UInt32(min(forkLength, Int64(UInt32.max)))
+                logger.info("GetForkParms: returning resource fork length=\(forkLength) as \(len)")
+                response.append(contentsOf: len.bigEndianBytes)
+            } else {
+                // Can't get resource fork length when data fork is open
+                return .error(AFPServerResultCode.bitmapErr.rawValue)
+            }
+        }
+
+        let responseHex = response.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.info("GetForkParms response: \(responseHex)")
+        return .success(response)
+    }
+
+    private func handleSetForkParms(_ payload: Data) async -> AFPServerResponse {
+        guard isLoggedIn else {
+            return .error(AFPServerResultCode.userNotAuth.rawValue)
+        }
+
+        // FPSetForkParms format:
+        // [0]: Command (0x1F)
+        // [1]: Pad
+        // [2-3]: OForkRefNum
+        // [4-5]: Bitmap (same as File Bitmap, but only fork length bit allowed)
+        // [6-9]: Fork Length
+
+        guard payload.count >= 10 else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
+        let forkLength = Int64(UInt32(payload[6]) << 24 | UInt32(payload[7]) << 16 |
+                               UInt32(payload[8]) << 8 | UInt32(payload[9]))
+
+        logger.info("SetForkParms: ref=\(forkRef) bitmap=0x\(String(format: "%04X", bitmap)) length=\(forkLength)")
+
+        guard let fork = openForks[forkRef] else {
+            logger.error("SetForkParms: unknown fork ref \(forkRef)")
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        // Validate bitmap - only the appropriate fork length bit is allowed
+        // 0x0200 = Data Fork Length, 0x0400 = Resource Fork Length
+        let expectedBit: UInt16 = fork.isResourceFork ? 0x0400 : 0x0200
+
+        // Allow either the specific fork length bit, or both (some clients may set both)
+        if bitmap != expectedBit && bitmap != 0x0200 && bitmap != 0x0400 && bitmap != 0x0600 {
+            logger.error("SetForkParms: invalid bitmap 0x\(String(format: "%04X", bitmap)) for \(fork.isResourceFork ? "resource" : "data") fork")
+            return .error(AFPServerResultCode.bitmapErr.rawValue)
+        }
+
+        do {
+            try await fork.handle.setLength(forkLength)
+            logger.info("SetForkParms: successfully set fork length to \(forkLength)")
+            return .success()
+        } catch let error as AFPVolumeError {
+            logger.error("SetForkParms failed: \(error)")
+            return .error(error.resultCode)
+        } catch {
+            logger.error("SetForkParms failed: \(error)")
+            return .error(AFPServerResultCode.miscErr.rawValue)
+        }
+    }
+
     private func handleRead(_ payload: Data) async -> AFPServerResponse {
         guard isLoggedIn else {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
@@ -703,7 +847,18 @@ public actor AFPSessionHandler {
             let data = try await fork.handle.read(offset: offset, length: actualCount)
 
             if data.isEmpty && reqCount > 0 {
+                // Read at/past EOF with nothing to return
                 return .error(AFPServerResultCode.eofErr.rawValue)
+            }
+
+            // Check if we hit EOF during this read (read less than requested)
+            // According to AFP spec: "If the server reaches the end of fork...
+            // it returns all data read up to that point along with an EOFErr"
+            let forkLength = await fork.handle.getLength()
+            let newOffset = offset + Int64(data.count)
+            if data.count < Int(actualCount) && newOffset >= forkLength {
+                logger.debug("Read hit EOF: returned \(data.count) bytes, fork length=\(forkLength)")
+                return AFPServerResponse(errorCode: AFPServerResultCode.eofErr.rawValue, payload: data)
             }
 
             return .success(data)
@@ -1221,7 +1376,7 @@ public actor AFPSessionHandler {
         case 0x08: return "Delete"
         case 0x09: return "Enumerate"
         case 0x0A: return "Flush"
-        case 0x0E: return "GetUserInfo"
+        case 0x0E: return "GetForkParms"
         case 0x10: return "GetSrvrParms"
         case 0x11: return "GetVolParms"
         case 0x12: return "Login"
@@ -1230,10 +1385,12 @@ public actor AFPSessionHandler {
         case 0x1A: return "OpenFork"
         case 0x1B: return "Read"
         case 0x1C: return "Rename"
+        case 0x1F: return "SetForkParms"
         case 0x21: return "Write"
         case 0x22: return "GetFileDirParms"
         case 0x23: return "SetFileDirParms"
-        case 0x30: return "GetSrvrMsg"
+        case 0x25: return "GetUserInfo"
+        case 0x26: return "GetSrvrMsg"
         default: return "Unknown"
         }
     }

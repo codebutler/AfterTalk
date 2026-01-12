@@ -56,6 +56,7 @@ public protocol ForkHandle: Sendable {
     func read(offset: Int64, length: Int32) async throws -> Data
     func write(offset: Int64, data: Data) async throws -> Int64
     func getLength() async -> Int64
+    func setLength(_ length: Int64) async throws
     func close() async throws
 }
 
@@ -444,6 +445,15 @@ actor LocalForkHandle: ForkHandle {
         let length = Int64(handle.offsetInFile)
         try? handle.seek(toOffset: current)
         return length
+    }
+
+    func setLength(_ length: Int64) async throws {
+        if readOnly {
+            throw AFPVolumeError.accessDenied
+        }
+
+        let handle = try getHandle(forWriting: true)
+        try handle.truncate(atOffset: UInt64(length))
     }
 
     func close() async throws {
