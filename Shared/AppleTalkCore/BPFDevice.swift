@@ -9,9 +9,11 @@ final class BPFDevice {
         case readFailed(Int32)
         case writeFailed(Int32)
         case notOpen
+        case kqueueFailed(Int32)
     }
 
     private var fd: Int32 = -1
+    private var kq: Int32 = -1
     private(set) var bufferLength: Int = 0
     private(set) var interfaceName: String
 
@@ -21,7 +23,9 @@ final class BPFDevice {
         try configureInterface(interfaceName)
         try configureImmediateMode()
         try configureHeaderComplete()
-        try configureReadTimeout(seconds: 0, microseconds: 1_000)
+        // Use non-blocking mode with kqueue for immediate wakeup on packet arrival
+        try configureNonBlocking()
+        try configureKqueue()
         if enableSNAPFilter {
             try configureSNAPFilter()
         }
@@ -36,14 +40,43 @@ final class BPFDevice {
     }
 
     func close() {
+        if kq >= 0 {
+            _ = Darwin.close(kq)
+            kq = -1
+        }
         if fd >= 0 {
             _ = Darwin.close(fd)
             fd = -1
         }
     }
 
-    func readPackets() throws -> [BPFPacket] {
+    /// Wait for packets using kqueue (immediate wakeup when data arrives)
+    /// timeout in milliseconds, 0 = no wait, -1 = wait forever
+    func readPackets(timeoutMs: Int = 1) throws -> [BPFPacket] {
         guard fd >= 0 else { throw BPFError.notOpen }
+
+        // Wait for data using kqueue (much more efficient than polling)
+        if kq >= 0 {
+            var event = kevent()
+            var timeout = timespec(tv_sec: timeoutMs / 1000, tv_nsec: (timeoutMs % 1000) * 1_000_000)
+
+            let nEvents: Int32
+            if timeoutMs >= 0 {
+                nEvents = kevent(kq, nil, 0, &event, 1, &timeout)
+            } else {
+                nEvents = kevent(kq, nil, 0, &event, 1, nil)
+            }
+
+            if nEvents < 0 {
+                if errno == EINTR { return [] }
+                throw BPFError.kqueueFailed(errno)
+            }
+            if nEvents == 0 {
+                return []  // Timeout, no data
+            }
+        }
+
+        // Read available data
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
@@ -51,6 +84,9 @@ final class BPFDevice {
             return Darwin.read(fd, baseAddress, bufferCount)
         }
         if bytesRead < 0 {
+            if errno == EAGAIN || errno == EWOULDBLOCK {
+                return []  // No data available (non-blocking)
+            }
             throw BPFError.readFailed(errno)
         }
         if bytesRead == 0 {
@@ -105,6 +141,37 @@ final class BPFDevice {
         var complete: UInt32 = 1
         if ioctl(fd, BIOCSHDRCMPLT, &complete) < 0 {
             throw BPFError.ioctlFailed("BIOCSHDRCMPLT", errno)
+        }
+    }
+
+    private func configureNonBlocking() throws {
+        let flags = fcntl(fd, F_GETFL)
+        if flags < 0 {
+            throw BPFError.ioctlFailed("F_GETFL", errno)
+        }
+        if fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 {
+            throw BPFError.ioctlFailed("F_SETFL", errno)
+        }
+    }
+
+    private func configureKqueue() throws {
+        kq = kqueue()
+        if kq < 0 {
+            throw BPFError.kqueueFailed(errno)
+        }
+        // Register BPF fd for read events
+        var change = kevent(
+            ident: UInt(fd),
+            filter: Int16(EVFILT_READ),
+            flags: UInt16(EV_ADD | EV_ENABLE),
+            fflags: 0,
+            data: 0,
+            udata: nil
+        )
+        if kevent(kq, &change, 1, nil, 0, nil) < 0 {
+            Darwin.close(kq)
+            kq = -1
+            throw BPFError.kqueueFailed(errno)
         }
     }
 
