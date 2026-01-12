@@ -109,6 +109,23 @@ actor EtherTalkHelperClient: AppleTalkDatagramIO {
         }
     }
 
+    func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws {
+        // For XPC helper, just send each payload individually
+        for payload in payloads {
+            try await sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+    }
+
     func readDDP() async throws -> AppleTalkDatagram? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<AppleTalkDatagram?, Error>) in
             let result = XPCContinuation(continuation)

@@ -10,6 +10,12 @@ public protocol AppleTalkDatagramIO: Sendable {
         protocolType: UInt8,
         payload: Data
     ) async throws
+    func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws
     func readDDP() async throws -> AppleTalkDatagram?
 }
 

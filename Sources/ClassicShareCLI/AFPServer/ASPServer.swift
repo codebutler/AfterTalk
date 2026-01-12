@@ -695,6 +695,8 @@ public actor ASPServer: AFPServerTransport {
 
         logger.trace("Sending \(packetCount) ATP packet(s) for \(payload.count) bytes")
 
+        // Build all ATP packets first, then send in a single batch to avoid actor contention
+        var atpPackets: [Data] = []
         for seq in 0..<packetCount {
             let start = seq * kATPMaxPayloadSize
             let end = min(start + kATPMaxPayloadSize, payload.count)
@@ -708,8 +710,11 @@ public actor ASPServer: AFPServerTransport {
                 sequence: UInt8(seq),
                 endOfMessage: isLast
             )
-            try await sendDDP(to: destination, payload: response)
+            atpPackets.append(response)
         }
+
+        // Send all packets in a single actor call to avoid contention with readDDP
+        try await sendDDPBatch(to: destination, payloads: atpPackets)
         logger.trace("ASP response sent (\(packetCount) packet(s))")
     }
 
@@ -754,6 +759,15 @@ public actor ASPServer: AFPServerTransport {
             sourceSocket: slsSocket,
             protocolType: ATPConstants.protocolType,
             payload: payload
+        )
+    }
+
+    private func sendDDPBatch(to destination: AppleTalkAddress, payloads: [Data]) async throws {
+        try await io.sendDDPBatch(
+            destination: destination,
+            sourceSocket: slsSocket,
+            protocolType: ATPConstants.protocolType,
+            payloads: payloads
         )
     }
 

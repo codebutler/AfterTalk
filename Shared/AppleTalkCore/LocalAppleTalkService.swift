@@ -86,6 +86,28 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         try device.writeFrame(frame)
     }
 
+    public func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws {
+        guard let device, let sourceMac else {
+            throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "BPF device not open"])
+        }
+        // Resolve MAC once for all packets
+        let mac = try resolveMac(for: destination, sourceMac: sourceMac, device: device)
+        let sourceAddress = AppleTalkAddress(network: localAddress?.network ?? 0, node: localAddress?.node ?? 0, socket: sourceSocket)
+
+        // Send all packets in a single actor invocation
+        for payload in payloads {
+            let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
+            let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
+            logger.trace("TX frame (\(frame.count) bytes): \(frame.map { String(format: "%02X", $0) }.joined(separator: " "))")
+            try device.writeFrame(frame)
+        }
+    }
+
     public func readDDP() async throws -> AppleTalkDatagram? {
         // Return from pending queue first (from previous multi-packet BPF read)
         if !pendingDatagrams.isEmpty {

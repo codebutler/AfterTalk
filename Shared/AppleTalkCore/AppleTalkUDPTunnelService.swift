@@ -137,6 +137,24 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
     }
 
+    public func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws {
+        // For UDP tunnel, just call sendDDP for each payload
+        // (less benefit from batching since there's no actor contention with BPF)
+        for payload in payloads {
+            try await sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+    }
+
     public func readDDP() async throws -> AppleTalkDatagram? {
         guard socketFD != -1 else {
             throw NSError(domain: "AppleTalkCore", code: 20, userInfo: [NSLocalizedDescriptionKey: "UDP tunnel socket not open"])
