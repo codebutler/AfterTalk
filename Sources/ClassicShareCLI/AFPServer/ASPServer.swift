@@ -937,7 +937,7 @@ actor ASPServerSessionImpl: AFPServerSession {
     }
 
     public func close() async {
-        await markClosed()
+        markClosed()
     }
 
     // MARK: - Internal Methods
@@ -985,7 +985,6 @@ actor ASPServerSessionImpl: AFPServerSession {
         guard let server = server else { return Data() }
 
         var collected = Data()
-        let bufferSize = min(totalSize - collected.count, 578)  // ATP max payload
 
         while collected.count < totalSize {
             let remaining = totalSize - collected.count

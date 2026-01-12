@@ -82,7 +82,7 @@ public actor AFPServerCore {
             // Start handling this session
             Task {
                 await handler.run()
-                await self.removeSession(session.sessionID)
+                self.removeSession(session.sessionID)
             }
         }
     }
