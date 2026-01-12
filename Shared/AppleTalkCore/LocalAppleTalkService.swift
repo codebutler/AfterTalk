@@ -18,6 +18,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     public init() {}
 
     public func open(interface: String, promiscuous: Bool) async throws {
+        logger.error(">>> LocalAppleTalkService opening on \(interface) <<<")
         let spec = AppleTalkInterfaceSpec.parse(interface)
         device = try BPFDevice(interfaceName: spec.sendInterface, promiscuous: promiscuous)
         sourceMac = try AppleTalkNetworkInterfaces.macAddress(for: spec.sendInterface)

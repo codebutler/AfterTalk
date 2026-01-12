@@ -1,31 +1,33 @@
 import Foundation
 import Darwin
 
-final class BPFDevice {
-    enum BPFError: Swift.Error {
+/// Berkeley Packet Filter device for raw Ethernet I/O on macOS.
+/// Conforms to RawEthernetIO for use with NIO.
+public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
+    public enum BPFError: Swift.Error {
         case noAvailableDevice
         case openFailed(Int32)
         case ioctlFailed(String, Int32)
         case readFailed(Int32)
         case writeFailed(Int32)
         case notOpen
-        case kqueueFailed(Int32)
     }
 
     private var fd: Int32 = -1
-    private var kq: Int32 = -1
     private(set) var bufferLength: Int = 0
     private(set) var interfaceName: String
 
-    init(interfaceName: String, promiscuous: Bool = true, enableSNAPFilter: Bool = true) throws {
+    // MARK: - RawEthernetIO
+
+    public var fileDescriptor: Int32 { fd }
+
+    public init(interfaceName: String, promiscuous: Bool = true, enableSNAPFilter: Bool = true) throws {
         self.interfaceName = interfaceName
         self.fd = try BPFDevice.openBPFDevice()
         try configureInterface(interfaceName)
         try configureImmediateMode()
         try configureHeaderComplete()
-        // Use non-blocking mode with kqueue for immediate wakeup on packet arrival
         try configureNonBlocking()
-        try configureKqueue()
         if enableSNAPFilter {
             try configureSNAPFilter()
         }
@@ -39,50 +41,30 @@ final class BPFDevice {
         close()
     }
 
-    func close() {
-        if kq >= 0 {
-            _ = Darwin.close(kq)
-            kq = -1
-        }
+    public func close() {
         if fd >= 0 {
             _ = Darwin.close(fd)
             fd = -1
         }
     }
 
-    /// Wait for packets using kqueue (immediate wakeup when data arrives)
-    /// timeout in milliseconds, 0 = no wait, -1 = wait forever
-    func readPackets(timeoutMs: Int = 1) throws -> [BPFPacket] {
+    /// Read a single frame (non-blocking). Returns nil if no data available.
+    public func readFrame() throws -> Data? {
+        let frames = try readFrames()
+        return frames.first
+    }
+
+    /// Read all available frames (non-blocking). Returns empty array if no data.
+    public func readFrames() throws -> [Data] {
         guard fd >= 0 else { throw BPFError.notOpen }
 
-        // Wait for data using kqueue (much more efficient than polling)
-        if kq >= 0 {
-            var event = kevent()
-            var timeout = timespec(tv_sec: timeoutMs / 1000, tv_nsec: (timeoutMs % 1000) * 1_000_000)
-
-            let nEvents: Int32
-            if timeoutMs >= 0 {
-                nEvents = kevent(kq, nil, 0, &event, 1, &timeout)
-            } else {
-                nEvents = kevent(kq, nil, 0, &event, 1, nil)
-            }
-
-            if nEvents < 0 {
-                if errno == EINTR { return [] }
-                throw BPFError.kqueueFailed(errno)
-            }
-            if nEvents == 0 {
-                return []  // Timeout, no data
-            }
-        }
-
-        // Read available data
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
             return Darwin.read(fd, baseAddress, bufferCount)
         }
+
         if bytesRead < 0 {
             if errno == EAGAIN || errno == EWOULDBLOCK {
                 return []  // No data available (non-blocking)
@@ -92,10 +74,35 @@ final class BPFDevice {
         if bytesRead == 0 {
             return []
         }
+
+        return parseFrames(from: buffer, bytesRead: bytesRead)
+    }
+
+    /// Read packets with timestamps (for backward compatibility)
+    public func readPackets() throws -> [BPFPacket] {
+        guard fd >= 0 else { throw BPFError.notOpen }
+
+        var buffer = [UInt8](repeating: 0, count: bufferLength)
+        let bufferCount = buffer.count
+        let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+            return Darwin.read(fd, baseAddress, bufferCount)
+        }
+
+        if bytesRead < 0 {
+            if errno == EAGAIN || errno == EWOULDBLOCK {
+                return []
+            }
+            throw BPFError.readFailed(errno)
+        }
+        if bytesRead == 0 {
+            return []
+        }
+
         return parsePackets(from: buffer, bytesRead: bytesRead)
     }
 
-    func writeFrame(_ frame: Data) throws {
+    public func writeFrame(_ frame: Data) throws {
         guard fd >= 0 else { throw BPFError.notOpen }
         let written = frame.withUnsafeBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
@@ -105,6 +112,8 @@ final class BPFDevice {
             throw BPFError.writeFailed(errno)
         }
     }
+
+    // MARK: - Configuration
 
     private func configureInterface(_ name: String) throws {
         var ifr = ifreq()
@@ -128,15 +137,6 @@ final class BPFDevice {
         }
     }
 
-    private func configureReadTimeout(seconds: Int32, microseconds: Int32) throws {
-        var timeout = timeval(tv_sec: __darwin_time_t(seconds), tv_usec: microseconds)
-        if ioctl(fd, BIOCSRTIMEOUT, &timeout) < 0 {
-            if errno != EINVAL {
-                throw BPFError.ioctlFailed("BIOCSRTIMEOUT", errno)
-            }
-        }
-    }
-
     private func configureHeaderComplete() throws {
         var complete: UInt32 = 1
         if ioctl(fd, BIOCSHDRCMPLT, &complete) < 0 {
@@ -151,27 +151,6 @@ final class BPFDevice {
         }
         if fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 {
             throw BPFError.ioctlFailed("F_SETFL", errno)
-        }
-    }
-
-    private func configureKqueue() throws {
-        kq = kqueue()
-        if kq < 0 {
-            throw BPFError.kqueueFailed(errno)
-        }
-        // Register BPF fd for read events
-        var change = kevent(
-            ident: UInt(fd),
-            filter: Int16(EVFILT_READ),
-            flags: UInt16(EV_ADD | EV_ENABLE),
-            fflags: 0,
-            data: 0,
-            udata: nil
-        )
-        if kevent(kq, &change, 1, nil, 0, nil) < 0 {
-            Darwin.close(kq)
-            kq = -1
-            throw BPFError.kqueueFailed(errno)
         }
     }
 
@@ -216,6 +195,31 @@ final class BPFDevice {
         return Int(length)
     }
 
+    // MARK: - Parsing
+
+    private func parseFrames(from buffer: [UInt8], bytesRead: Int) -> [Data] {
+        var frames: [Data] = []
+        var offset = 0
+        while offset < bytesRead {
+            let header = buffer.withUnsafeBytes { rawBuffer -> bpf_hdr? in
+                guard let baseAddress = rawBuffer.baseAddress else { return nil }
+                let headerPtr = baseAddress.advanced(by: offset).assumingMemoryBound(to: bpf_hdr.self)
+                return headerPtr.pointee
+            }
+            guard let bpfHeader = header else { break }
+            let headerLength = Int(bpfHeader.bh_hdrlen)
+            let capturedLength = Int(bpfHeader.bh_caplen)
+            let packetStart = offset + headerLength
+            let packetEnd = packetStart + capturedLength
+            if packetEnd > bytesRead {
+                break
+            }
+            frames.append(Data(buffer[packetStart..<packetEnd]))
+            offset += bpfWordAlign(headerLength + capturedLength)
+        }
+        return frames
+    }
+
     private func parsePackets(from buffer: [UInt8], bytesRead: Int) -> [BPFPacket] {
         var packets: [BPFPacket] = []
         var offset = 0
@@ -257,9 +261,16 @@ final class BPFDevice {
     }
 }
 
-struct BPFPacket {
-    let data: Data
-    let timestamp: Double
+// MARK: - Supporting Types
+
+public struct BPFPacket: Sendable {
+    public let data: Data
+    public let timestamp: Double
+
+    public init(data: Data, timestamp: Double) {
+        self.data = data
+        self.timestamp = timestamp
+    }
 }
 
 private let bpfAlignment = MemoryLayout<UInt32>.alignment
@@ -267,6 +278,8 @@ private let bpfAlignment = MemoryLayout<UInt32>.alignment
 private func bpfWordAlign(_ length: Int) -> Int {
     (length + (bpfAlignment - 1)) & ~(bpfAlignment - 1)
 }
+
+// MARK: - ioctl Constants
 
 private let IOC_IN: UInt = 0x80000000
 private let IOC_OUT: UInt = 0x40000000

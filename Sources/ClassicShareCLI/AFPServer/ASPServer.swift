@@ -141,7 +141,8 @@ public actor ASPServer: AFPServerTransport {
         if let factory = ioFactory {
             self.io = try factory()
         } else {
-            self.io = LocalAppleTalkService()
+            // Use new NIO-based I/O for better performance
+            self.io = AppleTalkIOAdapter()
         }
 
         try await io.open(interface: interface, promiscuous: true)
@@ -233,9 +234,15 @@ public actor ASPServer: AFPServerTransport {
             return
         }
 
+        // Log packets at trace level
+        logger.trace("Datagram: type=\(datagram.protocolType) to socket=\(datagram.destinationSocket) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+
         // Only handle ATP packets to our SLS socket
         guard datagram.protocolType == ATPConstants.protocolType,
               datagram.destinationSocket == slsSocket || isSessionSocket(datagram.destinationSocket) else {
+            if datagram.protocolType == ATPConstants.protocolType {
+                logger.debug("ATP packet to wrong socket: dest=\(datagram.destinationSocket), expected=\(slsSocket)")
+            }
             return
         }
 
