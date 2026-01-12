@@ -51,7 +51,7 @@ public actor AFPServerCore {
         guard !isRunning else { return }
         isRunning = true
 
-        print("AFP Server '\(serverName)' starting...")
+        logger.info("AFP Server '\(serverName)' starting...")
 
         // Build and set server info
         let serverInfo = buildServerInfo()
@@ -68,7 +68,7 @@ public actor AFPServerCore {
         // Start transport
         try await transport.startListening()
 
-        print("AFP Server '\(serverName)' ready - listening for connections")
+        logger.info("AFP Server '\(serverName)' ready - listening for connections")
 
         // Process incoming sessions
         for await session in sessionStream {

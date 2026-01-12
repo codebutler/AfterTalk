@@ -16,15 +16,29 @@ import AppleTalkCore
 
 /// Shared options available to all commands
 struct GlobalOptions: ParsableArguments {
-    @Flag(name: [.customShort("d"), .long], help: "Print network data in hex for debugging")
-    var debug: Bool = false
+    @Option(name: [.customShort("l"), .customLong("log-level")],
+            help: "Log level: trace, debug, info, notice, warning, error, critical")
+    var logLevel: String = "info"
 
     func configureLogging() {
-        let logLevel: Logger.Level = debug ? .debug : .warning
+        let level = parseLogLevel(logLevel)
         LoggingSystem.bootstrap { label in
             var handler = StreamLogHandler.standardError(label: label)
-            handler.logLevel = logLevel
+            handler.logLevel = level
             return handler
+        }
+    }
+
+    private func parseLogLevel(_ string: String) -> Logger.Level {
+        switch string.lowercased() {
+        case "trace": return .trace
+        case "debug": return .debug
+        case "info": return .info
+        case "notice": return .notice
+        case "warning": return .warning
+        case "error": return .error
+        case "critical": return .critical
+        default: return .info
         }
     }
 }
@@ -464,6 +478,7 @@ struct AFPCommand: AsyncParsableCommand {
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
+            let logger = Logger(label: "com.classicshare.serve")
 
             // Parse volume specs
             var volumes: [AFPServerVolume] = []
@@ -472,8 +487,8 @@ struct AFPCommand: AsyncParsableCommand {
             for spec in volume {
                 let parts = spec.split(separator: ":", maxSplits: 1)
                 guard parts.count == 2 else {
-                    print("Invalid volume spec: \(spec)")
-                    print("Expected format: local_path:VolumeName")
+                    logger.error("Invalid volume spec: \(spec)")
+                    logger.error("Expected format: local_path:VolumeName")
                     Self.exit(withError: ExitCode(1))
                 }
 
@@ -488,7 +503,7 @@ struct AFPCommand: AsyncParsableCommand {
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
                       isDir.boolValue else {
-                    print("Volume path does not exist or is not a directory: \(localPath)")
+                    logger.error("Volume path does not exist or is not a directory: \(localPath)")
                     Self.exit(withError: ExitCode(1))
                 }
 
@@ -501,18 +516,18 @@ struct AFPCommand: AsyncParsableCommand {
                 volumes.append(vol)
                 volumeID += 1
 
-                print("Volume: \(volumeName) -> \(url.path)")
+                logger.info("Volume: \(volumeName) -> \(url.path)")
             }
 
             let transportMode = transport.lowercased()
 
             if transportMode == "ethertalk" {
                 guard let interfaceName = interface else {
-                    print("--interface is required for EtherTalk")
+                    logger.error("--interface is required for EtherTalk")
                     Self.exit(withError: ExitCode(1))
                 }
 
-                print("Starting AFP server '\(name)' on \(interfaceName) (\(network).\(localNode))...")
+                logger.info("Starting AFP server '\(name)' on \(interfaceName) (\(network).\(localNode))...")
 
                 do {
                     let server = try await AFPServerCore(
@@ -523,19 +538,19 @@ struct AFPCommand: AsyncParsableCommand {
                         volumes: volumes
                     )
 
-                    print("Server started. Press Ctrl+C to stop.")
-                    print("Server should appear in Chooser as '\(name)'")
+                    logger.info("Server started. Press Ctrl+C to stop.")
+                    logger.info("Server should appear in Chooser as '\(name)'")
 
                     // Run until interrupted
                     try await server.start()
 
                 } catch {
-                    print("Server error: \(error)")
+                    logger.error("Server error: \(error)")
                     Self.exit(withError: ExitCode(1))
                 }
 
             } else {
-                print("TCP transport not yet implemented")
+                logger.error("TCP transport not yet implemented")
                 Self.exit(withError: ExitCode(1))
             }
         }

@@ -319,7 +319,7 @@ public actor ASPServer: AFPServerTransport {
         let wssSocket = UInt8((header.userBytes >> 16) & 0xFF)
         let version = UInt16(header.userBytes & 0xFFFF)
 
-        logger.info("OpenSession request: userBytes=0x\(String(format: "%08X", header.userBytes)) WSS=\(wssSocket) version=0x\(String(format: "%04X", version)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+        logger.debug("OpenSession request: userBytes=0x\(String(format: "%08X", header.userBytes)) WSS=\(wssSocket) version=0x\(String(format: "%04X", version)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         // Clean up expired cache entries
         cleanupOpenSessionCache()
@@ -339,7 +339,7 @@ public actor ASPServer: AFPServerTransport {
 
         if let cached = openSessionCache[cacheKey] {
             // Retransmission - send the same response without allocating a new session
-            logger.info("OpenSession retransmission detected (tid=\(header.transactionID)), resending cached response for session \(cached.sessionID)")
+            logger.debug("OpenSession retransmission detected (tid=\(header.transactionID)), resending cached response for session \(cached.sessionID)")
 
             let response = buildATPResponse(
                 transactionID: header.transactionID,
@@ -389,7 +389,7 @@ public actor ASPServer: AFPServerTransport {
             timestamp: Date()
         )
 
-        logger.info("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) userBytes=0x\(String(format: "%08X", responseUserBytes)) tid=\(header.transactionID) -> \(destination.network).\(destination.node):\(destination.socket)")
+        logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) userBytes=0x\(String(format: "%08X", responseUserBytes)) tid=\(header.transactionID) -> \(destination.network).\(destination.node):\(destination.socket)")
 
         let response = buildATPResponse(
             transactionID: header.transactionID,
@@ -446,7 +446,7 @@ public actor ASPServer: AFPServerTransport {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
         let sequence = UInt16(header.userBytes & 0xFFFF)
 
-        logger.info("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+        logger.debug("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         guard let session = sessions[sessionID] else {
             logger.warning("Command for unknown session \(sessionID), active sessions: \(Array(sessions.keys))")
@@ -527,7 +527,7 @@ public actor ASPServer: AFPServerTransport {
     private func handleCloseSession(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
 
-        logger.info("CloseSession for session \(sessionID)")
+        logger.debug("CloseSession for session \(sessionID)")
 
         // Send response first
         let destination = AppleTalkAddress(
@@ -673,7 +673,7 @@ public actor ASPServer: AFPServerTransport {
         errorCode: Int32,
         payload: Data
     ) async throws {
-        logger.info("Sending ASP response: tid=\(transactionID) error=\(errorCode) payloadLen=\(payload.count) to \(destination.network).\(destination.node):\(destination.socket)")
+        logger.debug("Sending ASP response: tid=\(transactionID) error=\(errorCode) payloadLen=\(payload.count) to \(destination.network).\(destination.node):\(destination.socket)")
         let userBytes = UInt32(bitPattern: errorCode)
 
         // Split large payloads across multiple ATP packets (max 578 bytes each)

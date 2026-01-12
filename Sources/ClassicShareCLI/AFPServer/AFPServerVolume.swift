@@ -167,7 +167,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
         let relativePath = resolvePath(directoryID: directoryID, path: path)
-        print("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
+        logger.debug("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
 
         // Root directory check: empty path, or path equals volume name
         // (Mac OS 7 sometimes passes the volume name as the path to query root)
@@ -182,12 +182,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.name = name
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
-            logger.info("getFileDirParams: returning root directory info")
+            logger.debug("getFileDirParams: returning root directory info")
             return info
         }
 
         let fullPath = rootPath.appendingPathComponent(relativePath)
-        logger.info("getFileDirParams: checking path \(fullPath.path)")
+        logger.debug("getFileDirParams: checking path \(fullPath.path)")
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
             logger.error("getFileDirParams: path not found: \(fullPath.path)")
@@ -379,7 +379,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         if !info.isDirectory {
             info.dataForkLength = Int64(resourceValues.fileSize ?? 0)
-            logger.info("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
+            logger.debug("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
 
             // Check for resource fork
             let rsrcPath = url.deletingLastPathComponent()
@@ -406,6 +406,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 // MARK: - Local Fork Handle
 
 actor LocalForkHandle: ForkHandle {
+    private let logger = Logger(label: "com.classicshare.fork")
     private let url: URL
     private let readOnly: Bool
     private let isResourceFork: Bool
@@ -425,7 +426,7 @@ actor LocalForkHandle: ForkHandle {
 
     func write(offset: Int64, data: Data) async throws -> Int64 {
         if readOnly {
-            print("LocalForkHandle.write: readOnly=\(readOnly) isResourceFork=\(isResourceFork) url=\(url.path)")
+            logger.warning("LocalForkHandle.write: readOnly=\(readOnly) isResourceFork=\(isResourceFork) url=\(url.path)")
             throw AFPVolumeError.accessDenied
         }
 

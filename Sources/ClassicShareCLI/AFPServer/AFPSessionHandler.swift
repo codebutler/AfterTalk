@@ -39,17 +39,17 @@ public actor AFPSessionHandler {
 
     /// Main session loop
     public func run() async {
-        print("=== Session \(session.sessionID) started from \(session.clientDescription) ===")
+        logger.info("Session \(session.sessionID) started from \(session.clientDescription)")
 
         do {
             while true {
                 let command = try await session.receiveCommand()
                 let response = await handleCommand(command)
-                print("<<< Response: \(response)")
+                logger.debug("Response: error=\(response.errorCode) payload=\(response.payload.count) bytes")
                 try await session.sendResponse(response)
             }
         } catch {
-            print("=== Session \(session.sessionID) ended: \(error) ===")
+            logger.info("Session \(session.sessionID) ended: \(error)")
         }
 
         await cleanup()
@@ -74,7 +74,7 @@ public actor AFPSessionHandler {
     private func handleCommand(_ command: AFPIncomingCommand) async -> AFPServerResponse {
         let code = command.commandCode
 
-        print(">>> AFP command 0x\(String(format: "%02X", code)) (\(afpCommandName(code))) payload=\(command.payload.count) bytes")
+        logger.debug("AFP command 0x\(String(format: "%02X", code)) (\(afpCommandName(code))) payload=\(command.payload.count) bytes")
 
         switch code {
         case 0x12:  // FPLogin
@@ -148,7 +148,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        print("Login: version='\(afpVersion)' UAM='\(uamName)'")
+        logger.debug("Login: version='\(afpVersion)' UAM='\(uamName)'")
 
         // Validate version
         let supportedVersions = ["AFPVersion 2.0", "AFPVersion 2.1", "AFP2.0", "AFP2.1"]
@@ -242,7 +242,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        print("OpenVol: '\(volumeName)' bitmap=0x\(String(format: "%04X", bitmap))")
+        logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(String(format: "%04X", bitmap))")
 
         // Find volume
         guard let volume = volumes.first(where: { $0.name == volumeName }) else {
@@ -292,7 +292,7 @@ public actor AFPSessionHandler {
 
         // Return the bitmap
         response.append(contentsOf: UInt16(bitmap).bigEndianBytes)
-        print("OpenVol/GetVolParms: bitmap=0x\(String(format: "%04X", bitmap))")
+        logger.debug("OpenVol/GetVolParms: bitmap=0x\(String(format: "%04X", bitmap))")
 
         // Get volume info
         let info = await volume.getVolumeInfo()
@@ -342,7 +342,7 @@ public actor AFPSessionHandler {
             response.append(nameBytes.prefix(27))
         }
 
-        print("OpenVol/GetVolParms response: \(response.count) bytes = \(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
+        logger.trace("OpenVol/GetVolParms response: \(response.count) bytes = \(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
         return .success(response)
     }
 
@@ -387,7 +387,7 @@ public actor AFPSessionHandler {
         let pathType = (try? reader.readUInt8()) ?? 1
         let path = (try? reader.readMacRomanPascalString()) ?? ""
 
-        print("Enumerate: vol=\(volumeID) dir=\(directoryID) path='\(path)' start=\(startIndex) count=\(reqCount) fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
+        logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) path='\(path)' start=\(startIndex) count=\(reqCount) fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -422,7 +422,7 @@ public actor AFPSessionHandler {
                 let needsPad = (entryWithLengthByte % 2 != 0)
                 let entryLen = needsPad ? entryWithLengthByte + 1 : entryWithLengthByte
 
-                logger.info("Enumerate entry: dataCount=\(entryData.count) entryLen=\(entryLen) needsPad=\(needsPad)")
+                logger.trace("Enumerate entry: dataCount=\(entryData.count) entryLen=\(entryLen) needsPad=\(needsPad)")
 
                 response.append(UInt8(min(entryLen, 255)))
                 response.append(entryData)
@@ -433,12 +433,12 @@ public actor AFPSessionHandler {
                 }
             }
 
-            logger.info("Enumerate response: \(returnItems.count) items, \(response.count) bytes")
-            logger.info("Enumerate hex: \(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
+            logger.debug("Enumerate response: \(returnItems.count) items, \(response.count) bytes")
+            logger.trace("Enumerate hex: \(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
             return .success(response)
 
         } catch {
-            print("Enumerate FAILED: \(error)")
+            logger.error("Enumerate FAILED: \(error)")
             return .error(AFPServerResultCode.miscErr.rawValue)
         }
     }
@@ -466,7 +466,7 @@ public actor AFPSessionHandler {
         let pathType = (try? reader.readUInt8()) ?? 1
         let path = (try? reader.readMacRomanPascalString()) ?? ""
 
-        print("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) path='\(path)' fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
+        logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) path='\(path)' fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -490,11 +490,11 @@ public actor AFPSessionHandler {
             )
             response.append(entryData)
 
-            print("GetFileDirParams response: \(response.count) bytes, isDir=\(item.isDirectory), hex=\(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
+            logger.trace("GetFileDirParams response: \(response.count) bytes, isDir=\(item.isDirectory), hex=\(response.map { String(format: "%02X", $0) }.joined(separator: " "))")
             return .success(response)
 
         } catch {
-            print("GetFileDirParams FAILED: \(error)")
+            logger.error("GetFileDirParams FAILED: \(error)")
             if let afpError = error as? AFPVolumeError {
                 return .error(afpError.resultCode)
             }
@@ -536,7 +536,7 @@ public actor AFPSessionHandler {
         let pathType = (try? reader.readUInt8()) ?? 1
         let path = (try? reader.readMacRomanPascalString()) ?? ""
 
-        logger.info("OpenFork: vol=\(volumeID) dir=\(directoryID) path='\(path)' rsrc=\(isResourceFork) mode=0x\(String(format: "%04X", accessMode)) bitmap=0x\(String(format: "%04X", bitmap))")
+        logger.debug("OpenFork: vol=\(volumeID) dir=\(directoryID) path='\(path)' rsrc=\(isResourceFork) mode=0x\(String(format: "%04X", accessMode)) bitmap=0x\(String(format: "%04X", bitmap))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -604,7 +604,7 @@ public actor AFPSessionHandler {
             if bitmap & 0x0200 != 0 {  // Data fork length
                 if !isResourceFork {
                     let len = UInt32(min(forkLength, Int64(UInt32.max)))
-                    logger.info("OpenFork: returning data fork length=\(forkLength) as \(len)")
+                    logger.debug("OpenFork: returning data fork length=\(forkLength) as \(len)")
                     response.append(contentsOf: len.bigEndianBytes)
                 } else {
                     // Opening resource fork but requesting data fork length - return data fork length from file info
@@ -615,7 +615,7 @@ public actor AFPSessionHandler {
             if bitmap & 0x0400 != 0 {  // Resource fork length
                 if isResourceFork {
                     let len = UInt32(min(forkLength, Int64(UInt32.max)))
-                    logger.info("OpenFork: returning resource fork length=\(forkLength) as \(len)")
+                    logger.debug("OpenFork: returning resource fork length=\(forkLength) as \(len)")
                     response.append(contentsOf: len.bigEndianBytes)
                 } else {
                     // Opening data fork but requesting resource fork length - return resource fork length from file info
@@ -642,7 +642,7 @@ public actor AFPSessionHandler {
             }
 
             let responseHex = response.map { String(format: "%02X", $0) }.joined(separator: " ")
-            logger.info("OpenFork: assigned ref=\(forkRef) response=\(responseHex)")
+            logger.trace("OpenFork: assigned ref=\(forkRef) response=\(responseHex)")
             return .success(response)
 
         } catch {
@@ -689,7 +689,7 @@ public actor AFPSessionHandler {
         let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
         let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
 
-        logger.info("GetForkParms: ref=\(forkRef) bitmap=0x\(String(format: "%04X", bitmap))")
+        logger.debug("GetForkParms: ref=\(forkRef) bitmap=0x\(String(format: "%04X", bitmap))")
 
         guard let fork = openForks[forkRef] else {
             logger.error("GetForkParms: unknown fork ref \(forkRef)")
@@ -736,7 +736,7 @@ public actor AFPSessionHandler {
         if bitmap & 0x0200 != 0 {  // Data fork length
             if !fork.isResourceFork {
                 let len = UInt32(min(forkLength, Int64(UInt32.max)))
-                logger.info("GetForkParms: returning data fork length=\(forkLength) as \(len)")
+                logger.debug("GetForkParms: returning data fork length=\(forkLength) as \(len)")
                 response.append(contentsOf: len.bigEndianBytes)
             } else {
                 // Can't get data fork length when resource fork is open
@@ -746,7 +746,7 @@ public actor AFPSessionHandler {
         if bitmap & 0x0400 != 0 {  // Resource fork length
             if fork.isResourceFork {
                 let len = UInt32(min(forkLength, Int64(UInt32.max)))
-                logger.info("GetForkParms: returning resource fork length=\(forkLength) as \(len)")
+                logger.debug("GetForkParms: returning resource fork length=\(forkLength) as \(len)")
                 response.append(contentsOf: len.bigEndianBytes)
             } else {
                 // Can't get resource fork length when data fork is open
@@ -755,7 +755,7 @@ public actor AFPSessionHandler {
         }
 
         let responseHex = response.map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.info("GetForkParms response: \(responseHex)")
+        logger.trace("GetForkParms response: \(responseHex)")
         return .success(response)
     }
 
@@ -780,7 +780,7 @@ public actor AFPSessionHandler {
         let forkLength = Int64(UInt32(payload[6]) << 24 | UInt32(payload[7]) << 16 |
                                UInt32(payload[8]) << 8 | UInt32(payload[9]))
 
-        logger.info("SetForkParms: ref=\(forkRef) bitmap=0x\(String(format: "%04X", bitmap)) length=\(forkLength)")
+        logger.debug("SetForkParms: ref=\(forkRef) bitmap=0x\(String(format: "%04X", bitmap)) length=\(forkLength)")
 
         guard let fork = openForks[forkRef] else {
             logger.error("SetForkParms: unknown fork ref \(forkRef)")
@@ -799,7 +799,7 @@ public actor AFPSessionHandler {
 
         do {
             try await fork.handle.setLength(forkLength)
-            logger.info("SetForkParms: successfully set fork length to \(forkLength)")
+            logger.debug("SetForkParms: successfully set fork length to \(forkLength)")
             return .success()
         } catch let error as AFPVolumeError {
             logger.error("SetForkParms failed: \(error)")
@@ -1172,7 +1172,7 @@ public actor AFPSessionHandler {
             // File-specific parameters
             if bitmap & 0x0200 != 0 {  // Data fork length
                 let dataLen = UInt32(min(item.dataForkLength, Int64(UInt32.max)))
-                logger.info("buildFileDirEntry: dataForkLength=\(item.dataForkLength) encoded as \(dataLen)")
+                logger.trace("buildFileDirEntry: dataForkLength=\(item.dataForkLength) encoded as \(dataLen)")
                 entry.append(contentsOf: dataLen.bigEndianBytes)
             }
             if bitmap & 0x0400 != 0 {  // Resource fork length
@@ -1190,7 +1190,7 @@ public actor AFPSessionHandler {
         if let offsetPos = longNameOffset {
             let namePosition = entry.count  // Absolute position in entry
             let relativeOffset = UInt16(namePosition - baseOffset)  // Relative to client's fixedParamsStart
-            logger.info("buildFileDirEntry: longNameOffset pos=\(offsetPos), namePos=\(namePosition), relativeOffset=\(relativeOffset)")
+            logger.trace("buildFileDirEntry: longNameOffset pos=\(offsetPos), namePos=\(namePosition), relativeOffset=\(relativeOffset)")
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
@@ -1211,7 +1211,7 @@ public actor AFPSessionHandler {
             entry.append(nameBytes.prefix(12))
         }
 
-        logger.info("buildFileDirEntry: name='\(item.name)' isDir=\(item.isDirectory) bitmap=0x\(String(format: "%04X", bitmap)) entry.count=\(entry.count) fullHex=\(entry.map { String(format: "%02X", $0) }.joined(separator: " "))")
+        logger.trace("buildFileDirEntry: name='\(item.name)' isDir=\(item.isDirectory) bitmap=0x\(String(format: "%04X", bitmap)) entry.count=\(entry.count) fullHex=\(entry.map { String(format: "%02X", $0) }.joined(separator: " "))")
         return entry
     }
 
