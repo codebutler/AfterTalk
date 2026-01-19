@@ -60,10 +60,8 @@ public actor AFPServerCore {
         // Register with NBP for Chooser discovery (handled by ASPServer)
         await transport.registerNBP(object: serverName, type: "AFPServer", zone: "*")
 
-        // Set up session stream BEFORE starting to listen (to avoid race condition)
+        // Get session stream (continuation is set up at init time, no race)
         let sessionStream = transport.incomingSessions
-        // Give the Task in incomingSessions time to set the continuation
-        try await Task.sleep(nanoseconds: 100_000_000)  // 100ms
 
         // Start transport
         try await transport.startListening()

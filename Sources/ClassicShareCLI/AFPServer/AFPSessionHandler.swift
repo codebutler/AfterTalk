@@ -832,9 +832,9 @@ public actor AFPSessionHandler {
         let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
         let reqCount = Int32(bigEndian: payload.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Int32.self) })
 
-        // ATP can send 8 packets × 578 bytes = 4624 bytes max per transaction
+        // ATP can send kATPMaxPacketsPerTransaction packets × kATPMaxPayloadSize bytes max
         // Classic Mac OS ATP buffers are sized for LocalTalk limits even on EtherTalk
-        let maxReadSize: Int32 = 4624
+        let maxReadSize: Int32 = Int32(kATPMaxTransactionPayload)
         let actualCount = min(reqCount, maxReadSize)
 
         logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount))")

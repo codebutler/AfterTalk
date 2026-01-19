@@ -64,6 +64,12 @@ struct ATPHeader {
 /// even when running over EtherTalk. Larger packets get truncated.
 let kATPMaxPayloadSize = 578
 
+/// Maximum packets per ATP transaction (bitmap is 8 bits, one per packet)
+let kATPMaxPacketsPerTransaction = 8
+
+/// Maximum total payload per ATP transaction (8 packets × 578 bytes)
+let kATPMaxTransactionPayload = kATPMaxPacketsPerTransaction * kATPMaxPayloadSize  // 4624
+
 /// Build an ATP response packet with sequence number
 func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, sequence: UInt8, endOfMessage: Bool) -> Data {
     var control = ATPConstants.responseControl
@@ -123,8 +129,9 @@ public actor ASPServer: AFPServerTransport {
     // NBP registration
     private var registeredNames: [(object: String, type: String, zone: String)] = []
 
-    // Continuation for yielding new sessions
-    private var sessionContinuation: AsyncStream<any AFPServerSession>.Continuation?
+    // Session stream and continuation (created together to avoid race)
+    private let sessionStream: AsyncStream<any AFPServerSession>
+    private let sessionContinuation: AsyncStream<any AFPServerSession>.Continuation
 
     private var isRunning = false
     private var readTask: Task<Void, Never>?
@@ -137,6 +144,11 @@ public actor ASPServer: AFPServerTransport {
         ioFactory: (() throws -> AppleTalkDatagramIO)? = nil
     ) async throws {
         self.serverName = name
+
+        // Create session stream and continuation together - no race condition
+        let (stream, continuation) = AsyncStream.makeStream(of: (any AFPServerSession).self)
+        self.sessionStream = stream
+        self.sessionContinuation = continuation
 
         if let factory = ioFactory {
             self.io = try factory()
@@ -154,13 +166,7 @@ public actor ASPServer: AFPServerTransport {
     }
 
     public nonisolated var incomingSessions: AsyncStream<any AFPServerSession> {
-        AsyncStream { continuation in
-            Task { await self.setSessionContinuation(continuation) }
-        }
-    }
-
-    private func setSessionContinuation(_ continuation: AsyncStream<any AFPServerSession>.Continuation) {
-        self.sessionContinuation = continuation
+        sessionStream
     }
 
     /// Set the server info payload (built by AFPServer)
@@ -197,7 +203,7 @@ public actor ASPServer: AFPServerTransport {
 
         await io.close()
 
-        sessionContinuation?.finish()
+        sessionContinuation.finish()
         logger.info("ASPServer stopped")
     }
 
@@ -414,7 +420,7 @@ public actor ASPServer: AFPServerTransport {
             logger.info("Session \(sessionID) opened for client \(clientAddress.node):\(clientAddress.socket)")
 
             // Yield the session
-            sessionContinuation?.yield(session)
+            sessionContinuation.yield(session)
         } catch {
             logger.error("Failed to send OpenSession response: \(error)")
             sessions.removeValue(forKey: sessionID)
@@ -686,8 +692,8 @@ public actor ASPServer: AFPServerTransport {
         // Split large payloads across multiple ATP packets (max 578 bytes each)
         let packetCount = max(1, (payload.count + kATPMaxPayloadSize - 1) / kATPMaxPayloadSize)
 
-        if packetCount > 8 {
-            logger.error("Response too large for ATP: \(payload.count) bytes (max is \(8 * kATPMaxPayloadSize))")
+        if packetCount > kATPMaxPacketsPerTransaction {
+            logger.error("Response too large for ATP: \(payload.count) bytes (max is \(kATPMaxTransactionPayload))")
             // Send error response instead
             let errorResponse = buildATPResponse(
                 transactionID: transactionID,
@@ -992,10 +998,14 @@ actor ASPServerSessionImpl: AFPServerSession {
         guard let server = server else { return Data() }
 
         var collected = Data()
+        // Request full ATP capacity for better performance.
+        // If writes fail or corrupt data, try reverting to single-packet size:
+        // let maxChunkSize = kATPMaxPayloadSize  // 578 bytes (conservative)
+        let maxChunkSize = kATPMaxTransactionPayload  // 4624 bytes (8 packets × 578)
 
         while collected.count < totalSize {
             let remaining = totalSize - collected.count
-            let chunkSize = min(remaining, 578)
+            let chunkSize = min(remaining, maxChunkSize)
 
             do {
                 let tid = try await server.sendWriteContinue(
@@ -1006,17 +1016,19 @@ actor ASPServerSessionImpl: AFPServerSession {
                 )
 
                 // Wait for response with timeout
-                let chunk = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-                    writeContinueWaiters[tid] = continuation
-
-                    // Timeout after 30 seconds
-                    Task {
-                        try? await Task.sleep(nanoseconds: 30_000_000_000)
-                        if let cont = writeContinueWaiters.removeValue(forKey: tid) {
-                            cont.resume(throwing: ASPServerError.timeout)
-                        }
+                let timeoutTask = Task {
+                    try await Task.sleep(nanoseconds: 30_000_000_000)
+                    if let cont = writeContinueWaiters.removeValue(forKey: tid) {
+                        cont.resume(throwing: ASPServerError.timeout)
                     }
                 }
+
+                let chunk = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                    writeContinueWaiters[tid] = continuation
+                }
+
+                // Cancel timeout since we got a response
+                timeoutTask.cancel()
 
                 collected.append(chunk)
 
