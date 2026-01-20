@@ -8,6 +8,8 @@ import XCTest
 @testable import AFPProtocol
 @testable import Utilities
 
+// Silence deprecation warnings - uses DataReader which is deprecated but still in production
+@available(*, deprecated, message: "Uses deprecated DataReader")
 final class AFPClientParsingTests: XCTestCase {
 
     // MARK: - FileInfo Parsing Tests
