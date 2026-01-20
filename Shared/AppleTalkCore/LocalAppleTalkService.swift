@@ -1,18 +1,22 @@
 import Foundation
-import Darwin
 import Logging
+
+#if os(macOS)
+import Darwin
+#elseif os(Linux)
+import Glibc
+#endif
 
 private let logger = Logger(label: "com.classicshare.local")
 
 public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
-    private var device: BPFDevice?
-    private var receiveDevice: BPFDevice?
-    private var receivePcap: PcapDevice?
+    private var device: (any RawEthernetIO)?
+    private var receiveDevice: (any RawEthernetIO)?
     private var sourceMac: MacAddress?
     private var localAddress: AppleTalkAddress?
     private let aarpCache = AARPCache()
 
-    // Queue for pending datagrams when multiple packets arrive in one BPF read
+    // Queue for pending datagrams when multiple packets arrive in one read
     private var pendingDatagrams: [AppleTalkDatagram] = []
 
     public init() {}
@@ -20,28 +24,25 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     public func open(interface: String, promiscuous: Bool) async throws {
         logger.debug(">>> LocalAppleTalkService opening on \(interface) <<<")
         let spec = AppleTalkInterfaceSpec.parse(interface)
-        device = try BPFDevice(interfaceName: spec.sendInterface, promiscuous: promiscuous)
-        sourceMac = try AppleTalkNetworkInterfaces.macAddress(for: spec.sendInterface)
+        device = try PlatformFactory.createRawEthernetDevice(
+            interface: spec.sendInterface,
+            promiscuous: promiscuous
+        )
+        sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
         if let receiveInterface = spec.receiveInterface {
-            if receiveInterface.lowercased().hasPrefix("pktap") {
-                receivePcap = try PcapDevice(interfaceName: receiveInterface)
-            } else {
-                receiveDevice = try BPFDevice(
-                    interfaceName: receiveInterface,
-                    promiscuous: false,
-                    enableSNAPFilter: true
-                )
-            }
+            receiveDevice = try PlatformFactory.createRawEthernetDevice(
+                interface: receiveInterface,
+                promiscuous: false,
+                enableSNAPFilter: true
+            )
         }
     }
 
     public func close() async {
         device?.close()
         receiveDevice?.close()
-        receivePcap?.close()
         device = nil
         receiveDevice = nil
-        receivePcap = nil
         sourceMac = nil
         localAddress = nil
     }
@@ -75,7 +76,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         payload: Data
     ) async throws {
         guard let device, let sourceMac else {
-            throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "BPF device not open"])
+            throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
         }
         let sourceAddress = AppleTalkAddress(network: localAddress?.network ?? 0, node: localAddress?.node ?? 0, socket: sourceSocket)
         let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
@@ -94,7 +95,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         payloads: [Data]
     ) async throws {
         guard let device, let sourceMac else {
-            throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "BPF device not open"])
+            throw NSError(domain: "AppleTalkCore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
         }
         // Resolve MAC once for all packets
         let mac = try resolveMac(for: destination, sourceMac: sourceMac, device: device)
@@ -110,51 +111,18 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
-        // Return from pending queue first (from previous multi-packet BPF read)
+        // Return from pending queue first (from previous multi-packet read)
         if !pendingDatagrams.isEmpty {
             return pendingDatagrams.removeFirst()
         }
 
-        if let pcap = receivePcap {
-            if let packet = try pcap.readPacket() {
-                logger.trace("received frame (\(packet.count) bytes)")
-                if let sourceMac, isSelfFrame(packet, mac: sourceMac) {
-                    logger.trace("skipping self-sent frame")
-                    return nil
-                }
-                if let parsed = EtherTalkFramer.parse(packet) {
-                    let kind = parsed.isAppleTalk ? "AppleTalk" : "AARP"
-                    logger.trace("parsed \(kind) frame")
-                    if parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) {
-                        logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
-                        return AppleTalkDatagram(
-                            sourceNet: ddp.source.network,
-                            sourceNode: ddp.source.node,
-                            sourceSocket: ddp.source.socket,
-                            destinationNet: ddp.destination.network,
-                            destinationNode: ddp.destination.node,
-                            destinationSocket: ddp.destination.socket,
-                            protocolType: ddp.protocolType,
-                            payload: ddp.payload
-                        )
-                    }
-                    if !parsed.isAppleTalk, let message = AARPHelper.parse(parsed.payload), let device {
-                        handleAARP(message, device: device)
-                    }
-                } else {
-                    logSNAPSearch(in: packet)
-                }
-            }
-            return nil
-        }
-
         guard let readDevice = receiveDevice ?? device else {
-            throw NSError(domain: "AppleTalkCore", code: 2, userInfo: [NSLocalizedDescriptionKey: "BPF device not open"])
+            throw NSError(domain: "AppleTalkCore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
         }
-        let packets = try readDevice.readPackets()
-        for packet in packets {
-            logger.trace("received frame (\(packet.data.count) bytes)")
-            if let parsed = EtherTalkFramer.parse(packet.data) {
+        let frames = try readDevice.readFrames()
+        for frame in frames {
+            logger.trace("received frame (\(frame.count) bytes)")
+            if let parsed = EtherTalkFramer.parse(frame) {
                 let kind = parsed.isAppleTalk ? "AppleTalk" : "AARP"
                 logger.trace("parsed \(kind) frame")
                 if parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) {
@@ -187,22 +155,19 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
 
     public func sendFrame(_ frame: Data) async throws {
         guard let device else {
-            throw NSError(domain: "AppleTalkCore", code: 6, userInfo: [NSLocalizedDescriptionKey: "BPF device not open"])
+            throw NSError(domain: "AppleTalkCore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
         }
         try device.writeFrame(frame)
     }
 
     public func readFrame() async throws -> Data? {
-        if let pcap = receivePcap {
-            return try pcap.readPacket()
-        }
         guard let readDevice = receiveDevice ?? device else {
-            throw NSError(domain: "AppleTalkCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "BPF device not open"])
+            throw NSError(domain: "AppleTalkCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
         }
-        return try readDevice.readPackets().first?.data
+        return try readDevice.readFrame()
     }
 
-    private func resolveMac(for address: AppleTalkAddress, sourceMac: MacAddress, device: BPFDevice) throws -> MacAddress {
+    private func resolveMac(for address: AppleTalkAddress, sourceMac: MacAddress, device: any RawEthernetIO) throws -> MacAddress {
         if address.node == 0xFF {
             return EtherTalkConstants.broadcastMac
         }
@@ -221,59 +186,24 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
 
         let deadline = Date().addingTimeInterval(1.0)
         while Date() < deadline {
-            if let pcap = receivePcap {
-                if let packet = try pcap.readPacket(),
-                   let parsed = EtherTalkFramer.parse(packet), !parsed.isAppleTalk,
+            let frames = try readDevice.readFrames()
+            for frame in frames {
+                if let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {
                     handleAARP(message, device: device)
                     if message.sourceProto.last == address.node, let cached = aarpCache.mac(for: cacheKey) {
                         return cached
                     }
                 }
-            } else {
-                let packets = try readDevice.readPackets()
-                for packet in packets {
-                    if let parsed = EtherTalkFramer.parse(packet.data), !parsed.isAppleTalk,
-                       let message = AARPHelper.parse(parsed.payload) {
-                        handleAARP(message, device: device)
-                        if message.sourceProto.last == address.node, let cached = aarpCache.mac(for: cacheKey) {
-                            return cached
-                        }
-                    }
-                }
             }
-            // No sleep needed - BPF has 1ms read timeout that provides natural pacing
+            // No sleep needed - device has read timeout that provides natural pacing
         }
         return EtherTalkConstants.broadcastMac
     }
 
-    private func logSNAPSearch(in data: Data) {
-        let bytes = [UInt8](data)
-        for index in 0..<(max(0, bytes.count - 3)) {
-            if bytes[index] == EtherTalkConstants.dsap,
-               bytes[index + 1] == EtherTalkConstants.ssap,
-               bytes[index + 2] == EtherTalkConstants.control {
-                let start = max(0, index - 8)
-                let end = min(bytes.count, index + 16)
-                let slice = bytes[start..<end].map { String(format: "%02x", $0) }.joined(separator: " ")
-                logger.trace("SNAP candidate at \(index) bytes: \(slice)")
-                return
-            }
-        }
-        let maxDump = min(bytes.count, 64)
-        let head = bytes.prefix(maxDump).map { String(format: "%02x", $0) }.joined(separator: " ")
-        logger.trace("no SNAP header found in frame; head=\(head)")
-    }
-
-    private func isSelfFrame(_ data: Data, mac: MacAddress) -> Bool {
-        guard data.count >= 12 else { return false }
-        let source = [UInt8](data[6..<12])
-        return source == mac.bytes
-    }
-
     private func handleAARP(
         _ message: (function: UInt16, sourceMac: MacAddress, sourceProto: [UInt8], targetMac: MacAddress, targetProto: [UInt8]),
-        device: BPFDevice
+        device: any RawEthernetIO
     ) {
         guard message.sourceProto.count == 4 else { return }
         let network = UInt16(message.sourceProto[1]) << 8 | UInt16(message.sourceProto[2])
@@ -333,9 +263,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
         // Wait for response
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
-            if let pcap = receivePcap {
-                if let packet = try pcap.readPacket(),
-                   let parsed = EtherTalkFramer.parse(packet), !parsed.isAppleTalk,
+            let frames = try readDevice.readFrames()
+            for frame in frames {
+                if let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {
                     handleAARP(message, device: device)
                     if message.sourceProto.count == 4 && message.sourceProto[3] == address.node {
@@ -344,21 +274,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
                         }
                     }
                 }
-            } else {
-                let packets = try readDevice.readPackets()
-                for packet in packets {
-                    if let parsed = EtherTalkFramer.parse(packet.data), !parsed.isAppleTalk,
-                       let message = AARPHelper.parse(parsed.payload) {
-                        handleAARP(message, device: device)
-                        if message.sourceProto.count == 4 && message.sourceProto[3] == address.node {
-                            if let mac = aarpCache.mac(for: cacheKey) {
-                                return formatMAC(mac)
-                            }
-                        }
-                    }
-                }
             }
-            // No sleep needed - BPF has 1ms read timeout that provides natural pacing
+            // No sleep needed - device has read timeout that provides natural pacing
         }
         return nil
     }

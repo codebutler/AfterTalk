@@ -5,9 +5,6 @@ import PackageDescription
 
 let package = Package(
     name: "ClassicShare",
-    platforms: [
-        .macOS(.v15)
-    ],
     products: [
         // AFP Protocol Library - can be used standalone
         .library(
@@ -25,7 +22,7 @@ let package = Package(
         .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
         .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
         .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
-        .package(path: "/Users/eric/Sources/swift-binary-parsing"),
+        .package(url: "https://github.com/apple/swift-binary-parsing.git", branch: "main"),
     ],
     targets: [
         // Shared AFP Protocol definitions
@@ -58,10 +55,7 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
             ],
-            path: "Shared/AppleTalkCore",
-            linkerSettings: [
-                .linkedLibrary("pcap")
-            ]
+            path: "Shared/AppleTalkCore"
         ),
 
         // Utilities

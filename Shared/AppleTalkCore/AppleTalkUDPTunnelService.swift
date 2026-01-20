@@ -1,6 +1,11 @@
 import Foundation
-import Darwin
 import Logging
+
+#if os(macOS)
+import Darwin
+#elseif os(Linux)
+import Glibc
+#endif
 
 public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     private let logger = Logger(label: "com.classicshare.udp")
@@ -39,7 +44,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     public func open(interface: String, promiscuous: Bool) async throws {
         _ = promiscuous
         if socketFD != -1 {
-            Darwin.close(socketFD)
+            platformClose(socketFD)
             socketFD = -1
         }
 
@@ -60,7 +65,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
+        #if os(macOS)
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         addr.sin_port = hostToNetworkShort(bindPort)
         let bindAddrValue = ipv4Address(bindAddress) ?? in_addr(s_addr: INADDR_ANY)
         addr.sin_addr = bindAddrValue
@@ -71,7 +78,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             }
         }
         guard bindResult == 0 else {
-            Darwin.close(fd)
+            platformClose(fd)
             throw errnoError("Failed to bind UDP socket")
         }
 
@@ -88,7 +95,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
 
     public func close() async {
         if socketFD != -1 {
-            Darwin.close(socketFD)
+            platformClose(socketFD)
             socketFD = -1
         }
         clientsByEndpoint.removeAll()
@@ -401,7 +408,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
+        #if os(macOS)
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         addr.sin_port = hostToNetworkShort(endpoint.port)
         addr.sin_addr = in_addr(s_addr: hostToNetworkLong(endpoint.address))
         var target = addr
@@ -507,4 +516,13 @@ private enum AppleTalkUDPConstants {
     static let protocolLogoff: UInt8 = 3
     static let protocolKeepalive: UInt8 = 4
     static let protocolAuth: UInt8 = 5
+}
+
+// Platform-specific close function
+private func platformClose(_ fd: Int32) -> Int32 {
+    #if os(macOS)
+    return Darwin.close(fd)
+    #elseif os(Linux)
+    return Glibc.close(fd)
+    #endif
 }
