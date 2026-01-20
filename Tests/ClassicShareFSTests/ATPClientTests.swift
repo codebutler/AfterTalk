@@ -242,7 +242,7 @@ final class ATPClientTests: XCTestCase {
 
     // MARK: - Header Parsing Tests
 
-    func testParseHeaderValid() {
+    func testParseHeaderValid() async {
         // Build a valid ATP header
         var data = Data()
         data.append(0x80)  // control: TResp
@@ -265,7 +265,7 @@ final class ATPClientTests: XCTestCase {
         XCTAssertEqual(header?.payload, Data([0x01, 0x02, 0x03]))
     }
 
-    func testParseHeaderTooShort() {
+    func testParseHeaderTooShort() async {
         let data = Data([0x80, 0x00, 0x12, 0x34])  // Only 4 bytes, need 8
 
         let header = atpClient.parseHeader(data)
@@ -273,13 +273,13 @@ final class ATPClientTests: XCTestCase {
         XCTAssertNil(header)
     }
 
-    func testParseHeaderEmpty() {
+    func testParseHeaderEmpty() async {
         let header = atpClient.parseHeader(Data())
 
         XCTAssertNil(header)
     }
 
-    func testParseHeaderExactlyMinimum() {
+    func testParseHeaderExactlyMinimum() async {
         // Exactly 8 bytes (minimum)
         let data = Data([0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
 
