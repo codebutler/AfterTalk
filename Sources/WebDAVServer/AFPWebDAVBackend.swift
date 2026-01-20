@@ -388,9 +388,14 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         guard !readOnly else { throw WebDAVError.forbidden }
 
         return try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path)
-            let afpPath = p.afpPath
-            let (dirID, filename) = try await resolvePath(afpPath)
+            let vp = VolumePath(path)
+
+            guard let volumeName = vp.volumeName, !vp.isVolumeRoot else {
+                throw WebDAVError.forbidden // Can't create at root level
+            }
+
+            let volumeID = try await ensureVolumeOpen(volumeName)
+            let (dirID, filename) = try await resolvePath(vp.pathWithinVolume, volumeName: volumeName)
 
             // Check if it exists
             do {
