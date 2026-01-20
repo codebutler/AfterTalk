@@ -75,20 +75,6 @@ let package = Package(
             ]
         ),
 
-        // NFS Server library
-        .target(
-            name: "NFSServer",
-            dependencies: [
-                "AFPProtocol",
-                "Utilities",
-                "Shared",
-                .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "NIOPosix", package: "swift-nio"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Sources/NFSServer"
-        ),
-
         // WebDAV Server library
         .target(
             name: "WebDAVServer",
@@ -110,7 +96,6 @@ let package = Package(
             dependencies: [
                 "AFPProtocol",
                 "AppleTalkCore",
-                "NFSServer",
                 "WebDAVServer",
                 "Utilities",
                 "Shared",
