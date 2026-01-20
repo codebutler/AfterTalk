@@ -228,7 +228,11 @@ extension AFPError {
         case .tooManyFilesOpen: return EMFILE
         case .userNotAuth: return EPERM
         case .callNotSupported: return ENOTSUP
+        #if os(macOS)
         case .objectTypeErr: return EFTYPE
+        #else
+        case .objectTypeErr: return EIO  // EFTYPE not available on Linux
+        #endif
         case .eofErr: return 0  // EOF is not an error
         default: return EIO
         }

@@ -1,5 +1,15 @@
 # Documentation Index for ClassicShare
 
+## Build Requirements
+
+- **Swift 6.2+** required (uses `swift-binary-parsing` which requires Swift 6.2)
+- **macOS**: Native build with Xcode 16+ or Swift 6.2 toolchain
+- **Linux**: Swift 6.2+ for Ubuntu 22.04 or later
+  - Download from https://www.swift.org/install/linux/
+  - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
+
+---
+
 This repository includes extracted AppleTalk/AFP references for use by agents and tools.
 AppleTalk/AFP PDFs and TXT conversions live under `Documentation/AppleTalk/`.
 Inside Macintosh PDFs and TXT conversions live under `Documentation/Inside Macintosh/`.

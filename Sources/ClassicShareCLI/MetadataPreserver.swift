@@ -2,8 +2,11 @@
 // ClassicShareCLI
 //
 // Local FinderInfo handling via extended attributes
+// Note: FinderInfo is a macOS concept and these APIs are macOS-only
 
+#if os(macOS)
 import Foundation
+import Darwin
 import Utilities
 
 enum MetadataPreserver {
@@ -29,3 +32,13 @@ enum MetadataPreserver {
         }
     }
 }
+#else
+import Foundation
+import Utilities
+
+// Stub for Linux - FinderInfo is macOS-specific
+enum MetadataPreserver {
+    static func getFinderInfo(at path: String) -> FinderInfo? { nil }
+    static func setFinderInfo(_ info: FinderInfo, at path: String) {}
+}
+#endif

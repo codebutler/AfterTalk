@@ -18,7 +18,12 @@ actor AppleTalkTransport: AFPTransport {
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
         self.localNode = localNode
+        #if os(macOS)
         self.ioFactory = ioFactory ?? { try EtherTalkHelperClient() }
+        #else
+        // On Linux, ioFactory must be provided (e.g., using AFPacketDevice with root privileges)
+        self.ioFactory = ioFactory ?? { throw AFPError.protocolError("On Linux, ioFactory must be provided for AppleTalk transport.") }
+        #endif
     }
 
     func connect() async throws {

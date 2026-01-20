@@ -5,6 +5,13 @@
 
 import Foundation
 
+// Wrapper to safely flush stdout in Swift concurrency
+// FileHandle.standardOutput is concurrency-safe
+@inline(__always)
+private func flushStdout() {
+    try? FileHandle.standardOutput.synchronize()
+}
+
 /// Terminal output helper for clean progress display
 enum TerminalProgress {
     // MARK: - Nerd Font Symbols
@@ -96,7 +103,7 @@ enum TerminalProgress {
     /// Print a line that can be overwritten (no newline, clears to end)
     static func printProgress(_ message: String) {
         print("\(cursorStart)\(clearLine)\(message)", terminator: "")
-        fflush(stdout)
+        flushStdout()
     }
 
     /// Finalize the current line (add newline)
@@ -318,7 +325,7 @@ enum TerminalProgress {
 
         let line = "\(cursorStart)\(clearLine)  \(colorCyan)\(spinner)\(colorReset) \(displayName)"
         print(line, terminator: "")
-        fflush(stdout)
+        flushStdout()
     }
 
     /// Show overall progress bar (line 2) with speed
@@ -337,7 +344,7 @@ enum TerminalProgress {
         // Move to line 2, print progress, move back to line 1
         let line = "\n\(clearLine)\(colorBlue)\(iconDownload)\(colorReset) [\(colorBlue)\(bar)\(colorReset)] \(pct) \(currentFile)/\(totalFiles) \(colorDim)(\(sizeInfo))\(colorReset)\(colorGreen)\(speedInfo)\(colorReset)\(cursorUp)"
         print(line, terminator: "")
-        fflush(stdout)
+        flushStdout()
     }
 
     /// Show file completion - replaces spinner line with checkmark
@@ -365,7 +372,7 @@ enum TerminalProgress {
 
         // Replace current line (spinner) with completion, stay on same line
         print("\(cursorStart)\(clearLine)  \(colorGreen)\(iconCheck)\(colorReset) \(displayName)\(typeInfo) \(colorDim)\(info)\(colorReset)")
-        fflush(stdout)
+        flushStdout()
     }
 
     /// Show file error - replaces spinner line with error
@@ -380,14 +387,14 @@ enum TerminalProgress {
 
         // Replace current line (spinner) with error
         print("\(cursorStart)\(clearLine)  \(colorRed)\(iconCross)\(colorReset) \(displayName) \(colorDim)\(error)\(colorReset)")
-        fflush(stdout)
+        flushStdout()
     }
 
     /// Finalize progress display (clear the progress bar line)
     static func finishProgressDisplay() {
         // Move to progress bar line and clear it
         print("\n\(clearLine)\(cursorUp)", terminator: "")
-        fflush(stdout)
+        flushStdout()
     }
 
     /// Show scan error (item that couldn't be scanned)

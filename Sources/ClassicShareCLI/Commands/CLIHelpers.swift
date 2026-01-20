@@ -37,7 +37,12 @@ enum TerminalHelpers {
         var oldSettings = termios()
         tcgetattr(STDIN_FILENO, &oldSettings)
         var newSettings = oldSettings
+        #if os(macOS)
         newSettings.c_lflag &= ~UInt(ECHO | ICANON)
+        #else
+        // Linux uses tcflag_t (UInt32) for c_lflag
+        newSettings.c_lflag &= ~UInt32(ECHO | ICANON)
+        #endif
         tcsetattr(STDIN_FILENO, TCSANOW, &newSettings)
         return oldSettings
     }

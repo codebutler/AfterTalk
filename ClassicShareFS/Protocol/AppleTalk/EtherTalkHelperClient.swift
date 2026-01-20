@@ -1,3 +1,10 @@
+// EtherTalkHelperClient.swift
+// ClassicShareFS
+//
+// XPC client for elevated EtherTalk access on macOS.
+// On Linux, use AFPacketDevice directly with root privileges.
+
+#if os(macOS)
 import Foundation
 import AppleTalkCore
 
@@ -189,3 +196,4 @@ private final class XPCContinuation<T: Sendable> {
         continuation.resume(throwing: error)
     }
 }
+#endif

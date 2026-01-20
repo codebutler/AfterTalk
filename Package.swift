@@ -43,6 +43,8 @@ let package = Package(
                 "Utilities",
                 "AppleTalkCore",
                 .product(name: "Logging", package: "swift-log"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
             ],
             path: "ClassicShareFS/Protocol"
         ),

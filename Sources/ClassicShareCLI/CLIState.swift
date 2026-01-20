@@ -39,7 +39,11 @@ final class CLIState: @unchecked Sendable {
             case .local:
                 return LocalAppleTalkService()
             case .xpc:
+                #if os(macOS)
                 return try EtherTalkHelperClient()
+                #else
+                throw AFPError.protocolError("XPC mode is not available on Linux. Use --mode local with root privileges.")
+                #endif
             }
         }
         let interfaceSpec = (mode == .local && receiveInterface != nil)
