@@ -1,10 +1,13 @@
 import XCTest
 @testable import ClassicShareCLI
+@testable import AppleTalkCore
 
 final class AppleTalkPacketTests: XCTestCase {
     func testNBPLookupPacketBuild() {
-        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7)
-        XCTAssertEqual(packet.first, NBPConstants.lookup)
+        let address = AppleTalkAddress(network: 0, node: 1, socket: 2)
+        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7, address: address)
+        // First byte is (function << 4) | count, so lookup (0x02) << 4 | 1 = 0x21
+        XCTAssertEqual(packet.first, (NBPConstants.lookup << 4) | 0x01)
         XCTAssertGreaterThan(packet.count, 10)
     }
 
