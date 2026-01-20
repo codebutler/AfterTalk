@@ -4,6 +4,7 @@
 // AFP command codes and command builders for AFP 2.1/2.2
 // Focused on Classic Mac OS (System 7/8/9) Personal File Sharing compatibility
 
+import BinaryParsing
 import Foundation
 import Utilities
 
@@ -546,93 +547,94 @@ extension AFPCommandBuilder {
 
     /// Parse FPGetSrvrParms response - returns list of volume names
     static func parseServerParams(data: Data) throws -> (serverTime: Date, volumes: [(name: String, hasPassword: Bool)]) {
-        var reader = DataReader(data: data)
+        try data.withParserSpan { input in
+            let serverTime = try Date(parsingAFPTimestamp: &input)
+            let volumeCount = try UInt8(parsing: &input)
 
-        let serverTime = Date(afpTimestamp: try reader.readUInt32())
-        let volumeCount = try reader.readUInt8()
+            var volumes: [(name: String, hasPassword: Bool)] = []
+            for _ in 0..<volumeCount {
+                let flags = try UInt8(parsing: &input)
+                let hasPassword = (flags & 0x01) != 0
+                let name = try String(parsingMacRomanPascal: &input)
+                volumes.append((name: name, hasPassword: hasPassword))
+            }
 
-        var volumes: [(name: String, hasPassword: Bool)] = []
-        for _ in 0..<volumeCount {
-            let flags = try reader.readUInt8()
-            let hasPassword = (flags & 0x01) != 0
-            let name = try reader.readMacRomanPascalString()
-            volumes.append((name: name, hasPassword: hasPassword))
+            return (serverTime: serverTime, volumes: volumes)
         }
-
-        return (serverTime: serverTime, volumes: volumes)
     }
 
     /// Parse FPOpenVol response - returns volume ID and parameters
     static func parseOpenVolume(data: Data, bitmap: VolumeBitmap) throws -> AFPVolumeInfo {
-        var reader = DataReader(data: data)
-        var info = AFPVolumeInfo()
+        try data.withParserSpan { input in
+            var info = AFPVolumeInfo()
 
-        // Position after bitmap for offset calculations
-        let paramsStart = 2
+            // Position after bitmap for offset calculations
+            let paramsStart = 2
 
-        let returnedBitmap = VolumeBitmap(rawValue: try reader.readUInt16())
+            let returnedBitmap = VolumeBitmap(rawValue: try UInt16(parsingBigEndian: &input))
 
-        // Read fixed fields in bit order
-        if returnedBitmap.contains(.attributes) {
-            info.attributes = AFPVolumeInfo.VolumeAttributes(rawValue: try reader.readUInt16())
-        }
-        if returnedBitmap.contains(.signature) {
-            info.signature = try reader.readUInt16()
-        }
-        if returnedBitmap.contains(.creationDate) {
-            info.creationDate = Date(afpTimestamp: try reader.readUInt32())
-        }
-        if returnedBitmap.contains(.modificationDate) {
-            info.modificationDate = Date(afpTimestamp: try reader.readUInt32())
-        }
-        if returnedBitmap.contains(.backupDate) {
-            info.backupDate = Date(afpTimestamp: try reader.readUInt32())
-        }
-        if returnedBitmap.contains(.volumeID) {
-            info.volumeID = try reader.readUInt16()
-        }
-        if returnedBitmap.contains(.bytesFree) {
-            info.freeBytes = UInt64(try reader.readUInt32())
-        }
-        if returnedBitmap.contains(.bytesTotal) {
-            info.totalBytes = UInt64(try reader.readUInt32())
-        }
-        if returnedBitmap.contains(.blockSize) {
-            info.blockSize = try reader.readUInt32()
-        }
-
-        // Variable-length field: name offset followed by actual data
-        var nameOffset: UInt16 = 0
-        if returnedBitmap.contains(.name) {
-            nameOffset = try reader.readUInt16()
-        }
-
-        // Now read the name at offset position or current position
-        if returnedBitmap.contains(.name) {
-            if nameOffset > 0 && nameOffset != 0xFFFF {
-                // Use offset relative to params start
-                try reader.seek(to: paramsStart + Int(nameOffset))
+            // Read fixed fields in bit order
+            if returnedBitmap.contains(.attributes) {
+                info.attributes = AFPVolumeInfo.VolumeAttributes(rawValue: try UInt16(parsingBigEndian: &input))
             }
-            // If offset is 0 or 0xFFFF, name is at current position (after fixed fields)
-            info.name = try reader.readMacRomanPascalString()
-        }
+            if returnedBitmap.contains(.signature) {
+                info.signature = try UInt16(parsingBigEndian: &input)
+            }
+            if returnedBitmap.contains(.creationDate) {
+                info.creationDate = try Date(parsingAFPTimestamp: &input)
+            }
+            if returnedBitmap.contains(.modificationDate) {
+                info.modificationDate = try Date(parsingAFPTimestamp: &input)
+            }
+            if returnedBitmap.contains(.backupDate) {
+                info.backupDate = try Date(parsingAFPTimestamp: &input)
+            }
+            if returnedBitmap.contains(.volumeID) {
+                info.volumeID = try UInt16(parsingBigEndian: &input)
+            }
+            if returnedBitmap.contains(.bytesFree) {
+                info.freeBytes = UInt64(try UInt32(parsingBigEndian: &input))
+            }
+            if returnedBitmap.contains(.bytesTotal) {
+                info.totalBytes = UInt64(try UInt32(parsingBigEndian: &input))
+            }
+            if returnedBitmap.contains(.blockSize) {
+                info.blockSize = try UInt32(parsingBigEndian: &input)
+            }
 
-        return info
+            // Variable-length field: name offset followed by actual data
+            var nameOffset: UInt16 = 0
+            if returnedBitmap.contains(.name) {
+                nameOffset = try UInt16(parsingBigEndian: &input)
+            }
+
+            // Now read the name at offset position or current position
+            if returnedBitmap.contains(.name) {
+                if nameOffset > 0 && nameOffset != 0xFFFF {
+                    // Use offset relative to params start - seek to that position
+                    input = try input.seeking(toAbsoluteOffset: paramsStart + Int(nameOffset))
+                }
+                // If offset is 0 or 0xFFFF, name is at current position (after fixed fields)
+                info.name = try String(parsingMacRomanPascal: &input)
+            }
+
+            return info
+        }
     }
 
     /// Parse FPOpenFork response - returns fork reference number
     static func parseOpenFork(data: Data) throws -> (forkRefNum: UInt16, forkLength: Int64) {
-        var reader = DataReader(data: data)
+        try data.withParserSpan { input in
+            let bitmap = try UInt16(parsingBigEndian: &input)
+            let forkRefNum = try UInt16(parsingBigEndian: &input)
 
-        let bitmap = try reader.readUInt16()
-        let forkRefNum = try reader.readUInt16()
+            // Data fork length if requested and available
+            var forkLength: Int64 = 0
+            if bitmap & 0x0001 != 0 && input.count >= 4 {
+                forkLength = Int64(try UInt32(parsingBigEndian: &input))
+            }
 
-        // Data fork length if requested and available
-        var forkLength: Int64 = 0
-        if bitmap & 0x0001 != 0 && reader.remaining >= 4 {
-            forkLength = Int64(try reader.readUInt32())
+            return (forkRefNum: forkRefNum, forkLength: forkLength)
         }
-
-        return (forkRefNum: forkRefNum, forkLength: forkLength)
     }
 }

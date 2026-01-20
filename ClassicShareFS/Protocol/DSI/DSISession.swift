@@ -112,25 +112,29 @@ actor DSISession {
 
         let response = try await sendCommand(.openSession, payload: options)
 
-        // Parse response options
-        var reader = DataReader(data: response.payload)
-        while !reader.isAtEnd {
-            guard let optionType = try? reader.readUInt8(),
-                  let optionLength = try? reader.readUInt8() else {
-                break
-            }
+        // Parse response options using BinaryParsing
+        try response.payload.withParserSpan { input in
+            while !input.isEmpty {
+                guard let optionType = try? UInt8(parsing: &input),
+                      let optionLength = try? UInt8(parsing: &input) else {
+                    break
+                }
 
-            switch optionType {
-            case 0x01:  // Attention Quantum
-                if optionLength == 4 {
-                    serverAttentionQuantum = (try? reader.readUInt32()) ?? 1024
+                switch optionType {
+                case 0x01:  // Attention Quantum
+                    if optionLength == 4 {
+                        serverAttentionQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 1024
+                    }
+                case 0x02:  // Server Session ID (AFP 3.1+)
+                    if optionLength == 4 {
+                        serverSessionID = (try? UInt32(parsingBigEndian: &input)) ?? 0
+                    }
+                default:
+                    // Skip unknown options
+                    if input.count >= Int(optionLength) {
+                        _ = try? Data(parsing: &input, byteCount: Int(optionLength))
+                    }
                 }
-            case 0x02:  // Server Session ID (AFP 3.1+)
-                if optionLength == 4 {
-                    serverSessionID = (try? reader.readUInt32()) ?? 0
-                }
-            default:
-                try? reader.skip(Int(optionLength))
             }
         }
 
