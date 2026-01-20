@@ -338,6 +338,10 @@ enum ErrorHelpers {
             case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM, .authenticationFailed:
                 // These are unrecoverable - session is broken
                 return false
+
+            case .readOnlyMode:
+                // User tried a write operation in read-only mode - recoverable
+                return true
             }
         }
 

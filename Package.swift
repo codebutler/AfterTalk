@@ -5,6 +5,9 @@ import PackageDescription
 
 let package = Package(
     name: "ClassicShare",
+    platforms: [
+        .macOS(.v13),
+    ],
     products: [
         // AFP Protocol Library - can be used standalone
         .library(
