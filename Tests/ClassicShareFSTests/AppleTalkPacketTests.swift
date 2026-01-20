@@ -1,26 +1,34 @@
 import XCTest
 @testable import ClassicShareCLI
+@testable import AppleTalkCore
 
 final class AppleTalkPacketTests: XCTestCase {
     func testNBPLookupPacketBuild() {
-        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7)
-        XCTAssertEqual(packet.first, NBPConstants.lookup)
+        let address = AppleTalkAddress(network: 0, node: 1, socket: 2)
+        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7, address: address)
+        // First byte is (function << 4) | count, so lookup (0x02) << 4 | 1 = 0x21
+        XCTAssertEqual(packet.first, (NBPConstants.lookup << 4) | 0x01)
         XCTAssertGreaterThan(packet.count, 10)
     }
 
     func testNBPLookupReplyParse() {
         var data = Data()
-        data.append(NBPConstants.lookupReply)
-        data.append(1)
-        data.append(0x01)
-        data.append(contentsOf: [0x00, 0x10])
-        data.append(0x22)
-        data.append(0x04)
-        data.append(0x00)
+        // First byte is (function << 4) | count
+        // lookupReply (0x03) << 4 | 1 tuple = 0x31
+        data.append((NBPConstants.lookupReply << 4) | 0x01)
+        data.append(0x01)  // NBP ID
+        // Tuple: network (2 bytes), node (1), socket (1), enumerator (1)
+        data.append(contentsOf: [0x00, 0x10])  // network = 16
+        data.append(0x22)  // node = 34
+        data.append(0x04)  // socket = 4
+        data.append(0x00)  // enumerator
+        // Object name (Pascal string)
         data.append(4)
         data.append(contentsOf: Array("Test".utf8))
+        // Type name (Pascal string)
         data.append(9)
         data.append(contentsOf: Array("AFPServer".utf8))
+        // Zone name (Pascal string)
         data.append(1)
         data.append(UInt8(ascii: "*"))
 
