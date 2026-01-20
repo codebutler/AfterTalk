@@ -10,7 +10,7 @@ struct WebDAVPath {
     /// The original raw path as received
     let raw: String
 
-    /// Path components (excluding base path prefix)
+    /// Path components
     let components: [String]
 
     /// Whether this path refers to an AppleDouble sidecar file (._filename)
@@ -22,18 +22,11 @@ struct WebDAVPath {
     /// For AppleDouble files, the real filename this sidecar is for
     let appleDoubleTarget: String?
 
-    init(_ path: String, basePath: String) {
+    init(_ path: String) {
         self.raw = path
 
-        // Strip base path prefix
-        var normalized = path
-        let cleanBasePath = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
-        if normalized.hasPrefix(cleanBasePath) {
-            normalized = String(normalized.dropFirst(cleanBasePath.count))
-        }
-
         // Strip leading/trailing slashes
-        normalized = normalized.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
         self.components = normalized.isEmpty ? [] : normalized.split(separator: "/").map(String.init)
 

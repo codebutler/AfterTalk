@@ -63,8 +63,10 @@ final class AFPTypesTests: XCTestCase {
     }
 
     func testAFPVersionRawValues() {
-        XCTAssertEqual(AFPVersion.afp21.rawValue, "AFP2.1")
-        XCTAssertEqual(AFPVersion.afp22.rawValue, "AFP2.2")
+        // AFP 2.x uses "AFPVersion X.X" format (Classic Mac OS)
+        // AFP 3.x uses "AFPX.X" format (Mac OS X)
+        XCTAssertEqual(AFPVersion.afp21.rawValue, "AFPVersion 2.1")
+        XCTAssertEqual(AFPVersion.afp22.rawValue, "AFPVersion 2.2")
         XCTAssertEqual(AFPVersion.afp30.rawValue, "AFP3.0")
         XCTAssertEqual(AFPVersion.afp31.rawValue, "AFP3.1")
         XCTAssertEqual(AFPVersion.afp32.rawValue, "AFP3.2")
@@ -324,9 +326,11 @@ final class AFPTypesTests: XCTestCase {
         var data = Data()
 
         // Offset table (all offsets are from start of data)
+        // AFP 2.x version strings are longer: "AFPVersion 2.1" = 13 chars each
+        // Versions section: count(1) + len(1) + 13 + len(1) + 13 = 29 bytes
         let machineTypeOffset: UInt16 = 20   // Machine type at offset 20
         let afpVersionsOffset: UInt16 = 30   // AFP versions at offset 30
-        let uamOffset: UInt16 = 50           // UAMs at offset 50
+        let uamOffset: UInt16 = 70           // UAMs at offset 70 (after version strings)
         let volumeIconOffset: UInt16 = 0     // No volume icon
 
         data.append(contentsOf: machineTypeOffset.bigEndianBytes)
@@ -357,14 +361,15 @@ final class AFPTypesTests: XCTestCase {
         }
 
         // AFP versions: count + Pascal strings
+        // Note: AFP 2.x uses "AFPVersion X.X" format (14 characters each)
         data.append(0x02)  // 2 versions
-        data.append(0x06)
-        data.append(contentsOf: "AFP2.1".data(using: .macOSRoman)!)
-        data.append(0x06)
-        data.append(contentsOf: "AFP2.2".data(using: .macOSRoman)!)
+        data.append(0x0E)  // "AFPVersion 2.1" is 14 characters
+        data.append(contentsOf: "AFPVersion 2.1".data(using: .macOSRoman)!)
+        data.append(0x0E)  // "AFPVersion 2.2" is 14 characters
+        data.append(contentsOf: "AFPVersion 2.2".data(using: .macOSRoman)!)
 
-        // Pad to offset 50 for UAMs
-        while data.count < 50 {
+        // Pad to offset 70 for UAMs
+        while data.count < 70 {
             data.append(0x00)
         }
 
@@ -378,8 +383,8 @@ final class AFPTypesTests: XCTestCase {
         XCTAssertEqual(serverInfo.serverName, "Test")
         XCTAssertEqual(serverInfo.machineType, "Mac")
         XCTAssertEqual(serverInfo.afpVersions.count, 2)
-        XCTAssertTrue(serverInfo.afpVersions.contains("AFP2.1"))
-        XCTAssertTrue(serverInfo.afpVersions.contains("AFP2.2"))
+        XCTAssertTrue(serverInfo.afpVersions.contains("AFPVersion 2.1"))
+        XCTAssertTrue(serverInfo.afpVersions.contains("AFPVersion 2.2"))
         XCTAssertEqual(serverInfo.uamList.count, 1)
         XCTAssertTrue(serverInfo.uamList.contains("No User Authent"))
         XCTAssertNil(serverInfo.serverSignature)
@@ -388,15 +393,16 @@ final class AFPTypesTests: XCTestCase {
 
     func testAFPServerInfoBestVersion() throws {
         // Test that bestSupportedVersion picks newest available
-        var data = createMinimalServerInfoData(versions: ["AFP2.2", "AFP2.1"])
+        // Note: AFP 2.x uses "AFPVersion X.X" format, AFP 3.x uses "AFPX.X"
+        var data = createMinimalServerInfoData(versions: ["AFPVersion 2.2", "AFPVersion 2.1"])
         var serverInfo = try AFPServerInfo(data: data)
         XCTAssertEqual(serverInfo.bestSupportedVersion, .afp22)
 
-        data = createMinimalServerInfoData(versions: ["AFP2.1"])
+        data = createMinimalServerInfoData(versions: ["AFPVersion 2.1"])
         serverInfo = try AFPServerInfo(data: data)
         XCTAssertEqual(serverInfo.bestSupportedVersion, .afp21)
 
-        data = createMinimalServerInfoData(versions: ["AFP3.0", "AFP2.2", "AFP2.1"])
+        data = createMinimalServerInfoData(versions: ["AFP3.0", "AFPVersion 2.2", "AFPVersion 2.1"])
         serverInfo = try AFPServerInfo(data: data)
         XCTAssertEqual(serverInfo.bestSupportedVersion, .afp30)
     }
@@ -405,9 +411,10 @@ final class AFPTypesTests: XCTestCase {
         var data = Data()
 
         // Offsets
+        // "AFPVersion 2.2" is 14 chars, so versions section = count(1) + len(1) + 14 = 16 bytes
         data.append(contentsOf: UInt16(40).bigEndianBytes)  // machineType
         data.append(contentsOf: UInt16(50).bigEndianBytes)  // afpVersions
-        data.append(contentsOf: UInt16(60).bigEndianBytes)  // uam
+        data.append(contentsOf: UInt16(70).bigEndianBytes)  // uam (after version string ends at 66)
         data.append(contentsOf: UInt16(0).bigEndianBytes)   // volumeIcon
 
         // Flags with supportsServerSignature
@@ -441,11 +448,11 @@ final class AFPTypesTests: XCTestCase {
 
         // AFP versions
         data.append(0x01)
-        data.append(0x06)
-        data.append(contentsOf: "AFP2.2".data(using: .macOSRoman)!)
+        data.append(0x0E)  // "AFPVersion 2.2" is 14 characters
+        data.append(contentsOf: "AFPVersion 2.2".data(using: .macOSRoman)!)
 
-        // Pad to offset 60
-        while data.count < 60 {
+        // Pad to offset 70
+        while data.count < 70 {
             data.append(0x00)
         }
 

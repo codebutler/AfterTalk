@@ -1,3 +1,4 @@
+import BinaryParsing
 import Foundation
 import Utilities
 import AppleTalkCore
@@ -252,62 +253,67 @@ enum NBPParser {
     }
 
     static func parseLookupReply(_ data: Data) -> [NBPTuple] {
-        var reader = DataReader(data: data)
-        guard let control = try? reader.readUInt8() else {
-            return []
-        }
-        let function = control >> 4
-        let count = control & 0x0F
-        guard function == NBPConstants.lookupReply,
-              let _ = try? reader.readUInt8() else {
-            return []
-        }
+        do {
+            return try data.withParserSpan { input in
+                let control = try UInt8(parsing: &input)
+                let function = control >> 4
+                let count = control & 0x0F
+                guard function == NBPConstants.lookupReply else {
+                    return []
+                }
+                _ = try UInt8(parsing: &input)  // ID
 
-        var tuples: [NBPTuple] = []
-        for _ in 0..<count {
-            guard let network = try? reader.readUInt16(),
-                  let node = try? reader.readUInt8(),
-                  let socket = try? reader.readUInt8(),
-                  let _ = try? reader.readUInt8(),
-                  let object = try? reader.readMacRomanPascalString(),
-                  let type = try? reader.readMacRomanPascalString(),
-                  let zone = try? reader.readMacRomanPascalString() else {
-                break
+                var tuples: [NBPTuple] = []
+                for _ in 0..<count {
+                    let network = try UInt16(parsingBigEndian: &input)
+                    let node = try UInt8(parsing: &input)
+                    let socket = try UInt8(parsing: &input)
+                    _ = try UInt8(parsing: &input)  // Enumerator
+                    let object = try String(parsingMacRomanPascal: &input)
+                    let type = try String(parsingMacRomanPascal: &input)
+                    let zone = try String(parsingMacRomanPascal: &input)
+                    tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
+                }
+                return tuples
             }
-            tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
+        } catch {
+            return []
         }
-        return tuples
     }
 
     /// Parse NBP lookup request (LkUp or BrRq)
     /// Used by server to understand what clients are searching for
     static func parseLookupRequest(_ data: Data) -> LookupRequest? {
-        var reader = DataReader(data: data)
-        guard let control = try? reader.readUInt8() else {
+        do {
+            return try data.withParserSpan { input in
+                let control = try UInt8(parsing: &input)
+                let function = control >> 4
+
+                // Accept LkUp (2) or BrRq (1) - both are lookup requests
+                guard function == NBPConstants.lookup || function == 0x01 else {
+                    return nil
+                }
+
+                let id = try UInt8(parsing: &input)
+                let network = try UInt16(parsingBigEndian: &input)
+                let node = try UInt8(parsing: &input)
+                let socket = try UInt8(parsing: &input)
+                _ = try UInt8(parsing: &input)  // Enumerator (ignored in requests)
+                let object = try String(parsingMacRomanPascal: &input)
+                let type = try String(parsingMacRomanPascal: &input)
+                let zone = try String(parsingMacRomanPascal: &input)
+
+                return LookupRequest(
+                    id: id,
+                    object: object,
+                    type: type,
+                    zone: zone,
+                    requestorAddress: AppleTalkAddress(network: network, node: node, socket: socket)
+                )
+            }
+        } catch {
             return nil
         }
-        let function = control >> 4
-
-        // Accept LkUp (2) or BrRq (1) - both are lookup requests
-        guard function == NBPConstants.lookup || function == 0x01,
-              let id = try? reader.readUInt8(),
-              let network = try? reader.readUInt16(),
-              let node = try? reader.readUInt8(),
-              let socket = try? reader.readUInt8(),
-              let _ = try? reader.readUInt8(),  // Enumerator (ignored in requests)
-              let object = try? reader.readMacRomanPascalString(),
-              let type = try? reader.readMacRomanPascalString(),
-              let zone = try? reader.readMacRomanPascalString() else {
-            return nil
-        }
-
-        return LookupRequest(
-            id: id,
-            object: object,
-            type: type,
-            zone: zone,
-            requestorAddress: AppleTalkAddress(network: network, node: node, socket: socket)
-        )
     }
 }
 

@@ -311,24 +311,9 @@ public actor AppleTalkPacketDispatcher {
     }
 
     private func parseATPHeader(_ datagram: AppleTalkDatagram) -> ATPHeader? {
-        guard datagram.protocolType == ATPConstants.protocolType,
-              datagram.payload.count >= ATPConstants.headerSize else {
+        guard datagram.protocolType == ATPConstants.protocolType else {
             return nil
         }
-
-        let data = datagram.payload
-        let control = data[0]
-        let bitmapOrSeq = data[1]
-        let tid = UInt16(data[2]) << 8 | UInt16(data[3])
-        let userBytes = UInt32(data[4]) << 24 | UInt32(data[5]) << 16 | UInt32(data[6]) << 8 | UInt32(data[7])
-        let payload = data.subdata(in: 8..<data.count)
-
-        return ATPHeader(
-            control: control,
-            bitmapOrSeq: bitmapOrSeq,
-            transactionID: tid,
-            userBytes: userBytes,
-            payload: payload
-        )
+        return ATPHeader(data: datagram.payload)
     }
 }

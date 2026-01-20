@@ -2,10 +2,26 @@
 // ClassicShareFS
 //
 // Binary data reading helpers for parsing AFP/DSI protocol data
+//
+// DEPRECATED: Use BinaryParsing (swift-binary-parsing) instead.
+// This struct is kept for backward compatibility but should not be used in new code.
+// BinaryParsing provides safer, more efficient parsing with better error handling.
+//
+// Migration guide:
+//   DataReader                         ->  ParserSpan equivalent
+//   reader.readUInt8()                 ->  try UInt8(parsing: &input)
+//   reader.readUInt16()                ->  try UInt16(parsingBigEndian: &input)
+//   reader.readUInt32()                ->  try UInt32(parsingBigEndian: &input)
+//   reader.readMacRomanPascalString()  ->  try String(parsingMacRomanPascal: &input)
+//   reader.skip(n)                     ->  _ = try Data(parsing: &input, byteCount: n)
+//   reader.seek(to:)                   ->  input = try input.seeking(toAbsoluteOffset:)
 
 import Foundation
 
 /// A helper struct for reading binary data with automatic offset tracking
+///
+/// - Note: This struct is deprecated. Use `BinaryParsing` (swift-binary-parsing) instead.
+@available(*, deprecated, message: "Use BinaryParsing (swift-binary-parsing) instead for safer, more efficient parsing")
 public struct DataReader {
     private let data: Data
     public private(set) var offset: Int = 0

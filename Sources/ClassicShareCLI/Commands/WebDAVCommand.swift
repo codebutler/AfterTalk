@@ -52,9 +52,6 @@ struct WebDAVCommand: AsyncParsableCommand {
         var afpVolume: String
 
         // WebDAV server options
-        @Option(name: .long, help: "WebDAV URL path (e.g., /Mac7)")
-        var path: String = "/"
-
         @Option(name: [.customShort("p"), .long], help: "WebDAV server port")
         var port: UInt16 = 8080
 
@@ -103,11 +100,9 @@ struct WebDAVCommand: AsyncParsableCommand {
             }
 
             // Create WebDAV backend (connection deferred until first authenticated request)
-            let basePath = path.hasPrefix("/") ? path : "/\(path)"
             let backend = AFPWebDAVBackend(
                 client: afpClient,
                 volumeName: afpVolume,
-                basePath: basePath,
                 readOnly: readOnly
             )
 
@@ -119,7 +114,7 @@ struct WebDAVCommand: AsyncParsableCommand {
             await webdavServer.setBackend(backend)
 
             logger.info("Starting WebDAV server (AFP: \(afpHost), volume: \(afpVolume)\(readOnly ? ", read-only" : ""))...")
-            logger.info("Connect with: http://<user>:<pass>@localhost:\(port)\(basePath)")
+            logger.info("Connect with: http://<user>:<pass>@localhost:\(port)/")
             logger.info("AFP credentials are passed via HTTP Basic Auth")
 
             // Register local-only mDNS service if --finder flag is set
