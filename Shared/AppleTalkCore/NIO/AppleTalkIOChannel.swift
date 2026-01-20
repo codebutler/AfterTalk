@@ -246,7 +246,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
             if let local = localAddress {
                 if targetProto.count >= 3 {
                     if targetNet == local.network && targetNode == local.node {
-                        logger.info("AARP request for OUR address - sending response!")
+                        logger.debug("AARP request for OUR address - sending response!")
                         sendAARPResponse(to: aarp.sourceMac.bytes, targetProto: sourceProto)
                     } else {
                         logger.trace("AARP request not for us (target: \(targetNet).\(targetNode), we are: \(local.network).\(local.node))")
