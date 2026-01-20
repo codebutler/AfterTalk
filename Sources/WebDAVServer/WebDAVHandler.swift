@@ -149,6 +149,14 @@ actor WebDAVHandler {
         let path = decodePath(request.uri)
         logger.info("\(request.method.rawValue) \(path)")
 
+        // Early filter for macOS metadata files that will never exist on Classic Mac.
+        // Finder probes for these on every volume, but System 7/8/9 predates all of them.
+        // Returning 404 immediately avoids hitting the slow AppleTalk/AFP stack.
+        if isMacOSMetadataPath(path) {
+            logger.debug("Filtered macOS metadata: \(path)")
+            return .notFound()
+        }
+
         // Extract and validate HTTP Basic Auth credentials
         guard let credentials = extractBasicAuth(from: request) else {
             return .unauthorized(realm: "ClassicShare AFP")
@@ -559,6 +567,67 @@ actor WebDAVHandler {
     }
 
     // MARK: - Helpers
+
+    /// Check if a path is a macOS-specific metadata file that won't exist on Classic Mac.
+    ///
+    /// Finder probes for these files on every mounted volume to check for macOS features:
+    /// - `.DS_Store`: Folder view settings (icon positions, view type, window size)
+    /// - `._*` at root: AppleDouble files for volumes (invalid - volumes don't have resource forks)
+    /// - `.Spotlight-V100`: Spotlight search index database
+    /// - `.metadata_*`: Sentinel files that control Spotlight indexing behavior
+    /// - `.ql_*`: Quick Look thumbnail/cache control files
+    /// - `.Trashes`, `.fseventsd`, `.TemporaryItems`: Volume-level system folders
+    /// - `.hidden`, `.VolumeIcon.icns`: Volume appearance controls
+    ///
+    /// Classic Mac (System 7/8/9) predates all of these, so they will never exist.
+    /// Filtering them here avoids slow AppleTalk/AFP round-trips for guaranteed 404s.
+    private func isMacOSMetadataPath(_ path: String) -> Bool {
+        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let filename = components.last else { return false }
+
+        // macOS system files that never exist on Classic Mac
+        let macOSSystemFiles: Set<String> = [
+            // Finder metadata
+            ".DS_Store",
+            ".hidden",
+            ".VolumeIcon.icns",
+            ".com.apple.timemachine.donotpresent",
+
+            // Spotlight indexing
+            ".Spotlight-V100",
+            ".metadata_never_index",
+            ".metadata_never_index_unless_rootfs",
+            ".metadata_direct_scope_only",
+
+            // Quick Look
+            ".ql_disablethumbnails",
+            ".ql_disablecache",
+
+            // Volume-level system folders
+            ".Trashes",
+            ".fseventsd",
+            ".TemporaryItems",
+        ]
+
+        if macOSSystemFiles.contains(filename) {
+            return true
+        }
+
+        // AppleDouble files at root level (e.g., /._Mac7) are invalid.
+        // AppleDouble is for files within volumes, not for volumes themselves.
+        // Finder checks these when listing the root, but they can never exist.
+        if components.count == 1 && filename.hasPrefix("._") {
+            return true
+        }
+
+        // "Contents" subdirectory checks - Finder probes for macOS app bundles.
+        // Classic Mac apps don't use the Contents/MacOS/Info.plist structure.
+        if filename == "Contents" && components.count >= 2 {
+            return true
+        }
+
+        return false
+    }
 
     private struct BasicAuthCredentials {
         let username: String
