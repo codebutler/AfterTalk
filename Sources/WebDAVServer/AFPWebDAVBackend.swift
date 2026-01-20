@@ -62,16 +62,20 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     private var volumeID: UInt16 = 0
     private var isConnected = false
 
+    /// Read-only mode: when true, write operations return forbidden
+    private let readOnly: Bool
+
     // Limit concurrent AFP operations (Classic Mac servers can't handle many)
     private let semaphore = ConcurrencySemaphore(maxConcurrent: 2)
 
     // Cache directory paths to their node IDs to avoid repeated lookups
     private var dirIDCache: [String: UInt32] = [:]
 
-    public init(client: AFPClient, volumeName: String, basePath: String) {
+    public init(client: AFPClient, volumeName: String, basePath: String, readOnly: Bool = false) {
         self.client = client
         self.volumeName = volumeName
         self.basePath = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
+        self.readOnly = readOnly
     }
 
     /// Connect to the AFP server and open the volume
@@ -84,9 +88,13 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             try await client.loginGuest()
         }
 
+        if readOnly {
+            await client.setReadOnly(true)
+        }
+
         volumeID = try await client.openVolume(name: volumeName)
         isConnected = true
-        logger.info("Connected to AFP volume '\(volumeName)' (ID: \(volumeID))")
+        logger.info("Connected to AFP volume '\(volumeName)' (ID: \(volumeID))\(readOnly ? " [read-only]" : "")")
     }
 
     // MARK: - WebDAVBackend Protocol
@@ -171,7 +179,9 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func writeFile(path: String, data: Data) async throws -> Bool {
-        try await semaphore.withLock { [self] in
+        guard !readOnly else { throw WebDAVError.forbidden }
+
+        return try await semaphore.withLock { [self] in
             let p = WebDAVPath(path, basePath: basePath)
 
             // Handle AppleDouble write (._filename)
@@ -221,6 +231,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func delete(path: String) async throws {
+        guard !readOnly else { throw WebDAVError.forbidden }
+
         try await semaphore.withLock { [self] in
             let p = WebDAVPath(path, basePath: basePath)
             let afpPath = p.afpPath
@@ -230,6 +242,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func createDirectory(path: String) async throws {
+        guard !readOnly else { throw WebDAVError.forbidden }
+
         try await semaphore.withLock { [self] in
             let p = WebDAVPath(path, basePath: basePath)
             let afpPath = p.afpPath
@@ -239,6 +253,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func copy(from: String, to: String, overwrite: Bool) async throws -> Bool {
+        guard !readOnly else { throw WebDAVError.forbidden }
+
         // AFP doesn't have a native copy operation
         // We need to read the file and write it to the new location
         let data = try await readFile(path: from)
@@ -246,6 +262,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func move(from: String, to: String, overwrite: Bool) async throws -> Bool {
+        guard !readOnly else { throw WebDAVError.forbidden }
+
         let fromPath = WebDAVPath(from, basePath: basePath)
         let toPath = WebDAVPath(to, basePath: basePath)
 

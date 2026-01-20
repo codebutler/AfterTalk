@@ -16,40 +16,48 @@ final class CLIState: @unchecked Sendable {
     private var currentDirectoryID: UInt32 = 2  // Root directory
     private var pathComponents: [String] = []
 
+    /// Whether the session is in read-only mode
+    let readOnly: Bool
+
     // Cache for tab completion
     private var cachedContents: [AFPFileInfo] = []
     private var cacheDirectoryID: UInt32 = 0
 
-    init(host: String, port: UInt16) {
+    init(host: String, port: UInt16, readOnly: Bool = false) {
         self.client = AFPClient(host: host, port: port)
+        self.readOnly = readOnly
     }
 
-    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8) {
+    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, readOnly: Bool = false) {
         self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+        self.readOnly = readOnly
     }
 
-    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, mode: AppleTalkMode, receiveInterface: String?) {
+    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, mode: AppleTalkMode, receiveInterface: String?, readOnly: Bool = false) {
         let factory: @Sendable () throws -> AppleTalkDatagramIO = {
             switch mode {
             case .local:
                 return LocalAppleTalkService()
             case .xpc:
-                return try EtherTalkHelperClient()
+                return try createCLIXPCHelperClient()
             }
         }
         let interfaceSpec = (mode == .local && receiveInterface != nil)
             ? "\(appleTalkInterface),\(receiveInterface!)"
             : appleTalkInterface
         self.client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: factory)
+        self.readOnly = readOnly
     }
 
     init(
         appleTalkInterface: String,
         serverSLS: AppleTalkAddress,
         localNode: UInt8,
-        ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO
+        ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO,
+        readOnly: Bool = false
     ) {
         self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
+        self.readOnly = readOnly
     }
 
     var serverName: String {
@@ -67,6 +75,9 @@ final class CLIState: @unchecked Sendable {
 
     func connect() async throws {
         try await client.connect()
+        if readOnly {
+            await client.setReadOnly(true)
+        }
     }
 
     func disconnect() async {

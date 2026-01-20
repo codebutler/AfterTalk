@@ -4,6 +4,7 @@
 // Terminal and command helpers for the AFP CLI
 
 import ArgumentParser
+import AppleTalkCore
 import Foundation
 import Logging
 import AFPProtocol
@@ -37,7 +38,7 @@ enum TerminalHelpers {
         var oldSettings = termios()
         tcgetattr(STDIN_FILENO, &oldSettings)
         var newSettings = oldSettings
-        newSettings.c_lflag &= ~UInt(ECHO | ICANON)
+        PlatformFactory.disableTerminalEcho(&newSettings)
         tcsetattr(STDIN_FILENO, TCSANOW, &newSettings)
         return oldSettings
     }
@@ -337,6 +338,10 @@ enum ErrorHelpers {
             case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM, .authenticationFailed:
                 // These are unrecoverable - session is broken
                 return false
+
+            case .readOnlyMode:
+                // User tried a write operation in read-only mode - recoverable
+                return true
             }
         }
 

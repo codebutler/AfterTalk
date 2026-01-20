@@ -12,7 +12,7 @@ import Logging
 public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable {
     private let logger = Logger(label: "com.classicshare.ioadapter")
     private var channel: AppleTalkIOChannel?
-    private var device: BPFDevice?
+    private var device: (any RawEthernetIO)?
     private var readBuffer: [AppleTalkDatagram] = []
     private let bufferLock = NIOLock()
     private var readTask: Task<Void, Never>?
@@ -21,28 +21,28 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
     public init() {}
 
     public func open(interface: String, promiscuous: Bool) async throws {
-        logger.info("AppleTalkIOAdapter opening on \(interface)")
+        logger.debug("AppleTalkIOAdapter opening on \(interface)")
 
-        // Create BPF device
-        let bpf = try BPFDevice(
-            interfaceName: interface,
+        // Create raw Ethernet device via factory
+        let rawDevice = try PlatformFactory.createRawEthernetDevice(
+            interface: interface,
             promiscuous: promiscuous,
             enableSNAPFilter: true
         )
-        device = bpf
-        logger.info("BPF device opened, fd=\(bpf.fileDescriptor)")
+        device = rawDevice
+        logger.debug("Raw Ethernet device opened, fd=\(rawDevice.fileDescriptor)")
 
         // Get our MAC address
-        let sourceMac = try getMacAddress(for: interface)
-        logger.info("Source MAC: \(sourceMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
+        let sourceMac = try PlatformFactory.macAddress(for: interface)
+        logger.debug("Source MAC: \(sourceMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
 
         // Create the channel
-        let chan = AppleTalkIOChannel(device: bpf, sourceMac: sourceMac)
+        let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)
         channel = chan
 
         // Start the channel first
         chan.start()
-        logger.info("AppleTalkIOChannel started")
+        logger.debug("AppleTalkIOChannel started")
 
         // Start reading into buffer
         readTask = Task { [weak self] in
@@ -65,7 +65,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
                     self.readBuffer.append(datagram)
                 }
             }
-            self?.logger.info("Adapter read task ended after \(packetCount) packets")
+            self?.logger.debug("Adapter read task ended after \(packetCount) packets")
         }
     }
 
@@ -140,40 +140,5 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
             }
             return readBuffer.removeFirst()
         }
-    }
-
-    // MARK: - Private
-
-    private func getMacAddress(for interface: String) throws -> [UInt8] {
-        var ifaddrs: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddrs) == 0, let first = ifaddrs else {
-            throw NSError(domain: "AppleTalkCore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to get interfaces"])
-        }
-        defer { freeifaddrs(ifaddrs) }
-
-        var current: UnsafeMutablePointer<ifaddrs>? = first
-        while let addr = current {
-            let name = String(cString: addr.pointee.ifa_name)
-            if name == interface,
-               addr.pointee.ifa_addr.pointee.sa_family == UInt8(AF_LINK) {
-                let linkData = unsafeBitCast(addr.pointee.ifa_addr, to: UnsafeMutablePointer<sockaddr_dl>.self)
-                let sdl = linkData.pointee
-                let macLength = Int(sdl.sdl_alen)
-                if macLength >= 6 {
-                    var mac = [UInt8](repeating: 0, count: 6)
-                    withUnsafePointer(to: sdl.sdl_data) { dataPtr in
-                        dataPtr.withMemoryRebound(to: CChar.self, capacity: Int(sdl.sdl_nlen + sdl.sdl_alen)) { ptr in
-                            for i in 0..<6 {
-                                mac[i] = UInt8(bitPattern: ptr[Int(sdl.sdl_nlen) + i])
-                            }
-                        }
-                    }
-                    return mac
-                }
-            }
-            current = addr.pointee.ifa_next
-        }
-
-        throw NSError(domain: "AppleTalkCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "MAC address not found for \(interface)"])
     }
 }

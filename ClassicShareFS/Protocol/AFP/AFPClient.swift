@@ -21,6 +21,9 @@ public actor AFPClient {
     private var negotiatedVersionString: String = "AFP2.2"  // Exact string server advertised
     private var serverInfo: AFPServerInfo?
 
+    /// Read-only mode: when true, write operations throw AFPError.readOnlyMode
+    public private(set) var readOnly: Bool = false
+
     // Volume tracking
     private var openVolumes: [UInt16: AFPVolumeInfo] = [:]
 
@@ -121,6 +124,14 @@ public actor AFPClient {
 
         // DSI disconnect will send close session packet (fire-and-forget)
         await transport.disconnect()
+    }
+
+    /// Set read-only mode (blocks write operations)
+    public func setReadOnly(_ value: Bool) {
+        readOnly = value
+        if value {
+            logger.info("Read-only mode enabled")
+        }
     }
 
     // MARK: - Server Info
@@ -550,6 +561,8 @@ public actor AFPClient {
         path: String,
         finderInfo: FinderInfo
     ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
         let cmd = AFPCommandBuilder.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -568,6 +581,8 @@ public actor AFPClient {
         directoryID: UInt32,
         name: String
     ) async throws -> UInt32 {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
         let cmd = AFPCommandBuilder.createDirectory(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -591,6 +606,8 @@ public actor AFPClient {
         directoryID: UInt32,
         name: String
     ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
         let cmd = AFPCommandBuilder.createFile(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -608,6 +625,8 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
         let cmd = AFPCommandBuilder.delete(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -625,6 +644,8 @@ public actor AFPClient {
         oldPath: String,
         newName: String
     ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
         let cmd = AFPCommandBuilder.rename(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -646,6 +667,11 @@ public actor AFPClient {
         resourceFork: Bool = false,
         accessMode: ForkAccessMode = .readOnly
     ) async throws -> UInt16 {
+        // Block write access in read-only mode
+        if readOnly && accessMode != .readOnly && accessMode != .read {
+            throw AFPError.readOnlyMode
+        }
+
         let cmd = AFPCommandBuilder.openFork(
             volumeID: volumeID,
             directoryID: directoryID,
@@ -704,6 +730,7 @@ public actor AFPClient {
 
     /// Write data to an open fork
     public func write(forkRefNum: UInt16, offset: Int32, data: Data) async throws -> Int32 {
+        guard !readOnly else { throw AFPError.readOnlyMode }
         guard !data.isEmpty else { return offset }
 
         let cmd = AFPCommandBuilder.write(
