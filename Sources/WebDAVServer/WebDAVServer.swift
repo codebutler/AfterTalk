@@ -111,6 +111,7 @@ public enum WebDAVError: Error {
     case locked
     case badRequest
     case forbidden
+    case unauthorized
     case internalError(String)
 }
 

@@ -48,12 +48,6 @@ struct WebDAVCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk")
         var localNode: UInt8 = 1
 
-        @Option(name: [.customShort("u"), .long], help: "AFP username")
-        var afpUser: String?
-
-        @Option(name: [.customShort("P"), .long], help: "AFP password")
-        var afpPass: String?
-
         @Option(name: .long, help: "AFP volume name to export")
         var afpVolume: String
 
@@ -105,7 +99,7 @@ struct WebDAVCommand: AsyncParsableCommand {
                 afpClient = AFPClient(host: afpHost, port: afpPort)
             }
 
-            // Create WebDAV backend
+            // Create WebDAV backend (connection deferred until first authenticated request)
             let basePath = path.hasPrefix("/") ? path : "/\(path)"
             let backend = AFPWebDAVBackend(
                 client: afpClient,
@@ -114,10 +108,6 @@ struct WebDAVCommand: AsyncParsableCommand {
                 readOnly: readOnly
             )
 
-            logger.info("Connecting to AFP server \(afpHost)...")
-            try await backend.connect(username: afpUser, password: afpPass)
-            logger.info("Connected to AFP volume '\(afpVolume)'\(readOnly ? " (read-only)" : "")")
-
             // Create and configure WebDAV server
             var config = WebDAVServerConfig()
             config.port = port
@@ -125,8 +115,9 @@ struct WebDAVCommand: AsyncParsableCommand {
             let webdavServer = WebDAVServer(config: config)
             await webdavServer.setBackend(backend)
 
-            logger.info("Starting WebDAV server...")
-            logger.info("Connect with: http://localhost:\(port)\(basePath)")
+            logger.info("Starting WebDAV server (AFP: \(afpHost), volume: \(afpVolume)\(readOnly ? ", read-only" : ""))...")
+            logger.info("Connect with: http://<user>:<pass>@localhost:\(port)\(basePath)")
+            logger.info("AFP credentials are passed via HTTP Basic Auth")
 
             do {
                 try await webdavServer.run()

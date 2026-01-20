@@ -71,11 +71,20 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     // Cache directory paths to their node IDs to avoid repeated lookups
     private var dirIDCache: [String: UInt32] = [:]
 
+    // Credentials used for the current session (for validation on subsequent requests)
+    private var authenticatedUsername: String?
+    private var authenticatedPassword: String?
+
     public init(client: AFPClient, volumeName: String, basePath: String, readOnly: Bool = false) {
         self.client = client
         self.volumeName = volumeName
         self.basePath = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
         self.readOnly = readOnly
+    }
+
+    /// Check if the backend is connected
+    public var connected: Bool {
+        isConnected
     }
 
     /// Connect to the AFP server and open the volume
@@ -94,7 +103,25 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
         volumeID = try await client.openVolume(name: volumeName)
         isConnected = true
+        authenticatedUsername = username
+        authenticatedPassword = password
         logger.info("Connected to AFP volume '\(volumeName)' (ID: \(volumeID))\(readOnly ? " [read-only]" : "")")
+    }
+
+    /// Ensure connected with the given credentials (for WebDAV HTTP Basic Auth)
+    /// Returns true if authenticated successfully, throws if credentials are invalid
+    public func ensureConnected(username: String, password: String) async throws {
+        if isConnected {
+            // Already connected - validate credentials match
+            guard authenticatedUsername == username && authenticatedPassword == password else {
+                logger.warning("Credential mismatch for user '\(username)' (connected as '\(authenticatedUsername ?? "guest")')")
+                throw WebDAVError.unauthorized
+            }
+            return
+        }
+
+        // Not connected yet - connect with provided credentials
+        try await connect(username: username, password: password)
     }
 
     // MARK: - WebDAVBackend Protocol
