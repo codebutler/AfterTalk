@@ -64,6 +64,13 @@ struct WebDAVResponse: Sendable {
     static func internalServerError() -> WebDAVResponse {
         WebDAVResponse(status: .internalServerError)
     }
+
+    static func unauthorized(realm: String) -> WebDAVResponse {
+        WebDAVResponse(
+            status: .unauthorized,
+            headers: [("WWW-Authenticate", "Basic realm=\"\(realm)\"")]
+        )
+    }
 }
 
 /// Handles WebDAV requests
@@ -79,7 +86,15 @@ actor WebDAVHandler {
         let path = decodePath(request.uri)
         logger.info("\(request.method.rawValue) \(path)")
 
+        // Extract and validate HTTP Basic Auth credentials
+        guard let credentials = extractBasicAuth(from: request) else {
+            return .unauthorized(realm: "ClassicShare AFP")
+        }
+
         do {
+            // Authenticate/connect to backend with credentials
+            try await backend.ensureConnected(username: credentials.username, password: credentials.password)
+
             switch request.method.rawValue {
             case "OPTIONS":
                 return handleOptions(path: path)
@@ -131,6 +146,8 @@ actor WebDAVHandler {
             return .conflict()
         } catch WebDAVError.preconditionFailed {
             return .preconditionFailed()
+        } catch WebDAVError.unauthorized {
+            return .unauthorized(realm: "ClassicShare AFP")
         } catch let error as AFPError {
             // Convert AFP errors to HTTP status codes
             if case .afpError(let code, _) = error {
@@ -283,6 +300,40 @@ actor WebDAVHandler {
     }
 
     // MARK: - Helpers
+
+    /// HTTP Basic Auth credentials
+    private struct BasicAuthCredentials {
+        let username: String
+        let password: String
+    }
+
+    /// Extract HTTP Basic Auth credentials from the Authorization header
+    private func extractBasicAuth(from request: HTTPRequestHead) -> BasicAuthCredentials? {
+        guard let authHeader = request.headers.first(name: "Authorization") else {
+            return nil
+        }
+
+        // Authorization: Basic base64(username:password)
+        guard authHeader.hasPrefix("Basic ") else {
+            return nil
+        }
+
+        let base64 = String(authHeader.dropFirst("Basic ".count))
+        guard let data = Data(base64Encoded: base64),
+              let decoded = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        // Split on first colon (password may contain colons)
+        guard let colonIndex = decoded.firstIndex(of: ":") else {
+            return nil
+        }
+
+        let username = String(decoded[..<colonIndex])
+        let password = String(decoded[decoded.index(after: colonIndex)...])
+
+        return BasicAuthCredentials(username: username, password: password)
+    }
 
     private func decodePath(_ uri: String) -> String {
         // Remove query string

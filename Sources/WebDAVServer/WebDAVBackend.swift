@@ -36,6 +36,10 @@ public struct WebDAVFileInfo: Sendable {
 
 /// Protocol for WebDAV storage backends
 public protocol WebDAVBackend: Sendable {
+    /// Ensure the backend is connected/authenticated with the given credentials
+    /// Backends that don't require auth can provide a no-op implementation
+    func ensureConnected(username: String, password: String) async throws
+
     /// Get information about a file or directory
     func getInfo(path: String) async throws -> WebDAVFileInfo
 
