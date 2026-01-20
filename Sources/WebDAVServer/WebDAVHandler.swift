@@ -153,7 +153,7 @@ actor WebDAVHandler {
         // Finder probes for these on every volume, but System 7/8/9 predates all of them.
         // Returning 404 immediately avoids hitting the slow AppleTalk/AFP stack.
         if isMacOSMetadataPath(path) {
-            logger.debug("Filtered macOS metadata: \(path)")
+            logger.info("Filtered macOS metadata: \(path)")
             return .notFound()
         }
 
@@ -620,9 +620,10 @@ actor WebDAVHandler {
             return true
         }
 
-        // "Contents" subdirectory checks - Finder probes for macOS app bundles.
+        // App bundle subdirectory checks - Finder probes for macOS app bundles.
         // Classic Mac apps don't use the Contents/MacOS/Info.plist structure.
-        if filename == "Contents" && components.count >= 2 {
+        // Finder checks for both "Contents" and "MacOS" subdirectories.
+        if (filename == "Contents" || filename == "MacOS") && components.count >= 2 {
             return true
         }
 
