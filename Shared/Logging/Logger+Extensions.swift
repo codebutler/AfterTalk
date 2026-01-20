@@ -4,8 +4,11 @@
 // Logging extensions for ClassicShare
 
 import Foundation
-import os.log
 import Logging
+
+#if canImport(os)
+import os.log
+#endif
 
 // MARK: - Debug Network Traffic
 
@@ -39,10 +42,17 @@ public enum LogCategory {
     public static let afp = "AFP"
 }
 
-/// Create a logger for a specific subsystem and category
+#if canImport(os)
+/// Create a logger for a specific subsystem and category (macOS only)
 public func makeLogger(subsystem: String = LogSubsystem.fs, category: String) -> os.Logger {
     return os.Logger(subsystem: subsystem, category: category)
 }
+#else
+/// Create a swift-log Logger (Linux fallback)
+public func makeLogger(subsystem: String = LogSubsystem.fs, category: String) -> Logging.Logger {
+    return Logging.Logger(label: "\(subsystem).\(category)")
+}
+#endif
 
 // MARK: - Data Logging Extension
 

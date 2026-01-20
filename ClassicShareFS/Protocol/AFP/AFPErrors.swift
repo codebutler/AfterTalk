@@ -3,6 +3,7 @@
 //
 // AFP protocol error codes and error handling
 
+import AppleTalkCore
 import Foundation
 
 /// AFP protocol errors
@@ -228,7 +229,7 @@ extension AFPError {
         case .tooManyFilesOpen: return EMFILE
         case .userNotAuth: return EPERM
         case .callNotSupported: return ENOTSUP
-        case .objectTypeErr: return EFTYPE
+        case .objectTypeErr: return PlatformFactory.objectTypeErrno
         case .eofErr: return 0  // EOF is not an error
         default: return EIO
         }

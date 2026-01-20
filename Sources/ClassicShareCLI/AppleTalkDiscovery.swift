@@ -51,7 +51,7 @@ enum AppleTalkDiscovery {
             case .local:
                 return LocalAppleTalkService()
             case .xpc:
-                return try EtherTalkHelperClient()
+                return try createCLIXPCHelperClient()
             }
         }()
         logger.debug("opening interface")

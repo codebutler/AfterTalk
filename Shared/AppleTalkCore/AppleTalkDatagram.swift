@@ -1,5 +1,6 @@
 import Foundation
 
+#if canImport(ObjectiveC)
 @objc(AppleTalkDatagram)
 public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Sendable {
     public static let supportsSecureCoding: Bool = true
@@ -67,3 +68,36 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
         coder.encode(payload as NSData, forKey: "payload")
     }
 }
+#else
+/// AppleTalk datagram for Linux (without NSSecureCoding)
+public final class AppleTalkDatagram: @unchecked Sendable {
+    public let sourceNet: UInt16
+    public let sourceNode: UInt8
+    public let sourceSocket: UInt8
+    public let destinationNet: UInt16
+    public let destinationNode: UInt8
+    public let destinationSocket: UInt8
+    public let protocolType: UInt8
+    public let payload: Data
+
+    public init(
+        sourceNet: UInt16,
+        sourceNode: UInt8,
+        sourceSocket: UInt8,
+        destinationNet: UInt16,
+        destinationNode: UInt8,
+        destinationSocket: UInt8,
+        protocolType: UInt8,
+        payload: Data
+    ) {
+        self.sourceNet = sourceNet
+        self.sourceNode = sourceNode
+        self.sourceSocket = sourceSocket
+        self.destinationNet = destinationNet
+        self.destinationNode = destinationNode
+        self.destinationSocket = destinationSocket
+        self.protocolType = protocolType
+        self.payload = payload
+    }
+}
+#endif

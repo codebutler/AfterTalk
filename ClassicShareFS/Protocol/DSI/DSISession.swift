@@ -3,20 +3,22 @@
 //
 // Data Stream Interface (DSI) session management
 // DSI is the transport layer for AFP over TCP/IP (port 548)
+// Cross-platform implementation using SwiftNIO
 
 import BinaryParsing
 import Foundation
-import Network
-import os.log
+import Logging
+import NIOCore
+import NIOPosix
 import Shared
 import Utilities
 
 /// Manages a DSI connection to an AFP server
 actor DSISession {
-    private let logger = Logger(subsystem: "com.classicshare.fs", category: "DSI")
+    private let logger = Logger(label: "com.classicshare.fs.dsi")
 
     // Connection state
-    private var connection: NWConnection?
+    private var channel: Channel?
     private var isConnected = false
     private var requestID: UInt16 = 0
 
@@ -32,8 +34,14 @@ actor DSISession {
     private var serverSessionID: UInt32 = 0
 
     // Background tasks
-    private var receiveTask: Task<Void, Never>?
     private var tickleTask: Task<Void, Never>?
+
+    // NIO event loop group
+    private let eventLoopGroup: EventLoopGroup
+
+    // Buffer for incoming data
+    private var receiveBuffer = Data()
+    private var receiveHandler: DSIReceiveHandler?
 
     /// Response from a DSI command
     struct DSIResponse: Sendable {
@@ -47,11 +55,12 @@ actor DSISession {
     init(host: String, port: UInt16 = 548) {
         self.host = host
         self.port = port
+        self.eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     }
 
     deinit {
-        receiveTask?.cancel()
         tickleTask?.cancel()
+        try? eventLoopGroup.syncShutdownGracefully()
     }
 
     // MARK: - Connection Lifecycle
@@ -64,67 +73,31 @@ actor DSISession {
 
         logger.info("Connecting to \(self.host):\(self.port)")
 
-        let endpoint = NWEndpoint.hostPort(
-            host: NWEndpoint.Host(host),
-            port: NWEndpoint.Port(rawValue: port)!
-        )
-
-        // Configure TCP parameters
-        let parameters = NWParameters.tcp
-        parameters.allowLocalEndpointReuse = true
-
-        // Create connection
-        connection = NWConnection(to: endpoint, using: parameters)
-
-        // Wait for connection to be ready (with timeout)
-        guard let conn = connection else {
-            throw DSIError.notConnected
+        // Create receive handler that will forward packets to us
+        let handler = DSIReceiveHandler { [weak self] header, payload in
+            Task {
+                await self?.handleIncomingPacket(header: header, payload: payload)
+            }
         }
+        self.receiveHandler = handler
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { @Sendable in
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    let resumed = AtomicFlag()
-                    conn.stateUpdateHandler = { state in
-                        guard !resumed.value else { return }
-                        switch state {
-                        case .ready:
-                            resumed.value = true
-                            continuation.resume()
-                        case .failed(let error):
-                            resumed.value = true
-                            continuation.resume(throwing: error)
-                        case .cancelled:
-                            resumed.value = true
-                            continuation.resume(throwing: DSIError.connectionCancelled)
-                        case .waiting(let error):
-                            // Treat waiting as a connection failure
-                            resumed.value = true
-                            continuation.resume(throwing: error)
-                        default:
-                            break
-                        }
-                    }
-                    conn.start(queue: DispatchQueue.global(qos: .userInitiated))
-                }
+        // Configure and connect using NIO
+        let bootstrap = ClientBootstrap(group: eventLoopGroup)
+            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .channelOption(ChannelOptions.connectTimeout, value: .seconds(10))
+            .channelInitializer { channel in
+                channel.pipeline.addHandler(handler)
             }
 
-            group.addTask { @Sendable in
-                try await Task.sleep(nanoseconds: 10_000_000_000)  // 10 second timeout
-                throw DSIError.timeout
-            }
-
-            // Wait for first task to complete (either connection or timeout)
-            try await group.next()
-            group.cancelAll()
+        do {
+            let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
+            self.channel = channel
+            isConnected = true
+            logger.info("TCP connection established with \(self.host)")
+        } catch {
+            logger.error("Connection failed: \(error)")
+            throw error
         }
-
-        isConnected = true
-
-        // Start receive loop
-        receiveTask = Task { await receiveLoop() }
-
-        logger.info("TCP connection established with \(self.host)")
     }
 
     /// Open the DSI session (call after connect and optionally after getServerStatus)
@@ -172,14 +145,12 @@ actor DSISession {
         logger.debug("Disconnecting from \(self.host)")
 
         // Cancel background tasks first
-        receiveTask?.cancel()
         tickleTask?.cancel()
-        receiveTask = nil
         tickleTask = nil
 
         // Send close session packet (fire and forget - don't wait for response)
         // Classic Mac OS servers often close the connection without responding
-        if isConnected, let conn = connection {
+        if isConnected, let channel = channel {
             var header = Data(capacity: 16)
             header.append(0x00)  // Flags: Request
             header.append(DSICommand.closeSession.rawValue)
@@ -187,12 +158,15 @@ actor DSISession {
             header.append(contentsOf: UInt32(0).bigEndianBytes)  // Error code
             header.append(contentsOf: UInt32(0).bigEndianBytes)  // Total length
             header.append(contentsOf: UInt32(0).bigEndianBytes)  // Reserved
-            conn.send(content: header, completion: .idempotent)
+
+            var buffer = channel.allocator.buffer(capacity: header.count)
+            buffer.writeBytes(header)
+            channel.writeAndFlush(buffer, promise: nil)
         }
 
         // Close the connection
-        connection?.cancel()
-        connection = nil
+        try? await channel?.close()
+        channel = nil
         isConnected = false
 
         // Cancel pending requests
@@ -204,11 +178,6 @@ actor DSISession {
         // Reset request ID for fresh connection
         requestID = 0
     }
-
-    private func setConnected(_ value: Bool) {
-        isConnected = value
-    }
-
 
     // MARK: - Public Command Interface
 
@@ -256,7 +225,7 @@ actor DSISession {
         payload: Data,
         writeOffset: UInt32 = 0
     ) async throws -> DSIResponse {
-        guard isConnected, let connection = connection else {
+        guard isConnected, let channel = channel else {
             throw DSIError.notConnected
         }
 
@@ -281,15 +250,16 @@ actor DSISession {
             // Register pending request before sending
             pendingRequests[reqID] = continuation
 
-            connection.send(content: packet, completion: .contentProcessed { [weak self] error in
-                if let error = error {
-                    Task {
-                        await self?.removePendingRequest(reqID)
-                    }
-                    continuation.resume(throwing: error)
+            var buffer = channel.allocator.buffer(capacity: packet.count)
+            buffer.writeBytes(packet)
+
+            channel.writeAndFlush(buffer).whenFailure { [weak self] error in
+                Task {
+                    await self?.removePendingRequest(reqID)
                 }
-                // Response will come through receiveLoop
-            })
+                continuation.resume(throwing: error)
+            }
+            // Response will come through handleIncomingPacket
         }
     }
 
@@ -303,54 +273,7 @@ actor DSISession {
         pendingRequests.removeValue(forKey: id)
     }
 
-    // MARK: - Receive Loop
-
-    private func receiveLoop() async {
-        guard let connection = connection else { return }
-
-        while isConnected && !Task.isCancelled {
-            do {
-                // Read 16-byte DSI header
-                let headerData = try await receive(exactly: 16, from: connection)
-                debugHexDump("DSI RECV header", headerData)
-                let header = try DSIHeader(data: headerData)
-
-                // Read payload if any
-                let payload: Data
-                if header.totalLength > 0 {
-                    payload = try await receive(exactly: Int(header.totalLength), from: connection)
-                    debugHexDump("DSI RECV payload", payload)
-                } else {
-                    payload = Data()
-                }
-
-                await handleIncomingPacket(header: header, payload: payload)
-
-            } catch {
-                if !Task.isCancelled {
-                    logger.error("Receive error: \(error.localizedDescription)")
-                    await handleConnectionError(error)
-                }
-                break
-            }
-        }
-    }
-
-    private func receive(exactly count: Int, from connection: NWConnection) async throws -> Data {
-        return try await withCheckedThrowingContinuation { continuation in
-            connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, isComplete, error in
-                if let error = error {
-                    continuation.resume(throwing: error)
-                } else if let data = data, data.count == count {
-                    continuation.resume(returning: data)
-                } else if isComplete {
-                    continuation.resume(throwing: DSIError.connectionClosed)
-                } else {
-                    continuation.resume(throwing: DSIError.incompleteRead)
-                }
-            }
-        }
-    }
+    // MARK: - Incoming Packet Handling
 
     private func handleIncomingPacket(header: DSIHeader, payload: Data) async {
         logger.debug("Received DSI \(header.command) response \(header.requestID)")
@@ -361,7 +284,7 @@ actor DSISession {
             do {
                 _ = try await sendCommand(.tickle, payload: Data())
             } catch {
-                logger.warning("Failed to respond to tickle: \(error.localizedDescription)")
+                logger.warning("Failed to respond to tickle: \(error)")
             }
 
         case .attention:
@@ -417,7 +340,7 @@ actor DSISession {
         }
         pendingRequests.removeAll()
 
-        connection?.cancel()
+        try? await channel?.close()
     }
 
     // MARK: - Tickle Timer
@@ -434,9 +357,75 @@ actor DSISession {
                     _ = try await sendCommand(.tickle, payload: Data())
                     logger.debug("Sent tickle")
                 } catch {
-                    logger.warning("Tickle failed: \(error.localizedDescription)")
+                    logger.warning("Tickle failed: \(error)")
                 }
             }
+        }
+    }
+}
+
+// MARK: - NIO Channel Handler
+
+/// Channel handler for receiving DSI packets
+private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private var buffer = Data()
+    private let onPacket: @Sendable (DSIHeader, Data) -> Void
+
+    init(onPacket: @escaping @Sendable (DSIHeader, Data) -> Void) {
+        self.onPacket = onPacket
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var byteBuffer = unwrapInboundIn(data)
+        if let bytes = byteBuffer.readBytes(length: byteBuffer.readableBytes) {
+            buffer.append(contentsOf: bytes)
+        }
+
+        // Process complete packets
+        processBuffer()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        // Connection closed
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        context.close(promise: nil)
+    }
+
+    private func processBuffer() {
+        // Need at least 16 bytes for header
+        while buffer.count >= 16 {
+            // Parse header to get total length
+            guard let header = try? DSIHeader(data: buffer) else {
+                // Invalid header, clear buffer
+                buffer.removeAll()
+                return
+            }
+
+            let totalNeeded = 16 + Int(header.totalLength)
+            guard buffer.count >= totalNeeded else {
+                // Wait for more data
+                return
+            }
+
+            // Extract payload
+            let payload = header.totalLength > 0
+                ? Data(buffer[16..<totalNeeded])
+                : Data()
+
+            // Remove processed data
+            buffer.removeFirst(totalNeeded)
+
+            // Deliver packet
+            debugHexDump("DSI RECV header", Data(buffer.prefix(16)))
+            if !payload.isEmpty {
+                debugHexDump("DSI RECV payload", payload)
+            }
+            onPacket(header, payload)
         }
     }
 }
@@ -545,27 +534,6 @@ enum DSIError: Error, LocalizedError {
             return "Incomplete data read from server"
         case .timeout:
             return "Request timed out"
-        }
-    }
-}
-
-// MARK: - Thread-safe Flag
-
-/// A thread-safe boolean flag for Swift 6 concurrency
-private final class AtomicFlag: @unchecked Sendable {
-    private var _value = false
-    private let lock = NSLock()
-
-    var value: Bool {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _value
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            _value = newValue
         }
     }
 }

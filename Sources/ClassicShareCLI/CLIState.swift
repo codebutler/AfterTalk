@@ -39,7 +39,7 @@ final class CLIState: @unchecked Sendable {
             case .local:
                 return LocalAppleTalkService()
             case .xpc:
-                return try EtherTalkHelperClient()
+                return try createCLIXPCHelperClient()
             }
         }
         let interfaceSpec = (mode == .local && receiveInterface != nil)

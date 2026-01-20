@@ -18,7 +18,7 @@ actor AppleTalkTransport: AFPTransport {
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
         self.localNode = localNode
-        self.ioFactory = ioFactory ?? { try EtherTalkHelperClient() }
+        self.ioFactory = ioFactory ?? { try createXPCHelperClient() }
     }
 
     func connect() async throws {

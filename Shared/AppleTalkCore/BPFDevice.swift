@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Darwin
 
@@ -309,3 +310,4 @@ private let BIOCSHDRCMPLT: UInt = IOW(0x42, 117, UInt(MemoryLayout<UInt32>.size)
 private let BIOCPROMISC: UInt = IO(0x42, 105)
 private let BIOCSETF: UInt = IOW(0x42, 103, UInt(MemoryLayout<bpf_program>.size))
 private let BIOCGBLEN: UInt = IOR(0x42, 102, UInt(MemoryLayout<UInt32>.size))
+#endif
