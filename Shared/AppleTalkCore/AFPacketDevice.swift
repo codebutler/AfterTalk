@@ -31,7 +31,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
 
         // Create AF_PACKET socket for raw Ethernet access
         // ETH_P_ALL (0x0003) captures all protocols
-        let sock = socket(AF_PACKET, Int32(SOCK_RAW.rawValue), Int32(htons(UInt16(ETH_P_ALL))))
+        let sock = socket(AF_PACKET, SOCK_RAW, Int32(hostToNetworkShort(UInt16(ETH_P_ALL))))
         if sock < 0 {
             throw AFPacketError.socketCreationFailed(errno)
         }
@@ -110,7 +110,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         addr.sll_family = UInt16(AF_PACKET)
         addr.sll_ifindex = interfaceIndex
         addr.sll_halen = 6
-        addr.sll_protocol = UInt16(htons(UInt16(ETH_P_ALL)))
+        addr.sll_protocol = UInt16(hostToNetworkShort(UInt16(ETH_P_ALL)))
 
         // Copy destination MAC from frame (first 6 bytes)
         if frame.count >= 6 {
@@ -157,7 +157,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     private func bindToInterface() throws {
         var addr = sockaddr_ll()
         addr.sll_family = UInt16(AF_PACKET)
-        addr.sll_protocol = UInt16(htons(UInt16(ETH_P_ALL)))
+        addr.sll_protocol = UInt16(hostToNetworkShort(UInt16(ETH_P_ALL)))
         addr.sll_ifindex = interfaceIndex
 
         let result = withUnsafePointer(to: &addr) { ptr in
@@ -265,7 +265,7 @@ private let BPF_JEQ: Int32 = 0x10
 private let BPF_K: Int32 = 0x00
 private let BPF_RET: Int32 = 0x06
 
-private func htons(_ value: UInt16) -> UInt16 {
+private func hostToNetworkShort(_ value: UInt16) -> UInt16 {
     value.bigEndian
 }
 
