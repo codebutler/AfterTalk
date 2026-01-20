@@ -80,6 +80,9 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "List available volumes and exit")
         var listVolumes: Bool = false
 
+        @Flag(name: .long, help: "Read-only mode (no writes allowed)")
+        var readOnly: Bool = false
+
         func validate() throws {
             let transportMode = transport.lowercased()
             if transportMode != "tcp" && transportMode != "ethertalk" && transportMode != "udp" {
@@ -102,7 +105,7 @@ struct AFPCommand: AsyncParsableCommand {
                 let address = try AppleTalkAddressParser.parse(host)
                 let mode = AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc
                 let node = localNode ?? 1
-                state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: node, mode: mode, receiveInterface: appleTalkReceiveInterface)
+                state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: node, mode: mode, receiveInterface: appleTalkReceiveInterface, readOnly: readOnly)
             } else if transportMode == "udp" {
                 let bindSpec = "\(udpBind):\(udpPort)"
                 let address = try AppleTalkAddressParser.parse(host)
@@ -110,16 +113,21 @@ struct AFPCommand: AsyncParsableCommand {
                     AppleTalkUDPTunnelService(defaultPort: udpPort)
                 }
                 let node = localNode ?? 0xC8
-                state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory)
+                state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory, readOnly: readOnly)
             } else {
-                state = CLIState(host: host, port: port)
+                state = CLIState(host: host, port: port, readOnly: readOnly)
             }
             let nonInteractive = command != nil || listVolumes
 
             // Connect
             if !nonInteractive { print("Connecting to \(host):\(port)...") }
             try await state.connect()
-            if !nonInteractive { print("Connected to \(await state.serverName)") }
+            if !nonInteractive {
+                print("Connected to \(await state.serverName)")
+                if readOnly {
+                    print("(Read-only mode)")
+                }
+            }
 
             // Authenticate
             if guest {
