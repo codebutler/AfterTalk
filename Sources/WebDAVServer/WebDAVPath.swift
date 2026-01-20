@@ -71,4 +71,10 @@ struct WebDAVPath {
     var realFileAFPPath: String {
         realFileComponents.joined(separator: "/")
     }
+
+    /// The full WebDAV path for the real file (with leading slash)
+    /// For AppleDouble paths like "/folder/._file", returns "/folder/file"
+    var realFilePath: String {
+        "/" + realFileComponents.joined(separator: "/")
+    }
 }
