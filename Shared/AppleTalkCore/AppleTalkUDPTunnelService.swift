@@ -49,7 +49,11 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
 
         let (bindAddress, bindPort) = parseBindSpec(interface, defaultPort: defaultPort)
+        #if os(Linux)
+        let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
+        #else
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        #endif
         guard fd >= 0 else {
             throw errnoError("Failed to create UDP socket")
         }
@@ -519,6 +523,7 @@ private enum AppleTalkUDPConstants {
 }
 
 // Platform-specific close function
+@discardableResult
 private func platformClose(_ fd: Int32) -> Int32 {
     #if os(macOS)
     return Darwin.close(fd)

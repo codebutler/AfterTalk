@@ -31,7 +31,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
 
         // Create AF_PACKET socket for raw Ethernet access
         // ETH_P_ALL (0x0003) captures all protocols
-        let sock = socket(AF_PACKET, SOCK_RAW, Int32(hostToNetworkShort(UInt16(ETH_P_ALL))))
+        let sock = socket(AF_PACKET, Int32(SOCK_RAW.rawValue), Int32(hostToNetworkShort(UInt16(ETH_P_ALL))))
         if sock < 0 {
             throw AFPacketError.socketCreationFailed(errno)
         }
