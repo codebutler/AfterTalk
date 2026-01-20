@@ -48,15 +48,15 @@ struct WebDAVCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk")
         var localNode: UInt8 = 1
 
-        @Option(name: .long, help: "AFP volume name to export")
-        var afpVolume: String
-
         // WebDAV server options
         @Option(name: [.customShort("p"), .long], help: "WebDAV server port")
         var port: UInt16 = 8080
 
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
+
+        @Flag(name: .long, help: "Advertise via local-only mDNS (visible in Finder on this Mac)")
+        var finder: Bool = false
 
         func validate() throws {
             let transport = afpTransport.lowercased()
@@ -99,7 +99,6 @@ struct WebDAVCommand: AsyncParsableCommand {
             // Create WebDAV backend (connection deferred until first authenticated request)
             let backend = AFPWebDAVBackend(
                 client: afpClient,
-                volumeName: afpVolume,
                 readOnly: readOnly
             )
 
@@ -110,16 +109,47 @@ struct WebDAVCommand: AsyncParsableCommand {
             let webdavServer = WebDAVServer(config: config)
             await webdavServer.setBackend(backend)
 
-            logger.info("Starting WebDAV server (AFP: \(afpHost), volume: \(afpVolume)\(readOnly ? ", read-only" : ""))...")
+            logger.info("Starting WebDAV server (AFP: \(afpHost)\(readOnly ? ", read-only" : ""))...")
             logger.info("Connect with: http://<user>:<pass>@localhost:\(port)/")
             logger.info("AFP credentials are passed via HTTP Basic Auth")
+            logger.info("All AFP volumes will be available at the WebDAV root")
+
+            // Register local-only mDNS service if --finder flag is set
+            var mdnsService: LocalMDNSService?
+            if finder {
+                // Connect to AFP server to get the real server name
+                logger.info("Fetching server info for mDNS registration...")
+                do {
+                    try await afpClient.connect()
+                } catch {
+                    logger.error("Failed to connect to AFP server: \(error)")
+                    Self.exit(withError: ExitCode(1))
+                }
+
+                let serverName = await afpClient.serverName
+                mdnsService = LocalMDNSService(
+                    name: serverName,
+                    type: "_webdav._tcp",
+                    port: port,
+                    txtRecord: ["path": "/"]
+                )
+                do {
+                    try mdnsService?.start()
+                    logger.info("Finder: Service '\(serverName)' advertised locally via mDNS")
+                } catch {
+                    logger.warning("Failed to register mDNS service: \(error)")
+                }
+            }
 
             do {
                 try await webdavServer.run()
             } catch {
                 logger.error("WebDAV server error: \(error)")
+                mdnsService?.stop()
                 Self.exit(withError: ExitCode(1))
             }
+
+            mdnsService?.stop()
         }
     }
 }
