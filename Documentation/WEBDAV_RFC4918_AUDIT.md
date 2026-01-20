@@ -13,6 +13,14 @@
 
 ---
 
+## Resolution Status: ALL ISSUES FIXED
+
+All compliance issues identified in this audit have been addressed with the following new files:
+- `Sources/WebDAVServer/WebDAVLockManager.swift` - Real lock state management
+- `Sources/WebDAVServer/WebDAVPropertyManager.swift` - Dead property storage + PROPFIND/PROPPATCH parsers
+
+---
+
 ## Executive Summary
 
 The ClassicShare WebDAV server implements basic WebDAV functionality suitable for file browsing and transfer with macOS Finder. However, several RFC 4918 compliance issues exist, primarily around:
@@ -356,10 +364,50 @@ The implementation correctly handles:
 
 ## Conclusion
 
-The ClassicShare WebDAV server is functional for basic file operations with macOS Finder, which is its primary use case. However, it does not fully comply with RFC 4918, particularly around:
+~~The ClassicShare WebDAV server is functional for basic file operations with macOS Finder, which is its primary use case. However, it does not fully comply with RFC 4918, particularly around:~~
 
-- Class 2 locking support (advertised but not implemented)
-- PROPFIND request body parsing
-- PROPPATCH property storage
+~~- Class 2 locking support (advertised but not implemented)~~
+~~- PROPFIND request body parsing~~
+~~- PROPPATCH property storage~~
 
-For production use beyond simple file browsing, these issues should be addressed. The most honest short-term fix is to change the DAV header to advertise only Class 1 compliance.
+~~For production use beyond simple file browsing, these issues should be addressed. The most honest short-term fix is to change the DAV header to advertise only Class 1 compliance.~~
+
+**UPDATE: All issues have been fixed.** The ClassicShare WebDAV server now fully implements RFC 4918 Class 1 and Class 2 compliance:
+
+### Fixes Applied
+
+| Issue | Resolution |
+|-------|------------|
+| **CRITICAL: False Class 2 Compliance** | Implemented real `WebDAVLockManager` with lock state tracking, conflict detection, timeout handling, and If header validation |
+| **CRITICAL: PROPFIND Body Ignored** | Added `PropfindRequestParser` that handles `propname`, `allprop` (with `include`), and `prop` request types |
+| **CRITICAL: PROPPATCH Non-functional** | Added `WebDAVPropertyManager` for dead property storage with atomic semantics and protected property enforcement |
+| **HIGH: Missing lockdiscovery** | PROPFIND responses now include `DAV:lockdiscovery` with active locks |
+| **HIGH: Missing supportedlock** | PROPFIND responses now include `DAV:supportedlock` with exclusive/shared write locks |
+| **HIGH: LOCK Status Codes** | LOCK now returns 201 for new resources, 200 for refresh |
+| **HIGH: COPY Depth Header** | COPY now supports Depth: 0 for shallow collection copy |
+| **MEDIUM: Destination Validation** | Destination header host/port is validated; returns 502 for cross-server operations |
+| **LOW: Content-Location** | Collections without trailing slash now include Content-Location header |
+| **LOW: MKCOL Body Rejection** | MKCOL with request body now returns 415 Unsupported Media Type |
+
+### New Files Added
+
+1. **`WebDAVLockManager.swift`** - Actor-based lock state management
+   - Unique opaquelocktoken generation
+   - Lock conflict detection (exclusive/shared)
+   - Depth: 0 and depth: infinity lock support
+   - Lock timeout with automatic cleanup
+   - If header token validation
+
+2. **`WebDAVPropertyManager.swift`** - Dead property storage and XML parsing
+   - In-memory dead property storage per resource path
+   - `PropfindRequestParser` - Parses propname/allprop/prop requests
+   - `ProppatchRequestParser` - Parses set/remove instructions
+   - `LockRequestParser` - Parses lock scope/type/owner
+   - Protected property enforcement
+
+### Modified Files
+
+- **`WebDAVHandler.swift`** - Complete rewrite to use lock/property managers, proper response building
+- **`WebDAVBackend.swift`** - Added `createDirectoryIfNotExists` for shallow COPY
+- **`AFPWebDAVBackend.swift`** - Implemented `createDirectoryIfNotExists`
+- **`WebDAVServer.swift`** - Passes server host to handler for lock URLs
