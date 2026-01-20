@@ -61,6 +61,12 @@ struct WebDAVCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
 
+        @Flag(name: .long, help: "Advertise via local-only mDNS (visible in Finder on this Mac)")
+        var finder: Bool = false
+
+        @Option(name: .long, help: "Service name for mDNS (default: volume name)")
+        var serviceName: String?
+
         func validate() throws {
             let transport = afpTransport.lowercased()
             if transport != "tcp" && transport != "ethertalk" {
@@ -119,12 +125,33 @@ struct WebDAVCommand: AsyncParsableCommand {
             logger.info("Connect with: http://<user>:<pass>@localhost:\(port)\(basePath)")
             logger.info("AFP credentials are passed via HTTP Basic Auth")
 
+            // Register local-only mDNS service if --finder flag is set
+            var mdnsService: LocalMDNSService?
+            if finder {
+                let mdnsName = serviceName ?? afpVolume
+                mdnsService = LocalMDNSService(
+                    name: mdnsName,
+                    type: "_webdav._tcp",
+                    port: port,
+                    txtRecord: ["path": basePath]
+                )
+                do {
+                    try mdnsService?.start()
+                    logger.info("Finder: Service '\(mdnsName)' advertised locally via mDNS")
+                } catch {
+                    logger.warning("Failed to register mDNS service: \(error)")
+                }
+            }
+
             do {
                 try await webdavServer.run()
             } catch {
                 logger.error("WebDAV server error: \(error)")
+                mdnsService?.stop()
                 Self.exit(withError: ExitCode(1))
             }
+
+            mdnsService?.stop()
         }
     }
 }
