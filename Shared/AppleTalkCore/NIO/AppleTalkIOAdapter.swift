@@ -21,7 +21,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
     public init() {}
 
     public func open(interface: String, promiscuous: Bool) async throws {
-        logger.info("AppleTalkIOAdapter opening on \(interface)")
+        logger.debug("AppleTalkIOAdapter opening on \(interface)")
 
         // Create BPF device
         let bpf = try BPFDevice(
@@ -30,11 +30,11 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
             enableSNAPFilter: true
         )
         device = bpf
-        logger.info("BPF device opened, fd=\(bpf.fileDescriptor)")
+        logger.debug("BPF device opened, fd=\(bpf.fileDescriptor)")
 
         // Get our MAC address
         let sourceMac = try getMacAddress(for: interface)
-        logger.info("Source MAC: \(sourceMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
+        logger.debug("Source MAC: \(sourceMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
 
         // Create the channel
         let chan = AppleTalkIOChannel(device: bpf, sourceMac: sourceMac)
@@ -42,7 +42,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
 
         // Start the channel first
         chan.start()
-        logger.info("AppleTalkIOChannel started")
+        logger.debug("AppleTalkIOChannel started")
 
         // Start reading into buffer
         readTask = Task { [weak self] in
@@ -65,7 +65,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
                     self.readBuffer.append(datagram)
                 }
             }
-            self?.logger.info("Adapter read task ended after \(packetCount) packets")
+            self?.logger.debug("Adapter read task ended after \(packetCount) packets")
         }
     }
 

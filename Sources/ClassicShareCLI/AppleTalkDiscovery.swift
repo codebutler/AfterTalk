@@ -45,7 +45,7 @@ enum AppleTalkDiscovery {
     ) async throws -> [AppleTalkServer] {
         let interface = interface ?? NetworkInterfaces.defaultEthernetInterface()
         let label = modeLabel ?? mode.rawValue
-        logger.info("mode=\(label), interface=\(interface)")
+        logger.debug("mode=\(label), interface=\(interface)")
         let io: AppleTalkDatagramIO = try ioFactory?() ?? {
             switch mode {
             case .local:
@@ -71,7 +71,7 @@ enum AppleTalkDiscovery {
             localAddress = AppleTalkAddress(network: localAddress.network, node: node, socket: 0)
         }
         try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-        logger.info("using address \(localAddress.network).\(localAddress.node)")
+        logger.debug("using address \(localAddress.network).\(localAddress.node)")
         let nbpRequest = buildNBPLookup(
             objectName: objectName ?? "=",
             zone: zone ?? "*",

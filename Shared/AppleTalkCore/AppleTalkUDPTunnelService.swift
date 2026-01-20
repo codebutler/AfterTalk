@@ -83,7 +83,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             // (e.g., 239.x.y.z) for the UDP bus. This needs IP_ADD_MEMBERSHIP,
             // TTL configuration, and a config surface to pick the group.
         }
-        logger.info("UDP tunnel bound to \(bindAddress):\(bindPort)")
+        logger.debug("UDP tunnel bound to \(bindAddress):\(bindPort)")
     }
 
     public func close() async {
