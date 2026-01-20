@@ -230,4 +230,12 @@ public struct ATPHeader: Sendable {
     public let transactionID: UInt16
     public let userBytes: UInt32
     public let payload: Data
+
+    public init(control: UInt8, bitmapOrSeq: UInt8, transactionID: UInt16, userBytes: UInt32, payload: Data) {
+        self.control = control
+        self.bitmapOrSeq = bitmapOrSeq
+        self.transactionID = transactionID
+        self.userBytes = userBytes
+        self.payload = payload
+    }
 }
