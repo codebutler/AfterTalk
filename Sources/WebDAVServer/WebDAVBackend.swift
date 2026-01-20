@@ -55,6 +55,10 @@ public protocol WebDAVBackend: Sendable {
     /// Create a directory
     func createDirectory(path: String) async throws
 
+    /// Create a directory if it doesn't exist (for shallow COPY)
+    /// Returns true if created, false if it already existed (and was replaced if overwrite=true)
+    func createDirectoryIfNotExists(path: String, overwrite: Bool) async throws -> Bool
+
     /// Copy a file or directory (returns true if created, false if replaced)
     func copy(from: String, to: String, overwrite: Bool) async throws -> Bool
 

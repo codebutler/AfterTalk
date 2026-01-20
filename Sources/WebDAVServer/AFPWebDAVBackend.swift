@@ -277,6 +277,39 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         }
     }
 
+    public func createDirectoryIfNotExists(path: String, overwrite: Bool) async throws -> Bool {
+        guard !readOnly else { throw WebDAVError.forbidden }
+
+        return try await semaphore.withLock { [self] in
+            let p = WebDAVPath(path)
+            let afpPath = p.afpPath
+            let (dirID, filename) = try await resolvePath(afpPath)
+
+            // Check if it exists
+            do {
+                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                if info.isDirectory {
+                    // Already a directory - success, but not created
+                    return false
+                } else if overwrite {
+                    // It's a file and overwrite is enabled - delete it and create directory
+                    try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
+                    _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
+                    return false  // Replaced, not created
+                } else {
+                    throw WebDAVError.preconditionFailed
+                }
+            } catch let error as AFPError {
+                // If not found, create it
+                if case .afpError(let code, _) = error, code == -5018 || code == -5019 {
+                    _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
+                    return true  // Created
+                }
+                throw error
+            }
+        }
+    }
+
     public func copy(from: String, to: String, overwrite: Bool) async throws -> Bool {
         guard !readOnly else { throw WebDAVError.forbidden }
 
