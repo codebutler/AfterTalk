@@ -19,6 +19,10 @@ final class MacRomanCodecTests: XCTestCase {
         XCTAssertEqual(result, "Hello")
     }
 
+    // Note: These tests require Foundation's .macOSRoman encoding which is only
+    // available on Apple platforms. On Linux, String.Encoding.macOSRoman is not
+    // properly supported.
+    #if canImport(Darwin)
     func testEncodeSpecialCharacters() {
         // Test some MacRoman-specific characters
         // Ä = 0x80 in MacRoman
@@ -32,6 +36,7 @@ final class MacRomanCodecTests: XCTestCase {
         let result = MacRomanCodec.decode(data)
         XCTAssertEqual(result, "Ä")
     }
+    #endif
 
     func testSanitizeFilename() {
         // Test colon replacement (: is path separator in Classic Mac)
