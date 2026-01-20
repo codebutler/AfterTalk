@@ -12,11 +12,6 @@ import os.log
 
 // MARK: - Debug Network Traffic
 
-/// Global flag to enable network traffic hex dumps to stdout
-/// Using nonisolated(unsafe) since this is set once at startup before any concurrent access
-@available(*, deprecated, message: "Use swift-log Logger with .trace level instead")
-public nonisolated(unsafe) var debugNetworkTraffic = false
-
 private let hexDumpLogger = Logging.Logger(label: "com.classicshare.hexdump")
 
 /// Print hex dump to stdout if debug mode is enabled
