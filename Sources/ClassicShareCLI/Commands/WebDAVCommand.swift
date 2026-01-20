@@ -125,15 +125,17 @@ struct WebDAVCommand: AsyncParsableCommand {
             // Register local-only mDNS service if --finder flag is set
             var mdnsService: LocalMDNSService?
             if finder {
-                // Extract hostname from afpHost (for TCP it's the hostname, for EtherTalk use the address)
-                let hostPart: String
-                if transport == "ethertalk" {
-                    hostPart = afpHost  // AppleTalk address like "65280.226.254"
-                } else {
-                    // Remove port if present, use just hostname
-                    hostPart = afpHost.components(separatedBy: ":").first ?? afpHost
+                // Connect to AFP server to get the real server name
+                logger.info("Fetching server info for mDNS registration...")
+                do {
+                    try await afpClient.connect()
+                } catch {
+                    logger.error("Failed to connect to AFP server: \(error)")
+                    Self.exit(withError: ExitCode(1))
                 }
-                let mdnsName = "\(hostPart) - \(afpVolume)"
+
+                let serverName = await afpClient.serverName
+                let mdnsName = "\(serverName) - \(afpVolume)"
                 mdnsService = LocalMDNSService(
                     name: mdnsName,
                     type: "_webdav._tcp",
