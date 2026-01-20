@@ -242,7 +242,7 @@ final class ATPClientTests: XCTestCase {
 
     // MARK: - Header Parsing Tests
 
-    func testParseHeaderValid() async {
+    func testParseHeaderValid() {
         // Build a valid ATP header
         var data = Data()
         data.append(0x80)  // control: TResp
@@ -255,7 +255,8 @@ final class ATPClientTests: XCTestCase {
         data.append(0xEF)
         data.append(contentsOf: [0x01, 0x02, 0x03])  // payload
 
-        let header = await atpClient.parseHeader(data)
+        // parseHeader is nonisolated, can call without await
+        let header = atpClient.parseHeader(data)
 
         XCTAssertNotNil(header)
         XCTAssertEqual(header?.control, 0x80)
@@ -264,25 +265,25 @@ final class ATPClientTests: XCTestCase {
         XCTAssertEqual(header?.payload, Data([0x01, 0x02, 0x03]))
     }
 
-    func testParseHeaderTooShort() async {
+    func testParseHeaderTooShort() {
         let data = Data([0x80, 0x00, 0x12, 0x34])  // Only 4 bytes, need 8
 
-        let header = await atpClient.parseHeader(data)
+        let header = atpClient.parseHeader(data)
 
         XCTAssertNil(header)
     }
 
-    func testParseHeaderEmpty() async {
-        let header = await atpClient.parseHeader(Data())
+    func testParseHeaderEmpty() {
+        let header = atpClient.parseHeader(Data())
 
         XCTAssertNil(header)
     }
 
-    func testParseHeaderExactlyMinimum() async {
+    func testParseHeaderExactlyMinimum() {
         // Exactly 8 bytes (minimum)
         let data = Data([0x80, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
 
-        let header = await atpClient.parseHeader(data)
+        let header = atpClient.parseHeader(data)
 
         XCTAssertNotNil(header)
         XCTAssertEqual(header?.payload.count, 0)  // No payload
