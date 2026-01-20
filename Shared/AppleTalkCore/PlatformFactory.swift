@@ -1,8 +1,43 @@
 import Foundation
 
+// Platform-specific implementation selection (the ONLY #if in this file)
+#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+/// The platform services implementation for this platform.
+public typealias Platform = DarwinPlatformServices
+#elseif os(Linux)
+/// The platform services implementation for this platform.
+public typealias Platform = LinuxPlatformServices
+#endif
+
 /// Factory for creating platform-specific networking components.
-/// This is the ONLY file that should contain #if os(...) conditionals.
+/// Delegates to Platform (the platform-specific PlatformServices implementation).
+/// All platform-specific code lives in DarwinNetworking.swift and LinuxNetworking.swift.
 public enum PlatformFactory {
+
+    // MARK: - Platform Constants
+
+    /// Errno for "wrong object type" errors.
+    /// EFTYPE on macOS (BSD), EIO on Linux.
+    public static var objectTypeErrno: Int32 {
+        Platform.objectTypeErrno
+    }
+
+    /// Whether XPC services are available on this platform.
+    /// XPC is macOS-only; on Linux, use direct device access with root privileges.
+    public static var xpcAvailable: Bool {
+        Platform.xpcAvailable
+    }
+
+    // MARK: - Terminal Helpers
+
+    /// Disable terminal echo and canonical mode for raw input.
+    /// Handles platform differences in termios c_lflag type.
+    public static func disableTerminalEcho(_ settings: inout termios) {
+        Platform.disableTerminalEcho(&settings)
+    }
+
+    // MARK: - Device Creation
+
     /// Create a raw Ethernet I/O device for the specified interface.
     /// Returns BPFDevice on macOS, AFPacketDevice on Linux.
     public static func createRawEthernetDevice(
@@ -10,43 +45,23 @@ public enum PlatformFactory {
         promiscuous: Bool = true,
         enableSNAPFilter: Bool = true
     ) throws -> any RawEthernetIO {
-        #if os(macOS)
-        return try BPFDevice(
-            interfaceName: interface,
+        try Platform.createRawEthernetDevice(
+            interface: interface,
             promiscuous: promiscuous,
             enableSNAPFilter: enableSNAPFilter
         )
-        #elseif os(Linux)
-        return try AFPacketDevice(
-            interfaceName: interface,
-            promiscuous: promiscuous,
-            enableSNAPFilter: enableSNAPFilter
-        )
-        #else
-        throw PlatformNetworkingError.unsupportedPlatform
-        #endif
     }
+
+    // MARK: - Network Interface
 
     /// Get the MAC address for the specified network interface.
     public static func macAddress(for interface: String) throws -> [UInt8] {
-        #if os(macOS)
-        return try DarwinNetworking.macAddress(for: interface)
-        #elseif os(Linux)
-        return try LinuxNetworking.macAddress(for: interface)
-        #else
-        throw PlatformNetworkingError.unsupportedPlatform
-        #endif
+        try Platform.macAddress(for: interface)
     }
 
     /// List active Ethernet interfaces.
     public static func activeEthernetInterfaces() -> [String] {
-        #if os(macOS)
-        return DarwinNetworking.activeEthernetInterfaces()
-        #elseif os(Linux)
-        return LinuxNetworking.activeEthernetInterfaces()
-        #else
-        return []
-        #endif
+        Platform.activeEthernetInterfaces()
     }
 
     /// Get the default/best Ethernet interface.

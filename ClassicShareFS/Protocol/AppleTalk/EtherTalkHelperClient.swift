@@ -196,4 +196,19 @@ private final class XPCContinuation<T: Sendable> {
         continuation.resume(throwing: error)
     }
 }
+
+/// Create an EtherTalkHelperClient for XPC-based access.
+/// Only available on macOS.
+public func createXPCHelperClient() throws -> AppleTalkDatagramIO {
+    return try EtherTalkHelperClient()
+}
+#else
+import Foundation
+import AppleTalkCore
+
+/// Create an EtherTalkHelperClient for XPC-based access.
+/// Not available on Linux - throws an error.
+public func createXPCHelperClient() throws -> AppleTalkDatagramIO {
+    throw AFPError.protocolError("XPC helper is not available on Linux. Use --mode local with root privileges.")
+}
 #endif

@@ -2,8 +2,37 @@
 import Foundation
 import Darwin
 
-/// macOS/Darwin implementation of MAC address lookup via sockaddr_dl.
-public enum DarwinNetworking {
+/// macOS/Darwin implementation of platform services.
+public enum DarwinPlatformServices: PlatformServices {
+
+    // MARK: - Platform Constants
+
+    public static var objectTypeErrno: Int32 { EFTYPE }
+
+    public static var xpcAvailable: Bool { true }
+
+    // MARK: - Terminal
+
+    public static func disableTerminalEcho(_ settings: inout termios) {
+        settings.c_lflag &= ~UInt(ECHO | ICANON)
+    }
+
+    // MARK: - Device Creation
+
+    public static func createRawEthernetDevice(
+        interface: String,
+        promiscuous: Bool,
+        enableSNAPFilter: Bool
+    ) throws -> any RawEthernetIO {
+        return try BPFDevice(
+            interfaceName: interface,
+            promiscuous: promiscuous,
+            enableSNAPFilter: enableSNAPFilter
+        )
+    }
+
+    // MARK: - Network Interface
+
     /// Get the MAC address for the specified network interface.
     /// Uses getifaddrs() and AF_LINK socket family with sockaddr_dl.
     public static func macAddress(for interface: String) throws -> [UInt8] {
@@ -69,4 +98,7 @@ public enum DarwinNetworking {
         return interfaces.sorted()
     }
 }
+
+// Legacy alias for backwards compatibility
+public typealias DarwinNetworking = DarwinPlatformServices
 #endif

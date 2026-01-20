@@ -2,8 +2,37 @@
 import Foundation
 import Glibc
 
-/// Linux implementation of MAC address lookup via /sys/class/net.
-public enum LinuxNetworking {
+/// Linux implementation of platform services.
+public enum LinuxPlatformServices: PlatformServices {
+
+    // MARK: - Platform Constants
+
+    public static var objectTypeErrno: Int32 { EIO }  // EFTYPE doesn't exist on Linux
+
+    public static var xpcAvailable: Bool { false }
+
+    // MARK: - Terminal
+
+    public static func disableTerminalEcho(_ settings: inout termios) {
+        settings.c_lflag &= ~UInt32(ECHO | ICANON)
+    }
+
+    // MARK: - Device Creation
+
+    public static func createRawEthernetDevice(
+        interface: String,
+        promiscuous: Bool,
+        enableSNAPFilter: Bool
+    ) throws -> any RawEthernetIO {
+        return try AFPacketDevice(
+            interfaceName: interface,
+            promiscuous: promiscuous,
+            enableSNAPFilter: enableSNAPFilter
+        )
+    }
+
+    // MARK: - Network Interface
+
     /// Get the MAC address for the specified network interface.
     /// Reads from /sys/class/net/<interface>/address.
     public static func macAddress(for interface: String) throws -> [UInt8] {
@@ -50,4 +79,7 @@ public enum LinuxNetworking {
         }.sorted()
     }
 }
+
+// Legacy alias for backwards compatibility
+public typealias LinuxNetworking = LinuxPlatformServices
 #endif

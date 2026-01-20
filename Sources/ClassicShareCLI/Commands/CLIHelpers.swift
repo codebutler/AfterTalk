@@ -4,6 +4,7 @@
 // Terminal and command helpers for the AFP CLI
 
 import ArgumentParser
+import AppleTalkCore
 import Foundation
 import Logging
 import AFPProtocol
@@ -37,12 +38,7 @@ enum TerminalHelpers {
         var oldSettings = termios()
         tcgetattr(STDIN_FILENO, &oldSettings)
         var newSettings = oldSettings
-        #if os(macOS)
-        newSettings.c_lflag &= ~UInt(ECHO | ICANON)
-        #else
-        // Linux uses tcflag_t (UInt32) for c_lflag
-        newSettings.c_lflag &= ~UInt32(ECHO | ICANON)
-        #endif
+        PlatformFactory.disableTerminalEcho(&newSettings)
         tcsetattr(STDIN_FILENO, TCSANOW, &newSettings)
         return oldSettings
     }
