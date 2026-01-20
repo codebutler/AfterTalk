@@ -135,7 +135,7 @@ struct WebDAVCommand: AsyncParsableCommand {
                     name: mdnsName,
                     type: "_webdav._tcp",
                     port: port,
-                    txtRecord: ["path": basePath]
+                    txtRecord: ["path": "/"]
                 )
                 do {
                     try mdnsService?.start()
