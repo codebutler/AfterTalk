@@ -63,8 +63,10 @@ final class AFPTypesTests: XCTestCase {
     }
 
     func testAFPVersionRawValues() {
-        XCTAssertEqual(AFPVersion.afp21.rawValue, "AFP2.1")
-        XCTAssertEqual(AFPVersion.afp22.rawValue, "AFP2.2")
+        // AFP 2.x uses "AFPVersion X.X" format (Classic Mac OS)
+        // AFP 3.x uses "AFPX.X" format (Mac OS X)
+        XCTAssertEqual(AFPVersion.afp21.rawValue, "AFPVersion 2.1")
+        XCTAssertEqual(AFPVersion.afp22.rawValue, "AFPVersion 2.2")
         XCTAssertEqual(AFPVersion.afp30.rawValue, "AFP3.0")
         XCTAssertEqual(AFPVersion.afp31.rawValue, "AFP3.1")
         XCTAssertEqual(AFPVersion.afp32.rawValue, "AFP3.2")
@@ -357,11 +359,12 @@ final class AFPTypesTests: XCTestCase {
         }
 
         // AFP versions: count + Pascal strings
+        // Note: AFP 2.x uses "AFPVersion X.X" format
         data.append(0x02)  // 2 versions
-        data.append(0x06)
-        data.append(contentsOf: "AFP2.1".data(using: .macOSRoman)!)
-        data.append(0x06)
-        data.append(contentsOf: "AFP2.2".data(using: .macOSRoman)!)
+        data.append(0x0D)  // "AFPVersion 2.1" is 13 characters
+        data.append(contentsOf: "AFPVersion 2.1".data(using: .macOSRoman)!)
+        data.append(0x0D)  // "AFPVersion 2.2" is 13 characters
+        data.append(contentsOf: "AFPVersion 2.2".data(using: .macOSRoman)!)
 
         // Pad to offset 50 for UAMs
         while data.count < 50 {
@@ -378,8 +381,8 @@ final class AFPTypesTests: XCTestCase {
         XCTAssertEqual(serverInfo.serverName, "Test")
         XCTAssertEqual(serverInfo.machineType, "Mac")
         XCTAssertEqual(serverInfo.afpVersions.count, 2)
-        XCTAssertTrue(serverInfo.afpVersions.contains("AFP2.1"))
-        XCTAssertTrue(serverInfo.afpVersions.contains("AFP2.2"))
+        XCTAssertTrue(serverInfo.afpVersions.contains("AFPVersion 2.1"))
+        XCTAssertTrue(serverInfo.afpVersions.contains("AFPVersion 2.2"))
         XCTAssertEqual(serverInfo.uamList.count, 1)
         XCTAssertTrue(serverInfo.uamList.contains("No User Authent"))
         XCTAssertNil(serverInfo.serverSignature)
@@ -388,15 +391,16 @@ final class AFPTypesTests: XCTestCase {
 
     func testAFPServerInfoBestVersion() throws {
         // Test that bestSupportedVersion picks newest available
-        var data = createMinimalServerInfoData(versions: ["AFP2.2", "AFP2.1"])
+        // Note: AFP 2.x uses "AFPVersion X.X" format, AFP 3.x uses "AFPX.X"
+        var data = createMinimalServerInfoData(versions: ["AFPVersion 2.2", "AFPVersion 2.1"])
         var serverInfo = try AFPServerInfo(data: data)
         XCTAssertEqual(serverInfo.bestSupportedVersion, .afp22)
 
-        data = createMinimalServerInfoData(versions: ["AFP2.1"])
+        data = createMinimalServerInfoData(versions: ["AFPVersion 2.1"])
         serverInfo = try AFPServerInfo(data: data)
         XCTAssertEqual(serverInfo.bestSupportedVersion, .afp21)
 
-        data = createMinimalServerInfoData(versions: ["AFP3.0", "AFP2.2", "AFP2.1"])
+        data = createMinimalServerInfoData(versions: ["AFP3.0", "AFPVersion 2.2", "AFPVersion 2.1"])
         serverInfo = try AFPServerInfo(data: data)
         XCTAssertEqual(serverInfo.bestSupportedVersion, .afp30)
     }
@@ -441,8 +445,8 @@ final class AFPTypesTests: XCTestCase {
 
         // AFP versions
         data.append(0x01)
-        data.append(0x06)
-        data.append(contentsOf: "AFP2.2".data(using: .macOSRoman)!)
+        data.append(0x0D)  // "AFPVersion 2.2" is 13 characters
+        data.append(contentsOf: "AFPVersion 2.2".data(using: .macOSRoman)!)
 
         // Pad to offset 60
         while data.count < 60 {
