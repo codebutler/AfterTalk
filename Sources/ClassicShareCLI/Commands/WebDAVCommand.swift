@@ -64,6 +64,9 @@ struct WebDAVCommand: AsyncParsableCommand {
         @Option(name: [.customShort("p"), .long], help: "WebDAV server port")
         var port: UInt16 = 8080
 
+        @Flag(name: .long, help: "Read-only mode (no writes allowed)")
+        var readOnly: Bool = false
+
         func validate() throws {
             let transport = afpTransport.lowercased()
             if transport != "tcp" && transport != "ethertalk" {
@@ -107,12 +110,13 @@ struct WebDAVCommand: AsyncParsableCommand {
             let backend = AFPWebDAVBackend(
                 client: afpClient,
                 volumeName: afpVolume,
-                basePath: basePath
+                basePath: basePath,
+                readOnly: readOnly
             )
 
             logger.info("Connecting to AFP server \(afpHost)...")
             try await backend.connect(username: afpUser, password: afpPass)
-            logger.info("Connected to AFP volume '\(afpVolume)'")
+            logger.info("Connected to AFP volume '\(afpVolume)'\(readOnly ? " (read-only)" : "")")
 
             // Create and configure WebDAV server
             var config = WebDAVServerConfig()
