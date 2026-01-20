@@ -76,12 +76,43 @@ let package = Package(
             ]
         ),
 
+        // NFS Server library
+        .target(
+            name: "NFSServer",
+            dependencies: [
+                "AFPProtocol",
+                "Utilities",
+                "Shared",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Sources/NFSServer"
+        ),
+
+        // WebDAV Server library
+        .target(
+            name: "WebDAVServer",
+            dependencies: [
+                "AFPProtocol",
+                "Utilities",
+                "Shared",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Sources/WebDAVServer"
+        ),
+
         // CLI client
         .executableTarget(
             name: "ClassicShareCLI",
             dependencies: [
                 "AFPProtocol",
                 "AppleTalkCore",
+                "NFSServer",
+                "WebDAVServer",
                 "Utilities",
                 "Shared",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),

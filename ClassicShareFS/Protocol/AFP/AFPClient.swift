@@ -690,8 +690,16 @@ public actor AFPClient {
             length: length
         )
 
-        let response = try await transport.sendAFPCommand(cmd)
-        return response
+        do {
+            let response = try await transport.sendAFPCommand(cmd)
+            return response
+        } catch AFPError.afpError(let code, let payload) {
+            // AFP error -5009 (afpEofError) means EOF reached but payload contains valid data
+            if code == -5009 {
+                return payload
+            }
+            throw AFPError.afpError(code: code, payload: payload)
+        }
     }
 
     /// Write data to an open fork
