@@ -6,8 +6,8 @@
 import XCTest
 @testable import Utilities
 
-// Use typealias to disambiguate from macOS system HFSFourCharCode
-typealias HFSHFSFourCharCode = Utilities.HFSFourCharCode
+// Use typealias to disambiguate from macOS system FourCharCode
+typealias HFSFourCharCode = Utilities.FourCharCode
 
 final class HFSTypeCreatorTests: XCTestCase {
 

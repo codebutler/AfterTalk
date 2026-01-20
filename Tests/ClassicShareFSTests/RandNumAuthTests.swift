@@ -26,8 +26,9 @@ final class RandNumAuthTests: XCTestCase {
     func testEncryptChallengeDifferentPasswords() throws {
         let challenge = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
 
-        let result1 = try RandNumAuth.encryptChallenge(challenge: challenge, password: "password1")
-        let result2 = try RandNumAuth.encryptChallenge(challenge: challenge, password: "password2")
+        // Note: DES key is only 8 bytes, so passwords must differ in first 8 chars
+        let result1 = try RandNumAuth.encryptChallenge(challenge: challenge, password: "alpha123")
+        let result2 = try RandNumAuth.encryptChallenge(challenge: challenge, password: "beta1234")
 
         XCTAssertNotEqual(result1, result2, "Different passwords should produce different output")
     }
