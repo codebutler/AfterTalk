@@ -3,7 +3,7 @@
 //
 // Registers mDNS services locally (visible only to this machine, not advertised on network)
 
-#if canImport(dnssd)
+#if os(macOS)
 import dnssd
 import Foundation
 import Logging
@@ -141,7 +141,7 @@ public enum LocalMDNSError: Error, CustomStringConvertible {
 }
 
 #else
-// Stub for non-macOS platforms
+// Stub for Linux and other non-macOS platforms
 public final class LocalMDNSService: @unchecked Sendable {
     public init(name: String, type: String, port: UInt16, txtRecord: [String: String] = [:]) {}
     public func start() throws {
