@@ -58,7 +58,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     private let client: AFPClient
     private let volumeName: String
-    private let basePath: String  // Export path prefix (e.g., "/Mac7")
     private var volumeID: UInt16 = 0
     private var isConnected = false
 
@@ -75,10 +74,9 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     private var authenticatedUsername: String?
     private var authenticatedPassword: String?
 
-    public init(client: AFPClient, volumeName: String, basePath: String, readOnly: Bool = false) {
+    public init(client: AFPClient, volumeName: String, readOnly: Bool = false) {
         self.client = client
         self.volumeName = volumeName
-        self.basePath = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
         self.readOnly = readOnly
     }
 
@@ -128,7 +126,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     public func getInfo(path: String) async throws -> WebDAVFileInfo {
         try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path, basePath: basePath)
+            let p = WebDAVPath(path)
 
             if p.isAppleDouble {
                 // Get real file's info, return synthetic AppleDouble info
@@ -158,7 +156,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     public func readFile(path: String) async throws -> Data {
         try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path, basePath: basePath)
+            let p = WebDAVPath(path)
 
             // Handle AppleDouble request (._filename)
             if p.isAppleDouble {
@@ -209,7 +207,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         guard !readOnly else { throw WebDAVError.forbidden }
 
         return try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path, basePath: basePath)
+            let p = WebDAVPath(path)
 
             // Handle AppleDouble write (._filename)
             if p.isAppleDouble {
@@ -261,7 +259,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         guard !readOnly else { throw WebDAVError.forbidden }
 
         try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path, basePath: basePath)
+            let p = WebDAVPath(path)
             let afpPath = p.afpPath
             let (dirID, filename) = try await resolvePath(afpPath)
             try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
@@ -272,7 +270,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         guard !readOnly else { throw WebDAVError.forbidden }
 
         try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path, basePath: basePath)
+            let p = WebDAVPath(path)
             let afpPath = p.afpPath
             let (dirID, filename) = try await resolvePath(afpPath)
             _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
@@ -291,8 +289,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     public func move(from: String, to: String, overwrite: Bool) async throws -> Bool {
         guard !readOnly else { throw WebDAVError.forbidden }
 
-        let fromPath = WebDAVPath(from, basePath: basePath)
-        let toPath = WebDAVPath(to, basePath: basePath)
+        let fromPath = WebDAVPath(from)
+        let toPath = WebDAVPath(to)
 
         // AFP rename can move within same directory
         // For cross-directory moves, we need to do copy + delete
@@ -334,7 +332,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     public func listProperties(path: String, depth: Int) async throws -> [WebDAVFileInfo] {
         try await semaphore.withLock { [self] in
-            let p = WebDAVPath(path, basePath: basePath)
+            let p = WebDAVPath(path)
             let afpPath = p.afpPath
             logger.debug("listProperties: '\(afpPath)' depth=\(depth)")
 
