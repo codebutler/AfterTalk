@@ -5,7 +5,8 @@
 - **Swift 6.2+** required (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS**: Native build with Xcode 16+ or Swift 6.2 toolchain
 - **Linux**: Swift 6.2+ for Ubuntu 22.04 or later
-  - Download from https://www.swift.org/install/linux/
+  - **Swift is not available via apt** - you must download it directly from https://www.swift.org/install/linux/
+  - Follow the official installation instructions (tarball extraction or swiftly installer)
   - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
 
 ---
