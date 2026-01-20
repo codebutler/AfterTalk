@@ -64,9 +64,6 @@ struct WebDAVCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Advertise via local-only mDNS (visible in Finder on this Mac)")
         var finder: Bool = false
 
-        @Option(name: .long, help: "Service name for mDNS (default: volume name)")
-        var serviceName: String?
-
         func validate() throws {
             let transport = afpTransport.lowercased()
             if transport != "tcp" && transport != "ethertalk" {
@@ -128,7 +125,15 @@ struct WebDAVCommand: AsyncParsableCommand {
             // Register local-only mDNS service if --finder flag is set
             var mdnsService: LocalMDNSService?
             if finder {
-                let mdnsName = serviceName ?? afpVolume
+                // Extract hostname from afpHost (for TCP it's the hostname, for EtherTalk use the address)
+                let hostPart: String
+                if transport == "ethertalk" {
+                    hostPart = afpHost  // AppleTalk address like "65280.226.254"
+                } else {
+                    // Remove port if present, use just hostname
+                    hostPart = afpHost.components(separatedBy: ":").first ?? afpHost
+                }
+                let mdnsName = "\(hostPart) - \(afpVolume)"
                 mdnsService = LocalMDNSService(
                     name: mdnsName,
                     type: "_webdav._tcp",
