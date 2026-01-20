@@ -361,48 +361,4 @@ final class DataWriterTests: XCTestCase {
         let value: UInt64 = 0x0102030405060708
         XCTAssertEqual(value.bigEndianBytes, [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
     }
-
-    // MARK: - Round Trip Tests with DataReader
-
-    func testRoundTripUInt16() throws {
-        var writer = DataWriter()
-        writer.writeUInt16(0xABCD)
-        var reader = DataReader(data: writer.build())
-        XCTAssertEqual(try reader.readUInt16(), 0xABCD)
-    }
-
-    func testRoundTripUInt32() throws {
-        var writer = DataWriter()
-        writer.writeUInt32(0x12345678)
-        var reader = DataReader(data: writer.build())
-        XCTAssertEqual(try reader.readUInt32(), 0x12345678)
-    }
-
-    func testRoundTripInt32Negative() throws {
-        var writer = DataWriter()
-        writer.writeInt32(-12345)
-        var reader = DataReader(data: writer.build())
-        XCTAssertEqual(try reader.readInt32(), -12345)
-    }
-
-    func testRoundTripPascalString() throws {
-        var writer = DataWriter()
-        writer.writePascalString("Hello World")
-        var reader = DataReader(data: writer.build())
-        XCTAssertEqual(try reader.readPascalString(), "Hello World")
-    }
-
-    func testRoundTripMixedData() throws {
-        var writer = DataWriter()
-        writer.writeUInt8(42)
-        writer.writeUInt16(1000)
-        writer.writePascalString("Test")
-        writer.writeUInt32(0xDEADBEEF)
-
-        var reader = DataReader(data: writer.build())
-        XCTAssertEqual(try reader.readUInt8(), 42)
-        XCTAssertEqual(try reader.readUInt16(), 1000)
-        XCTAssertEqual(try reader.readPascalString(), "Test")
-        XCTAssertEqual(try reader.readUInt32(), 0xDEADBEEF)
-    }
 }

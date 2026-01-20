@@ -6,101 +6,104 @@
 import XCTest
 @testable import Utilities
 
+// Use typealias to disambiguate from macOS system HFSFourCharCode
+typealias HFSHFSFourCharCode = Utilities.HFSFourCharCode
+
 final class HFSTypeCreatorTests: XCTestCase {
 
-    // MARK: - FourCharCode Initialization Tests
+    // MARK: - HFSFourCharCode Initialization Tests
 
-    func testFourCharCodeFromUInt32() {
-        let code = FourCharCode(0x54455854)  // "TEXT"
+    func testHFSFourCharCodeFromUInt32() {
+        let code = HFSFourCharCode(0x54455854)  // "TEXT"
         XCTAssertEqual(code.value, 0x54455854)
         XCTAssertEqual(code.stringValue, "TEXT")
     }
 
-    func testFourCharCodeFromString() {
-        let code = FourCharCode("TEXT")
+    func testHFSFourCharCodeFromString() {
+        let code = HFSFourCharCode("TEXT")
         XCTAssertEqual(code.value, 0x54455854)
         XCTAssertEqual(code.stringValue, "TEXT")
     }
 
-    func testFourCharCodeFromShortString() {
+    func testHFSFourCharCodeFromShortString() {
         // Short strings should be space-padded
-        let code = FourCharCode("Hi")
+        let code = HFSFourCharCode("Hi")
         XCTAssertEqual(code.stringValue, "Hi  ")  // Padded with spaces
     }
 
-    func testFourCharCodeFromEmptyString() {
-        let code = FourCharCode("")
+    func testHFSFourCharCodeFromEmptyString() {
+        let code = HFSFourCharCode("")
         XCTAssertEqual(code.stringValue, "    ")  // All spaces
     }
 
-    func testFourCharCodeFromLongString() {
+    func testHFSFourCharCodeFromLongString() {
         // Only first 4 characters used
-        let code = FourCharCode("TEXTFILE")
+        let code = HFSFourCharCode("TEXTFILE")
         XCTAssertEqual(code.stringValue, "TEXT")
     }
 
-    func testFourCharCodeFromBytes() {
-        let code = FourCharCode(bytes: [0x54, 0x45, 0x58, 0x54])  // "TEXT"
+    func testHFSFourCharCodeFromBytes() {
+        let code = HFSFourCharCode(bytes: [0x54, 0x45, 0x58, 0x54])  // "TEXT"
         XCTAssertEqual(code.value, 0x54455854)
         XCTAssertEqual(code.stringValue, "TEXT")
     }
 
-    func testFourCharCodeFromData() {
+    func testHFSFourCharCodeFromData() {
         let data = Data([0x41, 0x50, 0x50, 0x4C])  // "APPL"
-        let code = FourCharCode(data: data)
+        let code = HFSFourCharCode(data: data)
         XCTAssertEqual(code.stringValue, "APPL")
     }
 
-    // MARK: - FourCharCode Output Tests
+    // MARK: - HFSFourCharCode Output Tests
 
-    func testFourCharCodeStringValue() {
-        let code = FourCharCode("TEST")
+    func testHFSFourCharCodeStringValue() {
+        let code = HFSFourCharCode("TEST")
         XCTAssertEqual(code.stringValue, "TEST")
     }
 
-    func testFourCharCodeStringValueNonPrintable() {
+    func testHFSFourCharCodeStringValueNonPrintable() {
         // Non-printable characters should be replaced with '.'
-        let code = FourCharCode(0x01020304)
+        let code = HFSFourCharCode(0x01020304)
         XCTAssertEqual(code.stringValue, "....")
     }
 
-    func testFourCharCodeStringValueMixed() {
+    func testHFSFourCharCodeStringValueMixed() {
         // Mix of printable and non-printable
-        let code = FourCharCode(0x41000042)  // 'A', 0, 0, 'B'
+        let code = HFSFourCharCode(0x41000042)  // 'A', 0, 0, 'B'
         XCTAssertEqual(code.stringValue, "A..B")
     }
 
-    func testFourCharCodeBytes() {
-        let code = FourCharCode("TEXT")
+    func testHFSFourCharCodeBytes() {
+        let code = HFSFourCharCode("TEXT")
         XCTAssertEqual(code.bytes, [0x54, 0x45, 0x58, 0x54])
     }
 
-    func testFourCharCodeData() {
-        let code = FourCharCode("APPL")
+    func testHFSFourCharCodeData() {
+        let code = HFSFourCharCode("APPL")
         XCTAssertEqual(code.data, Data([0x41, 0x50, 0x50, 0x4C]))
     }
 
-    func testFourCharCodeDescription() {
-        let code = FourCharCode("TEXT")
+    func testHFSFourCharCodeDescription() {
+        let code = HFSFourCharCode("TEXT")
         XCTAssertEqual(code.description, "'TEXT'")
     }
 
-    // MARK: - FourCharCode Equality and Hashing
+    // MARK: - HFSFourCharCode Equality and Hashing
 
-    func testFourCharCodeEquality() {
-        let code1 = FourCharCode("TEXT")
-        let code2 = FourCharCode("TEXT")
-        let code3 = FourCharCode("APPL")
+    func testHFSFourCharCodeEquality() {
+        let code1 = HFSFourCharCode("TEXT")
+        let code2 = HFSFourCharCode("TEXT")
+        let code3 = HFSFourCharCode("APPL")
 
         XCTAssertEqual(code1, code2)
         XCTAssertNotEqual(code1, code3)
     }
 
-    func testFourCharCodeHashing() {
-        let code1 = FourCharCode("TEXT")
-        let code2 = FourCharCode("TEXT")
+    func testHFSFourCharCodeHashing() {
+        let code1 = HFSFourCharCode("TEXT")
+        let code2 = HFSFourCharCode("TEXT")
 
-        var set = Set<FourCharCode>()
+        var set = Set<HFSFourCharCode>()
         set.insert(code1)
         set.insert(code2)
 
@@ -110,73 +113,73 @@ final class HFSTypeCreatorTests: XCTestCase {
     // MARK: - Common Type Codes
 
     func testCommonTypeCodes() {
-        XCTAssertEqual(FourCharCode.text.stringValue, "TEXT")
-        XCTAssertEqual(FourCharCode.binary.stringValue, "BINA")
-        XCTAssertEqual(FourCharCode.application.stringValue, "APPL")
-        XCTAssertEqual(FourCharCode.folder.stringValue, "fold")
-        XCTAssertEqual(FourCharCode.jpeg.stringValue, "JPEG")
-        XCTAssertEqual(FourCharCode.gif.stringValue, "GIFf")
-        XCTAssertEqual(FourCharCode.png.stringValue, "PNGf")
-        XCTAssertEqual(FourCharCode.pdf.stringValue, "PDF ")
-        XCTAssertEqual(FourCharCode.mp3.stringValue, "MPG3")
-        XCTAssertEqual(FourCharCode.aiff.stringValue, "AIFF")
-        XCTAssertEqual(FourCharCode.wave.stringValue, "WAVE")
-        XCTAssertEqual(FourCharCode.movie.stringValue, "MooV")
-        XCTAssertEqual(FourCharCode.stuffit.stringValue, "SITD")
-        XCTAssertEqual(FourCharCode.zip.stringValue, "ZIP ")
+        XCTAssertEqual(HFSFourCharCode.text.stringValue, "TEXT")
+        XCTAssertEqual(HFSFourCharCode.binary.stringValue, "BINA")
+        XCTAssertEqual(HFSFourCharCode.application.stringValue, "APPL")
+        XCTAssertEqual(HFSFourCharCode.folder.stringValue, "fold")
+        XCTAssertEqual(HFSFourCharCode.jpeg.stringValue, "JPEG")
+        XCTAssertEqual(HFSFourCharCode.gif.stringValue, "GIFf")
+        XCTAssertEqual(HFSFourCharCode.png.stringValue, "PNGf")
+        XCTAssertEqual(HFSFourCharCode.pdf.stringValue, "PDF ")
+        XCTAssertEqual(HFSFourCharCode.mp3.stringValue, "MPG3")
+        XCTAssertEqual(HFSFourCharCode.aiff.stringValue, "AIFF")
+        XCTAssertEqual(HFSFourCharCode.wave.stringValue, "WAVE")
+        XCTAssertEqual(HFSFourCharCode.movie.stringValue, "MooV")
+        XCTAssertEqual(HFSFourCharCode.stuffit.stringValue, "SITD")
+        XCTAssertEqual(HFSFourCharCode.zip.stringValue, "ZIP ")
     }
 
     func testCommonCreatorCodes() {
-        XCTAssertEqual(FourCharCode.simpleText.stringValue, "ttxt")
-        XCTAssertEqual(FourCharCode.finder.stringValue, "MACS")
-        XCTAssertEqual(FourCharCode.unknown.stringValue, "????")
+        XCTAssertEqual(HFSFourCharCode.simpleText.stringValue, "ttxt")
+        XCTAssertEqual(HFSFourCharCode.finder.stringValue, "MACS")
+        XCTAssertEqual(HFSFourCharCode.unknown.stringValue, "????")
     }
 
     // MARK: - UTI Mapping Tests
 
     func testUniformTypeIdentifier() {
-        XCTAssertEqual(FourCharCode.text.uniformTypeIdentifier, "public.plain-text")
-        XCTAssertEqual(FourCharCode.jpeg.uniformTypeIdentifier, "public.jpeg")
-        XCTAssertEqual(FourCharCode.gif.uniformTypeIdentifier, "com.compuserve.gif")
-        XCTAssertEqual(FourCharCode.png.uniformTypeIdentifier, "public.png")
-        XCTAssertEqual(FourCharCode.pdf.uniformTypeIdentifier, "com.adobe.pdf")
-        XCTAssertEqual(FourCharCode.mp3.uniformTypeIdentifier, "public.mp3")
-        XCTAssertEqual(FourCharCode.aiff.uniformTypeIdentifier, "public.aiff-audio")
-        XCTAssertEqual(FourCharCode.wave.uniformTypeIdentifier, "com.microsoft.waveform-audio")
-        XCTAssertEqual(FourCharCode.movie.uniformTypeIdentifier, "com.apple.quicktime-movie")
-        XCTAssertEqual(FourCharCode.zip.uniformTypeIdentifier, "com.pkware.zip-archive")
+        XCTAssertEqual(HFSFourCharCode.text.uniformTypeIdentifier, "public.plain-text")
+        XCTAssertEqual(HFSFourCharCode.jpeg.uniformTypeIdentifier, "public.jpeg")
+        XCTAssertEqual(HFSFourCharCode.gif.uniformTypeIdentifier, "com.compuserve.gif")
+        XCTAssertEqual(HFSFourCharCode.png.uniformTypeIdentifier, "public.png")
+        XCTAssertEqual(HFSFourCharCode.pdf.uniformTypeIdentifier, "com.adobe.pdf")
+        XCTAssertEqual(HFSFourCharCode.mp3.uniformTypeIdentifier, "public.mp3")
+        XCTAssertEqual(HFSFourCharCode.aiff.uniformTypeIdentifier, "public.aiff-audio")
+        XCTAssertEqual(HFSFourCharCode.wave.uniformTypeIdentifier, "com.microsoft.waveform-audio")
+        XCTAssertEqual(HFSFourCharCode.movie.uniformTypeIdentifier, "com.apple.quicktime-movie")
+        XCTAssertEqual(HFSFourCharCode.zip.uniformTypeIdentifier, "com.pkware.zip-archive")
     }
 
     func testUniformTypeIdentifierUnknown() {
-        let unknown = FourCharCode("XXXX")
+        let unknown = HFSFourCharCode("XXXX")
         XCTAssertNil(unknown.uniformTypeIdentifier)
     }
 
     func testFromUTI() {
-        XCTAssertEqual(FourCharCode.fromUTI("public.plain-text"), .text)
-        XCTAssertEqual(FourCharCode.fromUTI("public.jpeg"), .jpeg)
-        XCTAssertEqual(FourCharCode.fromUTI("com.compuserve.gif"), .gif)
-        XCTAssertEqual(FourCharCode.fromUTI("public.png"), .png)
-        XCTAssertEqual(FourCharCode.fromUTI("com.adobe.pdf"), .pdf)
-        XCTAssertNil(FourCharCode.fromUTI("unknown.uti"))
+        XCTAssertEqual(HFSFourCharCode.fromUTI("public.plain-text"), .text)
+        XCTAssertEqual(HFSFourCharCode.fromUTI("public.jpeg"), .jpeg)
+        XCTAssertEqual(HFSFourCharCode.fromUTI("com.compuserve.gif"), .gif)
+        XCTAssertEqual(HFSFourCharCode.fromUTI("public.png"), .png)
+        XCTAssertEqual(HFSFourCharCode.fromUTI("com.adobe.pdf"), .pdf)
+        XCTAssertNil(HFSFourCharCode.fromUTI("unknown.uti"))
     }
 
     func testFromExtension() {
-        XCTAssertEqual(FourCharCode.fromExtension("txt"), .text)
-        XCTAssertEqual(FourCharCode.fromExtension("TEXT"), .text)  // Case insensitive
-        XCTAssertEqual(FourCharCode.fromExtension("jpg"), .jpeg)
-        XCTAssertEqual(FourCharCode.fromExtension("jpeg"), .jpeg)
-        XCTAssertEqual(FourCharCode.fromExtension("gif"), .gif)
-        XCTAssertEqual(FourCharCode.fromExtension("png"), .png)
-        XCTAssertEqual(FourCharCode.fromExtension("pdf"), .pdf)
-        XCTAssertEqual(FourCharCode.fromExtension("mp3"), .mp3)
-        XCTAssertEqual(FourCharCode.fromExtension("aif"), .aiff)
-        XCTAssertEqual(FourCharCode.fromExtension("aiff"), .aiff)
-        XCTAssertEqual(FourCharCode.fromExtension("wav"), .wave)
-        XCTAssertEqual(FourCharCode.fromExtension("mov"), .movie)
-        XCTAssertEqual(FourCharCode.fromExtension("zip"), .zip)
-        XCTAssertEqual(FourCharCode.fromExtension("sit"), .stuffit)
-        XCTAssertEqual(FourCharCode.fromExtension("unknown"), .binary)  // Default
+        XCTAssertEqual(HFSFourCharCode.fromExtension("txt"), .text)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("TEXT"), .text)  // Case insensitive
+        XCTAssertEqual(HFSFourCharCode.fromExtension("jpg"), .jpeg)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("jpeg"), .jpeg)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("gif"), .gif)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("png"), .png)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("pdf"), .pdf)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("mp3"), .mp3)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("aif"), .aiff)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("aiff"), .aiff)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("wav"), .wave)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("mov"), .movie)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("zip"), .zip)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("sit"), .stuffit)
+        XCTAssertEqual(HFSFourCharCode.fromExtension("unknown"), .binary)  // Default
     }
 
     // MARK: - FinderFlags Tests
@@ -328,7 +331,7 @@ final class HFSTypeCreatorTests: XCTestCase {
     func testFinderInfoRoundTrip() {
         var original = FinderInfo()
         original.fileType = .jpeg
-        original.creator = FourCharCode("GKON")
+        original.creator = HFSFourCharCode("GKON")
         original.finderFlags = [.hasBeenInited, .hasCustomIcon]
         original.location = (v: -100, h: 200)
         original.iconID = 42
@@ -365,20 +368,20 @@ final class HFSTypeCreatorTests: XCTestCase {
 
     // MARK: - Edge Cases
 
-    func testFourCharCodeAllNulls() {
-        let code = FourCharCode(0x00000000)
+    func testHFSFourCharCodeAllNulls() {
+        let code = HFSFourCharCode(0x00000000)
         XCTAssertEqual(code.stringValue, "....")
         XCTAssertEqual(code.bytes, [0, 0, 0, 0])
     }
 
-    func testFourCharCodeAllSpaces() {
-        let code = FourCharCode("    ")
+    func testHFSFourCharCodeAllSpaces() {
+        let code = HFSFourCharCode("    ")
         XCTAssertEqual(code.value, 0x20202020)
     }
 
-    func testFourCharCodeWithHighBitSet() {
+    func testHFSFourCharCodeWithHighBitSet() {
         // Characters with bit 7 set (extended ASCII)
-        let code = FourCharCode(0x80818283)
+        let code = HFSFourCharCode(0x80818283)
         // These are non-printable, should be dots
         XCTAssertEqual(code.stringValue, "....")
     }
