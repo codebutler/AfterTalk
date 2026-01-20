@@ -8,6 +8,20 @@ import Foundation
 /// AppleDouble file format parser and builder
 /// Used by macOS to store resource forks and extended attributes on non-HFS filesystems
 public enum AppleDouble {
+    /// Calculate the size of an AppleDouble file without building it
+    /// Used to report accurate file sizes for synthesized ._filename entries
+    public static func calculatedSize(finderInfoLength: Int = 32, resourceForkLength: Int64) -> Int {
+        // Header: magic(4) + version(4) + filler(16) + numEntries(2) = 26 bytes
+        // Entry descriptor: id(4) + offset(4) + length(4) = 12 bytes each
+        let hasResourceFork = resourceForkLength > 0
+        let numEntries = hasResourceFork ? 2 : 1  // FinderInfo always present, resource fork optional
+
+        let headerSize = 26 + (numEntries * 12)
+        let finderSize = max(finderInfoLength, 32)  // Padded to at least 32 bytes
+        let resourceSize = hasResourceFork ? Int(resourceForkLength) : 0
+
+        return headerSize + finderSize + resourceSize
+    }
     // AppleDouble magic number
     private static let magic: UInt32 = 0x00051607
 
