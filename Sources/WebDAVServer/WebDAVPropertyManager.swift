@@ -101,7 +101,10 @@ actor WebDAVPropertyManager {
     /// Get all dead property names for a path
     func getPropertyNames(path: String) -> [WebDAVPropertyName] {
         let normalizedPath = normalizePath(path)
-        return Array(properties[normalizedPath]?.keys ?? [])
+        guard let pathProps = properties[normalizedPath] else {
+            return []
+        }
+        return Array(pathProps.keys)
     }
 
     /// Remove all properties for a path (called on DELETE)
