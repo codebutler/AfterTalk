@@ -33,54 +33,51 @@ struct SMBCommand: AsyncParsableCommand {
         @OptionGroup var parent: SMBCommand
 
         // AFP connection options
-        @Option(name: .long, help: "AFP transport (tcp or ethertalk)")
+        @Option(name: .long, help: "AFP transport: tcp or ethertalk")
         var afpTransport: String = "ethertalk"
 
-        @Option(name: .long, help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk)")
+        @Option(name: .long, help: "AFP server address (hostname/IP for tcp, net.node.socket for ethertalk)")
         var afpHost: String
 
-        @Option(name: .long, help: "AFP server port (for TCP)")
+        @Option(name: .long, help: "AFP server port (tcp only)")
         var afpPort: UInt16 = 548
 
-        @Option(name: [.customShort("i"), .long], help: "Ethernet interface for EtherTalk")
+        @Option(name: [.customShort("u"), .long], help: "AFP username")
+        var afpUser: String?
+
+        @Option(name: [.customShort("p"), .long], help: "AFP password")
+        var afpPass: String?
+
+        @Flag(name: .long, help: "Connect to AFP as guest")
+        var afpGuest: Bool = false
+
+        // EtherTalk options
+        @Option(name: [.customShort("i"), .long], help: "Ethernet interface (ethertalk only)")
         var interface: String?
 
-        @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk")
+        @Option(name: .long, help: "Local AppleTalk node ID (ethertalk only)")
         var localNode: UInt8 = 1
 
-        // Authentication
-        @Option(name: [.customShort("u"), .long], help: "AFP username")
-        var user: String?
-
-        @Option(name: .long, help: "AFP password")
-        var pass: String?
-
-        @Flag(name: .long, help: "Connect as guest")
-        var guest: Bool = false
-
         // SMB server options
-        @Option(name: [.customShort("p"), .long], help: "SMB server port (445 requires root)")
-        var port: UInt16 = 8445
+        @Option(name: .long, help: "SMB listen port (445 requires root)")
+        var smbPort: UInt16 = 8445
 
         @Option(name: .long, help: "SMB server name")
-        var serverName: String = "ClassicShare"
+        var smbName: String = "ClassicShare"
 
-        @Flag(name: .long, help: "Read-only mode (no writes allowed)")
+        @Flag(name: .long, help: "Read-only mode (no writes)")
         var readOnly: Bool = false
-
-        @Flag(name: .long, help: "Allow anonymous/guest SMB connections")
-        var allowAnonymous: Bool = false
 
         func validate() throws {
             let transport = afpTransport.lowercased()
             if transport != "tcp" && transport != "ethertalk" {
-                throw ValidationError("AFP transport must be 'tcp' or 'ethertalk'")
+                throw ValidationError("--afp-transport must be 'tcp' or 'ethertalk'")
             }
             if transport == "ethertalk" && interface == nil {
-                throw ValidationError("--interface is required for EtherTalk transport")
+                throw ValidationError("--interface is required for ethertalk transport")
             }
-            if !guest && user == nil {
-                throw ValidationError("Either --user or --guest is required")
+            if !afpGuest && afpUser == nil {
+                throw ValidationError("Either --afp-user or --afp-guest is required")
             }
         }
 
@@ -94,7 +91,7 @@ struct SMBCommand: AsyncParsableCommand {
             let afpClient: AFPClient
             if transport == "ethertalk" {
                 guard let interfaceName = interface else {
-                    logger.error("--interface is required for EtherTalk")
+                    logger.error("--interface is required for ethertalk")
                     Self.exit(withError: ExitCode(1))
                 }
                 let address = try AppleTalkAddressParser.parse(afpHost)
@@ -118,10 +115,10 @@ struct SMBCommand: AsyncParsableCommand {
             // Connect to AFP server
             logger.info("Connecting to AFP server at \(afpHost)...")
             do {
-                if guest {
+                if afpGuest {
                     try await backend.connect(username: nil, password: nil)
-                } else if let username = user {
-                    try await backend.connect(username: username, password: pass ?? "")
+                } else if let username = afpUser {
+                    try await backend.connect(username: username, password: afpPass ?? "")
                 }
             } catch {
                 logger.error("Failed to connect to AFP server: \(error)")
@@ -136,16 +133,16 @@ struct SMBCommand: AsyncParsableCommand {
                 logger.warning("Could not list AFP volumes: \(error)")
             }
 
-            // Create and start SMB server
-            let smbServer = SMBServer(port: port, serverName: serverName, allowAnonymous: allowAnonymous)
+            // Create and start SMB server (guest auth - localhost only)
+            let smbServer = SMBServer(port: smbPort, serverName: smbName, allowAnonymous: true)
             await smbServer.setBackend(backend)
 
-            logger.info("Starting SMB server '\(serverName)' on port \(port)...")
-            if port == 445 {
+            logger.info("Starting SMB server '\(smbName)' on port \(smbPort)...")
+            if smbPort == 445 {
                 logger.notice("Port 445 requires root privileges")
             }
-            logger.info("Connect from Finder: Cmd+K -> smb://localhost\(port != 445 ? ":\(port)" : "")/")
-            logger.info("Or mount: mount_smbfs //guest@localhost\(port != 445 ? ":\(port)" : "")/VolumeName /mount/point")
+            logger.info("Connect from Finder: Cmd+K -> smb://localhost\(smbPort != 445 ? ":\(smbPort)" : "")/")
+            logger.info("Or mount: mount_smbfs //guest@localhost\(smbPort != 445 ? ":\(smbPort)" : "")/VolumeName /mount/point")
             if readOnly {
                 logger.info("Server is in READ-ONLY mode")
             }
