@@ -17,9 +17,12 @@ public actor SMBServer {
     private let logger = Logger(label: "com.classicshare.smb.server")
 
     /// Server configuration
-    private let port: UInt16
+    private let requestedPort: UInt16
     private let serverName: String
     private let allowAnonymous: Bool
+
+    /// Actual bound port (may differ from requested if 0 was specified)
+    private var boundPort: UInt16 = 0
 
     /// Backend for file operations
     private var backend: SMBBackend?
@@ -30,16 +33,19 @@ public actor SMBServer {
     /// Server running state
     private var isRunning = false
 
+    /// Continuation for wait()
+    private var waitContinuation: CheckedContinuation<Void, Error>?
+
     /// libsmb2 server instance (managed by C library)
     private var server: OpaquePointer?
 
     /// Initialize the SMB server
     /// - Parameters:
-    ///   - port: Port to listen on (default 445, requires root)
+    ///   - port: Port to listen on (0 for random available port, 445 requires root)
     ///   - serverName: Server name for NetBIOS/SMB negotiation
     ///   - allowAnonymous: Whether to allow anonymous/guest connections
-    public init(port: UInt16 = 445, serverName: String = "ClassicShare", allowAnonymous: Bool = false) {
-        self.port = port
+    public init(port: UInt16 = 0, serverName: String = "ClassicShare", allowAnonymous: Bool = false) {
+        self.requestedPort = port
         self.serverName = serverName
         self.allowAnonymous = allowAnonymous
         self.callbackBridge = SMBCallbackBridge()
@@ -53,16 +59,27 @@ public actor SMBServer {
     }
 
     /// Start the SMB server
+    /// - Returns: The actual port the server is listening on
     /// - Throws: SMBError if the server fails to start
-    public func start() async throws {
+    @discardableResult
+    public func start() async throws -> UInt16 {
         guard !isRunning else {
             logger.warning("Server already running")
-            return
+            return boundPort
         }
 
         guard backend != nil else {
             throw SMBError.internalError("No backend configured")
         }
+
+        // If port 0 requested, pick a random available port in ephemeral range
+        let port: UInt16
+        if requestedPort == 0 {
+            port = UInt16.random(in: 49152...65535)
+        } else {
+            port = requestedPort
+        }
+        boundPort = port
 
         logger.info("Starting SMB server on port \(port)...")
 
@@ -81,26 +98,49 @@ public actor SMBServer {
         var handlers = callbackBridge.makeHandlers()
         smb2_server_set_request_handlers(serverPtr, &handlers)
 
-        // Start serving (this blocks until stopped)
         isRunning = true
 
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                DispatchQueue.global().async { [self, port, logger] in
-                    let result = smb2_serve_port(serverPtr, Int32(port))
+        // Start serving in background
+        let capturedPort = port
+        let capturedLogger = logger
+        DispatchQueue.global().async { [weak self] in
+            let result = smb2_serve_port(serverPtr, Int32(capturedPort))
 
-                    if result < 0 {
-                        continuation.resume(throwing: SMBError.bindFailed(port: port, underlying: NSError(domain: "libsmb2", code: Int(result))))
-                    } else {
-                        continuation.resume()
-                    }
-
-                    logger.info("SMB server stopped")
-                }
+            if result < 0 {
+                capturedLogger.error("SMB server failed: \(result)")
             }
-        } catch {
-            isRunning = false
-            throw error
+
+            capturedLogger.info("SMB server stopped")
+
+            // Resume wait continuation if waiting
+            Task { [weak self] in
+                await self?.serverStopped(error: result < 0 ? SMBError.bindFailed(port: capturedPort, underlying: NSError(domain: "libsmb2", code: Int(result))) : nil)
+            }
+        }
+
+        return port
+    }
+
+    /// Wait for the server to stop
+    /// - Throws: SMBError if the server encountered an error
+    public func wait() async throws {
+        guard isRunning else { return }
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            self.waitContinuation = continuation
+        }
+    }
+
+    /// Called when server stops
+    private func serverStopped(error: Error?) {
+        isRunning = false
+        if let continuation = waitContinuation {
+            waitContinuation = nil
+            if let error = error {
+                continuation.resume(throwing: error)
+            } else {
+                continuation.resume()
+            }
         }
     }
 
@@ -123,9 +163,10 @@ public actor SMBServer {
         logger.info("SMB server stopped")
     }
 
-    /// Run the server until cancelled
+    /// Run the server until cancelled (convenience method)
     public func run() async throws {
-        try await start()
+        _ = try await start()
+        try await wait()
     }
 
     // MARK: - Private Methods
@@ -149,7 +190,7 @@ public actor SMBServer {
         smb2_server_set_max_read_size(server, 64 * 1024)        // 64 KB
         smb2_server_set_max_write_size(server, 64 * 1024)       // 64 KB
 
-        logger.debug("Server configured: name=\(serverName), port=\(port)")
+        logger.debug("Server configured: name=\(serverName), port=\(boundPort)")
     }
 }
 
