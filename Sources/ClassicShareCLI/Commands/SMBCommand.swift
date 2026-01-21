@@ -83,16 +83,18 @@ struct SMBCommand: AsyncParsableCommand {
         var testMode: Bool = false
 
         func validate() throws {
-            if !testMode {
-                // AFP backend will be required in the future
-                // For now, test mode is required
-            }
             let transport = afpTransport.lowercased()
             if transport != "tcp" && transport != "ethertalk" {
                 throw ValidationError("--afp-transport must be 'tcp' or 'ethertalk'")
             }
-            if !testMode && transport == "ethertalk" && interface == nil {
-                throw ValidationError("--interface is required for ethertalk transport")
+            if !testMode {
+                // AFP host is required when not in test mode
+                if afpHost == nil {
+                    throw ValidationError("--afp-host is required (or use --test-mode for testing)")
+                }
+                if transport == "ethertalk" && interface == nil {
+                    throw ValidationError("--interface is required for ethertalk transport")
+                }
             }
         }
 
@@ -106,9 +108,50 @@ struct SMBCommand: AsyncParsableCommand {
                 logger.info("Using in-memory test backend")
                 backend = MemoryBackend()
             } else {
-                // TODO: Implement AFP backend for production use
-                logger.warning("AFP backend not yet implemented, using memory backend")
-                backend = MemoryBackend()
+                // Create AFP client based on transport
+                let afpClient: AFPClient
+                let transport = afpTransport.lowercased()
+
+                if transport == "tcp" {
+                    guard let host = afpHost else {
+                        throw ValidationError("--afp-host is required for TCP transport")
+                    }
+                    logger.info("Connecting to AFP server at \(host):\(afpPort) via TCP")
+                    afpClient = AFPClient(host: host, port: afpPort)
+                } else {
+                    // EtherTalk transport
+                    guard let host = afpHost, let iface = interface else {
+                        throw ValidationError("--afp-host and --interface are required for EtherTalk transport")
+                    }
+
+                    // Parse AppleTalk address (net.node.socket format)
+                    let address = try AppleTalkAddressParser.parse(host)
+                    logger.info("Connecting to AFP server at \(address) via EtherTalk on \(iface)")
+
+                    afpClient = AFPClient(
+                        appleTalkInterface: iface,
+                        serverSLS: address,
+                        localNode: localNode
+                    )
+                }
+
+                // Create AFP backend and connect
+                let afpBackend = AFPBackend(client: afpClient, readOnly: readOnly)
+
+                // Connect with credentials
+                if afpGuest {
+                    logger.info("Connecting as guest")
+                    try await afpBackend.connect(username: nil, password: nil)
+                } else if let user = afpUser, let pass = afpPass {
+                    logger.info("Connecting as '\(user)'")
+                    try await afpBackend.connect(username: user, password: pass)
+                } else {
+                    logger.info("Connecting as guest (no credentials provided)")
+                    try await afpBackend.connect(username: nil, password: nil)
+                }
+
+                backend = afpBackend
+                logger.info("AFP backend connected successfully")
             }
 
             // Create SMB server (guest auth - localhost only)
