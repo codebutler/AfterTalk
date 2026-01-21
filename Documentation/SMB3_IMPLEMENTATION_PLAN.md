@@ -207,110 +207,47 @@ enum NTStatus: UInt32 {
 }
 ```
 
-## Phase 2: Authentication Layer
+## Phase 2: Authentication (Guest Mode)
 
-### 2.1 SPNEGO/GSS-API Framework (`Sources/SMBServer/Auth/`)
+Since this server only binds to localhost and AFP credentials are provided via CLI, we use **Guest authentication** - no real authentication required.
 
-SMB2 uses SPNEGO to negotiate authentication mechanisms. For our use case, we'll implement:
-1. **NTLM** - Simple, no external infrastructure needed
-2. **Anonymous/Guest** - For guest access
+### 2.1 Session Flags
 
-#### SPNEGO.swift
 ```swift
-/// SPNEGO token handling (simplified for NTLM)
-/// See [MS-SPNG] for full specification
-struct SPNEGOToken {
-    enum MechType {
-        case ntlmssp  // 1.3.6.1.4.1.311.2.2.10
-        case kerberos // 1.2.840.113554.1.2.2
-    }
-
-    static func parseNegTokenInit(_ data: Data) throws -> (mechTypes: [MechType], mechToken: Data?)
-    static func createNegTokenResp(supportedMech: MechType?, responseToken: Data?, status: NegState) -> Data
-
-    enum NegState: UInt8 {
-        case acceptCompleted = 0
-        case acceptIncomplete = 1
-        case reject = 2
-        case requestMic = 3
-    }
+/// SMB2 Session Flags - Section 2.2.6
+struct SMB2SessionFlags: OptionSet {
+    let rawValue: UInt16
+    static let isGuest = SMB2SessionFlags(rawValue: 0x0001)     // Guest user
+    static let isNull = SMB2SessionFlags(rawValue: 0x0002)      // Anonymous user
+    static let encryptData = SMB2SessionFlags(rawValue: 0x0004) // Encryption required
 }
 ```
 
-### 2.2 NTLM Authentication (`Sources/SMBServer/Auth/NTLM.swift`)
+### 2.2 Simplified Session Setup Handler
 
 ```swift
-/// NTLM authentication handler
-/// See [MS-NLMP] for full specification
-final class NTLMAuthenticator: Sendable {
-    private let serverName: String
-    private let domainName: String
+func handleSessionSetup(_ request: SMB2SessionSetupRequest) -> SMB2SessionSetupResponse {
+    // Accept any session - localhost only, AFP creds from CLI
+    let session = createSession()
 
-    /// Process NTLM NEGOTIATE_MESSAGE, return CHALLENGE_MESSAGE
-    func processNegotiate(_ message: Data) throws -> Data
-
-    /// Process NTLM AUTHENTICATE_MESSAGE, verify credentials
-    func processAuthenticate(_ message: Data,
-                            credentialValidator: (String, String) async throws -> Bool) async throws -> AuthResult
-
-    struct AuthResult {
-        let authenticated: Bool
-        let username: String
-        let domain: String
-        let sessionKey: Data?  // For signing/encryption
-    }
-}
-
-/// NTLM message types
-enum NTLMMessageType: UInt32 {
-    case negotiate = 1
-    case challenge = 2
-    case authenticate = 3
-}
-
-/// NTLM flags
-struct NTLMFlags: OptionSet {
-    let rawValue: UInt32
-    static let negotiateUnicode = NTLMFlags(rawValue: 0x00000001)
-    static let negotiateOEM = NTLMFlags(rawValue: 0x00000002)
-    static let requestTarget = NTLMFlags(rawValue: 0x00000004)
-    static let negotiateNTLM = NTLMFlags(rawValue: 0x00000200)
-    static let negotiateAlwaysSign = NTLMFlags(rawValue: 0x00008000)
-    static let negotiateExtendedSessionSecurity = NTLMFlags(rawValue: 0x00080000)
-    static let negotiateTargetInfo = NTLMFlags(rawValue: 0x00800000)
-    static let negotiateVersion = NTLMFlags(rawValue: 0x02000000)
-    static let negotiate128 = NTLMFlags(rawValue: 0x20000000)
-    static let negotiateKeyExchange = NTLMFlags(rawValue: 0x40000000)
-    static let negotiate56 = NTLMFlags(rawValue: 0x80000000)
+    return SMB2SessionSetupResponse(
+        structureSize: 9,
+        sessionFlags: .isGuest,      // No signing/encryption needed
+        securityBufferOffset: 0,
+        securityBufferLength: 0,
+        securityBuffer: Data()       // Empty - no SPNEGO token
+    )
 }
 ```
 
-### 2.3 Crypto Support (`Sources/SMBServer/Auth/NTLMCrypto.swift`)
+### 2.3 What We Skip
 
-```swift
-import Crypto
-
-/// NTLM cryptographic operations
-enum NTLMCrypto {
-    /// Compute NTLMv2 response
-    /// NTHash = MD4(UTF16-LE(password))
-    /// NTLMv2Hash = HMAC-MD5(NTHash, UPPER(username) + domain)
-    /// NTLMv2Response = HMAC-MD5(NTLMv2Hash, serverChallenge + clientBlob)
-    static func computeNTLMv2Response(
-        password: String,
-        username: String,
-        domain: String,
-        serverChallenge: Data,
-        clientBlob: Data
-    ) -> Data
-
-    /// MD4 hash (needed for NT hash)
-    static func md4(_ data: Data) -> Data
-
-    /// Generate 8-byte server challenge
-    static func generateChallenge() -> Data
-}
-```
+By using guest auth, we eliminate:
+- SPNEGO/GSS-API parsing (~200 lines)
+- NTLM challenge-response (~500 lines)
+- MD4/HMAC-MD5 crypto (~100 lines)
+- User credential database
+- Session signing/verification
 
 ## Phase 3: Session Management
 
@@ -516,42 +453,31 @@ func handleNegotiate(_ connection: SMBConnection, _ payload: Data) async throws 
 #### SessionSetupHandler.swift
 ```swift
 func handleSessionSetup(_ connection: SMBConnection, _ header: SMB2Header, _ payload: Data) async throws -> Data {
-    let decoder = SMB2Decoder(payload)
-    let request = try decoder.decodeSessionSetupRequest()
+    // Guest authentication - accept any session setup
+    // AFP credentials come from CLI args, not SMB auth
 
-    // Get or create session
-    let session = header.sessionId == 0
-        ? await connection.createSession()
-        : await connection.getSession(header.sessionId)
-
-    // Process SPNEGO/NTLM token
-    let spnegoResult = try SPNEGOToken.parseNegTokenResp(request.securityBuffer)
-
-    switch spnegoResult {
-    case .ntlmNegotiate(let ntlmMessage):
-        // Send NTLM challenge
-        let challenge = try ntlmAuthenticator.processNegotiate(ntlmMessage)
-        let responseToken = SPNEGOToken.createNegTokenResp(
-            status: .acceptIncomplete,
-            responseToken: challenge
-        )
-        return encodeSessionSetupResponse(status: .moreProcessingRequired, token: responseToken)
-
-    case .ntlmAuthenticate(let ntlmMessage):
-        // Verify credentials
-        let result = try await ntlmAuthenticator.processAuthenticate(ntlmMessage) { username, domain in
-            // Validate against backend
-            await backend.authenticate(username: username, password: "")
+    // Create or get session
+    let session: SMBSession
+    if header.sessionId == 0 {
+        session = await connection.createSession()
+    } else {
+        guard let existing = await connection.getSession(header.sessionId) else {
+            throw SMBError.ntStatus(.userSessionDeleted)
         }
-
-        if result.authenticated {
-            await session.setAuthenticated(username: result.username, sessionKey: result.sessionKey)
-            let responseToken = SPNEGOToken.createNegTokenResp(status: .acceptCompleted)
-            return encodeSessionSetupResponse(status: .success, token: responseToken)
-        } else {
-            throw SMBError.authenticationFailed
-        }
+        session = existing
     }
+
+    // Mark session as authenticated (guest)
+    await session.setAuthenticated(isGuest: true)
+
+    // Build response - no security buffer needed for guest
+    let encoder = SMB2Encoder()
+    encoder.encodeSessionSetupResponse(
+        sessionId: session.sessionId,
+        sessionFlags: .isGuest,
+        securityBuffer: Data()
+    )
+    return encoder.finish()
 }
 ```
 
@@ -883,29 +809,23 @@ func listStreams(handle: SMBFileHandle) async throws -> [SMBStreamInfo] {
 
 ## Phase 7: Implementation Order
 
-### Week 1-2: Protocol Foundation
+### Step 1: Protocol Foundation
 1. [ ] Create `Sources/SMBServer/Protocol/` directory structure
 2. [ ] Implement SMB2Header and all message type structs
 3. [ ] Implement SMB2Encoder with unit tests
 4. [ ] Implement SMB2Decoder with unit tests
 5. [ ] Implement NTStatus enum
 
-### Week 3-4: Authentication
-1. [ ] Implement basic SPNEGO parsing (just enough for NTLM)
-2. [ ] Implement NTLMAuthenticator (NTLMv2)
-3. [ ] Implement MD4 (required for NT hash)
-4. [ ] Add unit tests for NTLM authentication
-
-### Week 5-6: Session Management
+### Step 2: Session Management
 1. [ ] Implement SMBConnection actor
-2. [ ] Implement SMBSession actor
+2. [ ] Implement SMBSession actor (with guest auth)
 3. [ ] Implement TreeConnection actor
 4. [ ] Implement OpenHandle management
 5. [ ] Add credit management
 
-### Week 7-8: Command Handlers
+### Step 3: Command Handlers
 1. [ ] Implement NEGOTIATE handler
-2. [ ] Implement SESSION_SETUP handler
+2. [ ] Implement SESSION_SETUP handler (guest mode)
 3. [ ] Implement TREE_CONNECT/DISCONNECT handlers
 4. [ ] Implement CREATE/CLOSE handlers
 5. [ ] Implement READ/WRITE handlers
@@ -913,13 +833,13 @@ func listStreams(handle: SMBFileHandle) async throws -> [SMBStreamInfo] {
 7. [ ] Implement QUERY_INFO/SET_INFO handlers
 8. [ ] Implement ECHO handler
 
-### Week 9-10: Network Layer
+### Step 4: Network Layer
 1. [ ] Implement SMBFrameDecoder/Encoder
 2. [ ] Implement SMBConnectionHandler
 3. [ ] Implement SMBServer (TCP listener)
 4. [ ] Integration testing with smbclient
 
-### Week 11-12: Integration & Testing
+### Step 5: Integration & Testing
 1. [ ] Update AFPSMBBackend for named streams
 2. [ ] Test with macOS Finder
 3. [ ] Fix compatibility issues
@@ -943,10 +863,6 @@ Sources/SMBServer/
 │   └── Serialization/
 │       ├── SMB2Encoder.swift
 │       └── SMB2Decoder.swift
-├── Auth/
-│   ├── SPNEGO.swift
-│   ├── NTLM.swift
-│   └── NTLMCrypto.swift
 ├── Session/
 │   ├── SMBConnection.swift
 │   ├── SMBSession.swift
@@ -995,7 +911,6 @@ Sources/SMBServer/
 ```swift
 // Package.swift additions
 .package(url: "https://github.com/apple/swift-nio.git", from: "2.0.0"),
-.package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
 
 .target(
     name: "SMBServer",
@@ -1005,26 +920,27 @@ Sources/SMBServer/
         "Shared",
         .product(name: "NIOCore", package: "swift-nio"),
         .product(name: "NIOPosix", package: "swift-nio"),
-        .product(name: "Crypto", package: "swift-crypto"),
         .product(name: "Logging", package: "swift-log"),
     ],
     path: "Sources/SMBServer"
 ),
 ```
 
+Note: No crypto library needed since we use guest authentication (no NTLM/signing).
+
 ## Notes
 
 ### Minimum Viable Product
 For initial Finder compatibility, we need:
 1. SMB 2.0.2 or 2.1 dialect (simpler, no encryption required)
-2. NTLM authentication (no Kerberos)
+2. Guest authentication (localhost only, AFP creds from CLI)
 3. Basic file operations (CREATE, READ, WRITE, CLOSE)
 4. Directory listing (QUERY_DIRECTORY)
 5. File info (QUERY_INFO, SET_INFO)
 
 ### Deferred Features
 - SMB 3.x encryption/signing
-- Kerberos authentication
+- Real NTLM/Kerberos authentication
 - Oplocks/leases (can return success without implementing caching)
 - Change notifications
 - Durable handles
