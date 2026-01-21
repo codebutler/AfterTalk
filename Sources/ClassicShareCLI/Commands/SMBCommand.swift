@@ -59,8 +59,8 @@ struct SMBCommand: AsyncParsableCommand {
         var localNode: UInt8 = 1
 
         // SMB server options
-        @Option(name: .long, help: "SMB listen port (445 requires root)")
-        var smbPort: UInt16 = 8445
+        @Option(name: .long, help: "SMB listen port (random if not specified, 445 requires root)")
+        var smbPort: UInt16?
 
         @Option(name: .long, help: "SMB server name")
         var smbName: String = "ClassicShare"
@@ -134,15 +134,21 @@ struct SMBCommand: AsyncParsableCommand {
             }
 
             // Create and start SMB server (guest auth - localhost only)
-            let smbServer = SMBServer(port: smbPort, serverName: smbName, allowAnonymous: true)
+            // Port 0 = let OS pick a random available port
+            let requestedPort = smbPort ?? 0
+            let smbServer = SMBServer(port: requestedPort, serverName: smbName, allowAnonymous: true)
             await smbServer.setBackend(backend)
 
-            logger.info("Starting SMB server '\(smbName)' on port \(smbPort)...")
-            if smbPort == 445 {
+            if requestedPort == 445 {
                 logger.notice("Port 445 requires root privileges")
             }
-            logger.info("Connect from Finder: Cmd+K -> smb://localhost\(smbPort != 445 ? ":\(smbPort)" : "")/")
-            logger.info("Or mount: mount_smbfs //guest@localhost\(smbPort != 445 ? ":\(smbPort)" : "")/VolumeName /mount/point")
+
+            // Start server and get actual bound port
+            let actualPort = try await smbServer.start()
+
+            logger.info("SMB server '\(smbName)' listening on port \(actualPort)")
+            logger.info("Connect from Finder: Cmd+K -> smb://localhost:\(actualPort)/")
+            logger.info("Or mount: mount_smbfs //guest@localhost:\(actualPort)/VolumeName /mount/point")
             if readOnly {
                 logger.info("Server is in READ-ONLY mode")
             }
@@ -157,12 +163,8 @@ struct SMBCommand: AsyncParsableCommand {
                 exit(0)
             }
 
-            do {
-                try await smbServer.run()
-            } catch {
-                logger.error("SMB server error: \(error)")
-                Self.exit(withError: ExitCode(1))
-            }
+            // Wait for server to stop (blocks until shutdown)
+            try await smbServer.wait()
         }
     }
 }
