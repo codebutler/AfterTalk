@@ -1,0 +1,603 @@
+// SMB2Decoder.swift
+// SMBServer
+//
+// Parses SMB2 messages from wire format (little-endian)
+
+import Foundation
+
+/// Error type for SMB2 decoding errors
+public enum SMB2DecoderError: Error, Sendable {
+    case insufficientData(expected: Int, available: Int)
+    case invalidProtocolId(UInt32)
+    case invalidStructureSize(expected: UInt16, got: UInt16)
+    case unknownCommand(UInt16)
+    case invalidDialect(UInt16)
+    case bufferOverrun
+    case invalidString
+}
+
+/// Decodes SMB2 messages from wire format
+public final class SMB2Decoder {
+    private let data: Data
+    private var offset: Int
+
+    public init(data: Data) {
+        self.data = data
+        self.offset = 0
+    }
+
+    /// Reset to beginning of data
+    public func reset() {
+        offset = 0
+    }
+
+    /// Current position in data
+    public var position: Int {
+        offset
+    }
+
+    /// Remaining bytes available
+    public var remaining: Int {
+        data.count - offset
+    }
+
+    /// Skip a number of bytes
+    public func skip(_ count: Int) throws {
+        guard offset + count <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: count, available: remaining)
+        }
+        offset += count
+    }
+
+    /// Seek to an absolute position
+    public func seek(to position: Int) throws {
+        guard position >= 0 && position <= data.count else {
+            throw SMB2DecoderError.bufferOverrun
+        }
+        offset = position
+    }
+
+    // MARK: - Primitive Types
+
+    public func readUInt8() throws -> UInt8 {
+        guard offset + 1 <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: 1, available: remaining)
+        }
+        let value = data[offset]
+        offset += 1
+        return value
+    }
+
+    public func readUInt16() throws -> UInt16 {
+        guard offset + 2 <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: 2, available: remaining)
+        }
+        let value = data.withUnsafeBytes { ptr -> UInt16 in
+            ptr.loadUnaligned(fromByteOffset: offset, as: UInt16.self)
+        }
+        offset += 2
+        return UInt16(littleEndian: value)
+    }
+
+    public func readUInt32() throws -> UInt32 {
+        guard offset + 4 <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: 4, available: remaining)
+        }
+        let value = data.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+        }
+        offset += 4
+        return UInt32(littleEndian: value)
+    }
+
+    public func readUInt64() throws -> UInt64 {
+        guard offset + 8 <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: 8, available: remaining)
+        }
+        let value = data.withUnsafeBytes { ptr -> UInt64 in
+            ptr.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+        }
+        offset += 8
+        return UInt64(littleEndian: value)
+    }
+
+    public func readData(_ count: Int) throws -> Data {
+        guard offset + count <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: count, available: remaining)
+        }
+        let value = data.subdata(in: offset..<(offset + count))
+        offset += count
+        return value
+    }
+
+    public func readBytes(_ count: Int) throws -> [UInt8] {
+        guard offset + count <= data.count else {
+            throw SMB2DecoderError.insufficientData(expected: count, available: remaining)
+        }
+        let value = Array(data[offset..<(offset + count)])
+        offset += count
+        return value
+    }
+
+    public func readUUID() throws -> UUID {
+        // UUID is stored in Microsoft GUID format (mixed-endian)
+        let data1 = try readUInt32()
+        let data2 = try readUInt16()
+        let data3 = try readUInt16()
+        let bytes = try readBytes(8)
+
+        // Convert back from GUID format
+        let uuid = UUID(uuid: (
+            UInt8(data1 & 0xFF),
+            UInt8((data1 >> 8) & 0xFF),
+            UInt8((data1 >> 16) & 0xFF),
+            UInt8((data1 >> 24) & 0xFF),
+            UInt8(data2 & 0xFF),
+            UInt8((data2 >> 8) & 0xFF),
+            UInt8(data3 & 0xFF),
+            UInt8((data3 >> 8) & 0xFF),
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7]
+        ))
+        return uuid
+    }
+
+    public func readFileId() throws -> SMB2FileId {
+        let persistent = try readUInt64()
+        let volatile = try readUInt64()
+        return SMB2FileId(persistent: persistent, volatile: volatile)
+    }
+
+    /// Read a UTF-16LE string of specified byte length
+    public func readUTF16LE(byteCount: Int) throws -> String {
+        guard byteCount >= 0 else {
+            throw SMB2DecoderError.bufferOverrun
+        }
+        guard byteCount > 0 else {
+            return ""
+        }
+        let bytes = try readData(byteCount)
+        guard let string = String(data: bytes, encoding: .utf16LittleEndian) else {
+            throw SMB2DecoderError.invalidString
+        }
+        // Remove null terminator if present
+        return string.replacingOccurrences(of: "\0", with: "")
+    }
+
+    // MARK: - Header
+
+    public func decodeHeader() throws -> SMB2Header {
+        let protocolId = try readUInt32()
+        guard protocolId == SMB2_PROTOCOL_ID else {
+            throw SMB2DecoderError.invalidProtocolId(protocolId)
+        }
+
+        let structureSize = try readUInt16()
+        guard structureSize == 64 else {
+            throw SMB2DecoderError.invalidStructureSize(expected: 64, got: structureSize)
+        }
+
+        let creditCharge = try readUInt16()
+        let status = try readUInt32()
+
+        let commandRaw = try readUInt16()
+        guard let command = SMB2Command(rawValue: commandRaw) else {
+            throw SMB2DecoderError.unknownCommand(commandRaw)
+        }
+
+        let credits = try readUInt16()
+        let flags = SMB2Flags(rawValue: try readUInt32())
+        let nextCommand = try readUInt32()
+        let messageId = try readUInt64()
+        let reserved = try readUInt32()
+        let treeId = try readUInt32()
+        let sessionId = try readUInt64()
+        let sig0 = try readUInt64()
+        let sig1 = try readUInt64()
+
+        return SMB2Header(
+            protocolId: protocolId,
+            structureSize: structureSize,
+            creditCharge: creditCharge,
+            status: status,
+            command: command,
+            credits: credits,
+            flags: flags,
+            nextCommand: nextCommand,
+            messageId: messageId,
+            reserved: reserved,
+            treeId: treeId,
+            sessionId: sessionId,
+            signature: (sig0, sig1)
+        )
+    }
+
+    // MARK: - Requests
+
+    public func decodeNegotiateRequest() throws -> SMB2NegotiateRequest {
+        let _ = try readUInt16()  // structureSize (should be 36)
+        let dialectCount = try readUInt16()
+        let securityMode = SMB2SecurityMode(rawValue: try readUInt16())
+        let _ = try readUInt16() // Reserved
+        let capabilities = SMB2Capabilities(rawValue: try readUInt32())
+        let clientGuid = try readUUID()
+
+        // NegotiateContextOffset/Count or ClientStartTime depending on dialect
+        let _ = try readUInt32()  // negotiateContextOffset
+        let _ = try readUInt16()  // negotiateContextCount
+        let _ = try readUInt16()  // Reserved2
+
+        // Read dialects
+        var dialects: [SMB2Dialect] = []
+        for _ in 0..<dialectCount {
+            let dialectRaw = try readUInt16()
+            if let dialect = SMB2Dialect(rawValue: dialectRaw) {
+                dialects.append(dialect)
+            }
+        }
+
+        var request = SMB2NegotiateRequest()
+        request.dialectCount = dialectCount
+        request.securityMode = securityMode
+        request.capabilities = capabilities
+        request.clientGuid = clientGuid
+        request.dialects = dialects
+        return request
+    }
+
+    public func decodeSessionSetupRequest() throws -> SMB2SessionSetupRequest {
+        let _ = try readUInt16()  // structureSize
+        let flags = try readUInt8()
+        let securityMode = SMB2SecurityMode(rawValue: UInt16(try readUInt8()))
+        let capabilities = SMB2Capabilities(rawValue: try readUInt32())
+        let channel = try readUInt32()
+        let securityBufferOffset = try readUInt16()
+        let securityBufferLength = try readUInt16()
+        let previousSessionId = try readUInt64()
+
+        // Read security buffer
+        let securityBuffer: Data
+        if securityBufferLength > 0 {
+            // Offset is from start of SMB2 header
+            let bufferStart = Int(securityBufferOffset) - SMB2_HEADER_SIZE
+            if bufferStart >= offset {
+                try skip(bufferStart - offset)
+            }
+            securityBuffer = try readData(Int(securityBufferLength))
+        } else {
+            securityBuffer = Data()
+        }
+
+        var request = SMB2SessionSetupRequest()
+        request.flags = flags
+        request.securityMode = securityMode
+        request.capabilities = capabilities
+        request.channel = channel
+        request.securityBufferOffset = securityBufferOffset
+        request.securityBufferLength = securityBufferLength
+        request.previousSessionId = previousSessionId
+        request.securityBuffer = securityBuffer
+        return request
+    }
+
+    public func decodeLogoffRequest() throws -> SMB2LogoffRequest {
+        let _ = try readUInt16()  // structureSize
+        let _ = try readUInt16()  // reserved
+        return SMB2LogoffRequest()
+    }
+
+    public func decodeTreeConnectRequest() throws -> SMB2TreeConnectRequest {
+        let _ = try readUInt16()  // structureSize
+        let flags = try readUInt16()
+        let pathOffset = try readUInt16()
+        let pathLength = try readUInt16()
+
+        // Read path (offset is from start of SMB2 header)
+        let path: String
+        if pathLength > 0 {
+            let pathStart = Int(pathOffset) - SMB2_HEADER_SIZE
+            if pathStart > offset {
+                try skip(pathStart - offset)
+            }
+            path = try readUTF16LE(byteCount: Int(pathLength))
+        } else {
+            path = ""
+        }
+
+        var request = SMB2TreeConnectRequest()
+        request.flags = flags
+        request.pathOffset = pathOffset
+        request.pathLength = pathLength
+        request.path = path
+        return request
+    }
+
+    public func decodeTreeDisconnectRequest() throws -> SMB2TreeDisconnectRequest {
+        let _ = try readUInt16()  // structureSize
+        let _ = try readUInt16()  // reserved
+        return SMB2TreeDisconnectRequest()
+    }
+
+    public func decodeCreateRequest() throws -> SMB2CreateRequest {
+        let _ = try readUInt16()  // structureSize
+        let securityFlags = try readUInt8()
+        let requestedOplockLevel = try readUInt8()
+        let impersonationLevel = try readUInt32()
+        let smbCreateFlags = try readUInt64()
+        let reserved = try readUInt64()
+        let desiredAccess = try readUInt32()
+        let fileAttributes = try readUInt32()
+        let shareAccess = try readUInt32()
+        let createDisposition = try readUInt32()
+        let createOptions = try readUInt32()
+        let nameOffset = try readUInt16()
+        let nameLength = try readUInt16()
+        let createContextsOffset = try readUInt32()
+        let createContextsLength = try readUInt32()
+
+        // Read filename (offset is from start of SMB2 header)
+        let fileName: String
+        if nameLength > 0 {
+            let nameStart = Int(nameOffset) - SMB2_HEADER_SIZE
+            if nameStart > offset {
+                try skip(nameStart - offset)
+            }
+            fileName = try readUTF16LE(byteCount: Int(nameLength))
+        } else {
+            fileName = ""
+        }
+
+        var request = SMB2CreateRequest()
+        request.securityFlags = securityFlags
+        request.requestedOplockLevel = requestedOplockLevel
+        request.impersonationLevel = impersonationLevel
+        request.smbCreateFlags = smbCreateFlags
+        request.reserved = reserved
+        request.desiredAccess = desiredAccess
+        request.fileAttributes = fileAttributes
+        request.shareAccess = shareAccess
+        request.createDisposition = createDisposition
+        request.createOptions = createOptions
+        request.nameOffset = nameOffset
+        request.nameLength = nameLength
+        request.createContextsOffset = createContextsOffset
+        request.createContextsLength = createContextsLength
+        request.name = fileName
+        return request
+    }
+
+    public func decodeCloseRequest() throws -> SMB2CloseRequest {
+        let _ = try readUInt16()  // structureSize
+        let flags = try readUInt16()
+        let _ = try readUInt32()  // reserved
+        let fileId = try readFileId()
+
+        var request = SMB2CloseRequest()
+        request.flags = flags
+        request.fileId = fileId
+        return request
+    }
+
+    public func decodeReadRequest() throws -> SMB2ReadRequest {
+        let _ = try readUInt16()  // structureSize
+        let padding = try readUInt8()
+        let flags = try readUInt8()
+        let length = try readUInt32()
+        let readOffset = try readUInt64()
+        let fileId = try readFileId()
+        let minimumCount = try readUInt32()
+        let channel = try readUInt32()
+        let remainingBytes = try readUInt32()
+        let readChannelInfoOffset = try readUInt16()
+        let readChannelInfoLength = try readUInt16()
+
+        var request = SMB2ReadRequest()
+        request.padding = padding
+        request.flags = flags
+        request.length = length
+        request.offset = readOffset
+        request.fileId = fileId
+        request.minimumCount = minimumCount
+        request.channel = channel
+        request.remainingBytes = remainingBytes
+        request.readChannelInfoOffset = readChannelInfoOffset
+        request.readChannelInfoLength = readChannelInfoLength
+        return request
+    }
+
+    public func decodeWriteRequest() throws -> SMB2WriteRequest {
+        let _ = try readUInt16()  // structureSize
+        let dataOffset = try readUInt16()
+        let length = try readUInt32()
+        let writeOffset = try readUInt64()
+        let fileId = try readFileId()
+        let channel = try readUInt32()
+        let remainingBytes = try readUInt32()
+        let writeChannelInfoOffset = try readUInt16()
+        let writeChannelInfoLength = try readUInt16()
+        let flags = try readUInt32()
+
+        // Read data (offset is from start of SMB2 header)
+        let data: Data
+        if length > 0 {
+            let dataStart = Int(dataOffset) - SMB2_HEADER_SIZE
+            if dataStart > offset {
+                try skip(dataStart - offset)
+            }
+            data = try readData(Int(length))
+        } else {
+            data = Data()
+        }
+
+        var request = SMB2WriteRequest()
+        request.dataOffset = dataOffset
+        request.length = length
+        request.offset = writeOffset
+        request.fileId = fileId
+        request.channel = channel
+        request.remainingBytes = remainingBytes
+        request.writeChannelInfoOffset = writeChannelInfoOffset
+        request.writeChannelInfoLength = writeChannelInfoLength
+        request.flags = flags
+        request.data = data
+        return request
+    }
+
+    public func decodeFlushRequest() throws -> SMB2FlushRequest {
+        let _ = try readUInt16()  // structureSize
+        let _ = try readUInt16()  // reserved1
+        let _ = try readUInt32()  // reserved2
+        let fileId = try readFileId()
+
+        var request = SMB2FlushRequest()
+        request.fileId = fileId
+        return request
+    }
+
+    public func decodeEchoRequest() throws -> SMB2EchoRequest {
+        let _ = try readUInt16()  // structureSize
+        let _ = try readUInt16()  // reserved
+        return SMB2EchoRequest()
+    }
+
+    public func decodeQueryDirectoryRequest() throws -> SMB2QueryDirectoryRequest {
+        let _ = try readUInt16()  // structureSize
+        let fileInformationClass = try readUInt8()
+        let flags = try readUInt8()
+        let fileIndex = try readUInt32()
+        let fileId = try readFileId()
+        let fileNameOffset = try readUInt16()
+        let fileNameLength = try readUInt16()
+        let outputBufferLength = try readUInt32()
+
+        // Read filename pattern (offset is from start of SMB2 header)
+        let fileName: String
+        if fileNameLength > 0 {
+            let nameStart = Int(fileNameOffset) - SMB2_HEADER_SIZE
+            if nameStart > offset {
+                try skip(nameStart - offset)
+            }
+            fileName = try readUTF16LE(byteCount: Int(fileNameLength))
+        } else {
+            fileName = "*"
+        }
+
+        var request = SMB2QueryDirectoryRequest()
+        request.fileInformationClass = fileInformationClass
+        request.flags = flags
+        request.fileIndex = fileIndex
+        request.fileId = fileId
+        request.fileNameOffset = fileNameOffset
+        request.fileNameLength = fileNameLength
+        request.outputBufferLength = outputBufferLength
+        request.fileName = fileName
+        return request
+    }
+
+    public func decodeQueryInfoRequest() throws -> SMB2QueryInfoRequest {
+        let _ = try readUInt16()  // structureSize
+        let infoType = try readUInt8()
+        let fileInfoClass = try readUInt8()
+        let outputBufferLength = try readUInt32()
+        let inputBufferOffset = try readUInt16()
+        let _ = try readUInt16()  // reserved
+        let inputBufferLength = try readUInt32()
+        let additionalInformation = try readUInt32()
+        let flags = try readUInt32()
+        let fileId = try readFileId()
+
+        var request = SMB2QueryInfoRequest()
+        request.infoType = infoType
+        request.fileInfoClass = fileInfoClass
+        request.outputBufferLength = outputBufferLength
+        request.inputBufferOffset = inputBufferOffset
+        request.inputBufferLength = inputBufferLength
+        request.additionalInformation = additionalInformation
+        request.flags = flags
+        request.fileId = fileId
+        return request
+    }
+
+    public func decodeSetInfoRequest() throws -> SMB2SetInfoRequest {
+        let _ = try readUInt16()  // structureSize
+        let infoType = try readUInt8()
+        let fileInfoClass = try readUInt8()
+        let bufferLength = try readUInt32()
+        let bufferOffset = try readUInt16()
+        let _ = try readUInt16()  // reserved
+        let additionalInformation = try readUInt32()
+        let fileId = try readFileId()
+
+        // Read buffer (offset is from start of SMB2 header)
+        let buffer: Data
+        if bufferLength > 0 {
+            let bufferStart = Int(bufferOffset) - SMB2_HEADER_SIZE
+            if bufferStart > offset {
+                try skip(bufferStart - offset)
+            }
+            buffer = try readData(Int(bufferLength))
+        } else {
+            buffer = Data()
+        }
+
+        var request = SMB2SetInfoRequest()
+        request.infoType = infoType
+        request.fileInfoClass = fileInfoClass
+        request.bufferLength = bufferLength
+        request.bufferOffset = bufferOffset
+        request.additionalInformation = additionalInformation
+        request.fileId = fileId
+        request.buffer = buffer
+        return request
+    }
+
+    public func decodeIoctlRequest() throws -> SMB2IoctlRequest {
+        let _ = try readUInt16()  // structureSize
+        let _ = try readUInt16()  // reserved
+        let ctlCode = try readUInt32()
+        let fileId = try readFileId()
+        let inputOffset = try readUInt32()
+        let inputCount = try readUInt32()
+        let maxInputResponse = try readUInt32()
+        let outputOffset = try readUInt32()
+        let outputCount = try readUInt32()
+        let maxOutputResponse = try readUInt32()
+        let flags = try readUInt32()
+        let _ = try readUInt32()  // reserved2
+
+        // Read input buffer if present
+        let inputBuffer: Data
+        if inputCount > 0 {
+            let inputStart = Int(inputOffset) - SMB2_HEADER_SIZE
+            if inputStart > offset {
+                try skip(inputStart - offset)
+            }
+            inputBuffer = try readData(Int(inputCount))
+        } else {
+            inputBuffer = Data()
+        }
+
+        var request = SMB2IoctlRequest()
+        request.ctlCode = ctlCode
+        request.fileId = fileId
+        request.inputOffset = inputOffset
+        request.inputCount = inputCount
+        request.maxInputResponse = maxInputResponse
+        request.outputOffset = outputOffset
+        request.outputCount = outputCount
+        request.maxOutputResponse = maxOutputResponse
+        request.flags = flags
+        request.inputBuffer = inputBuffer
+        return request
+    }
+}
+
+// MARK: - Convenience Extensions
+
+extension SMB2Decoder {
+    /// Decode a complete SMB2 message (header + body)
+    public func decodeMessage() throws -> (header: SMB2Header, bodyOffset: Int) {
+        let header = try decodeHeader()
+        return (header, offset)
+    }
+}
