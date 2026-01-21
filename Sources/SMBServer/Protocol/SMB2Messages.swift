@@ -1,0 +1,727 @@
+// SMB2Messages.swift
+// SMBServer
+//
+// SMB2 request and response message structures
+
+import Foundation
+
+// MARK: - NEGOTIATE
+
+/// SMB2 NEGOTIATE Request (Section 2.2.3)
+public struct SMB2NegotiateRequest: Sendable {
+    public static let structureSize: UInt16 = 36
+
+    public var dialectCount: UInt16
+    public var securityMode: SMB2SecurityMode
+    public var reserved: UInt16 = 0
+    public var capabilities: SMB2Capabilities
+    public var clientGuid: UUID
+    public var negotiateContextOffset: UInt32 = 0
+    public var negotiateContextCount: UInt16 = 0
+    public var reserved2: UInt16 = 0
+    public var dialects: [SMB2Dialect]
+
+    public init() {
+        dialectCount = 0
+        securityMode = []
+        capabilities = []
+        clientGuid = UUID()
+        dialects = []
+    }
+}
+
+/// SMB2 NEGOTIATE Response (Section 2.2.4)
+public struct SMB2NegotiateResponse: Sendable {
+    public static let structureSize: UInt16 = 65
+
+    public var securityMode: SMB2SecurityMode
+    public var dialectRevision: SMB2Dialect
+    public var negotiateContextCount: UInt16 = 0
+    public var serverGuid: UUID
+    public var capabilities: SMB2Capabilities
+    public var maxTransactSize: UInt32
+    public var maxReadSize: UInt32
+    public var maxWriteSize: UInt32
+    public var systemTime: UInt64  // FILETIME
+    public var serverStartTime: UInt64  // FILETIME
+    public var securityBufferOffset: UInt16
+    public var securityBufferLength: UInt16
+    public var negotiateContextOffset: UInt32 = 0
+    public var securityBuffer: Data
+
+    public init(
+        securityMode: SMB2SecurityMode = .signingEnabled,
+        dialectRevision: SMB2Dialect = .smb210,
+        serverGuid: UUID = UUID(),
+        capabilities: SMB2Capabilities = [],
+        maxTransactSize: UInt32 = 65536,
+        maxReadSize: UInt32 = 65536,
+        maxWriteSize: UInt32 = 65536,
+        securityBuffer: Data = Data()
+    ) {
+        self.securityMode = securityMode
+        self.dialectRevision = dialectRevision
+        self.serverGuid = serverGuid
+        self.capabilities = capabilities
+        self.maxTransactSize = maxTransactSize
+        self.maxReadSize = maxReadSize
+        self.maxWriteSize = maxWriteSize
+        self.systemTime = Self.currentFileTime()
+        self.serverStartTime = Self.currentFileTime()
+        self.securityBufferOffset = 128  // After header + response
+        self.securityBufferLength = UInt16(securityBuffer.count)
+        self.securityBuffer = securityBuffer
+    }
+
+    /// Current time in FILETIME format (100-nanosecond intervals since Jan 1, 1601)
+    static func currentFileTime() -> UInt64 {
+        // FILETIME epoch is January 1, 1601
+        // Unix epoch is January 1, 1970
+        // Difference is 11644473600 seconds
+        let unixTime = Date().timeIntervalSince1970
+        let fileTime = (unixTime + 11644473600) * 10_000_000
+        return UInt64(fileTime)
+    }
+}
+
+// MARK: - SESSION_SETUP
+
+/// SMB2 SESSION_SETUP Request (Section 2.2.5)
+public struct SMB2SessionSetupRequest: Sendable {
+    public static let structureSize: UInt16 = 25
+
+    public var flags: UInt8 = 0
+    public var securityMode: SMB2SecurityMode
+    public var capabilities: SMB2Capabilities
+    public var channel: UInt32 = 0
+    public var securityBufferOffset: UInt16
+    public var securityBufferLength: UInt16
+    public var previousSessionId: UInt64 = 0
+    public var securityBuffer: Data
+
+    public init() {
+        securityMode = []
+        capabilities = []
+        securityBufferOffset = 0
+        securityBufferLength = 0
+        securityBuffer = Data()
+    }
+}
+
+/// SMB2 SESSION_SETUP Response (Section 2.2.6)
+public struct SMB2SessionSetupResponse: Sendable {
+    public static let structureSize: UInt16 = 9
+
+    public var sessionFlags: SMB2SessionFlags
+    public var securityBufferOffset: UInt16
+    public var securityBufferLength: UInt16
+    public var securityBuffer: Data
+
+    public init(sessionFlags: SMB2SessionFlags = .isGuest, securityBuffer: Data = Data()) {
+        self.sessionFlags = sessionFlags
+        self.securityBufferOffset = UInt16(SMB2_HEADER_SIZE + 8)  // After header + response fields
+        self.securityBufferLength = UInt16(securityBuffer.count)
+        self.securityBuffer = securityBuffer
+    }
+}
+
+// MARK: - LOGOFF
+
+/// SMB2 LOGOFF Request (Section 2.2.7)
+public struct SMB2LogoffRequest: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
+/// SMB2 LOGOFF Response (Section 2.2.8)
+public struct SMB2LogoffResponse: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+}
+
+// MARK: - TREE_CONNECT
+
+/// SMB2 TREE_CONNECT Request (Section 2.2.9)
+public struct SMB2TreeConnectRequest: Sendable {
+    public static let structureSize: UInt16 = 9
+
+    public var flags: UInt16 = 0
+    public var pathOffset: UInt16
+    public var pathLength: UInt16
+    public var path: String  // UNC path e.g. \\server\share
+
+    public init() {
+        pathOffset = 0
+        pathLength = 0
+        path = ""
+    }
+}
+
+/// SMB2 TREE_CONNECT Response (Section 2.2.10)
+public struct SMB2TreeConnectResponse: Sendable {
+    public static let structureSize: UInt16 = 16
+
+    public var shareType: SMB2ShareType
+    public var reserved: UInt8 = 0
+    public var shareFlags: SMB2ShareFlags
+    public var capabilities: SMB2ShareCapabilities
+    public var maximalAccess: UInt32
+
+    public init(
+        shareType: SMB2ShareType = .disk,
+        shareFlags: SMB2ShareFlags = [],
+        capabilities: SMB2ShareCapabilities = [],
+        maximalAccess: UInt32 = 0x001F01FF  // Full access
+    ) {
+        self.shareType = shareType
+        self.shareFlags = shareFlags
+        self.capabilities = capabilities
+        self.maximalAccess = maximalAccess
+    }
+}
+
+// MARK: - TREE_DISCONNECT
+
+/// SMB2 TREE_DISCONNECT Request (Section 2.2.11)
+public struct SMB2TreeDisconnectRequest: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
+/// SMB2 TREE_DISCONNECT Response (Section 2.2.12)
+public struct SMB2TreeDisconnectResponse: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+}
+
+// MARK: - CREATE
+
+/// SMB2 CREATE Request (Section 2.2.13)
+public struct SMB2CreateRequest: Sendable {
+    public static let structureSize: UInt16 = 57
+
+    public var securityFlags: UInt8 = 0
+    public var requestedOplockLevel: UInt8 = 0
+    public var impersonationLevel: UInt32 = 2  // Impersonation
+    public var smbCreateFlags: UInt64 = 0
+    public var reserved: UInt64 = 0
+    public var desiredAccess: UInt32
+    public var fileAttributes: UInt32
+    public var shareAccess: UInt32
+    public var createDisposition: UInt32
+    public var createOptions: UInt32
+    public var nameOffset: UInt16
+    public var nameLength: UInt16
+    public var createContextsOffset: UInt32 = 0
+    public var createContextsLength: UInt32 = 0
+    public var name: String  // File name
+
+    public init() {
+        desiredAccess = 0
+        fileAttributes = 0
+        shareAccess = 0
+        createDisposition = 0
+        createOptions = 0
+        nameOffset = 0
+        nameLength = 0
+        name = ""
+    }
+}
+
+/// SMB2 CREATE Response (Section 2.2.14)
+public struct SMB2CreateResponse: Sendable {
+    public static let structureSize: UInt16 = 89
+
+    public var oplockLevel: UInt8 = 0
+    public var flags: UInt8 = 0
+    public var createAction: UInt32
+    public var creationTime: UInt64
+    public var lastAccessTime: UInt64
+    public var lastWriteTime: UInt64
+    public var changeTime: UInt64
+    public var allocationSize: UInt64
+    public var endOfFile: UInt64
+    public var fileAttributes: UInt32
+    public var reserved2: UInt32 = 0
+    public var fileId: SMB2FileId
+    public var createContextsOffset: UInt32 = 0
+    public var createContextsLength: UInt32 = 0
+
+    public init(
+        createAction: UInt32 = 1,  // FILE_OPENED
+        creationTime: UInt64 = 0,
+        lastAccessTime: UInt64 = 0,
+        lastWriteTime: UInt64 = 0,
+        changeTime: UInt64 = 0,
+        allocationSize: UInt64 = 0,
+        endOfFile: UInt64 = 0,
+        fileAttributes: UInt32 = 0,
+        fileId: SMB2FileId = SMB2FileId()
+    ) {
+        self.createAction = createAction
+        self.creationTime = creationTime
+        self.lastAccessTime = lastAccessTime
+        self.lastWriteTime = lastWriteTime
+        self.changeTime = changeTime
+        self.allocationSize = allocationSize
+        self.endOfFile = endOfFile
+        self.fileAttributes = fileAttributes
+        self.fileId = fileId
+    }
+}
+
+// MARK: - CLOSE
+
+/// SMB2 CLOSE Request (Section 2.2.15)
+public struct SMB2CloseRequest: Sendable {
+    public static let structureSize: UInt16 = 24
+
+    public var flags: UInt16 = 0
+    public var reserved: UInt32 = 0
+    public var fileId: SMB2FileId
+
+    public init(fileId: SMB2FileId = SMB2FileId()) {
+        self.fileId = fileId
+    }
+}
+
+/// SMB2 CLOSE Response (Section 2.2.16)
+public struct SMB2CloseResponse: Sendable {
+    public static let structureSize: UInt16 = 60
+
+    public var flags: UInt16 = 0
+    public var reserved: UInt32 = 0
+    public var creationTime: UInt64 = 0
+    public var lastAccessTime: UInt64 = 0
+    public var lastWriteTime: UInt64 = 0
+    public var changeTime: UInt64 = 0
+    public var allocationSize: UInt64 = 0
+    public var endOfFile: UInt64 = 0
+    public var fileAttributes: UInt32 = 0
+
+    public init() {}
+}
+
+// MARK: - READ
+
+/// SMB2 READ Request (Section 2.2.19)
+public struct SMB2ReadRequest: Sendable {
+    public static let structureSize: UInt16 = 49
+
+    public var padding: UInt8 = 0
+    public var flags: UInt8 = 0
+    public var length: UInt32
+    public var offset: UInt64
+    public var fileId: SMB2FileId
+    public var minimumCount: UInt32 = 0
+    public var channel: UInt32 = 0
+    public var remainingBytes: UInt32 = 0
+    public var readChannelInfoOffset: UInt16 = 0
+    public var readChannelInfoLength: UInt16 = 0
+
+    public init(fileId: SMB2FileId = SMB2FileId(), offset: UInt64 = 0, length: UInt32 = 0) {
+        self.fileId = fileId
+        self.offset = offset
+        self.length = length
+    }
+}
+
+/// SMB2 READ Response (Section 2.2.20)
+public struct SMB2ReadResponse: Sendable {
+    public static let structureSize: UInt16 = 17
+
+    public var dataOffset: UInt8
+    public var reserved: UInt8 = 0
+    public var dataLength: UInt32
+    public var dataRemaining: UInt32 = 0
+    public var reserved2: UInt32 = 0
+    public var data: Data
+
+    public init(data: Data = Data()) {
+        self.dataOffset = UInt8(SMB2_HEADER_SIZE + 16)  // After header + response fields
+        self.dataLength = UInt32(data.count)
+        self.data = data
+    }
+}
+
+// MARK: - WRITE
+
+/// SMB2 WRITE Request (Section 2.2.21)
+public struct SMB2WriteRequest: Sendable {
+    public static let structureSize: UInt16 = 49
+
+    public var dataOffset: UInt16
+    public var length: UInt32
+    public var offset: UInt64
+    public var fileId: SMB2FileId
+    public var channel: UInt32 = 0
+    public var remainingBytes: UInt32 = 0
+    public var writeChannelInfoOffset: UInt16 = 0
+    public var writeChannelInfoLength: UInt16 = 0
+    public var flags: UInt32 = 0
+    public var data: Data
+
+    public init(fileId: SMB2FileId = SMB2FileId(), offset: UInt64 = 0, data: Data = Data()) {
+        self.dataOffset = UInt16(SMB2_HEADER_SIZE + 48)
+        self.length = UInt32(data.count)
+        self.offset = offset
+        self.fileId = fileId
+        self.data = data
+    }
+}
+
+/// SMB2 WRITE Response (Section 2.2.22)
+public struct SMB2WriteResponse: Sendable {
+    public static let structureSize: UInt16 = 17
+
+    public var reserved: UInt16 = 0
+    public var count: UInt32
+    public var remaining: UInt32 = 0
+    public var writeChannelInfoOffset: UInt16 = 0
+    public var writeChannelInfoLength: UInt16 = 0
+
+    public init(count: UInt32 = 0) {
+        self.count = count
+    }
+}
+
+// MARK: - FLUSH
+
+/// SMB2 FLUSH Request (Section 2.2.17)
+public struct SMB2FlushRequest: Sendable {
+    public static let structureSize: UInt16 = 24
+
+    public var reserved1: UInt16 = 0
+    public var reserved2: UInt32 = 0
+    public var fileId: SMB2FileId
+
+    public init(fileId: SMB2FileId = SMB2FileId()) {
+        self.fileId = fileId
+    }
+}
+
+/// SMB2 FLUSH Response (Section 2.2.18)
+public struct SMB2FlushResponse: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
+// MARK: - ECHO
+
+/// SMB2 ECHO Request (Section 2.2.28)
+public struct SMB2EchoRequest: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
+/// SMB2 ECHO Response (Section 2.2.29)
+public struct SMB2EchoResponse: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
+// MARK: - QUERY_DIRECTORY
+
+/// SMB2 QUERY_DIRECTORY Request (Section 2.2.33)
+public struct SMB2QueryDirectoryRequest: Sendable {
+    public static let structureSize: UInt16 = 33
+
+    public var fileInformationClass: UInt8
+    public var flags: UInt8
+    public var fileIndex: UInt32
+    public var fileId: SMB2FileId
+    public var fileNameOffset: UInt16
+    public var fileNameLength: UInt16
+    public var outputBufferLength: UInt32
+    public var fileName: String  // Search pattern, e.g. "*"
+
+    public init() {
+        fileInformationClass = 0
+        flags = 0
+        fileIndex = 0
+        fileId = SMB2FileId()
+        fileNameOffset = 0
+        fileNameLength = 0
+        outputBufferLength = 0
+        fileName = ""
+    }
+}
+
+/// SMB2 QUERY_DIRECTORY Response (Section 2.2.34)
+public struct SMB2QueryDirectoryResponse: Sendable {
+    public static let structureSize: UInt16 = 9
+
+    public var outputBufferOffset: UInt16
+    public var outputBufferLength: UInt32
+    public var outputBuffer: Data
+
+    public init(outputBuffer: Data = Data()) {
+        self.outputBufferOffset = UInt16(SMB2_HEADER_SIZE + 8)
+        self.outputBufferLength = UInt32(outputBuffer.count)
+        self.outputBuffer = outputBuffer
+    }
+}
+
+// MARK: - QUERY_INFO
+
+/// SMB2 QUERY_INFO Request (Section 2.2.37)
+public struct SMB2QueryInfoRequest: Sendable {
+    public static let structureSize: UInt16 = 41
+
+    public var infoType: UInt8
+    public var fileInfoClass: UInt8
+    public var outputBufferLength: UInt32
+    public var inputBufferOffset: UInt16 = 0
+    public var reserved: UInt16 = 0
+    public var inputBufferLength: UInt32 = 0
+    public var additionalInformation: UInt32 = 0
+    public var flags: UInt32 = 0
+    public var fileId: SMB2FileId
+
+    public init() {
+        infoType = 0
+        fileInfoClass = 0
+        outputBufferLength = 0
+        fileId = SMB2FileId()
+    }
+}
+
+/// SMB2 QUERY_INFO Response (Section 2.2.38)
+public struct SMB2QueryInfoResponse: Sendable {
+    public static let structureSize: UInt16 = 9
+
+    public var outputBufferOffset: UInt16
+    public var outputBufferLength: UInt32
+    public var outputBuffer: Data
+
+    public init(outputBuffer: Data = Data()) {
+        self.outputBufferOffset = UInt16(SMB2_HEADER_SIZE + 8)
+        self.outputBufferLength = UInt32(outputBuffer.count)
+        self.outputBuffer = outputBuffer
+    }
+}
+
+// MARK: - SET_INFO
+
+/// SMB2 SET_INFO Request (Section 2.2.39)
+public struct SMB2SetInfoRequest: Sendable {
+    public static let structureSize: UInt16 = 33
+
+    public var infoType: UInt8
+    public var fileInfoClass: UInt8
+    public var bufferLength: UInt32
+    public var bufferOffset: UInt16
+    public var reserved: UInt16 = 0
+    public var additionalInformation: UInt32 = 0
+    public var fileId: SMB2FileId
+    public var buffer: Data
+
+    public init() {
+        infoType = 0
+        fileInfoClass = 0
+        bufferLength = 0
+        bufferOffset = 0
+        fileId = SMB2FileId()
+        buffer = Data()
+    }
+}
+
+/// SMB2 SET_INFO Response (Section 2.2.40)
+public struct SMB2SetInfoResponse: Sendable {
+    public static let structureSize: UInt16 = 2
+
+    public init() {}
+}
+
+// MARK: - ERROR Response
+
+/// SMB2 ERROR Response (Section 2.2.2)
+public struct SMB2ErrorResponse: Sendable {
+    public static let structureSize: UInt16 = 9
+
+    public var errorContextCount: UInt8 = 0
+    public var reserved: UInt8 = 0
+    public var byteCount: UInt32 = 0
+    public var errorData: Data = Data()
+
+    public init() {}
+}
+
+// MARK: - File Information Classes
+
+/// File Information Types (InfoType field)
+public enum SMB2InfoType: UInt8, Sendable {
+    case file = 0x01
+    case filesystem = 0x02
+    case security = 0x03
+    case quota = 0x04
+}
+
+/// File Information Classes for QUERY_INFO
+public enum SMB2FileInfoClass: UInt8, Sendable {
+    // File info classes (InfoType = 0x01)
+    case basicInformation = 0x04
+    case standardInformation = 0x05
+    case internalInformation = 0x06
+    case eaInformation = 0x07
+    case accessInformation = 0x08
+    case nameInformation = 0x09
+    case renameInformation = 0x0A
+    case dispositionInformation = 0x0D
+    case positionInformation = 0x0E
+    case fullEaInformation = 0x0F
+    case modeInformation = 0x10
+    case alignmentInformation = 0x11
+    case allInformation = 0x12
+    case allocationInformation = 0x13
+    case endOfFileInformation = 0x14
+    case streamInformation = 0x16
+    case compressionInformation = 0x1C
+    case networkOpenInformation = 0x22
+    case attributeTagInformation = 0x23
+    case idBothDirectoryInformation = 0x25
+    case idFullDirectoryInformation = 0x26
+    case normalizedNameInformation = 0x30
+    case idInformation = 0x3B
+}
+
+/// Filesystem Information Classes for QUERY_INFO
+public enum SMB2FSInfoClass: UInt8, Sendable {
+    case volumeInformation = 0x01
+    case labelInformation = 0x02
+    case sizeInformation = 0x03
+    case deviceInformation = 0x04
+    case attributeInformation = 0x05
+    case controlInformation = 0x06
+    case fullSizeInformation = 0x07
+    case objectIdInformation = 0x08
+    case driverPathInformation = 0x09
+    case sectorSizeInformation = 0x0B
+}
+
+/// Directory Information Classes for QUERY_DIRECTORY
+public enum SMB2DirectoryInfoClass: UInt8, Sendable {
+    case directoryInformation = 0x01
+    case fullDirectoryInformation = 0x02
+    case bothDirectoryInformation = 0x03
+    case namesInformation = 0x0C
+    case idBothDirectoryInformation = 0x25
+    case idFullDirectoryInformation = 0x26
+}
+
+// MARK: - Create Disposition values
+
+public enum SMB2CreateDisposition: UInt32, Sendable {
+    case supersede = 0     // If exists, overwrite. If not, create.
+    case open = 1          // If exists, open. If not, fail.
+    case create = 2        // If exists, fail. If not, create.
+    case openIf = 3        // If exists, open. If not, create.
+    case overwrite = 4     // If exists, overwrite. If not, fail.
+    case overwriteIf = 5   // If exists, overwrite. If not, create.
+}
+
+// MARK: - Create Action results
+
+public enum SMB2CreateAction: UInt32, Sendable {
+    case superseded = 0
+    case opened = 1
+    case created = 2
+    case overwritten = 3
+}
+
+// MARK: - IOCTL
+
+/// SMB2 IOCTL Request (Section 2.2.31)
+public struct SMB2IoctlRequest: Sendable {
+    public static let structureSize: UInt16 = 57
+
+    public var reserved: UInt16 = 0
+    public var ctlCode: UInt32
+    public var fileId: SMB2FileId
+    public var inputOffset: UInt32
+    public var inputCount: UInt32
+    public var maxInputResponse: UInt32
+    public var outputOffset: UInt32
+    public var outputCount: UInt32
+    public var maxOutputResponse: UInt32
+    public var flags: UInt32
+    public var reserved2: UInt32 = 0
+    public var inputBuffer: Data
+
+    public init() {
+        ctlCode = 0
+        fileId = SMB2FileId()
+        inputOffset = 0
+        inputCount = 0
+        maxInputResponse = 0
+        outputOffset = 0
+        outputCount = 0
+        maxOutputResponse = 0
+        flags = 0
+        inputBuffer = Data()
+    }
+}
+
+/// SMB2 IOCTL Response (Section 2.2.32)
+public struct SMB2IoctlResponse: Sendable {
+    public static let structureSize: UInt16 = 49
+
+    public var reserved: UInt16 = 0
+    public var ctlCode: UInt32
+    public var fileId: SMB2FileId
+    public var inputOffset: UInt32
+    public var inputCount: UInt32
+    public var outputOffset: UInt32
+    public var outputCount: UInt32
+    public var flags: UInt32
+    public var reserved2: UInt32 = 0
+    public var outputBuffer: Data
+
+    public init(ctlCode: UInt32 = 0, fileId: SMB2FileId = SMB2FileId(), outputBuffer: Data = Data()) {
+        self.ctlCode = ctlCode
+        self.fileId = fileId
+        self.inputOffset = 0
+        self.inputCount = 0
+        self.outputOffset = UInt32(SMB2_HEADER_SIZE + 48)
+        self.outputCount = UInt32(outputBuffer.count)
+        self.flags = 0
+        self.outputBuffer = outputBuffer
+    }
+}
+
+// MARK: - IOCTL Control Codes
+
+public enum SMB2CtlCode: UInt32, Sendable {
+    case fsctlDfsGetReferrals = 0x00060194
+    case fsctlPipeTransceive = 0x0011C017
+    case fsctlPipeWait = 0x00110018
+    case fsctlValidateNegotiateInfo = 0x00140204
+    case fsctlQueryNetworkInterfaceInfo = 0x001401FC
+    case fsctlFileLevelTrim = 0x00098208
+    case fsctlCreateOrGetObjectId = 0x000900C0
+}
+
+// MARK: - Query Directory Flags
+
+public struct SMB2QueryDirectoryFlags: OptionSet, Sendable {
+    public let rawValue: UInt8
+
+    public init(rawValue: UInt8) {
+        self.rawValue = rawValue
+    }
+
+    public static let restartScans = SMB2QueryDirectoryFlags(rawValue: 0x01)
+    public static let returnSingleEntry = SMB2QueryDirectoryFlags(rawValue: 0x02)
+    public static let indexSpecified = SMB2QueryDirectoryFlags(rawValue: 0x04)
+    public static let reopen = SMB2QueryDirectoryFlags(rawValue: 0x10)
+}
