@@ -4,48 +4,47 @@
 
 - **Swift 6.2+** required (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS**: Native build with Xcode 16+ or Swift 6.2 toolchain
-- **Linux**: Swift 6.2+ for Ubuntu 22.04 or later
-  - **Swift is not available via apt** - you must download the toolchain from https://www.swift.org/install/linux/
+- **Linux**: Swift 6.2+ (Ubuntu 22.04 or later)
   - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
 
-### Installing Swift on Ubuntu 22.04
+### Installing Swift on Linux
 
-1. **Install required dependencies:**
-   ```bash
-   sudo apt-get install \
-       binutils git gnupg2 libc6-dev libcurl4-openssl-dev \
-       libedit2 libgcc-11-dev libncurses-dev libpython3-dev \
-       libsqlite3-0 libstdc++-11-dev libxml2-dev libz3-dev \
-       pkg-config tzdata unzip zlib1g-dev
-   ```
+Swift is **not available via apt**. Download directly from swift.org:
 
-2. **Download Swift toolchain** from https://www.swift.org/install/linux/ubuntu/22_04/
-   - Choose the appropriate architecture (x86_64 or aarch64)
-   - Download both the `.tar.gz` file and `.sig` signature file
+```bash
+# Download Swift (Ubuntu 24.04 x86_64 example)
+cd /tmp
+curl -LO https://download.swift.org/swift-6.2.3-release/ubuntu2404/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
 
-3. **Verify and extract:**
-   ```bash
-   # Import Swift PGP keys
-   gpg --keyserver hkp://keyserver.ubuntu.com \
-       --recv-keys 'A62A E125 BBBF BB96 A6E0 42EC 925C C1CC ED3D 1561' \
-                   'E813 C892 820A 6FA1 3755 B268 F167 DF1A CF9C E069'
+# Extract
+tar xzf swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
 
-   # Verify signature
-   gpg --verify swift-<VERSION>-ubuntu22.04.tar.gz.sig
+# Add to PATH (for current session)
+export PATH=/tmp/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin:"$PATH"
 
-   # Extract
-   tar xzf swift-<VERSION>-ubuntu22.04.tar.gz
-   ```
+# Verify
+swift --version
+```
 
-4. **Add to PATH** (add to `~/.bashrc` or `~/.profile`):
-   ```bash
-   export PATH=/path/to/swift-<VERSION>-ubuntu22.04/usr/bin:"${PATH}"
-   ```
+**For other platforms**, find the correct URL at:
+- Ubuntu 24.04: https://www.swift.org/install/linux/ubuntu/24_04/
+- Ubuntu 22.04: https://www.swift.org/install/linux/ubuntu/22_04/
 
-5. **Verify installation:**
-   ```bash
-   swift --version
-   ```
+**For permanent installation**, move to `/opt` and add to `~/.bashrc`:
+```bash
+sudo mv /tmp/swift-6.2.3-RELEASE-ubuntu24.04 /opt/swift
+echo 'export PATH=/opt/swift/usr/bin:"$PATH"' >> ~/.bashrc
+```
+
+### Building the Project
+
+```bash
+swift build          # Debug build
+swift build -c release  # Release build
+swift test           # Run tests
+```
+
+The binary will be at `.build/debug/csafp` (or `.build/release/csafp`).
 
 ---
 
