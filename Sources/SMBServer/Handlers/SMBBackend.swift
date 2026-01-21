@@ -166,6 +166,97 @@ public protocol SMBBackend: Sendable {
         newPath: String,
         tree: SMBTreeConnection
     ) async throws
+
+    // MARK: - Classic Mac Metadata Support
+
+    /// Get an extended attribute value
+    /// - Parameters:
+    ///   - path: File path
+    ///   - name: Attribute name (e.g., "com.apple.FinderInfo")
+    ///   - tree: The tree connection
+    /// - Returns: Attribute data, or nil if not set
+    func getExtendedAttribute(
+        path: String,
+        name: String,
+        tree: SMBTreeConnection
+    ) async throws -> Data?
+
+    /// Set an extended attribute value
+    /// - Parameters:
+    ///   - path: File path
+    ///   - name: Attribute name
+    ///   - value: Attribute data
+    ///   - tree: The tree connection
+    func setExtendedAttribute(
+        path: String,
+        name: String,
+        value: Data,
+        tree: SMBTreeConnection
+    ) async throws
+
+    /// List extended attribute names
+    /// - Parameters:
+    ///   - path: File path
+    ///   - tree: The tree connection
+    /// - Returns: Array of attribute names
+    func listExtendedAttributes(
+        path: String,
+        tree: SMBTreeConnection
+    ) async throws -> [String]
+
+    /// Read from an alternate data stream (e.g., resource fork)
+    /// - Parameters:
+    ///   - path: File path (main file, not including stream name)
+    ///   - streamName: Stream name (e.g., "AFP_Resource" for resource fork)
+    ///   - offset: Byte offset to start reading
+    ///   - length: Maximum bytes to read
+    ///   - tree: The tree connection
+    /// - Returns: Stream data
+    func readStream(
+        path: String,
+        streamName: String,
+        offset: UInt64,
+        length: UInt32,
+        tree: SMBTreeConnection
+    ) async throws -> Data
+
+    /// Write to an alternate data stream
+    /// - Parameters:
+    ///   - path: File path
+    ///   - streamName: Stream name
+    ///   - offset: Byte offset to start writing
+    ///   - data: Data to write
+    ///   - tree: The tree connection
+    /// - Returns: Number of bytes written
+    func writeStream(
+        path: String,
+        streamName: String,
+        offset: UInt64,
+        data: Data,
+        tree: SMBTreeConnection
+    ) async throws -> UInt32
+
+    /// Get information about alternate data streams
+    /// - Parameters:
+    ///   - path: File path
+    ///   - tree: The tree connection
+    /// - Returns: Array of stream info (name, size)
+    func getStreamInfo(
+        path: String,
+        tree: SMBTreeConnection
+    ) async throws -> [(name: String, size: UInt64)]
+}
+
+/// Well-known extended attribute names for Classic Mac metadata
+public enum ClassicMacAttribute {
+    /// Finder Info (32 bytes): type code, creator code, flags, location
+    public static let finderInfo = "com.apple.FinderInfo"
+
+    /// Resource fork alternate data stream name
+    public static let resourceForkStream = "AFP_Resource"
+
+    /// Alternative resource fork stream name (used by some systems)
+    public static let resourceForkStreamAlt = "com.apple.ResourceFork"
 }
 
 /// Simple in-memory backend for testing
@@ -177,11 +268,22 @@ public actor MemoryBackend: SMBBackend {
         var isDirectory: Bool
         var createdAt: Date
         var modifiedAt: Date
+        var extendedAttributes: [String: Data]
+        var streams: [String: Data]  // Alternate data streams (e.g., resource fork)
+
+        init(data: Data = Data(), isDirectory: Bool, createdAt: Date = Date(), modifiedAt: Date = Date()) {
+            self.data = data
+            self.isDirectory = isDirectory
+            self.createdAt = createdAt
+            self.modifiedAt = modifiedAt
+            self.extendedAttributes = [:]
+            self.streams = [:]
+        }
     }
 
     public init() {
         // Create root directory
-        files[""] = MemoryFile(data: Data(), isDirectory: true, createdAt: Date(), modifiedAt: Date())
+        files[""] = MemoryFile(isDirectory: true)
     }
 
     public func create(
@@ -205,7 +307,7 @@ public actor MemoryBackend: SMBBackend {
             guard files[normalizedPath] == nil else {
                 throw NTStatus.objectNameCollision
             }
-            let file = MemoryFile(data: Data(), isDirectory: isDirectory, createdAt: Date(), modifiedAt: Date())
+            let file = MemoryFile(isDirectory: isDirectory)
             files[normalizedPath] = file
             return makeFileInfo(path: normalizedPath, file: file)
 
@@ -214,13 +316,13 @@ public actor MemoryBackend: SMBBackend {
             if let file = files[normalizedPath] {
                 return makeFileInfo(path: normalizedPath, file: file)
             }
-            let file = MemoryFile(data: Data(), isDirectory: isDirectory, createdAt: Date(), modifiedAt: Date())
+            let file = MemoryFile(isDirectory: isDirectory)
             files[normalizedPath] = file
             return makeFileInfo(path: normalizedPath, file: file)
 
         case .overwrite, .overwriteIf, .supersede:
             // Create or truncate
-            let file = MemoryFile(data: Data(), isDirectory: isDirectory, createdAt: Date(), modifiedAt: Date())
+            let file = MemoryFile(isDirectory: isDirectory)
             files[normalizedPath] = file
             return makeFileInfo(path: normalizedPath, file: file)
         }
@@ -395,5 +497,199 @@ public actor MemoryBackend: SMBBackend {
             createdAt: file.createdAt,
             modifiedAt: file.modifiedAt
         )
+    }
+
+    // MARK: - Classic Mac Metadata Support
+
+    public func getExtendedAttribute(
+        path: String,
+        name: String,
+        tree: SMBTreeConnection
+    ) async throws -> Data? {
+        let normalizedPath = normalizePath(path)
+
+        guard let file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        return file.extendedAttributes[name]
+    }
+
+    public func setExtendedAttribute(
+        path: String,
+        name: String,
+        value: Data,
+        tree: SMBTreeConnection
+    ) async throws {
+        let normalizedPath = normalizePath(path)
+
+        guard var file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        file.extendedAttributes[name] = value
+        file.modifiedAt = Date()
+        files[normalizedPath] = file
+    }
+
+    public func listExtendedAttributes(
+        path: String,
+        tree: SMBTreeConnection
+    ) async throws -> [String] {
+        let normalizedPath = normalizePath(path)
+
+        guard let file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        return Array(file.extendedAttributes.keys)
+    }
+
+    public func readStream(
+        path: String,
+        streamName: String,
+        offset: UInt64,
+        length: UInt32,
+        tree: SMBTreeConnection
+    ) async throws -> Data {
+        let normalizedPath = normalizePath(path)
+
+        guard let file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        guard let streamData = file.streams[streamName] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        let startIndex = min(Int(offset), streamData.count)
+        let endIndex = min(startIndex + Int(length), streamData.count)
+
+        if startIndex >= streamData.count {
+            return Data()
+        }
+
+        return streamData.subdata(in: startIndex..<endIndex)
+    }
+
+    public func writeStream(
+        path: String,
+        streamName: String,
+        offset: UInt64,
+        data: Data,
+        tree: SMBTreeConnection
+    ) async throws -> UInt32 {
+        let normalizedPath = normalizePath(path)
+
+        guard var file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        var streamData = file.streams[streamName] ?? Data()
+        let startIndex = Int(offset)
+
+        // Extend stream if necessary
+        if startIndex + data.count > streamData.count {
+            streamData.append(Data(count: startIndex + data.count - streamData.count))
+        }
+
+        // Write data
+        streamData.replaceSubrange(startIndex..<(startIndex + data.count), with: data)
+        file.streams[streamName] = streamData
+        file.modifiedAt = Date()
+        files[normalizedPath] = file
+
+        return UInt32(data.count)
+    }
+
+    public func getStreamInfo(
+        path: String,
+        tree: SMBTreeConnection
+    ) async throws -> [(name: String, size: UInt64)] {
+        let normalizedPath = normalizePath(path)
+
+        guard let file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        var streams: [(name: String, size: UInt64)] = []
+
+        // Always include the main data stream
+        streams.append((name: "::$DATA", size: UInt64(file.data.count)))
+
+        // Add any alternate streams
+        for (name, data) in file.streams {
+            streams.append((name: ":\(name):$DATA", size: UInt64(data.count)))
+        }
+
+        return streams
+    }
+
+    // MARK: - Helper Methods for Classic Mac Metadata
+
+    /// Set Finder Info (type/creator codes and flags)
+    /// This is a convenience method that wraps setExtendedAttribute
+    public func setFinderInfo(
+        path: String,
+        typeCode: UInt32,
+        creatorCode: UInt32,
+        finderFlags: UInt16 = 0,
+        tree: SMBTreeConnection
+    ) async throws {
+        var finderInfo = Data(count: 32)
+
+        // Type code (bytes 0-3, big-endian)
+        finderInfo[0] = UInt8((typeCode >> 24) & 0xFF)
+        finderInfo[1] = UInt8((typeCode >> 16) & 0xFF)
+        finderInfo[2] = UInt8((typeCode >> 8) & 0xFF)
+        finderInfo[3] = UInt8(typeCode & 0xFF)
+
+        // Creator code (bytes 4-7, big-endian)
+        finderInfo[4] = UInt8((creatorCode >> 24) & 0xFF)
+        finderInfo[5] = UInt8((creatorCode >> 16) & 0xFF)
+        finderInfo[6] = UInt8((creatorCode >> 8) & 0xFF)
+        finderInfo[7] = UInt8(creatorCode & 0xFF)
+
+        // Finder flags (bytes 8-9, big-endian)
+        finderInfo[8] = UInt8((finderFlags >> 8) & 0xFF)
+        finderInfo[9] = UInt8(finderFlags & 0xFF)
+
+        // Remaining bytes are zero (location, folder, extended info)
+
+        try await setExtendedAttribute(
+            path: path,
+            name: ClassicMacAttribute.finderInfo,
+            value: finderInfo,
+            tree: tree
+        )
+    }
+
+    /// Get Finder Info (type/creator codes)
+    /// This is a convenience method that wraps getExtendedAttribute
+    public func getFinderInfo(
+        path: String,
+        tree: SMBTreeConnection
+    ) async throws -> (typeCode: UInt32, creatorCode: UInt32, flags: UInt16)? {
+        guard let finderInfo = try await getExtendedAttribute(
+            path: path,
+            name: ClassicMacAttribute.finderInfo,
+            tree: tree
+        ), finderInfo.count >= 10 else {
+            return nil
+        }
+
+        let typeCode = UInt32(finderInfo[0]) << 24 |
+                       UInt32(finderInfo[1]) << 16 |
+                       UInt32(finderInfo[2]) << 8 |
+                       UInt32(finderInfo[3])
+
+        let creatorCode = UInt32(finderInfo[4]) << 24 |
+                          UInt32(finderInfo[5]) << 16 |
+                          UInt32(finderInfo[6]) << 8 |
+                          UInt32(finderInfo[7])
+
+        let flags = UInt16(finderInfo[8]) << 8 | UInt16(finderInfo[9])
+
+        return (typeCode, creatorCode, flags)
     }
 }
