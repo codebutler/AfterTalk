@@ -91,6 +91,17 @@ public final class SMB2Encoder {
         }
     }
 
+    /// Patch a UInt32 value at a specific offset in the buffer
+    public func patchUInt32(at offset: Int, value: UInt32) {
+        guard offset + 4 <= buffer.count else { return }
+        var v = value.littleEndian
+        withUnsafeBytes(of: &v) { bytes in
+            for i in 0..<4 {
+                buffer[offset + i] = bytes[i]
+            }
+        }
+    }
+
     // MARK: - Header
 
     public func encodeHeader(_ header: SMB2Header) {
