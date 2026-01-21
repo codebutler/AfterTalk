@@ -30,12 +30,6 @@ swift --version
 - Ubuntu 24.04: https://www.swift.org/install/linux/ubuntu/24_04/
 - Ubuntu 22.04: https://www.swift.org/install/linux/ubuntu/22_04/
 
-**For permanent installation**, move to `/opt` and add to `~/.bashrc`:
-```bash
-sudo mv /tmp/swift-6.2.3-RELEASE-ubuntu24.04 /opt/swift
-echo 'export PATH=/opt/swift/usr/bin:"$PATH"' >> ~/.bashrc
-```
-
 ### Building the Project
 
 ```bash
