@@ -46,6 +46,10 @@ public protocol WebDAVBackend: Sendable {
     /// Read file contents
     func readFile(path: String) async throws -> Data
 
+    /// Read a range of file contents (for HTTP Range requests)
+    /// Default implementation reads entire file and slices
+    func readFileRange(path: String, start: Int, end: Int) async throws -> Data
+
     /// Write file contents (returns true if created, false if updated)
     func writeFile(path: String, data: Data) async throws -> Bool
 
@@ -67,4 +71,26 @@ public protocol WebDAVBackend: Sendable {
 
     /// List properties for PROPFIND (depth 0 = just this item, 1 = item + children)
     func listProperties(path: String, depth: Int) async throws -> [WebDAVFileInfo]
+
+    // MARK: - Apple Extended Attributes (Optional)
+
+    /// Get an Apple extended attribute (FinderInfo, ResourceFork, etc.)
+    /// Returns nil if not supported or attribute doesn't exist
+    func getAppleExtendedAttribute(path: String, name: String) async throws -> Data?
+
+    /// Set an Apple extended attribute (FinderInfo, ResourceFork, etc.)
+    /// Throws if not supported
+    func setAppleExtendedAttribute(path: String, name: String, value: Data) async throws
+}
+
+// MARK: - Default Implementations
+
+public extension WebDAVBackend {
+    /// Default implementation: read entire file and slice
+    func readFileRange(path: String, start: Int, end: Int) async throws -> Data {
+        let data = try await readFile(path: path)
+        guard start < data.count else { return Data() }
+        let actualEnd = min(end, data.count - 1)
+        return data[start...actualEnd]
+    }
 }

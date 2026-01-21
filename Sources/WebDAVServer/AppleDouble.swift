@@ -47,7 +47,8 @@ public enum AppleDouble {
         guard magic == Self.magic else { return nil }
 
         let version = data.readUInt32BE(at: 4)
-        guard version == Self.version else { return nil }
+        // Accept both version 1 (0x00010000) and version 2 (0x00020000)
+        guard version == 0x00010000 || version == 0x00020000 else { return nil }
 
         // Skip filler (16 bytes) at offset 8
         let numEntries = data.readUInt16BE(at: 24)

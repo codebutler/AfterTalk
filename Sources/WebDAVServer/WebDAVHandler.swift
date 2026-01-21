@@ -312,6 +312,8 @@ actor WebDAVHandler {
     }
 
     private func handleGet(path: String, request: HTTPRequestHead) async throws -> WebDAVResponse {
+        let rangeHeader = request.headers.first(name: "Range")
+
         let info = try await backend.getInfo(path: path)
 
         // For collections, could return directory listing or redirect
@@ -330,19 +332,91 @@ actor WebDAVHandler {
             return WebDAVResponse(status: .ok, headers: headers, body: buffer)
         }
 
+        let contentType = "application/octet-stream"
+        let totalSize = Int(info.size)
+
+        // Handle Range request (RFC 7233)
+        if let rangeHeader = rangeHeader, let range = parseRangeHeader(rangeHeader, totalSize: totalSize) {
+            let (start, end) = range
+            logger.info("GET \(path) Range: \(rangeHeader) -> reading bytes \(start)-\(end)/\(totalSize)")
+
+            // Use efficient range read - only fetches the requested bytes from AFP
+            let rangeData = try await backend.readFileRange(path: path, start: start, end: end)
+
+            var buffer = ByteBuffer()
+            buffer.writeBytes(rangeData)
+
+            let headers: [(String, String)] = [
+                ("Content-Type", contentType),
+                ("Content-Range", "bytes \(start)-\(end)/\(totalSize)"),
+                ("Accept-Ranges", "bytes")
+            ]
+
+            return WebDAVResponse(
+                status: .init(statusCode: 206, reasonPhrase: "Partial Content"),
+                headers: headers,
+                body: buffer
+            )
+        }
+
+        // Full file response
+        // Log all headers for large files to understand why Finder is requesting them
+        if totalSize > 100_000 {
+            var headerStr = ""
+            for (name, value) in request.headers {
+                headerStr += "\(name): \(value), "
+            }
+            logger.warning("GET \(path) - LARGE FILE (\(totalSize) bytes) Headers: \(headerStr)")
+        } else {
+            logger.info("GET \(path) - reading full file (\(totalSize) bytes)")
+        }
         let data = try await backend.readFile(path: path)
         var buffer = ByteBuffer()
         buffer.writeBytes(data)
 
-        let contentType = guessContentType(path: path)
-        return .ok(body: buffer, contentType: contentType)
+        var headers: [(String, String)] = [
+            ("Content-Type", contentType),
+            ("Accept-Ranges", "bytes")
+        ]
+
+        return WebDAVResponse(status: .ok, headers: headers, body: buffer)
+    }
+
+    /// Parse HTTP Range header (e.g., "bytes=147456-" or "bytes=0-1023")
+    /// Returns (start, end) byte positions, or nil if invalid
+    private func parseRangeHeader(_ header: String, totalSize: Int) -> (Int, Int)? {
+        // Format: "bytes=start-end" or "bytes=start-" or "bytes=-suffix"
+        guard header.hasPrefix("bytes=") else { return nil }
+        let rangeSpec = String(header.dropFirst("bytes=".count))
+
+        if rangeSpec.hasPrefix("-") {
+            // Suffix range: "-500" means last 500 bytes
+            guard let suffix = Int(rangeSpec.dropFirst()) else { return nil }
+            let start = max(0, totalSize - suffix)
+            return (start, totalSize - 1)
+        } else if rangeSpec.hasSuffix("-") {
+            // Open-ended range: "147456-" means from 147456 to end
+            guard let start = Int(rangeSpec.dropLast()) else { return nil }
+            guard start < totalSize else { return nil }
+            return (start, totalSize - 1)
+        } else if rangeSpec.contains("-") {
+            // Explicit range: "0-1023"
+            let parts = rangeSpec.split(separator: "-")
+            guard parts.count == 2,
+                  let start = Int(parts[0]),
+                  let end = Int(parts[1]) else { return nil }
+            guard start <= end, start < totalSize else { return nil }
+            return (start, min(end, totalSize - 1))
+        }
+
+        return nil
     }
 
     private func handleHead(path: String) async throws -> WebDAVResponse {
         let info = try await backend.getInfo(path: path)
         var headers = [
             ("Content-Length", "\(info.size)"),
-            ("Content-Type", info.isDirectory ? "httpd/unix-directory" : guessContentType(path: path)),
+            ("Content-Type", info.isDirectory ? "httpd/unix-directory" : "application/octet-stream"),
             ("Last-Modified", formatHTTPDate(info.modificationDate)),
             ("ETag", "\"\(info.etag)\"")
         ]
@@ -434,6 +508,18 @@ actor WebDAVHandler {
                 if name.isProtected {
                     propResults.append((name, .forbidden, "cannot-modify-protected-property"))
                     hasError = true
+                } else if name.isAppleExtendedAttribute {
+                    // Handle Apple extended attributes via backend
+                    do {
+                        // Decode base64 value if present, otherwise use raw bytes
+                        let data = decodeApplePropertyValue(value)
+                        try await backend.setAppleExtendedAttribute(path: path, name: name.localName, value: data)
+                        propResults.append((name, .ok, nil))
+                    } catch {
+                        logger.warning("Failed to set Apple xattr \(name.localName): \(error)")
+                        propResults.append((name, .conflict, nil))
+                        hasError = true
+                    }
                 } else {
                     do {
                         try await propertyManager.setProperty(path: path, name: name, value: value)
@@ -758,23 +844,6 @@ actor WebDAVHandler {
         return nil
     }
 
-    private func guessContentType(path: String) -> String {
-        let ext = (path as NSString).pathExtension.lowercased()
-        switch ext {
-        case "html", "htm": return "text/html"
-        case "txt": return "text/plain"
-        case "css": return "text/css"
-        case "js": return "application/javascript"
-        case "json": return "application/json"
-        case "xml": return "application/xml"
-        case "png": return "image/png"
-        case "jpg", "jpeg": return "image/jpeg"
-        case "gif": return "image/gif"
-        case "pdf": return "application/pdf"
-        default: return "application/octet-stream"
-        }
-    }
-
     private func formatHTTPDate(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
@@ -789,6 +858,18 @@ actor WebDAVHandler {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    /// Decode Apple property value from PROPPATCH request.
+    /// Values are typically base64-encoded binary data.
+    private func decodeApplePropertyValue(_ value: String) -> Data {
+        // Try base64 decoding first (most common)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = Data(base64Encoded: trimmed) {
+            return data
+        }
+        // Fall back to UTF-8 bytes
+        return Data(trimmed.utf8)
     }
 
     // MARK: - PROPFIND Response Building
@@ -852,7 +933,7 @@ actor WebDAVHandler {
         let resourceType = entry.isDirectory ? "<D:collection/>" : ""
         let lastModified = formatHTTPDate(entry.modificationDate)
         let creationDate = formatISO8601Date(entry.creationDate)
-        let contentType = entry.isDirectory ? "httpd/unix-directory" : guessContentType(path: entry.href)
+        let contentType = entry.isDirectory ? "httpd/unix-directory" : "application/octet-stream"
 
         // Get locks for this resource
         let locks = await lockManager.getLocksOnPath(path: entry.href)
@@ -903,7 +984,7 @@ actor WebDAVHandler {
         let resourceType = entry.isDirectory ? "<D:collection/>" : ""
         let lastModified = formatHTTPDate(entry.modificationDate)
         let creationDate = formatISO8601Date(entry.creationDate)
-        let contentType = entry.isDirectory ? "httpd/unix-directory" : guessContentType(path: entry.href)
+        let contentType = entry.isDirectory ? "httpd/unix-directory" : "application/octet-stream"
 
         for prop in requestedProps {
             if prop.namespace == WebDAVPropertyName.davNamespace {

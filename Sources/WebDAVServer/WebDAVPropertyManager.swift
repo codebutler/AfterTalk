@@ -13,6 +13,19 @@ struct WebDAVPropertyName: Hashable, Sendable {
     /// DAV: namespace properties
     static let davNamespace = "DAV:"
 
+    /// Apple WebDAV filesystem namespace for extended attributes
+    static let appleNamespace = "http://www.apple.com/webdav_fs/props/"
+
+    // Apple-specific properties for extended attributes
+    static let appleDoubleHeader = WebDAVPropertyName(namespace: appleNamespace, localName: "appledoubleheader")
+    static let appleFinderInfo = WebDAVPropertyName(namespace: appleNamespace, localName: "com.apple.FinderInfo")
+    static let appleResourceFork = WebDAVPropertyName(namespace: appleNamespace, localName: "com.apple.ResourceFork")
+
+    /// Check if this is an Apple extended attribute property
+    var isAppleExtendedAttribute: Bool {
+        namespace == Self.appleNamespace
+    }
+
     // Standard DAV properties
     static let resourcetype = WebDAVPropertyName(namespace: davNamespace, localName: "resourcetype")
     static let getcontentlength = WebDAVPropertyName(namespace: davNamespace, localName: "getcontentlength")
