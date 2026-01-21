@@ -1,0 +1,6 @@
+[submodule "Dependencies/libsmb2"]
+	path = Dependencies/libsmb2
+	url = https://github.com/sahlberg/libsmb2.git
+[submodule "Dependencies/AMSMB2"]
+	path = Dependencies/AMSMB2
+	url = https://github.com/amosavian/AMSMB2.git
