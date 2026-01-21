@@ -12,3 +12,9 @@ DerivedData/
 **/*.xcuserdatad/
 .swiftpm/xcode/
 logs/
+
+# Emscripten SDK (download separately)
+emsdk/
+
+# libsmb2 source (clone from GitHub)
+libsmb2/
