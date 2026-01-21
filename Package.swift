@@ -28,6 +28,43 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-binary-parsing.git", branch: "main"),
     ],
     targets: [
+        // libsmb2 C library for SMB2/3 protocol support
+        .target(
+            name: "libsmb2",
+            path: "Dependencies/libsmb2",
+            exclude: [
+                "lib/ps2",
+                "lib/libsmb2.syms",
+                "lib/CMakeLists.txt",
+                "lib/Makefile.am",
+                "lib/Makefile.AMIGA",
+                "lib/Makefile.AMIGA_AROS",
+                "lib/Makefile.AMIGA_OS3",
+                "lib/Makefile.PS3_PPU",
+                "cmake",
+                "doc",
+                "examples",
+                "tests",
+                "utils",
+                "packaging",
+                "Xbox",
+                ".github",
+                "CMakeLists.txt",
+                "Makefile.am",
+                "README",
+                "INSTALL",
+                "COPYING",
+                "configure.ac",
+            ],
+            sources: ["lib"],
+            publicHeadersPath: "include/smb2",
+            cSettings: [
+                .define("HAVE_CONFIG_H"),
+                .headerSearchPath("include/apple"),
+                .headerSearchPath("include"),
+                .headerSearchPath("lib"),
+            ]
+        ),
         // Shared AFP Protocol definitions
         .target(
             name: "Shared",
@@ -91,6 +128,21 @@ let package = Package(
             path: "Sources/WebDAVServer"
         ),
 
+        // SMB Server library - exposes AFP via SMB2/3 for Finder access
+        .target(
+            name: "SMBServer",
+            dependencies: [
+                "AFPProtocol",
+                "Utilities",
+                "Shared",
+                "libsmb2",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Sources/SMBServer"
+        ),
+
         // CLI client
         .executableTarget(
             name: "ClassicShareCLI",
@@ -98,6 +150,7 @@ let package = Package(
                 "AFPProtocol",
                 "AppleTalkCore",
                 "WebDAVServer",
+                "SMBServer",
                 "Utilities",
                 "Shared",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
