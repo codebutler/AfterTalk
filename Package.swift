@@ -45,6 +45,7 @@ let package = Package(
                 "Shared",
                 "Utilities",
                 "AppleTalkCore",
+                .product(name: "BinaryParsing", package: "swift-binary-parsing"),
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),

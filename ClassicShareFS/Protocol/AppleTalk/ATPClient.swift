@@ -1,3 +1,4 @@
+import BinaryParsing
 import Foundation
 import AppleTalkCore
 import Logging
@@ -124,13 +125,7 @@ actor ATPClient {
     }
 
     nonisolated func parseHeader(_ data: Data) -> ATPHeader? {
-        guard data.count >= ATPConstants.headerSize else { return nil }
-        let control = data[0]
-        let bitmapOrSeq = data[1]
-        let tid = UInt16(data[2]) << 8 | UInt16(data[3])
-        let userBytes = UInt32(data[4]) << 24 | UInt32(data[5]) << 16 | UInt32(data[6]) << 8 | UInt32(data[7])
-        let payload = data.subdata(in: 8..<data.count)
-        return ATPHeader(control: control, bitmapOrSeq: bitmapOrSeq, transactionID: tid, userBytes: userBytes, payload: payload)
+        return ATPHeader(data: data)
     }
 
     // MARK: - Private
@@ -237,5 +232,27 @@ public struct ATPHeader: Sendable {
         self.transactionID = transactionID
         self.userBytes = userBytes
         self.payload = payload
+    }
+
+    /// Parse an ATP header from raw data using BinaryParsing
+    public init?(data: Data) {
+        guard data.count >= ATPConstants.headerSize else { return nil }
+        do {
+            self = try data.withParserSpan { span in
+                try ATPHeader(parsing: &span)
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    /// Parse from a ParserSpan (swift-binary-parsing)
+    public init(parsing input: inout ParserSpan) throws {
+        self.control = try UInt8(parsing: &input)
+        self.bitmapOrSeq = try UInt8(parsing: &input)
+        self.transactionID = try UInt16(parsingBigEndian: &input)
+        self.userBytes = try UInt32(parsingBigEndian: &input)
+        // Payload is the remaining data after the 8-byte header
+        self.payload = try Data(parsing: &input, byteCount: input.count)
     }
 }

@@ -3,6 +3,7 @@
 //
 // Handles a single AFP client session, dispatching commands to handlers.
 
+import BinaryParsing
 import Foundation
 import AppleTalkCore
 import Logging
@@ -140,35 +141,38 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        var reader = DataReader(data: payload)
-        _ = try? reader.readUInt8()  // Skip command code
+        do {
+            let (afpVersion, uamName) = try payload.withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // Skip command code
+                let version = try String(parsingMacRomanPascal: &input)
+                let uam = try String(parsingMacRomanPascal: &input)
+                return (version, uam)
+            }
 
-        guard let afpVersion = try? reader.readMacRomanPascalString(),
-              let uamName = try? reader.readMacRomanPascalString() else {
+            logger.debug("Login: version='\(afpVersion)' UAM='\(uamName)'")
+
+            // Validate version
+            let supportedVersions = ["AFPVersion 2.0", "AFPVersion 2.1", "AFP2.0", "AFP2.1"]
+            guard supportedVersions.contains(afpVersion) else {
+                logger.warning("Unsupported AFP version: \(afpVersion)")
+                return .error(AFPServerResultCode.badVersNum.rawValue)
+            }
+
+            // Validate UAM
+            if uamName == "No User Authent" {
+                // Guest login
+                isLoggedIn = true
+                username = "guest"
+                negotiatedVersion = afpVersion
+                logger.info("Guest login successful")
+                return .success()
+            } else {
+                // We only support guest for now
+                logger.warning("Unsupported UAM: \(uamName)")
+                return .error(AFPServerResultCode.badUAM.rawValue)
+            }
+        } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        logger.debug("Login: version='\(afpVersion)' UAM='\(uamName)'")
-
-        // Validate version
-        let supportedVersions = ["AFPVersion 2.0", "AFPVersion 2.1", "AFP2.0", "AFP2.1"]
-        guard supportedVersions.contains(afpVersion) else {
-            logger.warning("Unsupported AFP version: \(afpVersion)")
-            return .error(AFPServerResultCode.badVersNum.rawValue)
-        }
-
-        // Validate UAM
-        if uamName == "No User Authent" {
-            // Guest login
-            isLoggedIn = true
-            username = "guest"
-            negotiatedVersion = afpVersion
-            logger.info("Guest login successful")
-            return .success()
-        } else {
-            // We only support guest for now
-            logger.warning("Unsupported UAM: \(uamName)")
-            return .error(AFPServerResultCode.badUAM.rawValue)
         }
     }
 
@@ -233,27 +237,30 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        var reader = DataReader(data: payload)
-        _ = try? reader.readUInt8()  // Command
-        _ = try? reader.readUInt8()  // Pad
+        do {
+            let (bitmap, volumeName) = try payload.withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // Command
+                _ = try UInt8(parsing: &input)  // Pad
+                let bmp = try UInt16(parsingBigEndian: &input)
+                let name = try String(parsingMacRomanPascal: &input)
+                return (bmp, name)
+            }
 
-        guard let bitmap = try? reader.readUInt16(),
-              let volumeName = try? reader.readMacRomanPascalString() else {
+            logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(String(format: "%04X", bitmap))")
+
+            // Find volume
+            guard let volume = volumes.first(where: { $0.name == volumeName }) else {
+                return .error(AFPServerResultCode.objectNotFound.rawValue)
+            }
+
+            // Track as open
+            openVolumes[volume.volumeID] = volume
+
+            // Build response with requested parameters
+            return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap)
+        } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-
-        logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(String(format: "%04X", bitmap))")
-
-        // Find volume
-        guard let volume = volumes.first(where: { $0.name == volumeName }) else {
-            return .error(AFPServerResultCode.objectNotFound.rawValue)
-        }
-
-        // Track as open
-        openVolumes[volume.volumeID] = volume
-
-        // Build response with requested parameters
-        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap)
     }
 
     private func handleCloseVol(_ payload: Data) async -> AFPServerResponse {
@@ -369,23 +376,37 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        var reader = DataReader(data: payload)
-        _ = try? reader.readUInt8()  // Command
-        _ = try? reader.readUInt8()  // Pad
-
-        guard let volumeID = try? reader.readUInt16(),
-              let directoryID = try? reader.readUInt32(),
-              let fileBitmap = try? reader.readUInt16(),
-              let dirBitmap = try? reader.readUInt16(),
-              let reqCount = try? reader.readUInt16(),
-              let startIndex = try? reader.readUInt16(),
-              let _ = try? reader.readUInt16() else {  // MaxReplySize
+        let parsed: (volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, reqCount: UInt16, startIndex: UInt16, path: String)?
+        do {
+            parsed = try payload.withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // Command
+                _ = try UInt8(parsing: &input)  // Pad
+                let volumeID = try UInt16(parsingBigEndian: &input)
+                let directoryID = try UInt32(parsingBigEndian: &input)
+                let fileBitmap = try UInt16(parsingBigEndian: &input)
+                let dirBitmap = try UInt16(parsingBigEndian: &input)
+                let reqCount = try UInt16(parsingBigEndian: &input)
+                let startIndex = try UInt16(parsingBigEndian: &input)
+                _ = try UInt16(parsingBigEndian: &input)  // MaxReplySize
+                _ = try UInt8(parsing: &input)  // pathType
+                let path = try String(parsingMacRomanPascal: &input)
+                return (volumeID, directoryID, fileBitmap, dirBitmap, reqCount, startIndex, path)
+            }
+        } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        // Parse pathname
-        let pathType = (try? reader.readUInt8()) ?? 1
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        guard let p = parsed else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let volumeID = p.volumeID
+        let directoryID = p.directoryID
+        let fileBitmap = p.fileBitmap
+        let dirBitmap = p.dirBitmap
+        let reqCount = p.reqCount
+        let startIndex = p.startIndex
+        let path = p.path
 
         logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) path='\(path)' start=\(startIndex) count=\(reqCount) fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
 
@@ -452,19 +473,32 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        var reader = DataReader(data: payload)
-        _ = try? reader.readUInt8()  // Command
-        _ = try? reader.readUInt8()  // Pad
-
-        guard let volumeID = try? reader.readUInt16(),
-              let directoryID = try? reader.readUInt32(),
-              let fileBitmap = try? reader.readUInt16(),
-              let dirBitmap = try? reader.readUInt16() else {
+        let parsed: (volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, path: String)?
+        do {
+            parsed = try payload.withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // Command
+                _ = try UInt8(parsing: &input)  // Pad
+                let volumeID = try UInt16(parsingBigEndian: &input)
+                let directoryID = try UInt32(parsingBigEndian: &input)
+                let fileBitmap = try UInt16(parsingBigEndian: &input)
+                let dirBitmap = try UInt16(parsingBigEndian: &input)
+                _ = try UInt8(parsing: &input)  // pathType
+                let path = try String(parsingMacRomanPascal: &input)
+                return (volumeID, directoryID, fileBitmap, dirBitmap, path)
+            }
+        } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let pathType = (try? reader.readUInt8()) ?? 1
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        guard let p = parsed else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        let volumeID = p.volumeID
+        let directoryID = p.directoryID
+        let fileBitmap = p.fileBitmap
+        let dirBitmap = p.dirBitmap
+        let path = p.path
 
         logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) path='\(path)' fileBitmap=0x\(String(format: "%04X", fileBitmap)) dirBitmap=0x\(String(format: "%04X", dirBitmap))")
 
@@ -532,9 +566,15 @@ public actor AFPSessionHandler {
         let isResourceFork = (flags & 0x80) != 0
 
         // Parse pathname
-        var reader = DataReader(data: payload.subdata(in: 12..<payload.count))
-        let pathType = (try? reader.readUInt8()) ?? 1
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        let path: String
+        do {
+            path = try Data(payload.suffix(from: 12)).withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // pathType
+                return try String(parsingMacRomanPascal: &input)
+            }
+        } catch {
+            path = ""
+        }
 
         logger.debug("OpenFork: vol=\(volumeID) dir=\(directoryID) path='\(path)' rsrc=\(isResourceFork) mode=0x\(String(format: "%04X", accessMode)) bitmap=0x\(String(format: "%04X", bitmap))")
 
@@ -946,9 +986,15 @@ public actor AFPSessionHandler {
         let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
                           UInt32(payload[6]) << 8 | UInt32(payload[7])
 
-        var reader = DataReader(data: payload.subdata(in: 8..<payload.count))
-        let pathType = (try? reader.readUInt8()) ?? 1
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        let path: String
+        do {
+            path = try Data(payload.suffix(from: 8)).withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // pathType
+                return try String(parsingMacRomanPascal: &input)
+            }
+        } catch {
+            path = ""
+        }
 
         logger.debug("CreateFile: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
 
@@ -981,9 +1027,15 @@ public actor AFPSessionHandler {
         let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
                           UInt32(payload[6]) << 8 | UInt32(payload[7])
 
-        var reader = DataReader(data: payload.subdata(in: 8..<payload.count))
-        let pathType = (try? reader.readUInt8()) ?? 1
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        let path: String
+        do {
+            path = try Data(payload.suffix(from: 8)).withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // pathType
+                return try String(parsingMacRomanPascal: &input)
+            }
+        } catch {
+            path = ""
+        }
 
         logger.debug("CreateDir: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
 
@@ -1021,9 +1073,15 @@ public actor AFPSessionHandler {
         let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
                           UInt32(payload[6]) << 8 | UInt32(payload[7])
 
-        var reader = DataReader(data: payload.subdata(in: 8..<payload.count))
-        let pathType = (try? reader.readUInt8()) ?? 1
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        let path: String
+        do {
+            path = try Data(payload.suffix(from: 8)).withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // pathType
+                return try String(parsingMacRomanPascal: &input)
+            }
+        } catch {
+            path = ""
+        }
 
         logger.debug("Delete: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
 
@@ -1056,11 +1114,18 @@ public actor AFPSessionHandler {
         let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
                           UInt32(payload[6]) << 8 | UInt32(payload[7])
 
-        var reader = DataReader(data: payload.subdata(in: 8..<payload.count))
-        let pathType1 = (try? reader.readUInt8()) ?? 1
-        let oldPath = (try? reader.readMacRomanPascalString()) ?? ""
-        let pathType2 = (try? reader.readUInt8()) ?? 1
-        let newName = (try? reader.readMacRomanPascalString()) ?? ""
+        let (oldPath, newName): (String, String)
+        do {
+            (oldPath, newName) = try Data(payload.suffix(from: 8)).withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // pathType1
+                let old = try String(parsingMacRomanPascal: &input)
+                _ = try UInt8(parsing: &input)  // pathType2
+                let new = try String(parsingMacRomanPascal: &input)
+                return (old, new)
+            }
+        } catch {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
 
         logger.debug("Rename: vol=\(volumeID) dir=\(directoryID) '\(oldPath)' -> '\(newName)'")
 
@@ -1248,17 +1313,23 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        var reader = DataReader(data: payload)
-        _ = try? reader.readUInt8()  // Skip command code
-        let flags = (try? reader.readUInt8()) ?? 0
-        let thisUser = (flags & 0x01) != 0
-
-        var userID: UInt32 = 0
-        if !thisUser {
-            userID = (try? reader.readUInt32()) ?? 0
+        let (flags, userID, bitmap): (UInt8, UInt32, UInt16)
+        do {
+            (flags, userID, bitmap) = try payload.withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // Skip command code
+                let flg = try UInt8(parsing: &input)
+                let thisUser = (flg & 0x01) != 0
+                var uid: UInt32 = 0
+                if !thisUser {
+                    uid = try UInt32(parsingBigEndian: &input)
+                }
+                let bmp = try UInt16(parsingBigEndian: &input)
+                return (flg, uid, bmp)
+            }
+        } catch {
+            return .error(AFPServerResultCode.paramErr.rawValue)
         }
-
-        let bitmap = (try? reader.readUInt16()) ?? 0
+        let thisUser = (flags & 0x01) != 0
 
         logger.debug("GetUserInfo: flags=0x\(String(format: "%02X", flags)) thisUser=\(thisUser) userID=\(userID) bitmap=0x\(String(format: "%04X", bitmap))")
 
@@ -1310,9 +1381,15 @@ public actor AFPSessionHandler {
                           UInt32(payload[6]) << 8 | UInt32(payload[7])
         let bitmap = UInt16(payload[8]) << 8 | UInt16(payload[9])
 
-        var reader = DataReader(data: payload.subdata(in: 10..<payload.count))
-        _ = try? reader.readUInt8()  // path type
-        let path = (try? reader.readMacRomanPascalString()) ?? ""
+        let path: String
+        do {
+            path = try Data(payload.suffix(from: 10)).withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // path type
+                return try String(parsingMacRomanPascal: &input)
+            }
+        } catch {
+            path = ""
+        }
 
         logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directoryID) bitmap=0x\(String(format: "%04X", bitmap)) path='\(path)'")
 
@@ -1339,11 +1416,18 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        var reader = DataReader(data: payload)
-        _ = try? reader.readUInt8()  // Skip command code
-        _ = try? reader.readUInt8()  // Skip pad
-        let messageType = (try? reader.readUInt16()) ?? 0
-        let bitmap = (try? reader.readUInt16()) ?? 0
+        let (messageType, bitmap): (UInt16, UInt16)
+        do {
+            (messageType, bitmap) = try payload.withParserSpan { input in
+                _ = try UInt8(parsing: &input)  // Skip command code
+                _ = try UInt8(parsing: &input)  // Skip pad
+                let mtype = try UInt16(parsingBigEndian: &input)
+                let bmp = try UInt16(parsingBigEndian: &input)
+                return (mtype, bmp)
+            }
+        } catch {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
 
         logger.debug("GetSrvrMsg: type=\(messageType) bitmap=0x\(String(format: "%04X", bitmap))")
 

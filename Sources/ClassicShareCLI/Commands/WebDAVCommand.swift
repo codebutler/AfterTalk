@@ -48,9 +48,6 @@ struct WebDAVCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk")
         var localNode: UInt8 = 1
 
-        @Option(name: .long, help: "AFP volume name to export")
-        var afpVolume: String
-
         // WebDAV server options
         @Option(name: [.customShort("p"), .long], help: "WebDAV server port")
         var port: UInt16 = 8080
@@ -99,7 +96,6 @@ struct WebDAVCommand: AsyncParsableCommand {
             // Create WebDAV backend (connection deferred until first authenticated request)
             let backend = AFPWebDAVBackend(
                 client: afpClient,
-                volumeName: afpVolume,
                 readOnly: readOnly
             )
 
@@ -110,9 +106,10 @@ struct WebDAVCommand: AsyncParsableCommand {
             let webdavServer = WebDAVServer(config: config)
             await webdavServer.setBackend(backend)
 
-            logger.info("Starting WebDAV server (AFP: \(afpHost), volume: \(afpVolume)\(readOnly ? ", read-only" : ""))...")
+            logger.info("Starting WebDAV server (AFP: \(afpHost)\(readOnly ? ", read-only" : ""))...")
             logger.info("Connect with: http://<user>:<pass>@localhost:\(port)/")
             logger.info("AFP credentials are passed via HTTP Basic Auth")
+            logger.info("All AFP volumes will be available at the WebDAV root")
 
             do {
                 try await webdavServer.run()

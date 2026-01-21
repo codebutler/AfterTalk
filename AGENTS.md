@@ -5,8 +5,47 @@
 - **Swift 6.2+** required (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS**: Native build with Xcode 16+ or Swift 6.2 toolchain
 - **Linux**: Swift 6.2+ for Ubuntu 22.04 or later
-  - Download from https://www.swift.org/install/linux/
+  - **Swift is not available via apt** - you must download the toolchain from https://www.swift.org/install/linux/
   - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
+
+### Installing Swift on Ubuntu 22.04
+
+1. **Install required dependencies:**
+   ```bash
+   sudo apt-get install \
+       binutils git gnupg2 libc6-dev libcurl4-openssl-dev \
+       libedit2 libgcc-11-dev libncurses-dev libpython3-dev \
+       libsqlite3-0 libstdc++-11-dev libxml2-dev libz3-dev \
+       pkg-config tzdata unzip zlib1g-dev
+   ```
+
+2. **Download Swift toolchain** from https://www.swift.org/install/linux/ubuntu/22_04/
+   - Choose the appropriate architecture (x86_64 or aarch64)
+   - Download both the `.tar.gz` file and `.sig` signature file
+
+3. **Verify and extract:**
+   ```bash
+   # Import Swift PGP keys
+   gpg --keyserver hkp://keyserver.ubuntu.com \
+       --recv-keys 'A62A E125 BBBF BB96 A6E0 42EC 925C C1CC ED3D 1561' \
+                   'E813 C892 820A 6FA1 3755 B268 F167 DF1A CF9C E069'
+
+   # Verify signature
+   gpg --verify swift-<VERSION>-ubuntu22.04.tar.gz.sig
+
+   # Extract
+   tar xzf swift-<VERSION>-ubuntu22.04.tar.gz
+   ```
+
+4. **Add to PATH** (add to `~/.bashrc` or `~/.profile`):
+   ```bash
+   export PATH=/path/to/swift-<VERSION>-ubuntu22.04/usr/bin:"${PATH}"
+   ```
+
+5. **Verify installation:**
+   ```bash
+   swift --version
+   ```
 
 ---
 

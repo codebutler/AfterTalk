@@ -52,7 +52,9 @@ public actor WebDAVServer {
 
         logger.info("Starting WebDAV server on \(config.host):\(config.port)...")
 
-        let handler = WebDAVHandler(backend: backend)
+        // Determine the server host for lock/property URLs
+        let serverHost = config.host == "0.0.0.0" ? "localhost:\(config.port)" : "\(config.host):\(config.port)"
+        let handler = WebDAVHandler(backend: backend, serverHost: serverHost)
 
         let bootstrap = ServerBootstrap(group: eventLoopGroup)
             .serverChannelOption(ChannelOptions.backlog, value: 256)
