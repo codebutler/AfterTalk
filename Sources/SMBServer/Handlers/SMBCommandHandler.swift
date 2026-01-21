@@ -83,6 +83,7 @@ public actor SMBCommandHandler {
         do {
             result = try await dispatchCommand(header: header, decoder: decoder, context: context)
         } catch let error as NTStatus {
+            logger.debug("Command \(header.command) returned error: \(error)")
             result = buildErrorResponse(header: header, status: error, context: context)
         } catch {
             logger.error("Command handler error: \(error)")
@@ -575,7 +576,7 @@ public actor SMBCommandHandler {
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeQueryDirectoryRequest()
 
-        logger.debug("QUERY_DIRECTORY: pattern=\(request.fileName) class=\(request.fileInformationClass)")
+        logger.debug("QUERY_DIRECTORY: pattern=\(request.fileName) class=\(request.fileInformationClass) flags=\(request.flags) fileId=\(request.fileId)")
 
         guard let session = await context.connection.getSession(header.sessionId) else {
             throw NTStatus.userSessionDeleted
@@ -609,7 +610,10 @@ public actor SMBCommandHandler {
             tree: tree
         )
 
+        logger.debug("QUERY_DIRECTORY: path='\(openFile.path)' startIndex=\(openFile.enumerationIndex) entries=\(entries.count)")
+
         if entries.isEmpty {
+            logger.debug("QUERY_DIRECTORY: returning noMoreFiles")
             throw NTStatus.noMoreFiles
         }
 
@@ -750,14 +754,14 @@ public actor SMBCommandHandler {
     ) -> Data {
         let encoder = SMB2Encoder()
         var remainingSize = Int(maxSize)
+        var previousEntryStart: Int? = nil
 
         for (index, entry) in entries.enumerated() {
             let entryStart = encoder.count
-            let isLast = index == entries.count - 1
 
             // Encode based on info class
             encoder.encodeFileBothDirInfo(
-                nextEntryOffset: 0,  // Will be patched
+                nextEntryOffset: 0,  // Will be patched for non-last entries
                 fileIndex: UInt32(index),
                 creationTime: entry.creationTime,
                 lastAccessTime: entry.lastAccessTime,
@@ -783,12 +787,13 @@ public actor SMBCommandHandler {
             // Pad to 8-byte boundary
             encoder.pad(to: 8)
 
-            // Patch nextEntryOffset for non-last entries
-            if !isLast {
-                let nextOffset = UInt32(encoder.count - entryStart)
-                // We'd need to patch the buffer here - for simplicity,
-                // we recalculate during encoding
+            // Patch the previous entry's nextEntryOffset to point to this entry
+            if let prevStart = previousEntryStart {
+                let nextOffset = UInt32(entryStart - prevStart)
+                encoder.patchUInt32(at: prevStart, value: nextOffset)
             }
+
+            previousEntryStart = entryStart
         }
 
         return encoder.finish()

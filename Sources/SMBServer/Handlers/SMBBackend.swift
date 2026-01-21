@@ -294,6 +294,17 @@ public actor MemoryBackend: SMBBackend {
     ) async throws -> SMBFileInfoResponse {
         let normalizedPath = normalizePath(path)
 
+        // Special case: root directory always exists
+        if normalizedPath.isEmpty {
+            return SMBFileInfoResponse(
+                fileName: "",
+                isDirectory: true,
+                size: 0,
+                createdAt: Date(),
+                modifiedAt: Date()
+            )
+        }
+
         switch disposition {
         case .open:
             // Must exist
@@ -400,29 +411,23 @@ public actor MemoryBackend: SMBBackend {
         let normalizedPath = normalizePath(path)
         let prefix = normalizedPath.isEmpty ? "" : normalizedPath + "/"
 
-        var entries: [SMBDirectoryEntry] = []
+        var allEntries: [SMBDirectoryEntry] = []
 
-        // Add . and .. for non-root directories
-        if !normalizedPath.isEmpty {
-            if startIndex == 0 {
-                entries.append(SMBDirectoryEntry(
-                    fileName: ".",
-                    isDirectory: true,
-                    size: 0,
-                    createdAt: Date(),
-                    modifiedAt: Date()
-                ))
-            }
-            if startIndex <= 1 {
-                entries.append(SMBDirectoryEntry(
-                    fileName: "..",
-                    isDirectory: true,
-                    size: 0,
-                    createdAt: Date(),
-                    modifiedAt: Date()
-                ))
-            }
-        }
+        // Always add . and .. entries (SMB clients expect these)
+        allEntries.append(SMBDirectoryEntry(
+            fileName: ".",
+            isDirectory: true,
+            size: 0,
+            createdAt: Date(),
+            modifiedAt: Date()
+        ))
+        allEntries.append(SMBDirectoryEntry(
+            fileName: "..",
+            isDirectory: true,
+            size: 0,
+            createdAt: Date(),
+            modifiedAt: Date()
+        ))
 
         // Find children
         for (filePath, file) in files {
@@ -435,7 +440,7 @@ public actor MemoryBackend: SMBBackend {
                 continue
             }
 
-            entries.append(SMBDirectoryEntry(
+            allEntries.append(SMBDirectoryEntry(
                 fileName: relativePath,
                 isDirectory: file.isDirectory,
                 size: UInt64(file.data.count),
@@ -444,15 +449,13 @@ public actor MemoryBackend: SMBBackend {
             ))
         }
 
-        // Apply pagination
-        let adjustedStart = max(0, startIndex - (normalizedPath.isEmpty ? 0 : 2))
-        let end = min(adjustedStart + maxEntries, entries.count)
-
-        if adjustedStart >= entries.count {
+        // Apply pagination based on startIndex
+        if startIndex >= allEntries.count {
             return []
         }
 
-        return Array(entries[adjustedStart..<end])
+        let end = min(startIndex + maxEntries, allEntries.count)
+        return Array(allEntries[startIndex..<end])
     }
 
     public func delete(
