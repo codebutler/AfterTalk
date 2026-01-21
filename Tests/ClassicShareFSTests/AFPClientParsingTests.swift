@@ -8,6 +8,8 @@ import XCTest
 @testable import AFPProtocol
 @testable import Utilities
 
+// Silence deprecation warnings - uses DataReader which is deprecated but still in production
+@available(*, deprecated, message: "Uses deprecated DataReader")
 final class AFPClientParsingTests: XCTestCase {
 
     // MARK: - FileInfo Parsing Tests
@@ -93,7 +95,7 @@ final class AFPClientParsingTests: XCTestCase {
     func testParseFileInfoForkLengths() throws {
         var data = Data()
 
-        let bitmap: FileBitmap = [.dataForkLength, .resourceForkLength]
+        // Testing bitmap: [.dataForkLength, .resourceForkLength]
 
         // FileDirFlag + pad
         data.append(0x00)  // File
@@ -151,7 +153,7 @@ final class AFPClientParsingTests: XCTestCase {
     func testParseFileInfoFinderInfo() throws {
         var data = Data()
 
-        let bitmap: FileBitmap = [.finderInfo]
+        // Testing bitmap: [.finderInfo]
 
         // FileDirFlag + pad
         data.append(0x00)
@@ -262,7 +264,7 @@ final class AFPClientParsingTests: XCTestCase {
         data.append(contentsOf: UInt16(0).bigEndianBytes)
 
         // Long name offset (relative to after FileDirFlag)
-        let nameOffsetPos = data.count
+        _ = data.count  // nameOffsetPos for documentation
         data.append(contentsOf: UInt16(4).bigEndianBytes)  // 4 bytes from fixed params start
 
         // Name (Pascal string)
@@ -278,7 +280,7 @@ final class AFPClientParsingTests: XCTestCase {
 
         // Parse header
         let returnedFileBitmap = FileBitmap(rawValue: try reader.readUInt16())
-        let returnedDirBitmap = FileBitmap(rawValue: try reader.readUInt16())
+        _ = FileBitmap(rawValue: try reader.readUInt16())
         let actualCount = try reader.readUInt16()
 
         XCTAssertEqual(actualCount, 1)
@@ -286,7 +288,7 @@ final class AFPClientParsingTests: XCTestCase {
         XCTAssertTrue(returnedFileBitmap.contains(.longName))
 
         // Parse entry
-        let entryLengthPos = reader.offset
+        _ = reader.offset  // entryLengthPos
         let entryLen = try reader.readUInt8()
         XCTAssertEqual(entryLen, UInt8(entryLength))
 
@@ -340,7 +342,7 @@ final class AFPClientParsingTests: XCTestCase {
         try reader.seek(to: e1LenPos + Int(e1Len))
 
         // Parse entry 2
-        let e2Len = try reader.readUInt8()
+        _ = try reader.readUInt8()  // e2Len
         let e2Flag = try reader.readUInt8()
         XCTAssertTrue((e2Flag & 0x80) != 0)  // Is a directory
 
@@ -531,7 +533,7 @@ final class AFPClientParsingTests: XCTestCase {
     func testLargeForkLengths() throws {
         var data = Data()
 
-        let bitmap: FileBitmap = [.dataForkLength]
+        // Testing bitmap: [.dataForkLength]
 
         data.append(0x00)
         data.append(0x00)

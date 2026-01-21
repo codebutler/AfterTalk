@@ -110,7 +110,7 @@ let package = Package(
         // Tests
         .testTarget(
             name: "AFPProtocolTests",
-            dependencies: ["AFPProtocol", "Utilities", "ClassicShareCLI"],
+            dependencies: ["AFPProtocol", "Utilities", "ClassicShareCLI", "WebDAVServer", "AppleTalkCore"],
             path: "Tests/ClassicShareFSTests"
         ),
     ]

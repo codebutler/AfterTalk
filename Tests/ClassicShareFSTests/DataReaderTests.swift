@@ -1,11 +1,14 @@
 // DataReaderTests.swift
 // Tests
 //
-// Unit tests for DataReader
+// Unit tests for DataReader (deprecated but still in use)
 
 import XCTest
 @testable import Utilities
 
+// Silence deprecation warnings - these tests intentionally test the deprecated DataReader
+// which is still used in production code pending migration to BinaryParsing
+@available(*, deprecated, message: "Testing deprecated DataReader")
 final class DataReaderTests: XCTestCase {
 
     func testReadUInt8() throws {

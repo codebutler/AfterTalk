@@ -14,10 +14,3 @@ public func configureAppleTalkLogging(level: Logger.Level = .info) {
         return handler
     }
 }
-
-/// Legacy compatibility - maps to trace level logging
-@available(*, deprecated, message: "Use atalkLogger.logLevel instead")
-public var debugAppleTalkTraffic: Bool {
-    get { atalkLogger.logLevel <= .trace }
-    set { /* no-op, use configureAppleTalkLogging */ }
-}
