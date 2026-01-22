@@ -531,6 +531,92 @@ AppleTalk tunneled over UDP, used with the ClassicShareUDP-Hybrid driver on Clas
 
 ---
 
+## Testing with csafp
+
+### Important: Always Redirect Output
+
+**CRITICAL**: When running csafp commands (especially with `--log-level debug`), ALWAYS redirect stdout/stderr to a file. Debug output can be extremely verbose and will destroy your context window.
+
+```bash
+# WRONG - will flood context with debug output
+.build/debug/csafp --log-level debug afp connect ...
+
+# CORRECT - redirect to file, check exit status
+.build/debug/csafp --log-level debug afp connect ... \
+  > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
+
+# Then examine log file if needed
+tail -50 /tmp/test.log
+grep -i error /tmp/test.log
+```
+
+### Common Test Commands
+
+```bash
+# Build first
+swift build
+
+# Test EtherTalk AFP connection and list directory
+.build/debug/csafp --log-level debug afp connect \
+  --transport ethertalk --host 65280.226.251 --interface en0 \
+  --user Eric --pass password --command "ls" \
+  > /tmp/test-ls.log 2>&1 && echo "SUCCESS" || echo "FAILED"
+
+# Test file download
+.build/debug/csafp afp connect \
+  --transport ethertalk --host 65280.226.251 --interface en0 \
+  --user Eric --pass password \
+  --command "get SomeFile.txt /tmp/downloaded.txt" \
+  > /tmp/test-get.log 2>&1 && echo "SUCCESS" || echo "FAILED"
+
+# Test file upload
+.build/debug/csafp afp connect \
+  --transport ethertalk --host 65280.226.251 --interface en0 \
+  --user Eric --pass password \
+  --command "put /tmp/local.txt RemoteFile.txt" \
+  > /tmp/test-put.log 2>&1 && echo "SUCCESS" || echo "FAILED"
+
+# Timing test (capture timing info)
+{ time .build/debug/csafp afp connect \
+  --transport ethertalk --host 65280.226.251 --interface en0 \
+  --user Eric --pass password --command "ls" \
+  > /tmp/test-timing.log 2>&1 ; } 2>&1 | grep real
+```
+
+### Analyzing Debug Logs
+
+```bash
+# Count enumerate packets (for performance analysis)
+grep -c "enumerate" /tmp/test.log
+
+# Check for errors
+grep -i "error\|fail\|timeout" /tmp/test.log
+
+# Check for retries (after implementing retry logic)
+grep -i "retry" /tmp/test.log
+
+# View ATP transaction flow
+grep "ATP\|TReq\|TResp" /tmp/test.log | head -20
+```
+
+### SMB Server Testing
+
+```bash
+# Start SMB server pointing to Classic Mac (background, redirect output)
+.build/debug/csafp smb serve --afp-host 65280.226.251 --interface en0 \
+  > /tmp/smb-server.log 2>&1 &
+SMB_PID=$!
+echo "SMB server started with PID $SMB_PID"
+
+# Mount in Finder (in another terminal or manually)
+# open smb://localhost/share
+
+# When done testing
+kill $SMB_PID
+```
+
+---
+
 ## Current Status and Known Issues
 
 ### TCP/DSI Status
