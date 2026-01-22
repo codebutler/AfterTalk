@@ -26,8 +26,14 @@ actor ATPClient {
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        timeoutSeconds: Double = 10.0
+        timeoutSeconds: Double = 10.0  // Kept for API compatibility, internally uses retry logic
     ) async throws -> ATPResponse {
+        // Retry with shorter timeouts instead of single long timeout
+        // Real AppleTalk uses 100-500ms with retries; we use 500ms base
+        let maxRetries = 3
+        let baseTimeout: Double = 0.5
+
+        // Use single transaction ID for all retries (XO semantics ensure idempotency)
         let transactionID = nextTransaction()
         let packet = buildRequestPacket(
             transactionID: transactionID,
@@ -37,9 +43,35 @@ actor ATPClient {
         )
         let ctrl = packet[0]
 
-        logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)")
-        logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+        for attempt in 0..<maxRetries {
+            logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(attempt > 0 ? " (retry \(attempt))" : "")")
+            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
 
+            try await dispatcher.sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: ATPConstants.protocolType,
+                payload: packet
+            )
+
+            // Increasing timeouts: 0.5s, 1.0s, 1.5s
+            let timeout = baseTimeout * Double(attempt + 1)
+            if let response = await dispatcher.waitForResponse(
+                transactionID: transactionID,
+                timeoutSeconds: timeout
+            ) {
+                // Success - send TRel and return
+                if exactlyOnce {
+                    Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
+                }
+                return response
+            }
+
+            logger.warning("ATP timeout after \(String(format: "%.1f", timeout))s (attempt \(attempt + 1)/\(maxRetries + 1))")
+        }
+
+        // Final attempt with longer timeout
+        logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket) (final attempt)")
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
@@ -49,12 +81,11 @@ actor ATPClient {
 
         guard let response = await dispatcher.waitForResponse(
             transactionID: transactionID,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: 5.0
         ) else {
-            throw AFPError.protocolError("ATP response timeout")
+            throw AFPError.protocolError("ATP response timeout after \(maxRetries + 1) attempts")
         }
 
-        // For XO transactions, send TRel to release the transaction (fire-and-forget)
         if exactlyOnce {
             Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
         }
