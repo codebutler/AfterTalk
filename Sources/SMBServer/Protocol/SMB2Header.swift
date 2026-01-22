@@ -5,6 +5,9 @@
 
 import Foundation
 
+/// SMB1 Protocol identifier: 0xFF 'S' 'M' 'B' (little-endian: 0x424D53FF)
+let SMB1_PROTOCOL_ID: UInt32 = 0x424D53FF
+
 /// SMB2 Protocol identifier: 0xFE 'S' 'M' 'B' (little-endian: 0x424D53FE)
 let SMB2_PROTOCOL_ID: UInt32 = 0x424D53FE
 

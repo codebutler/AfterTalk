@@ -122,7 +122,7 @@ public final class SMBTreeConnection: Sendable {
     // MARK: - Open Files
 
     /// Add an open file and assign a file ID
-    public func addOpenFile(path: String, isDirectory: Bool) -> SMBOpenFile {
+    public func addOpenFile(path: String, isDirectory: Bool, isPipe: Bool = false) -> SMBOpenFile {
         let id = fileIdCounter.next()
         let fileId = SMB2FileId(persistent: id, volatile: id)
 
@@ -130,7 +130,8 @@ public final class SMBTreeConnection: Sendable {
             fileId: fileId,
             path: path,
             isDirectory: isDirectory,
-            treeId: treeId
+            treeId: treeId,
+            isPipe: isPipe
         )
         openFiles[fileId] = openFile
         return openFile
@@ -168,6 +169,9 @@ public final class SMBOpenFile: Sendable {
     /// Whether this is a directory
     public let isDirectory: Bool
 
+    /// Whether this is a named pipe
+    public let isPipe: Bool
+
     /// Parent tree ID
     public let treeId: UInt32
 
@@ -177,6 +181,9 @@ public final class SMBOpenFile: Sendable {
     /// Directory enumeration state (for QUERY_DIRECTORY)
     private let _enumerationIndex = LockedValue<Int>(0)
     private let _enumerationPattern = LockedValue<String?>(nil)
+
+    /// Pipe response data (for named pipes)
+    private let _pipeData = LockedValue<Data?>(nil)
 
     public var enumerationIndex: Int {
         get { _enumerationIndex.value }
@@ -188,10 +195,16 @@ public final class SMBOpenFile: Sendable {
         set { _enumerationPattern.value = newValue }
     }
 
-    public init(fileId: SMB2FileId, path: String, isDirectory: Bool, treeId: UInt32) {
+    public var pipeData: Data? {
+        get { _pipeData.value }
+        set { _pipeData.value = newValue }
+    }
+
+    public init(fileId: SMB2FileId, path: String, isDirectory: Bool, treeId: UInt32, isPipe: Bool = false) {
         self.fileId = fileId
         self.path = path
         self.isDirectory = isDirectory
+        self.isPipe = isPipe
         self.treeId = treeId
         self.openedAt = Date()
     }

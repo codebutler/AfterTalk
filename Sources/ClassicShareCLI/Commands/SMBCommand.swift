@@ -128,10 +128,15 @@ struct SMBCommand: AsyncParsableCommand {
                     let address = try AppleTalkAddressParser.parse(host)
                     logger.info("Connecting to AFP server at \(address) via EtherTalk on \(iface)")
 
+                    // Use LocalAppleTalkService for direct BPF access (no helper app)
+                    let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
+                        LocalAppleTalkService()
+                    }
                     afpClient = AFPClient(
                         appleTalkInterface: iface,
                         serverSLS: address,
-                        localNode: localNode
+                        localNode: localNode,
+                        ioFactory: ioFactory
                     )
                 }
 

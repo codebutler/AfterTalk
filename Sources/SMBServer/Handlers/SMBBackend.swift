@@ -79,6 +79,10 @@ public struct SMBDirectoryEntry: Sendable {
 
 /// Protocol for SMB file system operations
 public protocol SMBBackend: Sendable {
+    /// List available shares
+    /// - Returns: Array of share info (name and type)
+    func listShares() async throws -> [SMBShareInfo]
+
     /// Create or open a file/directory
     /// - Parameters:
     ///   - path: Path relative to share root
@@ -284,6 +288,11 @@ public actor MemoryBackend: SMBBackend {
     public init() {
         // Create root directory
         files[""] = MemoryFile(isDirectory: true)
+    }
+
+    public func listShares() async throws -> [SMBShareInfo] {
+        // Return a single share named "share"
+        return [SMBShareInfo(name: "share", type: .disk, remark: "Test share")]
     }
 
     public func create(
