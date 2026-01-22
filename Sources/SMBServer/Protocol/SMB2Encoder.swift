@@ -269,6 +269,35 @@ public final class SMB2Encoder {
         writeUInt16(SMB2SetInfoResponse.structureSize)
     }
 
+    public func encodeIoctlResponse(_ response: SMB2IoctlResponse) {
+        writeUInt16(SMB2IoctlResponse.structureSize)  // 49
+        writeUInt16(response.reserved)  // 0
+        writeUInt32(response.ctlCode)
+        writeFileId(response.fileId)
+
+        // Per MS-SMB2 section 2.2.32:
+        // InputOffset: offset from SMB2 header to Buffer (64 + 48 = 112)
+        // InputCount: SHOULD be 0 for response
+        // OutputOffset: InputOffset + InputCount rounded to 8
+        // OutputCount: size of output data
+
+        let inputOffset = UInt32(SMB2_HEADER_SIZE + 48)  // 112
+        let inputCount: UInt32 = 0
+        let outputOffset = inputOffset  // Since inputCount is 0, no rounding needed
+        let outputCount = UInt32(response.outputBuffer.count)
+
+        writeUInt32(inputOffset)
+        writeUInt32(inputCount)
+        writeUInt32(outputOffset)
+        writeUInt32(outputCount)
+
+        writeUInt32(0)  // Flags: MUST be 0
+        writeUInt32(0)  // Reserved2: MUST be 0
+
+        // Output buffer
+        writeData(response.outputBuffer)
+    }
+
     public func encodeErrorResponse(_ response: SMB2ErrorResponse) {
         writeUInt16(SMB2ErrorResponse.structureSize)
         writeUInt8(response.errorContextCount)
@@ -442,6 +471,52 @@ public final class SMB2Encoder {
     ) {
         writeUInt32(deviceType)
         writeUInt32(characteristics)
+    }
+
+    // MARK: - Stream Information Encoding
+
+    /// Encode FILE_STREAM_INFORMATION (class 0x16)
+    /// Per MS-FSCC 2.4.37
+    public func encodeFileStreamInfo(streams: [(name: String, size: UInt64, allocationSize: UInt64)]) {
+        var previousEntryStart: Int? = nil
+
+        for (index, stream) in streams.enumerated() {
+            let entryStart = buffer.count
+            let nameData = stream.name.data(using: .utf16LittleEndian) ?? Data()
+
+            // NextEntryOffset (4 bytes) - 0 for last entry, will patch for non-last entries
+            writeUInt32(0)  // Placeholder
+
+            // StreamNameLength (4 bytes)
+            writeUInt32(UInt32(nameData.count))
+
+            // StreamSize (8 bytes)
+            writeUInt64(stream.size)
+
+            // StreamAllocationSize (8 bytes)
+            writeUInt64(stream.allocationSize)
+
+            // StreamName (variable)
+            writeData(nameData)
+
+            // Patch previous entry's NextEntryOffset if needed
+            if let prevStart = previousEntryStart {
+                // NextEntryOffset must be 8-byte aligned
+                let alignedOffset = (entryStart + 7) & ~7
+                patchUInt32(at: prevStart, value: UInt32(alignedOffset - prevStart + (prevStart - previousEntryStart!)))
+            }
+
+            // Pad to 8-byte alignment for next entry (except last)
+            if index < streams.count - 1 {
+                pad(to: 8)
+
+                // Update the NextEntryOffset now that we know the aligned size
+                let nextOffset = buffer.count - entryStart
+                patchUInt32(at: entryStart, value: UInt32(nextOffset))
+            }
+
+            previousEntryStart = entryStart
+        }
     }
 
     // MARK: - Directory Entry Encoding

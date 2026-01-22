@@ -1,5 +1,5 @@
 // AppleDouble.swift
-// WebDAVServer
+// Utilities
 //
 // AppleDouble format (._filename) for resource forks and FinderInfo
 

@@ -70,7 +70,7 @@ let package = Package(
             dependencies: [
                 .product(name: "BinaryParsing", package: "swift-binary-parsing"),
             ],
-            path: "ClassicShareFS/Utilities",
+            path: "Sources/Utilities",
             swiftSettings: [
                 .enableExperimentalFeature("Lifetimes"),
             ]

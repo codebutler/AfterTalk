@@ -143,6 +143,11 @@ public actor AFPBackend: SMBBackend {
 
     // MARK: - SMBBackend Protocol
 
+    public func listShares() async throws -> [SMBShareInfo] {
+        let volumes = try await client.getVolumes()
+        return volumes.map { SMBShareInfo(name: $0.name, type: .disk) }
+    }
+
     public func create(
         path: String,
         disposition: SMB2CreateDisposition,
@@ -151,6 +156,60 @@ public actor AFPBackend: SMBBackend {
     ) async throws -> SMBFileInfoResponse {
         // Normalize path
         let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+
+        // Block .DS_Store and other system files
+        if isBlockedPath(normalizedPath) {
+            throw NTStatus.accessDenied
+        }
+
+        // Handle AppleDouble paths - open operations are allowed (for reads) but create is blocked
+        if isAppleDoublePath(normalizedPath) {
+            // For open disposition, check if base file exists and return synthesized info
+            if disposition == .open {
+                let basePath = basePathFromAppleDouble(normalizedPath)
+                let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
+
+                // Check cache first
+                if let cachedInfo = fileInfoCache[basePath] {
+                    let size = AppleDouble.calculatedSize(
+                        finderInfoLength: 32,
+                        resourceForkLength: Int64(cachedInfo.resourceForkLength)
+                    )
+                    return SMBFileInfoResponse(
+                        fileName: appleDoubleFilename,
+                        isDirectory: false,
+                        size: UInt64(size),
+                        createdAt: cachedInfo.creationDate ?? Date(),
+                        modifiedAt: cachedInfo.modificationDate ?? Date()
+                    )
+                }
+
+                // Look up base file
+                do {
+                    let (volumeID, dirID, filename) = try await resolvePath(basePath)
+                    let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                    fileInfoCache[basePath] = info
+
+                    let size = AppleDouble.calculatedSize(
+                        finderInfoLength: 32,
+                        resourceForkLength: Int64(info.resourceForkLength)
+                    )
+                    return SMBFileInfoResponse(
+                        fileName: appleDoubleFilename,
+                        isDirectory: false,
+                        size: UInt64(size),
+                        createdAt: info.creationDate ?? Date(),
+                        modifiedAt: info.modificationDate ?? Date()
+                    )
+                } catch {
+                    throw NTStatus.objectNameNotFound
+                }
+            }
+            // TODO: Support AppleDouble writes to enable copying Classic Mac files with resource forks.
+            // Would need to parse the AppleDouble data and write FinderInfo via setFileDirParams()
+            // and resource fork via openFork(resourceFork: true) + write().
+            throw NTStatus.accessDenied
+        }
 
         // Special case: root directory always exists
         if normalizedPath.isEmpty {
@@ -274,6 +333,78 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws -> Data {
         let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+
+        // Handle AppleDouble reads - synthesize from AFP metadata
+        if isAppleDoublePath(normalizedPath) {
+            let basePath = basePathFromAppleDouble(normalizedPath)
+            let (volumeID, dirID, filename) = try await resolvePath(basePath)
+            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+            fileInfoCache[basePath] = info
+
+            // Get FinderInfo
+            let finderInfoData = info.finderInfo?.data
+
+            // Determine if we need to read the resource fork
+            // Only read it if the requested range extends past the AppleDouble header + FinderInfo
+            // Header = 26 bytes + 2*12 bytes (up to 2 entries) = 50 bytes, then 32 bytes FinderInfo = 82 bytes typical
+            var resourceForkData: Data? = nil
+            if info.resourceForkLength > 0 {
+                // Calculate where resource fork starts in the AppleDouble file
+                let headerSize = 26 + (info.resourceForkLength > 0 ? 24 : 12)  // 2 entries if resource fork exists
+                let finderInfoSize = 32
+                let resourceForkOffset = headerSize + finderInfoSize
+
+                // Check if the read request needs resource fork data
+                let requestEnd = offset + UInt64(length)
+                if requestEnd > UInt64(resourceForkOffset) {
+                    // Need to read resource fork from AFP
+                    let forkRef = try await client.openFork(
+                        volumeID: volumeID,
+                        directoryID: dirID,
+                        path: filename,
+                        resourceFork: true,
+                        accessMode: .read
+                    )
+                    defer {
+                        Task {
+                            try? await client.closeFork(forkRef)
+                        }
+                    }
+
+                    // Read entire resource fork (for simplicity; could optimize for partial reads)
+                    var rfData = Data()
+                    var rfOffset: Int32 = 0
+                    let rfChunkSize: Int32 = 4096
+
+                    while rfOffset < Int32(info.resourceForkLength) {
+                        let remaining = Int32(info.resourceForkLength) - rfOffset
+                        let readSize = min(rfChunkSize, remaining)
+                        let chunk = try await client.read(
+                            forkRefNum: forkRef,
+                            offset: rfOffset,
+                            length: readSize
+                        )
+                        if chunk.isEmpty { break }
+                        rfData.append(chunk)
+                        rfOffset += Int32(chunk.count)
+                        if chunk.count < readSize { break }
+                    }
+                    resourceForkData = rfData
+                }
+            }
+
+            // Build the AppleDouble file
+            let appleDouble = AppleDouble.build(
+                finderInfo: finderInfoData,
+                resourceFork: resourceForkData
+            )
+
+            // Return requested range
+            let start = min(Int(offset), appleDouble.count)
+            let end = min(start + Int(length), appleDouble.count)
+            return appleDouble.subdata(in: start..<end)
+        }
+
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         // Open data fork for reading
@@ -332,6 +463,19 @@ public actor AFPBackend: SMBBackend {
         }
 
         let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+
+        // Block .DS_Store and other system files
+        if isBlockedPath(normalizedPath) {
+            throw NTStatus.accessDenied
+        }
+
+        // TODO: Support AppleDouble writes to enable copying Classic Mac files with resource forks.
+        // Would need to parse the AppleDouble data and write FinderInfo via setFileDirParams()
+        // and resource fork via openFork(resourceFork: true) + write().
+        if isAppleDoublePath(normalizedPath) {
+            throw NTStatus.accessDenied
+        }
+
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         // Open data fork for writing
@@ -394,6 +538,49 @@ public actor AFPBackend: SMBBackend {
             )
         }
 
+        // Handle AppleDouble paths - synthesize info from base file
+        if isAppleDoublePath(normalizedPath) {
+            let basePath = basePathFromAppleDouble(normalizedPath)
+            let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
+
+            // Try cache first
+            if let cachedInfo = fileInfoCache[basePath] {
+                let size = AppleDouble.calculatedSize(
+                    finderInfoLength: 32,
+                    resourceForkLength: Int64(cachedInfo.resourceForkLength)
+                )
+                return SMBFileInfoResponse(
+                    fileName: appleDoubleFilename,
+                    isDirectory: false,
+                    size: UInt64(size),
+                    createdAt: cachedInfo.creationDate ?? Date(),
+                    modifiedAt: cachedInfo.modificationDate ?? Date()
+                )
+            }
+
+            // Not cached - look up base file
+            do {
+                let (volumeID, dirID, filename) = try await resolvePath(basePath)
+                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                fileInfoCache[basePath] = info
+
+                let size = AppleDouble.calculatedSize(
+                    finderInfoLength: 32,
+                    resourceForkLength: Int64(info.resourceForkLength)
+                )
+                return SMBFileInfoResponse(
+                    fileName: appleDoubleFilename,
+                    isDirectory: false,
+                    size: UInt64(size),
+                    createdAt: info.creationDate ?? Date(),
+                    modifiedAt: info.modificationDate ?? Date()
+                )
+            } catch {
+                // Base file doesn't exist - AppleDouble doesn't exist either
+                throw NTStatus.objectNameNotFound
+            }
+        }
+
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
         let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
         fileInfoCache[normalizedPath] = info
@@ -408,6 +595,37 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws -> [SMBDirectoryEntry] {
         let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+
+        // Handle AppleDouble pattern queries without AFP calls
+        // macOS Finder queries for "._*" patterns to find metadata files
+        if pattern != "*" && isAppleDoublePath(pattern) {
+            let basePath = basePathFromAppleDouble(pattern)
+            let fullBasePath = normalizedPath.isEmpty ? basePath : "\(normalizedPath)/\(basePath)"
+
+            // Check cache for base file
+            if let cachedInfo = fileInfoCache[fullBasePath] {
+                // Only synthesize AppleDouble for files with FinderInfo or resource fork
+                let hasMetadata = (cachedInfo.finderInfo != nil && !cachedInfo.finderInfo!.data.allSatisfy({ $0 == 0 })) ||
+                                  cachedInfo.resourceForkLength > 0
+
+                if hasMetadata {
+                    let appleDoubleSize = AppleDouble.calculatedSize(
+                        finderInfoLength: 32,
+                        resourceForkLength: Int64(cachedInfo.resourceForkLength)
+                    )
+                    return [SMBDirectoryEntry(
+                        fileName: pattern,
+                        fileId: UInt64(cachedInfo.nodeID) | 0x80000000,  // Mark as AppleDouble
+                        isDirectory: false,
+                        size: UInt64(appleDoubleSize),
+                        createdAt: cachedInfo.creationDate ?? Date(),
+                        modifiedAt: cachedInfo.modificationDate ?? Date()
+                    )]
+                }
+            }
+            // Base file not in cache or has no metadata - return empty (AppleDouble doesn't exist)
+            return []
+        }
 
         // Get directory ID
         let volumeID = try getDefaultVolumeID()
@@ -430,27 +648,31 @@ public actor AFPBackend: SMBBackend {
         // Enumerate directory
         let entries = try await client.enumerate(volumeID: volumeID, directoryID: dirID)
 
-        // Build result list with . and ..
+        // Build result list
         var allEntries: [SMBDirectoryEntry] = []
-
-        // Always add . and .. entries
         let now = Date()
-        allEntries.append(SMBDirectoryEntry(
-            fileName: ".",
-            fileId: UInt64(dirID),
-            isDirectory: true,
-            size: 0,
-            createdAt: now,
-            modifiedAt: now
-        ))
-        allEntries.append(SMBDirectoryEntry(
-            fileName: "..",
-            fileId: 0,
-            isDirectory: true,
-            size: 0,
-            createdAt: now,
-            modifiedAt: now
-        ))
+
+        // Only add . and .. entries when pattern is "*" or matches them
+        if pattern == "*" || matchesPattern(".", pattern: pattern) {
+            allEntries.append(SMBDirectoryEntry(
+                fileName: ".",
+                fileId: UInt64(dirID),
+                isDirectory: true,
+                size: 0,
+                createdAt: now,
+                modifiedAt: now
+            ))
+        }
+        if pattern == "*" || matchesPattern("..", pattern: pattern) {
+            allEntries.append(SMBDirectoryEntry(
+                fileName: "..",
+                fileId: 0,
+                isDirectory: true,
+                size: 0,
+                createdAt: now,
+                modifiedAt: now
+            ))
+        }
 
         // Add actual entries
         for afpEntry in entries {
@@ -785,6 +1007,41 @@ public actor AFPBackend: SMBBackend {
     }
 
     // MARK: - Helpers
+
+    /// Check if a path should be blocked (e.g., .DS_Store)
+    private nonisolated func isBlockedPath(_ path: String) -> Bool {
+        let filename = path.split(separator: "/").last.map(String.init) ?? path
+        let lowercased = filename.lowercased()
+        return lowercased == ".ds_store"
+    }
+
+    // MARK: - AppleDouble Path Helpers
+
+    /// Check if path is an AppleDouble sidecar file (._*)
+    private nonisolated func isAppleDoublePath(_ path: String) -> Bool {
+        let filename = path.split(separator: "/").last.map(String.init) ?? path
+        return filename.hasPrefix("._")
+    }
+
+    /// Get the base filename from an AppleDouble path
+    /// e.g., "folder/._file.txt" -> "folder/file.txt"
+    private nonisolated func basePathFromAppleDouble(_ path: String) -> String {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard let lastComponent = components.last, lastComponent.hasPrefix("._") else {
+            return path
+        }
+        let baseName = String(lastComponent.dropFirst(2))  // Remove "._" prefix
+        if components.count == 1 {
+            return baseName
+        }
+        return components.dropLast().joined(separator: "/") + "/" + baseName
+    }
+
+    /// Get the AppleDouble filename from a base filename
+    /// e.g., "file.txt" -> "._file.txt"
+    private nonisolated func appleDoubleFilename(for filename: String) -> String {
+        return "._" + filename
+    }
 
     private nonisolated func mapAFPToSMB(_ info: AFPFileInfo, path: String) -> SMBFileInfoResponse {
         return SMBFileInfoResponse(
