@@ -12,3 +12,5 @@ DerivedData/
 **/*.xcuserdatad/
 .swiftpm/xcode/
 logs/
+*.log
+finder-smb-attempt.log
