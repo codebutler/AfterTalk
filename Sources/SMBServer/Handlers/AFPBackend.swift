@@ -426,7 +426,7 @@ public actor AFPBackend: SMBBackend {
         var data = Data()
         var currentOffset = offset
         var remaining = length
-        let chunkSize: UInt32 = 4096
+        let chunkSize: UInt32 = 16384  // 16KB - good balance for most servers
 
         while remaining > 0 {
             let requestSize = min(chunkSize, remaining)
@@ -494,9 +494,9 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        // Write in small chunks for Classic Mac compatibility
+        // Write in chunks for Classic Mac compatibility
         var currentOffset = offset
-        let chunkSize = 512
+        let chunkSize = 4096  // 4KB chunks for writes
         var totalWritten: UInt32 = 0
 
         var remainingData = data
@@ -888,7 +888,7 @@ public actor AFPBackend: SMBBackend {
         var data = Data()
         var currentOffset = offset
         var remaining = length
-        let chunkSize: UInt32 = 4096
+        let chunkSize: UInt32 = 16384  // 16KB - good balance for most servers
 
         while remaining > 0 {
             let requestSize = min(chunkSize, remaining)
@@ -948,7 +948,7 @@ public actor AFPBackend: SMBBackend {
 
         // Write in chunks
         var currentOffset = offset
-        let chunkSize = 512
+        let chunkSize = 4096  // 4KB chunks for writes
         var totalWritten: UInt32 = 0
 
         var remainingData = data
