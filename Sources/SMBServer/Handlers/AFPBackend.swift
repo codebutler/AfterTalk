@@ -699,6 +699,14 @@ public actor AFPBackend: SMBBackend {
             // Cache file info for later
             let entryPath = normalizedPath.isEmpty ? cleanName : "\(normalizedPath)/\(cleanName)"
             fileInfoCache[entryPath] = afpEntry
+
+            // Pre-populate directory ID cache for subdirectories
+            // This avoids getFileDirParams calls when navigating into these directories
+            if afpEntry.isDirectory {
+                let volumeName = defaultVolumeName ?? ""
+                let dirCacheKey = "\(volumeName)/\(entryPath)"
+                dirIDCache[dirCacheKey] = afpEntry.nodeID
+            }
         }
 
         // Apply pagination
