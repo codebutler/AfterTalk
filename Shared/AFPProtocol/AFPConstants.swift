@@ -36,6 +36,17 @@ public enum AFPConstants {
 
     /// AFP date epoch (January 1, 2000 00:00:00 UTC)
     public static let afpEpoch: TimeInterval = 946_684_800  // seconds since Unix epoch
+
+    // MARK: - I/O Chunk Sizes
+
+    /// Read chunk size for file transfers (16KB - good for System 7.5+)
+    public static let readChunkSize: Int = 16384
+
+    /// Write chunk size for file transfers (4KB - good balance for compatibility)
+    public static let writeChunkSize: Int = 4096
+
+    /// MaxReplySize for FPEnumerate (16KB - safe for System 7.5+)
+    public static let enumerateMaxReplySize: UInt16 = 16384
 }
 
 /// AFP Volume Signatures

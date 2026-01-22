@@ -7,6 +7,7 @@
 import Foundation
 import Logging
 import AFPProtocol
+import Shared
 import Utilities
 
 
@@ -293,7 +294,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         // Read in chunks
         var data = Data()
         var offset: UInt64 = 0
-        let chunkSize: UInt32 = 4096
+        let chunkSize = AFPConstants.readChunkSize
         let fileSize = UInt64(info.dataForkLength)
 
         while offset < fileSize {
@@ -362,7 +363,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         var data = Data()
         data.reserveCapacity(bytesToRead)
         var offset = start
-        let chunkSize = 4096
+        let chunkSize = AFPConstants.readChunkSize
 
         while offset <= actualEnd {
             let remaining = actualEnd - offset + 1
@@ -427,7 +428,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         // Write in chunks - use small chunks for Classic Mac compatibility
         // Mac OS 9 Personal File Sharing has very limited buffer
         var offset: UInt64 = 0
-        let chunkSize = 512
+        let chunkSize = AFPConstants.writeChunkSize
 
         while offset < data.count {
             let end = min(Int(offset) + chunkSize, data.count)
@@ -733,7 +734,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             }
 
             var offset: UInt64 = 0
-            let chunkSize: UInt32 = 4096
+            let chunkSize = AFPConstants.readChunkSize
             let forkSize = UInt64(info.resourceForkLength)
 
             while offset < forkSize {
@@ -808,7 +809,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
             // Write in small chunks for Classic Mac compatibility
             var offset: UInt64 = 0
-            let chunkSize = 512
+            let chunkSize = AFPConstants.writeChunkSize
 
             while offset < resourceFork.count {
                 let end = min(Int(offset) + chunkSize, resourceFork.count)
@@ -856,7 +857,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
             var resourceFork = Data()
             var offset: UInt64 = 0
-            let chunkSize: UInt32 = 4096
+            let chunkSize = AFPConstants.readChunkSize
             let forkSize = UInt64(info.resourceForkLength)
 
             while offset < forkSize {
@@ -917,7 +918,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
             // Write in small chunks for Classic Mac compatibility
             var offset: UInt64 = 0
-            let chunkSize = 512
+            let chunkSize = AFPConstants.writeChunkSize
 
             while offset < value.count {
                 let end = min(Int(offset) + chunkSize, value.count)
