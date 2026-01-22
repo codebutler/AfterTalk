@@ -85,6 +85,11 @@ public enum NTStatus: UInt32, Sendable, Error {
     case lockNotGranted = 0xC0000055
     case rangeNotLocked = 0xC000007E
 
+    // Pipe status codes
+    case pipeEmpty = 0xC00000D9
+    case pipeDisconnected = 0xC00000B0
+    case pipeBusy = 0xC00000AE
+
     // Misc
     case cancelled = 0xC0000120
     case invalidNetworkResponse = 0xC00000C3

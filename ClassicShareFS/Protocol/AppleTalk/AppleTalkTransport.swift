@@ -114,8 +114,10 @@ actor AppleTalkTransport: AFPTransport {
             throw AFPError.protocolError("ASP client not configured.")
         }
 
-        // Use ASP Write (function 6) without CBSize prefix - matches real Mac OS 9 behavior
-        let response = try await aspClient.sendWriteNoCBSize(commandData, writeData: writeData)
+        // Use ASP Command (function 2) with WriteContinue flow instead of ASP Write (function 6)
+        // Mac OS 9 Personal File Sharing doesn't support ASP Write function 6,
+        // but it does send WriteContinue when it sees FPWrite in an ASP Command.
+        let response = try await aspClient.sendCommandWithWriteData(commandData, writeData: writeData)
 
         // Check for AFP error in result code
         if response.resultCode != 0 {

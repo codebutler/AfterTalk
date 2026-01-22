@@ -126,6 +126,73 @@ These are extracted from `Inside_AppleTalk_Second_Edition_1990.txt` for easier i
 
 ---
 
+## Microsoft Protocol Documentation (SMB/RPC)
+
+The SMB server implementation uses Microsoft's Open Specifications for protocol details.
+
+### SMB Protocol Specs
+- `Documentation/[MS-SMB2]-250728.txt` - **SMB2/SMB3 Protocol** - Core SMB2/3 protocol specification including:
+  - Message formats (NEGOTIATE, SESSION_SETUP, TREE_CONNECT, CREATE, READ, WRITE, IOCTL, etc.)
+  - FSCTL codes for named pipes (FSCTL_PIPE_TRANSACT = 0x0011C017)
+  - Authentication flow with NTLMSSP
+  - Named pipe operations for RPC transport
+
+### Authentication Specs
+- `Documentation/[MS-NLMP].txt` - **NT LAN Manager (NTLM) Authentication Protocol** - NTLMSSP authentication including:
+  - NEGOTIATE_MESSAGE, CHALLENGE_MESSAGE, AUTHENTICATE_MESSAGE structures
+  - NTLMv1/NTLMv2 response calculation
+  - Session key derivation
+  - The Version field (8 bytes) required when NTLMSSP_NEGOTIATE_VERSION flag is set
+
+- `Documentation/[MS-SPNG].txt` - **SPNEGO Protocol Extensions** - GSS-API wrapper for authentication tokens:
+  - NegTokenInit and NegTokenResp structures
+  - When to use raw NTLMSSP vs SPNEGO-wrapped (match what client sends)
+
+### RPC Protocol Specs
+- `Documentation/[MS-RPCE].txt` - **Remote Procedure Call Protocol Extensions** - DCE/RPC over named pipes:
+  - PDU types: bind (0x0B), bind_ack (0x0C), request (0x00), response (0x02)
+  - PDU header format (rpc_vers, rpc_vers_minor, PTYPE, pfc_flags, packed_drep, frag_length, auth_length, call_id)
+  - Presentation context negotiation
+  - NDR (Network Data Representation) encoding
+
+- `Documentation/[MS-SRVS].txt` - **Server Service Remote Protocol** - Share enumeration RPC interface:
+  - Interface UUID: `4b324fc8-1670-01d3-1278-5a47bf6ee188`
+  - NetrShareEnum (Opnum 15) - Enumerate shares on a server
+  - SHARE_INFO_1 structure (shi1_netname, shi1_type, shi1_remark)
+  - SHARE_ENUM_STRUCT and related container types
+
+### What to Read for SMB Server Work
+- SMB2 protocol basics and message formats: `[MS-SMB2]-250728.txt` sections 2.2.x
+- IOCTL handling for named pipes: `[MS-SMB2]-250728.txt` section 3.3.5.15
+- NTLMSSP authentication flow: `[MS-NLMP].txt` section 3.1.5
+- NTLMSSP message structures: `[MS-NLMP].txt` section 2.2
+- DCE/RPC bind/request flow: `[MS-RPCE].txt` (references [C706] for PDU formats)
+- Share enumeration RPC: `[MS-SRVS].txt` section 3.1.4.8 (NetrShareEnum)
+
+### Key Implementation Notes
+
+#### SMB1 to SMB2 Negotiation
+macOS Finder sends SMB1 negotiate first (protocol ID 0x424D53FF = "\xFF SMB"). The server must detect this and respond with SMB2 negotiate to upgrade the connection.
+
+#### NTLMSSP Authentication Flow
+1. Client sends NTLMSSP_NEGOTIATE (type 1) in SESSION_SETUP
+2. Server responds with NTLMSSP_CHALLENGE (type 2) + STATUS_MORE_PROCESSING_REQUIRED
+3. Client sends NTLMSSP_AUTH (type 3) in second SESSION_SETUP
+4. Server validates and returns STATUS_SUCCESS
+
+**Critical**: The CHALLENGE_MESSAGE must include the 8-byte Version field when NTLMSSP_NEGOTIATE_VERSION flag is set, otherwise the response will be rejected.
+
+#### Named Pipe RPC (srvsvc)
+Finder enumerates shares via DCE/RPC over the `srvsvc` named pipe on IPC$:
+1. TREE_CONNECT to `\\server\IPC$`
+2. CREATE `srvsvc` pipe
+3. IOCTL with FSCTL_PIPE_TRANSACT containing DCE/RPC bind request
+4. Server responds with bind_ack
+5. IOCTL with FSCTL_PIPE_TRANSACT containing NetrShareEnum request (opnum 15)
+6. Server responds with share list in NDR format
+
+---
+
 ## Building ADEV/ATLK Resources with Retro68
 
 This section documents hard-won knowledge about building AppleTalk network extensions (ADEV/ATLK resources) using the Retro68 GCC cross-compiler.
