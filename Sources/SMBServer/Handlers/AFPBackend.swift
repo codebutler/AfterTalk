@@ -35,6 +35,11 @@ public actor AFPBackend: SMBBackend {
     // Cache file info for resource fork size lookups
     private var fileInfoCache: [String: AFPFileInfo] = [:]
 
+    // Cache built AppleDouble files to avoid re-reading resource forks
+    // Key: base file path (without ._), Value: (data, timestamp)
+    private var appleDoubleCache: [String: (data: Data, timestamp: Date)] = [:]
+    private let appleDoubleCacheMaxAge: TimeInterval = 30  // 30 second cache
+
     public init(client: AFPClient, readOnly: Bool = false) {
         self.client = client
         self.readOnly = readOnly
@@ -338,60 +343,65 @@ public actor AFPBackend: SMBBackend {
         // Handle AppleDouble reads - synthesize from AFP metadata
         if isAppleDoublePath(normalizedPath) {
             let basePath = basePathFromAppleDouble(normalizedPath)
+
+            // Check cache first
+            if let cached = appleDoubleCache[basePath],
+               Date().timeIntervalSince(cached.timestamp) < appleDoubleCacheMaxAge {
+                let start = min(Int(offset), cached.data.count)
+                let end = min(start + Int(length), cached.data.count)
+                return cached.data.subdata(in: start..<end)
+            }
+
+            // Resolve path (needed for openFork if resource fork exists)
             let (volumeID, dirID, filename) = try await resolvePath(basePath)
-            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            fileInfoCache[basePath] = info
+
+            // Use cached file info if available, otherwise fetch
+            let info: AFPFileInfo
+            if let cached = fileInfoCache[basePath] {
+                info = cached
+            } else {
+                info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                fileInfoCache[basePath] = info
+            }
 
             // Get FinderInfo
             let finderInfoData = info.finderInfo?.data
 
-            // Determine if we need to read the resource fork
-            // Only read it if the requested range extends past the AppleDouble header + FinderInfo
-            // Header = 26 bytes + 2*12 bytes (up to 2 entries) = 50 bytes, then 32 bytes FinderInfo = 82 bytes typical
+            // Read resource fork if present
             var resourceForkData: Data? = nil
             if info.resourceForkLength > 0 {
-                // Calculate where resource fork starts in the AppleDouble file
-                let headerSize = 26 + (info.resourceForkLength > 0 ? 24 : 12)  // 2 entries if resource fork exists
-                let finderInfoSize = 32
-                let resourceForkOffset = headerSize + finderInfoSize
-
-                // Check if the read request needs resource fork data
-                let requestEnd = offset + UInt64(length)
-                if requestEnd > UInt64(resourceForkOffset) {
-                    // Need to read resource fork from AFP
-                    let forkRef = try await client.openFork(
-                        volumeID: volumeID,
-                        directoryID: dirID,
-                        path: filename,
-                        resourceFork: true,
-                        accessMode: .read
-                    )
-                    defer {
-                        Task {
-                            try? await client.closeFork(forkRef)
-                        }
+                let forkRef = try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: filename,
+                    resourceFork: true,
+                    accessMode: .read
+                )
+                defer {
+                    Task {
+                        try? await client.closeFork(forkRef)
                     }
-
-                    // Read entire resource fork (for simplicity; could optimize for partial reads)
-                    var rfData = Data()
-                    var rfOffset: Int32 = 0
-                    let rfChunkSize: Int32 = 4096
-
-                    while rfOffset < Int32(info.resourceForkLength) {
-                        let remaining = Int32(info.resourceForkLength) - rfOffset
-                        let readSize = min(rfChunkSize, remaining)
-                        let chunk = try await client.read(
-                            forkRefNum: forkRef,
-                            offset: rfOffset,
-                            length: readSize
-                        )
-                        if chunk.isEmpty { break }
-                        rfData.append(chunk)
-                        rfOffset += Int32(chunk.count)
-                        if chunk.count < readSize { break }
-                    }
-                    resourceForkData = rfData
                 }
+
+                // Read entire resource fork
+                var rfData = Data()
+                var rfOffset: Int32 = 0
+                let rfChunkSize = Int32(AFPConstants.readChunkSize)
+
+                while rfOffset < Int32(info.resourceForkLength) {
+                    let remaining = Int32(info.resourceForkLength) - rfOffset
+                    let readSize = min(rfChunkSize, remaining)
+                    let chunk = try await client.read(
+                        forkRefNum: forkRef,
+                        offset: rfOffset,
+                        length: readSize
+                    )
+                    if chunk.isEmpty { break }
+                    rfData.append(chunk)
+                    rfOffset += Int32(chunk.count)
+                    if chunk.count < readSize { break }
+                }
+                resourceForkData = rfData
             }
 
             // Build the AppleDouble file
@@ -399,6 +409,9 @@ public actor AFPBackend: SMBBackend {
                 finderInfo: finderInfoData,
                 resourceFork: resourceForkData
             )
+
+            // Cache the built AppleDouble
+            appleDoubleCache[basePath] = (data: appleDouble, timestamp: Date())
 
             // Return requested range
             let start = min(Int(offset), appleDouble.count)
