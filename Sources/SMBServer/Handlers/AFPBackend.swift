@@ -7,6 +7,7 @@
 import Foundation
 import Logging
 import AFPProtocol
+import Shared
 import Utilities
 
 /// SMB backend that proxies operations to an AFP server
@@ -426,10 +427,10 @@ public actor AFPBackend: SMBBackend {
         var data = Data()
         var currentOffset = offset
         var remaining = length
-        let chunkSize: UInt32 = 16384  // 16KB - good balance for most servers
+        let chunkSize = AFPConstants.readChunkSize
 
         while remaining > 0 {
-            let requestSize = min(chunkSize, remaining)
+            let requestSize = min(UInt32(chunkSize), remaining)
             let chunk = try await client.read(
                 forkRefNum: forkRef,
                 offset: Int32(truncatingIfNeeded: currentOffset),
@@ -496,7 +497,7 @@ public actor AFPBackend: SMBBackend {
 
         // Write in chunks for Classic Mac compatibility
         var currentOffset = offset
-        let chunkSize = 4096  // 4KB chunks for writes
+        let chunkSize = AFPConstants.writeChunkSize
         var totalWritten: UInt32 = 0
 
         var remainingData = data
@@ -888,10 +889,10 @@ public actor AFPBackend: SMBBackend {
         var data = Data()
         var currentOffset = offset
         var remaining = length
-        let chunkSize: UInt32 = 16384  // 16KB - good balance for most servers
+        let chunkSize = AFPConstants.readChunkSize
 
         while remaining > 0 {
-            let requestSize = min(chunkSize, remaining)
+            let requestSize = min(UInt32(chunkSize), remaining)
             let chunk = try await client.read(
                 forkRefNum: forkRef,
                 offset: Int32(truncatingIfNeeded: currentOffset),
@@ -948,7 +949,7 @@ public actor AFPBackend: SMBBackend {
 
         // Write in chunks
         var currentOffset = offset
-        let chunkSize = 4096  // 4KB chunks for writes
+        let chunkSize = AFPConstants.writeChunkSize
         var totalWritten: UInt32 = 0
 
         var remainingData = data

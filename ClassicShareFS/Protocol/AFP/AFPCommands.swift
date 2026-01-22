@@ -6,6 +6,7 @@
 
 import BinaryParsing
 import Foundation
+import Shared
 import Utilities
 
 // MARK: - AFP Command Codes
@@ -331,7 +332,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(directoryBitmap.rawValue)
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
-        cmd.writeUInt16(16384)  // MaxReplySize - 16KB safe for System 7.5+
+        cmd.writeUInt16(AFPConstants.enumerateMaxReplySize)
         cmd.writePathname(path, type: .longName)
         // AFP 2.x requires even-byte alignment
         if cmd.count % 2 != 0 {

@@ -5,6 +5,7 @@
 
 import Foundation
 import AFPProtocol
+import Shared
 import Utilities
 import AppleTalkCore
 
@@ -490,9 +491,8 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Write data in chunks
-        // Note: Mac OS 9 Personal File Sharing has very limited buffer
         var offset: Int32 = 0
-        let chunkSize = 512  // Very small chunks for compatibility
+        let chunkSize = AFPConstants.writeChunkSize
 
         while offset < Int32(data.count) {
             let end = min(Int(offset) + chunkSize, data.count)
@@ -597,7 +597,7 @@ final class CLIState: @unchecked Sendable {
 
         // Write data in chunks
         var offset: Int32 = 0
-        let chunkSize = 512
+        let chunkSize = AFPConstants.writeChunkSize
 
         let total = Int64(data.count)
 
