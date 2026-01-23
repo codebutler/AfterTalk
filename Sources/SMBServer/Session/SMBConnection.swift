@@ -54,6 +54,17 @@ public actor SMBConnection {
     /// Logger
     private let logger: Logger
 
+    // MARK: - AAPL Extension State
+
+    /// Whether AAPL extension has been negotiated
+    public private(set) var aaplNegotiated: Bool = false
+
+    /// Server capabilities negotiated via AAPL
+    public private(set) var aaplServerCaps: AAPLServerCaps = []
+
+    /// Client capabilities from AAPL negotiation
+    public private(set) var aaplClientCaps: AAPLServerCaps = []
+
     /// Remote address (for logging)
     public let remoteAddress: String
 
@@ -92,6 +103,24 @@ public actor SMBConnection {
     public func disconnect() {
         state = .disconnected
         logger.info("Connection disconnected: \(remoteAddress)")
+    }
+
+    // MARK: - AAPL Extension
+
+    /// Set AAPL extension as negotiated with given capabilities
+    public func setAAPLNegotiated(
+        serverCaps: AAPLServerCaps,
+        clientCaps: AAPLServerCaps
+    ) {
+        aaplNegotiated = true
+        aaplServerCaps = serverCaps
+        aaplClientCaps = clientCaps
+        logger.info("AAPL negotiated: server=\(serverCaps.rawValue), client=\(clientCaps.rawValue)")
+    }
+
+    /// Check if client supports AAPL ReadDirAttr (inline metadata in enumerate)
+    public var supportsReadDirAttr: Bool {
+        aaplNegotiated && aaplClientCaps.contains(.supportsReadDirAttr)
     }
 
     // MARK: - Session Management

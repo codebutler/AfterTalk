@@ -422,7 +422,7 @@ struct FileBitmap: OptionSet, Sendable {
     static let groupID = FileBitmap(rawValue: 0x0800)
     static let accessRights = FileBitmap(rawValue: 0x1000)
 
-    /// Basic file info bitmap for enumeration
+    /// Basic file info bitmap for enumeration (AFP 3.0+, uses UTF-8 names)
     static let basicFile: FileBitmap = [
         .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
@@ -430,7 +430,7 @@ struct FileBitmap: OptionSet, Sendable {
         .utf8Name,
     ]
 
-    /// Basic directory info bitmap for enumeration
+    /// Basic directory info bitmap for enumeration (AFP 3.0+, uses UTF-8 names)
     static let basicDirectory: FileBitmap = [
         .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
@@ -438,12 +438,28 @@ struct FileBitmap: OptionSet, Sendable {
         .utf8Name,
     ]
 
-    /// Extended bitmap with large file support
+    /// Extended bitmap with large file support (AFP 3.0+)
     static let extendedFile: FileBitmap = [
         .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
         .extDataForkLength, .extResourceForkLength,
         .utf8Name, .finderInfo,
+    ]
+
+    /// File bitmap for AFP 2.x (Classic Mac) - uses MacRoman long names
+    static let classicFile: FileBitmap = [
+        .attributes, .nodeID,
+        .creationDate, .modificationDate,
+        .dataForkLength, .resourceForkLength,
+        .finderInfo, .longName,
+    ]
+
+    /// Directory bitmap for AFP 2.x (Classic Mac) - uses MacRoman long names
+    static let classicDirectory: FileBitmap = [
+        .attributes, .nodeID,
+        .creationDate, .modificationDate,
+        .offspringCount,
+        .finderInfo, .longName,
     ]
 }
 

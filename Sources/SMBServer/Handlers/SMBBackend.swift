@@ -56,6 +56,12 @@ public struct SMBDirectoryEntry: Sendable {
     public let allocationSize: UInt64
     public let endOfFile: UInt64
 
+    // AAPL extension fields (used when AAPL ReadDirAttr is negotiated)
+    public var resourceForkSize: UInt64
+    public var finderInfo: Data
+    public var unixMode: UInt16
+    public var maxAccess: UInt32
+
     public init(
         fileName: String,
         fileId: UInt64 = 0,
@@ -63,7 +69,11 @@ public struct SMBDirectoryEntry: Sendable {
         size: UInt64,
         createdAt: Date,
         modifiedAt: Date,
-        accessedAt: Date? = nil
+        accessedAt: Date? = nil,
+        resourceForkSize: UInt64 = 0,
+        finderInfo: Data? = nil,
+        unixMode: UInt16 = 0,
+        maxAccess: UInt32 = 0x001F01FF  // FILE_ALL_ACCESS
     ) {
         self.fileName = fileName
         self.fileId = fileId
@@ -74,6 +84,10 @@ public struct SMBDirectoryEntry: Sendable {
         self.changeTime = self.lastWriteTime
         self.endOfFile = size
         self.allocationSize = ((size + 4095) / 4096) * 4096
+        self.resourceForkSize = resourceForkSize
+        self.finderInfo = finderInfo ?? Data(count: 16)
+        self.unixMode = unixMode
+        self.maxAccess = maxAccess
     }
 }
 

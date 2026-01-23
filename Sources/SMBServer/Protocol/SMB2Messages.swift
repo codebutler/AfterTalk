@@ -412,6 +412,32 @@ public struct SMB2FlushResponse: Sendable {
     public init() {}
 }
 
+// MARK: - LOCK
+
+/// SMB2 LOCK Request (Section 2.2.26)
+public struct SMB2LockRequest: Sendable {
+    public static let structureSize: UInt16 = 48
+
+    public var lockCount: UInt16
+    public var lockSequence: UInt32  // LockSequenceIndex (4 bits) + LockSequenceNumber (28 bits)
+    public var fileId: SMB2FileId
+    // locks array follows but we don't need to parse it for stub implementation
+
+    public init(lockCount: UInt16 = 0, lockSequence: UInt32 = 0, fileId: SMB2FileId = SMB2FileId()) {
+        self.lockCount = lockCount
+        self.lockSequence = lockSequence
+        self.fileId = fileId
+    }
+}
+
+/// SMB2 LOCK Response (Section 2.2.27)
+public struct SMB2LockResponse: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
 // MARK: - ECHO
 
 /// SMB2 ECHO Request (Section 2.2.28)
@@ -724,4 +750,118 @@ public struct SMB2QueryDirectoryFlags: OptionSet, Sendable {
     public static let returnSingleEntry = SMB2QueryDirectoryFlags(rawValue: 0x02)
     public static let indexSpecified = SMB2QueryDirectoryFlags(rawValue: 0x04)
     public static let reopen = SMB2QueryDirectoryFlags(rawValue: 0x10)
+}
+
+// MARK: - CREATE Context
+
+/// SMB2 CREATE Context structure (Section 2.2.13.2)
+public struct SMB2CreateContext: Sendable {
+    public var next: UInt32 = 0            // Offset to next context (0 if last)
+    public var nameOffset: UInt16 = 0      // Offset to name from start of this structure
+    public var nameLength: UInt16 = 0
+    public var reserved: UInt16 = 0
+    public var dataOffset: UInt16 = 0      // Offset to data from start of this structure
+    public var dataLength: UInt32 = 0
+    public var name: String = ""           // Context name (e.g., "AAPL")
+    public var data: Data = Data()         // Context-specific data
+
+    public init() {}
+
+    public init(name: String, data: Data) {
+        self.name = name
+        self.data = data
+    }
+}
+
+// MARK: - AAPL Create Context Extension
+
+/// AAPL Create Context tag (Apple's proprietary SMB2 extension)
+public let SMB2_CREATE_TAG_AAPL = "AAPL"
+
+/// AAPL command codes
+public enum AAPLCommand: UInt32, Sendable {
+    case serverQuery = 1
+    case resolveId = 2
+}
+
+/// AAPL request bitmap flags - what client is requesting
+public struct AAPLRequestBitmap: OptionSet, Sendable {
+    public let rawValue: UInt64
+
+    public init(rawValue: UInt64) {
+        self.rawValue = rawValue
+    }
+
+    public static let serverCaps = AAPLRequestBitmap(rawValue: 1)
+    public static let volumeCaps = AAPLRequestBitmap(rawValue: 2)
+    public static let modelInfo = AAPLRequestBitmap(rawValue: 4)
+}
+
+/// AAPL server capability flags
+public struct AAPLServerCaps: OptionSet, Sendable {
+    public let rawValue: UInt64
+
+    public init(rawValue: UInt64) {
+        self.rawValue = rawValue
+    }
+
+    /// Server supports returning metadata in directory enumeration
+    public static let supportsReadDirAttr = AAPLServerCaps(rawValue: 1)
+    /// Server supports OS X copyfile syscall
+    public static let supportsOSXCopyfile = AAPLServerCaps(rawValue: 2)
+    /// Server is UNIX-based
+    public static let unixBased = AAPLServerCaps(rawValue: 4)
+    /// Server supports NFS-style ACEs
+    public static let supportsNFSACE = AAPLServerCaps(rawValue: 8)
+}
+
+/// AAPL volume capability flags
+public struct AAPLVolumeCaps: OptionSet, Sendable {
+    public let rawValue: UInt64
+
+    public init(rawValue: UInt64) {
+        self.rawValue = rawValue
+    }
+
+    /// Volume supports resolve ID
+    public static let supportsResolveID = AAPLVolumeCaps(rawValue: 1)
+    /// Volume is case-sensitive
+    public static let caseSensitive = AAPLVolumeCaps(rawValue: 2)
+    /// Volume uses full sync
+    public static let fullSync = AAPLVolumeCaps(rawValue: 4)
+}
+
+/// AAPL Server Query Request (sent by client in CREATE context)
+public struct AAPLServerQueryRequest: Sendable {
+    public var command: UInt32 = AAPLCommand.serverQuery.rawValue
+    public var reserved: UInt32 = 0
+    public var requestBitmap: AAPLRequestBitmap
+    public var clientCapabilities: AAPLServerCaps
+
+    public init(requestBitmap: AAPLRequestBitmap = [], clientCapabilities: AAPLServerCaps = []) {
+        self.requestBitmap = requestBitmap
+        self.clientCapabilities = clientCapabilities
+    }
+}
+
+/// AAPL Server Query Response (sent by server in CREATE response context)
+public struct AAPLServerQueryResponse: Sendable {
+    public var command: UInt32 = AAPLCommand.serverQuery.rawValue
+    public var reserved: UInt32 = 0
+    public var replyBitmap: AAPLRequestBitmap
+    public var serverCapabilities: AAPLServerCaps?   // Present if SERVER_CAPS in bitmap
+    public var volumeCapabilities: AAPLVolumeCaps?   // Present if VOLUME_CAPS in bitmap
+    public var modelString: String?                   // Present if MODEL_INFO in bitmap
+
+    public init(
+        replyBitmap: AAPLRequestBitmap = [],
+        serverCapabilities: AAPLServerCaps? = nil,
+        volumeCapabilities: AAPLVolumeCaps? = nil,
+        modelString: String? = nil
+    ) {
+        self.replyBitmap = replyBitmap
+        self.serverCapabilities = serverCapabilities
+        self.volumeCapabilities = volumeCapabilities
+        self.modelString = modelString
+    }
 }

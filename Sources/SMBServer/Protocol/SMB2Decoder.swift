@@ -454,6 +454,20 @@ public final class SMB2Decoder {
         return request
     }
 
+    public func decodeLockRequest() throws -> SMB2LockRequest {
+        let _ = try readUInt16()  // structureSize
+        let lockCount = try readUInt16()
+        let lockSequence = try readUInt32()
+        let fileId = try readFileId()
+        // Skip the locks array - we don't need to parse it for our stub implementation
+
+        var request = SMB2LockRequest()
+        request.lockCount = lockCount
+        request.lockSequence = lockSequence
+        request.fileId = fileId
+        return request
+    }
+
     public func decodeEchoRequest() throws -> SMB2EchoRequest {
         let _ = try readUInt16()  // structureSize
         let _ = try readUInt16()  // reserved
@@ -590,6 +604,122 @@ public final class SMB2Decoder {
         request.inputBuffer = inputBuffer
         return request
     }
+}
+
+// MARK: - CREATE Context Decoding
+
+extension SMB2Decoder {
+    /// Decode CREATE contexts from a CREATE request
+    /// - Parameters:
+    ///   - contextOffset: Offset from start of SMB2 header to first context
+    ///   - contextLength: Total length of all contexts
+    /// - Returns: Array of parsed CREATE contexts
+    public func decodeCreateContexts(contextOffset: UInt32, contextLength: UInt32) throws -> [SMB2CreateContext] {
+        guard contextLength > 0 && contextOffset > 0 else { return [] }
+
+        var contexts: [SMB2CreateContext] = []
+
+        // contextOffset is from start of SMB2 header, and our data buffer starts with the header,
+        // so contextOffset is the absolute position in our data buffer
+        let contextStart = Int(contextOffset)
+
+        // Bounds check - make sure context data is within our buffer
+        guard contextStart >= 0 && contextStart + Int(contextLength) <= data.count else {
+            throw SMB2DecoderError.insufficientData(
+                expected: contextStart + Int(contextLength),
+                available: data.count
+            )
+        }
+
+        // Save current position and seek to contexts
+        let savedOffset = offset
+        try seek(to: contextStart)
+
+        var bytesRemaining = Int(contextLength)
+
+        while bytesRemaining > 0 {
+            let entryStart = offset
+
+            // Read context header (16 bytes)
+            let next = try readUInt32()
+            let nameOffset = try readUInt16()
+            let nameLength = try readUInt16()
+            let reserved = try readUInt16()
+            let dataOffset = try readUInt16()
+            let dataLength = try readUInt32()
+
+            // Read name (CREATE context names are ASCII, not UTF-16LE)
+            let nameStart = entryStart + Int(nameOffset)
+            try seek(to: nameStart)
+            let nameData = try readData(Int(nameLength))
+            let name = String(data: nameData, encoding: .ascii) ?? String(data: nameData, encoding: .utf8) ?? ""
+
+            // Read data
+            var contextData = Data()
+            if dataLength > 0 {
+                let dataStart = entryStart + Int(dataOffset)
+                try seek(to: dataStart)
+                contextData = try readData(Int(dataLength))
+            }
+
+            var context = SMB2CreateContext()
+            context.next = next
+            context.nameOffset = nameOffset
+            context.nameLength = nameLength
+            context.reserved = reserved
+            context.dataOffset = dataOffset
+            context.dataLength = dataLength
+            context.name = name
+            context.data = contextData
+
+            contexts.append(context)
+
+            // Move to next context
+            if next == 0 {
+                break
+            }
+            let consumed = Int(next)
+            bytesRemaining -= consumed
+            try seek(to: entryStart + consumed)
+        }
+
+        // Restore position
+        try seek(to: savedOffset)
+
+        return contexts
+    }
+
+    /// Decode AAPL Server Query request from CREATE context data
+    public func decodeAAPLServerQuery(data: Data) throws -> AAPLServerQueryRequest {
+        guard data.count >= 24 else {
+            throw SMB2DecoderError.insufficientData(expected: 24, available: data.count)
+        }
+
+        let command = data.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 0, as: UInt32.self)
+        }
+        guard command == AAPLCommand.serverQuery.rawValue else {
+            throw SMB2DecoderError.invalidParameter
+        }
+
+        let requestBitmap = data.withUnsafeBytes { ptr -> UInt64 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt64.self)
+        }
+        let clientCaps = data.withUnsafeBytes { ptr -> UInt64 in
+            ptr.loadUnaligned(fromByteOffset: 16, as: UInt64.self)
+        }
+
+        return AAPLServerQueryRequest(
+            requestBitmap: AAPLRequestBitmap(rawValue: UInt64(littleEndian: requestBitmap)),
+            clientCapabilities: AAPLServerCaps(rawValue: UInt64(littleEndian: clientCaps))
+        )
+    }
+}
+
+// MARK: - Additional Decoder Errors
+
+extension SMB2DecoderError {
+    static let invalidParameter = SMB2DecoderError.bufferOverrun
 }
 
 // MARK: - Convenience Extensions

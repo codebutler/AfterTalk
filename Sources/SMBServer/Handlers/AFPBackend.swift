@@ -21,6 +21,12 @@ public actor AFPBackend: SMBBackend {
     /// Read-only mode: when true, write operations return access denied
     private let readOnly: Bool
 
+    /// Stable timestamp for root directory (avoids Finder thinking root changed)
+    private let rootTimestamp = Date()
+
+    /// Epoch fallback for files with missing dates (should not happen if AFP returns dates)
+    private static let epochDate = Date(timeIntervalSince1970: 0)
+
     // Track open volumes: volume name -> volume ID
     private var openVolumes: [String: UInt16] = [:]
 
@@ -38,11 +44,70 @@ public actor AFPBackend: SMBBackend {
     // Cache built AppleDouble files to avoid re-reading resource forks
     // Key: base file path (without ._), Value: (data, timestamp)
     private var appleDoubleCache: [String: (data: Data, timestamp: Date)] = [:]
-    private let appleDoubleCacheMaxAge: TimeInterval = 30  // 30 second cache
+    private let appleDoubleCacheMaxAge: TimeInterval = 600  // 10 minute cache
+
+    // Cache directory enumerations to avoid repeated AFP enumerate calls
+    // Key: directory ID, Value: (entries, timestamp)
+    private var enumerateCache: [UInt32: (entries: [AFPFileInfo], timestamp: Date)] = [:]
+    private let enumerateCacheMaxAge: TimeInterval = 300  // 5 minute cache
+
+    // Cache file data to avoid repeated fork open/read/close cycles
+    // Key: file path, Value: (data, fileSize, timestamp)
+    private var fileDataCache: [String: (data: Data, fileSize: UInt64, timestamp: Date)] = [:]
+    private let fileDataCacheMaxAge: TimeInterval = 60  // 1 minute cache
+    private let fileDataCacheMaxSize: Int = 512 * 1024  // Only cache files up to 512KB
+
+    // Cache open AFP fork references to avoid repeated open/close cycles
+    // Key: file path, Value: (forkRef, volumeID, dirID, filename, timestamp)
+    private var openForkCache: [String: (forkRef: UInt16, volumeID: UInt16, dirID: UInt32, filename: String, timestamp: Date)] = [:]
+    private let openForkCacheMaxCount: Int = 10  // Max open forks to cache
+    private let openForkCacheMaxAge: TimeInterval = 60  // Close forks after 1 minute idle
+
+    // Semaphore state to limit concurrent AFP operations
+    // Classic Mac servers are slow and can't handle simultaneous requests
+    private let maxConcurrentAFP: Int = 1
+    private var currentAFPCount: Int = 0
+    private var afpWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(client: AFPClient, readOnly: Bool = false) {
         self.client = client
         self.readOnly = readOnly
+    }
+
+    // MARK: - AFP Concurrency Limiting
+
+    /// Acquire the AFP semaphore (wait if at max concurrent operations)
+    private func acquireAFP() async {
+        if currentAFPCount < maxConcurrentAFP {
+            currentAFPCount += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            afpWaiters.append(continuation)
+        }
+    }
+
+    /// Release the AFP semaphore
+    private func releaseAFP() {
+        if let next = afpWaiters.first {
+            afpWaiters.removeFirst()
+            next.resume()
+        } else {
+            currentAFPCount -= 1
+        }
+    }
+
+    /// Execute an AFP operation with concurrency limiting
+    private func withAFPLimit<T>(_ operation: () async throws -> T) async throws -> T {
+        await acquireAFP()
+        do {
+            let result = try await operation()
+            releaseAFP()
+            return result
+        } catch {
+            releaseAFP()
+            throw error
+        }
     }
 
     /// Connect to the AFP server and authenticate
@@ -134,7 +199,9 @@ public actor AFPBackend: SMBBackend {
             }
 
             // Look up this directory
-            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: currentDirID, path: component)
+            let info = try await withAFPLimit {
+                try await client.getFileDirParams(volumeID: volumeID, directoryID: currentDirID, path: component)
+            }
             guard info.isDirectory else {
                 throw NTStatus.objectNameNotFound
             }
@@ -177,6 +244,7 @@ public actor AFPBackend: SMBBackend {
 
                 // Check cache first
                 if let cachedInfo = fileInfoCache[basePath] {
+                    logger.debug("AppleDouble CREATE cache HIT: '\(basePath)'")
                     let size = AppleDouble.calculatedSize(
                         finderInfoLength: 32,
                         resourceForkLength: Int64(cachedInfo.resourceForkLength)
@@ -185,15 +253,18 @@ public actor AFPBackend: SMBBackend {
                         fileName: appleDoubleFilename,
                         isDirectory: false,
                         size: UInt64(size),
-                        createdAt: cachedInfo.creationDate ?? Date(),
-                        modifiedAt: cachedInfo.modificationDate ?? Date()
+                        createdAt: cachedInfo.creationDate ?? Self.epochDate,
+                        modifiedAt: cachedInfo.modificationDate ?? Self.epochDate
                     )
                 }
+                logger.warning("AppleDouble CREATE cache MISS: '\(basePath)' (keys=\(fileInfoCache.keys.sorted().joined(separator: ", ")))")
 
                 // Look up base file
                 do {
                     let (volumeID, dirID, filename) = try await resolvePath(basePath)
-                    let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                    let info = try await withAFPLimit {
+                        try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                    }
                     fileInfoCache[basePath] = info
 
                     let size = AppleDouble.calculatedSize(
@@ -204,8 +275,8 @@ public actor AFPBackend: SMBBackend {
                         fileName: appleDoubleFilename,
                         isDirectory: false,
                         size: UInt64(size),
-                        createdAt: info.creationDate ?? Date(),
-                        modifiedAt: info.modificationDate ?? Date()
+                        createdAt: info.creationDate ?? Self.epochDate,
+                        modifiedAt: info.modificationDate ?? Self.epochDate
                     )
                 } catch {
                     throw NTStatus.objectNameNotFound
@@ -223,32 +294,40 @@ public actor AFPBackend: SMBBackend {
                 fileName: "",
                 isDirectory: true,
                 size: 0,
-                createdAt: Date(),
-                modifiedAt: Date()
+                createdAt: rootTimestamp,
+                modifiedAt: rootTimestamp
             )
         }
 
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
-        // Check if file/directory exists
+        // Check if file/directory exists (use cache first)
         var fileExists = false
         var existingInfo: AFPFileInfo?
 
-        do {
-            existingInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        // Check cache first to avoid AFP call
+        if let cachedInfo = fileInfoCache[normalizedPath] {
+            existingInfo = cachedInfo
             fileExists = true
-            // Cache file info
-            fileInfoCache[normalizedPath] = existingInfo
-        } catch let error as AFPError {
-            // Object not found is expected for create operations
-            if case .afpError(let code, _) = error {
-                if code == -5018 || code == -5019 {  // objectNotFound
-                    fileExists = false
+        } else {
+            do {
+                existingInfo = try await withAFPLimit {
+                    try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                }
+                fileExists = true
+                // Cache file info
+                fileInfoCache[normalizedPath] = existingInfo
+            } catch let error as AFPError {
+                // Object not found is expected for create operations
+                if case .afpError(let code, _) = error {
+                    if code == -5018 || code == -5019 {  // objectNotFound
+                        fileExists = false
+                    } else {
+                        throw mapAFPError(error)
+                    }
                 } else {
                     throw mapAFPError(error)
                 }
-            } else {
-                throw mapAFPError(error)
             }
         }
 
@@ -271,6 +350,7 @@ public actor AFPBackend: SMBBackend {
             }
             let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileInfoCache[normalizedPath] = newInfo
+            enumerateCache.removeValue(forKey: dirID)
             return mapAFPToSMB(newInfo, path: normalizedPath)
 
         case .openIf:  // FILE_OPEN_IF - open if exists, create if not
@@ -284,6 +364,7 @@ public actor AFPBackend: SMBBackend {
             }
             let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileInfoCache[normalizedPath] = newInfo
+            enumerateCache.removeValue(forKey: dirID)
             return mapAFPToSMB(newInfo, path: normalizedPath)
 
         case .overwrite:  // FILE_OVERWRITE - must exist, truncate
@@ -295,6 +376,7 @@ public actor AFPBackend: SMBBackend {
             try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
             let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileInfoCache[normalizedPath] = newInfo
+            enumerateCache.removeValue(forKey: dirID)
             return mapAFPToSMB(newInfo, path: normalizedPath)
 
         case .overwriteIf:  // FILE_OVERWRITE_IF - create or truncate
@@ -304,6 +386,7 @@ public actor AFPBackend: SMBBackend {
             try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
             let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileInfoCache[normalizedPath] = newInfo
+            enumerateCache.removeValue(forKey: dirID)
             return mapAFPToSMB(newInfo, path: normalizedPath)
 
         case .supersede:  // FILE_SUPERSEDE - delete and recreate
@@ -317,6 +400,7 @@ public actor AFPBackend: SMBBackend {
             }
             let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileInfoCache[normalizedPath] = newInfo
+            enumerateCache.removeValue(forKey: dirID)
             return mapAFPToSMB(newInfo, path: normalizedPath)
         }
     }
@@ -347,10 +431,12 @@ public actor AFPBackend: SMBBackend {
             // Check cache first
             if let cached = appleDoubleCache[basePath],
                Date().timeIntervalSince(cached.timestamp) < appleDoubleCacheMaxAge {
+                logger.info("AppleDouble cache HIT: '\(basePath)' (offset=\(offset), len=\(length), cached=\(cached.data.count))")
                 let start = min(Int(offset), cached.data.count)
                 let end = min(start + Int(length), cached.data.count)
                 return cached.data.subdata(in: start..<end)
             }
+            logger.info("AppleDouble cache MISS: '\(basePath)' (cacheKeys=\(appleDoubleCache.keys.sorted().prefix(5)))")
 
             // Resolve path (needed for openFork if resource fork exists)
             let (volumeID, dirID, filename) = try await resolvePath(basePath)
@@ -360,7 +446,9 @@ public actor AFPBackend: SMBBackend {
             if let cached = fileInfoCache[basePath] {
                 info = cached
             } else {
-                info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                info = try await withAFPLimit {
+                    try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                }
                 fileInfoCache[basePath] = info
             }
 
@@ -370,13 +458,15 @@ public actor AFPBackend: SMBBackend {
             // Read resource fork if present
             var resourceForkData: Data? = nil
             if info.resourceForkLength > 0 {
-                let forkRef = try await client.openFork(
-                    volumeID: volumeID,
-                    directoryID: dirID,
-                    path: filename,
-                    resourceFork: true,
-                    accessMode: .read
-                )
+                let forkRef = try await withAFPLimit {
+                    try await client.openFork(
+                        volumeID: volumeID,
+                        directoryID: dirID,
+                        path: filename,
+                        resourceFork: true,
+                        accessMode: .read
+                    )
+                }
                 defer {
                     Task {
                         try? await client.closeFork(forkRef)
@@ -391,11 +481,13 @@ public actor AFPBackend: SMBBackend {
                 while rfOffset < Int32(info.resourceForkLength) {
                     let remaining = Int32(info.resourceForkLength) - rfOffset
                     let readSize = min(rfChunkSize, remaining)
-                    let chunk = try await client.read(
-                        forkRefNum: forkRef,
-                        offset: rfOffset,
-                        length: readSize
-                    )
+                    let chunk = try await withAFPLimit {
+                        try await client.read(
+                            forkRefNum: forkRef,
+                            offset: rfOffset,
+                            length: readSize
+                        )
+                    }
                     if chunk.isEmpty { break }
                     rfData.append(chunk)
                     rfOffset += Int32(chunk.count)
@@ -419,21 +511,123 @@ public actor AFPBackend: SMBBackend {
             return appleDouble.subdata(in: start..<end)
         }
 
+        // Check file data cache first
+        if let cached = fileDataCache[normalizedPath],
+           Date().timeIntervalSince(cached.timestamp) < fileDataCacheMaxAge {
+            logger.debug("FileData cache HIT: '\(normalizedPath)' (offset=\(offset), len=\(length), cached=\(cached.data.count))")
+            let start = min(Int(offset), cached.data.count)
+            let end = min(start + Int(length), cached.data.count)
+            return cached.data.subdata(in: start..<end)
+        }
+
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
-        // Open data fork for reading
-        let forkRef = try await client.openFork(
-            volumeID: volumeID,
-            directoryID: dirID,
-            path: filename,
-            resourceFork: false,
-            accessMode: .read
-        )
-
-        defer {
-            Task {
-                try? await client.closeFork(forkRef)
+        // Get file size to decide if we should cache it
+        let fileSize: UInt64
+        if let cachedInfo = fileInfoCache[normalizedPath] {
+            fileSize = UInt64(cachedInfo.dataForkLength)
+        } else {
+            let info = try await withAFPLimit {
+                try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             }
+            fileInfoCache[normalizedPath] = info
+            fileSize = UInt64(info.dataForkLength)
+        }
+
+        // For small files, read entire file and cache it
+        if fileSize <= UInt64(fileDataCacheMaxSize) && fileSize > 0 {
+            logger.debug("FileData cache MISS (caching): '\(normalizedPath)' size=\(fileSize)")
+
+            let forkRef = try await withAFPLimit {
+                try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: filename,
+                    resourceFork: false,
+                    accessMode: .read
+                )
+            }
+
+            defer {
+                Task {
+                    try? await client.closeFork(forkRef)
+                }
+            }
+
+            // Read entire file
+            var fullData = Data()
+            var readOffset: Int32 = 0
+            let chunkSize = Int32(AFPConstants.readChunkSize)
+
+            while readOffset < Int32(fileSize) {
+                let remaining = Int32(fileSize) - readOffset
+                let readSize = min(chunkSize, remaining)
+                let chunk = try await withAFPLimit {
+                    try await client.read(
+                        forkRefNum: forkRef,
+                        offset: readOffset,
+                        length: readSize
+                    )
+                }
+                if chunk.isEmpty { break }
+                fullData.append(chunk)
+                readOffset += Int32(chunk.count)
+                if chunk.count < readSize { break }
+            }
+
+            // Cache the file data
+            fileDataCache[normalizedPath] = (data: fullData, fileSize: fileSize, timestamp: Date())
+
+            // Return requested range
+            let start = min(Int(offset), fullData.count)
+            let end = min(start + Int(length), fullData.count)
+            return fullData.subdata(in: start..<end)
+        }
+
+        // For large files, use cached fork reference to avoid repeated open/close
+        logger.debug("FileData cache SKIP (too large): '\(normalizedPath)' size=\(fileSize)")
+
+        // Check for cached open fork
+        let forkRef: UInt16
+        if let cached = openForkCache[normalizedPath],
+           Date().timeIntervalSince(cached.timestamp) < openForkCacheMaxAge {
+            forkRef = cached.forkRef
+            logger.debug("Fork cache HIT: '\(normalizedPath)' forkRef=\(forkRef)")
+        } else {
+            // Close expired fork if exists
+            if let expired = openForkCache[normalizedPath] {
+                logger.debug("Fork cache EXPIRED: '\(normalizedPath)' closing forkRef=\(expired.forkRef)")
+                try? await client.closeFork(expired.forkRef)
+                openForkCache.removeValue(forKey: normalizedPath)
+            }
+
+            // Evict oldest fork if at capacity
+            if openForkCache.count >= openForkCacheMaxCount {
+                if let oldest = openForkCache.min(by: { $0.value.timestamp < $1.value.timestamp }) {
+                    logger.debug("Fork cache EVICT: '\(oldest.key)' closing forkRef=\(oldest.value.forkRef)")
+                    try? await client.closeFork(oldest.value.forkRef)
+                    openForkCache.removeValue(forKey: oldest.key)
+                }
+            }
+
+            // Open new fork and cache it
+            forkRef = try await withAFPLimit {
+                try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: filename,
+                    resourceFork: false,
+                    accessMode: .read
+                )
+            }
+            openForkCache[normalizedPath] = (forkRef: forkRef, volumeID: volumeID, dirID: dirID, filename: filename, timestamp: Date())
+            logger.debug("Fork cache MISS: '\(normalizedPath)' opened forkRef=\(forkRef)")
+        }
+
+        // Update timestamp on access
+        if var cached = openForkCache[normalizedPath] {
+            cached.timestamp = Date()
+            openForkCache[normalizedPath] = cached
         }
 
         // Read in chunks if needed (AFP has packet size limits)
@@ -444,11 +638,13 @@ public actor AFPBackend: SMBBackend {
 
         while remaining > 0 {
             let requestSize = min(UInt32(chunkSize), remaining)
-            let chunk = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(truncatingIfNeeded: currentOffset),
-                length: Int32(requestSize)
-            )
+            let chunk = try await withAFPLimit {
+                try await client.read(
+                    forkRefNum: forkRef,
+                    offset: Int32(truncatingIfNeeded: currentOffset),
+                    length: Int32(requestSize)
+                )
+            }
 
             if chunk.isEmpty {
                 break  // EOF
@@ -493,13 +689,15 @@ public actor AFPBackend: SMBBackend {
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         // Open data fork for writing
-        let forkRef = try await client.openFork(
-            volumeID: volumeID,
-            directoryID: dirID,
-            path: filename,
-            resourceFork: false,
-            accessMode: .write
-        )
+        let forkRef = try await withAFPLimit {
+            try await client.openFork(
+                volumeID: volumeID,
+                directoryID: dirID,
+                path: filename,
+                resourceFork: false,
+                accessMode: .write
+            )
+        }
 
         defer {
             Task {
@@ -518,11 +716,13 @@ public actor AFPBackend: SMBBackend {
             let writeSize = min(chunkSize, remainingData.count)
             let chunk = remainingData.prefix(writeSize)
 
-            _ = try await client.write(
-                forkRefNum: forkRef,
-                offset: Int32(truncatingIfNeeded: currentOffset),
-                data: Data(chunk)
-            )
+            _ = try await withAFPLimit {
+                try await client.write(
+                    forkRefNum: forkRef,
+                    offset: Int32(truncatingIfNeeded: currentOffset),
+                    data: Data(chunk)
+                )
+            }
 
             currentOffset += UInt64(writeSize)
             totalWritten += UInt32(writeSize)
@@ -547,8 +747,8 @@ public actor AFPBackend: SMBBackend {
                 fileName: "",
                 isDirectory: true,
                 size: 0,
-                createdAt: Date(),
-                modifiedAt: Date()
+                createdAt: rootTimestamp,
+                modifiedAt: rootTimestamp
             )
         }
 
@@ -567,8 +767,8 @@ public actor AFPBackend: SMBBackend {
                     fileName: appleDoubleFilename,
                     isDirectory: false,
                     size: UInt64(size),
-                    createdAt: cachedInfo.creationDate ?? Date(),
-                    modifiedAt: cachedInfo.modificationDate ?? Date()
+                    createdAt: cachedInfo.creationDate ?? Self.epochDate,
+                    modifiedAt: cachedInfo.modificationDate ?? Self.epochDate
                 )
             }
 
@@ -586,8 +786,8 @@ public actor AFPBackend: SMBBackend {
                     fileName: appleDoubleFilename,
                     isDirectory: false,
                     size: UInt64(size),
-                    createdAt: info.creationDate ?? Date(),
-                    modifiedAt: info.modificationDate ?? Date()
+                    createdAt: info.creationDate ?? Self.epochDate,
+                    modifiedAt: info.modificationDate ?? Self.epochDate
                 )
             } catch {
                 // Base file doesn't exist - AppleDouble doesn't exist either
@@ -596,7 +796,9 @@ public actor AFPBackend: SMBBackend {
         }
 
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        let info = try await withAFPLimit {
+            try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        }
         fileInfoCache[normalizedPath] = info
         return mapAFPToSMB(info, path: normalizedPath)
     }
@@ -632,8 +834,8 @@ public actor AFPBackend: SMBBackend {
                         fileId: UInt64(cachedInfo.nodeID) | 0x80000000,  // Mark as AppleDouble
                         isDirectory: false,
                         size: UInt64(appleDoubleSize),
-                        createdAt: cachedInfo.creationDate ?? Date(),
-                        modifiedAt: cachedInfo.modificationDate ?? Date()
+                        createdAt: cachedInfo.creationDate ?? Self.epochDate,
+                        modifiedAt: cachedInfo.modificationDate ?? Self.epochDate
                     )]
                 }
             }
@@ -651,7 +853,9 @@ public actor AFPBackend: SMBBackend {
                 dirID = parentDirID
             } else {
                 // Look up the directory to get its ID
-                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: parentDirID, path: filename)
+                let info = try await withAFPLimit {
+                    try await client.getFileDirParams(volumeID: volumeID, directoryID: parentDirID, path: filename)
+                }
                 guard info.isDirectory else {
                     throw NTStatus.notADirectory
                 }
@@ -659,12 +863,20 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        // Enumerate directory
-        let entries = try await client.enumerate(volumeID: volumeID, directoryID: dirID)
+        // Enumerate directory (use cache if available)
+        let entries: [AFPFileInfo]
+        if let cached = enumerateCache[dirID],
+           Date().timeIntervalSince(cached.timestamp) < enumerateCacheMaxAge {
+            entries = cached.entries
+        } else {
+            entries = try await withAFPLimit {
+                try await client.enumerate(volumeID: volumeID, directoryID: dirID)
+            }
+            enumerateCache[dirID] = (entries: entries, timestamp: Date())
+        }
 
         // Build result list
         var allEntries: [SMBDirectoryEntry] = []
-        let now = Date()
 
         // Only add . and .. entries when pattern is "*" or matches them
         if pattern == "*" || matchesPattern(".", pattern: pattern) {
@@ -673,8 +885,8 @@ public actor AFPBackend: SMBBackend {
                 fileId: UInt64(dirID),
                 isDirectory: true,
                 size: 0,
-                createdAt: now,
-                modifiedAt: now
+                createdAt: rootTimestamp,
+                modifiedAt: rootTimestamp
             ))
         }
         if pattern == "*" || matchesPattern("..", pattern: pattern) {
@@ -683,8 +895,8 @@ public actor AFPBackend: SMBBackend {
                 fileId: 0,
                 isDirectory: true,
                 size: 0,
-                createdAt: now,
-                modifiedAt: now
+                createdAt: rootTimestamp,
+                modifiedAt: rootTimestamp
             ))
         }
 
@@ -699,19 +911,31 @@ public actor AFPBackend: SMBBackend {
                 continue
             }
 
+            // Extract AAPL metadata from AFP file info
+            let finderInfoData = afpEntry.finderInfo?.data ?? Data(count: 16)
+            let resourceForkSize = UInt64(afpEntry.resourceForkLength)
+
+            // Calculate UNIX mode from AFP attributes
+            // Default: readable (0o444 for files, 0o555 for directories)
+            let unixMode: UInt16 = afpEntry.isDirectory ? 0o755 : 0o644
+
             let entry = SMBDirectoryEntry(
                 fileName: cleanName,
                 fileId: UInt64(afpEntry.nodeID),
                 isDirectory: afpEntry.isDirectory,
                 size: UInt64(afpEntry.dataForkLength),
-                createdAt: afpEntry.creationDate ?? Date(),
-                modifiedAt: afpEntry.modificationDate ?? Date()
+                createdAt: afpEntry.creationDate ?? Self.epochDate,
+                modifiedAt: afpEntry.modificationDate ?? Self.epochDate,
+                resourceForkSize: resourceForkSize,
+                finderInfo: finderInfoData,
+                unixMode: unixMode
             )
             allEntries.append(entry)
 
             // Cache file info for later
             let entryPath = normalizedPath.isEmpty ? cleanName : "\(normalizedPath)/\(cleanName)"
             fileInfoCache[entryPath] = afpEntry
+            logger.debug("Enumerate cached: '\(entryPath)'")
 
             // Pre-populate directory ID cache for subdirectories
             // This avoids getFileDirParams calls when navigating into these directories
@@ -745,6 +969,7 @@ public actor AFPBackend: SMBBackend {
 
         // Invalidate caches
         fileInfoCache.removeValue(forKey: normalizedPath)
+        enumerateCache.removeValue(forKey: dirID)  // Invalidate directory listing cache
         let volumeName = defaultVolumeName ?? ""
         let parentPath = normalizedPath.split(separator: "/").dropLast().joined(separator: "/")
         dirIDCache.removeValue(forKey: "\(volumeName)/\(parentPath)")
@@ -777,6 +1002,7 @@ public actor AFPBackend: SMBBackend {
 
         // Invalidate caches
         fileInfoCache.removeValue(forKey: normalizedFrom)
+        enumerateCache.removeValue(forKey: fromDirID)  // Invalidate directory listing cache
         let volumeName = defaultVolumeName ?? ""
         let fromParent = normalizedFrom.split(separator: "/").dropLast().joined(separator: "/")
         let toParent = normalizedTo.split(separator: "/").dropLast().joined(separator: "/")
@@ -1070,8 +1296,8 @@ public actor AFPBackend: SMBBackend {
             fileName: sanitizeFilename(info.name),
             isDirectory: info.isDirectory,
             size: UInt64(info.dataForkLength),
-            createdAt: info.creationDate ?? Date(),
-            modifiedAt: info.modificationDate ?? Date()
+            createdAt: info.creationDate ?? Self.epochDate,
+            modifiedAt: info.modificationDate ?? Self.epochDate
         )
     }
 

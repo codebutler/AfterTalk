@@ -225,8 +225,7 @@ public actor SMBCommandHandler {
             return try await handleWrite(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
 
         case .lock:
-            logger.warning("LOCK: not implemented")
-            throw NTStatus.notSupported
+            return try await handleLock(header: header, decoder: decoder, context: context)
 
         case .ioctl:
             return try await handleIoctl(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
@@ -302,9 +301,9 @@ public actor SMBCommandHandler {
         // Begin negotiation on the connection
         await connection.beginNegotiation()
 
-        // Select SMB 2.0.2 as the default dialect for SMB1->SMB2 upgrade
-        let selectedDialect = SMB2Dialect.smb202
-        await connection.completeNegotiation(dialect: selectedDialect)
+        // Use wildcard dialect (0x02FF) to trigger client to send SMB2 NEGOTIATE
+        // This allows negotiation of SMB 3.0+ which supports AAPL extensions
+        let selectedDialect = SMB2Dialect.wildcard
 
         // Build SMB2 negotiate response
         let response = SMB2NegotiateResponse(
@@ -341,13 +340,15 @@ public actor SMBCommandHandler {
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeNegotiateRequest()
 
-        logger.info("NEGOTIATE: dialects=\(request.dialects.map { $0.rawValue })")
+        logger.info("NEGOTIATE: dialects=\(request.dialects.map { String(format: "0x%04X", $0.rawValue) })")
 
         await context.connection.beginNegotiation()
 
-        // Select the highest dialect we support (SMB 2.1 or 2.0.2)
+        // Select the highest dialect we support
+        // SMB 3.0.2 supports AAPL extensions for macOS Finder
+        // SMB 3.1.1 requires preauth contexts which we don't implement yet
         var selectedDialect: SMB2Dialect = .smb202
-        for dialect in [SMB2Dialect.smb210, SMB2Dialect.smb202] {
+        for dialect in [SMB2Dialect.smb302, SMB2Dialect.smb300, SMB2Dialect.smb210, SMB2Dialect.smb202] {
             if request.dialects.contains(dialect) {
                 selectedDialect = dialect
                 break
@@ -355,6 +356,7 @@ public actor SMBCommandHandler {
         }
 
         await context.connection.completeNegotiation(dialect: selectedDialect)
+        logger.info("NEGOTIATE: selected dialect \(selectedDialect)")
 
         // Build response
         var response = SMB2NegotiateResponse(
@@ -780,7 +782,32 @@ public actor SMBCommandHandler {
         let request = try decoder.decodeCreateRequest()
 
         let fileName = request.name.isEmpty ? "" : request.name
-        logger.info("CREATE: name=\(fileName) disposition=\(request.createDisposition)")
+        logger.info("CREATE: name=\(fileName) disposition=\(request.createDisposition) ctxOffset=\(request.createContextsOffset) ctxLen=\(request.createContextsLength)")
+
+        // Parse CREATE contexts if present
+        var aaplRequest: AAPLServerQueryRequest?
+
+        if request.createContextsLength > 0 && request.createContextsOffset > 0 {
+            logger.info("CREATE: parsing contexts at offset \(request.createContextsOffset), length \(request.createContextsLength)")
+            do {
+                let contexts = try decoder.decodeCreateContexts(
+                    contextOffset: request.createContextsOffset,
+                    contextLength: request.createContextsLength
+                )
+                logger.info("CREATE: parsed \(contexts.count) contexts: \(contexts.map { $0.name })")
+
+                // Look for AAPL context
+                for ctx in contexts {
+                    if ctx.name == SMB2_CREATE_TAG_AAPL {
+                        aaplRequest = try decoder.decodeAAPLServerQuery(data: ctx.data)
+                        logger.info("CREATE: AAPL context found, requestBitmap=\(aaplRequest!.requestBitmap.rawValue), clientCaps=\(aaplRequest!.clientCapabilities.rawValue)")
+                        break
+                    }
+                }
+            } catch {
+                logger.warning("Failed to parse CREATE contexts: \(error)")
+            }
+        }
 
         guard let session = await context.connection.getSession(header.sessionId) else {
             throw NTStatus.userSessionDeleted
@@ -843,8 +870,12 @@ public actor SMBCommandHandler {
         // Create open file handle
         let openFile = tree.addOpenFile(path: fileName, isDirectory: fileInfo.isDirectory)
 
+        // Grant oplock for caching - at least Level II (read caching) so Finder can cache
+        // Level II (0x01) = shared read caching, safe for our read-mostly workload
+        let grantedOplock: UInt8 = min(request.requestedOplockLevel, 0x01)  // Grant up to Level II
+
         // Build response
-        let response = SMB2CreateResponse(
+        var response = SMB2CreateResponse(
             createAction: SMB2CreateAction.opened.rawValue,
             creationTime: fileInfo.creationTime,
             lastAccessTime: fileInfo.lastAccessTime,
@@ -855,6 +886,45 @@ public actor SMBCommandHandler {
             fileAttributes: fileInfo.fileAttributes,
             fileId: openFile.fileId
         )
+        response.oplockLevel = grantedOplock
+
+        // Handle AAPL extension response
+        var aaplResponseData: Data?
+        if let aaplReq = aaplRequest {
+            // Build AAPL response with our server capabilities
+            // NOTE: We don't advertise supportsReadDirAttr because we don't support named streams
+            // (filename:AFP_Resource:$DATA). Without named stream support, Finder would try streams,
+            // fail, then fall back to AppleDouble - wasting time. Better to let Finder use AppleDouble
+            // directly. Our AppleDouble caching makes this fast.
+            let serverCaps: AAPLServerCaps = [.unixBased]
+            let volumeCaps: AAPLVolumeCaps = []
+
+            var aaplResponse = AAPLServerQueryResponse(
+                replyBitmap: aaplReq.requestBitmap
+            )
+
+            if aaplReq.requestBitmap.contains(.serverCaps) {
+                aaplResponse.serverCapabilities = serverCaps
+            }
+            if aaplReq.requestBitmap.contains(.volumeCaps) {
+                aaplResponse.volumeCapabilities = volumeCaps
+            }
+            if aaplReq.requestBitmap.contains(.modelInfo) {
+                aaplResponse.modelString = "ClassicShare"
+            }
+
+            // Mark connection as AAPL-negotiated
+            await context.connection.setAAPLNegotiated(
+                serverCaps: serverCaps,
+                clientCaps: aaplReq.clientCapabilities
+            )
+
+            // Encode AAPL response
+            let responseEncoder = SMB2Encoder()
+            aaplResponseData = responseEncoder.encodeAAPLServerQueryResponse(aaplResponse)
+
+            logger.info("CREATE: AAPL response, serverCaps=\(serverCaps.rawValue), replyBitmap=\(aaplResponse.replyBitmap.rawValue)")
+        }
 
         var responseHeader = header
         responseHeader.flags = .serverToRedir
@@ -862,7 +932,38 @@ public actor SMBCommandHandler {
         responseHeader.credits = 1
 
         let encoder = SMB2Encoder()
-        encoder.encodeCreateResponse(response)
+
+        // If AAPL response needed, we need to update the response with context info
+        if let aaplData = aaplResponseData {
+            // Build CREATE context for AAPL response
+            var aaplContext = SMB2CreateContext(name: SMB2_CREATE_TAG_AAPL, data: aaplData)
+            aaplContext.next = 0  // Last context
+
+            // Calculate where context will be placed
+            // CREATE response is 89 bytes (structureSize), context follows after padding to 8-byte boundary
+            let responseBodySize = 88  // CREATE response body without context
+            let paddedSize = (responseBodySize + 7) & ~7
+            let contextOffset = UInt32(SMB2_HEADER_SIZE + paddedSize)
+
+            // Encode context first to get its size
+            let contextEncoder = SMB2Encoder()
+            contextEncoder.encodeCreateContext(aaplContext)
+            let contextData = contextEncoder.finish()
+
+            // Update response with context info
+            response.createContextsOffset = contextOffset
+            response.createContextsLength = UInt32(contextData.count)
+
+            encoder.encodeCreateResponse(response)
+
+            // Pad to 8-byte boundary
+            encoder.pad(to: 8)
+
+            // Append context
+            encoder.writeData(contextData)
+        } else {
+            encoder.encodeCreateResponse(response)
+        }
 
         return SMBCommandResult(header: responseHeader, body: encoder.finish(), fileId: openFile.fileId)
     }
@@ -980,6 +1081,11 @@ public actor SMBCommandHandler {
             length: request.length,
             tree: tree
         )
+
+        // Per MS-SMB2 section 2.2.20: If 0 bytes returned, must return STATUS_END_OF_FILE
+        if data.isEmpty {
+            throw NTStatus.endOfFile
+        }
 
         let response = SMB2ReadResponse(data: data)
 
@@ -1268,6 +1374,27 @@ public actor SMBCommandHandler {
         return response
     }
 
+    private func handleLock(
+        header: SMB2Header,
+        decoder: SMB2Decoder,
+        context: SMBCommandContext
+    ) async throws -> SMBCommandResult {
+        let request = try decoder.decodeLockRequest()
+        logger.debug("LOCK: fileId=\(request.fileId) lockCount=\(request.lockCount)")
+
+        // Stub implementation: Classic Mac AFP doesn't support real file locking,
+        // so we just return success to satisfy Finder's locking requests.
+        var responseHeader = header
+        responseHeader.flags = .serverToRedir
+        responseHeader.status = NTStatus.success.rawValue
+        responseHeader.credits = 1
+
+        let encoder = SMB2Encoder()
+        encoder.encodeLockResponse(SMB2LockResponse())
+
+        return SMBCommandResult(header: responseHeader, body: encoder.finish())
+    }
+
     private func handleEcho(
         header: SMB2Header,
         decoder: SMB2Decoder,
@@ -1340,11 +1467,16 @@ public actor SMBCommandHandler {
         // Update enumeration index
         openFile.enumerationIndex += entries.count
 
+        // Check if AAPL extension is negotiated for inline metadata
+        // NOTE: Currently disabled since we don't support named streams
+        let aaplEnabled = false  // await context.connection.supportsReadDirAttr
+
         // Encode directory entries
         let outputBuffer = encodeDirectoryEntries(
             entries: entries,
             infoClass: request.fileInformationClass,
-            maxSize: request.outputBufferLength
+            maxSize: request.outputBufferLength,
+            aaplEnabled: aaplEnabled
         )
 
         let response = SMB2QueryDirectoryResponse(outputBuffer: outputBuffer)
@@ -1592,7 +1724,8 @@ public actor SMBCommandHandler {
     private func encodeDirectoryEntries(
         entries: [SMBDirectoryEntry],
         infoClass: UInt8,
-        maxSize: UInt32
+        maxSize: UInt32,
+        aaplEnabled: Bool = false
     ) -> Data {
         let encoder = SMB2Encoder()
         var remainingSize = Int(maxSize)
@@ -1602,6 +1735,7 @@ public actor SMBCommandHandler {
             let entryStart = encoder.count
 
             // Encode based on info class
+            // When AAPL is enabled, use repurposed fields for inline metadata
             encoder.encodeFileBothDirInfo(
                 nextEntryOffset: 0,  // Will be patched for non-last entries
                 fileIndex: UInt32(index),
@@ -1614,7 +1748,12 @@ public actor SMBCommandHandler {
                 fileAttributes: entry.fileAttributes,
                 eaSize: 0,
                 fileId: entry.fileId,
-                fileName: entry.fileName
+                fileName: entry.fileName,
+                aaplEnabled: aaplEnabled,
+                resourceForkSize: entry.resourceForkSize,
+                finderInfo: entry.finderInfo,
+                unixMode: entry.unixMode,
+                maxAccess: entry.maxAccess
             )
 
             let entrySize = encoder.count - entryStart
