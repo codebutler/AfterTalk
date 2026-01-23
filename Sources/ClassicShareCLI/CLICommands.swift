@@ -20,8 +20,8 @@ enum CLICommands {
         }
 
         // Print header
-        print("Type     Creator      Size  Name")
-        print("----     -------      ----  ----")
+        print("Type     Creator      Size  Created           Modified          Name")
+        print("----     -------      ----  -------           --------          ----")
 
         // Sort: directories first, then by name
         let sorted = items.sorted { a, b in
@@ -51,11 +51,16 @@ enum CLICommands {
                 sizeStr = formatSize(item.dataForkLength)
             }
 
+            let createdStr = item.creationDate.map { formatDateCompact($0) } ?? "-"
+            let modifiedStr = item.modificationDate.map { formatDateCompact($0) } ?? "-"
+
             // Use Swift string padding instead of C format strings
             let typePad = typeStr.padding(toLength: 8, withPad: " ", startingAt: 0)
             let creatorPad = creatorStr.padding(toLength: 8, withPad: " ", startingAt: 0)
             let sizePad = sizeStr.leftPadding(toLength: 9, withPad: " ")
-            print("\(typePad) \(creatorPad) \(sizePad)  \(item.name)")
+            let createdPad = createdStr.padding(toLength: 16, withPad: " ", startingAt: 0)
+            let modifiedPad = modifiedStr.padding(toLength: 16, withPad: " ", startingAt: 0)
+            print("\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(item.name)")
         }
     }
 
@@ -769,6 +774,12 @@ enum CLICommands {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+
+    private static func formatDateCompact(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter.string(from: date)
     }
 }

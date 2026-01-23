@@ -460,22 +460,6 @@ public actor AFPClient {
         directoryID: UInt32,
         startIndex: UInt16 = 1
     ) async throws -> [AFPFileInfo] {
-        // Use bitmap with useful fields for AFP 2.x / HFS compatibility
-        let fileBitmap: FileBitmap = [
-            .attributes,
-            .finderInfo,
-            .dataForkLength,
-            .resourceForkLength,
-            .longName,
-        ]
-
-        let dirBitmap: FileBitmap = [
-            .attributes,
-            .finderInfo,
-            .offspringCount,
-            .longName,
-        ]
-
         let reqCount: UInt16 = 100
         var allItems: [AFPFileInfo] = []
         var currentIndex = startIndex
@@ -486,8 +470,8 @@ public actor AFPClient {
             let cmd = AFPCommandBuilder.enumerate(
                 volumeID: volumeID,
                 directoryID: directoryID,
-                fileBitmap: fileBitmap,
-                directoryBitmap: dirBitmap,
+                fileBitmap: .classicFile,
+                directoryBitmap: .classicDirectory,
                 reqCount: reqCount,
                 startIndex: currentIndex,
                 path: ""
@@ -495,7 +479,7 @@ public actor AFPClient {
 
             do {
                 let response = try await transport.sendAFPCommand(cmd)
-                let items = try parseEnumerateResponse(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
+                let items = try parseEnumerateResponse(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
 
                 // No more items - we're done
                 if items.isEmpty {
@@ -525,33 +509,16 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws -> AFPFileInfo {
-        // Use bitmap with useful fields for AFP 2.x / HFS compatibility
-        let fileBitmap: FileBitmap = [
-            .attributes,
-            .finderInfo,
-            .longName,
-            .nodeID,
-            .dataForkLength,
-            .resourceForkLength,
-        ]
-        let dirBitmap: FileBitmap = [
-            .attributes,
-            .finderInfo,
-            .longName,
-            .nodeID,
-            .offspringCount,
-        ]
-
         let cmd = AFPCommandBuilder.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
-            fileBitmap: fileBitmap,
-            directoryBitmap: dirBitmap,
+            fileBitmap: .classicFile,
+            directoryBitmap: .classicDirectory,
             path: path
         )
 
         let response = try await transport.sendAFPCommand(cmd)
-        return try parseFileDirParams(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
+        return try parseFileDirParams(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
     }
 
     /// Set file or directory parameters (e.g., FinderInfo)

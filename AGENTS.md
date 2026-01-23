@@ -1,5 +1,74 @@
 # Documentation Index for ClassicShare
 
+## Critical Workflow Rules
+
+### Log File Analysis - ALWAYS Use Subagent
+**IMPORTANT**: When analyzing log files (*.log, debug output, packet captures, etc.):
+1. **NEVER** read large log files directly into the primary context
+2. **ALWAYS** spawn a Task agent (subagent_type: "general-purpose") to analyze log files
+3. The subagent should extract only the relevant findings (errors, patterns, specific lines)
+4. Return a concise summary to the primary context
+
+Example prompt for the subagent:
+```
+Analyze the log file at /path/to/file.log. Look for:
+- Errors or failures
+- [specific pattern you're investigating]
+Return only the relevant lines and a brief summary of findings.
+```
+
+This preserves the primary context window for actual development work.
+
+### Protocol Implementation - ALWAYS Consult Documentation First
+**IMPORTANT**: When implementing or debugging protocol features (AFP, ASP, ATP, SMB, NTLM, etc.):
+1. **NEVER** guess how a protocol works based on general knowledge
+2. **ALWAYS** read the relevant spec in `Documentation/` before writing code
+3. These protocols have subtle, non-obvious requirements that will cause bugs if guessed
+4. **ALWAYS** spawn a Task agent (subagent_type: "general-purpose") to research documentation
+   - The spec files are large and will bloat the primary context
+   - Have the subagent find and summarize the relevant sections
+   - Return only the specific details needed for implementation
+
+Quick reference for which spec to consult:
+- **AFP commands/responses**: `Documentation/AppleTalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt` or `AppleTalk_Filing_Protocol_Version_2.1.txt`
+- **ASP session/write flow**: `Inside_AppleTalk_..._Chapter11_AppleTalk_Session_Protocol.txt`
+- **ATP transactions**: `Inside_AppleTalk_..._Chapter09_AppleTalk_Transaction_Protocol.txt`
+- **SMB2/3 messages**: `Documentation/[MS-SMB2]-250728.txt`
+- **NTLM auth**: `Documentation/[MS-NLMP].txt`
+- **DCE/RPC**: `Documentation/[MS-RPCE].txt`
+
+Example prompt for documentation research:
+```
+Read Documentation/[MS-SMB2]-250728.txt and find the specification for FSCTL_PIPE_TRANSACT.
+Return: the FSCTL code value, input/output buffer formats, and any error conditions.
+```
+
+### Verify Your Work - ALWAYS Test After Changes
+**IMPORTANT**: After implementing or fixing protocol code, ALWAYS verify it works:
+1. **Build first**: `swift build` - fix any compilation errors
+2. **Run the appropriate test command** from the "Testing with csafp" section below
+3. **Redirect output to a file** and check exit status (see testing section for patterns)
+4. **Use a subagent to analyze test output** if debugging is needed
+
+Don't assume code works just because it compiles. These protocols have complex interactions that only manifest at runtime. Common verification commands:
+
+```bash
+# Build
+swift build
+
+# Quick EtherTalk connection test
+.build/debug/csafp afp connect --transport ethertalk --host 65280.226.251 \
+  --interface vmenet1 --user Eric --pass password --command "ls" \
+  > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
+
+# Check for errors in output
+grep -i "error\|fail\|timeout" /tmp/test.log
+```
+
+If tests fail, use a subagent to analyze the log file rather than reading it directly.
+
+---
+
 ## Build Requirements
 
 - **Swift 6.2+** required (uses `swift-binary-parsing` which requires Swift 6.2)

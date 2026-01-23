@@ -236,6 +236,11 @@ public final class SMB2Encoder {
         writeUInt16(response.reserved)
     }
 
+    public func encodeLockResponse(_ response: SMB2LockResponse) {
+        writeUInt16(SMB2LockResponse.structureSize)
+        writeUInt16(response.reserved)
+    }
+
     public func encodeEchoResponse(_ response: SMB2EchoResponse) {
         writeUInt16(SMB2EchoResponse.structureSize)
         writeUInt16(response.reserved)
@@ -522,6 +527,10 @@ public final class SMB2Encoder {
     // MARK: - Directory Entry Encoding
 
     /// Encode a FILE_ID_BOTH_DIR_INFORMATION entry for directory listing
+    /// When aaplEnabled is true, fields are repurposed per AAPL extension:
+    /// - eaSize -> maxAccess (effective permissions)
+    /// - shortName -> resourceForkSize (8) + finderInfo (8) + reserved (8)
+    /// - reserved2 -> unixMode
     public func encodeFileBothDirInfo(
         nextEntryOffset: UInt32,
         fileIndex: UInt32,
@@ -534,7 +543,12 @@ public final class SMB2Encoder {
         fileAttributes: UInt32,
         eaSize: UInt32,
         fileId: UInt64,
-        fileName: String
+        fileName: String,
+        aaplEnabled: Bool = false,
+        resourceForkSize: UInt64 = 0,
+        finderInfo: Data? = nil,
+        unixMode: UInt16 = 0,
+        maxAccess: UInt32 = 0x001F01FF
     ) {
         let nameData = fileName.data(using: .utf16LittleEndian) ?? Data()
 
@@ -548,12 +562,114 @@ public final class SMB2Encoder {
         writeUInt64(allocationSize)
         writeUInt32(fileAttributes)
         writeUInt32(UInt32(nameData.count))  // FileNameLength
-        writeUInt32(eaSize)
-        writeUInt8(0)  // ShortNameLength
-        writeUInt8(0)  // Reserved
-        writeZeros(24)  // ShortName (24 bytes)
-        writeUInt16(0)  // Reserved
+
+        if aaplEnabled {
+            // AAPL extension: repurpose fields for inline metadata
+            // eaSize -> maxAccess (effective permissions)
+            writeUInt32(maxAccess)
+
+            // shortNameLength = 0 (no DOS 8.3 name)
+            writeUInt8(0)
+            // reserved1 (1 byte)
+            writeUInt8(0)
+
+            // shortName field (24 bytes) repurposed:
+            // bytes 0-7: resource fork size
+            writeUInt64(resourceForkSize)
+
+            // bytes 8-15: compressed FinderInfo (first 8 bytes)
+            if let fi = finderInfo, fi.count >= 8 {
+                writeData(fi.prefix(8))
+            } else {
+                writeZeros(8)
+            }
+
+            // bytes 16-23: extended data (unused, set to 0)
+            writeZeros(8)
+
+            // reserved2 repurposed as unixMode
+            writeUInt16(unixMode)
+        } else {
+            // Standard encoding
+            writeUInt32(eaSize)
+            writeUInt8(0)  // ShortNameLength
+            writeUInt8(0)  // Reserved
+            writeZeros(24)  // ShortName (24 bytes)
+            writeUInt16(0)  // Reserved
+        }
+
         writeUInt64(fileId)
         writeData(nameData)
+    }
+
+    // MARK: - CREATE Context Encoding
+
+    /// Encode a CREATE context for response
+    public func encodeCreateContext(_ context: SMB2CreateContext) {
+        // Context header layout:
+        // Next (4) + NameOffset (2) + NameLength (2) + Reserved (2) + DataOffset (2) + DataLength (4) = 16 bytes
+        let headerSize = 16
+        let nameData = context.name.data(using: .utf16LittleEndian) ?? Data()
+
+        // Name starts right after header
+        let nameOffset: UInt16 = UInt16(headerSize)
+        let namePadding = (4 - (nameData.count % 4)) % 4  // Align data to 4-byte boundary
+
+        // Data starts after header + name + padding
+        let dataOffset: UInt16 = nameData.isEmpty ? 0 : UInt16(headerSize + nameData.count + namePadding)
+
+        writeUInt32(context.next)
+        writeUInt16(nameOffset)
+        writeUInt16(UInt16(nameData.count))
+        writeUInt16(0)  // Reserved
+        writeUInt16(context.data.isEmpty ? 0 : dataOffset)
+        writeUInt32(UInt32(context.data.count))
+
+        // Write name
+        writeData(nameData)
+
+        // Pad to 4-byte alignment before data
+        if !context.data.isEmpty && namePadding > 0 {
+            writeZeros(namePadding)
+        }
+
+        // Write data
+        writeData(context.data)
+
+        // Pad to 8-byte alignment for next context
+        pad(to: 8)
+    }
+
+    /// Encode AAPL Server Query Response
+    public func encodeAAPLServerQueryResponse(_ response: AAPLServerQueryResponse) -> Data {
+        let encoder = SMB2Encoder()
+
+        // Command (4 bytes)
+        encoder.writeUInt32(response.command)
+        // Reserved (4 bytes)
+        encoder.writeUInt32(response.reserved)
+        // Reply bitmap (8 bytes)
+        encoder.writeUInt64(response.replyBitmap.rawValue)
+
+        // Server capabilities (if requested)
+        if response.replyBitmap.contains(.serverCaps), let caps = response.serverCapabilities {
+            encoder.writeUInt64(caps.rawValue)
+        }
+
+        // Volume capabilities (if requested)
+        if response.replyBitmap.contains(.volumeCaps), let caps = response.volumeCapabilities {
+            encoder.writeUInt64(caps.rawValue)
+        }
+
+        // Model info (if requested)
+        if response.replyBitmap.contains(.modelInfo), let model = response.modelString {
+            let modelData = model.data(using: .utf16LittleEndian) ?? Data()
+            // Model info format: pad (4 bytes) + length (4 bytes) + string data
+            encoder.writeUInt32(0)  // Padding
+            encoder.writeUInt32(UInt32(modelData.count))
+            encoder.writeData(modelData)
+        }
+
+        return encoder.finish()
     }
 }
