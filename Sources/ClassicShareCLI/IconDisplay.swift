@@ -363,32 +363,17 @@ enum IconDisplay {
             return
         }
 
-        // Determine icon type preference (highest color depth first)
-        // 8-bit icons use palette index 255 for transparency
-        // 4-bit icons have no transparency (fully opaque)
-        // 1-bit icons have their own mask
-        let iconTypes: [Utilities.FourCharCode]
-        if useLargeIcons {
-            // Large icons: prefer 32x32, highest color first
-            iconTypes = [
-                Utilities.FourCharCode("icl8"),  // 32x32 8-bit color
-                Utilities.FourCharCode("icl4"),  // 32x32 4-bit color
-                Utilities.FourCharCode("ICN#"),  // 32x32 1-bit with mask
-                Utilities.FourCharCode("ics8"),  // 16x16 8-bit (fallback, scaled up)
-                Utilities.FourCharCode("ics4"),  // 16x16 4-bit (fallback)
-                Utilities.FourCharCode("ics#"),  // 16x16 1-bit (fallback)
-            ]
-        } else {
-            // Small icons: prefer 16x16, highest color first
-            iconTypes = [
-                Utilities.FourCharCode("ics8"),  // 16x16 8-bit color
-                Utilities.FourCharCode("ics4"),  // 16x16 4-bit color
-                Utilities.FourCharCode("ics#"),  // 16x16 1-bit with mask
-                Utilities.FourCharCode("icl8"),  // 32x32 8-bit (fallback, scaled down)
-                Utilities.FourCharCode("icl4"),  // 32x32 4-bit (fallback)
-                Utilities.FourCharCode("ICN#"),  // 32x32 1-bit (fallback)
-            ]
-        }
+        // Icon type preference: always prefer larger icons (32x32) with highest color depth
+        // Larger icons have more detail and scale down better than small icons scale up
+        // Color depth priority: 8-bit → 4-bit → 1-bit
+        let iconTypes: [Utilities.FourCharCode] = [
+            Utilities.FourCharCode("icl8"),  // 32x32 8-bit color (best)
+            Utilities.FourCharCode("icl4"),  // 32x32 4-bit color
+            Utilities.FourCharCode("ICN#"),  // 32x32 1-bit with mask
+            Utilities.FourCharCode("ics8"),  // 16x16 8-bit color (fallback)
+            Utilities.FourCharCode("ics4"),  // 16x16 4-bit color
+            Utilities.FourCharCode("ics#"),  // 16x16 1-bit with mask
+        ]
 
         // Spawn all icon fetches - ASPClient serializes commands internally for AppleTalk
         await withTaskGroup(of: (Int, String?).self) { group in
