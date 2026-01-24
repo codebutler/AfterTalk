@@ -29,9 +29,9 @@ actor ATPClient {
         timeoutSeconds: Double = 10.0  // Kept for API compatibility, internally uses retry logic
     ) async throws -> ATPResponse {
         // Retry with shorter timeouts instead of single long timeout
-        // Real AppleTalk uses 100-500ms with retries; we use 500ms base
+        // Use 1s base timeout - Classic Mac should respond quickly to single requests
         let maxRetries = 3
-        let baseTimeout: Double = 0.5
+        let baseTimeout: Double = 1.0
 
         // Use single transaction ID for all retries (XO semantics ensure idempotency)
         let transactionID = nextTransaction()
@@ -54,7 +54,7 @@ actor ATPClient {
                 payload: packet
             )
 
-            // Increasing timeouts: 0.5s, 1.0s, 1.5s
+            // Increasing timeouts: 1s, 2s, 3s
             let timeout = baseTimeout * Double(attempt + 1)
             if let response = await dispatcher.waitForResponse(
                 transactionID: transactionID,

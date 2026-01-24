@@ -130,9 +130,6 @@ public enum AppleDouble {
         print("  Total size: \(totalSize)")
         #endif
 
-        // Always log header hex for debugging icon issues
-        print("AppleDouble: building header, finderInfo=\(paddedFinderInfo.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " "))")
-
         // Build the file
         var data = Data()
 

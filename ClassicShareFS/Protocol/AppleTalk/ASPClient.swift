@@ -22,6 +22,10 @@ actor ASPClient {
     private var sessionID: UInt8 = 0
     private var sequenceNumber: UInt16 = 0
 
+    // Command serialization: ASP processes one command at a time
+    private var commandInFlight = false
+    private var commandQueue: [CheckedContinuation<Void, Never>] = []
+
     init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
         self.dispatcher = dispatcher
         self.serverSLS = serverSLS
@@ -82,6 +86,11 @@ actor ASPClient {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
+
+        // Serialize commands - ASP processes one at a time
+        await acquireCommandSlot()
+        defer { releaseCommandSlot() }
+
         let seq = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
         logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
@@ -100,6 +109,11 @@ actor ASPClient {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
+
+        // Serialize commands - ASP processes one at a time
+        await acquireCommandSlot()
+        defer { releaseCommandSlot() }
+
         let seq = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
 
@@ -125,6 +139,11 @@ actor ASPClient {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
+
+        // Serialize commands - ASP processes one at a time
+        await acquireCommandSlot()
+        defer { releaseCommandSlot() }
+
         let sequence = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: sequence)
 
@@ -164,6 +183,11 @@ actor ASPClient {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
+
+        // Serialize commands - ASP processes one at a time
+        await acquireCommandSlot()
+        defer { releaseCommandSlot() }
+
         let sequence = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
 
@@ -200,6 +224,11 @@ actor ASPClient {
         guard let serverSSS else {
             throw AFPError.protocolError("ASP session not open")
         }
+
+        // Serialize commands - ASP processes one at a time
+        await acquireCommandSlot()
+        defer { releaseCommandSlot() }
+
         let sequence = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
         let requestPayload = buildWritePayload(commandBlock: commandBlock)
@@ -243,6 +272,29 @@ actor ASPClient {
             sequenceNumber = 1
         }
         return current
+    }
+
+    // MARK: - Command Serialization
+
+    /// Wait for exclusive access to send a command.
+    /// ASP processes commands sequentially - only one can be in-flight at a time.
+    private func acquireCommandSlot() async {
+        if commandInFlight {
+            await withCheckedContinuation { continuation in
+                commandQueue.append(continuation)
+            }
+        }
+        commandInFlight = true
+    }
+
+    /// Release the command slot, allowing the next queued command to proceed.
+    private func releaseCommandSlot() {
+        if let next = commandQueue.first {
+            commandQueue.removeFirst()
+            next.resume()
+        } else {
+            commandInFlight = false
+        }
     }
 }
 

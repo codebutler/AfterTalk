@@ -381,7 +381,6 @@ public actor AFPBackend: SMBBackend {
             // Check cache first
             if let cached = appleDoubleCache[basePath],
                Date().timeIntervalSince(cached.timestamp) < appleDoubleCacheMaxAge {
-                logger.info("AppleDouble cache HIT: '\(basePath)' (offset=\(offset), len=\(length), cached=\(cached.data.count))")
                 let start = min(Int(offset), cached.data.count)
                 let end = min(start + Int(length), cached.data.count)
                 return cached.data.subdata(in: start..<end)
