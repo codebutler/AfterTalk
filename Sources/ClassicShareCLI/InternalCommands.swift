@@ -33,23 +33,16 @@ enum InternalCommands {
 
     /// Icon display size
     enum IconSize: String, ExpressibleByArgument, CaseIterable {
-        case small   // 2x1 cells (default when --icon is specified)
+        case small   // 2x1 cells (default)
         case large   // 2x2 cells with row spacing
     }
 
     struct Ls: ParsableCommand {
         static let configuration = CommandConfiguration(commandName: "ls", abstract: "List directory contents")
         @Argument(help: "Path to list") var path: String?
-        @Flag(name: .long, help: "Display file icons (small size)") var icon = false
-        @Option(name: .long, help: "Icon size: small (2x1) or large (2x2)") var iconSize: IconSize?
 
-        /// Resolved icon size (--icon-size takes precedence over --icon flag)
-        var resolvedIconSize: IconSize? {
-            if let size = iconSize {
-                return size
-            }
-            return icon ? .small : nil
-        }
+        /// Icon size - small icons shown by default
+        var iconSize: IconSize { .small }
     }
 
     struct Cd: ParsableCommand {

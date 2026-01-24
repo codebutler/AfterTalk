@@ -22,7 +22,7 @@ enum CLICommands {
         let icon: String  // Icon string (Kitty escape sequence or Nerd Font character)
     }
 
-    static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize? = nil) async throws {
+    static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize = .small) async throws {
         let items = try await state.listDirectory(path: path)
 
         if items.isEmpty {
@@ -38,11 +38,10 @@ enum CLICommands {
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
 
-        let showIcons = iconSize != nil
         let useLargeIcons = iconSize == .large
 
-        // Check Kitty support once (only for custom icons from resource forks)
-        let kittySupported = showIcons && KittyGraphics.isSupported()
+        // Check Kitty support once (for custom icons from resource forks)
+        let kittySupported = KittyGraphics.isSupported()
 
         // First pass: calculate column widths and collect items
         var maxSizeWidth = 4  // minimum for "Size" header
@@ -76,15 +75,12 @@ enum CLICommands {
             let createdStr = item.creationDate.map { formatDateCompact($0) } ?? "-"
             let modifiedStr = item.modificationDate.map { formatDateCompact($0) } ?? "-"
 
-            // Get icon if requested (Nerd Font fallback)
-            var iconStr = ""
-            if showIcons {
-                iconStr = getIconForItem(
-                    item,
-                    state: state,
-                    kittySupported: kittySupported
-                )
-            }
+            // Get icon (Nerd Font fallback)
+            let iconStr = getIconForItem(
+                item,
+                state: state,
+                kittySupported: kittySupported
+            )
 
             maxSizeWidth = max(maxSizeWidth, sizeStr.count)
             formattedItems.append(FormattedItem(
@@ -98,9 +94,9 @@ enum CLICommands {
             ))
         }
 
-        // Fetch custom icons for files that have them (in parallel)
+        // Fetch custom icons for files/folders that have them (in parallel)
         // Only attempt Kitty graphics if terminal supports it
-        if showIcons && kittySupported {
+        if kittySupported {
             await fetchCustomIcons(
                 items: sorted,
                 formattedItems: &formattedItems,
@@ -109,11 +105,10 @@ enum CLICommands {
             )
         }
 
-
         // Print header with dynamic size column width
-        // Icon column (before Name): small = 4 chars (2 icon + 2 space), large = 6 chars (4 icon + 2 space)
-        let iconColWidth = useLargeIcons ? 6 : 4
-        let iconHeader = showIcons ? String(repeating: " ", count: iconColWidth) : ""
+        // Icon column (before Name): small = 3 chars (2 icon + 1 space), large = 5 chars (4 icon + 1 space)
+        let iconColWidth = useLargeIcons ? 5 : 3
+        let iconHeader = String(repeating: " ", count: iconColWidth)
         let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
         let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
         print("Type     Creator  \(sizeHeader)  Created           Modified          \(iconHeader)Name")
@@ -125,17 +120,13 @@ enum CLICommands {
             // Nerd Font icons are ~1-2 cols
             // Add spaces to reach iconColWidth
             let iconPart: String
-            if showIcons {
-                if item.icon.hasPrefix("\u{1b}_G") {
-                    // Kitty graphics - add spaces to reach column width
-                    iconPart = "\(item.icon)  "
-                } else {
-                    // Nerd Font icon - pad to column width (icon + spaces)
-                    let padding = String(repeating: " ", count: iconColWidth - 1)
-                    iconPart = "\(item.icon)\(padding)"
-                }
+            if item.icon.hasPrefix("\u{1b}_G") {
+                // Kitty graphics - add single space after
+                iconPart = "\(item.icon) "
             } else {
-                iconPart = ""
+                // Nerd Font icon - pad to column width (icon + spaces)
+                let padding = String(repeating: " ", count: iconColWidth - 1)
+                iconPart = "\(item.icon)\(padding)"
             }
             let typePad = item.type.padding(toLength: 8, withPad: " ", startingAt: 0)
             let creatorPad = item.creator.padding(toLength: 8, withPad: " ", startingAt: 0)
