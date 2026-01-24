@@ -311,6 +311,71 @@ public final class SMB2Encoder {
         writeData(response.errorData)
     }
 
+    /// Encode OPLOCK_BREAK response (acknowledgment from server)
+    /// MS-SMB2 Section 2.2.24.1
+    public func encodeOplockBreakResponse(_ response: SMB2OplockBreak) {
+        writeUInt16(SMB2OplockBreak.structureSize)  // 24
+        writeUInt8(response.oplockLevel)
+        writeUInt8(response.reserved)               // Reserved (1 byte)
+        writeUInt32(response.reserved2)             // Reserved2 (4 bytes)
+        writeUInt16(0)                              // Reserved2 continued (2 bytes)
+        writeFileId(response.fileId)
+    }
+
+    /// Encode OPLOCK_BREAK notification (server to client)
+    /// MS-SMB2 Section 2.2.23.1
+    /// Note: This uses the same format as the response but is sent unsolicited by the server
+    public func encodeOplockBreakNotification(_ notification: SMB2OplockBreak) {
+        // Same encoding as response
+        encodeOplockBreakResponse(notification)
+    }
+
+    public func encodeChangeNotifyResponse(_ response: SMB2ChangeNotifyResponse) {
+        writeUInt16(SMB2ChangeNotifyResponse.structureSize)  // 9
+
+        // Output buffer offset is relative to start of SMB2 header
+        let outputBufferOffset = UInt16(SMB2_HEADER_SIZE + 8)
+        writeUInt16(outputBufferOffset)
+        writeUInt32(response.outputBufferLength)
+
+        // Output buffer (array of FILE_NOTIFY_INFORMATION structures)
+        writeData(response.outputBuffer)
+    }
+
+    /// Encode an array of FileNotifyInformation structures
+    /// Returns the serialized data for use in a CHANGE_NOTIFY response buffer
+    public func encodeFileNotifyInformationArray(_ notifications: [FileNotifyInformation]) -> Data {
+        let encoder = SMB2Encoder()
+
+        for (index, notification) in notifications.enumerated() {
+            let entryStart = encoder.count
+            let nameData = notification.fileName.data(using: .utf16LittleEndian) ?? Data()
+
+            // NextEntryOffset (4 bytes) - 0 for last entry, will patch for non-last entries
+            encoder.writeUInt32(0)  // Placeholder
+
+            // Action (4 bytes)
+            encoder.writeUInt32(notification.action.rawValue)
+
+            // FileNameLength (4 bytes)
+            encoder.writeUInt32(UInt32(nameData.count))
+
+            // FileName (variable)
+            encoder.writeData(nameData)
+
+            // Pad to 4-byte alignment for next entry (except last)
+            if index < notifications.count - 1 {
+                encoder.pad(to: 4)
+
+                // Update the NextEntryOffset now that we know the aligned size
+                let nextOffset = encoder.count - entryStart
+                encoder.patchUInt32(at: entryStart, value: UInt32(nextOffset))
+            }
+        }
+
+        return encoder.finish()
+    }
+
     // MARK: - File Info Encoding
 
     /// Encode FILE_BASIC_INFORMATION

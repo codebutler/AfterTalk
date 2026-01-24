@@ -183,6 +183,10 @@ public actor AFPBackend: SMBBackend {
 
     // AppleDouble caching now handled by appleDoubleHelper
 
+    // Buffer for AppleDouble writes - accumulates data until we have enough to parse
+    // Key: normalized path, Value: accumulated data
+    private var appleDoubleWriteBuffer: [String: Data] = [:]
+
     // Cache open AFP fork references to avoid repeated open/close cycles
     // Key: file path, Value: (forkRef, volumeID, dirID, filename, timestamp)
     private var openForkCache: [String: (forkRef: UInt16, volumeID: UInt16, dirID: UInt32, filename: String, timestamp: Date)] = [:]
@@ -322,28 +326,39 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        // Handle AppleDouble paths - open operations are allowed (for reads) but create is blocked
+        // Handle AppleDouble paths - open and create operations are allowed
         if ClassicMacPath.isAppleDouble(normalizedPath) {
-            // For open disposition, check if base file exists and return synthesized info
-            if disposition == .open {
-                let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
-                let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
+            let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
+            let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
+            let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
 
-                // Use cached AppleDouble info if available
+            // Check if base file exists
+            var baseFileExists = false
+            var baseFileInfo: AFPFileInfo?
+            do {
+                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
+                baseFileInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                baseFileExists = true
+            } catch {
+                baseFileExists = false
+            }
+
+            switch disposition {
+            case .open:
+                // Open existing AppleDouble - base file must exist
+                guard baseFileExists else {
+                    throw NTStatus.objectNameNotFound
+                }
+                // Use AppleDoubleHelper cache for file info
                 do {
-                    let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
                     let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-
-                    // Use AppleDoubleHelper cache for file info
                     guard let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
                         volumeID: volumeID,
                         directoryID: dirID,
                         filename: filename
                     ) else {
-                        // File has no metadata - AppleDouble doesn't exist
                         throw NTStatus.objectNameNotFound
                     }
-
                     return SMBFileInfoResponse(
                         fileName: appleDoubleFilename,
                         isDirectory: false,
@@ -356,11 +371,31 @@ public actor AFPBackend: SMBBackend {
                 } catch {
                     throw NTStatus.objectNameNotFound
                 }
+
+            case .create, .openIf, .overwrite, .overwriteIf, .supersede:
+                // For write operations, base file must exist (we write metadata TO the base file)
+                guard baseFileExists, let info = baseFileInfo else {
+                    throw NTStatus.objectNameNotFound
+                }
+
+                // Clear any existing write buffer for this path
+                appleDoubleWriteBuffer.removeValue(forKey: normalizedPath)
+
+                // Return synthesized info for the AppleDouble file
+                // Calculate expected size (will be updated during writes)
+                let currentSize = AppleDouble.calculatedSize(
+                    finderInfoLength: 32,
+                    resourceForkLength: Int64(info.resourceForkLength)
+                )
+
+                return SMBFileInfoResponse(
+                    fileName: appleDoubleFilename,
+                    isDirectory: false,
+                    size: UInt64(currentSize),
+                    createdAt: info.creationDate ?? Self.epochDate,
+                    modifiedAt: info.modificationDate ?? Self.epochDate
+                )
             }
-            // TODO: Support AppleDouble writes to enable copying Classic Mac files with resource forks.
-            // Would need to parse the AppleDouble data and write FinderInfo via setFileDirParams()
-            // and resource fork via openFork(resourceFork: true) + write().
-            throw NTStatus.accessDenied
         }
 
         // Special case: root directory always exists
@@ -464,9 +499,24 @@ public actor AFPBackend: SMBBackend {
         path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
+        let normalizedPath = smbPath.cacheKey
+
+        // Flush any pending AppleDouble writes
+        if ClassicMacPath.isAppleDouble(normalizedPath) {
+            if let buffer = appleDoubleWriteBuffer.removeValue(forKey: normalizedPath) {
+                // Try to commit any remaining buffered data
+                if let parsed = AppleDouble.parse(buffer) {
+                    try await commitAppleDouble(
+                        normalizedPath: normalizedPath,
+                        parsed: parsed
+                    )
+                    logger.debug("Flushed AppleDouble write buffer on close for '\(normalizedPath)'")
+                }
+            }
+        }
+
         // AFP doesn't have an explicit close for files opened via getFileDirParams
         // Forks are closed after each read/write operation
-        // Nothing to clean up
     }
 
     public func read(
@@ -589,11 +639,15 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        // TODO: Support AppleDouble writes to enable copying Classic Mac files with resource forks.
-        // Would need to parse the AppleDouble data and write FinderInfo via setFileDirParams()
-        // and resource fork via openFork(resourceFork: true) + write().
+        // Handle AppleDouble writes - buffer data and write to base file's metadata/resource fork
         if ClassicMacPath.isAppleDouble(normalizedPath) {
-            throw NTStatus.accessDenied
+            return try await writeAppleDouble(
+                path: smbPath,
+                normalizedPath: normalizedPath,
+                offset: offset,
+                data: data,
+                tree: tree
+            )
         }
 
         let (volumeID, dirID, filename) = try await resolvePath(smbPath)
@@ -640,6 +694,113 @@ public actor AFPBackend: SMBBackend {
         directoryCache.invalidate(path: normalizedPath)
 
         return totalWritten
+    }
+
+    /// Write AppleDouble data to base file's FinderInfo and resource fork
+    /// Buffers incoming data and commits when we have a complete AppleDouble structure
+    private func writeAppleDouble(
+        path smbPath: SMBPath,
+        normalizedPath: String,
+        offset: UInt64,
+        data: Data,
+        tree: SMBTreeConnection
+    ) async throws -> UInt32 {
+        // Get or create buffer for this path
+        var buffer = appleDoubleWriteBuffer[normalizedPath] ?? Data()
+
+        // Handle writes at different offsets
+        // Extend buffer if needed
+        let requiredSize = Int(offset) + data.count
+        if buffer.count < requiredSize {
+            buffer.append(Data(count: requiredSize - buffer.count))
+        }
+
+        // Write data at offset
+        let startIndex = buffer.startIndex + Int(offset)
+        let endIndex = startIndex + data.count
+        buffer.replaceSubrange(startIndex..<endIndex, with: data)
+
+        appleDoubleWriteBuffer[normalizedPath] = buffer
+
+        // Try to parse and commit if we have enough data
+        // AppleDouble minimum header is 26 bytes (magic + version + filler + numEntries)
+        if buffer.count >= 26 {
+            // Check if we have a valid AppleDouble header
+            if let parsed = AppleDouble.parse(buffer) {
+                // We have a complete AppleDouble - commit to AFP
+                try await commitAppleDouble(
+                    normalizedPath: normalizedPath,
+                    parsed: parsed
+                )
+            }
+        }
+
+        return UInt32(data.count)
+    }
+
+    /// Commit parsed AppleDouble data to the base file's AFP metadata and resource fork
+    private func commitAppleDouble(
+        normalizedPath: String,
+        parsed: AppleDouble.ParsedData
+    ) async throws {
+        let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
+        let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
+        let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
+
+        // Write FinderInfo if present (32 bytes)
+        if let finderInfoData = parsed.finderInfo, finderInfoData.count >= 32 {
+            let finderInfo = FinderInfo(data: finderInfoData.prefix(32))
+            try await client.setFileDirParams(
+                volumeID: volumeID,
+                directoryID: dirID,
+                path: filename,
+                finderInfo: finderInfo
+            )
+            logger.debug("Wrote FinderInfo from AppleDouble for '\(basePath)'")
+        }
+
+        // Write resource fork if present and non-empty
+        if let resourceFork = parsed.resourceFork, !resourceFork.isEmpty {
+            let forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: dirID,
+                path: filename,
+                resourceFork: true,
+                accessMode: .write
+            )
+
+            defer {
+                Task {
+                    try? await client.flushFork(forkRef)
+                    try? await client.closeFork(forkRef)
+                }
+            }
+
+            // Write resource fork in chunks
+            var currentOffset: UInt64 = 0
+            let chunkSize = AFPConstants.writeChunkSize
+            var remainingData = resourceFork
+
+            while !remainingData.isEmpty {
+                let writeSize = min(chunkSize, remainingData.count)
+                let chunk = remainingData.prefix(writeSize)
+
+                _ = try await client.write(
+                    forkRefNum: forkRef,
+                    offset: Int32(truncatingIfNeeded: currentOffset),
+                    data: Data(chunk)
+                )
+
+                currentOffset += UInt64(writeSize)
+                remainingData = remainingData.dropFirst(writeSize)
+            }
+
+            logger.debug("Wrote \(resourceFork.count) bytes to resource fork from AppleDouble for '\(basePath)'")
+        }
+
+        // Invalidate caches for the base file since its metadata changed
+        await appleDoubleHelper.invalidateCache(path: basePath)
+        directoryCache.invalidate(path: basePath)
     }
 
     public func getFileInfo(

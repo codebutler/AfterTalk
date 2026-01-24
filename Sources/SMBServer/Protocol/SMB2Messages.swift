@@ -414,6 +414,50 @@ public struct SMB2FlushResponse: Sendable {
 
 // MARK: - LOCK
 
+/// SMB2 LOCK_ELEMENT structure (Section 2.2.26.1)
+/// Represents a single byte-range lock
+public struct SMB2LockElement: Sendable {
+    /// Starting offset of the lock range
+    public var offset: UInt64
+
+    /// Length of the lock range
+    public var length: UInt64
+
+    /// Lock flags
+    public var flags: SMB2LockFlags
+
+    /// Reserved (must be 0)
+    public var reserved: UInt32
+
+    public init(offset: UInt64 = 0, length: UInt64 = 0, flags: SMB2LockFlags = [], reserved: UInt32 = 0) {
+        self.offset = offset
+        self.length = length
+        self.flags = flags
+        self.reserved = reserved
+    }
+}
+
+/// SMB2 Lock Flags (Section 2.2.26.1)
+public struct SMB2LockFlags: OptionSet, Sendable {
+    public let rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    /// Shared (read) lock - multiple clients can hold shared locks
+    public static let sharedLock = SMB2LockFlags(rawValue: 0x00000001)
+
+    /// Exclusive (write) lock - only one client can hold
+    public static let exclusiveLock = SMB2LockFlags(rawValue: 0x00000002)
+
+    /// Unlock a previously held lock
+    public static let unlock = SMB2LockFlags(rawValue: 0x00000004)
+
+    /// Fail immediately if lock cannot be granted (don't wait)
+    public static let failImmediately = SMB2LockFlags(rawValue: 0x00000010)
+}
+
 /// SMB2 LOCK Request (Section 2.2.26)
 public struct SMB2LockRequest: Sendable {
     public static let structureSize: UInt16 = 48
@@ -421,12 +465,15 @@ public struct SMB2LockRequest: Sendable {
     public var lockCount: UInt16
     public var lockSequence: UInt32  // LockSequenceIndex (4 bits) + LockSequenceNumber (28 bits)
     public var fileId: SMB2FileId
-    // locks array follows but we don't need to parse it for stub implementation
 
-    public init(lockCount: UInt16 = 0, lockSequence: UInt32 = 0, fileId: SMB2FileId = SMB2FileId()) {
+    /// Array of lock elements
+    public var locks: [SMB2LockElement]
+
+    public init(lockCount: UInt16 = 0, lockSequence: UInt32 = 0, fileId: SMB2FileId = SMB2FileId(), locks: [SMB2LockElement] = []) {
         self.lockCount = lockCount
         self.lockSequence = lockSequence
         self.fileId = fileId
+        self.locks = locks
     }
 }
 
@@ -450,6 +497,19 @@ public struct SMB2EchoRequest: Sendable {
 
 /// SMB2 ECHO Response (Section 2.2.29)
 public struct SMB2EchoResponse: Sendable {
+    public static let structureSize: UInt16 = 4
+    public var reserved: UInt16 = 0
+
+    public init() {}
+}
+
+// MARK: - CANCEL
+
+/// SMB2 CANCEL Request (Section 2.2.30)
+/// Note: CANCEL has no body beyond the 4-byte structure. The MessageId or AsyncId
+/// in the header identifies the request to cancel. Per MS-SMB2 3.3.5.16, the server
+/// does not send a response to CANCEL requests.
+public struct SMB2CancelRequest: Sendable {
     public static let structureSize: UInt16 = 4
     public var reserved: UInt16 = 0
 
@@ -567,6 +627,50 @@ public struct SMB2SetInfoResponse: Sendable {
     public static let structureSize: UInt16 = 2
 
     public init() {}
+}
+
+// MARK: - OPLOCK_BREAK
+
+/// SMB2 Oplock Levels (MS-SMB2 Section 2.2.14, 2.2.23)
+public enum SMB2OplockLevel: UInt8, Sendable {
+    case none = 0x00        // No oplock
+    case levelII = 0x01     // Shared read cache (Level II)
+    case exclusive = 0x08   // Exclusive cache
+    case batch = 0x09       // Batch oplock
+    case lease = 0xFF       // Lease-based oplock (SMB2.1+)
+}
+
+/// SMB2 OPLOCK_BREAK Notification/Acknowledgment (MS-SMB2 Section 2.2.23)
+/// Structure size is 24 bytes.
+/// Used for both:
+/// 1. Server-to-client notification (server breaks client's oplock)
+/// 2. Client-to-server acknowledgment (client acknowledges the break)
+public struct SMB2OplockBreak: Sendable {
+    public static let structureSize: UInt16 = 24
+
+    /// The new oplock level
+    /// For notification: level to downgrade to
+    /// For acknowledgment: level client is willing to accept
+    public var oplockLevel: UInt8
+
+    /// Reserved (1 byte)
+    public var reserved: UInt8 = 0
+
+    /// Reserved2 (6 bytes total: 4 + 2)
+    public var reserved2: UInt32 = 0
+
+    /// File ID for the file whose oplock is being broken
+    public var fileId: SMB2FileId
+
+    public init(oplockLevel: UInt8 = 0, fileId: SMB2FileId = SMB2FileId()) {
+        self.oplockLevel = oplockLevel
+        self.fileId = fileId
+    }
+
+    public init(oplockLevel: SMB2OplockLevel, fileId: SMB2FileId) {
+        self.oplockLevel = oplockLevel.rawValue
+        self.fileId = fileId
+    }
 }
 
 // MARK: - ERROR Response
@@ -863,5 +967,119 @@ public struct AAPLServerQueryResponse: Sendable {
         self.serverCapabilities = serverCapabilities
         self.volumeCapabilities = volumeCapabilities
         self.modelString = modelString
+    }
+}
+
+// MARK: - CHANGE_NOTIFY
+
+/// SMB2 CHANGE_NOTIFY Request (Section 2.2.35)
+public struct SMB2ChangeNotifyRequest: Sendable {
+    public static let structureSize: UInt16 = 32
+
+    public var flags: SMB2ChangeNotifyFlags
+    public var outputBufferLength: UInt32
+    public var fileId: SMB2FileId
+    public var completionFilter: SMB2CompletionFilter
+    public var reserved: UInt32 = 0
+
+    public init(
+        flags: SMB2ChangeNotifyFlags = [],
+        outputBufferLength: UInt32 = 0,
+        fileId: SMB2FileId = SMB2FileId(),
+        completionFilter: SMB2CompletionFilter = []
+    ) {
+        self.flags = flags
+        self.outputBufferLength = outputBufferLength
+        self.fileId = fileId
+        self.completionFilter = completionFilter
+    }
+}
+
+/// SMB2 CHANGE_NOTIFY Response (Section 2.2.36)
+public struct SMB2ChangeNotifyResponse: Sendable {
+    public static let structureSize: UInt16 = 9
+
+    public var outputBufferOffset: UInt16
+    public var outputBufferLength: UInt32
+    public var outputBuffer: Data  // Array of FILE_NOTIFY_INFORMATION structures
+
+    public init(outputBuffer: Data = Data()) {
+        self.outputBufferOffset = UInt16(SMB2_HEADER_SIZE + 8)
+        self.outputBufferLength = UInt32(outputBuffer.count)
+        self.outputBuffer = outputBuffer
+    }
+}
+
+/// CHANGE_NOTIFY Request Flags (Section 2.2.35)
+public struct SMB2ChangeNotifyFlags: OptionSet, Sendable {
+    public let rawValue: UInt16
+
+    public init(rawValue: UInt16) {
+        self.rawValue = rawValue
+    }
+
+    /// Monitor changes on any file or directory contained beneath the directory specified by FileId
+    public static let watchTree = SMB2ChangeNotifyFlags(rawValue: 0x0001)
+}
+
+/// CHANGE_NOTIFY CompletionFilter values (Section 2.2.35)
+public struct SMB2CompletionFilter: OptionSet, Sendable {
+    public let rawValue: UInt32
+
+    public init(rawValue: UInt32) {
+        self.rawValue = rawValue
+    }
+
+    /// Notify if a file-name changes
+    public static let fileName = SMB2CompletionFilter(rawValue: 0x00000001)
+    /// Notify if a directory name changes
+    public static let dirName = SMB2CompletionFilter(rawValue: 0x00000002)
+    /// Notify if a file's attributes change
+    public static let attributes = SMB2CompletionFilter(rawValue: 0x00000004)
+    /// Notify if a file's size changes
+    public static let size = SMB2CompletionFilter(rawValue: 0x00000008)
+    /// Notify if the last write time of a file changes
+    public static let lastWrite = SMB2CompletionFilter(rawValue: 0x00000010)
+    /// Notify if the last access time of a file changes
+    public static let lastAccess = SMB2CompletionFilter(rawValue: 0x00000020)
+    /// Notify if the creation time of a file changes
+    public static let creation = SMB2CompletionFilter(rawValue: 0x00000040)
+    /// Notify if a file's extended attributes (EAs) change
+    public static let ea = SMB2CompletionFilter(rawValue: 0x00000080)
+    /// Notify of a file's access control list (ACL) settings change
+    public static let security = SMB2CompletionFilter(rawValue: 0x00000100)
+    /// Notify if a named stream is added to a file
+    public static let streamName = SMB2CompletionFilter(rawValue: 0x00000200)
+    /// Notify if the size of a named stream is changed
+    public static let streamSize = SMB2CompletionFilter(rawValue: 0x00000400)
+    /// Notify if a named stream is modified
+    public static let streamWrite = SMB2CompletionFilter(rawValue: 0x00000800)
+}
+
+/// FILE_NOTIFY_INFORMATION Action values (MS-FSCC Section 2.7.1)
+public enum FileNotifyAction: UInt32, Sendable {
+    case added = 0x00000001
+    case removed = 0x00000002
+    case modified = 0x00000003
+    case renamedOldName = 0x00000004
+    case renamedNewName = 0x00000005
+    case addedStream = 0x00000006
+    case removedStream = 0x00000007
+    case modifiedStream = 0x00000008
+    case removedByDelete = 0x00000009
+    case idNotTunnelled = 0x0000000A
+    case tunnelledIdCollision = 0x0000000B
+}
+
+/// FILE_NOTIFY_INFORMATION structure (MS-FSCC Section 2.7.1)
+public struct FileNotifyInformation: Sendable {
+    public var nextEntryOffset: UInt32  // Offset to next entry (0 if last)
+    public var action: FileNotifyAction
+    public var fileName: String         // UTF-16LE encoded filename
+
+    public init(nextEntryOffset: UInt32 = 0, action: FileNotifyAction, fileName: String) {
+        self.nextEntryOffset = nextEntryOffset
+        self.action = action
+        self.fileName = fileName
     }
 }

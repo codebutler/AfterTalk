@@ -459,12 +459,28 @@ public final class SMB2Decoder {
         let lockCount = try readUInt16()
         let lockSequence = try readUInt32()
         let fileId = try readFileId()
-        // Skip the locks array - we don't need to parse it for our stub implementation
+
+        // Parse the locks array (each element is 24 bytes)
+        var locks: [SMB2LockElement] = []
+        locks.reserveCapacity(Int(lockCount))
+        for _ in 0..<lockCount {
+            let lockOffset = try readUInt64()
+            let lockLength = try readUInt64()
+            let flags = SMB2LockFlags(rawValue: try readUInt32())
+            let reserved = try readUInt32()
+            locks.append(SMB2LockElement(
+                offset: lockOffset,
+                length: lockLength,
+                flags: flags,
+                reserved: reserved
+            ))
+        }
 
         var request = SMB2LockRequest()
         request.lockCount = lockCount
         request.lockSequence = lockSequence
         request.fileId = fileId
+        request.locks = locks
         return request
     }
 
@@ -472,6 +488,12 @@ public final class SMB2Decoder {
         let _ = try readUInt16()  // structureSize
         let _ = try readUInt16()  // reserved
         return SMB2EchoRequest()
+    }
+
+    public func decodeCancelRequest() throws -> SMB2CancelRequest {
+        let _ = try readUInt16()  // structureSize
+        let _ = try readUInt16()  // reserved
+        return SMB2CancelRequest()
     }
 
     public func decodeQueryDirectoryRequest() throws -> SMB2QueryDirectoryRequest {
@@ -603,6 +625,37 @@ public final class SMB2Decoder {
         request.flags = flags
         request.inputBuffer = inputBuffer
         return request
+    }
+
+    /// Decode OPLOCK_BREAK acknowledgment from client
+    /// MS-SMB2 Section 2.2.24.1
+    public func decodeOplockBreakAcknowledgment() throws -> SMB2OplockBreak {
+        let _ = try readUInt16()  // structureSize (should be 24)
+        let oplockLevel = try readUInt8()
+        let _ = try readUInt8()   // reserved
+        let _ = try readUInt32()  // reserved2 (first 4 bytes)
+        let _ = try readUInt16()  // reserved2 (last 2 bytes, completing 6 bytes per spec)
+        let fileId = try readFileId()
+
+        return SMB2OplockBreak(oplockLevel: oplockLevel, fileId: fileId)
+    }
+
+    /// Decode CHANGE_NOTIFY request
+    /// MS-SMB2 Section 2.2.35
+    public func decodeChangeNotifyRequest() throws -> SMB2ChangeNotifyRequest {
+        let _ = try readUInt16()  // structureSize (should be 32)
+        let flags = SMB2ChangeNotifyFlags(rawValue: try readUInt16())
+        let outputBufferLength = try readUInt32()
+        let fileId = try readFileId()
+        let completionFilter = SMB2CompletionFilter(rawValue: try readUInt32())
+        let _ = try readUInt32()  // reserved
+
+        return SMB2ChangeNotifyRequest(
+            flags: flags,
+            outputBufferLength: outputBufferLength,
+            fileId: fileId,
+            completionFilter: completionFilter
+        )
     }
 }
 

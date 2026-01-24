@@ -20,11 +20,15 @@ public struct SMBCommandResult: Sendable {
     /// File ID created/used by this command (for related operations in compound requests)
     public let fileId: SMB2FileId?
 
-    public init(header: SMB2Header, body: Data, asyncId: UInt64? = nil, fileId: SMB2FileId? = nil) {
+    /// If true, no response should be sent for this command (e.g., CANCEL per MS-SMB2 3.3.5.16)
+    public let suppressResponse: Bool
+
+    public init(header: SMB2Header, body: Data, asyncId: UInt64? = nil, fileId: SMB2FileId? = nil, suppressResponse: Bool = false) {
         self.header = header
         self.body = body
         self.asyncId = asyncId
         self.fileId = fileId
+        self.suppressResponse = suppressResponse
     }
 }
 
@@ -137,19 +141,27 @@ public actor SMBCommandHandler {
             }
         }
 
+        // Filter out suppressed responses (e.g., CANCEL per MS-SMB2 3.3.5.16)
+        let respondableResults = results.filter { !$0.suppressResponse }
+
+        // If all responses are suppressed, return empty data
+        if respondableResults.isEmpty {
+            return Data()
+        }
+
         // Build compound response if multiple commands
-        if results.count == 1 {
+        if respondableResults.count == 1 {
             // Single command - simple encoding
             let encoder = SMB2Encoder()
-            encoder.encodeHeader(results[0].header)
-            encoder.writeData(results[0].body)
+            encoder.encodeHeader(respondableResults[0].header)
+            encoder.writeData(respondableResults[0].body)
             return encoder.finish()
         }
 
         // Multiple commands - compound response
         // Each response must be 8-byte aligned, and nextCommand must be set
         var responseData = Data()
-        for (index, result) in results.enumerated() {
+        for (index, result) in respondableResults.enumerated() {
             let encoder = SMB2Encoder()
 
             // For compound responses, set nextCommand except for the last response
@@ -157,7 +169,7 @@ public actor SMBCommandHandler {
             let headerSize = 64  // SMB2 header is 64 bytes
             let bodySize = result.body.count
 
-            if index < results.count - 1 {
+            if index < respondableResults.count - 1 {
                 // Calculate next command offset (must be 8-byte aligned)
                 let responseSize = headerSize + bodySize
                 let alignedSize = (responseSize + 7) & ~7
@@ -182,7 +194,7 @@ public actor SMBCommandHandler {
             }
         }
 
-        logger.debug("Compound response: \(results.count) commands, \(responseData.count) bytes")
+        logger.debug("Compound response: \(respondableResults.count) commands, \(responseData.count) bytes")
         return responseData
     }
 
@@ -231,8 +243,7 @@ public actor SMBCommandHandler {
             return try await handleIoctl(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
 
         case .cancel:
-            logger.warning("CANCEL: not implemented")
-            throw NTStatus.notSupported
+            return try await handleCancel(header: header, decoder: decoder, context: context)
 
         case .echo:
             return try await handleEcho(header: header, decoder: decoder, context: context)
@@ -241,8 +252,7 @@ public actor SMBCommandHandler {
             return try await handleQueryDirectory(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
 
         case .changeNotify:
-            logger.warning("CHANGE_NOTIFY: not implemented")
-            throw NTStatus.notSupported
+            return try await handleChangeNotify(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
 
         case .queryInfo:
             return try await handleQueryInfo(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
@@ -251,8 +261,7 @@ public actor SMBCommandHandler {
             return try await handleSetInfo(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
 
         case .oplockBreak:
-            logger.warning("OPLOCK_BREAK: not implemented")
-            throw NTStatus.notSupported
+            return try await handleOplockBreak(header: header, decoder: decoder, context: context)
 
         case .serverToClientNotification:
             logger.warning("SERVER_TO_CLIENT_NOTIFICATION: unexpected")
@@ -878,10 +887,11 @@ public actor SMBCommandHandler {
             let streamSize = streams.first { $0.name == streamName }?.size ?? 0
             let allocationSize = (streamSize + 4095) & ~4095  // Round up to 4K
 
-            // Create open file handle for the stream
-            let openFile = tree.addOpenFile(path: basePath, streamName: streamName, isDirectory: false)
-
+            // Grant oplock for caching - at least Level II (read caching)
             let grantedOplock: UInt8 = min(request.requestedOplockLevel, 0x01)  // Grant up to Level II
+
+            // Create open file handle for the stream, tracking granted oplock level
+            let openFile = tree.addOpenFile(path: basePath, streamName: streamName, isDirectory: false, oplockLevel: grantedOplock)
 
             var response = SMB2CreateResponse(
                 createAction: SMB2CreateAction.opened.rawValue,
@@ -918,12 +928,12 @@ public actor SMBCommandHandler {
             tree: tree
         )
 
-        // Create open file handle
-        let openFile = tree.addOpenFile(path: basePath, isDirectory: fileInfo.isDirectory)
-
         // Grant oplock for caching - at least Level II (read caching) so Finder can cache
         // Level II (0x01) = shared read caching, safe for our read-mostly workload
         let grantedOplock: UInt8 = min(request.requestedOplockLevel, 0x01)  // Grant up to Level II
+
+        // Create open file handle, tracking granted oplock level
+        let openFile = tree.addOpenFile(path: basePath, isDirectory: fileInfo.isDirectory, oplockLevel: grantedOplock)
 
         // Build response
         var response = SMB2CreateResponse(
@@ -1472,8 +1482,67 @@ public actor SMBCommandHandler {
         let request = try decoder.decodeLockRequest()
         logger.debug("LOCK: fileId=\(request.fileId) lockCount=\(request.lockCount)")
 
-        // Stub implementation: Classic Mac AFP doesn't support real file locking,
-        // so we just return success to satisfy Finder's locking requests.
+        // Validate session
+        guard let session = await context.connection.getSession(context.sessionId) else {
+            throw NTStatus.userSessionDeleted
+        }
+
+        // Get tree connection
+        guard let tree = await session.getTreeConnection(context.treeId) else {
+            throw NTStatus.networkNameDeleted
+        }
+
+        // Get open file
+        guard let openFile = tree.getOpenFile(request.fileId) else {
+            throw NTStatus.fileInvalid
+        }
+
+        // Process each lock element
+        for lockElement in request.locks {
+            let isUnlock = lockElement.flags.contains(.unlock)
+            let isShared = lockElement.flags.contains(.sharedLock)
+            let failImmediately = lockElement.flags.contains(.failImmediately)
+
+            logger.debug("LOCK element: offset=\(lockElement.offset) length=\(lockElement.length) flags=\(lockElement.flags.rawValue) unlock=\(isUnlock) shared=\(isShared)")
+
+            if isUnlock {
+                // Release the lock
+                let released = openFile.releaseLock(
+                    offset: lockElement.offset,
+                    length: lockElement.length,
+                    sessionId: context.sessionId
+                )
+                if !released {
+                    // Lock not found - return error
+                    logger.warning("LOCK: unlock failed - lock not found at offset=\(lockElement.offset) length=\(lockElement.length)")
+                    throw NTStatus.rangeNotLocked
+                }
+                logger.debug("LOCK: released lock at offset=\(lockElement.offset) length=\(lockElement.length)")
+            } else {
+                // Acquire the lock
+                let newLock = ByteRangeLock(
+                    offset: lockElement.offset,
+                    length: lockElement.length,
+                    isShared: isShared,
+                    sessionId: context.sessionId
+                )
+
+                if let conflict = openFile.acquireLock(newLock) {
+                    // Lock conflict
+                    logger.debug("LOCK: conflict with existing lock at offset=\(conflict.offset) length=\(conflict.length) sessionId=\(conflict.sessionId)")
+
+                    // If fail immediately is set (or we don't support blocking), return immediately
+                    // For now, we don't support blocking locks - always fail immediately
+                    if failImmediately || true {
+                        throw NTStatus.lockNotGranted
+                    }
+                    // Future: could implement blocking by returning STATUS_PENDING and using async notification
+                }
+                logger.debug("LOCK: acquired lock at offset=\(lockElement.offset) length=\(lockElement.length) shared=\(isShared)")
+            }
+        }
+
+        // All locks processed successfully
         var responseHeader = header
         responseHeader.flags = .serverToRedir
         responseHeader.status = NTStatus.success.rawValue
@@ -1483,6 +1552,45 @@ public actor SMBCommandHandler {
         encoder.encodeLockResponse(SMB2LockResponse())
 
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
+    }
+
+    /// Handle SMB2 CANCEL request
+    ///
+    /// Per MS-SMB2 section 3.3.5.16, the server MUST NOT send a response to a CANCEL request.
+    /// The MessageId (or AsyncId for async operations) in the header identifies the request to cancel.
+    ///
+    /// Current implementation is minimal - it acknowledges the cancel but doesn't track pending operations.
+    /// Full implementation would require tracking pending async operations (e.g., CHANGE_NOTIFY)
+    /// and cancelling them when a matching CANCEL is received.
+    private func handleCancel(
+        header: SMB2Header,
+        decoder: SMB2Decoder,
+        context: SMBCommandContext
+    ) async throws -> SMBCommandResult {
+        let _ = try decoder.decodeCancelRequest()
+
+        // Check if this is an async cancel (flags contain ASYNC_COMMAND)
+        let isAsync = header.flags.contains(.asyncCommand)
+
+        if isAsync {
+            // For async cancellation, the AsyncId in the header identifies the operation to cancel
+            // The AsyncId would be stored in the reserved/asyncId field for async headers
+            logger.info("CANCEL: async cancel requested, asyncId=\(header.reserved)")
+            // TODO: Look up and cancel the pending async operation by AsyncId
+        } else {
+            // For sync cancellation, the MessageId identifies the operation to cancel
+            logger.info("CANCEL: sync cancel requested, messageId=\(header.messageId)")
+            // TODO: Look up and cancel the pending operation by MessageId
+        }
+
+        // Per MS-SMB2 3.3.5.16: "The server MUST NOT send a response to a received SMB2 CANCEL Request."
+        // Return a result with suppressResponse=true to indicate no response should be sent
+        var responseHeader = header
+        responseHeader.flags = .serverToRedir
+        responseHeader.status = NTStatus.success.rawValue
+        responseHeader.credits = 0
+
+        return SMBCommandResult(header: responseHeader, body: Data(), suppressResponse: true)
     }
 
     private func handleEcho(
@@ -1577,6 +1685,57 @@ public actor SMBCommandHandler {
 
         let encoder = SMB2Encoder()
         encoder.encodeQueryDirectoryResponse(response)
+
+        return SMBCommandResult(header: responseHeader, body: encoder.finish())
+    }
+
+    /// Handle SMB2 CHANGE_NOTIFY request
+    /// For now, this implements a simple version that immediately returns an empty buffer.
+    /// A more complete implementation would track watchers and notify on file changes.
+    private func handleChangeNotify(
+        header: SMB2Header,
+        decoder: SMB2Decoder,
+        context: SMBCommandContext,
+        previousFileId: SMB2FileId? = nil
+    ) async throws -> SMBCommandResult {
+        let request = try decoder.decodeChangeNotifyRequest()
+
+        // Use previousFileId for related operations in compound requests
+        let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
+
+        logger.debug("CHANGE_NOTIFY: fileId=\(fileId) flags=\(request.flags.rawValue) filter=\(request.completionFilter.rawValue) outputBufLen=\(request.outputBufferLength)")
+
+        guard let session = await context.connection.getSession(header.sessionId) else {
+            throw NTStatus.userSessionDeleted
+        }
+
+        guard let tree = await session.getTreeConnection(header.treeId) else {
+            throw NTStatus.networkNameDeleted
+        }
+
+        guard let openFile = tree.getOpenFile(fileId) else {
+            throw NTStatus.fileInvalidFileId
+        }
+
+        logger.debug("CHANGE_NOTIFY: watching directory '\(openFile.path)' watchTree=\(request.flags.contains(.watchTree))")
+
+        // Simple implementation: immediately return an empty buffer (no changes detected)
+        // This satisfies the protocol requirements but won't trigger automatic refreshes.
+        // A full implementation would:
+        // 1. Register a watcher on the directory
+        // 2. Pend the request (don't respond immediately)
+        // 3. When a file change occurs, send the response with FILE_NOTIFY_INFORMATION
+        // 4. Handle CANCEL requests to clean up pending watchers
+
+        let response = SMB2ChangeNotifyResponse(outputBuffer: Data())
+
+        var responseHeader = header
+        responseHeader.flags = .serverToRedir
+        responseHeader.status = NTStatus.success.rawValue
+        responseHeader.credits = 1
+
+        let encoder = SMB2Encoder()
+        encoder.encodeChangeNotifyResponse(response)
 
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
@@ -2123,5 +2282,83 @@ public actor SMBCommandHandler {
         }
 
         return encoder.finish()
+    }
+
+    // MARK: - OPLOCK_BREAK
+
+    /// Handle OPLOCK_BREAK acknowledgment from client
+    /// MS-SMB2 Section 3.3.5.22
+    ///
+    /// This is called when a client acknowledges an oplock break notification we sent.
+    /// In our minimal implementation, we don't actually send oplock break notifications
+    /// (we never forcibly break an oplock), but we still need to handle the case where
+    /// a client sends an acknowledgment for an oplock level change.
+    private func handleOplockBreak(
+        header: SMB2Header,
+        decoder: SMB2Decoder,
+        context: SMBCommandContext
+    ) async throws -> SMBCommandResult {
+        let request = try decoder.decodeOplockBreakAcknowledgment()
+
+        logger.debug("OPLOCK_BREAK: acknowledgment received, fileId=\(request.fileId), requestedLevel=\(request.oplockLevel)")
+
+        guard let session = await context.connection.getSession(header.sessionId) else {
+            throw NTStatus.userSessionDeleted
+        }
+
+        guard let tree = await session.getTreeConnection(header.treeId) else {
+            throw NTStatus.networkNameDeleted
+        }
+
+        guard let openFile = tree.getOpenFile(request.fileId) else {
+            throw NTStatus.invalidHandle
+        }
+
+        // Validate the requested oplock level transition
+        // Per MS-SMB2, the only valid transitions are:
+        // - Batch/Exclusive -> Level II or None
+        // - Level II -> None
+        let currentLevel = openFile.oplockLevel
+        let requestedLevel = request.oplockLevel
+
+        // Validate the transition is a downgrade (not an upgrade)
+        let isValidTransition: Bool
+        switch currentLevel {
+        case SMB2OplockLevel.batch.rawValue, SMB2OplockLevel.exclusive.rawValue:
+            // Can downgrade to Level II or None
+            isValidTransition = requestedLevel == SMB2OplockLevel.levelII.rawValue ||
+                               requestedLevel == SMB2OplockLevel.none.rawValue
+        case SMB2OplockLevel.levelII.rawValue:
+            // Can only downgrade to None
+            isValidTransition = requestedLevel == SMB2OplockLevel.none.rawValue
+        case SMB2OplockLevel.none.rawValue:
+            // Already at None - accept but it's a no-op
+            isValidTransition = requestedLevel == SMB2OplockLevel.none.rawValue
+        default:
+            // Unknown current level - be permissive
+            isValidTransition = true
+        }
+
+        if !isValidTransition {
+            logger.warning("OPLOCK_BREAK: invalid oplock transition from \(currentLevel) to \(requestedLevel)")
+            throw NTStatus.invalidOplockProtocol
+        }
+
+        // Update the tracked oplock level
+        openFile.oplockLevel = requestedLevel
+        logger.debug("OPLOCK_BREAK: oplock level changed from \(currentLevel) to \(requestedLevel) for '\(openFile.path)'")
+
+        // Build response (echoes back the new oplock level)
+        let response = SMB2OplockBreak(oplockLevel: requestedLevel, fileId: request.fileId)
+
+        var responseHeader = header
+        responseHeader.flags = .serverToRedir
+        responseHeader.status = NTStatus.success.rawValue
+        responseHeader.credits = 1
+
+        let encoder = SMB2Encoder()
+        encoder.encodeOplockBreakResponse(response)
+
+        return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 }

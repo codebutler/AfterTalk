@@ -90,6 +90,9 @@ public enum NTStatus: UInt32, Sendable, Error {
     case pipeDisconnected = 0xC00000B0
     case pipeBusy = 0xC00000AE
 
+    // Oplock errors
+    case invalidOplockProtocol = 0xC00000E3
+
     // Misc
     case cancelled = 0xC0000120
     case invalidNetworkResponse = 0xC00000C3

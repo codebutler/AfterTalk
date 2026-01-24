@@ -122,7 +122,7 @@ public final class SMBTreeConnection: Sendable {
     // MARK: - Open Files
 
     /// Add an open file and assign a file ID
-    public func addOpenFile(path: String, streamName: String? = nil, isDirectory: Bool, isPipe: Bool = false) -> SMBOpenFile {
+    public func addOpenFile(path: String, streamName: String? = nil, isDirectory: Bool, isPipe: Bool = false, oplockLevel: UInt8 = 0) -> SMBOpenFile {
         let id = fileIdCounter.next()
         let fileId = SMB2FileId(persistent: id, volatile: id)
 
@@ -134,6 +134,7 @@ public final class SMBTreeConnection: Sendable {
             treeId: treeId,
             isPipe: isPipe
         )
+        openFile.oplockLevel = oplockLevel
         openFiles[fileId] = openFile
         return openFile
     }
@@ -156,6 +157,58 @@ public final class SMBTreeConnection: Sendable {
     /// Number of open files
     public var openFileCount: Int {
         return openFiles.count
+    }
+}
+
+/// Represents a byte-range lock on a file
+public struct ByteRangeLock: Sendable, Equatable {
+    /// Starting offset of the locked range
+    public let offset: UInt64
+
+    /// Length of the locked range
+    public let length: UInt64
+
+    /// Whether this is a shared (read) lock (false = exclusive/write lock)
+    public let isShared: Bool
+
+    /// Session that owns this lock
+    public let sessionId: UInt64
+
+    public init(offset: UInt64, length: UInt64, isShared: Bool, sessionId: UInt64) {
+        self.offset = offset
+        self.length = length
+        self.isShared = isShared
+        self.sessionId = sessionId
+    }
+
+    /// Check if this lock overlaps with a given range
+    public func overlaps(offset: UInt64, length: UInt64) -> Bool {
+        // Handle zero-length locks (lock to end of file)
+        let selfEnd = self.length == 0 ? UInt64.max : self.offset + self.length
+        let otherEnd = length == 0 ? UInt64.max : offset + length
+
+        return self.offset < otherEnd && offset < selfEnd
+    }
+
+    /// Check if this lock conflicts with a requested lock
+    public func conflicts(with request: ByteRangeLock) -> Bool {
+        // No conflict if ranges don't overlap
+        guard overlaps(offset: request.offset, length: request.length) else {
+            return false
+        }
+
+        // Same session can always upgrade/modify its own locks
+        if sessionId == request.sessionId {
+            return false
+        }
+
+        // Shared locks don't conflict with each other
+        if isShared && request.isShared {
+            return false
+        }
+
+        // Any other overlapping combination conflicts
+        return true
     }
 }
 
@@ -192,6 +245,13 @@ public final class SMBOpenFile: Sendable {
     /// Delete-on-close flag (for FileDispositionInformation)
     private let _deleteOnClose = LockedValue<Bool>(false)
 
+    /// Byte-range locks held on this file
+    private let _locks = LockedValue<[ByteRangeLock]>([])
+
+    /// Current oplock level granted for this file (MS-SMB2 Section 2.2.14)
+    /// 0x00 = None, 0x01 = Level II, 0x08 = Exclusive, 0x09 = Batch
+    private let _oplockLevel = LockedValue<UInt8>(0)
+
     public var enumerationIndex: Int {
         get { _enumerationIndex.value }
         set { _enumerationIndex.value = newValue }
@@ -212,6 +272,17 @@ public final class SMBOpenFile: Sendable {
         set { _deleteOnClose.value = newValue }
     }
 
+    /// Current locks on this file
+    public var locks: [ByteRangeLock] {
+        get { _locks.value }
+    }
+
+    /// Current oplock level (0x00=None, 0x01=LevelII, 0x08=Exclusive, 0x09=Batch)
+    public var oplockLevel: UInt8 {
+        get { _oplockLevel.value }
+        set { _oplockLevel.value = newValue }
+    }
+
     public init(fileId: SMB2FileId, path: String, streamName: String? = nil, isDirectory: Bool, treeId: UInt32, isPipe: Bool = false) {
         self.fileId = fileId
         self.path = path
@@ -220,6 +291,92 @@ public final class SMBOpenFile: Sendable {
         self.isPipe = isPipe
         self.treeId = treeId
         self.openedAt = Date()
+    }
+
+    /// Attempt to acquire a lock. Returns nil on success, or the conflicting lock on failure.
+    public func acquireLock(_ lock: ByteRangeLock) -> ByteRangeLock? {
+        var currentLocks = _locks.value
+
+        // Check for conflicts
+        for existingLock in currentLocks {
+            if existingLock.conflicts(with: lock) {
+                return existingLock
+            }
+        }
+
+        // No conflict - add the lock
+        currentLocks.append(lock)
+        _locks.value = currentLocks
+        return nil
+    }
+
+    /// Release a lock. Returns true if a matching lock was found and released.
+    public func releaseLock(offset: UInt64, length: UInt64, sessionId: UInt64) -> Bool {
+        var currentLocks = _locks.value
+        let originalCount = currentLocks.count
+
+        currentLocks.removeAll { lock in
+            lock.offset == offset && lock.length == length && lock.sessionId == sessionId
+        }
+
+        _locks.value = currentLocks
+        return currentLocks.count < originalCount
+    }
+
+    /// Release all locks held by a specific session (used when session disconnects)
+    public func releaseAllLocks(forSession sessionId: UInt64) {
+        var currentLocks = _locks.value
+        currentLocks.removeAll { $0.sessionId == sessionId }
+        _locks.value = currentLocks
+    }
+
+    /// Check if a read operation is allowed for the given range and session
+    public func canRead(offset: UInt64, length: UInt64, sessionId: UInt64) -> Bool {
+        let currentLocks = _locks.value
+
+        for lock in currentLocks {
+            // Skip if ranges don't overlap
+            guard lock.overlaps(offset: offset, length: length) else {
+                continue
+            }
+
+            // Same session can always read
+            if lock.sessionId == sessionId {
+                continue
+            }
+
+            // Can read if the lock is shared
+            if lock.isShared {
+                continue
+            }
+
+            // Exclusive lock by another session blocks read
+            return false
+        }
+
+        return true
+    }
+
+    /// Check if a write operation is allowed for the given range and session
+    public func canWrite(offset: UInt64, length: UInt64, sessionId: UInt64) -> Bool {
+        let currentLocks = _locks.value
+
+        for lock in currentLocks {
+            // Skip if ranges don't overlap
+            guard lock.overlaps(offset: offset, length: length) else {
+                continue
+            }
+
+            // Same session can always write
+            if lock.sessionId == sessionId {
+                continue
+            }
+
+            // Any lock by another session blocks write
+            return false
+        }
+
+        return true
     }
 }
 
