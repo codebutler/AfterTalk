@@ -95,6 +95,7 @@ func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, s
 struct OpenSessionCacheKey: Hashable {
     let sourceNetwork: UInt16
     let sourceNode: UInt8
+    let sourceSocket: UInt8
     let transactionID: UInt16
 }
 
@@ -121,7 +122,7 @@ public actor ASPServer: AFPServerTransport {
     // Key: (sourceNetwork, sourceNode, transactionID)
     // Value: (responseUserBytes, sessionID, timestamp)
     private var openSessionCache: [OpenSessionCacheKey: OpenSessionCacheEntry] = [:]
-    private let cacheExpirySeconds: TimeInterval = 60  // Keep entries for 60 seconds
+    private let cacheExpirySeconds: TimeInterval = 15  // Keep entries for 15 seconds
 
     // Server info for GetStatus
     private var serverInfoPayload: Data = Data()
@@ -265,6 +266,14 @@ public actor ASPServer: AFPServerTransport {
             if controlType == ATPConstants.responseControl {
                 await handleWriteContinueResponse(header: header, from: datagram)
             } else if controlType == ATPConstants.releaseControl {
+                // Remove cache entry for this transaction (TRel means client got the response)
+                let cacheKey = OpenSessionCacheKey(
+                    sourceNetwork: datagram.sourceNet,
+                    sourceNode: datagram.sourceNode,
+                    sourceSocket: datagram.sourceSocket,
+                    transactionID: header.transactionID
+                )
+                openSessionCache.removeValue(forKey: cacheKey)
                 logger.trace("ATP TRel for tid=\(header.transactionID)")
             } else {
                 logger.debug("Unknown ATP control: 0x\(String(format: "%02X", header.control)) tid=\(header.transactionID)")
@@ -341,6 +350,7 @@ public actor ASPServer: AFPServerTransport {
         let cacheKey = OpenSessionCacheKey(
             sourceNetwork: datagram.sourceNet,
             sourceNode: datagram.sourceNode,
+            sourceSocket: datagram.sourceSocket,
             transactionID: header.transactionID
         )
 

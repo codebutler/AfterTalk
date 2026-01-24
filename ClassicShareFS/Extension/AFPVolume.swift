@@ -160,6 +160,9 @@ extension AFPVolume: FSVolume.Operations {
         reply(afpItem.buildAttributes(), nil)
     }
 
+    // Cache TTL for item lookups (15 seconds)
+    private static let itemCacheTTL: TimeInterval = 15.0
+
     func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
             reply(nil, nil, POSIXError(.ENOTDIR))
@@ -168,8 +171,9 @@ extension AFPVolume: FSVolume.Operations {
 
         let nameString = name.string ?? ""
 
-        // Check cache first
-        if let cached = itemCache.get(parentID: afpDir.nodeID, name: nameString) {
+        // Check cache first, but only use if not stale
+        if let cached = itemCache.get(parentID: afpDir.nodeID, name: nameString),
+           !itemCache.isStale(cached.nodeID, maxAge: Self.itemCacheTTL) {
             reply(cached, name, nil)
             return
         }
