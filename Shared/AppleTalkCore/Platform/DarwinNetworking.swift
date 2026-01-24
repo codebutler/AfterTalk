@@ -1,6 +1,7 @@
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
 import Foundation
 import Darwin
+import SystemConfiguration
 
 /// macOS/Darwin implementation of platform services.
 public enum DarwinPlatformServices: PlatformServices {
@@ -66,6 +67,22 @@ public enum DarwinPlatformServices: PlatformServices {
             current = next
         }
         throw PlatformNetworkingError.interfaceNotFound(interface)
+    }
+
+    /// Get the interface used by the system's default route.
+    /// Uses SystemConfiguration framework to query network state.
+    public static func defaultRouteInterface() -> String? {
+        guard let store = SCDynamicStoreCreate(nil, "ClassicShare" as CFString, nil, nil) else {
+            return nil
+        }
+
+        // State:/Network/Global/IPv4 contains PrimaryInterface
+        guard let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+              let primaryInterface = global["PrimaryInterface"] as? String else {
+            return nil
+        }
+
+        return primaryInterface
     }
 
     /// List active Ethernet interfaces (en*, vmenet*).

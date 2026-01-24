@@ -64,8 +64,17 @@ public enum PlatformFactory {
         Platform.activeEthernetInterfaces()
     }
 
+    /// Get the interface used by the system's default route.
+    public static func defaultRouteInterface() -> String? {
+        Platform.defaultRouteInterface()
+    }
+
     /// Get the default/best Ethernet interface.
+    /// Prefers the default route interface, falls back to first active Ethernet interface.
     public static func defaultEthernetInterface() -> String? {
-        activeEthernetInterfaces().first
+        if let defaultRoute = defaultRouteInterface() {
+            return defaultRoute
+        }
+        return activeEthernetInterfaces().first
     }
 }

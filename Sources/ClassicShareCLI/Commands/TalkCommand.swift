@@ -18,8 +18,16 @@ struct TalkCommand: AsyncParsableCommand {
 
     @OptionGroup var root: CSAFPCommand
 
-    @Option(name: [.short, .long], help: "Ethernet interface (e.g., en0, vmenet1)")
-    var interface: String
+    @Option(name: [.short, .long], help: "Ethernet interface (default: system default route)")
+    var interface: String?
+
+    /// Resolve the interface to use, preferring explicit option, then default route.
+    func resolveInterface() -> String {
+        if let explicit = interface {
+            return explicit
+        }
+        return PlatformFactory.defaultEthernetInterface() ?? "en0"
+    }
 
     // MARK: - Discover Subcommand
 
@@ -40,8 +48,9 @@ struct TalkCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
+            let iface = parent.resolveInterface()
             let servers = try await AppleTalkDiscovery.listServers(
-                interface: parent.interface,
+                interface: iface,
                 objectName: name == "=" ? nil : name,
                 zone: zone == "*" ? nil : zone,
                 mode: .local,
@@ -78,10 +87,11 @@ struct TalkCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
+            let iface = parent.resolveInterface()
             let parsedAddress = try AppleTalkAddressParser.parse(address)
 
             let io = LocalAppleTalkService()
-            try await io.open(interface: parent.interface, promiscuous: false)
+            try await io.open(interface: iface, promiscuous: false)
             defer { Task { await io.close() } }
 
             // Set local address (use same network as target)
