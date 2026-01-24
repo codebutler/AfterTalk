@@ -868,13 +868,13 @@ public actor SMBCommandHandler {
             }
 
             // Verify base file exists
-            let fileInfo = try await backend.getFileInfo(path: basePath, tree: tree)
+            let fileInfo = try await backend.getFileInfo(path: SMBPath(basePath), tree: tree)
             if fileInfo.isDirectory {
                 throw NTStatus.invalidParameter
             }
 
             // Get stream size from backend
-            let streams = try await backend.getStreamInfo(path: basePath, tree: tree)
+            let streams = try await backend.getStreamInfo(path: SMBPath(basePath), tree: tree)
             let streamSize = streams.first { $0.name == streamName }?.size ?? 0
             let allocationSize = (streamSize + 4095) & ~4095  // Round up to 4K
 
@@ -912,7 +912,7 @@ public actor SMBCommandHandler {
         // Get file info from backend
         let disposition = SMB2CreateDisposition(rawValue: request.createDisposition) ?? .open
         let fileInfo = try await backend.create(
-            path: basePath,
+            path: SMBPath(basePath),
             disposition: disposition,
             isDirectory: isDirectoryRequest,
             tree: tree
@@ -1130,7 +1130,7 @@ public actor SMBCommandHandler {
         let data: Data
         if let streamName = openFile.streamName {
             data = try await backend.readStream(
-                path: openFile.path,
+                path: SMBPath(openFile.path),
                 streamName: streamName,
                 offset: request.offset,
                 length: request.length,
@@ -1138,7 +1138,7 @@ public actor SMBCommandHandler {
             )
         } else {
             data = try await backend.read(
-                path: openFile.path,
+                path: SMBPath(openFile.path),
                 offset: request.offset,
                 length: request.length,
                 tree: tree
@@ -1223,7 +1223,7 @@ public actor SMBCommandHandler {
         let bytesWritten: UInt32
         if let streamName = openFile.streamName {
             bytesWritten = try await backend.writeStream(
-                path: openFile.path,
+                path: SMBPath(openFile.path),
                 streamName: streamName,
                 offset: request.offset,
                 data: request.data,
@@ -1231,7 +1231,7 @@ public actor SMBCommandHandler {
             )
         } else {
             bytesWritten = try await backend.write(
-                path: openFile.path,
+                path: SMBPath(openFile.path),
                 offset: request.offset,
                 data: request.data,
                 tree: tree
@@ -1525,7 +1525,7 @@ public actor SMBCommandHandler {
 
         // Get directory entries from backend
         let entries = try await backend.queryDirectory(
-            path: openFile.path,
+            path: SMBPath(openFile.path),
             pattern: openFile.enumerationPattern ?? request.fileName,
             startIndex: openFile.enumerationIndex,
             maxEntries: 100,
@@ -1598,7 +1598,7 @@ public actor SMBCommandHandler {
         if request.infoType == SMB2InfoType.file.rawValue {
             // Handle FileStreamInformation specially - needs stream info from backend
             if request.fileInfoClass == SMB2FileInfoClass.streamInformation.rawValue {
-                let streams = try await backend.getStreamInfo(path: openFile.path, tree: tree)
+                let streams = try await backend.getStreamInfo(path: SMBPath(openFile.path), tree: tree)
 
                 // Convert to encoder format with allocation sizes
                 let streamData = streams.map { stream -> (name: String, size: UInt64, allocationSize: UInt64) in
@@ -1611,7 +1611,7 @@ public actor SMBCommandHandler {
                 outputBuffer = encoder.finish()
             } else {
                 // Other file information classes
-                let fileInfo = try await backend.getFileInfo(path: openFile.path, tree: tree)
+                let fileInfo = try await backend.getFileInfo(path: SMBPath(openFile.path), tree: tree)
                 outputBuffer = encodeFileInfo(
                     fileInfo: fileInfo,
                     infoClass: request.fileInfoClass
