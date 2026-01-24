@@ -517,6 +517,108 @@ final class CLIState: @unchecked Sendable {
         return nil
     }
 
+    /// Fetch icon data from a folder's "Icon\r" file
+    /// On Classic Mac, folder custom icons are stored in a hidden file named "Icon\r"
+    /// (Icon followed by a carriage return character, 0x0D) inside the folder.
+    func fetchFolderIcon(
+        folderName: String,
+        iconTypes: [Utilities.FourCharCode],
+        useLargeIcons: Bool
+    ) async throws -> (data: Data, type: String)? {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        // First, get the folder's directory ID
+        let folderInfo = try await client.getFileDirParams(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: folderName
+        )
+
+        guard folderInfo.isDirectory else {
+            return nil
+        }
+
+        // The icon file is named "Icon" followed by carriage return (0x0D)
+        let iconFileName = "Icon\r"
+
+        // Try to open the Icon\r file's resource fork inside the folder
+        let forkRef: UInt16
+        do {
+            forkRef = try await client.openFork(
+                volumeID: volID,
+                directoryID: folderInfo.nodeID,
+                path: iconFileName,
+                resourceFork: true,
+                accessMode: .readOnly
+            )
+        } catch {
+            // No Icon\r file or can't access it
+            return nil
+        }
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        // Step 1: Read header (16 bytes)
+        let headerData = try await client.read(forkRefNum: forkRef, offset: 0, length: 16)
+        guard let header = ResourceFork.Header.parse(headerData) else {
+            return nil
+        }
+
+        // Step 2: Read resource map
+        let mapData = try await client.read(
+            forkRefNum: forkRef,
+            offset: Int32(header.mapOffset),
+            length: Int32(header.mapLength)
+        )
+
+        // Step 3: Find icon resource locations
+        let locations = ResourceFork.findResourceLocations(
+            header: header,
+            mapData: mapData,
+            types: iconTypes,
+            ids: nil
+        )
+
+        // Build list of icons to try: each type in preference order, lowest ID first
+        var iconsToTry: [ResourceFork.ResourceLocation] = []
+        for iconType in iconTypes {
+            let matching = locations.filter { $0.type == iconType }
+            if let loc = matching.min(by: { $0.id < $1.id }) {
+                iconsToTry.append(loc)
+            }
+        }
+
+        guard !iconsToTry.isEmpty else {
+            return nil
+        }
+
+        // Step 4: Try to read each icon type until one works
+        for location in iconsToTry {
+            // Read icon data (length prefix + data)
+            let iconData = try await client.read(
+                forkRefNum: forkRef,
+                offset: Int32(location.dataOffset),
+                length: 1104  // 4 byte length + max icon size
+            )
+            guard iconData.count >= 4 else { continue }
+
+            let resourceLength = Int(iconData.readBigEndianUInt32(at: 0))
+            guard resourceLength > 0, resourceLength <= 1100,
+                  iconData.count >= 4 + resourceLength else { continue }
+
+            let resourceData = iconData.subdata(in: 4..<(4 + resourceLength))
+            return (data: resourceData, type: location.type.stringValue)
+        }
+
+        return nil
+    }
+
     private func downloadForkWithProgress(
         volumeID: UInt16,
         path: String,
