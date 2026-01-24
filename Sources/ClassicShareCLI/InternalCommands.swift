@@ -34,6 +34,7 @@ enum InternalCommands {
     struct Ls: ParsableCommand {
         static let configuration = CommandConfiguration(commandName: "ls", abstract: "List directory contents")
         @Argument(help: "Path to list") var path: String?
+        @Flag(name: .long, help: "Display file icons") var icon = false
     }
 
     struct Cd: ParsableCommand {

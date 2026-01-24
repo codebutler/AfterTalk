@@ -345,6 +345,63 @@ final class CLIState: @unchecked Sendable {
         return (dataFork: fileInfo.dataForkLength, resourceFork: fileInfo.resourceForkLength)
     }
 
+    /// Download only the resource fork of a file
+    func downloadResourceFork(_ remotePath: String) async throws -> Data {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        // Get file info to check resource fork size
+        let fileInfo = try await client.getFileDirParams(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath
+        )
+
+        guard !fileInfo.isDirectory else {
+            throw CLIError.isADirectory(remotePath)
+        }
+
+        guard fileInfo.resourceForkLength > 0 else {
+            return Data()
+        }
+
+        // Download resource fork only
+        return try await downloadFork(
+            volumeID: volID,
+            path: remotePath,
+            resourceFork: true,
+            size: Int32(fileInfo.resourceForkLength)
+        )
+    }
+
+    /// Read a specific range from a file's resource fork
+    func readResourceForkRange(_ remotePath: String, offset: Int32, length: Int32) async throws -> Data {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        let forkRef = try await client.openFork(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath,
+            resourceFork: true,
+            accessMode: .readOnly
+        )
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        return try await client.read(
+            forkRefNum: forkRef,
+            offset: offset,
+            length: length
+        )
+    }
+
     private func downloadForkWithProgress(
         volumeID: UInt16,
         path: String,

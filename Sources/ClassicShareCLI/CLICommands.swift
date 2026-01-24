@@ -11,7 +11,18 @@ enum CLICommands {
 
     // MARK: - ls
 
-    static func ls(state: CLIState, path: String?) async throws {
+    /// Formatted item data for display
+    private struct FormattedItem {
+        let type: String
+        let creator: String
+        let size: String
+        let created: String
+        let modified: String
+        let name: String
+        let icon: String  // Icon string (Kitty escape sequence or Nerd Font character)
+    }
+
+    static func ls(state: CLIState, path: String?, showIcons: Bool = false) async throws {
         let items = try await state.listDirectory(path: path)
 
         if items.isEmpty {
@@ -27,9 +38,12 @@ enum CLICommands {
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
 
-        // First pass: calculate column widths
+        // Check Kitty support once (only for custom icons from resource forks)
+        let kittySupported = showIcons && KittyGraphics.isSupported()
+
+        // First pass: calculate column widths and collect items
         var maxSizeWidth = 4  // minimum for "Size" header
-        var formattedItems: [(type: String, creator: String, size: String, created: String, modified: String, name: String)] = []
+        var formattedItems: [FormattedItem] = []
 
         for item in sorted {
             let typeStr: String
@@ -59,24 +73,218 @@ enum CLICommands {
             let createdStr = item.creationDate.map { formatDateCompact($0) } ?? "-"
             let modifiedStr = item.modificationDate.map { formatDateCompact($0) } ?? "-"
 
+            // Get icon if requested (Nerd Font fallback)
+            var iconStr = ""
+            if showIcons {
+                iconStr = getIconForItem(
+                    item,
+                    state: state,
+                    kittySupported: kittySupported
+                )
+            }
+
             maxSizeWidth = max(maxSizeWidth, sizeStr.count)
-            formattedItems.append((typeStr, creatorStr, sizeStr, createdStr, modifiedStr, item.name))
+            formattedItems.append(FormattedItem(
+                type: typeStr,
+                creator: creatorStr,
+                size: sizeStr,
+                created: createdStr,
+                modified: modifiedStr,
+                name: item.name,
+                icon: iconStr
+            ))
         }
 
+        // Fetch custom icons for files that have them (in parallel)
+        // Only attempt Kitty graphics if terminal supports it
+        if showIcons && kittySupported {
+            await fetchCustomIcons(
+                items: sorted,
+                formattedItems: &formattedItems,
+                state: state
+            )
+        }
+
+
         // Print header with dynamic size column width
+        // Icon column is 3 chars wide (2 for icon + 1 space)
+        let iconHeader = showIcons ? "    " : ""
         let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
         let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
-        print("Type     Creator  \(sizeHeader)  Created           Modified          Name")
-        print("----     -------  \(sizeDashes)  -------           --------          ----")
+        print("\(iconHeader)Type     Creator  \(sizeHeader)  Created           Modified          Name")
+        print("\(iconHeader)----     -------  \(sizeDashes)  -------           --------          ----")
 
         // Second pass: print items
         for item in formattedItems {
+            // Kitty graphics are 2 cols, Nerd Font icons are ~1-2 cols
+            // Kitty: icon(2) + space(1) = 3, plus we add 1 more space = 4
+            // Nerd Font: icon(1-2) + spaces to pad to 4
+            let iconPart: String
+            if showIcons {
+                if item.icon.hasPrefix("\u{1b}_G") {
+                    // Kitty graphics - already 2 cols wide, add 2 spaces
+                    iconPart = "\(item.icon)  "
+                } else {
+                    // Nerd Font icon - pad to 4 cols total (icon + spaces)
+                    iconPart = "\(item.icon)   "
+                }
+            } else {
+                iconPart = ""
+            }
             let typePad = item.type.padding(toLength: 8, withPad: " ", startingAt: 0)
             let creatorPad = item.creator.padding(toLength: 8, withPad: " ", startingAt: 0)
             let sizePad = item.size.leftPadding(toLength: maxSizeWidth, withPad: " ")
             let createdPad = item.created.padding(toLength: 16, withPad: " ", startingAt: 0)
             let modifiedPad = item.modified.padding(toLength: 16, withPad: " ", startingAt: 0)
-            print("\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(item.name)")
+            print("\(iconPart)\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(item.name)")
+        }
+    }
+
+    /// Get icon for an item (Nerd Font fallback)
+    private static func getIconForItem(
+        _ item: AFPFileInfo,
+        state: CLIState,
+        kittySupported: Bool
+    ) -> String {
+        // Use Nerd Font icon as default/fallback
+        return NerdFontIcons.iconFor(
+            type: item.finderInfo?.fileType,
+            creator: item.finderInfo?.creator,
+            isDirectory: item.isDirectory
+        )
+    }
+
+    /// Fetch custom icons for files that have them
+    private static func fetchCustomIcons(
+        items: [AFPFileInfo],
+        formattedItems: inout [FormattedItem],
+        state: CLIState
+    ) async {
+        // Find files that might have custom icons
+        // Criteria: hasCustomIcon flag set, resource fork > 64 bytes (minimum icon size)
+        var iconCandidates: [(index: Int, name: String)] = []
+
+        for (index, item) in items.enumerated() {
+            guard !item.isDirectory,
+                  let finderInfo = item.finderInfo,
+                  finderInfo.finderFlags.contains(.hasCustomIcon),
+                  item.resourceForkLength > 64 else {
+                continue
+            }
+            iconCandidates.append((index: index, name: item.name))
+        }
+
+        // Skip if no candidates
+        guard !iconCandidates.isEmpty else { return }
+
+        // Fetch icons in parallel using TaskGroup
+        // Limit concurrency to avoid overwhelming the server
+        let maxConcurrent = 4
+
+        await withTaskGroup(of: (Int, String?).self) { group in
+            var pending = iconCandidates.makeIterator()
+            var inFlight = 0
+
+            // Start initial batch
+            while inFlight < maxConcurrent, let candidate = pending.next() {
+                inFlight += 1
+                group.addTask {
+                    let iconStr = await fetchCustomIcon(name: candidate.name, state: state)
+                    return (candidate.index, iconStr)
+                }
+            }
+
+            // Process results and add more tasks
+            for await (index, iconStr) in group {
+                inFlight -= 1
+
+                if let icon = iconStr {
+                    formattedItems[index] = FormattedItem(
+                        type: formattedItems[index].type,
+                        creator: formattedItems[index].creator,
+                        size: formattedItems[index].size,
+                        created: formattedItems[index].created,
+                        modified: formattedItems[index].modified,
+                        name: formattedItems[index].name,
+                        icon: icon
+                    )
+                }
+
+                // Add next task if available
+                if let candidate = pending.next() {
+                    inFlight += 1
+                    group.addTask {
+                        let iconStr = await fetchCustomIcon(name: candidate.name, state: state)
+                        return (candidate.index, iconStr)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fetch and render a custom icon for a single file
+    /// Uses targeted reads to avoid downloading entire resource fork
+    private static func fetchCustomIcon(name: String, state: CLIState) async -> String? {
+        do {
+            // Step 1: Read resource fork header (16 bytes)
+            let headerData = try await state.readResourceForkRange(name, offset: 0, length: 16)
+            guard let header = ResourceFork.Header.parse(headerData) else { return nil }
+
+            // Step 2: Read resource map
+            let mapData = try await state.readResourceForkRange(
+                name,
+                offset: Int32(header.mapOffset),
+                length: Int32(header.mapLength)
+            )
+
+            // Step 3: Find icon resource locations (custom icon ID is -16455)
+            // Look for small icons first (ics#, ics4, ics8), then large (ICN#, icl4, icl8)
+            let iconTypes = [
+                FourCharCode("ics8"), FourCharCode("ics4"), FourCharCode("ics#"),
+                FourCharCode("icl8"), FourCharCode("icl4"), FourCharCode("ICN#")
+            ]
+            let iconID: Int16 = -16455
+
+            let locations = ResourceFork.findResourceLocations(
+                header: header,
+                mapData: mapData,
+                types: iconTypes,
+                ids: [iconID]
+            )
+
+            // Step 4: Try to read and parse each icon type until we find one
+            for location in locations {
+                // Read length prefix first (4 bytes)
+                let lengthData = try await state.readResourceForkRange(
+                    name,
+                    offset: Int32(location.dataOffset),
+                    length: 4
+                )
+                guard lengthData.count >= 4 else { continue }
+
+                let resourceLength = Int(lengthData.readBigEndianUInt32(at: 0))
+                guard resourceLength > 0, resourceLength < 10000 else { continue }
+
+                // Read the actual resource data
+                let resourceData = try await state.readResourceForkRange(
+                    name,
+                    offset: Int32(location.dataOffset + 4),
+                    length: Int32(resourceLength)
+                )
+
+                // Parse the icon
+                if let icon = MacIconParser.parseIcon(data: resourceData, type: location.type.stringValue) {
+                    // Convert to PNG and encode for Kitty
+                    if let png = icon.toPNG() {
+                        return KittyGraphics.encodeIconInline(png: png)
+                    }
+                }
+            }
+
+            return nil
+        } catch {
+            // Silently fail - we'll use the Nerd Font fallback
+            return nil
         }
     }
 
