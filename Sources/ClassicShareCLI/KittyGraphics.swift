@@ -1,0 +1,201 @@
+// KittyGraphics.swift
+// ClassicShareCLI
+//
+// Kitty terminal graphics protocol support for inline image display
+
+import Foundation
+
+/// Kitty Terminal Graphics Protocol support
+/// https://sw.kovidgoyal.net/kitty/graphics-protocol/
+public enum KittyGraphics {
+
+    /// Cached result of graphics support query
+    nonisolated(unsafe) private static var _supportedCache: Bool?
+
+    /// Check if the current terminal supports Kitty graphics protocol
+    ///
+    /// Detection methods (in order):
+    /// 1. Environment variables for known compatible terminals
+    /// 2. Query the terminal using the graphics protocol (most reliable)
+    public static func isSupported() -> Bool {
+        // Return cached result if available
+        if let cached = _supportedCache {
+            return cached
+        }
+
+        // First, check environment variables for fast detection
+        if isSupportedByEnvironment() {
+            _supportedCache = true
+            return true
+        }
+
+        // Fall back to querying the terminal (works for any compatible terminal)
+        let supported = queryTerminalSupport()
+        _supportedCache = supported
+        return supported
+    }
+
+    /// Check environment variables for known compatible terminals
+    private static func isSupportedByEnvironment() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+
+        // Kitty
+        if env["KITTY_WINDOW_ID"] != nil {
+            return true
+        }
+
+        // Ghostty
+        if env["GHOSTTY_RESOURCES_DIR"] != nil {
+            return true
+        }
+
+        // Check TERM_PROGRAM for compatible terminals
+        if let termProgram = env["TERM_PROGRAM"]?.lowercased() {
+            let compatible = ["kitty", "wezterm", "ghostty"]
+            if compatible.contains(where: { termProgram.contains($0) }) {
+                return true
+            }
+        }
+
+        // Check TERM for terminal type hints
+        if let term = env["TERM"]?.lowercased() {
+            let compatible = ["kitty", "ghostty"]
+            if compatible.contains(where: { term.contains($0) }) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /// Query the terminal for graphics support using the Kitty protocol
+    ///
+    /// Sends a small query image and checks for a valid response.
+    /// This is the most reliable detection method but requires terminal I/O.
+    private static func queryTerminalSupport() -> Bool {
+        // Only query if we're connected to a TTY
+        guard isatty(STDOUT_FILENO) != 0, isatty(STDIN_FILENO) != 0 else {
+            return false
+        }
+
+        // Save terminal settings
+        var oldTermios = termios()
+        tcgetattr(STDIN_FILENO, &oldTermios)
+
+        // Set raw mode for reading response
+        var newTermios = oldTermios
+        newTermios.c_lflag &= ~UInt(ICANON | ECHO)
+        newTermios.c_cc.4 = 0   // VMIN - minimum chars to read
+        newTermios.c_cc.5 = 1   // VTIME - timeout in 0.1s units
+        tcsetattr(STDIN_FILENO, TCSANOW, &newTermios)
+
+        defer {
+            // Restore terminal settings
+            var settings = oldTermios
+            tcsetattr(STDIN_FILENO, TCSANOW, &settings)
+        }
+
+        // Send a graphics query: transmit a 1x1 pixel and query
+        // a=q means query (don't display), t=d means direct data, f=24 means RGB
+        // i=31 is a unique ID we can check in the response
+        // The payload "AAAA" is base64 for 3 zero bytes (one RGB pixel)
+        let query = "\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\"
+
+        // Write query to stdout
+        _ = query.withCString { ptr in
+            write(STDOUT_FILENO, ptr, strlen(ptr))
+        }
+
+        // Flush output
+        _ = fsync(STDOUT_FILENO)
+
+        // Read response with timeout
+        // Response format: ESC _ G i=31; ... ESC \
+        var response = [UInt8](repeating: 0, count: 64)
+        let bytesRead = read(STDIN_FILENO, &response, response.count)
+
+        guard bytesRead > 0 else {
+            return false
+        }
+
+        // Check if response contains our ID and indicates success
+        // A valid response contains "i=31" and typically "OK" or no error
+        let responseStr = String(bytes: response.prefix(bytesRead), encoding: .utf8) ?? ""
+
+        // Response should contain our image ID and be a valid graphics response
+        return responseStr.contains("_G") && responseStr.contains("i=31")
+    }
+
+    /// Encode PNG data for inline display using Kitty graphics protocol
+    /// Returns escape sequence that displays the image inline at cursor position
+    ///
+    /// - Parameters:
+    ///   - png: PNG image data
+    ///   - width: Display width in cells (nil = auto)
+    ///   - height: Display height in cells (nil = auto)
+    /// - Returns: Escape sequence string to print, or nil if encoding fails
+    public static func encodeInline(png: Data, width: Int? = nil, height: Int? = nil) -> String? {
+        guard !png.isEmpty else { return nil }
+
+        let base64 = png.base64EncodedString()
+
+        // Build control data
+        // a=T means "transmit and display"
+        // f=100 means PNG format
+        var control = "a=T,f=100"
+
+        // Add size constraints if specified
+        if let w = width {
+            control += ",c=\(w)"  // columns
+        }
+        if let h = height {
+            control += ",r=\(h)"  // rows
+        }
+
+        // Kitty protocol uses APC (Application Program Command) escape sequence
+        // ESC _ G <control>;<base64 data> ESC \
+        // We use chunked transmission for large images
+
+        let chunkSize = 4096  // Base64 characters per chunk
+        var result = ""
+
+        if base64.count <= chunkSize {
+            // Single chunk - simple case
+            result = "\u{1b}_G\(control);\(base64)\u{1b}\\"
+        } else {
+            // Multi-chunk transmission
+            // First chunk: m=1 means "more chunks follow"
+            var offset = base64.startIndex
+            var isFirst = true
+
+            while offset < base64.endIndex {
+                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
+                let chunk = String(base64[offset..<end])
+
+                let isLast = end >= base64.endIndex
+
+                if isFirst {
+                    // First chunk with control data
+                    let moreFlag = isLast ? "" : ",m=1"
+                    result += "\u{1b}_G\(control)\(moreFlag);\(chunk)\u{1b}\\"
+                    isFirst = false
+                } else if isLast {
+                    // Last chunk: m=0 (default, no more data)
+                    result += "\u{1b}_Gm=0;\(chunk)\u{1b}\\"
+                } else {
+                    // Middle chunk: m=1 (more data follows)
+                    result += "\u{1b}_Gm=1;\(chunk)\u{1b}\\"
+                }
+
+                offset = end
+            }
+        }
+
+        return result
+    }
+
+    /// Encode PNG for icon display (2 columns wide)
+    public static func encodeIconInline(png: Data) -> String? {
+        return encodeInline(png: png, width: 2, height: 1)
+    }
+}

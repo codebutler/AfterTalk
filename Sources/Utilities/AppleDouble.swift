@@ -85,46 +85,53 @@ public enum AppleDouble {
     }
 
     /// Build an AppleDouble file from FinderInfo and/or resource fork
+    ///
+    /// Layout strategy:
+    /// - Entry DESCRIPTORS are written in ascending ID order (2 before 9) per AppleDouble spec
+    /// - Entry DATA is written with FinderInfo FIRST so Finder can read it in initial 64KB request
+    /// - Offsets in descriptors point to actual data locations
     public static func build(finderInfo: Data?, resourceFork: Data?) -> Data {
-        var entries: [(id: UInt32, data: Data)] = []
-
-        // Add FinderInfo entry (padded to 32 bytes for extended FinderInfo)
+        // Prepare FinderInfo (always present, padded to 32 bytes)
+        let paddedFinderInfo: Data
         if let fi = finderInfo {
-            var paddedFI = fi
-            if paddedFI.count < 32 {
-                paddedFI.append(Data(count: 32 - paddedFI.count))
+            if fi.count < 32 {
+                var padded = fi
+                padded.append(Data(count: 32 - fi.count))
+                paddedFinderInfo = padded
+            } else {
+                paddedFinderInfo = fi
             }
-            entries.append((Self.entryFinderInfo, paddedFI))
         } else {
-            // Always include empty FinderInfo
-            entries.append((Self.entryFinderInfo, Data(count: 32)))
+            paddedFinderInfo = Data(count: 32)
         }
 
-        // Add resource fork entry if present
-        if let rf = resourceFork, !rf.isEmpty {
-            entries.append((Self.entryResourceFork, rf))
-        }
+        // Check if we have a resource fork
+        let hasResourceFork = resourceFork != nil && !resourceFork!.isEmpty
+        let numEntries = hasResourceFork ? 2 : 1
 
-        // Calculate header size
-        let headerSize = 26 + (entries.count * 12)
+        // Calculate header size: magic(4) + version(4) + filler(16) + numEntries(2) + descriptors(12 each)
+        let headerSize = 26 + (numEntries * 12)
 
-        // Calculate entry offsets
-        var currentOffset = headerSize
-        var entryDescriptors: [(id: UInt32, offset: UInt32, length: UInt32)] = []
-
-        for entry in entries {
-            entryDescriptors.append((entry.id, UInt32(currentOffset), UInt32(entry.data.count)))
-            currentOffset += entry.data.count
-        }
+        // Data layout: FinderInfo FIRST (at headerSize), then Resource Fork
+        // This ensures FinderInfo is readable in Finder's initial 64KB read
+        let finderInfoOffset = headerSize
+        let resourceForkOffset = headerSize + paddedFinderInfo.count
 
         // Debug: log what we're building
         #if DEBUG
-        print("AppleDouble: headerSize=\(headerSize), entries=\(entries.count)")
-        for (i, desc) in entryDescriptors.enumerated() {
-            print("  Entry \(i): id=\(desc.0), offset=\(desc.1), length=\(desc.2)")
+        print("AppleDouble: headerSize=\(headerSize), entries=\(numEntries)")
+        if hasResourceFork {
+            print("  Entry 0: id=2, offset=\(resourceForkOffset), length=\(resourceFork!.count)")
+            print("  Entry 1: id=9, offset=\(finderInfoOffset), length=\(paddedFinderInfo.count)")
+        } else {
+            print("  Entry 0: id=9, offset=\(finderInfoOffset), length=\(paddedFinderInfo.count)")
         }
-        print("  Total size: \(currentOffset)")
+        let totalSize = hasResourceFork ? resourceForkOffset + resourceFork!.count : finderInfoOffset + paddedFinderInfo.count
+        print("  Total size: \(totalSize)")
         #endif
+
+        // Always log header hex for debugging icon issues
+        print("AppleDouble: building header, finderInfo=\(paddedFinderInfo.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " "))")
 
         // Build the file
         var data = Data()
@@ -132,19 +139,26 @@ public enum AppleDouble {
         // Header
         data.appendUInt32BE(Self.magic)
         data.appendUInt32BE(Self.version)
-        data.append(Data(count: 16)) // Filler
-        data.appendUInt16BE(UInt16(entries.count))
+        // Filler: "Mac OS X" + 8 spaces (what macOS uses)
+        data.append(Data("Mac OS X        ".utf8))
+        data.appendUInt16BE(UInt16(numEntries))
 
-        // Entry descriptors
-        for desc in entryDescriptors {
-            data.appendUInt32BE(desc.id)
-            data.appendUInt32BE(desc.offset)
-            data.appendUInt32BE(desc.length)
+        // Entry descriptors - written in ID order (2 before 9)
+        if hasResourceFork {
+            // Entry ID 2 (Resource Fork) - data is AFTER FinderInfo
+            data.appendUInt32BE(Self.entryResourceFork)
+            data.appendUInt32BE(UInt32(resourceForkOffset))
+            data.appendUInt32BE(UInt32(resourceFork!.count))
         }
+        // Entry ID 9 (FinderInfo) - data is FIRST after header
+        data.appendUInt32BE(Self.entryFinderInfo)
+        data.appendUInt32BE(UInt32(finderInfoOffset))
+        data.appendUInt32BE(UInt32(paddedFinderInfo.count))
 
-        // Entry data
-        for entry in entries {
-            data.append(entry.data)
+        // Entry data - FinderInfo FIRST (for quick access), then Resource Fork
+        data.append(paddedFinderInfo)
+        if let rf = resourceFork, !rf.isEmpty {
+            data.append(rf)
         }
 
         return data

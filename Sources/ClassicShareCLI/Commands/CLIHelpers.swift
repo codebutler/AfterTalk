@@ -74,7 +74,7 @@ enum CommandHelpers {
 
             case "ls":
                 let cmd = try InternalCommands.Ls.parse(args)
-                try await CLICommands.ls(state: state, path: cmd.path)
+                try await CLICommands.ls(state: state, path: cmd.path, showIcons: cmd.icon)
 
             case "cd":
                 let cmd = try InternalCommands.Cd.parse(args)
