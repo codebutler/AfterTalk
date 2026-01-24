@@ -454,6 +454,10 @@ public actor AFPBackend: SMBBackend {
 
             // Get FinderInfo
             let finderInfoData = info.finderInfo?.data
+            if let fi = info.finderInfo {
+                let hasCustomIcon = fi.finderFlags.contains(.hasCustomIcon)
+                logger.info("AppleDouble: FinderInfo type=\(fi.fileType) creator=\(fi.creator) flags=0x\(String(fi.finderFlags.rawValue, radix: 16)) hasCustomIcon=\(hasCustomIcon)")
+            }
 
             // Read resource fork if present
             var resourceForkData: Data? = nil
@@ -478,6 +482,8 @@ public actor AFPBackend: SMBBackend {
                 var rfOffset: Int32 = 0
                 let rfChunkSize = Int32(AFPConstants.readChunkSize)
 
+                logger.info("AppleDouble: reading resource fork, expected length=\(info.resourceForkLength)")
+
                 while rfOffset < Int32(info.resourceForkLength) {
                     let remaining = Int32(info.resourceForkLength) - rfOffset
                     let readSize = min(rfChunkSize, remaining)
@@ -488,11 +494,18 @@ public actor AFPBackend: SMBBackend {
                             length: readSize
                         )
                     }
-                    if chunk.isEmpty { break }
+                    if chunk.isEmpty {
+                        logger.warning("AppleDouble: resource fork read returned empty at offset \(rfOffset)")
+                        break
+                    }
                     rfData.append(chunk)
                     rfOffset += Int32(chunk.count)
-                    if chunk.count < readSize { break }
+                    if chunk.count < readSize {
+                        logger.info("AppleDouble: resource fork read returned \(chunk.count) bytes, expected \(readSize)")
+                        break
+                    }
                 }
+                logger.info("AppleDouble: resource fork read complete, got \(rfData.count) bytes")
                 resourceForkData = rfData
             }
 
@@ -501,6 +514,15 @@ public actor AFPBackend: SMBBackend {
                 finderInfo: finderInfoData,
                 resourceFork: resourceForkData
             )
+
+            // Verify size matches what we would report in CREATE
+            let expectedSize = AppleDouble.calculatedSize(
+                finderInfoLength: 32,
+                resourceForkLength: Int64(info.resourceForkLength)
+            )
+            if appleDouble.count != expectedSize {
+                logger.error("AppleDouble SIZE MISMATCH: built=\(appleDouble.count), expected=\(expectedSize), rfLen=\(info.resourceForkLength), rfData=\(resourceForkData?.count ?? 0)")
+            }
 
             // Cache the built AppleDouble
             appleDoubleCache[basePath] = (data: appleDouble, timestamp: Date())
@@ -1099,7 +1121,7 @@ public actor AFPBackend: SMBBackend {
         return attrs
     }
 
-    // MARK: - Alternate Data Streams (Resource Fork)
+    // MARK: - Alternate Data Streams (Resource Fork, AFP_AfpInfo)
 
     public func readStream(
         path: String,
@@ -1108,6 +1130,11 @@ public actor AFPBackend: SMBBackend {
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
+        // Handle AFP_AfpInfo stream - synthesize 60-byte metadata
+        if streamName == ClassicMacAttribute.afpInfoStream {
+            return try await readAfpInfoStream(path: path, offset: offset, length: length, tree: tree)
+        }
+
         // Only support resource fork stream
         guard streamName == ClassicMacAttribute.resourceForkStream ||
               streamName == ClassicMacAttribute.resourceForkStreamAlt else {
@@ -1158,6 +1185,72 @@ public actor AFPBackend: SMBBackend {
         return data
     }
 
+    /// Read AFP_AfpInfo stream - synthesize 60-byte metadata from FinderInfo
+    private func readAfpInfoStream(
+        path: String,
+        offset: UInt64,
+        length: UInt32,
+        tree: SMBTreeConnection
+    ) async throws -> Data {
+        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+
+        // Get file info (use cache if available)
+        let info: AFPFileInfo
+        if let cached = fileInfoCache[normalizedPath] {
+            info = cached
+        } else {
+            let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+            info = try await withAFPLimit {
+                try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+            }
+            fileInfoCache[normalizedPath] = info
+        }
+
+        // Build AFP_AfpInfo structure (60 bytes)
+        let afpInfo = buildAfpInfo(from: info)
+
+        // Return requested range
+        let start = min(Int(offset), afpInfo.count)
+        let end = min(start + Int(length), afpInfo.count)
+        return afpInfo.subdata(in: start..<end)
+    }
+
+    /// Build 60-byte AFP_AfpInfo structure from file info
+    private nonisolated func buildAfpInfo(from info: AFPFileInfo) -> Data {
+        var data = Data(capacity: 60)
+
+        // Magic "AFP\0" (4 bytes)
+        data.append(contentsOf: [0x41, 0x46, 0x50, 0x00])
+
+        // Version 0x00010000 (4 bytes, big-endian)
+        data.append(contentsOf: [0x00, 0x01, 0x00, 0x00])
+
+        // File ID (4 bytes) - use nodeID or 0
+        let fileId = UInt32(info.nodeID)
+        data.append(contentsOf: withUnsafeBytes(of: fileId.bigEndian) { Array($0) })
+
+        // Backup time (4 bytes) - 0 if not set
+        data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
+
+        // FinderInfo (32 bytes)
+        if let fi = info.finderInfo?.data, fi.count >= 32 {
+            data.append(fi.prefix(32))
+        } else if let fi = info.finderInfo?.data {
+            data.append(fi)
+            data.append(Data(count: 32 - fi.count))
+        } else {
+            data.append(Data(count: 32))
+        }
+
+        // ProDOS file info (2 bytes)
+        data.append(contentsOf: [0x00, 0x00])
+
+        // Reserved (10 bytes)
+        data.append(Data(count: 10))
+
+        return data
+    }
+
     public func writeStream(
         path: String,
         streamName: String,
@@ -1167,6 +1260,11 @@ public actor AFPBackend: SMBBackend {
     ) async throws -> UInt32 {
         guard !readOnly else {
             throw NTStatus.accessDenied
+        }
+
+        // Handle AFP_AfpInfo stream - parse and update FinderInfo
+        if streamName == ClassicMacAttribute.afpInfoStream {
+            return try await writeAfpInfoStream(path: path, offset: offset, data: data, tree: tree)
         }
 
         // Only support resource fork stream
@@ -1218,6 +1316,73 @@ public actor AFPBackend: SMBBackend {
         return totalWritten
     }
 
+    /// Write AFP_AfpInfo stream - parse 60-byte metadata and update FinderInfo
+    private func writeAfpInfoStream(
+        path: String,
+        offset: UInt64,
+        data: Data,
+        tree: SMBTreeConnection
+    ) async throws -> UInt32 {
+        // AFP_AfpInfo is 60 bytes; we need at least the FinderInfo portion (offset 16, 32 bytes)
+        // For partial writes, we need to handle the offset
+        guard data.count > 0 else {
+            return 0
+        }
+
+        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+
+        // Read existing AFP_AfpInfo if doing partial write
+        var fullData: Data
+        if offset > 0 || data.count < 60 {
+            // Get existing info to merge
+            let info: AFPFileInfo
+            if let cached = fileInfoCache[normalizedPath] {
+                info = cached
+            } else {
+                let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+                info = try await withAFPLimit {
+                    try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                }
+            }
+            fullData = buildAfpInfo(from: info)
+        } else {
+            fullData = Data(count: 60)
+        }
+
+        // Apply the write at the specified offset
+        let writeStart = Int(offset)
+        let writeEnd = min(writeStart + data.count, 60)
+        if writeStart < 60 {
+            let rangeStart = fullData.startIndex + writeStart
+            let rangeEnd = fullData.startIndex + writeEnd
+            fullData.replaceSubrange(rangeStart..<rangeEnd, with: data.prefix(writeEnd - writeStart))
+        }
+
+        // Extract FinderInfo from offset 16, 32 bytes
+        guard fullData.count >= 48 else {  // 16 + 32 = 48 minimum for FinderInfo
+            logger.warning("AFP_AfpInfo too short to contain FinderInfo: \(fullData.count) bytes")
+            return UInt32(data.count)
+        }
+
+        let finderInfoData = fullData.subdata(in: 16..<48)
+        let finderInfo = FinderInfo(data: finderInfoData)
+
+        // Update FinderInfo on the AFP server
+        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        try await client.setFileDirParams(
+            volumeID: volumeID,
+            directoryID: dirID,
+            path: filename,
+            finderInfo: finderInfo
+        )
+
+        // Invalidate cached file info since FinderInfo changed
+        fileInfoCache.removeValue(forKey: normalizedPath)
+
+        logger.debug("Updated FinderInfo for '\(normalizedPath)' via AFP_AfpInfo stream")
+        return UInt32(data.count)
+    }
+
     public func getStreamInfo(
         path: String,
         tree: SMBTreeConnection
@@ -1250,6 +1415,10 @@ public actor AFPBackend: SMBBackend {
         if info.resourceForkLength > 0 {
             streams.append((name: ":\(ClassicMacAttribute.resourceForkStream):$DATA", size: UInt64(info.resourceForkLength)))
         }
+
+        // AFP_AfpInfo stream (always 60 bytes) - contains FinderInfo metadata
+        // macOS Finder uses this stream to access/modify FinderInfo
+        streams.append((name: ":\(ClassicMacAttribute.afpInfoStream):$DATA", size: 60))
 
         return streams
     }

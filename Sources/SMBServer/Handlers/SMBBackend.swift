@@ -275,6 +275,10 @@ public enum ClassicMacAttribute {
 
     /// Alternative resource fork stream name (used by some systems)
     public static let resourceForkStreamAlt = "com.apple.ResourceFork"
+
+    /// AFP_AfpInfo stream name - 60-byte metadata stream containing FinderInfo
+    /// Accessed as "filename:AFP_AfpInfo:$DATA"
+    public static let afpInfoStream = "AFP_AfpInfo"
 }
 
 /// Simple in-memory backend for testing
