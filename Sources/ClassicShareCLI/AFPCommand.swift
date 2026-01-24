@@ -12,15 +12,20 @@ import Logging
 /// Shared options available to all commands
 struct GlobalOptions: ParsableArguments {
     @Option(name: [.customShort("l"), .customLong("log-level")],
-            help: "Log level: trace, debug, info, notice, warning, error, critical")
-    var logLevel: String = "info"
+            help: "Log level: none, trace, debug, info, notice, warning, error, critical")
+    var logLevel: String = "none"
 
     func configureLogging() {
-        let level = parseLogLevel(logLevel)
-        LoggingSystem.bootstrap { label in
-            var handler = StreamLogHandler.standardError(label: label)
-            handler.logLevel = level
-            return handler
+        if logLevel.lowercased() == "none" {
+            // Use a no-op handler that discards all log messages
+            LoggingSystem.bootstrap { _ in SwiftLogNoOpLogHandler() }
+        } else {
+            let level = parseLogLevel(logLevel)
+            LoggingSystem.bootstrap { label in
+                var handler = StreamLogHandler.standardError(label: label)
+                handler.logLevel = level
+                return handler
+            }
         }
     }
 
