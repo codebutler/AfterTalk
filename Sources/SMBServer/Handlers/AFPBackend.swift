@@ -617,7 +617,48 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        // Enumerate directory
+        // Optimization: if pattern is a specific filename (no wildcards), use getFileDirParams
+        // instead of enumerating the entire directory. This avoids fetching all files just to
+        // return one.
+        let isSpecificFile = pattern != "*" && !pattern.contains("*") && !pattern.contains("?")
+
+        if isSpecificFile && pattern != "." && pattern != ".." {
+            // Look up just this one file
+            do {
+                let afpEntry = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: pattern)
+                let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
+                let finderInfoData = afpEntry.finderInfo?.data ?? Data(count: 16)
+                let resourceForkSize = UInt64(afpEntry.resourceForkLength)
+                let unixMode: UInt16 = afpEntry.isDirectory ? 0o755 : 0o644
+
+                let entry = SMBDirectoryEntry(
+                    fileName: cleanName.isEmpty ? pattern : cleanName,
+                    fileId: UInt64(afpEntry.nodeID),
+                    isDirectory: afpEntry.isDirectory,
+                    size: UInt64(afpEntry.dataForkLength),
+                    createdAt: afpEntry.creationDate ?? Self.epochDate,
+                    modifiedAt: afpEntry.modificationDate ?? Self.epochDate,
+                    resourceForkSize: resourceForkSize,
+                    finderInfo: finderInfoData,
+                    unixMode: unixMode
+                )
+
+                // Pre-populate directory ID cache for subdirectories
+                if afpEntry.isDirectory {
+                    let volumeName = defaultVolumeName ?? ""
+                    let entryPath = normalizedPath.isEmpty ? (cleanName.isEmpty ? pattern : cleanName) : "\(normalizedPath)/\(cleanName.isEmpty ? pattern : cleanName)"
+                    let dirCacheKey = "\(volumeName)/\(entryPath)"
+                    dirIDCache[dirCacheKey] = (dirID: afpEntry.nodeID, timestamp: Date())
+                }
+
+                return [entry]
+            } catch {
+                // File not found
+                return []
+            }
+        }
+
+        // Enumerate directory (for wildcard patterns or "*")
         let entries = try await client.enumerate(volumeID: volumeID, directoryID: dirID)
 
         // Build result list
