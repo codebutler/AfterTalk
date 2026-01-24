@@ -12,7 +12,7 @@ struct ASPWriteResponse {
     let payload: Data
 }
 
-actor ASPClient {
+public actor ASPClient {
     private let logger = Logger(label: "com.classicshare.asp")
     private let dispatcher: AppleTalkPacketDispatcher
     private let atpClient: ATPClient
@@ -26,7 +26,7 @@ actor ASPClient {
     private var commandInFlight = false
     private var commandQueue: [CheckedContinuation<Void, Never>] = []
 
-    init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
+    public init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
         self.dispatcher = dispatcher
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
@@ -76,7 +76,7 @@ actor ASPClient {
         _ = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
     }
 
-    func getStatus() async throws -> Data {
+    public func getStatus() async throws -> Data {
         let userBytes = ASPConstants.getStatusUserBytes()
         let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
         return response.payload

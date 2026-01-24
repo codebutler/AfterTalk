@@ -1,5 +1,6 @@
 import Foundation
 import AppleTalkCore
+import AFPProtocol
 import Logging
 
 private let logger = Logger(label: "com.classicshare.discovery")
@@ -9,14 +10,32 @@ struct AppleTalkServer {
     let type: String
     let zone: String
     let address: String?
+    let tcpAddresses: [String]
+
+    init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = []) {
+        self.object = object
+        self.type = type
+        self.zone = zone
+        self.address = address
+        self.tcpAddresses = tcpAddresses
+    }
 
     var displayName: String {
-        let components = [object, type, zone]
-        let name = components.joined(separator: ":")
+        let nbpName = [object, type, zone].joined(separator: ":")
+
+        var result = nbpName
+
+        // AppleTalk address (DDP)
         if let address {
-            return "\(name) (\(address))"
+            result += " \(address)"
         }
-        return name
+
+        // TCP/IP addresses
+        if !tcpAddresses.isEmpty {
+            result += " " + tcpAddresses.joined(separator: " ")
+        }
+
+        return result
     }
 }
 
@@ -95,11 +114,65 @@ enum AppleTalkDiscovery {
             )
         }
 
-        // Convert tuples to servers
-        return tuples.map { tuple in
-            let address = "\(tuple.network).\(tuple.node).\(tuple.socket)"
-            return AppleTalkServer(object: tuple.object, type: tuple.type, zone: tuple.zone, address: address)
+        // Phase 2: Query GetStatus for each server to get TCP addresses
+        var servers: [AppleTalkServer] = []
+        for tuple in tuples {
+            let atAddress = "\(tuple.network).\(tuple.node).\(tuple.socket)"
+            var tcpAddresses: [String] = []
+
+            let serverAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+            do {
+                let statusData = try await fetchServerStatus(
+                    io: io,
+                    serverAddress: serverAddr,
+                    localNode: localAddress.node,
+                    sourceSocket: 0x21  // Use different socket than NBP (0x20)
+                )
+                let info = try AFPServerInfo(data: statusData)
+                tcpAddresses = info.networkAddresses.compactMap { addr -> String? in
+                    switch addr {
+                    case .ip(let ip, let port):
+                        if let port, port != 548 {
+                            return "\(ip):\(port)"
+                        }
+                        return ip
+                    case .dns(let name):
+                        return name
+                    case .ipv6, .unknown:
+                        return nil
+                    }
+                }
+            } catch {
+                logger.trace("GetStatus failed for \(tuple.object): \(error)")
+            }
+
+            servers.append(AppleTalkServer(
+                object: tuple.object,
+                type: tuple.type,
+                zone: tuple.zone,
+                address: atAddress,
+                tcpAddresses: tcpAddresses
+            ))
         }
+        return servers
+    }
+
+    private static func fetchServerStatus(
+        io: AppleTalkDatagramIO,
+        serverAddress: AppleTalkAddress,
+        localNode: UInt8,
+        sourceSocket: UInt8
+    ) async throws -> Data {
+        // Create temporary dispatcher for GetStatus query
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: sourceSocket)
+        await dispatcher.setLocalNode(localNode)
+        await dispatcher.setServerNode(serverAddress.node)
+        await dispatcher.start()
+        defer { Task { await dispatcher.stop() } }
+
+        // Create ASP client and query GetStatus (no session needed)
+        let aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverAddress, sourceSocket: sourceSocket)
+        return try await aspClient.getStatus()
     }
 
     private static func buildNBPLookup(objectName: String, zone: String, address: AppleTalkAddress) -> Data {
