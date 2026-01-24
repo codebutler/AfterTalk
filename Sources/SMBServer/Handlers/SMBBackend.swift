@@ -4,6 +4,7 @@
 // Protocol for SMB file system operations backend
 
 import Foundation
+import Utilities
 
 /// File information returned by backend operations
 public struct SMBFileInfoResponse: Sendable {
@@ -285,21 +286,9 @@ public protocol SMBBackend: Sendable {
     ) async throws -> [(name: String, size: UInt64)]
 }
 
-/// Well-known extended attribute names for Classic Mac metadata
-public enum ClassicMacAttribute {
-    /// Finder Info (32 bytes): type code, creator code, flags, location
-    public static let finderInfo = "com.apple.FinderInfo"
-
-    /// Resource fork alternate data stream name
-    public static let resourceForkStream = "AFP_Resource"
-
-    /// Alternative resource fork stream name (used by some systems)
-    public static let resourceForkStreamAlt = "com.apple.ResourceFork"
-
-    /// AFP_AfpInfo stream name - 60-byte metadata stream containing FinderInfo
-    /// Accessed as "filename:AFP_AfpInfo:$DATA"
-    public static let afpInfoStream = "AFP_AfpInfo"
-}
+/// Backward-compatible alias for ClassicMacMetadata
+/// Prefer using ClassicMacMetadata directly for new code
+public typealias ClassicMacAttribute = ClassicMacMetadata
 
 /// Simple in-memory backend for testing
 public actor MemoryBackend: SMBBackend {

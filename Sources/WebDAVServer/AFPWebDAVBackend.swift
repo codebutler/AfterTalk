@@ -1022,9 +1022,11 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     /// Check if file has metadata (FinderInfo or resource fork)
+    /// Uses shared ClassicMacPath.hasMetadata() utility
     private nonisolated func hasMetadata(_ info: AFPFileInfo) -> Bool {
-        let hasFinderInfo = info.finderInfo != nil && !info.finderInfo!.data.allSatisfy { $0 == 0 }
-        let hasResourceFork = info.resourceForkLength > 0
-        return hasFinderInfo || hasResourceFork
+        return ClassicMacPath.hasMetadata(
+            finderInfo: info.finderInfo?.data,
+            resourceForkLength: info.resourceForkLength
+        )
     }
 }

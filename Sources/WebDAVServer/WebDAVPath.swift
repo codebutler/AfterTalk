@@ -2,8 +2,10 @@
 // WebDAVServer
 //
 // Clean path handling for WebDAV requests, including AppleDouble detection
+// AppleDouble detection logic delegates to ClassicMacPath in Utilities module
 
 import Foundation
+import Utilities
 
 /// Represents a parsed WebDAV path with AppleDouble handling
 struct WebDAVPath {
@@ -31,7 +33,8 @@ struct WebDAVPath {
         self.components = normalized.isEmpty ? [] : normalized.split(separator: "/").map(String.init)
 
         let lastComponent = components.last ?? ""
-        if lastComponent.hasPrefix("._") && lastComponent.count > 2 {
+        // Delegate AppleDouble detection to shared utility
+        if ClassicMacPath.isAppleDouble(lastComponent) {
             self.isAppleDouble = true
             let target = String(lastComponent.dropFirst(2))
             self.appleDoubleTarget = target

@@ -4,6 +4,7 @@
 // Unit tests for AppleDouble format (._filename) handling
 
 import XCTest
+@testable import Utilities
 @testable import WebDAVServer
 
 final class AppleDoubleTests: XCTestCase {
