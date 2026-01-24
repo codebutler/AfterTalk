@@ -194,8 +194,94 @@ public enum KittyGraphics {
         return result
     }
 
-    /// Encode PNG for icon display (2 columns wide)
+    /// Encode PNG for icon display (2 columns wide, 1 row tall)
     public static func encodeIconInline(png: Data) -> String? {
         return encodeInline(png: png, width: 2, height: 1)
+    }
+
+    /// Encode PNG for large icon display (4 columns wide, 2 rows tall)
+    /// Terminal cells are ~2x taller than wide, so 4x2 cells ≈ square aspect ratio
+    public static func encodeLargeIconInline(png: Data) -> String? {
+        return encodeInline(png: png, width: 4, height: 2)
+    }
+
+    // MARK: - Raw RGBA Encoding (bypasses PNG conversion)
+
+    /// Encode raw RGBA data for inline display using Kitty graphics protocol
+    /// This is much faster than PNG encoding as it avoids CoreGraphics overhead
+    ///
+    /// - Parameters:
+    ///   - rgba: Raw RGBA pixel data (width * height * 4 bytes)
+    ///   - imageWidth: Width of the image in pixels
+    ///   - imageHeight: Height of the image in pixels
+    ///   - displayWidth: Display width in cells (nil = auto)
+    ///   - displayHeight: Display height in cells (nil = auto)
+    /// - Returns: Escape sequence string to print, or nil if encoding fails
+    public static func encodeRGBAInline(
+        rgba: Data,
+        imageWidth: Int,
+        imageHeight: Int,
+        displayWidth: Int? = nil,
+        displayHeight: Int? = nil
+    ) -> String? {
+        guard !rgba.isEmpty else { return nil }
+        guard rgba.count == imageWidth * imageHeight * 4 else { return nil }
+
+        let base64 = rgba.base64EncodedString()
+
+        // Build control data
+        // a=T means "transmit and display"
+        // f=32 means RGBA format (32 bits per pixel)
+        // s=width, v=height are pixel dimensions
+        var control = "a=T,f=32,s=\(imageWidth),v=\(imageHeight)"
+
+        // Add display size constraints if specified
+        if let w = displayWidth {
+            control += ",c=\(w)"  // columns
+        }
+        if let h = displayHeight {
+            control += ",r=\(h)"  // rows
+        }
+
+        let chunkSize = 4096
+        var result = ""
+
+        if base64.count <= chunkSize {
+            result = "\u{1b}_G\(control);\(base64)\u{1b}\\"
+        } else {
+            var offset = base64.startIndex
+            var isFirst = true
+
+            while offset < base64.endIndex {
+                let end = base64.index(offset, offsetBy: chunkSize, limitedBy: base64.endIndex) ?? base64.endIndex
+                let chunk = String(base64[offset..<end])
+                let isLast = end >= base64.endIndex
+
+                if isFirst {
+                    let moreFlag = isLast ? "" : ",m=1"
+                    result += "\u{1b}_G\(control)\(moreFlag);\(chunk)\u{1b}\\"
+                    isFirst = false
+                } else if isLast {
+                    result += "\u{1b}_Gm=0;\(chunk)\u{1b}\\"
+                } else {
+                    result += "\u{1b}_Gm=1;\(chunk)\u{1b}\\"
+                }
+
+                offset = end
+            }
+        }
+
+        return result
+    }
+
+    /// Encode raw RGBA for icon display (2 columns wide, 1 row tall)
+    public static func encodeRGBAIconInline(rgba: Data, width: Int, height: Int) -> String? {
+        return encodeRGBAInline(rgba: rgba, imageWidth: width, imageHeight: height, displayWidth: 2, displayHeight: 1)
+    }
+
+    /// Encode raw RGBA for large icon display (4 columns wide, 2 rows tall)
+    /// Terminal cells are ~2x taller than wide, so 4x2 cells ≈ square aspect ratio
+    public static func encodeRGBALargeIconInline(rgba: Data, width: Int, height: Int) -> String? {
+        return encodeRGBAInline(rgba: rgba, imageWidth: width, imageHeight: height, displayWidth: 4, displayHeight: 2)
     }
 }
