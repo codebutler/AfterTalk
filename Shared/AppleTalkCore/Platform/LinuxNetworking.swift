@@ -55,6 +55,24 @@ public enum LinuxPlatformServices: PlatformServices {
         return bytes
     }
 
+    /// Get the interface used by the system's default route.
+    /// Reads from /proc/net/route - default route has destination "00000000".
+    public static func defaultRouteInterface() -> String? {
+        guard let contents = try? String(contentsOfFile: "/proc/net/route", encoding: .utf8) else {
+            return nil
+        }
+
+        // Format: Iface Destination Gateway Flags ...
+        // Default route has Destination = 00000000
+        for line in contents.split(separator: "\n").dropFirst() {  // skip header
+            let fields = line.split(separator: "\t")
+            if fields.count >= 2 && fields[1] == "00000000" {
+                return String(fields[0])
+            }
+        }
+        return nil
+    }
+
     /// List active Ethernet interfaces (eth*, ens*, enp*, eno*).
     public static func activeEthernetInterfaces() -> [String] {
         let sysNetPath = "/sys/class/net"

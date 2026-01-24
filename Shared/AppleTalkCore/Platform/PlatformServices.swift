@@ -15,6 +15,9 @@ public protocol PlatformServices {
     /// List active Ethernet interfaces.
     static func activeEthernetInterfaces() -> [String]
 
+    /// Get the interface used by the system's default route.
+    static func defaultRouteInterface() -> String?
+
     /// Create a raw Ethernet I/O device for the specified interface.
     static func createRawEthernetDevice(
         interface: String,
