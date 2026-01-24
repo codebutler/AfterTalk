@@ -11,16 +11,27 @@ enum CLICommands {
 
     // MARK: - ls
 
-    static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize = .small) async throws {
+    static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize = .small, showAll: Bool = false) async throws {
         let items = try await state.listDirectory(path: path)
 
-        if items.isEmpty {
+        // Filter invisible files unless showAll is set
+        let visibleItems: [AFPFileInfo]
+        if showAll {
+            visibleItems = items
+        } else {
+            visibleItems = items.filter { item in
+                !item.attributes.contains(.invisible) &&
+                !(item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+            }
+        }
+
+        if visibleItems.isEmpty {
             print("(empty directory)")
             return
         }
 
         // Sort: directories first, then by name
-        let sorted = items.sorted { a, b in
+        let sorted = visibleItems.sorted { a, b in
             if a.isDirectory != b.isDirectory {
                 return a.isDirectory
             }
@@ -67,6 +78,10 @@ enum CLICommands {
             // Get icon (Nerd Font fallback)
             let iconStr = IconDisplay.getFallbackIcon(for: item)
 
+            // Check if file is invisible (only relevant when showAll=true)
+            let isInvisible = item.attributes.contains(.invisible) ||
+                (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+
             maxSizeWidth = max(maxSizeWidth, sizeStr.count)
             formattedItems.append(FormattedItem(
                 type: typeStr,
@@ -75,7 +90,8 @@ enum CLICommands {
                 created: createdStr,
                 modified: modifiedStr,
                 name: item.name,
-                icon: iconStr
+                icon: iconStr,
+                isInvisible: isInvisible
             ))
         }
 
@@ -120,7 +136,11 @@ enum CLICommands {
             let sizePad = item.size.leftPadding(toLength: maxSizeWidth, withPad: " ")
             let createdPad = item.created.padding(toLength: 16, withPad: " ", startingAt: 0)
             let modifiedPad = item.modified.padding(toLength: 16, withPad: " ", startingAt: 0)
-            print("\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(iconPart)\(item.name)")
+
+            // Dim invisible files when shown with -a
+            let dimStart = item.isInvisible ? TerminalProgress.colorDim : ""
+            let dimEnd = item.isInvisible ? TerminalProgress.colorReset : ""
+            print("\(dimStart)\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(iconPart)\(item.name)\(dimEnd)")
 
             // Add blank line after each row for large icons (2x2 takes 2 rows)
             if useLargeIcons {
