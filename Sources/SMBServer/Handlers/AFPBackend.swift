@@ -151,26 +151,13 @@ public actor AFPBackend: SMBBackend {
         return volumeID
     }
 
-    /// Normalize an SMB path: trim slashes and convert backslashes to forward slashes
-    private nonisolated func normalizeSMBPath(_ path: String) -> String {
-        return path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
-            .replacingOccurrences(of: "\\", with: "/")
-    }
-
     /// Resolve a multi-component path to (directoryID, filename)
     /// AFP doesn't support multi-component paths directly, so we traverse directory by directory
-    private func resolvePath(_ path: String) async throws -> (volumeID: UInt16, directoryID: UInt32, filename: String) {
+    private func resolvePath(_ path: SMBPath) async throws -> (volumeID: UInt16, directoryID: UInt32, filename: String) {
         let volumeID = try getDefaultVolumeID()
         let volumeName = defaultVolumeName ?? ""
 
-        if path.isEmpty {
-            return (volumeID, 2, "")  // Root directory
-        }
-
-        // Normalize path: remove leading/trailing slashes and convert backslashes to forward slashes
-        let normalizedPath = normalizeSMBPath(path)
-        let components = normalizedPath.split(separator: "/").map(String.init)
-
+        let components = path.components
         if components.isEmpty {
             return (volumeID, 2, "")  // Root directory
         }
@@ -228,13 +215,12 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func create(
-        path: String,
+        path smbPath: SMBPath,
         disposition: SMB2CreateDisposition,
         isDirectory: Bool,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
-        // Normalize path
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Block .DS_Store and other system files
         if isBlockedPath(normalizedPath) {
@@ -267,7 +253,8 @@ public actor AFPBackend: SMBBackend {
 
                 // Look up base file
                 do {
-                    let (volumeID, dirID, filename) = try await resolvePath(basePath)
+                    let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
+                    let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
                     let info = try await withAFPLimit {
                         try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
                     }
@@ -305,7 +292,7 @@ public actor AFPBackend: SMBBackend {
             )
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         // Check if file/directory exists (use cache first)
         var fileExists = false
@@ -412,23 +399,23 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func close(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
         // AFP doesn't have an explicit close for files opened via getFileDirParams
         // Forks are closed after each read/write operation
         // Clear cached info for this path
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
         fileInfoCache.removeValue(forKey: normalizedPath)
     }
 
     public func read(
-        path: String,
+        path smbPath: SMBPath,
         offset: UInt64,
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Handle AppleDouble reads - synthesize from AFP metadata
         if isAppleDoublePath(normalizedPath) {
@@ -445,7 +432,8 @@ public actor AFPBackend: SMBBackend {
             logger.info("AppleDouble cache MISS: '\(basePath)' (cacheKeys=\(appleDoubleCache.keys.sorted().prefix(5)))")
 
             // Resolve path (needed for openFork if resource fork exists)
-            let (volumeID, dirID, filename) = try await resolvePath(basePath)
+            let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
+            let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
 
             // Use cached file info if available, otherwise fetch
             let info: AFPFileInfo
@@ -546,7 +534,7 @@ public actor AFPBackend: SMBBackend {
             return cached.data.subdata(in: start..<end)
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         // Get file size to decide if we should cache it
         let fileSize: UInt64
@@ -688,7 +676,7 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func write(
-        path: String,
+        path smbPath: SMBPath,
         offset: UInt64,
         data: Data,
         tree: SMBTreeConnection
@@ -697,7 +685,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Block .DS_Store and other system files
         if isBlockedPath(normalizedPath) {
@@ -711,7 +699,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         // Open data fork for writing
         let forkRef = try await withAFPLimit {
@@ -761,10 +749,10 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func getFileInfo(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Special case: root directory
         if normalizedPath.isEmpty {
@@ -799,7 +787,8 @@ public actor AFPBackend: SMBBackend {
 
             // Not cached - look up base file
             do {
-                let (volumeID, dirID, filename) = try await resolvePath(basePath)
+                let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
+                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
                 let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
                 fileInfoCache[basePath] = info
 
@@ -820,7 +809,7 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
         let info = try await withAFPLimit {
             try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
         }
@@ -829,13 +818,13 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func queryDirectory(
-        path: String,
+        path smbPath: SMBPath,
         pattern: String,
         startIndex: Int,
         maxEntries: Int,
         tree: SMBTreeConnection
     ) async throws -> [SMBDirectoryEntry] {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Handle AppleDouble pattern queries without AFP calls
         // macOS Finder queries for "._*" patterns to find metadata files
@@ -873,7 +862,7 @@ public actor AFPBackend: SMBBackend {
         var dirID: UInt32 = 2  // Root
 
         if !normalizedPath.isEmpty {
-            let (_, parentDirID, filename) = try await resolvePath(normalizedPath)
+            let (_, parentDirID, filename) = try await resolvePath(smbPath)
             if filename.isEmpty {
                 dirID = parentDirID
             } else {
@@ -980,15 +969,15 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func delete(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
             throw NTStatus.accessDenied
         }
 
-        let normalizedPath = normalizeSMBPath(path)
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
 
@@ -1001,22 +990,18 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func rename(
-        oldPath: String,
-        newPath: String,
+        oldPath fromPath: SMBPath,
+        newPath toPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
             throw NTStatus.accessDenied
         }
 
-        let normalizedFrom = normalizeSMBPath(oldPath)
-        let normalizedTo = normalizeSMBPath(newPath)
-
-        let (volumeID, fromDirID, fromFilename) = try await resolvePath(normalizedFrom)
+        let (volumeID, fromDirID, fromFilename) = try await resolvePath(fromPath)
 
         // Get new name from destination path
-        let toComponents = normalizedTo.split(separator: "/").map(String.init)
-        let newName = toComponents.last ?? normalizedTo
+        let newName = toPath.filename
 
         try await client.rename(
             volumeID: volumeID,
@@ -1026,39 +1011,39 @@ public actor AFPBackend: SMBBackend {
         )
 
         // Invalidate caches
-        fileInfoCache.removeValue(forKey: normalizedFrom)
+        fileInfoCache.removeValue(forKey: fromPath.cacheKey)
         enumerateCache.removeValue(forKey: fromDirID)  // Invalidate directory listing cache
         let volumeName = defaultVolumeName ?? ""
-        let fromParent = normalizedFrom.split(separator: "/").dropLast().joined(separator: "/")
-        let toParent = normalizedTo.split(separator: "/").dropLast().joined(separator: "/")
+        let fromParent = fromPath.parent.cacheKey
+        let toParent = toPath.parent.cacheKey
         dirIDCache.removeValue(forKey: "\(volumeName)/\(fromParent)")
         dirIDCache.removeValue(forKey: "\(volumeName)/\(toParent)")
     }
 
     public func setFileInfo(
-        path: String,
+        path smbPath: SMBPath,
         info: SMBFileInfoResponse,
         tree: SMBTreeConnection
     ) async throws {
         // AFP setFileDirParams can set FinderInfo, dates, etc.
         // For now, this is a no-op as we don't have the full mapping
-        logger.debug("setFileInfo not fully implemented for path: \(path)")
+        logger.debug("setFileInfo not fully implemented for path: \(smbPath.cacheKey)")
     }
 
     // MARK: - Extended Attributes (Classic Mac Metadata)
 
     public func getExtendedAttribute(
-        path: String,
+        path smbPath: SMBPath,
         name: String,
         tree: SMBTreeConnection
     ) async throws -> Data? {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         if normalizedPath.isEmpty {
             return nil  // Root doesn't have extended attributes
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
         let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
         switch name {
@@ -1070,7 +1055,7 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func setExtendedAttribute(
-        path: String,
+        path smbPath: SMBPath,
         name: String,
         value: Data,
         tree: SMBTreeConnection
@@ -1079,8 +1064,8 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let normalizedPath = normalizeSMBPath(path)
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         switch name {
         case ClassicMacAttribute.finderInfo:
@@ -1102,16 +1087,16 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func listExtendedAttributes(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [String] {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         if normalizedPath.isEmpty {
             return []
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
         let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
         var attrs: [String] = []
@@ -1127,7 +1112,7 @@ public actor AFPBackend: SMBBackend {
     // MARK: - Alternate Data Streams (Resource Fork, AFP_AfpInfo)
 
     public func readStream(
-        path: String,
+        path smbPath: SMBPath,
         streamName: String,
         offset: UInt64,
         length: UInt32,
@@ -1135,7 +1120,7 @@ public actor AFPBackend: SMBBackend {
     ) async throws -> Data {
         // Handle AFP_AfpInfo stream - synthesize 60-byte metadata
         if streamName == ClassicMacAttribute.afpInfoStream {
-            return try await readAfpInfoStream(path: path, offset: offset, length: length, tree: tree)
+            return try await readAfpInfoStream(path: smbPath, offset: offset, length: length, tree: tree)
         }
 
         // Only support resource fork stream
@@ -1144,8 +1129,8 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.objectNameNotFound
         }
 
-        let normalizedPath = normalizeSMBPath(path)
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         // Open resource fork
         let forkRef = try await client.openFork(
@@ -1190,19 +1175,19 @@ public actor AFPBackend: SMBBackend {
 
     /// Read AFP_AfpInfo stream - synthesize 60-byte metadata from FinderInfo
     private func readAfpInfoStream(
-        path: String,
+        path smbPath: SMBPath,
         offset: UInt64,
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Get file info (use cache if available)
         let info: AFPFileInfo
         if let cached = fileInfoCache[normalizedPath] {
             info = cached
         } else {
-            let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+            let (volumeID, dirID, filename) = try await resolvePath(smbPath)
             info = try await withAFPLimit {
                 try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             }
@@ -1255,7 +1240,7 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func writeStream(
-        path: String,
+        path smbPath: SMBPath,
         streamName: String,
         offset: UInt64,
         data: Data,
@@ -1267,7 +1252,7 @@ public actor AFPBackend: SMBBackend {
 
         // Handle AFP_AfpInfo stream - parse and update FinderInfo
         if streamName == ClassicMacAttribute.afpInfoStream {
-            return try await writeAfpInfoStream(path: path, offset: offset, data: data, tree: tree)
+            return try await writeAfpInfoStream(path: smbPath, offset: offset, data: data, tree: tree)
         }
 
         // Only support resource fork stream
@@ -1276,8 +1261,8 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.objectNameNotFound
         }
 
-        let normalizedPath = normalizeSMBPath(path)
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         // Open resource fork for writing
         let forkRef = try await client.openFork(
@@ -1321,7 +1306,7 @@ public actor AFPBackend: SMBBackend {
 
     /// Write AFP_AfpInfo stream - parse 60-byte metadata and update FinderInfo
     private func writeAfpInfoStream(
-        path: String,
+        path smbPath: SMBPath,
         offset: UInt64,
         data: Data,
         tree: SMBTreeConnection
@@ -1332,7 +1317,7 @@ public actor AFPBackend: SMBBackend {
             return 0
         }
 
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Read existing AFP_AfpInfo if doing partial write
         var fullData: Data
@@ -1342,7 +1327,7 @@ public actor AFPBackend: SMBBackend {
             if let cached = fileInfoCache[normalizedPath] {
                 info = cached
             } else {
-                let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+                let (volumeID, dirID, filename) = try await resolvePath(smbPath)
                 info = try await withAFPLimit {
                     try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
                 }
@@ -1371,7 +1356,7 @@ public actor AFPBackend: SMBBackend {
         let finderInfo = FinderInfo(data: finderInfoData)
 
         // Update FinderInfo on the AFP server
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
         try await client.setFileDirParams(
             volumeID: volumeID,
             directoryID: dirID,
@@ -1387,10 +1372,10 @@ public actor AFPBackend: SMBBackend {
     }
 
     public func getStreamInfo(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [(name: String, size: UInt64)] {
-        let normalizedPath = normalizeSMBPath(path)
+        let normalizedPath = smbPath.cacheKey
 
         if normalizedPath.isEmpty {
             return []  // Root doesn't have streams
@@ -1401,7 +1386,7 @@ public actor AFPBackend: SMBBackend {
             return buildStreamInfo(from: cachedInfo)
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
         let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
         fileInfoCache[normalizedPath] = info
 

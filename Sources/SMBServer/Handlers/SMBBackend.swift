@@ -99,13 +99,13 @@ public protocol SMBBackend: Sendable {
 
     /// Create or open a file/directory
     /// - Parameters:
-    ///   - path: Path relative to share root
+    ///   - path: SMB path (parsed with proper separator handling)
     ///   - disposition: Create disposition (open, create, etc.)
     ///   - isDirectory: Whether to create a directory
     ///   - tree: The tree connection
     /// - Returns: File info for the created/opened file
     func create(
-        path: String,
+        path: SMBPath,
         disposition: SMB2CreateDisposition,
         isDirectory: Bool,
         tree: SMBTreeConnection
@@ -113,13 +113,13 @@ public protocol SMBBackend: Sendable {
 
     /// Read data from a file
     /// - Parameters:
-    ///   - path: Path relative to share root
+    ///   - path: SMB path
     ///   - offset: Byte offset to start reading
     ///   - length: Maximum bytes to read
     ///   - tree: The tree connection
     /// - Returns: Data read from the file
     func read(
-        path: String,
+        path: SMBPath,
         offset: UInt64,
         length: UInt32,
         tree: SMBTreeConnection
@@ -127,13 +127,13 @@ public protocol SMBBackend: Sendable {
 
     /// Write data to a file
     /// - Parameters:
-    ///   - path: Path relative to share root
+    ///   - path: SMB path
     ///   - offset: Byte offset to start writing
     ///   - data: Data to write
     ///   - tree: The tree connection
     /// - Returns: Number of bytes written
     func write(
-        path: String,
+        path: SMBPath,
         offset: UInt64,
         data: Data,
         tree: SMBTreeConnection
@@ -141,24 +141,33 @@ public protocol SMBBackend: Sendable {
 
     /// Get file information
     /// - Parameters:
-    ///   - path: Path relative to share root
+    ///   - path: SMB path
     ///   - tree: The tree connection
     /// - Returns: File information
     func getFileInfo(
-        path: String,
+        path: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse
 
+    /// Close a file (allows cleanup of cached state)
+    /// - Parameters:
+    ///   - path: SMB path
+    ///   - tree: The tree connection
+    func close(
+        path: SMBPath,
+        tree: SMBTreeConnection
+    ) async throws
+
     /// Query directory contents
     /// - Parameters:
-    ///   - path: Directory path relative to share root
+    ///   - path: Directory SMB path
     ///   - pattern: Search pattern (e.g., "*")
     ///   - startIndex: Index to start from (for continuation)
     ///   - maxEntries: Maximum entries to return
     ///   - tree: The tree connection
     /// - Returns: Array of directory entries
     func queryDirectory(
-        path: String,
+        path: SMBPath,
         pattern: String,
         startIndex: Int,
         maxEntries: Int,
@@ -167,21 +176,32 @@ public protocol SMBBackend: Sendable {
 
     /// Delete a file or directory
     /// - Parameters:
-    ///   - path: Path relative to share root
+    ///   - path: SMB path
     ///   - tree: The tree connection
     func delete(
-        path: String,
+        path: SMBPath,
         tree: SMBTreeConnection
     ) async throws
 
     /// Rename a file or directory
     /// - Parameters:
-    ///   - oldPath: Current path
-    ///   - newPath: New path
+    ///   - oldPath: Current SMB path
+    ///   - newPath: New SMB path
     ///   - tree: The tree connection
     func rename(
-        oldPath: String,
-        newPath: String,
+        oldPath: SMBPath,
+        newPath: SMBPath,
+        tree: SMBTreeConnection
+    ) async throws
+
+    /// Set file info (timestamps, attributes)
+    /// - Parameters:
+    ///   - path: SMB path
+    ///   - info: File info to set
+    ///   - tree: The tree connection
+    func setFileInfo(
+        path: SMBPath,
+        info: SMBFileInfoResponse,
         tree: SMBTreeConnection
     ) async throws
 
@@ -189,24 +209,24 @@ public protocol SMBBackend: Sendable {
 
     /// Get an extended attribute value
     /// - Parameters:
-    ///   - path: File path
+    ///   - path: SMB path
     ///   - name: Attribute name (e.g., "com.apple.FinderInfo")
     ///   - tree: The tree connection
     /// - Returns: Attribute data, or nil if not set
     func getExtendedAttribute(
-        path: String,
+        path: SMBPath,
         name: String,
         tree: SMBTreeConnection
     ) async throws -> Data?
 
     /// Set an extended attribute value
     /// - Parameters:
-    ///   - path: File path
+    ///   - path: SMB path
     ///   - name: Attribute name
     ///   - value: Attribute data
     ///   - tree: The tree connection
     func setExtendedAttribute(
-        path: String,
+        path: SMBPath,
         name: String,
         value: Data,
         tree: SMBTreeConnection
@@ -214,24 +234,24 @@ public protocol SMBBackend: Sendable {
 
     /// List extended attribute names
     /// - Parameters:
-    ///   - path: File path
+    ///   - path: SMB path
     ///   - tree: The tree connection
     /// - Returns: Array of attribute names
     func listExtendedAttributes(
-        path: String,
+        path: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [String]
 
     /// Read from an alternate data stream (e.g., resource fork)
     /// - Parameters:
-    ///   - path: File path (main file, not including stream name)
+    ///   - path: SMB path (main file, not including stream name)
     ///   - streamName: Stream name (e.g., "AFP_Resource" for resource fork)
     ///   - offset: Byte offset to start reading
     ///   - length: Maximum bytes to read
     ///   - tree: The tree connection
     /// - Returns: Stream data
     func readStream(
-        path: String,
+        path: SMBPath,
         streamName: String,
         offset: UInt64,
         length: UInt32,
@@ -240,14 +260,14 @@ public protocol SMBBackend: Sendable {
 
     /// Write to an alternate data stream
     /// - Parameters:
-    ///   - path: File path
+    ///   - path: SMB path
     ///   - streamName: Stream name
     ///   - offset: Byte offset to start writing
     ///   - data: Data to write
     ///   - tree: The tree connection
     /// - Returns: Number of bytes written
     func writeStream(
-        path: String,
+        path: SMBPath,
         streamName: String,
         offset: UInt64,
         data: Data,
@@ -256,11 +276,11 @@ public protocol SMBBackend: Sendable {
 
     /// Get information about alternate data streams
     /// - Parameters:
-    ///   - path: File path
+    ///   - path: SMB path
     ///   - tree: The tree connection
     /// - Returns: Array of stream info (name, size)
     func getStreamInfo(
-        path: String,
+        path: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [(name: String, size: UInt64)]
 }
@@ -314,12 +334,12 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func create(
-        path: String,
+        path smbPath: SMBPath,
         disposition: SMB2CreateDisposition,
         isDirectory: Bool,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         // Special case: root directory always exists
         if normalizedPath.isEmpty {
@@ -367,12 +387,12 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func read(
-        path: String,
+        path smbPath: SMBPath,
         offset: UInt64,
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard let file = files[normalizedPath], !file.isDirectory else {
             throw NTStatus.objectNameNotFound
@@ -389,12 +409,12 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func write(
-        path: String,
+        path smbPath: SMBPath,
         offset: UInt64,
         data: Data,
         tree: SMBTreeConnection
     ) async throws -> UInt32 {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard var file = files[normalizedPath], !file.isDirectory else {
             throw NTStatus.objectNameNotFound
@@ -416,10 +436,10 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func getFileInfo(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard let file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -429,13 +449,13 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func queryDirectory(
-        path: String,
+        path smbPath: SMBPath,
         pattern: String,
         startIndex: Int,
         maxEntries: Int,
         tree: SMBTreeConnection
     ) async throws -> [SMBDirectoryEntry] {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
         let prefix = normalizedPath.isEmpty ? "" : normalizedPath + "/"
 
         var allEntries: [SMBDirectoryEntry] = []
@@ -486,10 +506,10 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func delete(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
         guard files[normalizedPath] != nil else {
             throw NTStatus.objectNameNotFound
         }
@@ -497,12 +517,12 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func rename(
-        oldPath: String,
-        newPath: String,
+        oldPath: SMBPath,
+        newPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
-        let normalizedOld = normalizePath(oldPath)
-        let normalizedNew = normalizePath(newPath)
+        let normalizedOld = oldPath.cacheKey
+        let normalizedNew = newPath.cacheKey
 
         guard let file = files[normalizedOld] else {
             throw NTStatus.objectNameNotFound
@@ -510,6 +530,21 @@ public actor MemoryBackend: SMBBackend {
 
         files.removeValue(forKey: normalizedOld)
         files[normalizedNew] = file
+    }
+
+    public func close(
+        path smbPath: SMBPath,
+        tree: SMBTreeConnection
+    ) async throws {
+        // No-op for memory backend - files are always "open"
+    }
+
+    public func setFileInfo(
+        path smbPath: SMBPath,
+        info: SMBFileInfoResponse,
+        tree: SMBTreeConnection
+    ) async throws {
+        // No-op for memory backend - could update timestamps
     }
 
     private func normalizePath(_ path: String) -> String {
@@ -532,11 +567,11 @@ public actor MemoryBackend: SMBBackend {
     // MARK: - Classic Mac Metadata Support
 
     public func getExtendedAttribute(
-        path: String,
+        path smbPath: SMBPath,
         name: String,
         tree: SMBTreeConnection
     ) async throws -> Data? {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard let file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -546,12 +581,12 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func setExtendedAttribute(
-        path: String,
+        path smbPath: SMBPath,
         name: String,
         value: Data,
         tree: SMBTreeConnection
     ) async throws {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard var file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -563,10 +598,10 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func listExtendedAttributes(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [String] {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard let file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -576,13 +611,13 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func readStream(
-        path: String,
+        path smbPath: SMBPath,
         streamName: String,
         offset: UInt64,
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard let file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -603,13 +638,13 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func writeStream(
-        path: String,
+        path smbPath: SMBPath,
         streamName: String,
         offset: UInt64,
         data: Data,
         tree: SMBTreeConnection
     ) async throws -> UInt32 {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard var file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -633,10 +668,10 @@ public actor MemoryBackend: SMBBackend {
     }
 
     public func getStreamInfo(
-        path: String,
+        path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [(name: String, size: UInt64)] {
-        let normalizedPath = normalizePath(path)
+        let normalizedPath = smbPath.cacheKey
 
         guard let file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
@@ -687,7 +722,7 @@ public actor MemoryBackend: SMBBackend {
         // Remaining bytes are zero (location, folder, extended info)
 
         try await setExtendedAttribute(
-            path: path,
+            path: SMBPath(path),
             name: ClassicMacAttribute.finderInfo,
             value: finderInfo,
             tree: tree
@@ -701,22 +736,24 @@ public actor MemoryBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws -> (typeCode: UInt32, creatorCode: UInt32, flags: UInt16)? {
         guard let finderInfo = try await getExtendedAttribute(
-            path: path,
+            path: SMBPath(path),
             name: ClassicMacAttribute.finderInfo,
             tree: tree
         ), finderInfo.count >= 10 else {
             return nil
         }
 
-        let typeCode = UInt32(finderInfo[0]) << 24 |
-                       UInt32(finderInfo[1]) << 16 |
-                       UInt32(finderInfo[2]) << 8 |
-                       UInt32(finderInfo[3])
+        let byte0 = UInt32(finderInfo[0])
+        let byte1 = UInt32(finderInfo[1])
+        let byte2 = UInt32(finderInfo[2])
+        let byte3 = UInt32(finderInfo[3])
+        let typeCode = (byte0 << 24) | (byte1 << 16) | (byte2 << 8) | byte3
 
-        let creatorCode = UInt32(finderInfo[4]) << 24 |
-                          UInt32(finderInfo[5]) << 16 |
-                          UInt32(finderInfo[6]) << 8 |
-                          UInt32(finderInfo[7])
+        let byte4 = UInt32(finderInfo[4])
+        let byte5 = UInt32(finderInfo[5])
+        let byte6 = UInt32(finderInfo[6])
+        let byte7 = UInt32(finderInfo[7])
+        let creatorCode = (byte4 << 24) | (byte5 << 16) | (byte6 << 8) | byte7
 
         let flags = UInt16(finderInfo[8]) << 8 | UInt16(finderInfo[9])
 
