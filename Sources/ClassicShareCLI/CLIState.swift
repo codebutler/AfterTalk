@@ -11,26 +11,37 @@ import AppleTalkCore
 
 /// Manages the state of an AFP CLI session
 final class CLIState: @unchecked Sendable {
-    private let client: AFPClient
-    private var volumeID: UInt16?
+    private let _client: AFPClient
+    private var _volumeID: UInt16?
     private(set) var volumeName: String = ""
-    private var currentDirectoryID: UInt32 = 2  // Root directory
+    private var _currentDirectoryID: UInt32 = 2  // Root directory
     private var pathComponents: [String] = []
 
     /// Whether the session is in read-only mode
     let readOnly: Bool
+
+    // MARK: - Public Accessors for Icon Fetching
+
+    /// The underlying AFP client (for use with IconDisplay and other reusable components)
+    var afpClient: AFPClient { _client }
+
+    /// The currently open volume ID, or nil if no volume is open
+    var currentVolumeID: UInt16? { _volumeID }
+
+    /// The current directory ID (2 = root)
+    var currentDirectoryID: UInt32 { _currentDirectoryID }
 
     // Cache for tab completion
     private var cachedContents: [AFPFileInfo] = []
     private var cacheDirectoryID: UInt32 = 0
 
     init(host: String, port: UInt16, readOnly: Bool = false) {
-        self.client = AFPClient(host: host, port: port)
+        self._client = AFPClient(host: host, port: port)
         self.readOnly = readOnly
     }
 
     init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, readOnly: Bool = false) {
-        self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+        self._client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
         self.readOnly = readOnly
     }
 
@@ -46,7 +57,7 @@ final class CLIState: @unchecked Sendable {
         let interfaceSpec = (mode == .local && receiveInterface != nil)
             ? "\(appleTalkInterface),\(receiveInterface!)"
             : appleTalkInterface
-        self.client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: factory)
+        self._client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: factory)
         self.readOnly = readOnly
     }
 
@@ -57,12 +68,12 @@ final class CLIState: @unchecked Sendable {
         ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO,
         readOnly: Bool = false
     ) {
-        self.client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
+        self._client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
         self.readOnly = readOnly
     }
 
     var serverName: String {
-        get async { await client.serverName }
+        get async { await _client.serverName }
     }
 
     var currentPath: String {
@@ -75,55 +86,55 @@ final class CLIState: @unchecked Sendable {
     // MARK: - Connection
 
     func connect() async throws {
-        try await client.connect()
+        try await _client.connect()
         if readOnly {
-            await client.setReadOnly(true)
+            await _client.setReadOnly(true)
         }
     }
 
     func disconnect() async {
-        await client.disconnect()
+        await _client.disconnect()
     }
 
     func loginGuest() async throws {
-        try await client.loginGuest()
+        try await _client.loginGuest()
     }
 
     func login(username: String, password: String) async throws {
-        try await client.login(username: username, password: password)
+        try await _client.login(username: username, password: password)
     }
 
     // MARK: - Volumes
 
     func getVolumes() async throws -> [(name: String, hasPassword: Bool)] {
-        try await client.getVolumes()
+        try await _client.getVolumes()
     }
 
     func openVolume(_ name: String, password: String? = nil) async throws {
-        let id = try await client.openVolume(name: name, password: password)
-        volumeID = id
+        let id = try await _client.openVolume(name: name, password: password)
+        _volumeID = id
         volumeName = name
-        currentDirectoryID = 2  // Root
+        _currentDirectoryID = 2  // Root
         pathComponents = []
     }
 
     func getVolumeStats() async throws -> AFPVolumeInfo {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
-        return try await client.getVolumeParams(volID)
+        return try await _client.getVolumeParams(volID)
     }
 
     // MARK: - Navigation
 
     func changeDirectory(_ path: String) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         if path == "/" {
             // Go to volume root
-            currentDirectoryID = 2
+            _currentDirectoryID = 2
             pathComponents = []
             return
         }
@@ -138,19 +149,19 @@ final class CLIState: @unchecked Sendable {
 
             if pathComponents.isEmpty {
                 // Going back to volume root
-                currentDirectoryID = 2
+                _currentDirectoryID = 2
             } else {
                 // Navigate from root to get parent directory ID
                 var dirID: UInt32 = 2
                 for component in pathComponents {
-                    let info = try await client.getFileDirParams(
+                    let info = try await _client.getFileDirParams(
                         volumeID: volID,
                         directoryID: dirID,
                         path: component
                     )
                     dirID = info.nodeID
                 }
-                currentDirectoryID = dirID
+                _currentDirectoryID = dirID
             }
             return
         }
@@ -177,7 +188,7 @@ final class CLIState: @unchecked Sendable {
         var builtComponents = startComponents
 
         for component in components {
-            let info = try await client.getFileDirParams(
+            let info = try await _client.getFileDirParams(
                 volumeID: volID,
                 directoryID: dirID,
                 path: component
@@ -191,20 +202,20 @@ final class CLIState: @unchecked Sendable {
             builtComponents.append(component)
         }
 
-        currentDirectoryID = dirID
+        _currentDirectoryID = dirID
         pathComponents = builtComponents
     }
 
     // MARK: - Directory Listing
 
     func listDirectory(path: String? = nil) async throws -> [AFPFileInfo] {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         let dirID: UInt32
         if let path = path {
-            let info = try await client.getFileDirParams(
+            let info = try await _client.getFileDirParams(
                 volumeID: volID,
                 directoryID: currentDirectoryID,
                 path: path
@@ -217,7 +228,7 @@ final class CLIState: @unchecked Sendable {
             dirID = currentDirectoryID
         }
 
-        let contents = try await client.enumerate(
+        let contents = try await _client.enumerate(
             volumeID: volID,
             directoryID: dirID
         )
@@ -234,11 +245,11 @@ final class CLIState: @unchecked Sendable {
     // MARK: - File Info
 
     func getFileInfo(_ path: String) async throws -> AFPFileInfo {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        return try await client.getFileDirParams(
+        return try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: path
@@ -248,12 +259,12 @@ final class CLIState: @unchecked Sendable {
     // MARK: - File Transfer
 
     func downloadFile(_ remotePath: String) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         // Get file info (including FinderInfo)
-        let fileInfo = try await client.getFileDirParams(
+        let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath
@@ -290,12 +301,12 @@ final class CLIState: @unchecked Sendable {
         _ remotePath: String,
         progress: @escaping DownloadProgressCallback
     ) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         // Get file info (including FinderInfo)
-        let fileInfo = try await client.getFileDirParams(
+        let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath
@@ -332,11 +343,11 @@ final class CLIState: @unchecked Sendable {
 
     /// Get file info without downloading (for checking size before download)
     func getFileSizes(_ remotePath: String) async throws -> (dataFork: Int64, resourceFork: Int64) {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        let fileInfo = try await client.getFileDirParams(
+        let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath
@@ -347,12 +358,12 @@ final class CLIState: @unchecked Sendable {
 
     /// Download only the resource fork of a file
     func downloadResourceFork(_ remotePath: String) async throws -> Data {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         // Get file info to check resource fork size
-        let fileInfo = try await client.getFileDirParams(
+        let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath
@@ -377,11 +388,11 @@ final class CLIState: @unchecked Sendable {
 
     /// Read a specific range from a file's resource fork
     func readResourceForkRange(_ remotePath: String, offset: Int32, length: Int32) async throws -> Data {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath,
@@ -391,11 +402,11 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
-        return try await client.read(
+        return try await _client.read(
             forkRefNum: forkRef,
             offset: offset,
             length: length
@@ -408,11 +419,11 @@ final class CLIState: @unchecked Sendable {
         _ remotePath: String,
         ranges: [(offset: Int32, length: Int32)]
     ) async throws -> [Data] {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath,
@@ -422,13 +433,13 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
         var results: [Data] = []
         for range in ranges {
-            let data = try await client.read(
+            let data = try await _client.read(
                 forkRefNum: forkRef,
                 offset: range.offset,
                 length: range.length
@@ -436,187 +447,6 @@ final class CLIState: @unchecked Sendable {
             results.append(data)
         }
         return results
-    }
-
-    /// Fetch icon data from resource fork efficiently
-    /// Opens fork once, reads header/map/icon, closes - much faster than separate calls
-    func fetchIconFromResourceFork(
-        _ remotePath: String,
-        iconTypes: [Utilities.FourCharCode],
-        useLargeIcons: Bool
-    ) async throws -> (data: Data, type: String)? {
-        guard let volID = volumeID else {
-            throw CLIError.noVolumeOpen
-        }
-
-        let forkRef = try await client.openFork(
-            volumeID: volID,
-            directoryID: currentDirectoryID,
-            path: remotePath,
-            resourceFork: true,
-            accessMode: .readOnly
-        )
-
-        defer {
-            Task {
-                try? await client.closeFork(forkRef)
-            }
-        }
-
-        // Step 1: Read header (16 bytes)
-        let headerData = try await client.read(forkRefNum: forkRef, offset: 0, length: 16)
-        guard let header = ResourceFork.Header.parse(headerData) else {
-            return nil
-        }
-
-        // Step 2: Read resource map
-        let mapData = try await client.read(
-            forkRefNum: forkRef,
-            offset: Int32(header.mapOffset),
-            length: Int32(header.mapLength)
-        )
-
-        // Step 3: Find icon resource locations
-        let locations = ResourceFork.findResourceLocations(
-            header: header,
-            mapData: mapData,
-            types: iconTypes,
-            ids: nil
-        )
-
-        // Build list of icons to try: each type in preference order, lowest ID first
-        var iconsToTry: [ResourceFork.ResourceLocation] = []
-        for iconType in iconTypes {
-            if let loc = locations.filter({ $0.type == iconType }).min(by: { $0.id < $1.id }) {
-                iconsToTry.append(loc)
-            }
-        }
-
-        guard !iconsToTry.isEmpty else {
-            return nil
-        }
-
-        // Step 4: Try to read each icon type until one works
-        for location in iconsToTry {
-            // Read icon data (length prefix + data)
-            let iconData = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(location.dataOffset),
-                length: 1104  // 4 byte length + max icon size
-            )
-            guard iconData.count >= 4 else { continue }
-
-            let resourceLength = Int(iconData.readBigEndianUInt32(at: 0))
-            guard resourceLength > 0, resourceLength <= 1100,
-                  iconData.count >= 4 + resourceLength else { continue }
-
-            let resourceData = iconData.subdata(in: 4..<(4 + resourceLength))
-            return (data: resourceData, type: location.type.stringValue)
-        }
-
-        return nil
-    }
-
-    /// Fetch icon data from a folder's "Icon\r" file
-    /// On Classic Mac, folder custom icons are stored in a hidden file named "Icon\r"
-    /// (Icon followed by a carriage return character, 0x0D) inside the folder.
-    func fetchFolderIcon(
-        folderName: String,
-        iconTypes: [Utilities.FourCharCode],
-        useLargeIcons: Bool
-    ) async throws -> (data: Data, type: String)? {
-        guard let volID = volumeID else {
-            throw CLIError.noVolumeOpen
-        }
-
-        // First, get the folder's directory ID
-        let folderInfo = try await client.getFileDirParams(
-            volumeID: volID,
-            directoryID: currentDirectoryID,
-            path: folderName
-        )
-
-        guard folderInfo.isDirectory else {
-            return nil
-        }
-
-        // The icon file is named "Icon" followed by carriage return (0x0D)
-        let iconFileName = "Icon\r"
-
-        // Try to open the Icon\r file's resource fork inside the folder
-        let forkRef: UInt16
-        do {
-            forkRef = try await client.openFork(
-                volumeID: volID,
-                directoryID: folderInfo.nodeID,
-                path: iconFileName,
-                resourceFork: true,
-                accessMode: .readOnly
-            )
-        } catch {
-            // No Icon\r file or can't access it
-            return nil
-        }
-
-        defer {
-            Task {
-                try? await client.closeFork(forkRef)
-            }
-        }
-
-        // Step 1: Read header (16 bytes)
-        let headerData = try await client.read(forkRefNum: forkRef, offset: 0, length: 16)
-        guard let header = ResourceFork.Header.parse(headerData) else {
-            return nil
-        }
-
-        // Step 2: Read resource map
-        let mapData = try await client.read(
-            forkRefNum: forkRef,
-            offset: Int32(header.mapOffset),
-            length: Int32(header.mapLength)
-        )
-
-        // Step 3: Find icon resource locations
-        let locations = ResourceFork.findResourceLocations(
-            header: header,
-            mapData: mapData,
-            types: iconTypes,
-            ids: nil
-        )
-
-        // Build list of icons to try: each type in preference order, lowest ID first
-        var iconsToTry: [ResourceFork.ResourceLocation] = []
-        for iconType in iconTypes {
-            let matching = locations.filter { $0.type == iconType }
-            if let loc = matching.min(by: { $0.id < $1.id }) {
-                iconsToTry.append(loc)
-            }
-        }
-
-        guard !iconsToTry.isEmpty else {
-            return nil
-        }
-
-        // Step 4: Try to read each icon type until one works
-        for location in iconsToTry {
-            // Read icon data (length prefix + data)
-            let iconData = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(location.dataOffset),
-                length: 1104  // 4 byte length + max icon size
-            )
-            guard iconData.count >= 4 else { continue }
-
-            let resourceLength = Int(iconData.readBigEndianUInt32(at: 0))
-            guard resourceLength > 0, resourceLength <= 1100,
-                  iconData.count >= 4 + resourceLength else { continue }
-
-            let resourceData = iconData.subdata(in: 4..<(4 + resourceLength))
-            return (data: resourceData, type: location.type.stringValue)
-        }
-
-        return nil
     }
 
     private func downloadForkWithProgress(
@@ -628,7 +458,7 @@ final class CLIState: @unchecked Sendable {
     ) async throws -> Data {
         guard size > 0 else { return Data() }
 
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volumeID,
             directoryID: currentDirectoryID,
             path: path,
@@ -638,7 +468,7 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
@@ -652,7 +482,7 @@ final class CLIState: @unchecked Sendable {
 
         while offset < size {
             let toRead = min(chunkSize, size - offset)
-            let chunk = try await client.read(
+            let chunk = try await _client.read(
                 forkRefNum: forkRef,
                 offset: offset,
                 length: toRead
@@ -672,7 +502,7 @@ final class CLIState: @unchecked Sendable {
     private func downloadFork(volumeID: UInt16, path: String, resourceFork: Bool, size: Int32) async throws -> Data {
         guard size > 0 else { return Data() }
 
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volumeID,
             directoryID: currentDirectoryID,
             path: path,
@@ -682,7 +512,7 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
@@ -692,7 +522,7 @@ final class CLIState: @unchecked Sendable {
 
         while offset < size {
             let toRead = min(chunkSize, size - offset)
-            let chunk = try await client.read(
+            let chunk = try await _client.read(
                 forkRefNum: forkRef,
                 offset: offset,
                 length: toRead
@@ -707,12 +537,12 @@ final class CLIState: @unchecked Sendable {
     }
 
     func uploadFile(_ localPath: String, remoteName: String, data: Data, resourceFork: Data, finderInfo: FinderInfo?) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         // Create the file
-        try await client.createFile(
+        try await _client.createFile(
             volumeID: volID,
             directoryID: currentDirectoryID,
             name: remoteName
@@ -740,7 +570,7 @@ final class CLIState: @unchecked Sendable {
 
         // Set FinderInfo if available
         if let info = finderInfo {
-            try await client.setFileDirParams(
+            try await _client.setFileDirParams(
                 volumeID: volID,
                 directoryID: currentDirectoryID,
                 path: remoteName,
@@ -750,7 +580,7 @@ final class CLIState: @unchecked Sendable {
     }
 
     private func uploadFork(volumeID: UInt16, path: String, resourceFork: Bool, data: Data) async throws {
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volumeID,
             directoryID: currentDirectoryID,
             path: path,
@@ -760,7 +590,7 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
@@ -772,7 +602,7 @@ final class CLIState: @unchecked Sendable {
             let end = min(Int(offset) + chunkSize, data.count)
             let chunk = data.subdata(in: Int(offset)..<end)
 
-            _ = try await client.write(
+            _ = try await _client.write(
                 forkRefNum: forkRef,
                 offset: offset,
                 data: chunk
@@ -782,7 +612,7 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Flush
-        try await client.flushFork(forkRef)
+        try await _client.flushFork(forkRef)
     }
 
     /// Upload progress callback: (currentBytes, totalBytes, isResourceFork)
@@ -797,12 +627,12 @@ final class CLIState: @unchecked Sendable {
         finderInfo: FinderInfo?,
         progress: @escaping UploadProgressCallback
     ) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         // Create the file
-        try await client.createFile(
+        try await _client.createFile(
             volumeID: volID,
             directoryID: currentDirectoryID,
             name: remoteName
@@ -839,7 +669,7 @@ final class CLIState: @unchecked Sendable {
 
         // Set FinderInfo if available
         if let info = finderInfo {
-            try await client.setFileDirParams(
+            try await _client.setFileDirParams(
                 volumeID: volID,
                 directoryID: currentDirectoryID,
                 path: remoteName,
@@ -855,7 +685,7 @@ final class CLIState: @unchecked Sendable {
         data: Data,
         progress: (Int64, Int64) -> Void
     ) async throws {
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volumeID,
             directoryID: currentDirectoryID,
             path: path,
@@ -865,7 +695,7 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
@@ -879,7 +709,7 @@ final class CLIState: @unchecked Sendable {
             let end = min(Int(offset) + chunkSize, data.count)
             let chunk = data.subdata(in: Int(offset)..<end)
 
-            _ = try await client.write(
+            _ = try await _client.write(
                 forkRefNum: forkRef,
                 offset: offset,
                 data: chunk
@@ -890,15 +720,15 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Flush
-        try await client.flushFork(forkRef)
+        try await _client.flushFork(forkRef)
     }
 
     func deleteFile(_ path: String) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        try await client.delete(
+        try await _client.delete(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: path
@@ -906,11 +736,11 @@ final class CLIState: @unchecked Sendable {
     }
 
     func createDirectory(_ name: String) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        _ = try await client.createDirectory(
+        _ = try await _client.createDirectory(
             volumeID: volID,
             directoryID: currentDirectoryID,
             name: name
@@ -918,11 +748,11 @@ final class CLIState: @unchecked Sendable {
     }
 
     func renameFile(_ oldName: String, to newName: String) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        try await client.rename(
+        try await _client.rename(
             volumeID: volID,
             directoryID: currentDirectoryID,
             oldPath: oldName,
@@ -931,7 +761,7 @@ final class CLIState: @unchecked Sendable {
     }
 
     func setFileType(_ path: String, type: String, creator: String) async throws {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
@@ -939,7 +769,7 @@ final class CLIState: @unchecked Sendable {
         info.fileType = FourCharCode(type)
         info.creator = FourCharCode(creator)
 
-        try await client.setFileDirParams(
+        try await _client.setFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: path,
@@ -949,12 +779,12 @@ final class CLIState: @unchecked Sendable {
 
     /// Read just the beginning of a remote file (for type detection)
     func readFileHead(_ remotePath: String, length: Int) async throws -> Data {
-        guard let volID = volumeID else {
+        guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         // Get file info to verify it exists
-        let fileInfo = try await client.getFileDirParams(
+        let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath
@@ -965,7 +795,7 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Open the data fork
-        let forkRef = try await client.openFork(
+        let forkRef = try await _client.openFork(
             volumeID: volID,
             directoryID: currentDirectoryID,
             path: remotePath,
@@ -975,13 +805,13 @@ final class CLIState: @unchecked Sendable {
 
         defer {
             Task {
-                try? await client.closeFork(forkRef)
+                try? await _client.closeFork(forkRef)
             }
         }
 
         // Read just what we need
         let toRead = min(Int32(length), Int32(fileInfo.dataForkLength))
-        let data = try await client.read(
+        let data = try await _client.read(
             forkRefNum: forkRef,
             offset: 0,
             length: toRead
@@ -1066,7 +896,7 @@ final class CLIState: @unchecked Sendable {
 
     /// Resolve a path of directory components to a directory ID
     private func resolveDirectorySync(_ components: [String]) -> UInt32? {
-        guard let volID = volumeID else { return nil }
+        guard let volID = _volumeID else { return nil }
 
         var dirID = currentDirectoryID
 
@@ -1085,7 +915,7 @@ final class CLIState: @unchecked Sendable {
 
     /// Synchronously fetch directory contents
     private func fetchDirectorySync(_ dirID: UInt32) -> [AFPFileInfo] {
-        guard let volID = volumeID else { return [] }
+        guard let volID = _volumeID else { return [] }
 
         // Use cache if available
         if dirID == cacheDirectoryID {
@@ -1096,9 +926,9 @@ final class CLIState: @unchecked Sendable {
         let semaphore = DispatchSemaphore(value: 0)
         let currentDirID = self.currentDirectoryID
 
-        Task { [client] in
+        Task { [_client] in
             do {
-                let items = try await client.enumerate(volumeID: volID, directoryID: dirID)
+                let items = try await _client.enumerate(volumeID: volID, directoryID: dirID)
                 container.value = items
             } catch {
                 container.value = []
@@ -1123,9 +953,9 @@ final class CLIState: @unchecked Sendable {
         let container = ResultContainer<AFPFileInfo>()
         let semaphore = DispatchSemaphore(value: 0)
 
-        Task { [client] in
+        Task { [_client] in
             do {
-                let info = try await client.getFileDirParams(
+                let info = try await _client.getFileDirParams(
                     volumeID: volumeID,
                     directoryID: dirID,
                     path: name
