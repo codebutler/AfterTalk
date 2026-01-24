@@ -165,30 +165,40 @@ enum CLICommands {
         )
     }
 
-    /// Fetch custom icons for files that have them
+    /// Fetch custom icons for files and folders that have them
     private static func fetchCustomIcons(
         items: [AFPFileInfo],
         formattedItems: inout [FormattedItem],
         state: CLIState,
         useLargeIcons: Bool
     ) async {
-        // Find files that might have icons in their resource fork
-        // - Files with hasCustomIcon flag (custom icon)
-        // - Applications (APPL type - have built-in icons)
-        var iconCandidates: [(index: Int, name: String, rsrcSize: Int64)] = []
+        // Find items that might have custom icons:
+        // - Files with hasCustomIcon flag (custom icon in file's resource fork)
+        // - Applications (APPL type - have built-in icons in resource fork)
+        // - Folders with hasCustomIcon flag (custom icon in folder's Icon\r file)
+        var iconCandidates: [(index: Int, name: String, isFolder: Bool)] = []
 
         for (index, item) in items.enumerated() {
-            guard !item.isDirectory,
-                  let finderInfo = item.finderInfo,
-                  item.resourceForkLength > 64 else {
-                continue
-            }
+            if item.isDirectory {
+                // Folders: check for hasCustomIcon flag
+                // The icon is stored in a hidden "Icon\r" file inside the folder
+                if let finderInfo = item.finderInfo,
+                   finderInfo.finderFlags.contains(.hasCustomIcon) {
+                    iconCandidates.append((index: index, name: item.name, isFolder: true))
+                }
+            } else {
+                // Files: check for hasCustomIcon or APPL type
+                guard let finderInfo = item.finderInfo,
+                      item.resourceForkLength > 64 else {
+                    continue
+                }
 
-            let hasCustomIcon = finderInfo.finderFlags.contains(.hasCustomIcon)
-            let isApp = finderInfo.fileType.stringValue == "APPL"
+                let hasCustomIcon = finderInfo.finderFlags.contains(.hasCustomIcon)
+                let isApp = finderInfo.fileType.stringValue == "APPL"
 
-            if hasCustomIcon || isApp {
-                iconCandidates.append((index: index, name: item.name, rsrcSize: item.resourceForkLength))
+                if hasCustomIcon || isApp {
+                    iconCandidates.append((index: index, name: item.name, isFolder: false))
+                }
             }
         }
 
@@ -201,11 +211,20 @@ enum CLICommands {
         await withTaskGroup(of: (Int, String?).self) { group in
             for candidate in iconCandidates {
                 group.addTask {
-                    let iconStr = await fetchCustomIcon(
-                        name: candidate.name,
-                        state: state,
-                        useLargeIcons: useLargeIcons
-                    )
+                    let iconStr: String?
+                    if candidate.isFolder {
+                        iconStr = await fetchFolderIcon(
+                            folderName: candidate.name,
+                            state: state,
+                            useLargeIcons: useLargeIcons
+                        )
+                    } else {
+                        iconStr = await fetchCustomIcon(
+                            name: candidate.name,
+                            state: state,
+                            useLargeIcons: useLargeIcons
+                        )
+                    }
                     return (candidate.index, iconStr)
                 }
             }
@@ -244,6 +263,48 @@ enum CLICommands {
             // Fetch icon from resource fork
             guard let result = try await state.fetchIconFromResourceFork(
                 name,
+                iconTypes: iconTypes,
+                useLargeIcons: useLargeIcons
+            ) else {
+                return nil
+            }
+
+            // Parse the icon
+            guard let icon = MacIconParser.parseIcon(data: result.data, type: result.type) else {
+                return nil
+            }
+
+            // Use raw RGBA encoding (much faster than PNG conversion)
+            if useLargeIcons {
+                return KittyGraphics.encodeRGBALargeIconInline(rgba: icon.rgba, width: icon.width, height: icon.height)
+            } else {
+                return KittyGraphics.encodeRGBAIconInline(rgba: icon.rgba, width: icon.width, height: icon.height)
+            }
+        } catch {
+            // Silently fail - we'll use the Nerd Font fallback
+            return nil
+        }
+    }
+
+    /// Fetch and render a custom icon for a folder
+    /// Folder icons are stored in a hidden "Icon\r" file inside the folder
+    private static func fetchFolderIcon(
+        folderName: String,
+        state: CLIState,
+        useLargeIcons: Bool
+    ) async -> String? {
+        do {
+            // Determine icon type preference
+            let iconTypes: [Utilities.FourCharCode]
+            if useLargeIcons {
+                iconTypes = [Utilities.FourCharCode("ICN#"), Utilities.FourCharCode("ics#")]
+            } else {
+                iconTypes = [Utilities.FourCharCode("ics#"), Utilities.FourCharCode("ICN#")]
+            }
+
+            // Fetch icon from the Icon\r file's resource fork inside the folder
+            guard let result = try await state.fetchFolderIcon(
+                folderName: folderName,
                 iconTypes: iconTypes,
                 useLargeIcons: useLargeIcons
             ) else {
