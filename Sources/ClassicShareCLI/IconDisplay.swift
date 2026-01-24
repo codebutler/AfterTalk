@@ -20,6 +20,7 @@ struct FormattedItem {
     let modified: String
     let name: String
     let icon: String  // Icon string (Kitty escape sequence or Nerd Font character)
+    var isInvisible: Bool = false  // True if file has invisible flag (shown dimmed with -a)
 }
 
 /// Icon fetching and rendering utilities
@@ -329,7 +330,8 @@ enum IconDisplay {
                         created: formattedItems[index].created,
                         modified: formattedItems[index].modified,
                         name: formattedItems[index].name,
-                        icon: icon
+                        icon: icon,
+                        isInvisible: formattedItems[index].isInvisible
                     )
                 }
             }
