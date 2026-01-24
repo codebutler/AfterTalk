@@ -190,23 +190,30 @@ public actor AFPBackend: SMBBackend {
                 let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
                 let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
 
-                // Look up base file (always fetch fresh metadata)
+                // Use cached AppleDouble info if available
                 do {
                     let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
                     let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-                    let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
-                    let size = AppleDouble.calculatedSize(
-                        finderInfoLength: 32,
-                        resourceForkLength: Int64(info.resourceForkLength)
-                    )
+                    // Use AppleDoubleHelper cache for file info
+                    guard let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
+                        volumeID: volumeID,
+                        directoryID: dirID,
+                        filename: filename
+                    ) else {
+                        // File has no metadata - AppleDouble doesn't exist
+                        throw NTStatus.objectNameNotFound
+                    }
+
                     return SMBFileInfoResponse(
                         fileName: appleDoubleFilename,
                         isDirectory: false,
-                        size: UInt64(size),
-                        createdAt: info.creationDate ?? Self.epochDate,
-                        modifiedAt: info.modificationDate ?? Self.epochDate
+                        size: UInt64(fileInfo.size),
+                        createdAt: fileInfo.creationDate,
+                        modifiedAt: fileInfo.modificationDate
                     )
+                } catch let error as NTStatus {
+                    throw error
                 } catch {
                     throw NTStatus.objectNameNotFound
                 }
@@ -512,28 +519,34 @@ public actor AFPBackend: SMBBackend {
             )
         }
 
-        // Handle AppleDouble paths - synthesize info from base file
+        // Handle AppleDouble paths - synthesize info from base file using cache
         if ClassicMacPath.isAppleDouble(normalizedPath) {
             let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
             let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
 
-            // Look up base file (always fetch fresh metadata)
             do {
                 let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
                 let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
-                let size = AppleDouble.calculatedSize(
-                    finderInfoLength: 32,
-                    resourceForkLength: Int64(info.resourceForkLength)
-                )
+                // Use AppleDoubleHelper cache for file info
+                guard let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    filename: filename
+                ) else {
+                    // File has no metadata - AppleDouble doesn't exist
+                    throw NTStatus.objectNameNotFound
+                }
+
                 return SMBFileInfoResponse(
                     fileName: appleDoubleFilename,
                     isDirectory: false,
-                    size: UInt64(size),
-                    createdAt: info.creationDate ?? Self.epochDate,
-                    modifiedAt: info.modificationDate ?? Self.epochDate
+                    size: UInt64(fileInfo.size),
+                    createdAt: fileInfo.creationDate,
+                    modifiedAt: fileInfo.modificationDate
                 )
+            } catch let error as NTStatus {
+                throw error
             } catch {
                 // Base file doesn't exist - AppleDouble doesn't exist either
                 throw NTStatus.objectNameNotFound
@@ -557,33 +570,27 @@ public actor AFPBackend: SMBBackend {
         // Handle AppleDouble pattern queries
         // macOS Finder queries for "._*" patterns to find metadata files
         if pattern != "*" && ClassicMacPath.isAppleDouble(pattern) {
-            // For AppleDouble pattern queries, look up the base file
+            // For AppleDouble pattern queries, look up the base file using cache
             let basePath = ClassicMacPath.basePathFromAppleDouble(pattern)
             let fullBasePath = normalizedPath.isEmpty ? basePath : "\(normalizedPath)/\(basePath)"
             let baseSmbPath = SMBPath(components: fullBasePath.isEmpty ? [] : fullBasePath.split(separator: "/").map(String.init))
 
             do {
                 let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
-                // Only synthesize AppleDouble for files with FinderInfo or resource fork
-                let hasMetadata = ClassicMacPath.hasMetadata(
-                    finderInfo: info.finderInfo?.data,
-                    resourceForkLength: info.resourceForkLength
-                )
-
-                if hasMetadata {
-                    let appleDoubleSize = AppleDouble.calculatedSize(
-                        finderInfoLength: 32,
-                        resourceForkLength: Int64(info.resourceForkLength)
-                    )
+                // Use AppleDoubleHelper cache for file info (includes nodeID)
+                if let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    filename: filename
+                ) {
                     return [SMBDirectoryEntry(
                         fileName: pattern,
-                        fileId: UInt64(info.nodeID) | 0x80000000,  // Mark as AppleDouble
+                        fileId: UInt64(fileInfo.nodeID) | 0x80000000,  // Mark as AppleDouble
                         isDirectory: false,
-                        size: UInt64(appleDoubleSize),
-                        createdAt: info.creationDate ?? Self.epochDate,
-                        modifiedAt: info.modificationDate ?? Self.epochDate
+                        size: UInt64(fileInfo.size),
+                        createdAt: fileInfo.creationDate,
+                        modifiedAt: fileInfo.modificationDate
                     )]
                 }
             } catch {

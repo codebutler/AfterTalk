@@ -15,14 +15,25 @@ public actor AppleDoubleHelper {
     private let client: AFPClient
     private let logger: Logger
 
-    // Cache for built AppleDouble data
+    // Cache for built AppleDouble data (nil data = negative cache for "no metadata")
     private var cache: [String: CacheEntry] = [:]
     private let cacheTTL: TimeInterval
 
     private struct CacheEntry {
-        let data: Data
+        let data: Data?              // nil = file has no metadata (negative cache)
         let timestamp: Date
-        let resourceForkLength: Int64  // For invalidation detection
+        let modificationDate: Date   // For mtime-based invalidation
+        let creationDate: Date       // For returning file info
+        let resourceForkLength: Int64 // For calculating size without data
+        let nodeID: UInt32           // AFP node ID for generating file IDs
+
+        func isExpired(ttl: TimeInterval) -> Bool {
+            Date().timeIntervalSince(timestamp) >= ttl
+        }
+
+        var appleDoubleSize: Int {
+            AppleDouble.calculatedSize(finderInfoLength: 32, resourceForkLength: resourceForkLength)
+        }
     }
 
     /// Initialize with an AFP client
@@ -51,28 +62,57 @@ public actor AppleDoubleHelper {
     ) async throws -> Data? {
         let cacheKey = makeCacheKey(volumeID: volumeID, directoryID: directoryID, filename: filename)
 
-        // Check cache first
-        if let cached = cache[cacheKey],
-           Date().timeIntervalSince(cached.timestamp) < cacheTTL {
-            logger.debug("AppleDouble cache HIT: \(cacheKey)")
+        // Check cache - if within TTL, return immediately without any AFP call
+        if let cached = cache[cacheKey], !cached.isExpired(ttl: cacheTTL) {
+            logger.debug("AppleDouble cache HIT (fresh): \(cacheKey)")
             return cached.data
         }
 
-        logger.debug("AppleDouble cache MISS: \(cacheKey)")
-
-        // Get file info
+        // Cache miss or TTL expired - fetch file info (single AFP call)
         let info = try await client.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             path: filename
         )
+        let currentMtime = info.modificationDate ?? Date.distantPast
+
+        // Check if we have a cached entry with matching mtime (even if TTL expired)
+        if let cached = cache[cacheKey], currentMtime == cached.modificationDate {
+            // File unchanged - refresh TTL and return cached data
+            logger.debug("AppleDouble cache HIT (mtime valid): \(cacheKey)")
+            cache[cacheKey] = CacheEntry(
+                data: cached.data,
+                timestamp: Date(),
+                modificationDate: cached.modificationDate,
+                creationDate: cached.creationDate,
+                resourceForkLength: cached.resourceForkLength,
+                nodeID: cached.nodeID
+            )
+            return cached.data
+        }
+
+        // Cache miss or file changed - full rebuild
+        if cache[cacheKey] != nil {
+            logger.debug("AppleDouble cache STALE (mtime changed): \(cacheKey)")
+        } else {
+            logger.debug("AppleDouble cache MISS: \(cacheKey)")
+        }
 
         // Check if file has metadata worth synthesizing
         guard ClassicMacPath.hasMetadata(
             finderInfo: info.finderInfo?.data,
             resourceForkLength: info.resourceForkLength
         ) else {
-            logger.debug("AppleDouble: file '\(filename)' has no metadata")
+            // Cache negative result - file has no metadata
+            logger.debug("AppleDouble: file '\(filename)' has no metadata (caching negative)")
+            cache[cacheKey] = CacheEntry(
+                data: nil,
+                timestamp: Date(),
+                modificationDate: currentMtime,
+                creationDate: info.creationDate ?? Date.distantPast,
+                resourceForkLength: info.resourceForkLength,
+                nodeID: info.nodeID
+            )
             return nil
         }
 
@@ -97,11 +137,116 @@ public actor AppleDoubleHelper {
         cache[cacheKey] = CacheEntry(
             data: appleDouble,
             timestamp: Date(),
-            resourceForkLength: info.resourceForkLength
+            modificationDate: currentMtime,
+            creationDate: info.creationDate ?? Date.distantPast,
+            resourceForkLength: info.resourceForkLength,
+            nodeID: info.nodeID
         )
 
         logger.debug("AppleDouble built: \(appleDouble.count) bytes for '\(filename)'")
         return appleDouble
+    }
+
+    /// AppleDouble file info for CREATE operations
+    public struct AppleDoubleFileInfo: Sendable {
+        public let size: Int
+        public let creationDate: Date
+        public let modificationDate: Date
+        public let nodeID: UInt32  // AFP node ID for generating file IDs
+    }
+
+    /// Get AppleDouble file info using cache (for CREATE operations)
+    /// Returns nil if the file has no metadata (negative cache)
+    /// - Parameters:
+    ///   - volumeID: AFP volume ID
+    ///   - directoryID: AFP directory ID
+    ///   - filename: File name (not the ._ prefixed name)
+    /// - Returns: AppleDouble file info, or nil if file has no metadata
+    public func getAppleDoubleFileInfo(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        filename: String
+    ) async throws -> AppleDoubleFileInfo? {
+        let cacheKey = makeCacheKey(volumeID: volumeID, directoryID: directoryID, filename: filename)
+
+        // Check cache - if within TTL, return info from cache
+        if let cached = cache[cacheKey], !cached.isExpired(ttl: cacheTTL) {
+            logger.debug("AppleDouble info cache HIT (fresh): \(cacheKey)")
+            guard cached.data != nil else {
+                // Negative cache - file has no metadata
+                return nil
+            }
+            return AppleDoubleFileInfo(
+                size: cached.appleDoubleSize,
+                creationDate: cached.creationDate,
+                modificationDate: cached.modificationDate,
+                nodeID: cached.nodeID
+            )
+        }
+
+        // Cache miss or expired - fetch file info
+        let info = try await client.getFileDirParams(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: filename
+        )
+        let currentMtime = info.modificationDate ?? Date.distantPast
+        let currentCtime = info.creationDate ?? Date.distantPast
+
+        // Check if cached entry with matching mtime
+        if let cached = cache[cacheKey], currentMtime == cached.modificationDate {
+            logger.debug("AppleDouble info cache HIT (mtime valid): \(cacheKey)")
+            // Refresh TTL
+            cache[cacheKey] = CacheEntry(
+                data: cached.data,
+                timestamp: Date(),
+                modificationDate: cached.modificationDate,
+                creationDate: cached.creationDate,
+                resourceForkLength: cached.resourceForkLength,
+                nodeID: cached.nodeID
+            )
+            guard cached.data != nil else {
+                return nil
+            }
+            return AppleDoubleFileInfo(
+                size: cached.appleDoubleSize,
+                creationDate: cached.creationDate,
+                modificationDate: cached.modificationDate,
+                nodeID: cached.nodeID
+            )
+        }
+
+        // Check if file has metadata
+        guard ClassicMacPath.hasMetadata(
+            finderInfo: info.finderInfo?.data,
+            resourceForkLength: info.resourceForkLength
+        ) else {
+            // Cache negative result
+            logger.debug("AppleDouble info: file '\(filename)' has no metadata (caching negative)")
+            cache[cacheKey] = CacheEntry(
+                data: nil,
+                timestamp: Date(),
+                modificationDate: currentMtime,
+                creationDate: currentCtime,
+                resourceForkLength: info.resourceForkLength,
+                nodeID: info.nodeID
+            )
+            return nil
+        }
+
+        // Has metadata - cache info and return (don't build full AppleDouble yet)
+        let size = AppleDouble.calculatedSize(finderInfoLength: 32, resourceForkLength: info.resourceForkLength)
+        logger.debug("AppleDouble info: '\(filename)' has metadata, size=\(size)")
+
+        // Note: We don't have the full data yet, so don't cache it
+        // The next readAppleDouble call will build and cache the full data
+        // But we can return the info immediately
+        return AppleDoubleFileInfo(
+            size: size,
+            creationDate: currentCtime,
+            modificationDate: currentMtime,
+            nodeID: info.nodeID
+        )
     }
 
     /// Write an AppleDouble file to AFP (updates FinderInfo and resource fork)
