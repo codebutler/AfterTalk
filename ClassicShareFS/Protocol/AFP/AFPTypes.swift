@@ -57,38 +57,42 @@ enum AFPVersion: String, Comparable, CaseIterable, Sendable {
 // MARK: - Server Info
 
 /// Information about an AFP server returned by FPGetSrvrInfo
-struct AFPServerInfo: Sendable {
-    let serverName: String
-    let machineType: String
-    let afpVersions: [String]
-    let uamList: [String]
-    let volumeIconAndMask: Data?
-    let serverFlags: ServerFlags
+public struct AFPServerInfo: Sendable {
+    public let serverName: String
+    public let machineType: String
+    public let afpVersions: [String]
+    public let uamList: [String]
+    public let volumeIconAndMask: Data?
+    public let serverFlags: ServerFlags
 
     /// Optional fields (AFP 3.0+)
-    let serverSignature: Data?
-    let networkAddresses: [NetworkAddress]
-    let directoryNames: [String]
-    let utf8ServerName: String?
+    public let serverSignature: Data?
+    public let networkAddresses: [NetworkAddress]
+    public let directoryNames: [String]
+    public let utf8ServerName: String?
 
-    struct ServerFlags: OptionSet, Sendable {
-        let rawValue: UInt16
+    public struct ServerFlags: OptionSet, Sendable {
+        public let rawValue: UInt16
 
-        static let supportsCopyFile = ServerFlags(rawValue: 0x0001)
-        static let supportsChangeablePasswords = ServerFlags(rawValue: 0x0002)
-        static let noSavePassword = ServerFlags(rawValue: 0x0004)
-        static let supportsServerMessages = ServerFlags(rawValue: 0x0008)
-        static let supportsServerSignature = ServerFlags(rawValue: 0x0010)
-        static let supportsTCP = ServerFlags(rawValue: 0x0020)
-        static let supportsServerNotifications = ServerFlags(rawValue: 0x0040)
-        static let supportsReconnect = ServerFlags(rawValue: 0x0080)
-        static let supportsOpenDirectory = ServerFlags(rawValue: 0x0100)
-        static let supportsUTF8ServerName = ServerFlags(rawValue: 0x0200)
-        static let supportsUUIDs = ServerFlags(rawValue: 0x0400)
-        static let supportsSuperClient = ServerFlags(rawValue: 0x8000)
+        public init(rawValue: UInt16) {
+            self.rawValue = rawValue
+        }
+
+        public static let supportsCopyFile = ServerFlags(rawValue: 0x0001)
+        public static let supportsChangeablePasswords = ServerFlags(rawValue: 0x0002)
+        public static let noSavePassword = ServerFlags(rawValue: 0x0004)
+        public static let supportsServerMessages = ServerFlags(rawValue: 0x0008)
+        public static let supportsServerSignature = ServerFlags(rawValue: 0x0010)
+        public static let supportsTCP = ServerFlags(rawValue: 0x0020)
+        public static let supportsServerNotifications = ServerFlags(rawValue: 0x0040)
+        public static let supportsReconnect = ServerFlags(rawValue: 0x0080)
+        public static let supportsOpenDirectory = ServerFlags(rawValue: 0x0100)
+        public static let supportsUTF8ServerName = ServerFlags(rawValue: 0x0200)
+        public static let supportsUUIDs = ServerFlags(rawValue: 0x0400)
+        public static let supportsSuperClient = ServerFlags(rawValue: 0x8000)
     }
 
-    enum NetworkAddress: Sendable {
+    public enum NetworkAddress: Sendable {
         case ip(String, UInt16?)  // IPv4 address with optional port
         case ipv6(String, UInt16?)  // IPv6 address with optional port
         case dns(String)  // DNS name
@@ -107,7 +111,7 @@ struct AFPServerInfo: Sendable {
         return .afp20  // Fallback for very old servers
     }
 
-    init(data: Data) throws {
+    public init(data: Data) throws {
         // Use swift-binary-parsing for the main parsing
         let result: AFPServerInfo = try data.withParserSpan { input in
             // Read offset table
@@ -120,30 +124,21 @@ struct AFPServerInfo: Sendable {
             // Server name is a Pascal string immediately after flags (MacRoman)
             let serverName = try String(parsingMacRomanPascal: &input)
 
-            // Optional server signature (AFP 2.1+)
-            var signature: Data? = nil
-            if flags.contains(.supportsServerSignature) {
-                // Align to even boundary
-                if input.startPosition % 2 != 0 {
-                    _ = try? UInt8(parsing: &input)  // Skip padding byte
-                }
-                signature = try? Data(parsing: &input, byteCount: 16)
+            // After server name, align to even boundary for optional offsets
+            if input.startPosition % 2 != 0 {
+                _ = try? UInt8(parsing: &input)  // Skip padding byte
             }
 
-            // Optional network addresses (AFP 3.0+)
-            var addresses: [NetworkAddress] = []
+            // Optional server signature offset (AFP 2.1+)
+            var signatureOffset: UInt16 = 0
+            if flags.contains(.supportsServerSignature) && input.count >= 2 {
+                signatureOffset = (try? UInt16(parsingBigEndian: &input)) ?? 0
+            }
+
+            // Optional network addresses offset (AFP 2.1+, requires supportsTCP flag)
+            var networkAddressesOffset: UInt16 = 0
             if flags.contains(.supportsTCP) && input.count >= 2 {
-                // Align to even boundary
-                if input.startPosition % 2 != 0 {
-                    _ = try? UInt8(parsing: &input)
-                }
-                if let count = try? UInt8(parsing: &input), count > 0 {
-                    for _ in 0..<count {
-                        if let addr = try? Self.parseNetworkAddress(from: &input) {
-                            addresses.append(addr)
-                        }
-                    }
-                }
+                networkAddressesOffset = (try? UInt16(parsingBigEndian: &input)) ?? 0
             }
 
             // Parse machine type string at offset (MacRoman)
@@ -184,6 +179,26 @@ struct AFPServerInfo: Sendable {
             if volumeIconOffset > 0 {
                 var offsetSpan = try input.seeking(toAbsoluteOffset: Int(volumeIconOffset))
                 icon = try? Data(parsing: &offsetSpan, byteCount: 256)  // 128 bytes icon + 128 bytes mask
+            }
+
+            // Parse server signature at offset (AFP 2.1+)
+            var signature: Data? = nil
+            if signatureOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(signatureOffset))
+                signature = try? Data(parsing: &offsetSpan, byteCount: 16)
+            }
+
+            // Parse network addresses at offset (AFP 2.1+, requires supportsTCP flag)
+            var addresses: [NetworkAddress] = []
+            if networkAddressesOffset > 0 {
+                var offsetSpan = try input.seeking(toAbsoluteOffset: Int(networkAddressesOffset))
+                if let count = try? UInt8(parsing: &offsetSpan), count > 0 {
+                    for _ in 0..<count {
+                        if let addr = try? Self.parseNetworkAddress(from: &offsetSpan) {
+                            addresses.append(addr)
+                        }
+                    }
+                }
             }
 
             return AFPServerInfo(
@@ -231,20 +246,24 @@ struct AFPServerInfo: Sendable {
     {
         let length = try UInt8(parsing: &input)
         let tag = try UInt8(parsing: &input)
+        guard length >= 2 else {
+            throw AFPError.protocolError("Invalid address length: \(length)")
+        }
         let addressData = try Data(parsing: &input, byteCount: Int(length) - 2)
 
         switch tag {
         case 0x01:  // IPv4 with port
-            guard addressData.count >= 6 else {
-                throw AFPError.protocolError("Invalid IPv4 address")
+            guard addressData.count >= 4 else {
+                throw AFPError.protocolError("Invalid IPv4 address: need at least 4 bytes, got \(addressData.count)")
             }
             let ip = "\(addressData[0]).\(addressData[1]).\(addressData[2]).\(addressData[3])"
-            let port = addressData.readUInt16(at: 4)
+            // Port is optional - only read if we have enough bytes
+            let port: UInt16? = addressData.count >= 6 ? addressData.readUInt16(at: 4) : nil
             return .ip(ip, port)
 
         case 0x02:  // IPv4 without port
             guard addressData.count >= 4 else {
-                throw AFPError.protocolError("Invalid IPv4 address")
+                throw AFPError.protocolError("Invalid IPv4 address: need at least 4 bytes, got \(addressData.count)")
             }
             let ip = "\(addressData[0]).\(addressData[1]).\(addressData[2]).\(addressData[3])"
             return .ip(ip, nil)
