@@ -55,12 +55,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     /// Helper for AppleDouble operations with caching
     private let appleDoubleHelper: AppleDoubleHelper
 
-    // Semaphore state to limit concurrent AFP operations
-    // Classic Mac servers are slow and can't handle multiple simultaneous requests
-    private let maxConcurrentAFP: Int = 1
-    private var currentAFPCount: Int = 0
-    private var afpWaiters: [CheckedContinuation<Void, Never>] = []
-
     // Track open volumes: volume name -> volume ID
     private var openVolumes: [String: UInt16] = [:]
 
@@ -81,29 +75,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             cacheTTL: 60,
             logger: Logger(label: "com.classicshare.webdav.appledouble")
         )
-    }
-
-    // MARK: - AFP Concurrency Limiting
-
-    /// Acquire the AFP semaphore (wait if at max concurrent operations)
-    private func acquireAFP() async {
-        if currentAFPCount < maxConcurrentAFP {
-            currentAFPCount += 1
-            return
-        }
-        await withCheckedContinuation { continuation in
-            afpWaiters.append(continuation)
-        }
-    }
-
-    /// Release the AFP semaphore
-    private func releaseAFP() {
-        if let next = afpWaiters.first {
-            afpWaiters.removeFirst()
-            next.resume()
-        } else {
-            currentAFPCount -= 1
-        }
     }
 
     /// Check if the backend is connected
@@ -207,10 +178,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
                 throw WebDAVError.notFound
             }
 
-            // Do AFP lookup with semaphore
-            await acquireAFP()
-            defer { releaseAFP() }
-
+            // Do AFP lookup
             let realVolID = try await ensureVolumeOpen(realVolName)
             let (dirID, resolvedFilename) = try await resolvePath(realVP.pathWithinVolume, volumeName: realVolName)
             let info = try await client.getFileDirParams(volumeID: realVolID, directoryID: dirID, path: resolvedFilename)
@@ -225,9 +193,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         }
 
         // Regular file/directory - do AFP lookup with semaphore
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let volumeID = try await ensureVolumeOpen(volumeName)
         let (dirID, filename) = try await resolvePath(vp.pathWithinVolume, volumeName: volumeName)
         let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
@@ -235,9 +200,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func readFile(path: String) async throws -> Data {
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let p = WebDAVPath(path)
         let vp = VolumePath(path)
 
@@ -297,9 +259,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func readFileRange(path: String, start: Int, end: Int) async throws -> Data {
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let p = WebDAVPath(path)
         let vp = VolumePath(path)
 
@@ -367,9 +326,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     public func writeFile(path: String, data: Data) async throws -> Bool {
         guard !readOnly else { throw WebDAVError.forbidden }
 
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let p = WebDAVPath(path)
         let vp = VolumePath(path)
 
@@ -432,9 +388,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     public func delete(path: String) async throws {
         guard !readOnly else { throw WebDAVError.forbidden }
 
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let vp = VolumePath(path)
 
         guard let volumeName = vp.volumeName, !vp.isVolumeRoot else {
@@ -449,9 +402,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     public func createDirectory(path: String) async throws {
         guard !readOnly else { throw WebDAVError.forbidden }
 
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let vp = VolumePath(path)
 
         guard let volumeName = vp.volumeName, !vp.isVolumeRoot else {
@@ -465,9 +415,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     public func createDirectoryIfNotExists(path: String, overwrite: Bool) async throws -> Bool {
         guard !readOnly else { throw WebDAVError.forbidden }
-
-        await acquireAFP()
-        defer { releaseAFP() }
 
         let vp = VolumePath(path)
 
@@ -538,9 +485,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
         if fromDir == toDir {
             // Same directory - use rename
-            await acquireAFP()
-            defer { releaseAFP() }
-
             let volumeID = try await ensureVolumeOpen(fromVolume)
             let newName = toPath.fileName
 
@@ -570,9 +514,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     }
 
     public func listProperties(path: String, depth: Int) async throws -> [WebDAVFileInfo] {
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let vp = VolumePath(path)
 
         // Root path - list volumes
@@ -635,7 +576,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             if depth > 0 {
                 let children = try await client.enumerate(volumeID: volumeID, directoryID: 2) // 2 = root dir
                 for child in children {
-                    let cleanName = sanitizeFilename(child.name)
+                    let cleanName = ClassicMacPath.sanitizeFilename(child.name)
                     let childHref = path.hasSuffix("/") ? "\(path)\(cleanName)" : "\(path)/\(cleanName)"
                     results.append(mapAFPToWebDAV(child, href: childHref))
                     // Note: Do NOT list AppleDouble (._*) files here
@@ -671,7 +612,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         if depth > 0 && info.isDirectory {
             let children = try await client.enumerate(volumeID: volumeID, directoryID: info.nodeID)
             for child in children {
-                let cleanName = sanitizeFilename(child.name)
+                let cleanName = ClassicMacPath.sanitizeFilename(child.name)
                 let childHref = path.hasSuffix("/") ? "\(path)\(cleanName)" : "\(path)/\(cleanName)"
                 results.append(mapAFPToWebDAV(child, href: childHref))
                 // Note: Do NOT list AppleDouble (._*) files here
@@ -717,9 +658,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     // MARK: - Apple Extended Attributes
 
     public func getAppleExtendedAttribute(path: String, name: String) async throws -> Data? {
-        await acquireAFP()
-        defer { releaseAFP() }
-
         let vp = VolumePath(path)
 
         guard let volumeName = vp.volumeName, !vp.isRoot, !vp.isVolumeRoot else {
@@ -769,9 +707,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     public func setAppleExtendedAttribute(path: String, name: String, value: Data) async throws {
         guard !readOnly else { throw WebDAVError.forbidden }
-
-        await acquireAFP()
-        defer { releaseAFP() }
 
         let vp = VolumePath(path)
 
@@ -839,7 +774,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
         return WebDAVFileInfo(
             href: href,
-            displayName: "._\(sanitizeFilename(info.name))",
+            displayName: "._\(ClassicMacPath.sanitizeFilename(info.name))",
             isDirectory: false,
             size: UInt64(size),
             modificationDate: modDate,
@@ -915,7 +850,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         let modDate = info.modificationDate ?? Date()
         let createDate = info.creationDate ?? Date()
         // Strip control characters from name (AFP sometimes returns invisible sort-order chars)
-        let cleanName = sanitizeFilename(info.name)
+        let cleanName = ClassicMacPath.sanitizeFilename(info.name)
 
         return WebDAVFileInfo(
             href: href,
@@ -926,16 +861,6 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             creationDate: createDate,
             etag: "\(info.nodeID)-\(Int(modDate.timeIntervalSince1970))"
         )
-    }
-
-    /// Strip control characters (0x00-0x1F, 0x7F) from filename
-    /// HFS sometimes embeds invisible sort-order characters
-    private nonisolated func sanitizeFilename(_ name: String) -> String {
-        name.filter { char in
-            guard let scalar = char.unicodeScalars.first else { return true }
-            let value = scalar.value
-            return value >= 0x20 && value != 0x7F
-        }
     }
 
     /// Check if file has metadata (FinderInfo or resource fork)
