@@ -151,6 +151,12 @@ public actor AFPBackend: SMBBackend {
         return volumeID
     }
 
+    /// Normalize an SMB path: trim slashes and convert backslashes to forward slashes
+    private nonisolated func normalizeSMBPath(_ path: String) -> String {
+        return path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+            .replacingOccurrences(of: "\\", with: "/")
+    }
+
     /// Resolve a multi-component path to (directoryID, filename)
     /// AFP doesn't support multi-component paths directly, so we traverse directory by directory
     private func resolvePath(_ path: String) async throws -> (volumeID: UInt16, directoryID: UInt32, filename: String) {
@@ -161,8 +167,8 @@ public actor AFPBackend: SMBBackend {
             return (volumeID, 2, "")  // Root directory
         }
 
-        // Normalize path: remove leading/trailing slashes
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        // Normalize path: remove leading/trailing slashes and convert backslashes to forward slashes
+        let normalizedPath = normalizeSMBPath(path)
         let components = normalizedPath.split(separator: "/").map(String.init)
 
         if components.isEmpty {
@@ -228,7 +234,7 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
         // Normalize path
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Block .DS_Store and other system files
         if isBlockedPath(normalizedPath) {
@@ -412,7 +418,7 @@ public actor AFPBackend: SMBBackend {
         // AFP doesn't have an explicit close for files opened via getFileDirParams
         // Forks are closed after each read/write operation
         // Clear cached info for this path
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
         fileInfoCache.removeValue(forKey: normalizedPath)
     }
 
@@ -422,7 +428,7 @@ public actor AFPBackend: SMBBackend {
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Handle AppleDouble reads - synthesize from AFP metadata
         if isAppleDoublePath(normalizedPath) {
@@ -496,14 +502,12 @@ public actor AFPBackend: SMBBackend {
                     }
                     if chunk.isEmpty {
                         logger.warning("AppleDouble: resource fork read returned empty at offset \(rfOffset)")
-                        break
+                        break  // True EOF
                     }
                     rfData.append(chunk)
                     rfOffset += Int32(chunk.count)
-                    if chunk.count < readSize {
-                        logger.info("AppleDouble: resource fork read returned \(chunk.count) bytes, expected \(readSize)")
-                        break
-                    }
+                    // Don't break on chunk.count < readSize - ATP limits response to ~4608 bytes
+                    // Keep reading until we get empty chunk (EOF) or we've read all expected bytes
                 }
                 logger.info("AppleDouble: resource fork read complete, got \(rfData.count) bytes")
                 resourceForkData = rfData
@@ -591,10 +595,10 @@ public actor AFPBackend: SMBBackend {
                         length: readSize
                     )
                 }
-                if chunk.isEmpty { break }
+                if chunk.isEmpty { break }  // True EOF
                 fullData.append(chunk)
                 readOffset += Int32(chunk.count)
-                if chunk.count < readSize { break }
+                // Don't break on chunk.count < readSize - ATP limits response to ~4608 bytes
             }
 
             // Cache the file data
@@ -676,9 +680,8 @@ public actor AFPBackend: SMBBackend {
             currentOffset += UInt64(chunk.count)
             remaining -= UInt32(chunk.count)
 
-            if chunk.count < requestSize {
-                break  // Short read means EOF
-            }
+            // Don't break on chunk.count < requestSize - ATP limits response to ~4608 bytes
+            // Keep reading until we get empty chunk (EOF) or remaining reaches 0
         }
 
         return data
@@ -694,7 +697,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Block .DS_Store and other system files
         if isBlockedPath(normalizedPath) {
@@ -761,7 +764,7 @@ public actor AFPBackend: SMBBackend {
         path: String,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Special case: root directory
         if normalizedPath.isEmpty {
@@ -832,7 +835,7 @@ public actor AFPBackend: SMBBackend {
         maxEntries: Int,
         tree: SMBTreeConnection
     ) async throws -> [SMBDirectoryEntry] {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Handle AppleDouble pattern queries without AFP calls
         // macOS Finder queries for "._*" patterns to find metadata files
@@ -984,7 +987,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
@@ -1006,8 +1009,8 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let normalizedFrom = oldPath.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
-        let normalizedTo = newPath.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedFrom = normalizeSMBPath(oldPath)
+        let normalizedTo = normalizeSMBPath(newPath)
 
         let (volumeID, fromDirID, fromFilename) = try await resolvePath(normalizedFrom)
 
@@ -1049,7 +1052,7 @@ public actor AFPBackend: SMBBackend {
         name: String,
         tree: SMBTreeConnection
     ) async throws -> Data? {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         if normalizedPath.isEmpty {
             return nil  // Root doesn't have extended attributes
@@ -1076,7 +1079,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.accessDenied
         }
 
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         switch name {
@@ -1102,7 +1105,7 @@ public actor AFPBackend: SMBBackend {
         path: String,
         tree: SMBTreeConnection
     ) async throws -> [String] {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         if normalizedPath.isEmpty {
             return []
@@ -1141,7 +1144,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.objectNameNotFound
         }
 
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         // Open resource fork
@@ -1173,13 +1176,13 @@ public actor AFPBackend: SMBBackend {
                 length: Int32(requestSize)
             )
 
-            if chunk.isEmpty { break }
+            if chunk.isEmpty { break }  // True EOF
 
             data.append(chunk)
             currentOffset += UInt64(chunk.count)
             remaining -= UInt32(chunk.count)
-
-            if chunk.count < requestSize { break }
+            // Don't break on chunk.count < requestSize - ATP limits response to ~4608 bytes
+            // Keep reading until we get empty chunk (EOF) or remaining reaches 0
         }
 
         return data
@@ -1192,7 +1195,7 @@ public actor AFPBackend: SMBBackend {
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Get file info (use cache if available)
         let info: AFPFileInfo
@@ -1273,7 +1276,7 @@ public actor AFPBackend: SMBBackend {
             throw NTStatus.objectNameNotFound
         }
 
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
         let (volumeID, dirID, filename) = try await resolvePath(normalizedPath)
 
         // Open resource fork for writing
@@ -1329,7 +1332,7 @@ public actor AFPBackend: SMBBackend {
             return 0
         }
 
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         // Read existing AFP_AfpInfo if doing partial write
         var fullData: Data
@@ -1387,7 +1390,7 @@ public actor AFPBackend: SMBBackend {
         path: String,
         tree: SMBTreeConnection
     ) async throws -> [(name: String, size: UInt64)] {
-        let normalizedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+        let normalizedPath = normalizeSMBPath(path)
 
         if normalizedPath.isEmpty {
             return []  // Root doesn't have streams
