@@ -35,6 +35,24 @@ enum IconDisplay {
     struct IconData {
         let data: Data
         let type: String  // e.g., "ICN#", "ics#"
+        let maskData: Data?  // Mask from companion B&W icon (ics# or ICN#) for color icons
+    }
+
+    // MARK: - Icon Type Classification
+
+    /// Color icon types that need a mask from the companion B&W icon
+    private static let colorIconTypes: Set<String> = ["ics4", "ics8", "icl4", "icl8"]
+
+    /// Small icons use ics# mask, large icons use ICN# mask
+    private static func maskTypeForColorIcon(_ type: String) -> Utilities.FourCharCode? {
+        switch type {
+        case "ics4", "ics8":
+            return Utilities.FourCharCode("ics#")
+        case "icl4", "icl8":
+            return Utilities.FourCharCode("ICN#")
+        default:
+            return nil
+        }
     }
 
     // MARK: - Fallback Icons (Nerd Font)
@@ -218,7 +236,49 @@ enum IconDisplay {
                   iconData.count >= 4 + resourceLength else { continue }
 
             let resourceData = iconData.subdata(in: 4..<(4 + resourceLength))
-            return IconData(data: resourceData, type: location.type.stringValue)
+            let iconTypeStr = location.type.stringValue
+
+            // For color icons, try to fetch the mask from the companion B&W icon
+            var maskData: Data? = nil
+            if colorIconTypes.contains(iconTypeStr),
+               let maskType = maskTypeForColorIcon(iconTypeStr) {
+                // Look for the mask resource with matching ID
+                let maskLocations = ResourceFork.findResourceLocations(
+                    header: header,
+                    mapData: mapData,
+                    types: [maskType],
+                    ids: [location.id]
+                )
+
+                if let maskLocation = maskLocations.first {
+                    let maskStart = Int(maskLocation.dataOffset)
+                    let maskReadSize = 260  // 4 byte length + max mask size (256 for ICN#)
+                    let maskEnd = maskStart + maskReadSize
+
+                    let rawMaskData: Data
+                    if maskEnd <= buffer.count {
+                        rawMaskData = buffer.subdata(in: maskStart..<min(maskEnd, buffer.count))
+                    } else if maskStart < buffer.count {
+                        rawMaskData = buffer.subdata(in: maskStart..<buffer.count)
+                    } else {
+                        rawMaskData = try await client.read(
+                            forkRefNum: forkRef,
+                            offset: Int32(maskLocation.dataOffset),
+                            length: Int32(maskReadSize)
+                        )
+                    }
+
+                    if rawMaskData.count >= 4 {
+                        let maskLength = Int(rawMaskData.readBigEndianUInt32(at: 0))
+                        if maskLength > 0, maskLength <= 256,
+                           rawMaskData.count >= 4 + maskLength {
+                            maskData = rawMaskData.subdata(in: 4..<(4 + maskLength))
+                        }
+                    }
+                }
+            }
+
+            return IconData(data: resourceData, type: iconTypeStr, maskData: maskData)
         }
 
         return nil
@@ -233,7 +293,11 @@ enum IconDisplay {
     ///   - useLargeIcons: Whether to render as large (32x32) or small (16x16) icon
     /// - Returns: Kitty graphics escape sequence, or nil if parsing failed
     static func renderIcon(_ iconData: IconData, useLargeIcons: Bool) -> String? {
-        guard let icon = MacIconParser.parseIcon(data: iconData.data, type: iconData.type) else {
+        guard let icon = MacIconParser.parseIcon(
+            data: iconData.data,
+            type: iconData.type,
+            maskData: iconData.maskData
+        ) else {
             return nil
         }
 
@@ -299,12 +363,31 @@ enum IconDisplay {
             return
         }
 
-        // Determine icon type preference
+        // Determine icon type preference (highest color depth first)
+        // 8-bit icons use palette index 255 for transparency
+        // 4-bit icons have no transparency (fully opaque)
+        // 1-bit icons have their own mask
         let iconTypes: [Utilities.FourCharCode]
         if useLargeIcons {
-            iconTypes = [Utilities.FourCharCode("ICN#"), Utilities.FourCharCode("ics#")]
+            // Large icons: prefer 32x32, highest color first
+            iconTypes = [
+                Utilities.FourCharCode("icl8"),  // 32x32 8-bit color
+                Utilities.FourCharCode("icl4"),  // 32x32 4-bit color
+                Utilities.FourCharCode("ICN#"),  // 32x32 1-bit with mask
+                Utilities.FourCharCode("ics8"),  // 16x16 8-bit (fallback, scaled up)
+                Utilities.FourCharCode("ics4"),  // 16x16 4-bit (fallback)
+                Utilities.FourCharCode("ics#"),  // 16x16 1-bit (fallback)
+            ]
         } else {
-            iconTypes = [Utilities.FourCharCode("ics#"), Utilities.FourCharCode("ICN#")]
+            // Small icons: prefer 16x16, highest color first
+            iconTypes = [
+                Utilities.FourCharCode("ics8"),  // 16x16 8-bit color
+                Utilities.FourCharCode("ics4"),  // 16x16 4-bit color
+                Utilities.FourCharCode("ics#"),  // 16x16 1-bit with mask
+                Utilities.FourCharCode("icl8"),  // 32x32 8-bit (fallback, scaled down)
+                Utilities.FourCharCode("icl4"),  // 32x32 4-bit (fallback)
+                Utilities.FourCharCode("ICN#"),  // 32x32 1-bit (fallback)
+            ]
         }
 
         // Spawn all icon fetches - ASPClient serializes commands internally for AppleTalk
