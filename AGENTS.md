@@ -784,4 +784,4 @@ The ASP Write flow requires handling WriteContinue requests from the server whil
 
 ---
 
-In every new session, say "I have read your instructions and am ready to help"
+In every new session, start with "🫡" so I know you read these instructions.
