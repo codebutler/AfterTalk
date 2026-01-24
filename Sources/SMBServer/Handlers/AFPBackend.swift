@@ -21,6 +21,9 @@ public actor AFPBackend: SMBBackend {
     /// Read-only mode: when true, write operations return access denied
     private let readOnly: Bool
 
+    /// Helper for AppleDouble operations with caching
+    private let appleDoubleHelper: AppleDoubleHelper
+
     /// Stable timestamp for root directory (avoids Finder thinking root changed)
     private let rootTimestamp = Date()
 
@@ -39,10 +42,7 @@ public actor AFPBackend: SMBBackend {
     private var defaultVolumeName: String?
     private var defaultVolumeID: UInt16?
 
-    // Cache built AppleDouble files to avoid re-reading resource forks
-    // Key: base file path (without ._), Value: (data, timestamp)
-    private var appleDoubleCache: [String: (data: Data, timestamp: Date)] = [:]
-    private let appleDoubleCacheMaxAge: TimeInterval = 60  // 1 minute cache
+    // AppleDouble caching now handled by appleDoubleHelper
 
     // Cache open AFP fork references to avoid repeated open/close cycles
     // Key: file path, Value: (forkRef, volumeID, dirID, filename, timestamp)
@@ -59,6 +59,11 @@ public actor AFPBackend: SMBBackend {
     public init(client: AFPClient, readOnly: Bool = false) {
         self.client = client
         self.readOnly = readOnly
+        self.appleDoubleHelper = AppleDoubleHelper(
+            client: client,
+            cacheTTL: 60,
+            logger: Logger(label: "com.classicshare.smb.appledouble")
+        )
     }
 
     // MARK: - AFP Concurrency Limiting
@@ -374,100 +379,21 @@ public actor AFPBackend: SMBBackend {
     ) async throws -> Data {
         let normalizedPath = smbPath.cacheKey
 
-        // Handle AppleDouble reads - synthesize from AFP metadata
+        // Handle AppleDouble reads - synthesize from AFP metadata via helper
         if ClassicMacPath.isAppleDouble(normalizedPath) {
             let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
-
-            // Check cache first
-            if let cached = appleDoubleCache[basePath],
-               Date().timeIntervalSince(cached.timestamp) < appleDoubleCacheMaxAge {
-                let start = min(Int(offset), cached.data.count)
-                let end = min(start + Int(length), cached.data.count)
-                return cached.data.subdata(in: start..<end)
-            }
-            logger.info("AppleDouble cache MISS: '\(basePath)' (cacheKeys=\(appleDoubleCache.keys.sorted().prefix(5)))")
-
-            // Resolve path (needed for openFork if resource fork exists)
             let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
             let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
 
-            // Fetch fresh file info
-            let info = try await withAFPLimit {
-                try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+            // Use AppleDoubleHelper to read/synthesize (handles caching internally)
+            guard let appleDouble = try await appleDoubleHelper.readAppleDouble(
+                volumeID: volumeID,
+                directoryID: dirID,
+                filename: filename
+            ) else {
+                // File has no metadata - return empty
+                throw NTStatus.objectNameNotFound
             }
-
-            // Get FinderInfo
-            let finderInfoData = info.finderInfo?.data
-            if let fi = info.finderInfo {
-                let hasCustomIcon = fi.finderFlags.contains(.hasCustomIcon)
-                logger.info("AppleDouble: FinderInfo type=\(fi.fileType) creator=\(fi.creator) flags=0x\(String(fi.finderFlags.rawValue, radix: 16)) hasCustomIcon=\(hasCustomIcon)")
-            }
-
-            // Read resource fork if present
-            var resourceForkData: Data? = nil
-            if info.resourceForkLength > 0 {
-                let forkRef = try await withAFPLimit {
-                    try await client.openFork(
-                        volumeID: volumeID,
-                        directoryID: dirID,
-                        path: filename,
-                        resourceFork: true,
-                        accessMode: .read
-                    )
-                }
-                defer {
-                    Task {
-                        try? await client.closeFork(forkRef)
-                    }
-                }
-
-                // Read entire resource fork
-                var rfData = Data()
-                var rfOffset: Int32 = 0
-                let rfChunkSize = Int32(AFPConstants.readChunkSize)
-
-                logger.info("AppleDouble: reading resource fork, expected length=\(info.resourceForkLength)")
-
-                while rfOffset < Int32(info.resourceForkLength) {
-                    let remaining = Int32(info.resourceForkLength) - rfOffset
-                    let readSize = min(rfChunkSize, remaining)
-                    let chunk = try await withAFPLimit {
-                        try await client.read(
-                            forkRefNum: forkRef,
-                            offset: rfOffset,
-                            length: readSize
-                        )
-                    }
-                    if chunk.isEmpty {
-                        logger.warning("AppleDouble: resource fork read returned empty at offset \(rfOffset)")
-                        break  // True EOF
-                    }
-                    rfData.append(chunk)
-                    rfOffset += Int32(chunk.count)
-                    // Don't break on chunk.count < readSize - ATP limits response to ~4608 bytes
-                    // Keep reading until we get empty chunk (EOF) or we've read all expected bytes
-                }
-                logger.info("AppleDouble: resource fork read complete, got \(rfData.count) bytes")
-                resourceForkData = rfData
-            }
-
-            // Build the AppleDouble file
-            let appleDouble = AppleDouble.build(
-                finderInfo: finderInfoData,
-                resourceFork: resourceForkData
-            )
-
-            // Verify size matches what we would report in CREATE
-            let expectedSize = AppleDouble.calculatedSize(
-                finderInfoLength: 32,
-                resourceForkLength: Int64(info.resourceForkLength)
-            )
-            if appleDouble.count != expectedSize {
-                logger.error("AppleDouble SIZE MISMATCH: built=\(appleDouble.count), expected=\(expectedSize), rfLen=\(info.resourceForkLength), rfData=\(resourceForkData?.count ?? 0)")
-            }
-
-            // Cache the built AppleDouble
-            appleDoubleCache[basePath] = (data: appleDouble, timestamp: Date())
 
             // Return requested range
             let start = min(Int(offset), appleDouble.count)
@@ -620,7 +546,7 @@ public actor AFPBackend: SMBBackend {
         }
 
         // Invalidate AppleDouble cache since file changed
-        appleDoubleCache.removeValue(forKey: normalizedPath)
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
 
         return totalWritten
     }
@@ -843,7 +769,7 @@ public actor AFPBackend: SMBBackend {
         try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
 
         // Invalidate caches
-        appleDoubleCache.removeValue(forKey: normalizedPath)
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
         let volumeName = defaultVolumeName ?? ""
         let parentPath = normalizedPath.split(separator: "/").dropLast().joined(separator: "/")
         dirIDCache.removeValue(forKey: "\(volumeName)/\(parentPath)")
@@ -876,7 +802,7 @@ public actor AFPBackend: SMBBackend {
         )
 
         // Invalidate caches
-        appleDoubleCache.removeValue(forKey: fromPath.cacheKey)
+        await appleDoubleHelper.invalidateCache(path: fromPath.cacheKey)
         let volumeName = defaultVolumeName ?? ""
         let fromParent = fromPath.parent.cacheKey
         let toParent = toPath.parent.cacheKey
@@ -1127,7 +1053,7 @@ public actor AFPBackend: SMBBackend {
         }
 
         // Invalidate AppleDouble cache since resource fork changed
-        appleDoubleCache.removeValue(forKey: normalizedPath)
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
 
         return totalWritten
     }
@@ -1193,7 +1119,7 @@ public actor AFPBackend: SMBBackend {
         )
 
         // Invalidate AppleDouble cache since FinderInfo changed
-        appleDoubleCache.removeValue(forKey: normalizedPath)
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
 
         logger.debug("Updated FinderInfo for '\(normalizedPath)' via AFP_AfpInfo stream")
         return UInt32(data.count)
