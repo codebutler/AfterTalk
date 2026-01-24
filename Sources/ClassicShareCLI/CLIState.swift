@@ -402,6 +402,121 @@ final class CLIState: @unchecked Sendable {
         )
     }
 
+    /// Read multiple ranges from a file's resource fork with a single open/close
+    /// Much more efficient than multiple readResourceForkRange calls
+    func readResourceForkRanges(
+        _ remotePath: String,
+        ranges: [(offset: Int32, length: Int32)]
+    ) async throws -> [Data] {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        let forkRef = try await client.openFork(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath,
+            resourceFork: true,
+            accessMode: .readOnly
+        )
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        var results: [Data] = []
+        for range in ranges {
+            let data = try await client.read(
+                forkRefNum: forkRef,
+                offset: range.offset,
+                length: range.length
+            )
+            results.append(data)
+        }
+        return results
+    }
+
+    /// Fetch icon data from resource fork efficiently
+    /// Opens fork once, reads header/map/icon, closes - much faster than separate calls
+    func fetchIconFromResourceFork(
+        _ remotePath: String,
+        iconTypes: [Utilities.FourCharCode],
+        useLargeIcons: Bool
+    ) async throws -> (data: Data, type: String)? {
+        guard let volID = volumeID else {
+            throw CLIError.noVolumeOpen
+        }
+
+        let forkRef = try await client.openFork(
+            volumeID: volID,
+            directoryID: currentDirectoryID,
+            path: remotePath,
+            resourceFork: true,
+            accessMode: .readOnly
+        )
+
+        defer {
+            Task {
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        // Step 1: Read header (16 bytes)
+        let headerData = try await client.read(forkRefNum: forkRef, offset: 0, length: 16)
+        guard let header = ResourceFork.Header.parse(headerData) else {
+            return nil
+        }
+
+        // Step 2: Read resource map
+        let mapData = try await client.read(
+            forkRefNum: forkRef,
+            offset: Int32(header.mapOffset),
+            length: Int32(header.mapLength)
+        )
+
+        // Step 3: Find icon resource locations
+        let locations = ResourceFork.findResourceLocations(
+            header: header,
+            mapData: mapData,
+            types: iconTypes,
+            ids: nil
+        )
+
+        // Build list of icons to try: each type in preference order, lowest ID first
+        var iconsToTry: [ResourceFork.ResourceLocation] = []
+        for iconType in iconTypes {
+            if let loc = locations.filter({ $0.type == iconType }).min(by: { $0.id < $1.id }) {
+                iconsToTry.append(loc)
+            }
+        }
+
+        guard !iconsToTry.isEmpty else {
+            return nil
+        }
+
+        // Step 4: Try to read each icon type until one works
+        for location in iconsToTry {
+            // Read icon data (length prefix + data)
+            let iconData = try await client.read(
+                forkRefNum: forkRef,
+                offset: Int32(location.dataOffset),
+                length: 1104  // 4 byte length + max icon size
+            )
+            guard iconData.count >= 4 else { continue }
+
+            let resourceLength = Int(iconData.readBigEndianUInt32(at: 0))
+            guard resourceLength > 0, resourceLength <= 1100,
+                  iconData.count >= 4 + resourceLength else { continue }
+
+            let resourceData = iconData.subdata(in: 4..<(4 + resourceLength))
+            return (data: resourceData, type: location.type.stringValue)
+        }
+
+        return nil
+    }
+
     private func downloadForkWithProgress(
         volumeID: UInt16,
         path: String,

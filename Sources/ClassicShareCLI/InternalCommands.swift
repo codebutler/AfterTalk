@@ -31,10 +31,25 @@ enum InternalCommands {
         static let configuration = CommandConfiguration(commandName: "quit", abstract: "Disconnect and exit")
     }
 
+    /// Icon display size
+    enum IconSize: String, ExpressibleByArgument, CaseIterable {
+        case small   // 2x1 cells (default when --icon is specified)
+        case large   // 2x2 cells with row spacing
+    }
+
     struct Ls: ParsableCommand {
         static let configuration = CommandConfiguration(commandName: "ls", abstract: "List directory contents")
         @Argument(help: "Path to list") var path: String?
-        @Flag(name: .long, help: "Display file icons") var icon = false
+        @Flag(name: .long, help: "Display file icons (small size)") var icon = false
+        @Option(name: .long, help: "Icon size: small (2x1) or large (2x2)") var iconSize: IconSize?
+
+        /// Resolved icon size (--icon-size takes precedence over --icon flag)
+        var resolvedIconSize: IconSize? {
+            if let size = iconSize {
+                return size
+            }
+            return icon ? .small : nil
+        }
     }
 
     struct Cd: ParsableCommand {

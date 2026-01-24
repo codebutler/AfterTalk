@@ -74,7 +74,7 @@ enum CommandHelpers {
 
             case "ls":
                 let cmd = try InternalCommands.Ls.parse(args)
-                try await CLICommands.ls(state: state, path: cmd.path, showIcons: cmd.icon)
+                try await CLICommands.ls(state: state, path: cmd.path, iconSize: cmd.resolvedIconSize)
 
             case "cd":
                 let cmd = try InternalCommands.Cd.parse(args)
@@ -114,6 +114,13 @@ enum CommandHelpers {
                 } else {
                     try await CLICommands.stat(state: state)
                 }
+
+            case "resdump":
+                guard let path = args.first else {
+                    print("Usage: resdump <filename>")
+                    return true
+                }
+                try await CLICommands.resdump(state: state, path: path)
 
             case "settype":
                 let cmd = try InternalCommands.Settype.parse(args)

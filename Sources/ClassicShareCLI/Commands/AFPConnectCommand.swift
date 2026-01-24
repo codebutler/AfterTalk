@@ -41,8 +41,8 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .shortAndLong, help: "Port number (default: 548)")
         var port: UInt16 = 548
 
-        @Option(name: .long, help: "Transport (tcp, ethertalk, or udp)")
-        var transport: String = "tcp"
+        @Option(name: .long, help: "Transport: tcp, ethertalk, or udp (auto-detected from host format)")
+        var transport: String?
 
         @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
         var interface: String?
@@ -84,8 +84,7 @@ struct AFPCommand: AsyncParsableCommand {
         var readOnly: Bool = false
 
         func validate() throws {
-            let transportMode = transport.lowercased()
-            if transportMode != "tcp" && transportMode != "ethertalk" && transportMode != "udp" {
+            if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "udp" {
                 throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
             }
             let mode = appleTalkMode.lowercased()
@@ -94,10 +93,24 @@ struct AFPCommand: AsyncParsableCommand {
             }
         }
 
+        /// Detect transport from host format: valid AppleTalk address (net.node.socket) = ethertalk, otherwise TCP
+        private func detectTransport(from host: String) -> String {
+            let parts = host.components(separatedBy: CharacterSet(charactersIn: ".:"))
+                .filter { !$0.isEmpty }
+            // AppleTalk: 3 parts, network (UInt16), node (UInt8), socket (UInt8)
+            if parts.count == 3,
+               let _ = UInt16(parts[0]),
+               let node = UInt16(parts[1]), node <= 255,
+               let socket = UInt16(parts[2]), socket <= 255 {
+                return "ethertalk"
+            }
+            return "tcp"
+        }
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let transportMode = transport.lowercased()
+            let transportMode = transport?.lowercased() ?? detectTransport(from: host)
 
             let state: CLIState
             if transportMode == "ethertalk" {
