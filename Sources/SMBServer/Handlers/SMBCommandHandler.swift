@@ -855,20 +855,71 @@ public actor SMBCommandHandler {
             throw NTStatus.notSupported
         }
 
+        // Parse stream name from path (e.g., "file.txt:AFP_Resource:$DATA")
+        let (basePath, streamName) = parseStreamPath(fileName)
+        logger.info("CREATE: basePath=\(basePath) stream=\(streamName ?? "nil")")
+
+        // Handle stream opens
+        if let streamName = streamName {
+            // Streams cannot be on directories
+            let isDirectoryRequest = (request.createOptions & 0x0001) != 0  // FILE_DIRECTORY_FILE
+            if isDirectoryRequest {
+                throw NTStatus.invalidParameter
+            }
+
+            // Verify base file exists
+            let fileInfo = try await backend.getFileInfo(path: basePath, tree: tree)
+            if fileInfo.isDirectory {
+                throw NTStatus.invalidParameter
+            }
+
+            // Get stream size from backend
+            let streams = try await backend.getStreamInfo(path: basePath, tree: tree)
+            let streamSize = streams.first { $0.name == streamName }?.size ?? 0
+            let allocationSize = (streamSize + 4095) & ~4095  // Round up to 4K
+
+            // Create open file handle for the stream
+            let openFile = tree.addOpenFile(path: basePath, streamName: streamName, isDirectory: false)
+
+            let grantedOplock: UInt8 = min(request.requestedOplockLevel, 0x01)  // Grant up to Level II
+
+            var response = SMB2CreateResponse(
+                createAction: SMB2CreateAction.opened.rawValue,
+                creationTime: fileInfo.creationTime,
+                lastAccessTime: fileInfo.lastAccessTime,
+                lastWriteTime: fileInfo.lastWriteTime,
+                changeTime: fileInfo.changeTime,
+                allocationSize: allocationSize,
+                endOfFile: streamSize,
+                fileAttributes: fileInfo.fileAttributes,
+                fileId: openFile.fileId
+            )
+            response.oplockLevel = grantedOplock
+
+            var responseHeader = header
+            responseHeader.flags = .serverToRedir
+            responseHeader.status = NTStatus.success.rawValue
+            responseHeader.credits = 1
+
+            let encoder = SMB2Encoder()
+            encoder.encodeCreateResponse(response)
+            return SMBCommandResult(header: responseHeader, body: encoder.finish(), fileId: openFile.fileId)
+        }
+
         // Determine if this should be a directory
         let isDirectoryRequest = (request.createOptions & 0x0001) != 0  // FILE_DIRECTORY_FILE
 
         // Get file info from backend
         let disposition = SMB2CreateDisposition(rawValue: request.createDisposition) ?? .open
         let fileInfo = try await backend.create(
-            path: fileName,
+            path: basePath,
             disposition: disposition,
             isDirectory: isDirectoryRequest,
             tree: tree
         )
 
         // Create open file handle
-        let openFile = tree.addOpenFile(path: fileName, isDirectory: fileInfo.isDirectory)
+        let openFile = tree.addOpenFile(path: basePath, isDirectory: fileInfo.isDirectory)
 
         // Grant oplock for caching - at least Level II (read caching) so Finder can cache
         // Level II (0x01) = shared read caching, safe for our read-mostly workload
@@ -892,11 +943,11 @@ public actor SMBCommandHandler {
         var aaplResponseData: Data?
         if let aaplReq = aaplRequest {
             // Build AAPL response with our server capabilities
-            // NOTE: We don't advertise supportsReadDirAttr because we don't support named streams
-            // (filename:AFP_Resource:$DATA). Without named stream support, Finder would try streams,
-            // fail, then fall back to AppleDouble - wasting time. Better to let Finder use AppleDouble
-            // directly. Our AppleDouble caching makes this fast.
-            let serverCaps: AAPLServerCaps = [.unixBased]
+            // - supportsReadDirAttr: efficient directory listings with inline metadata
+            // - supportsOSXCopyfile: enables named streams for resource forks (AFP_Resource)
+            // - unixBased: we support Unix-style permissions
+            // Without supportsOSXCopyfile, Finder falls back to AppleDouble (._*) files
+            let serverCaps: AAPLServerCaps = [.supportsReadDirAttr, .supportsOSXCopyfile, .unixBased]
             let volumeCaps: AAPLVolumeCaps = []
 
             var aaplResponse = AAPLServerQueryResponse(
@@ -1075,12 +1126,24 @@ public actor SMBCommandHandler {
             throw NTStatus.notSupported
         }
 
-        let data = try await backend.read(
-            path: openFile.path,
-            offset: request.offset,
-            length: request.length,
-            tree: tree
-        )
+        // Read from stream or data fork based on openFile.streamName
+        let data: Data
+        if let streamName = openFile.streamName {
+            data = try await backend.readStream(
+                path: openFile.path,
+                streamName: streamName,
+                offset: request.offset,
+                length: request.length,
+                tree: tree
+            )
+        } else {
+            data = try await backend.read(
+                path: openFile.path,
+                offset: request.offset,
+                length: request.length,
+                tree: tree
+            )
+        }
 
         // Per MS-SMB2 section 2.2.20: If 0 bytes returned, must return STATUS_END_OF_FILE
         if data.isEmpty {
@@ -1156,12 +1219,24 @@ public actor SMBCommandHandler {
             throw NTStatus.notSupported
         }
 
-        let bytesWritten = try await backend.write(
-            path: openFile.path,
-            offset: request.offset,
-            data: request.data,
-            tree: tree
-        )
+        // Write to stream or data fork based on openFile.streamName
+        let bytesWritten: UInt32
+        if let streamName = openFile.streamName {
+            bytesWritten = try await backend.writeStream(
+                path: openFile.path,
+                streamName: streamName,
+                offset: request.offset,
+                data: request.data,
+                tree: tree
+            )
+        } else {
+            bytesWritten = try await backend.write(
+                path: openFile.path,
+                offset: request.offset,
+                data: request.data,
+                tree: tree
+            )
+        }
 
         let response = SMB2WriteResponse(count: bytesWritten)
 
@@ -1468,8 +1543,7 @@ public actor SMBCommandHandler {
         openFile.enumerationIndex += entries.count
 
         // Check if AAPL extension is negotiated for inline metadata
-        // NOTE: Currently disabled since we don't support named streams
-        let aaplEnabled = false  // await context.connection.supportsReadDirAttr
+        let aaplEnabled = await context.connection.supportsReadDirAttr
 
         // Encode directory entries
         let outputBuffer = encodeDirectoryEntries(
@@ -1708,6 +1782,31 @@ public actor SMBCommandHandler {
 
     // MARK: - Helpers
 
+    /// Parse SMB stream path: "file.txt:AFP_Resource:$DATA" -> ("file.txt", "AFP_Resource")
+    private func parseStreamPath(_ path: String) -> (basePath: String, streamName: String?) {
+        guard !path.isEmpty, let colonIndex = path.firstIndex(of: ":") else {
+            return (path, nil)
+        }
+        let basePath = String(path[..<colonIndex])
+        var streamPart = String(path[path.index(after: colonIndex)...])
+
+        // Remove :$DATA suffix if present
+        if streamPart.hasSuffix(":$DATA") {
+            streamPart = String(streamPart.dropLast(6))
+        }
+        if streamPart.isEmpty { return (basePath, nil) }
+
+        // Normalize common stream names
+        switch streamPart.lowercased() {
+        case "afp_resource", "com.apple.resourcefork":
+            return (basePath, "AFP_Resource")
+        case "afp_afpinfo", "com.apple.finderinfo":
+            return (basePath, "AFP_AfpInfo")
+        default:
+            return (basePath, streamPart)
+        }
+    }
+
     private func parseShareName(from path: String) -> String {
         // Path is in UNC format: \\server\share
         let components = path.replacingOccurrences(of: "\\", with: "/")
@@ -1870,8 +1969,10 @@ public actor SMBCommandHandler {
             )
 
         case SMB2FSInfoClass.attributeInformation.rawValue:
+            // FILE_CASE_SENSITIVE_SEARCH (0x01) + FILE_CASE_PRESERVED_NAMES (0x02) + FILE_NAMED_STREAMS (0x00040000)
+            // FILE_NAMED_STREAMS is required for Finder to use stream syntax instead of AppleDouble
             encoder.encodeFSAttributeInfo(
-                fileSystemAttributes: 0x03,  // Case-sensitive + preserved
+                fileSystemAttributes: 0x00040003,
                 maximumComponentNameLength: 255,
                 fileSystemName: "ClassicShare"
             )

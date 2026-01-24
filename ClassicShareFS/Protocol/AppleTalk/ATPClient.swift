@@ -185,9 +185,10 @@ actor ATPClient {
     ) -> Data {
         // NOTE: Do NOT set EOM bit on TReq - EOM is for TResp only.
         // Mac OS 9 sends TReq with ctrl=0x60 (TReq+XO), not 0x70 (TReq+XO+EOM).
+        // Use bitmapAll (0xFF) to request up to 8 packets, allowing responses > 578 bytes
         let header = buildHeader(
             control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
-            bitmapOrSeq: ATPConstants.bitmapSingle,
+            bitmapOrSeq: ATPConstants.bitmapAll,
             transactionID: transactionID,
             userBytes: userBytes
         )
@@ -229,7 +230,9 @@ enum ATPConstants {
     static let controlMask: UInt8 = 0xC0
     static let exactlyOnceBit: UInt8 = 0x20
     static let endOfMessageBit: UInt8 = 0x10
-    static let bitmapSingle: UInt8 = 0x01  // Request only packet 0 (matches real Mac)
+    static let bitmapSingle: UInt8 = 0x01  // Request only packet 0
+    static let bitmapAll: UInt8 = 0xFF     // Request all 8 packets
+    static let maxUserData: Int = 578      // Maximum user data per ATP packet
 
     static func requestControl(exactlyOnce: Bool) -> UInt8 {
         requestControl | (exactlyOnce ? exactlyOnceBit : 0)

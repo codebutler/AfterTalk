@@ -122,13 +122,14 @@ public final class SMBTreeConnection: Sendable {
     // MARK: - Open Files
 
     /// Add an open file and assign a file ID
-    public func addOpenFile(path: String, isDirectory: Bool, isPipe: Bool = false) -> SMBOpenFile {
+    public func addOpenFile(path: String, streamName: String? = nil, isDirectory: Bool, isPipe: Bool = false) -> SMBOpenFile {
         let id = fileIdCounter.next()
         let fileId = SMB2FileId(persistent: id, volatile: id)
 
         let openFile = SMBOpenFile(
             fileId: fileId,
             path: path,
+            streamName: streamName,
             isDirectory: isDirectory,
             treeId: treeId,
             isPipe: isPipe
@@ -166,6 +167,9 @@ public final class SMBOpenFile: Sendable {
     /// Path relative to share root
     public let path: String
 
+    /// Alternate data stream name (nil for data fork, "AFP_Resource" for resource fork)
+    public let streamName: String?
+
     /// Whether this is a directory
     public let isDirectory: Bool
 
@@ -200,9 +204,10 @@ public final class SMBOpenFile: Sendable {
         set { _pipeData.value = newValue }
     }
 
-    public init(fileId: SMB2FileId, path: String, isDirectory: Bool, treeId: UInt32, isPipe: Bool = false) {
+    public init(fileId: SMB2FileId, path: String, streamName: String? = nil, isDirectory: Bool, treeId: UInt32, isPipe: Bool = false) {
         self.fileId = fileId
         self.path = path
+        self.streamName = streamName
         self.isDirectory = isDirectory
         self.isPipe = isPipe
         self.treeId = treeId

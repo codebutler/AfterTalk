@@ -117,6 +117,15 @@ public enum AppleDouble {
             currentOffset += entry.data.count
         }
 
+        // Debug: log what we're building
+        #if DEBUG
+        print("AppleDouble: headerSize=\(headerSize), entries=\(entries.count)")
+        for (i, desc) in entryDescriptors.enumerated() {
+            print("  Entry \(i): id=\(desc.0), offset=\(desc.1), length=\(desc.2)")
+        }
+        print("  Total size: \(currentOffset)")
+        #endif
+
         // Build the file
         var data = Data()
 

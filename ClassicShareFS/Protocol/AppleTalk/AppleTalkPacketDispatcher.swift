@@ -40,6 +40,10 @@ public actor AppleTalkPacketDispatcher {
     private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
     private var earlyResponses: [UInt16: ATPResponse] = [:]
 
+    // Multi-packet response assembly: tracks partial responses by transaction ID
+    // Key: transactionID, Value: (userBytes, [sequence: payload])
+    private var partialResponses: [UInt16: (userBytes: UInt32, packets: [UInt8: Data])] = [:]
+
     // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
     private var writeContinueContinuations: [UInt32: AsyncStream<WriteContinueRequest>.Continuation] = [:]
     private var writeContinueEnabled = false
@@ -90,6 +94,8 @@ public actor AppleTalkPacketDispatcher {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
+        // Clear partial responses
+        partialResponses.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -202,6 +208,7 @@ public actor AppleTalkPacketDispatcher {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
+        partialResponses.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -237,19 +244,74 @@ public actor AppleTalkPacketDispatcher {
         // Check if this is an ATP response we're waiting for
         if let header = atpHeader,
            (header.control & ATPConstants.controlMask) == ATPConstants.responseControl {
-            if let continuation = responseWaiters.removeValue(forKey: header.transactionID) {
-                cancelTimeout(for: header.transactionID)
-                logger.trace("  -> Matched response waiter for TID 0x\(String(format: "%04X", header.transactionID))")
-                let response = ATPResponse(userBytes: header.userBytes, payload: header.payload)
-                continuation.resume(returning: response)
-                return
-            } else {
-                logger.trace("  -> TID not in waiters, caching response")
-                if earlyResponses.count > 64 {
-                    earlyResponses.removeAll()
+            let tid = header.transactionID
+            let seq = header.bitmapOrSeq
+            let hasEOM = (header.control & ATPConstants.endOfMessageBit) != 0
+            let payloadSize = header.payload.count
+
+            logger.trace("  TResp: TID=0x\(String(format: "%04X", tid)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
+
+            // Determine if this is a single-packet or multi-packet response
+            // Classic Mac quirk: may not set EOM on single-packet responses
+            // If payload < 578 bytes (max ATP data), it's definitely single-packet
+            let isSinglePacket = hasEOM || payloadSize < ATPConstants.maxUserData
+
+            if isSinglePacket && seq == 0 && partialResponses[tid] == nil {
+                // Single-packet response - deliver immediately
+                if let continuation = responseWaiters.removeValue(forKey: tid) {
+                    cancelTimeout(for: tid)
+                    logger.trace("  -> Single-packet response, delivering")
+                    let response = ATPResponse(userBytes: header.userBytes, payload: header.payload)
+                    continuation.resume(returning: response)
+                    return
+                } else {
+                    // Cache for early delivery
+                    logger.trace("  -> TID not in waiters, caching response")
+                    if earlyResponses.count > 64 {
+                        earlyResponses.removeAll()
+                    }
+                    earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload)
+                    return
                 }
-                earlyResponses[header.transactionID] = ATPResponse(userBytes: header.userBytes, payload: header.payload)
             }
+
+            // Multi-packet response - store and assemble
+            if partialResponses[tid] == nil {
+                partialResponses[tid] = (userBytes: header.userBytes, packets: [:])
+            }
+            partialResponses[tid]?.packets[seq] = header.payload
+            logger.trace("  -> Multi-packet: stored seq \(seq), total packets=\(partialResponses[tid]?.packets.count ?? 0)")
+
+            // Check if we have all packets (when EOM arrives)
+            if hasEOM {
+                // Assemble all packets in sequence order
+                if let partial = partialResponses.removeValue(forKey: tid) {
+                    var assembledPayload = Data()
+                    let sortedSeqs = partial.packets.keys.sorted()
+                    for s in sortedSeqs {
+                        if let pkt = partial.packets[s] {
+                            assembledPayload.append(pkt)
+                        }
+                    }
+
+                    logger.trace("  -> Multi-packet complete: \(sortedSeqs.count) packets, \(assembledPayload.count) bytes total")
+
+                    if let continuation = responseWaiters.removeValue(forKey: tid) {
+                        cancelTimeout(for: tid)
+                        let response = ATPResponse(userBytes: partial.userBytes, payload: assembledPayload)
+                        continuation.resume(returning: response)
+                        return
+                    } else {
+                        // Cache assembled response
+                        if earlyResponses.count > 64 {
+                            earlyResponses.removeAll()
+                        }
+                        earlyResponses[tid] = ATPResponse(userBytes: partial.userBytes, payload: assembledPayload)
+                        return
+                    }
+                }
+            }
+            return
         }
 
         // Check if this is a WriteContinue request we should capture
