@@ -19,10 +19,6 @@ enum CLICommands {
             return
         }
 
-        // Print header
-        print("Type     Creator      Size  Created           Modified          Name")
-        print("----     -------      ----  -------           --------          ----")
-
         // Sort: directories first, then by name
         let sorted = items.sorted { a, b in
             if a.isDirectory != b.isDirectory {
@@ -30,6 +26,10 @@ enum CLICommands {
             }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
+
+        // First pass: calculate column widths
+        var maxSizeWidth = 4  // minimum for "Size" header
+        var formattedItems: [(type: String, creator: String, size: String, created: String, modified: String, name: String)] = []
 
         for item in sorted {
             let typeStr: String
@@ -48,18 +48,34 @@ enum CLICommands {
                     typeStr = "????"
                     creatorStr = "????"
                 }
-                sizeStr = formatSize(item.dataForkLength)
+                // Show resource fork size if non-zero
+                if item.resourceForkLength > 0 {
+                    sizeStr = "\(formatSize(item.dataForkLength))+\(formatSize(item.resourceForkLength))"
+                } else {
+                    sizeStr = formatSize(item.dataForkLength)
+                }
             }
 
             let createdStr = item.creationDate.map { formatDateCompact($0) } ?? "-"
             let modifiedStr = item.modificationDate.map { formatDateCompact($0) } ?? "-"
 
-            // Use Swift string padding instead of C format strings
-            let typePad = typeStr.padding(toLength: 8, withPad: " ", startingAt: 0)
-            let creatorPad = creatorStr.padding(toLength: 8, withPad: " ", startingAt: 0)
-            let sizePad = sizeStr.leftPadding(toLength: 9, withPad: " ")
-            let createdPad = createdStr.padding(toLength: 16, withPad: " ", startingAt: 0)
-            let modifiedPad = modifiedStr.padding(toLength: 16, withPad: " ", startingAt: 0)
+            maxSizeWidth = max(maxSizeWidth, sizeStr.count)
+            formattedItems.append((typeStr, creatorStr, sizeStr, createdStr, modifiedStr, item.name))
+        }
+
+        // Print header with dynamic size column width
+        let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
+        let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
+        print("Type     Creator  \(sizeHeader)  Created           Modified          Name")
+        print("----     -------  \(sizeDashes)  -------           --------          ----")
+
+        // Second pass: print items
+        for item in formattedItems {
+            let typePad = item.type.padding(toLength: 8, withPad: " ", startingAt: 0)
+            let creatorPad = item.creator.padding(toLength: 8, withPad: " ", startingAt: 0)
+            let sizePad = item.size.leftPadding(toLength: maxSizeWidth, withPad: " ")
+            let createdPad = item.created.padding(toLength: 16, withPad: " ", startingAt: 0)
+            let modifiedPad = item.modified.padding(toLength: 16, withPad: " ", startingAt: 0)
             print("\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(item.name)")
         }
     }
@@ -138,10 +154,11 @@ enum CLICommands {
     private static func getSingleFile(state: CLIState, remotePath: String, localPath: String) async throws {
         let fileName = (remotePath as NSString).lastPathComponent
 
-        // Check file size to decide whether to show progress bar
+        // Check if we should show progress (interactive mode + large file)
         let sizes = try await state.getFileSizes(remotePath)
         let totalSize = sizes.dataFork + sizes.resourceFork
-        let showProgress = totalSize >= TerminalProgress.progressBarThreshold
+        let isInteractive = isatty(STDOUT_FILENO) != 0
+        let showProgress = isInteractive && totalSize >= TerminalProgress.progressBarThreshold
 
         let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
 
@@ -156,7 +173,11 @@ enum CLICommands {
                 )
             }
         } else {
-            TerminalProgress.showFileStart(name: fileName)
+            if isInteractive {
+                TerminalProgress.showFileStart(name: fileName)
+            } else {
+                print("Downloading: \(remotePath)")
+            }
             result = try await state.downloadFile(remotePath)
         }
 
@@ -165,22 +186,36 @@ enum CLICommands {
 
         // Show completion
         let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
-        TerminalProgress.showFileComplete(
-            name: fileName,
-            typeCreator: typeCreator,
-            dataSize: Int64(result.data.count),
-            rsrcSize: Int64(result.resourceFork.count)
-        )
+        if isInteractive {
+            TerminalProgress.showFileComplete(
+                name: fileName,
+                typeCreator: typeCreator,
+                dataSize: Int64(result.data.count),
+                rsrcSize: Int64(result.resourceFork.count)
+            )
+        } else {
+            let rsrcInfo = result.resourceFork.isEmpty ? "" : " +\(formatSize(Int64(result.resourceFork.count))) rsrc"
+            if let tc = typeCreator {
+                print("Downloaded: \(fileName) (\(tc)) [\(formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+            } else {
+                print("Downloaded: \(fileName) [\(formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+            }
+        }
     }
 
     /// Download a directory using scan-then-download approach
     private static func getDirectoryWithScan(state: CLIState, remotePath: String, localPath: String) async throws {
         let dirName = (remotePath as NSString).lastPathComponent
         let startTime = Date()
+        let isInteractive = isatty(STDOUT_FILENO) != 0
 
         // Phase 1: Scan directory tree
         var scan = DirectoryScan()
-        TerminalProgress.showScanning(name: dirName, fileCount: 0, totalBytes: 0)
+        if isInteractive {
+            TerminalProgress.showScanning(name: dirName, fileCount: 0, totalBytes: 0)
+        } else {
+            print("Scanning: \(dirName)/")
+        }
 
         try await scanDirectory(
             state: state,
@@ -189,21 +224,36 @@ enum CLICommands {
             currentDirPath: [],
             scan: &scan
         ) { fileCount, totalBytes in
-            TerminalProgress.showScanning(name: dirName, fileCount: fileCount, totalBytes: totalBytes)
+            if isInteractive {
+                TerminalProgress.showScanning(name: dirName, fileCount: fileCount, totalBytes: totalBytes)
+            }
         }
 
-        TerminalProgress.finishLine()
+        if isInteractive {
+            TerminalProgress.finishLine()
+        } else {
+            print("Found \(scan.fileCount) files (\(formatSize(scan.totalBytes)))")
+        }
 
         // Show scan summary
         if !scan.skippedDirs.isEmpty {
-            print("\(TerminalProgress.colorYellow)\(TerminalProgress.iconWarning)\(TerminalProgress.colorReset) Skipped \(scan.skippedDirs.count) inaccessible directories:")
-            for dir in scan.skippedDirs {
-                print("  \(TerminalProgress.colorDim)\(dir)\(TerminalProgress.colorReset)")
+            if isInteractive {
+                print("\(TerminalProgress.colorYellow)\(TerminalProgress.iconWarning)\(TerminalProgress.colorReset) Skipped \(scan.skippedDirs.count) inaccessible directories:")
+                for dir in scan.skippedDirs {
+                    print("  \(TerminalProgress.colorDim)\(dir)\(TerminalProgress.colorReset)")
+                }
+            } else {
+                print("Skipped \(scan.skippedDirs.count) inaccessible directories:")
+                for dir in scan.skippedDirs {
+                    print("  \(dir)")
+                }
             }
         }
 
         // Show directory name
-        TerminalProgress.showDirectoryStart(name: dirName)
+        if isInteractive {
+            TerminalProgress.showDirectoryStart(name: dirName)
+        }
 
         // Create all directories upfront
         for dir in scan.directories {
@@ -262,10 +312,15 @@ enum CLICommands {
                         }
                         currentDirPath = []
 
-                        TerminalProgress.showFileError(
-                            name: file.dirPath.joined(separator: "/"),
-                            error: "can't access directory"
-                        )
+                        let dirPathStr = file.dirPath.joined(separator: "/")
+                        if isInteractive {
+                            TerminalProgress.showFileError(
+                                name: dirPathStr,
+                                error: "can't access directory"
+                            )
+                        } else {
+                            print("Error: \(dirPathStr): can't access directory")
+                        }
                         skipDirPath = file.dirPath
                         downloadErrors += 1
                         navigationFailed = true
@@ -278,21 +333,23 @@ enum CLICommands {
                 }
             }
 
-            // Show current file with spinner and progress bar
-            TerminalProgress.showCurrentFile(name: file.relativePath)
-            TerminalProgress.showProgressBar(
-                currentFile: index + 1,
-                totalFiles: scan.fileCount,
-                currentBytes: downloadedBytes,
-                totalBytes: scan.totalBytes,
-                speed: currentSpeed()
-            )
+            // Show current file with spinner and progress bar (interactive only)
+            if isInteractive {
+                TerminalProgress.showCurrentFile(name: file.relativePath)
+                TerminalProgress.showProgressBar(
+                    currentFile: index + 1,
+                    totalFiles: scan.fileCount,
+                    currentBytes: downloadedBytes,
+                    totalBytes: scan.totalBytes,
+                    speed: currentSpeed()
+                )
+            }
 
             do {
                 // Download with per-file progress for large files
                 let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
 
-                if file.totalSize >= TerminalProgress.progressBarThreshold {
+                if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
                     result = try await state.downloadFileWithProgress(file.fileName) { current, _, isResourceFork in
                         let combinedCurrent = isResourceFork ? file.dataSize + current : current
 
@@ -317,23 +374,38 @@ enum CLICommands {
                 downloadedBytes += fileBytes
                 downloadedFiles += 1
 
-                // Show file completion (replaces spinner with checkmark)
+                // Show file completion
                 let typeCreator = result.finderInfo.map { "\($0.fileType.stringValue)/\($0.creator.stringValue)" }
-                TerminalProgress.showFileCompleted(
-                    name: file.relativePath,
-                    typeCreator: typeCreator,
-                    dataSize: Int64(result.data.count),
-                    rsrcSize: Int64(result.resourceFork.count)
-                )
+                if isInteractive {
+                    TerminalProgress.showFileCompleted(
+                        name: file.relativePath,
+                        typeCreator: typeCreator,
+                        dataSize: Int64(result.data.count),
+                        rsrcSize: Int64(result.resourceFork.count)
+                    )
+                } else {
+                    let rsrcInfo = result.resourceFork.isEmpty ? "" : " +\(formatSize(Int64(result.resourceFork.count))) rsrc"
+                    if let tc = typeCreator {
+                        print("  \(file.relativePath) (\(tc)) [\(formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+                    } else {
+                        print("  \(file.relativePath) [\(formatSize(Int64(result.data.count)))\(rsrcInfo)]")
+                    }
+                }
 
             } catch {
-                TerminalProgress.showFileError(name: file.relativePath, error: "\(error)")
+                if isInteractive {
+                    TerminalProgress.showFileError(name: file.relativePath, error: "\(error)")
+                } else {
+                    print("Error: \(file.relativePath): \(error)")
+                }
                 downloadErrors += 1
             }
         }
 
         // Clean up progress display
-        TerminalProgress.finishProgressDisplay()
+        if isInteractive {
+            TerminalProgress.finishProgressDisplay()
+        }
 
         // Navigate back to original directory
         for _ in currentDirPath {
@@ -343,13 +415,22 @@ enum CLICommands {
 
         // Show summary
         let duration = Date().timeIntervalSince(startTime)
-        TerminalProgress.showSummary(
-            totalFiles: downloadedFiles,
-            totalDirs: scan.dirCount,
-            totalBytes: downloadedBytes,
-            errors: downloadErrors + scan.skippedDirs.count,
-            duration: duration
-        )
+        if isInteractive {
+            TerminalProgress.showSummary(
+                totalFiles: downloadedFiles,
+                totalDirs: scan.dirCount,
+                totalBytes: downloadedBytes,
+                errors: downloadErrors + scan.skippedDirs.count,
+                duration: duration
+            )
+        } else {
+            let totalErrors = downloadErrors + scan.skippedDirs.count
+            print("")
+            print("Downloaded \(downloadedFiles) files, \(scan.dirCount) directories (\(formatSize(downloadedBytes))) in \(String(format: "%.1fs", duration))")
+            if totalErrors > 0 {
+                print("\(totalErrors) item(s) failed")
+            }
+        }
     }
 
     /// Recursively scan a directory tree to build file list
