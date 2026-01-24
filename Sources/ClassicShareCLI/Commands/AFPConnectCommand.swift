@@ -93,24 +93,10 @@ struct AFPCommand: AsyncParsableCommand {
             }
         }
 
-        /// Detect transport from host format: valid AppleTalk address (net.node.socket) = ethertalk, otherwise TCP
-        private func detectTransport(from host: String) -> String {
-            let parts = host.components(separatedBy: CharacterSet(charactersIn: ".:"))
-                .filter { !$0.isEmpty }
-            // AppleTalk: 3 parts, network (UInt16), node (UInt8), socket (UInt8)
-            if parts.count == 3,
-               let _ = UInt16(parts[0]),
-               let node = UInt16(parts[1]), node <= 255,
-               let socket = UInt16(parts[2]), socket <= 255 {
-                return "ethertalk"
-            }
-            return "tcp"
-        }
-
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let transportMode = transport?.lowercased() ?? detectTransport(from: host)
+            let transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
 
             let state: CLIState
             if transportMode == "ethertalk" {
@@ -332,7 +318,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Transport (ethertalk or tcp)")
         var transport: String = "ethertalk"
 
-        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk")
+        @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
         var interface: String?
 
         @Option(name: .long, help: "TCP port (default: 548)")
@@ -356,10 +342,7 @@ struct AFPCommand: AsyncParsableCommand {
             if transportMode != "ethertalk" && transportMode != "tcp" {
                 throw ValidationError("Invalid transport. Use 'ethertalk' or 'tcp'.")
             }
-
-            if transportMode == "ethertalk" && interface == nil {
-                throw ValidationError("--interface is required for EtherTalk transport")
-            }
+            // Interface is auto-detected if not specified for ethertalk
         }
 
         func run() async throws {
@@ -408,10 +391,8 @@ struct AFPCommand: AsyncParsableCommand {
             let transportMode = transport.lowercased()
 
             if transportMode == "ethertalk" {
-                guard let interfaceName = interface else {
-                    logger.error("--interface is required for EtherTalk")
-                    Self.exit(withError: ExitCode(1))
-                }
+                // Auto-detect interface if not specified
+                let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
 
                 logger.info("Starting AFP server '\(name)' on \(interfaceName) (\(network).\(localNode))...")
 

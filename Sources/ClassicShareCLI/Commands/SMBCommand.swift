@@ -41,8 +41,8 @@ struct SMBCommand: AsyncParsableCommand {
         @OptionGroup var parent: SMBCommand
 
         // AFP connection options (for future AFP backend)
-        @Option(name: .long, help: "AFP transport: tcp or ethertalk")
-        var afpTransport: String = "ethertalk"
+        @Option(name: .long, help: "AFP transport: tcp or ethertalk (auto-detected from host format)")
+        var afpTransport: String?
 
         @Option(name: .long, help: "AFP server address (hostname/IP for tcp, net.node.socket for ethertalk)")
         var afpHost: String?
@@ -60,7 +60,7 @@ struct SMBCommand: AsyncParsableCommand {
         var afpGuest: Bool = false
 
         // EtherTalk options
-        @Option(name: [.customShort("i"), .long], help: "Ethernet interface (ethertalk only)")
+        @Option(name: [.customShort("i"), .long], help: "Ethernet interface for EtherTalk (default: auto)")
         var interface: String?
 
         @Option(name: .long, help: "Local AppleTalk node ID (ethertalk only)")
@@ -83,18 +83,17 @@ struct SMBCommand: AsyncParsableCommand {
         var testMode: Bool = false
 
         func validate() throws {
-            let transport = afpTransport.lowercased()
-            if transport != "tcp" && transport != "ethertalk" {
-                throw ValidationError("--afp-transport must be 'tcp' or 'ethertalk'")
+            if let transport = afpTransport?.lowercased() {
+                if transport != "tcp" && transport != "ethertalk" {
+                    throw ValidationError("--afp-transport must be 'tcp' or 'ethertalk'")
+                }
             }
             if !testMode {
                 // AFP host is required when not in test mode
                 if afpHost == nil {
                     throw ValidationError("--afp-host is required (or use --test-mode for testing)")
                 }
-                if transport == "ethertalk" && interface == nil {
-                    throw ValidationError("--interface is required for ethertalk transport")
-                }
+                // Interface validation moved to run() since we auto-detect transport there
             }
         }
 
@@ -108,21 +107,22 @@ struct SMBCommand: AsyncParsableCommand {
                 logger.info("Using in-memory test backend")
                 backend = MemoryBackend()
             } else {
+                guard let host = afpHost else {
+                    throw ValidationError("--afp-host is required (or use --test-mode for testing)")
+                }
+
+                // Auto-detect transport from host format if not specified
+                let transport = afpTransport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
+
                 // Create AFP client based on transport
                 let afpClient: AFPClient
-                let transport = afpTransport.lowercased()
 
                 if transport == "tcp" {
-                    guard let host = afpHost else {
-                        throw ValidationError("--afp-host is required for TCP transport")
-                    }
                     logger.info("Connecting to AFP server at \(host):\(afpPort) via TCP")
                     afpClient = AFPClient(host: host, port: afpPort)
                 } else {
-                    // EtherTalk transport
-                    guard let host = afpHost, let iface = interface else {
-                        throw ValidationError("--afp-host and --interface are required for EtherTalk transport")
-                    }
+                    // EtherTalk transport - auto-detect interface if not specified
+                    let iface = interface ?? NetworkInterfaces.defaultEthernetInterface()
 
                     // Parse AppleTalk address (net.node.socket format)
                     let address = try AppleTalkAddressParser.parse(host)
