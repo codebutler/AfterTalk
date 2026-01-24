@@ -416,16 +416,24 @@ private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendabl
                 return
             }
 
+            // Extract the complete packet (header + payload) using startIndex-relative indexing
+            let packetStart = buffer.startIndex
+            let headerEnd = buffer.index(packetStart, offsetBy: 16)
+            let packetEnd = buffer.index(packetStart, offsetBy: totalNeeded)
+
+            // Extract header bytes for debug (before removal)
+            let headerData = Data(buffer[packetStart..<headerEnd])
+
             // Extract payload
             let payload = header.totalLength > 0
-                ? Data(buffer[16..<totalNeeded])
+                ? Data(buffer[headerEnd..<packetEnd])
                 : Data()
 
             // Remove processed data
             buffer.removeFirst(totalNeeded)
 
-            // Deliver packet
-            debugHexDump("DSI RECV header", Data(buffer.prefix(16)))
+            // Deliver packet (use saved headerData, not buffer which has been modified)
+            debugHexDump("DSI RECV header", headerData)
             if !payload.isEmpty {
                 debugHexDump("DSI RECV payload", payload)
             }
