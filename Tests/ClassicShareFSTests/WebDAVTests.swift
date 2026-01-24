@@ -4,6 +4,7 @@
 // Unit tests for WebDAV server components
 
 import XCTest
+@testable import Utilities
 @testable import WebDAVServer
 
 // MARK: - WebDAVPath Tests

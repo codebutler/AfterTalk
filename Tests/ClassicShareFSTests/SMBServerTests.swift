@@ -859,7 +859,7 @@ final class SMBServerTests: XCTestCase {
 
         for testCase in testCases {
             _ = try await backend.create(
-                path: testCase.filename,
+                path: SMBPath(testCase.filename),
                 disposition: .create,
                 isDirectory: false,
                 tree: tree

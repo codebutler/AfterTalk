@@ -223,10 +223,10 @@ public actor AFPBackend: SMBBackend {
         }
 
         // Handle AppleDouble paths - open operations are allowed (for reads) but create is blocked
-        if isAppleDoublePath(normalizedPath) {
+        if ClassicMacPath.isAppleDouble(normalizedPath) {
             // For open disposition, check if base file exists and return synthesized info
             if disposition == .open {
-                let basePath = basePathFromAppleDouble(normalizedPath)
+                let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
                 let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
 
                 // Look up base file (always fetch fresh metadata)
@@ -375,8 +375,8 @@ public actor AFPBackend: SMBBackend {
         let normalizedPath = smbPath.cacheKey
 
         // Handle AppleDouble reads - synthesize from AFP metadata
-        if isAppleDoublePath(normalizedPath) {
-            let basePath = basePathFromAppleDouble(normalizedPath)
+        if ClassicMacPath.isAppleDouble(normalizedPath) {
+            let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
 
             // Check cache first
             if let cached = appleDoubleCache[basePath],
@@ -572,7 +572,7 @@ public actor AFPBackend: SMBBackend {
         // TODO: Support AppleDouble writes to enable copying Classic Mac files with resource forks.
         // Would need to parse the AppleDouble data and write FinderInfo via setFileDirParams()
         // and resource fork via openFork(resourceFork: true) + write().
-        if isAppleDoublePath(normalizedPath) {
+        if ClassicMacPath.isAppleDouble(normalizedPath) {
             throw NTStatus.accessDenied
         }
 
@@ -643,8 +643,8 @@ public actor AFPBackend: SMBBackend {
         }
 
         // Handle AppleDouble paths - synthesize info from base file
-        if isAppleDoublePath(normalizedPath) {
-            let basePath = basePathFromAppleDouble(normalizedPath)
+        if ClassicMacPath.isAppleDouble(normalizedPath) {
+            let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
             let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
 
             // Look up base file (always fetch fresh metadata)
@@ -688,9 +688,9 @@ public actor AFPBackend: SMBBackend {
 
         // Handle AppleDouble pattern queries
         // macOS Finder queries for "._*" patterns to find metadata files
-        if pattern != "*" && isAppleDoublePath(pattern) {
+        if pattern != "*" && ClassicMacPath.isAppleDouble(pattern) {
             // For AppleDouble pattern queries, look up the base file
-            let basePath = basePathFromAppleDouble(pattern)
+            let basePath = ClassicMacPath.basePathFromAppleDouble(pattern)
             let fullBasePath = normalizedPath.isEmpty ? basePath : "\(normalizedPath)/\(basePath)"
             let baseSmbPath = SMBPath(components: fullBasePath.isEmpty ? [] : fullBasePath.split(separator: "/").map(String.init))
 
@@ -1049,8 +1049,12 @@ public actor AFPBackend: SMBBackend {
             try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
         }
 
-        // Build AFP_AfpInfo structure (60 bytes)
-        let afpInfo = buildAfpInfo(from: info)
+        // Build AFP_AfpInfo structure (60 bytes) using shared utility
+        let afpInfoStream = AFPInfoStream(
+            fileID: UInt32(info.nodeID),
+            finderInfo: info.finderInfo?.data
+        )
+        let afpInfo = afpInfoStream.serialize()
 
         // Return requested range
         let start = min(Int(offset), afpInfo.count)
@@ -1058,41 +1062,7 @@ public actor AFPBackend: SMBBackend {
         return afpInfo.subdata(in: start..<end)
     }
 
-    /// Build 60-byte AFP_AfpInfo structure from file info
-    private nonisolated func buildAfpInfo(from info: AFPFileInfo) -> Data {
-        var data = Data(capacity: 60)
-
-        // Magic "AFP\0" (4 bytes)
-        data.append(contentsOf: [0x41, 0x46, 0x50, 0x00])
-
-        // Version 0x00010000 (4 bytes, big-endian)
-        data.append(contentsOf: [0x00, 0x01, 0x00, 0x00])
-
-        // File ID (4 bytes) - use nodeID or 0
-        let fileId = UInt32(info.nodeID)
-        data.append(contentsOf: withUnsafeBytes(of: fileId.bigEndian) { Array($0) })
-
-        // Backup time (4 bytes) - 0 if not set
-        data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
-
-        // FinderInfo (32 bytes)
-        if let fi = info.finderInfo?.data, fi.count >= 32 {
-            data.append(fi.prefix(32))
-        } else if let fi = info.finderInfo?.data {
-            data.append(fi)
-            data.append(Data(count: 32 - fi.count))
-        } else {
-            data.append(Data(count: 32))
-        }
-
-        // ProDOS file info (2 bytes)
-        data.append(contentsOf: [0x00, 0x00])
-
-        // Reserved (10 bytes)
-        data.append(Data(count: 10))
-
-        return data
-    }
+    // buildAfpInfo replaced by AFPInfoStream from Utilities module
 
     public func writeStream(
         path smbPath: SMBPath,
@@ -1185,7 +1155,12 @@ public actor AFPBackend: SMBBackend {
             let info = try await withAFPLimit {
                 try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             }
-            fullData = buildAfpInfo(from: info)
+            // Use AFPInfoStream to build the current state
+            let currentStream = AFPInfoStream(
+                fileID: UInt32(info.nodeID),
+                finderInfo: info.finderInfo?.data
+            )
+            fullData = currentStream.serialize()
         } else {
             fullData = Data(count: 60)
         }
@@ -1269,32 +1244,7 @@ public actor AFPBackend: SMBBackend {
     }
 
     // MARK: - AppleDouble Path Helpers
-
-    /// Check if path is an AppleDouble sidecar file (._*)
-    private nonisolated func isAppleDoublePath(_ path: String) -> Bool {
-        let filename = path.split(separator: "/").last.map(String.init) ?? path
-        return filename.hasPrefix("._")
-    }
-
-    /// Get the base filename from an AppleDouble path
-    /// e.g., "folder/._file.txt" -> "folder/file.txt"
-    private nonisolated func basePathFromAppleDouble(_ path: String) -> String {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard let lastComponent = components.last, lastComponent.hasPrefix("._") else {
-            return path
-        }
-        let baseName = String(lastComponent.dropFirst(2))  // Remove "._" prefix
-        if components.count == 1 {
-            return baseName
-        }
-        return components.dropLast().joined(separator: "/") + "/" + baseName
-    }
-
-    /// Get the AppleDouble filename from a base filename
-    /// e.g., "file.txt" -> "._file.txt"
-    private nonisolated func appleDoubleFilename(for filename: String) -> String {
-        return "._" + filename
-    }
+    // Now using ClassicMacPath from Utilities module
 
     private nonisolated func mapAFPToSMB(_ info: AFPFileInfo, path: String) -> SMBFileInfoResponse {
         return SMBFileInfoResponse(
