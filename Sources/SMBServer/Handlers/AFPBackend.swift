@@ -620,7 +620,7 @@ public actor AFPBackend: SMBBackend {
         // Optimization: if pattern is a specific filename (no wildcards), use getFileDirParams
         // instead of enumerating the entire directory. This avoids fetching all files just to
         // return one.
-        let isSpecificFile = pattern != "*" && !pattern.contains("*") && !pattern.contains("?")
+        let isSpecificFile = !pattern.isEmpty && pattern != "*" && !pattern.contains("*") && !pattern.contains("?")
 
         if isSpecificFile && pattern != "." && pattern != ".." {
             // Look up just this one file
@@ -754,11 +754,10 @@ public actor AFPBackend: SMBBackend {
 
         try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
 
-        // Invalidate caches
+        // Invalidate AppleDouble cache for deleted file
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        let volumeName = defaultVolumeName ?? ""
-        let parentPath = normalizedPath.split(separator: "/").dropLast().joined(separator: "/")
-        dirIDCache.removeValue(forKey: "\(volumeName)/\(parentPath)")
+        // Note: dirIDCache invalidation not needed for files (parent dirID unchanged)
+        // and we don't cache directory contents (yet)
     }
 
     public func rename(
@@ -787,13 +786,9 @@ public actor AFPBackend: SMBBackend {
             newName: newName
         )
 
-        // Invalidate caches
+        // Invalidate AppleDouble cache for renamed file
         await appleDoubleHelper.invalidateCache(path: fromPath.cacheKey)
-        let volumeName = defaultVolumeName ?? ""
-        let fromParent = fromPath.parent.cacheKey
-        let toParent = toPath.parent.cacheKey
-        dirIDCache.removeValue(forKey: "\(volumeName)/\(fromParent)")
-        dirIDCache.removeValue(forKey: "\(volumeName)/\(toParent)")
+        // Note: dirIDCache invalidation not needed for files (parent dirIDs unchanged)
     }
 
     public func setFileInfo(
@@ -1057,11 +1052,13 @@ public actor AFPBackend: SMBBackend {
 
         let normalizedPath = smbPath.cacheKey
 
+        // Resolve path once (used for both reading existing info and writing)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+
         // Read existing AFP_AfpInfo if doing partial write
         var fullData: Data
         if offset > 0 || data.count < 60 {
             // Get existing info to merge (fetch fresh metadata)
-            let (volumeID, dirID, filename) = try await resolvePath(smbPath)
             let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             // Use AFPInfoStream to build the current state
             let currentStream = AFPInfoStream(
@@ -1092,7 +1089,6 @@ public actor AFPBackend: SMBBackend {
         let finderInfo = FinderInfo(data: finderInfoData)
 
         // Update FinderInfo on the AFP server
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
         try await client.setFileDirParams(
             volumeID: volumeID,
             directoryID: dirID,
@@ -1165,26 +1161,51 @@ public actor AFPBackend: SMBBackend {
     }
 
     /// Simple pattern matching for directory queries
+    /// Supports * (match any characters) and ? (match single character)
     private nonisolated func matchesPattern(_ name: String, pattern: String) -> Bool {
         // Handle common patterns
         if pattern == "*" { return true }
         if pattern == "*.*" { return name.contains(".") }
 
-        // Simple prefix/suffix matching
-        if pattern.hasPrefix("*") && pattern.hasSuffix("*") {
-            let middle = String(pattern.dropFirst().dropLast())
-            return name.lowercased().contains(middle.lowercased())
-        }
-        if pattern.hasPrefix("*") {
-            let suffix = String(pattern.dropFirst())
-            return name.lowercased().hasSuffix(suffix.lowercased())
-        }
-        if pattern.hasSuffix("*") {
-            let prefix = String(pattern.dropLast())
-            return name.lowercased().hasPrefix(prefix.lowercased())
+        // If no wildcards, do exact case-insensitive match
+        if !pattern.contains("*") && !pattern.contains("?") {
+            return name.lowercased() == pattern.lowercased()
         }
 
-        return name.lowercased() == pattern.lowercased()
+        // Convert SMB wildcard pattern to simple recursive matching
+        return wildcardMatch(name.lowercased(), pattern.lowercased())
+    }
+
+    /// Recursive wildcard matching for * and ? patterns
+    private nonisolated func wildcardMatch(_ str: String, _ pattern: String) -> Bool {
+        var si = str.startIndex
+        var pi = pattern.startIndex
+
+        var starIdx: String.Index? = nil
+        var matchIdx = str.startIndex
+
+        while si < str.endIndex {
+            if pi < pattern.endIndex && (pattern[pi] == "?" || pattern[pi] == str[si]) {
+                si = str.index(after: si)
+                pi = pattern.index(after: pi)
+            } else if pi < pattern.endIndex && pattern[pi] == "*" {
+                starIdx = pi
+                matchIdx = si
+                pi = pattern.index(after: pi)
+            } else if let star = starIdx {
+                pi = pattern.index(after: star)
+                matchIdx = str.index(after: matchIdx)
+                si = matchIdx
+            } else {
+                return false
+            }
+        }
+
+        while pi < pattern.endIndex && pattern[pi] == "*" {
+            pi = pattern.index(after: pi)
+        }
+
+        return pi == pattern.endIndex
     }
 
     /// Map AFP errors to NTStatus

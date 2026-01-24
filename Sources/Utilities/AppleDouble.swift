@@ -117,19 +117,6 @@ public enum AppleDouble {
         let finderInfoOffset = headerSize
         let resourceForkOffset = headerSize + paddedFinderInfo.count
 
-        // Debug: log what we're building
-        #if DEBUG
-        print("AppleDouble: headerSize=\(headerSize), entries=\(numEntries)")
-        if hasResourceFork {
-            print("  Entry 0: id=2, offset=\(resourceForkOffset), length=\(resourceFork!.count)")
-            print("  Entry 1: id=9, offset=\(finderInfoOffset), length=\(paddedFinderInfo.count)")
-        } else {
-            print("  Entry 0: id=9, offset=\(finderInfoOffset), length=\(paddedFinderInfo.count)")
-        }
-        let totalSize = hasResourceFork ? resourceForkOffset + resourceFork!.count : finderInfoOffset + paddedFinderInfo.count
-        print("  Total size: \(totalSize)")
-        #endif
-
         // Build the file
         var data = Data()
 
