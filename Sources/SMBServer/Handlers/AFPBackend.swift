@@ -10,6 +10,142 @@ import AFPProtocol
 import Shared
 import Utilities
 
+// MARK: - Directory Enumeration Cache
+
+/// Cache for directory enumeration results to reduce AFP calls.
+/// When macOS Finder lists a directory, it first does QUERY_DIRECTORY with pattern=*
+/// (getting all entries), then immediately does individual QUERY_DIRECTORY calls for
+/// each file (with specific filename patterns). This cache serves those individual
+/// queries from the initial enumeration results.
+struct DirectoryEnumerationCache {
+    /// Cache entry storing directory entry metadata and timing info
+    struct CacheEntry {
+        let entry: SMBDirectoryEntry
+        let mtime: Date          // File's modification time for staleness detection
+        let cachedAt: Date       // When this entry was cached
+    }
+
+    /// Cache storage: Key = "dirPath/fileName"
+    private var entries: [String: CacheEntry] = [:]
+
+    /// TTL for cache entries (5 seconds as per design doc)
+    private let ttl: TimeInterval = 5.0
+
+    /// Make a cache key from directory path and filename
+    private func makeKey(dirPath: String, fileName: String) -> String {
+        if dirPath.isEmpty {
+            return fileName
+        }
+        return "\(dirPath)/\(fileName)"
+    }
+
+    /// Populate cache from directory enumeration results
+    /// - Parameters:
+    ///   - dirPath: The directory path that was enumerated
+    ///   - entries: The directory entries returned from enumeration
+    mutating func populate(dirPath: String, entries: [SMBDirectoryEntry]) {
+        let now = Date()
+        for entry in entries {
+            // Skip . and .. entries - they don't get queried individually
+            guard entry.fileName != "." && entry.fileName != ".." else { continue }
+
+            let key = makeKey(dirPath: dirPath, fileName: entry.fileName)
+            // Convert FILETIME back to Date for mtime
+            let mtime = fileTimeToDate(entry.lastWriteTime)
+            self.entries[key] = CacheEntry(entry: entry, mtime: mtime, cachedAt: now)
+        }
+    }
+
+    /// Look up a cached entry
+    /// - Parameters:
+    ///   - dirPath: The directory path
+    ///   - fileName: The filename to look up
+    /// - Returns: The cached entry if found and within TTL, nil otherwise
+    func get(dirPath: String, fileName: String) -> SMBDirectoryEntry? {
+        let key = makeKey(dirPath: dirPath, fileName: fileName)
+        guard let cached = entries[key] else {
+            return nil
+        }
+
+        // Check TTL
+        let age = Date().timeIntervalSince(cached.cachedAt)
+        if age < ttl {
+            return cached.entry
+        }
+
+        // TTL expired - return nil (caller will fetch fresh and can validate mtime)
+        return nil
+    }
+
+    /// Get cached entry with mtime for validation after TTL expires
+    /// - Parameters:
+    ///   - dirPath: The directory path
+    ///   - fileName: The filename to look up
+    /// - Returns: Tuple of (entry, mtime, isExpired) if found, nil if not in cache
+    func getWithMtime(dirPath: String, fileName: String) -> (entry: SMBDirectoryEntry, mtime: Date, isExpired: Bool)? {
+        let key = makeKey(dirPath: dirPath, fileName: fileName)
+        guard let cached = entries[key] else {
+            return nil
+        }
+
+        let age = Date().timeIntervalSince(cached.cachedAt)
+        let isExpired = age >= ttl
+        return (cached.entry, cached.mtime, isExpired)
+    }
+
+    /// Refresh TTL for an entry (used when mtime validation passes)
+    /// - Parameters:
+    ///   - dirPath: The directory path
+    ///   - fileName: The filename
+    mutating func refreshTTL(dirPath: String, fileName: String) {
+        let key = makeKey(dirPath: dirPath, fileName: fileName)
+        guard let cached = entries[key] else { return }
+        entries[key] = CacheEntry(entry: cached.entry, mtime: cached.mtime, cachedAt: Date())
+    }
+
+    /// Update a cached entry (used when mtime validation fails and fresh data is fetched)
+    /// - Parameters:
+    ///   - dirPath: The directory path
+    ///   - fileName: The filename
+    ///   - entry: The new entry data
+    mutating func update(dirPath: String, fileName: String, entry: SMBDirectoryEntry) {
+        let key = makeKey(dirPath: dirPath, fileName: fileName)
+        let mtime = fileTimeToDate(entry.lastWriteTime)
+        entries[key] = CacheEntry(entry: entry, mtime: mtime, cachedAt: Date())
+    }
+
+    /// Invalidate a specific cache entry (called on write operations)
+    /// - Parameters:
+    ///   - path: Full file path (e.g., "dir/subdir/filename")
+    mutating func invalidate(path: String) {
+        entries.removeValue(forKey: path)
+    }
+
+    /// Invalidate all entries in a directory (called when directory contents change)
+    /// - Parameter dirPath: The directory path
+    mutating func invalidateDirectory(dirPath: String) {
+        let prefix = dirPath.isEmpty ? "" : "\(dirPath)/"
+        entries = entries.filter { key, _ in
+            if dirPath.isEmpty {
+                // Root directory: remove entries that don't contain /
+                return key.contains("/")
+            }
+            return !key.hasPrefix(prefix)
+        }
+    }
+
+    /// Clear all cached entries
+    mutating func clear() {
+        entries.removeAll()
+    }
+
+    /// Convert FILETIME (100-ns intervals since 1601) to Date
+    private func fileTimeToDate(_ fileTime: UInt64) -> Date {
+        let unixTime = Double(fileTime) / 10_000_000.0 - 11644473600.0
+        return Date(timeIntervalSince1970: unixTime)
+    }
+}
+
 /// SMB backend that proxies operations to an AFP server
 /// Maps SMB file operations to AFP protocol commands
 public actor AFPBackend: SMBBackend {
@@ -23,6 +159,9 @@ public actor AFPBackend: SMBBackend {
 
     /// Helper for AppleDouble operations with caching
     private let appleDoubleHelper: AppleDoubleHelper
+
+    /// Cache for directory enumeration results - reduces AFP calls for QUERY_DIRECTORY
+    private var directoryCache = DirectoryEnumerationCache()
 
     /// Stable timestamp for root directory (avoids Finder thinking root changed)
     private let rootTimestamp = Date()
@@ -496,8 +635,9 @@ public actor AFPBackend: SMBBackend {
             remainingData = remainingData.dropFirst(writeSize)
         }
 
-        // Invalidate AppleDouble cache since file changed
+        // Invalidate caches since file changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
+        directoryCache.invalidate(path: normalizedPath)
 
         return totalWritten
     }
@@ -617,35 +757,67 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        // Optimization: if pattern is a specific filename (no wildcards), use getFileDirParams
+        // Optimization: if pattern is a specific filename (no wildcards), use cache or getFileDirParams
         // instead of enumerating the entire directory. This avoids fetching all files just to
         // return one.
         let isSpecificFile = !pattern.isEmpty && pattern != "*" && !pattern.contains("*") && !pattern.contains("?")
 
         if isSpecificFile && pattern != "." && pattern != ".." {
-            // Look up just this one file
+            // Check directory enumeration cache first
+            if let cached = directoryCache.getWithMtime(dirPath: normalizedPath, fileName: pattern) {
+                if !cached.isExpired {
+                    // Cache hit within TTL - return immediately
+                    logger.debug("DirCache HIT (fresh): \(normalizedPath)/\(pattern)")
+                    return [cached.entry]
+                }
+
+                // TTL expired - fetch fresh mtime to validate
+                do {
+                    let afpEntry = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: pattern)
+                    let currentMtime = afpEntry.modificationDate ?? Self.epochDate
+
+                    if currentMtime == cached.mtime {
+                        // mtime unchanged - refresh TTL and return cached
+                        logger.debug("DirCache HIT (mtime valid): \(normalizedPath)/\(pattern)")
+                        directoryCache.refreshTTL(dirPath: normalizedPath, fileName: pattern)
+                        return [cached.entry]
+                    }
+
+                    // mtime changed - update cache with fresh data
+                    logger.debug("DirCache STALE (mtime changed): \(normalizedPath)/\(pattern)")
+                    let entry = buildSMBDirectoryEntry(from: afpEntry, pattern: pattern)
+                    directoryCache.update(dirPath: normalizedPath, fileName: pattern, entry: entry)
+
+                    // Pre-populate directory ID cache for subdirectories
+                    if afpEntry.isDirectory {
+                        let volumeName = defaultVolumeName ?? ""
+                        let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
+                        let entryPath = normalizedPath.isEmpty ? (cleanName.isEmpty ? pattern : cleanName) : "\(normalizedPath)/\(cleanName.isEmpty ? pattern : cleanName)"
+                        let dirCacheKey = "\(volumeName)/\(entryPath)"
+                        dirIDCache[dirCacheKey] = (dirID: afpEntry.nodeID, timestamp: Date())
+                    }
+
+                    return [entry]
+                } catch {
+                    // File not found - remove from cache and return empty
+                    directoryCache.invalidate(path: normalizedPath.isEmpty ? pattern : "\(normalizedPath)/\(pattern)")
+                    return []
+                }
+            }
+
+            // Cache miss - look up from AFP
+            logger.debug("DirCache MISS: \(normalizedPath)/\(pattern)")
             do {
                 let afpEntry = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: pattern)
-                let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
-                let finderInfoData = afpEntry.finderInfo?.data ?? Data(count: 16)
-                let resourceForkSize = UInt64(afpEntry.resourceForkLength)
-                let unixMode: UInt16 = afpEntry.isDirectory ? 0o755 : 0o644
+                let entry = buildSMBDirectoryEntry(from: afpEntry, pattern: pattern)
 
-                let entry = SMBDirectoryEntry(
-                    fileName: cleanName.isEmpty ? pattern : cleanName,
-                    fileId: UInt64(afpEntry.nodeID),
-                    isDirectory: afpEntry.isDirectory,
-                    size: UInt64(afpEntry.dataForkLength),
-                    createdAt: afpEntry.creationDate ?? Self.epochDate,
-                    modifiedAt: afpEntry.modificationDate ?? Self.epochDate,
-                    resourceForkSize: resourceForkSize,
-                    finderInfo: finderInfoData,
-                    unixMode: unixMode
-                )
+                // Update cache with the fresh entry
+                directoryCache.update(dirPath: normalizedPath, fileName: pattern, entry: entry)
 
                 // Pre-populate directory ID cache for subdirectories
                 if afpEntry.isDirectory {
                     let volumeName = defaultVolumeName ?? ""
+                    let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
                     let entryPath = normalizedPath.isEmpty ? (cleanName.isEmpty ? pattern : cleanName) : "\(normalizedPath)/\(cleanName.isEmpty ? pattern : cleanName)"
                     let dirCacheKey = "\(volumeName)/\(entryPath)"
                     dirIDCache[dirCacheKey] = (dirID: afpEntry.nodeID, timestamp: Date())
@@ -728,6 +900,13 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
+        // Populate directory enumeration cache from wildcard enumeration
+        // This allows subsequent single-file QUERY_DIRECTORY calls to use cached data
+        if pattern == "*" {
+            directoryCache.populate(dirPath: normalizedPath, entries: allEntries)
+            logger.debug("DirCache populated: \(allEntries.count - 2) entries for '\(normalizedPath.isEmpty ? "/" : normalizedPath)'")  // -2 for . and ..
+        }
+
         // Apply pagination
         let endIndex = min(startIndex + maxEntries, allEntries.count)
         if startIndex >= allEntries.count {
@@ -754,10 +933,9 @@ public actor AFPBackend: SMBBackend {
 
         try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
 
-        // Invalidate AppleDouble cache for deleted file
+        // Invalidate caches for deleted file
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        // Note: dirIDCache invalidation not needed for files (parent dirID unchanged)
-        // and we don't cache directory contents (yet)
+        directoryCache.invalidate(path: normalizedPath)
     }
 
     public func rename(
@@ -786,9 +964,10 @@ public actor AFPBackend: SMBBackend {
             newName: newName
         )
 
-        // Invalidate AppleDouble cache for renamed file
+        // Invalidate caches for renamed file (both old and new paths)
         await appleDoubleHelper.invalidateCache(path: fromPath.cacheKey)
-        // Note: dirIDCache invalidation not needed for files (parent dirIDs unchanged)
+        directoryCache.invalidate(path: fromPath.cacheKey)
+        directoryCache.invalidate(path: toPath.cacheKey)
     }
 
     public func setFileInfo(
@@ -799,6 +978,86 @@ public actor AFPBackend: SMBBackend {
         // AFP setFileDirParams can set FinderInfo, dates, etc.
         // For now, this is a no-op as we don't have the full mapping
         logger.debug("setFileInfo not fully implemented for path: \(smbPath.cacheKey)")
+    }
+
+    public func setFileTimestamps(
+        path smbPath: SMBPath,
+        creationTime: Date?,
+        modificationTime: Date?,
+        tree: SMBTreeConnection
+    ) async throws {
+        guard !readOnly else {
+            throw NTStatus.accessDenied
+        }
+
+        let normalizedPath = smbPath.cacheKey
+        if normalizedPath.isEmpty {
+            return  // Can't modify root timestamps
+        }
+
+        // Skip if no timestamps to set
+        guard creationTime != nil || modificationTime != nil else {
+            return
+        }
+
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+
+        try await client.setFileDirParams(
+            volumeID: volumeID,
+            directoryID: dirID,
+            path: filename,
+            creationDate: creationTime,
+            modificationDate: modificationTime
+        )
+
+        // Invalidate caches since file metadata changed
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
+        directoryCache.invalidate(path: normalizedPath)
+
+        logger.debug("Set timestamps for '\(normalizedPath)'")
+    }
+
+    public func truncateFile(
+        path smbPath: SMBPath,
+        newSize: UInt64,
+        tree: SMBTreeConnection
+    ) async throws {
+        guard !readOnly else {
+            throw NTStatus.accessDenied
+        }
+
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+
+        // Close any cached fork first (it might be open for reading)
+        if let fork = openForkCache.removeValue(forKey: normalizedPath) {
+            try? await client.closeFork(fork.forkRef)
+        }
+
+        // Open the data fork for writing
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: dirID,
+            path: filename,
+            resourceFork: false,
+            accessMode: .write
+        )
+
+        defer {
+            Task {
+                try? await client.flushFork(forkRef)
+                try? await client.closeFork(forkRef)
+            }
+        }
+
+        // Use FPSetForkParms to set the fork length
+        try await client.setForkParams(forkRef, length: Int64(newSize))
+
+        logger.debug("Truncated '\(normalizedPath)' to \(newSize) bytes")
+
+        // Invalidate caches since file size changed
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
+        directoryCache.invalidate(path: normalizedPath)
     }
 
     // MARK: - Extended Attributes (Classic Mac Metadata)
@@ -851,6 +1110,9 @@ public actor AFPBackend: SMBBackend {
                 path: filename,
                 finderInfo: finderInfo
             )
+            // Invalidate caches since FinderInfo changed
+            await appleDoubleHelper.invalidateCache(path: normalizedPath)
+            directoryCache.invalidate(path: normalizedPath)
             logger.debug("Set FinderInfo for '\(normalizedPath)'")
         default:
             logger.debug("Unsupported extended attribute: \(name)")
@@ -1031,8 +1293,9 @@ public actor AFPBackend: SMBBackend {
             remainingData = remainingData.dropFirst(writeSize)
         }
 
-        // Invalidate AppleDouble cache since resource fork changed
+        // Invalidate caches since resource fork changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
+        directoryCache.invalidate(path: normalizedPath)
 
         return totalWritten
     }
@@ -1096,8 +1359,9 @@ public actor AFPBackend: SMBBackend {
             finderInfo: finderInfo
         )
 
-        // Invalidate AppleDouble cache since FinderInfo changed
+        // Invalidate caches since FinderInfo changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
+        directoryCache.invalidate(path: normalizedPath)
 
         logger.debug("Updated FinderInfo for '\(normalizedPath)' via AFP_AfpInfo stream")
         return UInt32(data.count)
@@ -1157,6 +1421,35 @@ public actor AFPBackend: SMBBackend {
             size: UInt64(info.dataForkLength),
             createdAt: info.creationDate ?? Self.epochDate,
             modifiedAt: info.modificationDate ?? Self.epochDate
+        )
+    }
+
+    /// Build an SMBDirectoryEntry from AFP file info
+    /// Used by directory enumeration and single-file queries
+    private nonisolated func buildSMBDirectoryEntry(from afpEntry: AFPFileInfo, pattern: String? = nil) -> SMBDirectoryEntry {
+        let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
+        let finderInfoData = afpEntry.finderInfo?.data ?? Data(count: 16)
+        let resourceForkSize = UInt64(afpEntry.resourceForkLength)
+        let unixMode: UInt16 = afpEntry.isDirectory ? 0o755 : 0o644
+
+        // Use pattern as filename if cleanName is empty (preserves original query)
+        let fileName: String
+        if let pattern = pattern, cleanName.isEmpty {
+            fileName = pattern
+        } else {
+            fileName = cleanName
+        }
+
+        return SMBDirectoryEntry(
+            fileName: fileName,
+            fileId: UInt64(afpEntry.nodeID),
+            isDirectory: afpEntry.isDirectory,
+            size: UInt64(afpEntry.dataForkLength),
+            createdAt: afpEntry.creationDate ?? Self.epochDate,
+            modifiedAt: afpEntry.modificationDate ?? Self.epochDate,
+            resourceForkSize: resourceForkSize,
+            finderInfo: finderInfoData,
+            unixMode: unixMode
         )
     }
 

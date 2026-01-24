@@ -521,25 +521,41 @@ public actor AFPClient {
         return try parseFileDirParams(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
     }
 
-    /// Set file or directory parameters (e.g., FinderInfo)
+    /// Set file or directory parameters (e.g., FinderInfo, timestamps)
+    /// At least one parameter must be provided.
     public func setFileDirParams(
         volumeID: UInt16,
         directoryID: UInt32,
         path: String,
-        finderInfo: FinderInfo
+        finderInfo: FinderInfo? = nil,
+        creationDate: Date? = nil,
+        modificationDate: Date? = nil
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
+
+        // Build bitmap from provided parameters
+        var bitmap: FileBitmap = []
+        if finderInfo != nil { bitmap.insert(.finderInfo) }
+        if creationDate != nil { bitmap.insert(.creationDate) }
+        if modificationDate != nil { bitmap.insert(.modificationDate) }
+
+        guard !bitmap.isEmpty else {
+            logger.warning("setFileDirParams called with no parameters for '\(path)'")
+            return
+        }
 
         let cmd = AFPCommandBuilder.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             path: path,
-            bitmap: [.finderInfo],
-            finderInfo: finderInfo.data
+            bitmap: bitmap,
+            creationDate: creationDate,
+            modificationDate: modificationDate,
+            finderInfo: finderInfo?.data
         )
 
         _ = try await transport.sendAFPCommand(cmd)
-        logger.debug("Set FinderInfo for '\(path)'")
+        logger.debug("Set parameters (bitmap=\(bitmap.rawValue)) for '\(path)'")
     }
 
     /// Create a directory
@@ -718,6 +734,13 @@ public actor AFPClient {
     /// Flush fork to disk
     public func flushFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.flushFork(forkRefNum: forkRefNum)
+        _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Set fork parameters (e.g., fork length for truncation)
+    public func setForkParams(_ forkRefNum: UInt16, length: Int64) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        let cmd = AFPCommandBuilder.setForkParams(forkRefNum: forkRefNum, dataForkLength: length)
         _ = try await transport.sendAFPCommand(cmd)
     }
 

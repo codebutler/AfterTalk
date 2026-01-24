@@ -189,6 +189,9 @@ public final class SMBOpenFile: Sendable {
     /// Pipe response data (for named pipes)
     private let _pipeData = LockedValue<Data?>(nil)
 
+    /// Delete-on-close flag (for FileDispositionInformation)
+    private let _deleteOnClose = LockedValue<Bool>(false)
+
     public var enumerationIndex: Int {
         get { _enumerationIndex.value }
         set { _enumerationIndex.value = newValue }
@@ -202,6 +205,11 @@ public final class SMBOpenFile: Sendable {
     public var pipeData: Data? {
         get { _pipeData.value }
         set { _pipeData.value = newValue }
+    }
+
+    public var deleteOnClose: Bool {
+        get { _deleteOnClose.value }
+        set { _deleteOnClose.value = newValue }
     }
 
     public init(fileId: SMB2FileId, path: String, streamName: String? = nil, isDirectory: Bool, treeId: UInt32, isPipe: Bool = false) {

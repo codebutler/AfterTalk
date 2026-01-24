@@ -1039,6 +1039,21 @@ public actor SMBCommandHandler {
             throw NTStatus.networkNameDeleted
         }
 
+        // Get the open file to check delete-on-close flag before removing
+        if let openFile = tree.getOpenFile(fileId), openFile.deleteOnClose {
+            // Delete the file from the backend
+            let smbPath = SMBPath(openFile.path)
+            if let backend = backend {
+                do {
+                    try await backend.delete(path: smbPath, tree: tree)
+                    logger.debug("CLOSE: Deleted file on close: '\(openFile.path)'")
+                } catch {
+                    // Log but don't fail the close - file might already be deleted
+                    logger.warning("CLOSE: Failed to delete on close '\(openFile.path)': \(error)")
+                }
+            }
+        }
+
         // Remove the open file
         _ = tree.removeOpenFile(fileId)
 
@@ -1640,6 +1655,12 @@ public actor SMBCommandHandler {
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
+    // FileInfoClass values for SET_INFO
+    private let FileBasicInformation: UInt8 = 0x04
+    private let FileRenameInformation: UInt8 = 0x0A
+    private let FileDispositionInformation: UInt8 = 0x0D
+    private let FileEndOfFileInformation: UInt8 = 0x14
+
     private func handleSetInfo(
         header: SMB2Header,
         decoder: SMB2Decoder,
@@ -1650,10 +1671,118 @@ public actor SMBCommandHandler {
 
         // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("SET_INFO: infoType=\(request.infoType) class=\(request.fileInfoClass) fileId=\(fileId)")
+        logger.debug("SET_INFO: infoType=\(request.infoType) class=\(request.fileInfoClass) fileId=\(fileId) bufLen=\(request.buffer.count)")
 
-        // For now, acknowledge but don't actually do anything
-        // A full implementation would handle rename, delete, timestamps, etc.
+        guard let session = await context.connection.getSession(header.sessionId) else {
+            throw NTStatus.userSessionDeleted
+        }
+
+        guard let tree = await session.getTreeConnection(header.treeId) else {
+            throw NTStatus.networkNameDeleted
+        }
+
+        guard let openFile = tree.getOpenFile(fileId) else {
+            throw NTStatus.invalidHandle
+        }
+
+        // Only handle file info type (0x01)
+        guard request.infoType == SMB2InfoType.file.rawValue else {
+            throw NTStatus.invalidInfoClass
+        }
+
+        let buffer = request.buffer
+
+        guard let backend = backend else {
+            throw NTStatus.accessDenied
+        }
+
+        switch request.fileInfoClass {
+        case FileBasicInformation:
+            // FileBasicInformation: Set timestamps and attributes
+            // Format: CreationTime(8), LastAccessTime(8), LastWriteTime(8), ChangeTime(8), FileAttributes(4)
+            guard buffer.count >= 36 else {
+                throw NTStatus.infoLengthMismatch
+            }
+
+            let creationTime = buffer.readUInt64LE(at: 0)
+            let lastAccessTime = buffer.readUInt64LE(at: 8)
+            let lastWriteTime = buffer.readUInt64LE(at: 16)
+            // changeTime at offset 24 (we don't use it separately)
+            // attributes at offset 32 (we don't modify attributes for now)
+
+            // Convert FILETIME to Date (0 or -1 means don't change)
+            let creationDate = SMBFileInfoResponse.fileTimeToDate(creationTime)
+            let modificationDate = SMBFileInfoResponse.fileTimeToDate(lastWriteTime)
+
+            // We ignore lastAccessTime for Classic Mac systems (no concept of access time)
+            _ = lastAccessTime
+
+            if creationDate != nil || modificationDate != nil {
+                let smbPath = SMBPath(openFile.path)
+                try await backend.setFileTimestamps(
+                    path: smbPath,
+                    creationTime: creationDate,
+                    modificationTime: modificationDate,
+                    tree: tree
+                )
+            }
+            logger.debug("SET_INFO: FileBasicInformation for '\(openFile.path)'")
+
+        case FileDispositionInformation:
+            // FileDispositionInformation: Mark for delete on close
+            // Format: DeletePending (1 byte)
+            guard buffer.count >= 1 else {
+                throw NTStatus.infoLengthMismatch
+            }
+
+            let deletePending = buffer[0] != 0
+            openFile.deleteOnClose = deletePending
+            logger.debug("SET_INFO: FileDispositionInformation deleteOnClose=\(deletePending) for '\(openFile.path)'")
+
+        case FileRenameInformation:
+            // FileRenameInformation: Rename file
+            // Format: ReplaceIfExists(1), Reserved(7), RootDirectory(8), FileNameLength(4), FileName(var)
+            guard buffer.count >= 20 else {
+                throw NTStatus.infoLengthMismatch
+            }
+
+            // let replaceIfExists = buffer[0] != 0  // We ignore this for now
+            // RootDirectory at offset 8 (8 bytes) - we only support same-directory renames
+            let fileNameLength = buffer.readUInt32LE(at: 16)
+
+            guard buffer.count >= 20 + Int(fileNameLength) else {
+                throw NTStatus.infoLengthMismatch
+            }
+
+            // Parse UTF-16LE filename
+            let fileNameData = buffer.subdata(in: 20..<(20 + Int(fileNameLength)))
+            guard let newFileName = String(data: fileNameData, encoding: .utf16LittleEndian) else {
+                throw NTStatus.invalidParameter
+            }
+
+            // Build new path (same directory, new name)
+            let oldPath = SMBPath(openFile.path)
+            let newPath = SMBPath(components: oldPath.parent.components + [newFileName])
+
+            try await backend.rename(oldPath: oldPath, newPath: newPath, tree: tree)
+            logger.debug("SET_INFO: FileRenameInformation '\(openFile.path)' -> '\(newPath.cacheKey)'")
+
+        case FileEndOfFileInformation:
+            // FileEndOfFileInformation: Truncate/extend file
+            // Format: EndOfFile (8 bytes)
+            guard buffer.count >= 8 else {
+                throw NTStatus.infoLengthMismatch
+            }
+
+            let endOfFile = buffer.readUInt64LE(at: 0)
+            let smbPath = SMBPath(openFile.path)
+            try await backend.truncateFile(path: smbPath, newSize: endOfFile, tree: tree)
+            logger.debug("SET_INFO: FileEndOfFileInformation size=\(endOfFile) for '\(openFile.path)'")
+
+        default:
+            // Unknown info class - log and succeed silently for compatibility
+            logger.warning("SET_INFO: Unhandled fileInfoClass=\(request.fileInfoClass) for '\(openFile.path)'")
+        }
 
         var responseHeader = header
         responseHeader.flags = .serverToRedir

@@ -43,6 +43,15 @@ public struct SMBFileInfoResponse: Sendable {
         let fileTime = (unixTime + 11644473600) * 10_000_000
         return UInt64(max(0, fileTime))
     }
+
+    /// Convert FILETIME (100-nanosecond intervals since Jan 1, 1601) to Date
+    /// Returns nil for special values: 0 (no change), -1/max (preserve current)
+    public static func fileTimeToDate(_ filetime: UInt64) -> Date? {
+        // Special values mean "don't change"
+        guard filetime > 0 && filetime != 0xFFFFFFFFFFFFFFFF else { return nil }
+        let seconds = Double(filetime) / 10_000_000.0 - 11644473600.0
+        return Date(timeIntervalSince1970: seconds)
+    }
 }
 
 /// Directory entry for QUERY_DIRECTORY responses
@@ -203,6 +212,30 @@ public protocol SMBBackend: Sendable {
     func setFileInfo(
         path: SMBPath,
         info: SMBFileInfoResponse,
+        tree: SMBTreeConnection
+    ) async throws
+
+    /// Set file timestamps
+    /// - Parameters:
+    ///   - path: SMB path
+    ///   - creationTime: New creation time (nil = don't change)
+    ///   - modificationTime: New modification time (nil = don't change)
+    ///   - tree: The tree connection
+    func setFileTimestamps(
+        path: SMBPath,
+        creationTime: Date?,
+        modificationTime: Date?,
+        tree: SMBTreeConnection
+    ) async throws
+
+    /// Truncate or extend a file to a specific size
+    /// - Parameters:
+    ///   - path: SMB path
+    ///   - newSize: New file size in bytes
+    ///   - tree: The tree connection
+    func truncateFile(
+        path: SMBPath,
+        newSize: UInt64,
         tree: SMBTreeConnection
     ) async throws
 
@@ -534,6 +567,54 @@ public actor MemoryBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws {
         // No-op for memory backend - could update timestamps
+    }
+
+    public func setFileTimestamps(
+        path smbPath: SMBPath,
+        creationTime: Date?,
+        modificationTime: Date?,
+        tree: SMBTreeConnection
+    ) async throws {
+        let normalizedPath = smbPath.cacheKey
+
+        guard var file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        if let creationTime = creationTime {
+            file.createdAt = creationTime
+        }
+        if let modificationTime = modificationTime {
+            file.modifiedAt = modificationTime
+        }
+        files[normalizedPath] = file
+    }
+
+    public func truncateFile(
+        path smbPath: SMBPath,
+        newSize: UInt64,
+        tree: SMBTreeConnection
+    ) async throws {
+        let normalizedPath = smbPath.cacheKey
+
+        guard var file = files[normalizedPath], !file.isDirectory else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        let currentSize = file.data.count
+        let targetSize = Int(newSize)
+
+        if targetSize < currentSize {
+            // Truncate
+            file.data = file.data.prefix(targetSize)
+        } else if targetSize > currentSize {
+            // Extend with zeros
+            file.data.append(Data(count: targetSize - currentSize))
+        }
+        // If equal, nothing to do
+
+        file.modifiedAt = Date()
+        files[normalizedPath] = file
     }
 
     private func normalizePath(_ path: String) -> String {

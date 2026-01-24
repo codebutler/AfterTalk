@@ -258,6 +258,28 @@ public extension Data {
                Int64(self[offset + 7])
     }
 
+    /// Read a little-endian UInt64 at the specified offset (for SMB protocol)
+    func readUInt64LE(at offset: Int) -> UInt64 {
+        guard offset + 8 <= count else { return 0 }
+        return UInt64(self[offset]) |
+               UInt64(self[offset + 1]) << 8 |
+               UInt64(self[offset + 2]) << 16 |
+               UInt64(self[offset + 3]) << 24 |
+               UInt64(self[offset + 4]) << 32 |
+               UInt64(self[offset + 5]) << 40 |
+               UInt64(self[offset + 6]) << 48 |
+               UInt64(self[offset + 7]) << 56
+    }
+
+    /// Read a little-endian UInt32 at the specified offset (for SMB protocol)
+    func readUInt32LE(at offset: Int) -> UInt32 {
+        guard offset + 4 <= count else { return 0 }
+        return UInt32(self[offset]) |
+               UInt32(self[offset + 1]) << 8 |
+               UInt32(self[offset + 2]) << 16 |
+               UInt32(self[offset + 3]) << 24
+    }
+
     /// Hex string representation for debugging
     var hexDescription: String {
         return map { String(format: "%02x", $0) }.joined(separator: " ")

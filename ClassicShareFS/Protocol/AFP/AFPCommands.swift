@@ -111,6 +111,14 @@ struct AFPCommandBuilder {
         writeUInt32(UInt32(bitPattern: value))
     }
 
+    mutating func writeUInt64(_ value: UInt64) {
+        data.append(contentsOf: value.bigEndianBytes)
+    }
+
+    mutating func writeInt64(_ value: Int64) {
+        writeUInt64(UInt64(bitPattern: value))
+    }
+
     mutating func writeData(_ bytes: Data) {
         data.append(bytes)
     }
@@ -428,20 +436,39 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
-    /// FPSetFileDirParms - Set file or directory parameters (e.g., FinderInfo)
+    /// FPSetFileDirParms - Set file or directory parameters (e.g., FinderInfo, timestamps)
+    /// Parameters must be written in bitmap order: creationDate, modificationDate, backupDate, finderInfo
     static func setFileDirParams(volumeID: UInt16,
                                   directoryID: UInt32,
                                   path: String,
                                   bitmap: FileBitmap,
-                                  finderInfo: Data) -> Data {
+                                  creationDate: Date? = nil,
+                                  modificationDate: Date? = nil,
+                                  backupDate: Date? = nil,
+                                  finderInfo: Data? = nil) -> Data {
         var cmd = AFPCommandBuilder(command: .setFileDirParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(bitmap.rawValue)
         cmd.writePathname(path, type: .longName)
         cmd.padToEven()
-        if bitmap.contains(.finderInfo) {
-            cmd.writeData(finderInfo)
+
+        // Write parameters in bitmap order (bits 0, 1 = attributes, parentDirID not writable)
+        // Bit 2: Creation Date
+        if bitmap.contains(.creationDate), let date = creationDate {
+            cmd.writeUInt32(date.afpTimestamp)
+        }
+        // Bit 3: Modification Date
+        if bitmap.contains(.modificationDate), let date = modificationDate {
+            cmd.writeUInt32(date.afpTimestamp)
+        }
+        // Bit 4: Backup Date
+        if bitmap.contains(.backupDate), let date = backupDate {
+            cmd.writeUInt32(date.afpTimestamp)
+        }
+        // Bit 5: Finder Info
+        if bitmap.contains(.finderInfo), let info = finderInfo {
+            cmd.writeData(info)
         }
         return cmd.build()
     }
@@ -521,6 +548,24 @@ extension AFPCommandBuilder {
     static func flushFork(forkRefNum: UInt16) -> Data {
         var cmd = AFPCommandBuilder(command: .flushFork)
         cmd.writeUInt16(forkRefNum)
+        return cmd.build()
+    }
+
+    /// FPSetForkParms - Set fork parameters (e.g., fork length for truncation)
+    /// Bitmap: 0x0200 = DataForkLen (32-bit), 0x0800 = ExtDataForkLen (64-bit)
+    static func setForkParams(forkRefNum: UInt16, dataForkLength: Int64) -> Data {
+        var cmd = AFPCommandBuilder(command: .setForkParams)
+        cmd.writeUInt16(forkRefNum)
+
+        // Use 32-bit length for Classic Mac compatibility (AFP 2.x)
+        // Only use 64-bit if length exceeds 32-bit max
+        if dataForkLength <= Int64(Int32.max) {
+            cmd.writeUInt16(0x0200)  // Bitmap: DataForkLen (32-bit)
+            cmd.writeInt32(Int32(truncatingIfNeeded: dataForkLength))
+        } else {
+            cmd.writeUInt16(0x0800)  // Bitmap: ExtDataForkLen (64-bit)
+            cmd.writeInt64(dataForkLength)
+        }
         return cmd.build()
     }
 
