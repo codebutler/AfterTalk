@@ -286,8 +286,11 @@ public actor AppleTalkPacketDispatcher {
             if hasEOM {
                 // Assemble all packets in sequence order
                 if let partial = partialResponses.removeValue(forKey: tid) {
-                    var assembledPayload = Data()
                     let sortedSeqs = partial.packets.keys.sorted()
+                    // Pre-calculate total size to avoid reallocations during assembly
+                    let totalSize = partial.packets.values.reduce(0) { $0 + $1.count }
+                    var assembledPayload = Data()
+                    assembledPayload.reserveCapacity(totalSize)
                     for s in sortedSeqs {
                         if let pkt = partial.packets[s] {
                             assembledPayload.append(pkt)
