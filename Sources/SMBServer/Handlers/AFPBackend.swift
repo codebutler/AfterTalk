@@ -50,12 +50,6 @@ public actor AFPBackend: SMBBackend {
     private let openForkCacheMaxCount: Int = 10  // Max open forks to cache
     private let openForkCacheMaxAge: TimeInterval = 60  // Close forks after 1 minute idle
 
-    // Semaphore state to limit concurrent AFP operations
-    // Classic Mac servers are slow and can't handle simultaneous requests
-    private let maxConcurrentAFP: Int = 1
-    private var currentAFPCount: Int = 0
-    private var afpWaiters: [CheckedContinuation<Void, Never>] = []
-
     public init(client: AFPClient, readOnly: Bool = false) {
         self.client = client
         self.readOnly = readOnly
@@ -64,42 +58,6 @@ public actor AFPBackend: SMBBackend {
             cacheTTL: 60,
             logger: Logger(label: "com.classicshare.smb.appledouble")
         )
-    }
-
-    // MARK: - AFP Concurrency Limiting
-
-    /// Acquire the AFP semaphore (wait if at max concurrent operations)
-    private func acquireAFP() async {
-        if currentAFPCount < maxConcurrentAFP {
-            currentAFPCount += 1
-            return
-        }
-        await withCheckedContinuation { continuation in
-            afpWaiters.append(continuation)
-        }
-    }
-
-    /// Release the AFP semaphore
-    private func releaseAFP() {
-        if let next = afpWaiters.first {
-            afpWaiters.removeFirst()
-            next.resume()
-        } else {
-            currentAFPCount -= 1
-        }
-    }
-
-    /// Execute an AFP operation with concurrency limiting
-    private func withAFPLimit<T>(_ operation: () async throws -> T) async throws -> T {
-        await acquireAFP()
-        do {
-            let result = try await operation()
-            releaseAFP()
-            return result
-        } catch {
-            releaseAFP()
-            throw error
-        }
     }
 
     /// Connect to the AFP server and authenticate
@@ -192,9 +150,7 @@ public actor AFPBackend: SMBBackend {
             }
 
             // Look up this directory
-            let info = try await withAFPLimit {
-                try await client.getFileDirParams(volumeID: volumeID, directoryID: currentDirID, path: component)
-            }
+            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: currentDirID, path: component)
             guard info.isDirectory else {
                 throw NTStatus.objectNameNotFound
             }
@@ -238,9 +194,7 @@ public actor AFPBackend: SMBBackend {
                 do {
                     let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
                     let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-                    let info = try await withAFPLimit {
-                        try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-                    }
+                    let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
                     let size = AppleDouble.calculatedSize(
                         finderInfoLength: 32,
@@ -281,9 +235,7 @@ public actor AFPBackend: SMBBackend {
         var existingInfo: AFPFileInfo?
 
         do {
-            existingInfo = try await withAFPLimit {
-                try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            }
+            existingInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileExists = true
         } catch let error as AFPError {
             // Object not found is expected for create operations
@@ -428,15 +380,13 @@ public actor AFPBackend: SMBBackend {
             }
 
             // Open new fork and cache it
-            forkRef = try await withAFPLimit {
-                try await client.openFork(
-                    volumeID: volumeID,
-                    directoryID: dirID,
-                    path: filename,
-                    resourceFork: false,
-                    accessMode: .read
-                )
-            }
+            forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: dirID,
+                path: filename,
+                resourceFork: false,
+                accessMode: .read
+            )
             openForkCache[normalizedPath] = (forkRef: forkRef, volumeID: volumeID, dirID: dirID, filename: filename, timestamp: Date())
             logger.debug("Fork cache MISS: '\(normalizedPath)' opened forkRef=\(forkRef)")
         }
@@ -455,13 +405,11 @@ public actor AFPBackend: SMBBackend {
 
         while remaining > 0 {
             let requestSize = min(UInt32(chunkSize), remaining)
-            let chunk = try await withAFPLimit {
-                try await client.read(
-                    forkRefNum: forkRef,
-                    offset: Int32(truncatingIfNeeded: currentOffset),
-                    length: Int32(requestSize)
-                )
-            }
+            let chunk = try await client.read(
+                forkRefNum: forkRef,
+                offset: Int32(truncatingIfNeeded: currentOffset),
+                length: Int32(requestSize)
+            )
 
             if chunk.isEmpty {
                 break  // EOF
@@ -505,15 +453,13 @@ public actor AFPBackend: SMBBackend {
         let (volumeID, dirID, filename) = try await resolvePath(smbPath)
 
         // Open data fork for writing
-        let forkRef = try await withAFPLimit {
-            try await client.openFork(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                resourceFork: false,
-                accessMode: .write
-            )
-        }
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: dirID,
+            path: filename,
+            resourceFork: false,
+            accessMode: .write
+        )
 
         defer {
             Task {
@@ -532,13 +478,11 @@ public actor AFPBackend: SMBBackend {
             let writeSize = min(chunkSize, remainingData.count)
             let chunk = remainingData.prefix(writeSize)
 
-            _ = try await withAFPLimit {
-                try await client.write(
-                    forkRefNum: forkRef,
-                    offset: Int32(truncatingIfNeeded: currentOffset),
-                    data: Data(chunk)
-                )
-            }
+            _ = try await client.write(
+                forkRefNum: forkRef,
+                offset: Int32(truncatingIfNeeded: currentOffset),
+                data: Data(chunk)
+            )
 
             currentOffset += UInt64(writeSize)
             totalWritten += UInt32(writeSize)
@@ -597,9 +541,7 @@ public actor AFPBackend: SMBBackend {
         }
 
         let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await withAFPLimit {
-            try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-        }
+        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
         return mapAFPToSMB(info, path: normalizedPath)
     }
 
@@ -622,13 +564,13 @@ public actor AFPBackend: SMBBackend {
 
             do {
                 let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-                let info = try await withAFPLimit {
-                    try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-                }
+                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
                 // Only synthesize AppleDouble for files with FinderInfo or resource fork
-                let hasMetadata = (info.finderInfo != nil && !info.finderInfo!.data.allSatisfy({ $0 == 0 })) ||
-                                  info.resourceForkLength > 0
+                let hasMetadata = ClassicMacPath.hasMetadata(
+                    finderInfo: info.finderInfo?.data,
+                    resourceForkLength: info.resourceForkLength
+                )
 
                 if hasMetadata {
                     let appleDoubleSize = AppleDouble.calculatedSize(
@@ -660,9 +602,7 @@ public actor AFPBackend: SMBBackend {
                 dirID = parentDirID
             } else {
                 // Look up the directory to get its ID
-                let info = try await withAFPLimit {
-                    try await client.getFileDirParams(volumeID: volumeID, directoryID: parentDirID, path: filename)
-                }
+                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: parentDirID, path: filename)
                 guard info.isDirectory else {
                     throw NTStatus.notADirectory
                 }
@@ -671,9 +611,7 @@ public actor AFPBackend: SMBBackend {
         }
 
         // Enumerate directory
-        let entries = try await withAFPLimit {
-            try await client.enumerate(volumeID: volumeID, directoryID: dirID)
-        }
+        let entries = try await client.enumerate(volumeID: volumeID, directoryID: dirID)
 
         // Build result list
         var allEntries: [SMBDirectoryEntry] = []
@@ -703,7 +641,7 @@ public actor AFPBackend: SMBBackend {
         // Add actual entries
         for afpEntry in entries {
             // Skip hidden control characters in filenames
-            let cleanName = sanitizeFilename(afpEntry.name)
+            let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
             if cleanName.isEmpty { continue }
 
             // Pattern matching (basic * wildcard support)
@@ -971,9 +909,7 @@ public actor AFPBackend: SMBBackend {
     ) async throws -> Data {
         // Fetch fresh file info
         let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await withAFPLimit {
-            try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-        }
+        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
 
         // Build AFP_AfpInfo structure (60 bytes) using shared utility
         let afpInfoStream = AFPInfoStream(
@@ -1078,9 +1014,7 @@ public actor AFPBackend: SMBBackend {
         if offset > 0 || data.count < 60 {
             // Get existing info to merge (fetch fresh metadata)
             let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-            let info = try await withAFPLimit {
-                try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            }
+            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             // Use AFPInfoStream to build the current state
             let currentStream = AFPInfoStream(
                 fileID: UInt32(info.nodeID),
@@ -1174,21 +1108,12 @@ public actor AFPBackend: SMBBackend {
 
     private nonisolated func mapAFPToSMB(_ info: AFPFileInfo, path: String) -> SMBFileInfoResponse {
         return SMBFileInfoResponse(
-            fileName: sanitizeFilename(info.name),
+            fileName: ClassicMacPath.sanitizeFilename(info.name),
             isDirectory: info.isDirectory,
             size: UInt64(info.dataForkLength),
             createdAt: info.creationDate ?? Self.epochDate,
             modifiedAt: info.modificationDate ?? Self.epochDate
         )
-    }
-
-    /// Strip control characters from filename
-    private nonisolated func sanitizeFilename(_ name: String) -> String {
-        name.filter { char in
-            guard let scalar = char.unicodeScalars.first else { return true }
-            let value = scalar.value
-            return value >= 0x20 && value != 0x7F
-        }
     }
 
     /// Simple pattern matching for directory queries

@@ -56,6 +56,18 @@ public enum ClassicMacPath {
         let hasResourceFork = resourceForkLength > 0
         return hasFinderInfo || hasResourceFork
     }
+
+    /// Sanitize filename by removing control characters (0x00-0x1F, 0x7F)
+    /// HFS sometimes embeds invisible sort-order characters
+    /// - Parameter name: The filename to sanitize
+    /// - Returns: The filename with control characters removed
+    public static func sanitizeFilename(_ name: String) -> String {
+        name.filter { char in
+            guard let scalar = char.unicodeScalars.first else { return true }
+            let value = scalar.value
+            return value >= 0x20 && value != 0x7F
+        }
+    }
 }
 
 /// Represents a parsed path with AppleDouble detection
