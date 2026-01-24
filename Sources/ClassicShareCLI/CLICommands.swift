@@ -197,17 +197,9 @@ enum CLICommands {
             return
         }
 
-        // Fetch icons in parallel using TaskGroup
-        // Limit concurrency to avoid overwhelming the server
-        let maxConcurrent = 4
-
+        // Spawn all icon fetches - ASPClient serializes commands internally for AppleTalk
         await withTaskGroup(of: (Int, String?).self) { group in
-            var pending = iconCandidates.makeIterator()
-            var inFlight = 0
-
-            // Start initial batch
-            while inFlight < maxConcurrent, let candidate = pending.next() {
-                inFlight += 1
+            for candidate in iconCandidates {
                 group.addTask {
                     let iconStr = await fetchCustomIcon(
                         name: candidate.name,
@@ -218,10 +210,7 @@ enum CLICommands {
                 }
             }
 
-            // Process results and add more tasks
             for await (index, iconStr) in group {
-                inFlight -= 1
-
                 if let icon = iconStr {
                     formattedItems[index] = FormattedItem(
                         type: formattedItems[index].type,
@@ -232,19 +221,6 @@ enum CLICommands {
                         name: formattedItems[index].name,
                         icon: icon
                     )
-                }
-
-                // Add next task if available
-                if let candidate = pending.next() {
-                    inFlight += 1
-                    group.addTask {
-                        let iconStr = await fetchCustomIcon(
-                            name: candidate.name,
-                            state: state,
-                            useLargeIcons: useLargeIcons
-                        )
-                        return (candidate.index, iconStr)
-                    }
                 }
             }
         }
