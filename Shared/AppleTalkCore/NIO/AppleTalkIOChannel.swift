@@ -37,8 +37,12 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     private var localAddress: AppleTalkAddress?
 
     /// AARP cache for address resolution (thread-safe via NIOLock)
-    private var aarpCache: [AppleTalkAddress: [UInt8]] = [:]
+    /// Stores MAC address and timestamp for TTL expiration per AARP spec (4-5 minutes)
+    private var aarpCache: [AppleTalkAddress: (mac: [UInt8], timestamp: Date)] = [:]
     private let cacheLock = NIOLock()
+
+    /// AARP cache TTL: entries expire after 4 minutes per AARP specification
+    private let aarpCacheTTL: TimeInterval = 240
 
     /// Pending AARP responses (thread-safe via NIOLock)
     private var aarpWaiters: [AppleTalkAddress: CheckedContinuation<[UInt8]?, Never>] = [:]
@@ -286,7 +290,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
     private func updateAARPCache(_ address: AppleTalkAddress, mac: [UInt8]) {
         cacheLock.withLock {
-            aarpCache[address] = mac
+            aarpCache[address] = (mac: mac, timestamp: Date())
         }
     }
 
@@ -335,10 +339,20 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         return EtherTalkConstants.broadcastMac.bytes
     }
 
-    /// Synchronous cache lookup
+    /// Synchronous cache lookup with TTL expiration check
     private func getCachedMac(for address: AppleTalkAddress) -> [UInt8]? {
         cacheLock.withLock {
-            aarpCache[address]
+            guard let entry = aarpCache[address] else { return nil }
+
+            // Check if entry has expired
+            let age = Date().timeIntervalSince(entry.timestamp)
+            if age > aarpCacheTTL {
+                // Entry expired, remove it and return nil
+                aarpCache.removeValue(forKey: address)
+                return nil
+            }
+
+            return entry.mac
         }
     }
 

@@ -10,8 +10,14 @@ import Foundation
 final class AFPItemCache: @unchecked Sendable {
     private let lock = NSLock()
 
-    // Primary index: node ID -> item
-    private var byNodeID: [UInt32: AFPItem] = [:]
+    // Wrapper struct to store items with timestamp
+    private struct CachedItem {
+        let item: AFPItem
+        let cachedAt: Date
+    }
+
+    // Primary index: node ID -> cached item
+    private var byNodeID: [UInt32: CachedItem] = [:]
 
     // Secondary index: parent ID + name -> node ID
     private var byParentAndName: [CacheKey: UInt32] = [:]
@@ -34,7 +40,7 @@ final class AFPItemCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        byNodeID[item.nodeID] = item
+        byNodeID[item.nodeID] = CachedItem(item: item, cachedAt: Date())
 
         let key = CacheKey(parentID: item.parentDirectoryID, name: item.name)
         byParentAndName[key] = item.nodeID
@@ -45,7 +51,7 @@ final class AFPItemCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        return byNodeID[nodeID]
+        return byNodeID[nodeID]?.item
     }
 
     /// Get item by parent directory ID and name
@@ -57,7 +63,7 @@ final class AFPItemCache: @unchecked Sendable {
         guard let nodeID = byParentAndName[key] else {
             return nil
         }
-        return byNodeID[nodeID]
+        return byNodeID[nodeID]?.item
     }
 
     /// Remove item from cache by node ID
@@ -65,8 +71,8 @@ final class AFPItemCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        if let item = byNodeID.removeValue(forKey: nodeID) {
-            let key = CacheKey(parentID: item.parentDirectoryID, name: item.name)
+        if let cached = byNodeID.removeValue(forKey: nodeID) {
+            let key = CacheKey(parentID: cached.item.parentDirectoryID, name: cached.item.name)
             byParentAndName.removeValue(forKey: key)
         }
     }
@@ -107,23 +113,44 @@ final class AFPItemCache: @unchecked Sendable {
         defer { lock.unlock() }
 
         // Remove old entry if name changed
-        if let existing = byNodeID[item.nodeID], existing.name != item.name {
-            let oldKey = CacheKey(parentID: existing.parentDirectoryID, name: existing.name)
+        if let existing = byNodeID[item.nodeID], existing.item.name != item.name {
+            let oldKey = CacheKey(parentID: existing.item.parentDirectoryID, name: existing.item.name)
             byParentAndName.removeValue(forKey: oldKey)
         }
 
-        byNodeID[item.nodeID] = item
+        byNodeID[item.nodeID] = CachedItem(item: item, cachedAt: Date())
 
         let key = CacheKey(parentID: item.parentDirectoryID, name: item.name)
         byParentAndName[key] = item.nodeID
     }
 
+    /// Check if a cached item is stale (older than maxAge)
+    func isStale(_ nodeID: UInt32, maxAge: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard let cached = byNodeID[nodeID] else {
+            // Not in cache means it's "stale" (needs to be fetched)
+            return true
+        }
+
+        return Date().timeIntervalSince(cached.cachedAt) > maxAge
+    }
+
     /// Invalidate cache entries older than a certain time
-    /// Note: This would require adding a timestamp to cached items
     func invalidateStale(olderThan age: TimeInterval) {
-        // Simple implementation: just clear everything
-        // A more sophisticated implementation would track access times
-        clear()
+        lock.lock()
+        defer { lock.unlock() }
+
+        let now = Date()
+        let staleNodeIDs = byNodeID.filter { now.timeIntervalSince($0.value.cachedAt) > age }.map { $0.key }
+
+        for nodeID in staleNodeIDs {
+            if let cached = byNodeID.removeValue(forKey: nodeID) {
+                let key = CacheKey(parentID: cached.item.parentDirectoryID, name: cached.item.name)
+                byParentAndName.removeValue(forKey: key)
+            }
+        }
     }
 }
 
@@ -143,9 +170,11 @@ extension AFPItemCache: CustomStringConvertible {
         defer { lock.unlock() }
 
         var lines: [String] = ["AFPItemCache contents:"]
-        for (nodeID, item) in byNodeID.sorted(by: { $0.key < $1.key }) {
+        for (nodeID, cached) in byNodeID.sorted(by: { $0.key < $1.key }) {
+            let item = cached.item
             let type = item.isDirectory ? "D" : "F"
-            lines.append("  [\(type)] \(nodeID): '\(item.name)' (parent: \(item.parentDirectoryID))")
+            let age = Date().timeIntervalSince(cached.cachedAt)
+            lines.append("  [\(type)] \(nodeID): '\(item.name)' (parent: \(item.parentDirectoryID), age: \(String(format: "%.1fs", age)))")
         }
         return lines.joined(separator: "\n")
     }

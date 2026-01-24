@@ -63,18 +63,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
     // Cache directory paths to their node IDs to avoid repeated lookups
     // Key format: "VolumeName/path/to/dir"
-    private var dirIDCache: [String: UInt32] = [:]
-
-    // Cache directory listings to avoid repeated AFP enumerate calls
-    // Key: "volumeID:directoryID", Value: (entries, timestamp)
-    private var listingCache: [String: (entries: [AFPFileInfo], timestamp: Date)] = [:]
-    private let listingCacheTTL: TimeInterval = 30  // 30 seconds
-
-    // Cache file metadata status to avoid repeated AFP lookups for AppleDouble
-    // Key: "volumeName/path", Value: (hasMetadata, timestamp)
-    // hasMetadata = true if file has non-empty FinderInfo or resource fork
-    private var metadataCache: [String: (hasMetadata: Bool, info: AFPFileInfo?, timestamp: Date)] = [:]
-    private let metadataCacheTTL: TimeInterval = 30  // 30 seconds
+    private var dirIDCache: [String: (dirID: UInt32, timestamp: Date)] = [:]
+    private let dirIDCacheTTL: TimeInterval = 60  // 60 seconds
 
     // Credentials used for the current session (for validation on subsequent requests)
     private var authenticatedUsername: String?
@@ -209,19 +199,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
                 throw WebDAVError.notFound
             }
 
-            // Check metadata cache first (populated by directory listings) - no semaphore needed
-            if let cached = checkMetadataCache(volumeName: realVolName, path: realVP.pathWithinVolume) {
-                if !cached.hasMetadata {
-                    logger.debug("AppleDouble getInfo for \(path): cache hit, no metadata")
-                    throw WebDAVError.notFound
-                }
-                if let info = cached.info {
-                    logger.debug("AppleDouble getInfo for \(path): cache hit, has metadata")
-                    return synthesizeAppleDoubleInfo(from: info, href: path)
-                }
-            }
-
-            // Cache miss - do AFP lookup with semaphore
+            // Do AFP lookup with semaphore
             await acquireAFP()
             defer { releaseAFP() }
 
@@ -647,9 +625,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
             // If depth > 0, list volume contents
             if depth > 0 {
-                let children = try await cachedEnumerate(volumeID: volumeID, directoryID: 2) // 2 = root dir
-                // Populate metadata cache from listing (avoids AFP lookups for AppleDouble requests)
-                updateMetadataCacheFromListing(volumeName: volumeName, parentPath: "", entries: children)
+                let children = try await client.enumerate(volumeID: volumeID, directoryID: 2) // 2 = root dir
                 for child in children {
                     let cleanName = sanitizeFilename(child.name)
                     let childHref = path.hasSuffix("/") ? "\(path)\(cleanName)" : "\(path)/\(cleanName)"
@@ -685,10 +661,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
 
         // If depth > 0 and it's a directory, list children
         if depth > 0 && info.isDirectory {
-            let children = try await cachedEnumerate(volumeID: volumeID, directoryID: info.nodeID)
-            // Populate metadata cache from listing (avoids AFP lookups for AppleDouble requests)
-            updateMetadataCacheFromListing(volumeName: volumeName, parentPath: vp.pathWithinVolume, entries: children)
-
+            let children = try await client.enumerate(volumeID: volumeID, directoryID: info.nodeID)
             for child in children {
                 let cleanName = sanitizeFilename(child.name)
                 let childHref = path.hasSuffix("/") ? "\(path)\(cleanName)" : "\(path)/\(cleanName)"
@@ -986,8 +959,9 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         let cacheKey = "\(volumeName)/\(parentPath)"
 
         // Check cache first
-        if let cachedDirID = dirIDCache[cacheKey] {
-            return (cachedDirID, components[components.count - 1])
+        if let cached = dirIDCache[cacheKey],
+           Date().timeIntervalSince(cached.timestamp) < dirIDCacheTTL {
+            return (cached.dirID, components[components.count - 1])
         }
 
         // Multiple components - traverse to parent directory
@@ -1000,8 +974,9 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             let intermediateCacheKey = "\(volumeName)/\(pathSoFar)"
 
             // Check cache for this intermediate path
-            if let cachedID = dirIDCache[intermediateCacheKey] {
-                currentDirID = cachedID
+            if let cached = dirIDCache[intermediateCacheKey],
+               Date().timeIntervalSince(cached.timestamp) < dirIDCacheTTL {
+                currentDirID = cached.dirID
                 continue
             }
 
@@ -1013,7 +988,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             currentDirID = info.nodeID
 
             // Cache this directory
-            dirIDCache[intermediateCacheKey] = currentDirID
+            dirIDCache[intermediateCacheKey] = (dirID: currentDirID, timestamp: Date())
         }
 
         return (currentDirID, components[components.count - 1])
@@ -1046,68 +1021,10 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         }
     }
 
-    /// Enumerate directory with caching to reduce AFP round-trips
-    /// Finder sends many repeated PROPFIND requests for the same directory
-    private func cachedEnumerate(volumeID: UInt16, directoryID: UInt32) async throws -> [AFPFileInfo] {
-        let cacheKey = "\(volumeID):\(directoryID)"
-
-        // Check cache first
-        if let cached = listingCache[cacheKey] {
-            if Date().timeIntervalSince(cached.timestamp) < listingCacheTTL {
-                logger.debug("Cache hit for directory \(directoryID)")
-                return cached.entries
-            }
-            // Cache expired, remove it
-            listingCache.removeValue(forKey: cacheKey)
-        }
-
-        // Fetch from AFP server
-        let entries = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
-
-        // Cache the result
-        listingCache[cacheKey] = (entries: entries, timestamp: Date())
-        logger.debug("Cached \(entries.count) entries for directory \(directoryID)")
-
-        return entries
-    }
-
-    /// Invalidate listing cache for a directory (call after modifications)
-    private func invalidateListingCache(volumeID: UInt16, directoryID: UInt32) {
-        let cacheKey = "\(volumeID):\(directoryID)"
-        listingCache.removeValue(forKey: cacheKey)
-    }
-
     /// Check if file has metadata (FinderInfo or resource fork)
     private nonisolated func hasMetadata(_ info: AFPFileInfo) -> Bool {
         let hasFinderInfo = info.finderInfo != nil && !info.finderInfo!.data.allSatisfy { $0 == 0 }
         let hasResourceFork = info.resourceForkLength > 0
         return hasFinderInfo || hasResourceFork
-    }
-
-    /// Check metadata cache for a file (call from actor context)
-    private func checkMetadataCache(volumeName: String, path: String) -> (hasMetadata: Bool, info: AFPFileInfo?)? {
-        let cacheKey = "\(volumeName)/\(path)"
-        guard let cached = metadataCache[cacheKey] else { return nil }
-        if Date().timeIntervalSince(cached.timestamp) > metadataCacheTTL {
-            metadataCache.removeValue(forKey: cacheKey)
-            return nil
-        }
-        return (cached.hasMetadata, cached.info)
-    }
-
-    /// Update metadata cache for a file (call from actor context)
-    private func updateMetadataCache(volumeName: String, path: String, info: AFPFileInfo) {
-        let cacheKey = "\(volumeName)/\(path)"
-        metadataCache[cacheKey] = (hasMetadata: hasMetadata(info), info: info, timestamp: Date())
-    }
-
-    /// Update metadata cache for all files in a directory listing (call from actor context)
-    private func updateMetadataCacheFromListing(volumeName: String, parentPath: String, entries: [AFPFileInfo]) {
-        let now = Date()
-        for entry in entries {
-            let entryPath = parentPath.isEmpty ? entry.name : "\(parentPath)/\(entry.name)"
-            let cacheKey = "\(volumeName)/\(entryPath)"
-            metadataCache[cacheKey] = (hasMetadata: hasMetadata(entry), info: entry, timestamp: now)
-        }
     }
 }
