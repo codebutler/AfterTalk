@@ -11,17 +11,6 @@ enum CLICommands {
 
     // MARK: - ls
 
-    /// Formatted item data for display
-    private struct FormattedItem {
-        let type: String
-        let creator: String
-        let size: String
-        let created: String
-        let modified: String
-        let name: String
-        let icon: String  // Icon string (Kitty escape sequence or Nerd Font character)
-    }
-
     static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize = .small) async throws {
         let items = try await state.listDirectory(path: path)
 
@@ -76,11 +65,7 @@ enum CLICommands {
             let modifiedStr = item.modificationDate.map { formatDateCompact($0) } ?? "-"
 
             // Get icon (Nerd Font fallback)
-            let iconStr = getIconForItem(
-                item,
-                state: state,
-                kittySupported: kittySupported
-            )
+            let iconStr = IconDisplay.getFallbackIcon(for: item)
 
             maxSizeWidth = max(maxSizeWidth, sizeStr.count)
             formattedItems.append(FormattedItem(
@@ -96,11 +81,13 @@ enum CLICommands {
 
         // Fetch custom icons for files/folders that have them (in parallel)
         // Only attempt Kitty graphics if terminal supports it
-        if kittySupported {
-            await fetchCustomIcons(
+        if kittySupported, let volumeID = state.currentVolumeID {
+            await IconDisplay.fetchAndRenderIcons(
                 items: sorted,
                 formattedItems: &formattedItems,
-                state: state,
+                client: state.afpClient,
+                volumeID: volumeID,
+                directoryID: state.currentDirectoryID,
                 useLargeIcons: useLargeIcons
             )
         }
@@ -139,183 +126,6 @@ enum CLICommands {
             if useLargeIcons {
                 print("")
             }
-        }
-    }
-
-    /// Get icon for an item (Nerd Font fallback)
-    private static func getIconForItem(
-        _ item: AFPFileInfo,
-        state: CLIState,
-        kittySupported: Bool
-    ) -> String {
-        // Use Nerd Font icon as default/fallback
-        return NerdFontIcons.iconFor(
-            type: item.finderInfo?.fileType,
-            creator: item.finderInfo?.creator,
-            isDirectory: item.isDirectory
-        )
-    }
-
-    /// Fetch custom icons for files and folders that have them
-    private static func fetchCustomIcons(
-        items: [AFPFileInfo],
-        formattedItems: inout [FormattedItem],
-        state: CLIState,
-        useLargeIcons: Bool
-    ) async {
-        // Find items that might have custom icons:
-        // - Files with hasCustomIcon flag (custom icon in file's resource fork)
-        // - Applications (APPL type - have built-in icons in resource fork)
-        // - Folders with hasCustomIcon flag (custom icon in folder's Icon\r file)
-        var iconCandidates: [(index: Int, name: String, isFolder: Bool)] = []
-
-        for (index, item) in items.enumerated() {
-            if item.isDirectory {
-                // Folders: check for hasCustomIcon flag
-                // The icon is stored in a hidden "Icon\r" file inside the folder
-                if let finderInfo = item.finderInfo,
-                   finderInfo.finderFlags.contains(.hasCustomIcon) {
-                    iconCandidates.append((index: index, name: item.name, isFolder: true))
-                }
-            } else {
-                // Files: check for hasCustomIcon or APPL type
-                guard let finderInfo = item.finderInfo,
-                      item.resourceForkLength > 64 else {
-                    continue
-                }
-
-                let hasCustomIcon = finderInfo.finderFlags.contains(.hasCustomIcon)
-                let isApp = finderInfo.fileType.stringValue == "APPL"
-
-                if hasCustomIcon || isApp {
-                    iconCandidates.append((index: index, name: item.name, isFolder: false))
-                }
-            }
-        }
-
-        // Skip if no candidates
-        guard !iconCandidates.isEmpty else {
-            return
-        }
-
-        // Spawn all icon fetches - ASPClient serializes commands internally for AppleTalk
-        await withTaskGroup(of: (Int, String?).self) { group in
-            for candidate in iconCandidates {
-                group.addTask {
-                    let iconStr: String?
-                    if candidate.isFolder {
-                        iconStr = await fetchFolderIcon(
-                            folderName: candidate.name,
-                            state: state,
-                            useLargeIcons: useLargeIcons
-                        )
-                    } else {
-                        iconStr = await fetchCustomIcon(
-                            name: candidate.name,
-                            state: state,
-                            useLargeIcons: useLargeIcons
-                        )
-                    }
-                    return (candidate.index, iconStr)
-                }
-            }
-
-            for await (index, iconStr) in group {
-                if let icon = iconStr {
-                    formattedItems[index] = FormattedItem(
-                        type: formattedItems[index].type,
-                        creator: formattedItems[index].creator,
-                        size: formattedItems[index].size,
-                        created: formattedItems[index].created,
-                        modified: formattedItems[index].modified,
-                        name: formattedItems[index].name,
-                        icon: icon
-                    )
-                }
-            }
-        }
-    }
-
-    /// Fetch and render a custom icon for a single file
-    private static func fetchCustomIcon(
-        name: String,
-        state: CLIState,
-        useLargeIcons: Bool
-    ) async -> String? {
-        do {
-            // Determine icon type preference
-            let iconTypes: [Utilities.FourCharCode]
-            if useLargeIcons {
-                iconTypes = [Utilities.FourCharCode("ICN#"), Utilities.FourCharCode("ics#")]
-            } else {
-                iconTypes = [Utilities.FourCharCode("ics#"), Utilities.FourCharCode("ICN#")]
-            }
-
-            // Fetch icon from resource fork
-            guard let result = try await state.fetchIconFromResourceFork(
-                name,
-                iconTypes: iconTypes,
-                useLargeIcons: useLargeIcons
-            ) else {
-                return nil
-            }
-
-            // Parse the icon
-            guard let icon = MacIconParser.parseIcon(data: result.data, type: result.type) else {
-                return nil
-            }
-
-            // Use raw RGBA encoding (much faster than PNG conversion)
-            if useLargeIcons {
-                return KittyGraphics.encodeRGBALargeIconInline(rgba: icon.rgba, width: icon.width, height: icon.height)
-            } else {
-                return KittyGraphics.encodeRGBAIconInline(rgba: icon.rgba, width: icon.width, height: icon.height)
-            }
-        } catch {
-            // Silently fail - we'll use the Nerd Font fallback
-            return nil
-        }
-    }
-
-    /// Fetch and render a custom icon for a folder
-    /// Folder icons are stored in a hidden "Icon\r" file inside the folder
-    private static func fetchFolderIcon(
-        folderName: String,
-        state: CLIState,
-        useLargeIcons: Bool
-    ) async -> String? {
-        do {
-            // Determine icon type preference
-            let iconTypes: [Utilities.FourCharCode]
-            if useLargeIcons {
-                iconTypes = [Utilities.FourCharCode("ICN#"), Utilities.FourCharCode("ics#")]
-            } else {
-                iconTypes = [Utilities.FourCharCode("ics#"), Utilities.FourCharCode("ICN#")]
-            }
-
-            // Fetch icon from the Icon\r file's resource fork inside the folder
-            guard let result = try await state.fetchFolderIcon(
-                folderName: folderName,
-                iconTypes: iconTypes,
-                useLargeIcons: useLargeIcons
-            ) else {
-                return nil
-            }
-
-            // Parse the icon
-            guard let icon = MacIconParser.parseIcon(data: result.data, type: result.type) else {
-                return nil
-            }
-
-            // Use raw RGBA encoding (much faster than PNG conversion)
-            if useLargeIcons {
-                return KittyGraphics.encodeRGBALargeIconInline(rgba: icon.rgba, width: icon.width, height: icon.height)
-            } else {
-                return KittyGraphics.encodeRGBAIconInline(rgba: icon.rgba, width: icon.width, height: icon.height)
-            }
-        } catch {
-            // Silently fail - we'll use the Nerd Font fallback
-            return nil
         }
     }
 
