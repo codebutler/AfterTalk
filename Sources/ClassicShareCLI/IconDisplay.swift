@@ -94,28 +94,15 @@ enum IconDisplay {
     /// - Parameters:
     ///   - client: The AFP client to use
     ///   - volumeID: The volume ID
-    ///   - directoryID: The directory ID containing the folder
-    ///   - folderName: Name of the folder to fetch icon from
+    ///   - folderNodeID: The folder's own directory ID (from enumerate results)
     ///   - iconTypes: Icon types to look for, in preference order
     /// - Returns: Icon data and type, or nil if no icon found
     static func fetchFolderIconData(
         client: AFPClient,
         volumeID: UInt16,
-        directoryID: UInt32,
-        folderName: String,
+        folderNodeID: UInt32,
         iconTypes: [Utilities.FourCharCode]
     ) async throws -> IconData? {
-        // First, get the folder's directory ID
-        let folderInfo = try await client.getFileDirParams(
-            volumeID: volumeID,
-            directoryID: directoryID,
-            path: folderName
-        )
-
-        guard folderInfo.isDirectory else {
-            return nil
-        }
-
         // The icon file is named "Icon" followed by carriage return (0x0D)
         let iconFileName = "Icon\r"
 
@@ -124,7 +111,7 @@ enum IconDisplay {
         do {
             forkRef = try await client.openFork(
                 volumeID: volumeID,
-                directoryID: folderInfo.nodeID,
+                directoryID: folderNodeID,
                 path: iconFileName,
                 resourceFork: true,
                 accessMode: .readOnly
@@ -144,25 +131,44 @@ enum IconDisplay {
     }
 
     /// Read icon data from an already-opened resource fork
+    ///
+    /// Optimized to read 4KB upfront to minimize round trips. Most icon resource forks
+    /// fit within 4KB (header + map + icon data). Falls back to additional reads only
+    /// if needed.
     private static func readIconFromFork(
         client: AFPClient,
         forkRef: UInt16,
         iconTypes: [Utilities.FourCharCode]
     ) async throws -> IconData? {
-        // Step 1: Read header (16 bytes)
-        let headerData = try await client.read(forkRefNum: forkRef, offset: 0, length: 16)
-        guard let header = ResourceFork.Header.parse(headerData) else {
+        // Read 4KB upfront - covers header, map, and icon data for most files
+        let initialReadSize: Int32 = 4096
+        let buffer = try await client.read(forkRefNum: forkRef, offset: 0, length: initialReadSize)
+
+        guard buffer.count >= 16 else { return nil }
+
+        // Parse header from buffer
+        let headerData = buffer.prefix(16)
+        guard let header = ResourceFork.Header.parse(Data(headerData)) else {
             return nil
         }
 
-        // Step 2: Read resource map
-        let mapData = try await client.read(
-            forkRefNum: forkRef,
-            offset: Int32(header.mapOffset),
-            length: Int32(header.mapLength)
-        )
+        // Check if map is within our buffer
+        let mapEnd = Int(header.mapOffset) + Int(header.mapLength)
+        let mapData: Data
+        if mapEnd <= buffer.count {
+            // Map is in buffer
+            let mapStart = Int(header.mapOffset)
+            mapData = buffer.subdata(in: mapStart..<mapEnd)
+        } else {
+            // Map extends beyond buffer - need additional read
+            mapData = try await client.read(
+                forkRefNum: forkRef,
+                offset: Int32(header.mapOffset),
+                length: Int32(header.mapLength)
+            )
+        }
 
-        // Step 3: Find icon resource locations
+        // Find icon resource locations
         let locations = ResourceFork.findResourceLocations(
             header: header,
             mapData: mapData,
@@ -183,14 +189,28 @@ enum IconDisplay {
             return nil
         }
 
-        // Step 4: Try to read each icon type until one works
+        // Try to read each icon type until one works
         for location in iconsToTry {
-            // Read icon data (length prefix + data)
-            let iconData = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(location.dataOffset),
-                length: 1104  // 4 byte length + max icon size
-            )
+            let iconStart = Int(location.dataOffset)
+            let iconReadSize = 1104  // 4 byte length + max icon size
+            let iconEnd = iconStart + iconReadSize
+
+            let iconData: Data
+            if iconEnd <= buffer.count {
+                // Icon data is in buffer
+                iconData = buffer.subdata(in: iconStart..<min(iconEnd, buffer.count))
+            } else if iconStart < buffer.count {
+                // Partial overlap - use what we have from buffer, may be enough
+                iconData = buffer.subdata(in: iconStart..<buffer.count)
+            } else {
+                // Icon data beyond buffer - need additional read
+                iconData = try await client.read(
+                    forkRefNum: forkRef,
+                    offset: Int32(location.dataOffset),
+                    length: Int32(iconReadSize)
+                )
+            }
+
             guard iconData.count >= 4 else { continue }
 
             let resourceLength = Int(iconData.readBigEndianUInt32(at: 0))
@@ -250,14 +270,14 @@ enum IconDisplay {
         // - Files with hasCustomIcon flag (custom icon in file's resource fork)
         // - Applications (APPL type - have built-in icons in resource fork)
         // - Folders with hasCustomIcon flag (custom icon in folder's Icon\r file)
-        var iconCandidates: [(index: Int, name: String, isFolder: Bool)] = []
+        var iconCandidates: [(index: Int, name: String, isFolder: Bool, nodeID: UInt32)] = []
 
         for (index, item) in items.enumerated() {
             if item.isDirectory {
                 // Folders: check for hasCustomIcon flag
                 if let finderInfo = item.finderInfo,
                    finderInfo.finderFlags.contains(.hasCustomIcon) {
-                    iconCandidates.append((index: index, name: item.name, isFolder: true))
+                    iconCandidates.append((index: index, name: item.name, isFolder: true, nodeID: item.nodeID))
                 }
             } else {
                 // Files: check for hasCustomIcon or APPL type
@@ -270,7 +290,7 @@ enum IconDisplay {
                 let isApp = finderInfo.fileType.stringValue == "APPL"
 
                 if hasCustomIcon || isApp {
-                    iconCandidates.append((index: index, name: item.name, isFolder: false))
+                    iconCandidates.append((index: index, name: item.name, isFolder: false, nodeID: item.nodeID))
                 }
             }
         }
@@ -294,11 +314,11 @@ enum IconDisplay {
                     do {
                         let iconData: IconData?
                         if candidate.isFolder {
+                            // Use nodeID directly - no need to re-lookup folder info
                             iconData = try await fetchFolderIconData(
                                 client: client,
                                 volumeID: volumeID,
-                                directoryID: directoryID,
-                                folderName: candidate.name,
+                                folderNodeID: candidate.nodeID,
                                 iconTypes: iconTypes
                             )
                         } else {
