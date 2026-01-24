@@ -52,6 +52,9 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     /// Read-only mode: when true, write operations return forbidden
     private let readOnly: Bool
 
+    /// Helper for AppleDouble operations with caching
+    private let appleDoubleHelper: AppleDoubleHelper
+
     // Semaphore state to limit concurrent AFP operations
     // Classic Mac servers are slow and can't handle multiple simultaneous requests
     private let maxConcurrentAFP: Int = 1
@@ -73,6 +76,11 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     public init(client: AFPClient, readOnly: Bool = false) {
         self.client = client
         self.readOnly = readOnly
+        self.appleDoubleHelper = AppleDoubleHelper(
+            client: client,
+            cacheTTL: 60,
+            logger: Logger(label: "com.classicshare.webdav.appledouble")
+        )
     }
 
     // MARK: - AFP Concurrency Limiting
@@ -674,127 +682,36 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         return results
     }
 
-    // MARK: - AppleDouble Support
+    // MARK: - AppleDouble Support (delegated to AppleDoubleHelper)
 
     private func readAppleDouble(volumeName: String, afpPath: String) async throws -> Data {
         let volumeID = try await ensureVolumeOpen(volumeName)
         let (dirID, filename) = try await resolvePath(afpPath, volumeName: volumeName)
 
-        // Get FinderInfo and resource fork
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-
-        // If file has no metadata, return 404 (so macOS will PUT to create it)
-        let hasFinderInfo = info.finderInfo != nil && !info.finderInfo!.data.allSatisfy { $0 == 0 }
-        let hasResourceFork = info.resourceForkLength > 0
-        if !hasFinderInfo && !hasResourceFork {
+        guard let data = try await appleDoubleHelper.readAppleDouble(
+            volumeID: volumeID,
+            directoryID: dirID,
+            filename: filename
+        ) else {
+            // File has no metadata - return 404 so macOS will PUT to create it
             logger.debug("AppleDouble read for \(afpPath): file has no metadata, returning 404")
             throw WebDAVError.notFound
         }
 
-        // Read resource fork if present
-        var resourceFork = Data()
-        if info.resourceForkLength > 0 {
-            let forkRef = try await client.openFork(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                resourceFork: true,
-                accessMode: .read
-            )
-
-            defer {
-                Task { try? await client.closeFork(forkRef) }
-            }
-
-            var offset: UInt64 = 0
-            let chunkSize = AFPConstants.readChunkSize
-            let forkSize = UInt64(info.resourceForkLength)
-
-            while offset < forkSize {
-                let remaining = forkSize - offset
-                let requestSize = min(UInt64(chunkSize), remaining)
-                let chunk = try await client.read(forkRefNum: forkRef, offset: Int32(truncatingIfNeeded: offset), length: Int32(requestSize))
-                if chunk.isEmpty { break }
-                resourceFork.append(chunk)
-                offset += UInt64(chunk.count)
-            }
-        }
-
-        // Build AppleDouble file
-        return AppleDouble.build(finderInfo: info.finderInfo?.data, resourceFork: resourceFork)
+        return data
     }
 
     private func writeAppleDouble(volumeName: String, afpPath: String, data: Data) async throws {
         let volumeID = try await ensureVolumeOpen(volumeName)
         let (dirID, filename) = try await resolvePath(afpPath, volumeName: volumeName)
 
-        // Create the file if it doesn't exist yet
-        // (macOS sends AppleDouble PUT before data fork PUT)
-        do {
-            _ = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-        } catch let error as AFPError {
-            // Only create file for "object not found" errors (-5018, -5019)
-            if case .afpError(let code, _) = error, code == -5018 || code == -5019 {
-                logger.info("Creating file \(afpPath) for AppleDouble write (file didn't exist)")
-                try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
-            } else {
-                throw error
-            }
-        }
-
-        // Parse AppleDouble
-        // Debug: log first 30 bytes to see what we're getting
-        let headerBytes = data.prefix(30)
-        logger.info("AppleDouble raw header (\(data.count) bytes total): \(headerBytes.map { String(format: "%02x", $0) }.joined(separator: " "))")
-
-        guard let parsed = AppleDouble.parse(data) else {
-            logger.warning("Invalid AppleDouble data for \(volumeName)/\(afpPath)")
-            return
-        }
-
-        logger.info("WriteAppleDouble for \(afpPath): finderInfo=\(parsed.finderInfo?.count ?? 0) bytes, resourceFork=\(parsed.resourceFork?.count ?? 0) bytes")
-
-        // Write FinderInfo if present (via SetFileDirParams)
-        // macOS AppleDouble entry 9 can contain more than just FinderInfo (all xattrs),
-        // but only the first 32 bytes are the actual FinderInfo
-        if let finderInfoData = parsed.finderInfo, finderInfoData.count >= 32 {
-            let first32 = finderInfoData.prefix(32)
-            logger.info("FinderInfo hex: \(first32.map { String(format: "%02x", $0) }.joined(separator: " "))")
-            let finderInfo = FinderInfo(data: Data(first32))
-            try await client.setFileDirParams(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                finderInfo: finderInfo
-            )
-            logger.debug("Set FinderInfo for \(volumeName)/\(afpPath): type=\(finderInfo.fileType), creator=\(finderInfo.creator)")
-        }
-
-        // Write resource fork if present
-        if let resourceFork = parsed.resourceFork, !resourceFork.isEmpty {
-            let forkRef = try await client.openFork(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                resourceFork: true,
-                accessMode: .write
-            )
-
-            // Write in small chunks for Classic Mac compatibility
-            var offset: UInt64 = 0
-            let chunkSize = AFPConstants.writeChunkSize
-
-            while offset < resourceFork.count {
-                let end = min(Int(offset) + chunkSize, resourceFork.count)
-                let chunk = resourceFork[Int(offset)..<end]
-                _ = try await client.write(forkRefNum: forkRef, offset: Int32(truncatingIfNeeded: offset), data: Data(chunk))
-                offset = UInt64(end)
-            }
-
-            // Flush and close
-            try? await client.flushFork(forkRef)
-            try? await client.closeFork(forkRef)
-        }
+        try await appleDoubleHelper.writeAppleDouble(
+            volumeID: volumeID,
+            directoryID: dirID,
+            filename: filename,
+            data: data,
+            createIfMissing: true
+        )
     }
 
     // MARK: - Apple Extended Attributes
