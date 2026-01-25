@@ -479,11 +479,16 @@ public actor AFPClient {
 
             do {
                 let response = try await transport.sendAFPCommand(cmd)
-                let items = try parseEnumerateResponse(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
+                var items = try parseEnumerateResponse(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
 
                 // No more items - we're done
                 if items.isEmpty {
                     break
+                }
+
+                // Set the parent directory ID for each item (parseEnumerateResponse doesn't know this)
+                for i in items.indices {
+                    items[i].parentDirectoryID = directoryID
                 }
 
                 allItems.append(contentsOf: items)
@@ -494,6 +499,14 @@ public actor AFPClient {
                 // objectNotFound means we've enumerated past the end - that's OK
                 if case .afpError(let code, _) = error,
                    code == AFPResultCode.objectNotFound.rawValue {
+                    logger.debug("enumerate: objectNotFound at index \(currentIndex), done")
+                    break
+                }
+                // Any other AFP error should be thrown... unless we already have items
+                // Some servers return -5018 (tooManyFilesOpen) instead of objectNotFound
+                // for end-of-list, so treat any error as end-of-list if we have items
+                if !allItems.isEmpty {
+                    logger.debug("enumerate: got error \(error) at index \(currentIndex) but have \(allItems.count) items, treating as done")
                     break
                 }
                 throw error

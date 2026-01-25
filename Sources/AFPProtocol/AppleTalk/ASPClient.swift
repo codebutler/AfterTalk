@@ -93,7 +93,8 @@ public actor ASPClient {
 
         let seq = nextSequence()
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
-        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
+        let afpCmdCode = commandBlock.first ?? 0
+        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(String(format: "%02X", afpCmdCode))")
         logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPConstants.functionCommand), sess=\(sessionID), seq=\(seq))")
         logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))\(commandBlock.count > 20 ? "..." : "")")
 
