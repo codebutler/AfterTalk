@@ -11,7 +11,7 @@ struct Cat: AsyncParsableCommand {
     @Argument(help: "File to display") var path: String
 
     func run() async throws {
-        let result = try await REPLCommands.state.downloadFile(path)
+        let result = try await REPLCommands.state.downloadFile(AFPPath(path))
 
         // Print file contents as text
         if let text = String(data: result.data, encoding: .utf8) {

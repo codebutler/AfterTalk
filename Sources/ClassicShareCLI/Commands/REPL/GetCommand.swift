@@ -44,26 +44,26 @@ struct Get: AsyncParsableCommand {
     func run() async throws {
         let state = REPLCommands.state
 
-        // Strip trailing slash (added by tab completion for directories)
-        let cleanPath = remotePath.hasSuffix("/") ? String(remotePath.dropLast()) : remotePath
+        // Normalize path (strips trailing slashes, etc.)
+        let afpPath = AFPPath(remotePath)
 
-        // Convert Mac filename to local: replace / with : (macOS swaps these)
-        let localName = cleanPath.replacingOccurrences(of: "/", with: ":")
+        // Convert Mac filename to local filesystem name
+        let localName = afpPath.localName
         let targetPath = localPath ?? localName
 
         // Check if it's a directory
-        let info = try await state.getFileInfo(cleanPath)
+        let info = try await state.getFileInfo(afpPath)
 
         if info.isDirectory {
-            try await getDirectoryWithScan(state: state, remotePath: cleanPath, localPath: targetPath)
+            try await getDirectoryWithScan(state: state, remotePath: afpPath, localPath: targetPath)
         } else {
-            try await getSingleFile(state: state, remotePath: cleanPath, localPath: targetPath)
+            try await getSingleFile(state: state, remotePath: afpPath, localPath: targetPath)
         }
     }
 
     /// Download a single file (not part of a directory scan)
-    private func getSingleFile(state: CLIState, remotePath: String, localPath: String) async throws {
-        let fileName = (remotePath as NSString).lastPathComponent
+    private func getSingleFile(state: CLIState, remotePath: AFPPath, localPath: String) async throws {
+        let fileName = remotePath.filename
 
         // Check if we should show progress (interactive mode + large file)
         let sizes = try await state.getFileSizes(remotePath)
@@ -87,7 +87,7 @@ struct Get: AsyncParsableCommand {
             if isInteractive {
                 TerminalProgress.showFileStart(name: fileName)
             } else {
-                print("Downloading: \(remotePath)")
+                print("Downloading: \(remotePath.string)")
             }
             result = try await state.downloadFile(remotePath)
         }
@@ -115,8 +115,8 @@ struct Get: AsyncParsableCommand {
     }
 
     /// Download a directory using scan-then-download approach
-    private func getDirectoryWithScan(state: CLIState, remotePath: String, localPath: String) async throws {
-        let dirName = (remotePath as NSString).lastPathComponent
+    private func getDirectoryWithScan(state: CLIState, remotePath: AFPPath, localPath: String) async throws {
+        let dirName = remotePath.filename
         let startTime = Date()
         let isInteractive = isatty(STDOUT_FILENO) != 0
 
@@ -206,7 +206,7 @@ struct Get: AsyncParsableCommand {
             if file.dirPath != currentDirPath {
                 // Go back to root first (ignore errors - best effort)
                 for _ in currentDirPath {
-                    try? await state.changeDirectory("..")
+                    try? await state.changeDirectory(AFPPath(".."))
                 }
                 currentDirPath = []
 
@@ -214,12 +214,12 @@ struct Get: AsyncParsableCommand {
                 var navigationFailed = false
                 for component in file.dirPath {
                     do {
-                        try await state.changeDirectory(component)
+                        try await state.changeDirectory(AFPPath(component))
                         currentDirPath.append(component)
                     } catch {
                         // Navigation failed - go back to root and skip this directory tree
                         for _ in currentDirPath {
-                            try? await state.changeDirectory("..")
+                            try? await state.changeDirectory(AFPPath(".."))
                         }
                         currentDirPath = []
 
@@ -261,7 +261,7 @@ struct Get: AsyncParsableCommand {
                 let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
 
                 if isInteractive && file.totalSize >= TerminalProgress.progressBarThreshold {
-                    result = try await state.downloadFileWithProgress(file.fileName) { current, _, isResourceFork in
+                    result = try await state.downloadFileWithProgress(AFPPath(file.fileName)) { current, _, isResourceFork in
                         let combinedCurrent = isResourceFork ? file.dataSize + current : current
 
                         // Update display with overall speed
@@ -275,7 +275,7 @@ struct Get: AsyncParsableCommand {
                         )
                     }
                 } else {
-                    result = try await state.downloadFile(file.fileName)
+                    result = try await state.downloadFile(AFPPath(file.fileName))
                 }
 
                 // Write file
@@ -320,9 +320,9 @@ struct Get: AsyncParsableCommand {
 
         // Navigate back to original directory
         for _ in currentDirPath {
-            try? await state.changeDirectory("..")
+            try? await state.changeDirectory(AFPPath(".."))
         }
-        try? await state.changeDirectory("..")
+        try? await state.changeDirectory(AFPPath(".."))
 
         // Show summary
         let duration = Date().timeIntervalSince(startTime)
@@ -347,7 +347,7 @@ struct Get: AsyncParsableCommand {
     /// Recursively scan a directory tree to build file list
     private func scanDirectory(
         state: CLIState,
-        remotePath: String,
+        remotePath: AFPPath,
         localPath: String,
         currentDirPath: [String],
         scan: inout DirectoryScan,
@@ -364,14 +364,14 @@ struct Get: AsyncParsableCommand {
             let result = try await state.listDirectory()
 
             for item in result.items {
-                let localItemName = item.name.replacingOccurrences(of: "/", with: ":")
+                let localItemName = AFPPath(item.name).localName
                 let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
 
                 if item.isDirectory {
                     do {
                         try await scanDirectory(
                             state: state,
-                            remotePath: item.name,
+                            remotePath: AFPPath(item.name),
                             localPath: localItemPath,
                             currentDirPath: currentDirPath + [item.name],
                             scan: &scan,
@@ -397,10 +397,10 @@ struct Get: AsyncParsableCommand {
             }
 
             // Navigate back up after successful scan
-            try await state.changeDirectory("..")
+            try await state.changeDirectory(AFPPath(".."))
         } catch {
             // Ensure we navigate back up even on error
-            try? await state.changeDirectory("..")
+            try? await state.changeDirectory(AFPPath(".."))
             throw error
         }
     }

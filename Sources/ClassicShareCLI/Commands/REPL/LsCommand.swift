@@ -17,13 +17,15 @@ struct Ls: AsyncParsableCommand {
 
     func run() async throws {
         let state = REPLCommands.state
-        let result = try await state.listDirectory(path: path)
+        let result = try await state.listDirectory(path: path.map { AFPPath($0) })
         let items = result.items
         let listingDirectoryID = result.directoryID  // The directory we're actually listing
+        let isSingleFile = result.isSingleFile
 
         // Filter invisible files unless showAll is set
+        // For single file queries, always show the file (user explicitly asked for it)
         let visibleItems: [AFPFileInfo]
-        if all {
+        if all || isSingleFile {
             visibleItems = items
         } else {
             visibleItems = items.filter { item in
@@ -201,14 +203,16 @@ struct Ls: AsyncParsableCommand {
             )
         }
 
-        // Print header with dynamic size column width
+        // Print header with dynamic size column width (skip for single file)
         // Icon column (before Name): small = 3 chars (2 icon + 1 space), large = 5 chars (4 icon + 1 space)
         let iconColWidth = useLargeIcons ? 5 : 3
-        let iconHeader = String(repeating: " ", count: iconColWidth)
-        let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
-        let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
-        print("Type     Creator  \(sizeHeader)  Created           Modified          \(iconHeader)Name")
-        print("----     -------  \(sizeDashes)  -------           --------          \(iconHeader)----")
+        if !isSingleFile {
+            let iconHeader = String(repeating: " ", count: iconColWidth)
+            let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
+            let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
+            print("Type     Creator  \(sizeHeader)  Created           Modified          \(iconHeader)Name")
+            print("----     -------  \(sizeDashes)  -------           --------          \(iconHeader)----")
+        }
 
         // Second pass: print items
         for item in formattedItems {

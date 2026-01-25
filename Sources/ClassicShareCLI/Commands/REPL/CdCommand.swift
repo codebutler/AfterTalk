@@ -10,6 +10,6 @@ struct Cd: AsyncParsableCommand {
     @Argument(help: "Directory path") var path: String
 
     func run() async throws {
-        try await REPLCommands.state.changeDirectory(path)
+        try await REPLCommands.state.changeDirectory(AFPPath(path))
     }
 }

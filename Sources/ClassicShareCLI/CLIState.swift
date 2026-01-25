@@ -127,19 +127,20 @@ final class CLIState: @unchecked Sendable {
 
     // MARK: - Navigation
 
-    func changeDirectory(_ path: String) async throws {
+    func changeDirectory(_ path: AFPPath) async throws {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        if path == "/" {
+        // Handle special cases
+        if path.string == "/" || path.isEmpty {
             // Go to volume root
             _currentDirectoryID = 2
             pathComponents = []
             return
         }
 
-        if path == ".." {
+        if path.string == ".." {
             // Go up one level
             if pathComponents.isEmpty {
                 return  // Already at root
@@ -166,26 +167,12 @@ final class CLIState: @unchecked Sendable {
             return
         }
 
-        // Split path into components
-        let components: [String]
-        var startDirID: UInt32
-        var startComponents: [String]
+        // Use AFPPath's components (already normalized)
+        let components = path.components
 
-        if path.hasPrefix("/") {
-            // Absolute path (relative to volume root)
-            components = path.dropFirst().split(separator: "/").map(String.init)
-            startDirID = 2
-            startComponents = []
-        } else {
-            // Relative path
-            components = path.split(separator: "/").map(String.init)
-            startDirID = currentDirectoryID
-            startComponents = pathComponents
-        }
-
-        // Navigate one component at a time
-        var dirID = startDirID
-        var builtComponents = startComponents
+        // Navigate one component at a time from current directory
+        var dirID = currentDirectoryID
+        var builtComponents = pathComponents
 
         for component in components {
             let info = try await _client.getFileDirParams(
@@ -212,24 +199,33 @@ final class CLIState: @unchecked Sendable {
     struct ListDirectoryResult {
         let items: [AFPFileInfo]
         let directoryID: UInt32  // The directory ID that was actually enumerated
+        let isSingleFile: Bool   // True if this is info about a single file (not a directory listing)
+
+        init(items: [AFPFileInfo], directoryID: UInt32, isSingleFile: Bool = false) {
+            self.items = items
+            self.directoryID = directoryID
+            self.isSingleFile = isSingleFile
+        }
     }
 
-    func listDirectory(path: String? = nil) async throws -> ListDirectoryResult {
+    func listDirectory(path: AFPPath? = nil) async throws -> ListDirectoryResult {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
         let dirID: UInt32
-        if let path = path {
+        if let path = path, !path.isEmpty {
             let info = try await _client.getFileDirParams(
                 volumeID: volID,
                 directoryID: currentDirectoryID,
-                path: path
+                path: path.string
             )
-            guard info.isDirectory else {
-                throw CLIError.notADirectory(path)
+            if info.isDirectory {
+                dirID = info.nodeID
+            } else {
+                // Path is a file - return just that file's info (like Unix ls)
+                return ListDirectoryResult(items: [info], directoryID: currentDirectoryID, isSingleFile: true)
             }
-            dirID = info.nodeID
         } else {
             dirID = currentDirectoryID
         }
@@ -245,12 +241,12 @@ final class CLIState: @unchecked Sendable {
             cacheDirectoryID = dirID
         }
 
-        return ListDirectoryResult(items: contents, directoryID: dirID)
+        return ListDirectoryResult(items: contents, directoryID: dirID, isSingleFile: false)
     }
 
     // MARK: - File Info
 
-    func getFileInfo(_ path: String) async throws -> AFPFileInfo {
+    func getFileInfo(_ path: AFPPath) async throws -> AFPFileInfo {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -258,13 +254,13 @@ final class CLIState: @unchecked Sendable {
         return try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: path
+            path: path.string
         )
     }
 
     // MARK: - File Transfer
 
-    func downloadFile(_ remotePath: String) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
+    func downloadFile(_ path: AFPPath) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -273,17 +269,17 @@ final class CLIState: @unchecked Sendable {
         let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: remotePath
+            path: path.string
         )
 
         guard !fileInfo.isDirectory else {
-            throw CLIError.isADirectory(remotePath)
+            throw CLIError.isADirectory(path.string)
         }
 
         // Download data fork
         let data = try await downloadFork(
             volumeID: volID,
-            path: remotePath,
+            path: path.string,
             resourceFork: false,
             size: Int32(fileInfo.dataForkLength)
         )
@@ -291,7 +287,7 @@ final class CLIState: @unchecked Sendable {
         // Download resource fork
         let rsrc = try await downloadFork(
             volumeID: volID,
-            path: remotePath,
+            path: path.string,
             resourceFork: true,
             size: Int32(fileInfo.resourceForkLength)
         )
@@ -304,7 +300,7 @@ final class CLIState: @unchecked Sendable {
 
     /// Download file with progress reporting
     func downloadFileWithProgress(
-        _ remotePath: String,
+        _ path: AFPPath,
         progress: @escaping DownloadProgressCallback
     ) async throws -> (data: Data, resourceFork: Data, finderInfo: FinderInfo?) {
         guard let volID = _volumeID else {
@@ -315,17 +311,17 @@ final class CLIState: @unchecked Sendable {
         let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: remotePath
+            path: path.string
         )
 
         guard !fileInfo.isDirectory else {
-            throw CLIError.isADirectory(remotePath)
+            throw CLIError.isADirectory(path.string)
         }
 
         // Download data fork with progress
         let data = try await downloadForkWithProgress(
             volumeID: volID,
-            path: remotePath,
+            path: path.string,
             resourceFork: false,
             size: Int32(fileInfo.dataForkLength),
             progress: { current, total in
@@ -336,7 +332,7 @@ final class CLIState: @unchecked Sendable {
         // Download resource fork with progress
         let rsrc = try await downloadForkWithProgress(
             volumeID: volID,
-            path: remotePath,
+            path: path.string,
             resourceFork: true,
             size: Int32(fileInfo.resourceForkLength),
             progress: { current, total in
@@ -348,7 +344,7 @@ final class CLIState: @unchecked Sendable {
     }
 
     /// Get file info without downloading (for checking size before download)
-    func getFileSizes(_ remotePath: String) async throws -> (dataFork: Int64, resourceFork: Int64) {
+    func getFileSizes(_ path: AFPPath) async throws -> (dataFork: Int64, resourceFork: Int64) {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -356,14 +352,14 @@ final class CLIState: @unchecked Sendable {
         let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: remotePath
+            path: path.string
         )
 
         return (dataFork: fileInfo.dataForkLength, resourceFork: fileInfo.resourceForkLength)
     }
 
     /// Download only the resource fork of a file
-    func downloadResourceFork(_ remotePath: String) async throws -> Data {
+    func downloadResourceFork(_ path: AFPPath) async throws -> Data {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -372,11 +368,11 @@ final class CLIState: @unchecked Sendable {
         let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: remotePath
+            path: path.string
         )
 
         guard !fileInfo.isDirectory else {
-            throw CLIError.isADirectory(remotePath)
+            throw CLIError.isADirectory(path.string)
         }
 
         guard fileInfo.resourceForkLength > 0 else {
@@ -386,7 +382,7 @@ final class CLIState: @unchecked Sendable {
         // Download resource fork only
         return try await downloadFork(
             volumeID: volID,
-            path: remotePath,
+            path: path.string,
             resourceFork: true,
             size: Int32(fileInfo.resourceForkLength)
         )
@@ -406,7 +402,7 @@ final class CLIState: @unchecked Sendable {
         var navigatedCount = 0
         if !dirComponents.isEmpty {
             for component in dirComponents {
-                try await changeDirectory(component)
+                try await changeDirectory(AFPPath(component))
                 navigatedCount += 1
             }
         }
@@ -414,7 +410,7 @@ final class CLIState: @unchecked Sendable {
         // Helper to navigate back
         func navigateBack() async {
             for _ in 0..<navigatedCount {
-                try? await changeDirectory("..")
+                try? await changeDirectory(AFPPath(".."))
             }
         }
 
@@ -485,7 +481,7 @@ final class CLIState: @unchecked Sendable {
         var navigatedCount = 0
         if !dirComponents.isEmpty {
             for component in dirComponents {
-                try await changeDirectory(component)
+                try await changeDirectory(AFPPath(component))
                 navigatedCount += 1
             }
         }
@@ -493,7 +489,7 @@ final class CLIState: @unchecked Sendable {
         // Helper to navigate back
         func navigateBack() async {
             for _ in 0..<navigatedCount {
-                try? await changeDirectory("..")
+                try? await changeDirectory(AFPPath(".."))
             }
         }
 
@@ -805,7 +801,7 @@ final class CLIState: @unchecked Sendable {
         try await _client.flushFork(forkRef)
     }
 
-    func deleteFile(_ path: String) async throws {
+    func deleteFile(_ path: AFPPath) async throws {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -813,11 +809,11 @@ final class CLIState: @unchecked Sendable {
         try await _client.delete(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: path
+            path: path.string
         )
     }
 
-    func createDirectory(_ name: String) async throws {
+    func createDirectory(_ name: AFPPath) async throws {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -825,11 +821,11 @@ final class CLIState: @unchecked Sendable {
         _ = try await _client.createDirectory(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            name: name
+            name: name.string
         )
     }
 
-    func renameFile(_ oldName: String, to newName: String) async throws {
+    func renameFile(_ oldName: AFPPath, to newName: AFPPath) async throws {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -837,12 +833,12 @@ final class CLIState: @unchecked Sendable {
         try await _client.rename(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            oldPath: oldName,
-            newName: newName
+            oldPath: oldName.string,
+            newName: newName.string
         )
     }
 
-    func setFileType(_ path: String, type: String, creator: String) async throws {
+    func setFileType(_ path: AFPPath, type: String, creator: String) async throws {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -854,13 +850,13 @@ final class CLIState: @unchecked Sendable {
         try await _client.setFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: path,
+            path: path.string,
             finderInfo: info
         )
     }
 
     /// Read just the beginning of a remote file (for type detection)
-    func readFileHead(_ remotePath: String, length: Int) async throws -> Data {
+    func readFileHead(_ path: AFPPath, length: Int) async throws -> Data {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -869,18 +865,18 @@ final class CLIState: @unchecked Sendable {
         let fileInfo = try await _client.getFileDirParams(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: remotePath
+            path: path.string
         )
 
         guard !fileInfo.isDirectory else {
-            throw CLIError.isADirectory(remotePath)
+            throw CLIError.isADirectory(path.string)
         }
 
         // Open the data fork
         let forkRef = try await _client.openFork(
             volumeID: volID,
             directoryID: currentDirectoryID,
-            path: remotePath,
+            path: path.string,
             resourceFork: false,
             accessMode: .readOnly
         )

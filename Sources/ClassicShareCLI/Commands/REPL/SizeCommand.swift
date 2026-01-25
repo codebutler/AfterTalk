@@ -21,11 +21,11 @@ struct Size: AsyncParsableCommand {
     func run() async throws {
         let state = REPLCommands.state
 
-        // Strip trailing slash (added by tab completion for directories)
-        let cleanPath = path.hasSuffix("/") ? String(path.dropLast()) : path
+        // Normalize path (strips trailing slashes, etc.)
+        let afpPath = AFPPath(path)
 
         // Handle "." as current directory
-        if cleanPath == "." {
+        if afpPath.isEmpty || afpPath.string == "." {
             // Calculate size of current directory
             let displayPath = state.currentPath.isEmpty ? "/" : state.currentPath
             print("Calculating size of \(displayPath)...")
@@ -36,7 +36,7 @@ struct Size: AsyncParsableCommand {
             for item in result.items {
                 if item.isDirectory {
                     do {
-                        try await calculateDirectorySize(state: state, path: item.name, stats: &stats)
+                        try await calculateDirectorySize(state: state, path: AFPPath(item.name), stats: &stats)
                     } catch {
                         print("  (skipped: \(item.name))")
                     }
@@ -51,14 +51,14 @@ struct Size: AsyncParsableCommand {
             return
         }
 
-        let info = try await state.getFileInfo(cleanPath)
+        let info = try await state.getFileInfo(afpPath)
 
         if info.isDirectory {
             // Recursive directory size
-            print("Calculating size of \(cleanPath)/...")
+            print("Calculating size of \(afpPath.string)/...")
 
             var stats = SizeStats()
-            try await calculateDirectorySize(state: state, path: cleanPath, stats: &stats)
+            try await calculateDirectorySize(state: state, path: afpPath, stats: &stats)
 
             printStats(stats)
         } else {
@@ -87,7 +87,7 @@ struct Size: AsyncParsableCommand {
 
     private func calculateDirectorySize(
         state: CLIState,
-        path: String,
+        path: AFPPath,
         stats: inout SizeStats
     ) async throws {
         // Navigate into directory
@@ -102,7 +102,7 @@ struct Size: AsyncParsableCommand {
                     do {
                         try await calculateDirectorySize(
                             state: state,
-                            path: item.name,
+                            path: AFPPath(item.name),
                             stats: &stats
                         )
                     } catch {
@@ -117,10 +117,10 @@ struct Size: AsyncParsableCommand {
             }
 
             // Navigate back up
-            try await state.changeDirectory("..")
+            try await state.changeDirectory(AFPPath(".."))
         } catch {
             // Ensure we navigate back up even on error
-            try? await state.changeDirectory("..")
+            try? await state.changeDirectory(AFPPath(".."))
             throw error
         }
     }

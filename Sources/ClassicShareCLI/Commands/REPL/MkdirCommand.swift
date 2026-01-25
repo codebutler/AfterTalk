@@ -10,7 +10,7 @@ struct Mkdir: AsyncParsableCommand {
     @Argument(help: "Directory name") var name: String
 
     func run() async throws {
-        try await REPLCommands.state.createDirectory(name)
+        try await REPLCommands.state.createDirectory(AFPPath(name))
         print("Created: \(name)")
     }
 }

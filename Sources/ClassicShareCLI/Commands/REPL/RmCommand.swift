@@ -10,7 +10,7 @@ struct Rm: AsyncParsableCommand {
     @Argument(help: "File to delete") var path: String
 
     func run() async throws {
-        try await REPLCommands.state.deleteFile(path)
+        try await REPLCommands.state.deleteFile(AFPPath(path))
         print("Deleted: \(path)")
     }
 }

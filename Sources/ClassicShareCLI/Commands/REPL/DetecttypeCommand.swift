@@ -11,7 +11,8 @@ struct Detecttype: AsyncParsableCommand {
     @Flag(name: [.short, .long], help: "Apply detected type to file") var apply = false
 
     func run() async throws {
-        let data = try await REPLCommands.state.readFileHead(path, length: 1024)
+        let afpPath = AFPPath(path)
+        let data = try await REPLCommands.state.readFileHead(afpPath, length: 1024)
 
         guard let result = FileTypeDetector.detect(data: data, filename: path) else {
             print("Unknown file type (no signature match)")
@@ -21,7 +22,7 @@ struct Detecttype: AsyncParsableCommand {
         print("Detected: \(result.displayString)")
 
         if apply {
-            try await REPLCommands.state.setFileType(path, type: result.type, creator: result.creator)
+            try await REPLCommands.state.setFileType(afpPath, type: result.type, creator: result.creator)
             print("Applied to: \(path)")
         }
     }

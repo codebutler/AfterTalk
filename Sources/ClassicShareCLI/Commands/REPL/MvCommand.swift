@@ -11,7 +11,7 @@ struct Mv: AsyncParsableCommand {
     @Argument(help: "New name") var newName: String
 
     func run() async throws {
-        try await REPLCommands.state.renameFile(oldName, to: newName)
+        try await REPLCommands.state.renameFile(AFPPath(oldName), to: AFPPath(newName))
         print("Renamed: \(oldName) -> \(newName)")
     }
 }

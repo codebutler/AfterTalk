@@ -12,7 +12,7 @@ struct Settype: AsyncParsableCommand {
     @Argument(help: "Creator code (4 chars)") var creator: String
 
     func run() async throws {
-        try await REPLCommands.state.setFileType(path, type: type, creator: creator)
+        try await REPLCommands.state.setFileType(AFPPath(path), type: type, creator: creator)
         print("Set type/creator: \(path) -> \(type)/\(creator)")
     }
 }
