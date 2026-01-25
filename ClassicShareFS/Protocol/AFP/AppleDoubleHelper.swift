@@ -356,7 +356,7 @@ public actor AppleDoubleHelper {
 
     // MARK: - Resource Fork Operations
 
-    /// Read a resource fork in chunks
+    /// Read a resource fork
     /// - Parameters:
     ///   - volumeID: AFP volume ID
     ///   - directoryID: AFP directory ID
@@ -382,28 +382,12 @@ public actor AppleDoubleHelper {
             }
         }
 
-        var data = Data()
-        var offset: Int32 = 0
-        let chunkSize = Int32(AFPConstants.readChunkSize)
-
-        while offset < Int32(expectedLength) {
-            let remaining = Int32(expectedLength) - offset
-            let readSize = min(chunkSize, remaining)
-
-            let chunk = try await client.read(
-                forkRefNum: forkRefNum,
-                offset: offset,
-                length: readSize
-            )
-
-            if chunk.isEmpty {
-                logger.warning("Resource fork read returned empty at offset \(offset)")
-                break
-            }
-
-            data.append(chunk)
-            offset += Int32(chunk.count)
-        }
+        // AFPClient.read handles chunking internally for ATP transport limits
+        let data = try await client.read(
+            forkRefNum: forkRefNum,
+            offset: 0,
+            length: Int32(expectedLength)
+        )
 
         logger.debug("Read resource fork: \(data.count) bytes (expected \(expectedLength))")
         return data

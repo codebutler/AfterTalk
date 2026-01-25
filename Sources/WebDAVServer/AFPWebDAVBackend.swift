@@ -239,21 +239,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             accessMode: .read
         )
 
-        // Read in chunks
-        var data = Data()
-        var offset: UInt64 = 0
-        let chunkSize = AFPConstants.readChunkSize
-        let fileSize = UInt64(info.dataForkLength)
-
-        while offset < fileSize {
-            let remaining = fileSize - offset
-            let requestSize = min(UInt64(chunkSize), remaining)
-            let chunk = try await client.read(forkRefNum: forkRef, offset: Int32(truncatingIfNeeded: offset), length: Int32(requestSize))
-            if chunk.isEmpty { break }
-            data.append(chunk)
-            offset += UInt64(chunk.count)
-        }
-
+        // Read entire file (AFPClient.read handles chunking internally)
+        let data = try await client.read(forkRefNum: forkRef, offset: 0, length: Int32(info.dataForkLength))
         try? await client.closeFork(forkRef)
         return data
     }
@@ -304,21 +291,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
             accessMode: .read
         )
 
-        // Read only the requested range in chunks
-        var data = Data()
-        data.reserveCapacity(bytesToRead)
-        var offset = start
-        let chunkSize = AFPConstants.readChunkSize
-
-        while offset <= actualEnd {
-            let remaining = actualEnd - offset + 1
-            let requestSize = min(chunkSize, remaining)
-            let chunk = try await client.read(forkRefNum: forkRef, offset: Int32(offset), length: Int32(requestSize))
-            if chunk.isEmpty { break }
-            data.append(chunk)
-            offset += chunk.count
-        }
-
+        // Read the requested range (AFPClient.read handles chunking internally)
+        let data = try await client.read(forkRefNum: forkRef, offset: Int32(start), length: Int32(bytesToRead))
         try? await client.closeFork(forkRef)
         return data
     }
@@ -683,20 +657,8 @@ public actor AFPWebDAVBackend: WebDAVBackend {
                 accessMode: .read
             )
 
-            var resourceFork = Data()
-            var offset: UInt64 = 0
-            let chunkSize = AFPConstants.readChunkSize
-            let forkSize = UInt64(info.resourceForkLength)
-
-            while offset < forkSize {
-                let remaining = forkSize - offset
-                let requestSize = min(UInt64(chunkSize), remaining)
-                let chunk = try await client.read(forkRefNum: forkRef, offset: Int32(truncatingIfNeeded: offset), length: Int32(requestSize))
-                if chunk.isEmpty { break }
-                resourceFork.append(chunk)
-                offset += UInt64(chunk.count)
-            }
-
+            // Read entire resource fork (AFPClient.read handles chunking internally)
+            let resourceFork = try await client.read(forkRefNum: forkRef, offset: 0, length: Int32(info.resourceForkLength))
             try? await client.closeFork(forkRef)
             return resourceFork
 

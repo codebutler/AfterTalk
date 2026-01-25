@@ -593,33 +593,12 @@ public actor AFPBackend: SMBBackend {
             openForkCache[normalizedPath] = cached
         }
 
-        // Read in chunks if needed (AFP has packet size limits)
-        var data = Data()
-        var currentOffset = offset
-        var remaining = length
-        let chunkSize = AFPConstants.readChunkSize
-
-        while remaining > 0 {
-            let requestSize = min(UInt32(chunkSize), remaining)
-            let chunk = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(truncatingIfNeeded: currentOffset),
-                length: Int32(requestSize)
-            )
-
-            if chunk.isEmpty {
-                break  // EOF
-            }
-
-            data.append(chunk)
-            currentOffset += UInt64(chunk.count)
-            remaining -= UInt32(chunk.count)
-
-            // Don't break on chunk.count < requestSize - ATP limits response to ~4608 bytes
-            // Keep reading until we get empty chunk (EOF) or remaining reaches 0
-        }
-
-        return data
+        // Read data (AFPClient.read handles chunking internally for ATP transport limits)
+        return try await client.read(
+            forkRefNum: forkRef,
+            offset: Int32(truncatingIfNeeded: offset),
+            length: Int32(length)
+        )
     }
 
     public func write(
@@ -1340,30 +1319,12 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        // Read resource fork
-        var data = Data()
-        var currentOffset = offset
-        var remaining = length
-        let chunkSize = AFPConstants.readChunkSize
-
-        while remaining > 0 {
-            let requestSize = min(UInt32(chunkSize), remaining)
-            let chunk = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(truncatingIfNeeded: currentOffset),
-                length: Int32(requestSize)
-            )
-
-            if chunk.isEmpty { break }  // True EOF
-
-            data.append(chunk)
-            currentOffset += UInt64(chunk.count)
-            remaining -= UInt32(chunk.count)
-            // Don't break on chunk.count < requestSize - ATP limits response to ~4608 bytes
-            // Keep reading until we get empty chunk (EOF) or remaining reaches 0
-        }
-
-        return data
+        // Read resource fork (AFPClient.read handles chunking internally for ATP transport limits)
+        return try await client.read(
+            forkRefNum: forkRef,
+            offset: Int32(truncatingIfNeeded: offset),
+            length: Int32(length)
+        )
     }
 
     /// Read AFP_AfpInfo stream - synthesize 60-byte metadata from FinderInfo

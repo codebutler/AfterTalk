@@ -39,9 +39,6 @@ public enum AFPConstants {
 
     // MARK: - I/O Chunk Sizes
 
-    /// Read chunk size for file transfers (16KB - good for System 7.5+)
-    public static let readChunkSize: Int = 16384
-
     /// Write chunk size for file transfers (4KB - good balance for compatibility)
     public static let writeChunkSize: Int = 4096
 

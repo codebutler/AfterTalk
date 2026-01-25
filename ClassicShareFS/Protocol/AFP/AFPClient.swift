@@ -690,24 +690,43 @@ public actor AFPClient {
     }
 
     /// Read data from an open fork
+    /// Automatically chunks large reads that exceed transport limits (e.g., ATP's ~4600 byte limit)
     public func read(forkRefNum: UInt16, offset: Int32, length: Int32) async throws -> Data {
         guard length > 0 else { return Data() }
 
-        let cmd = AFPCommandBuilder.read(
-            forkRefNum: forkRefNum,
-            offset: offset,
-            length: length
-        )
+        var result = Data()
+        var currentOffset = offset
+        let endOffset = offset + length
 
-        do {
-            return try await transport.sendAFPCommand(cmd)
-        } catch AFPError.afpError(let code, let payload) {
-            // AFP error -5009 (afpEofError) means EOF reached but payload contains valid data
-            if code == -5009 {
-                return payload
+        while currentOffset < endOffset {
+            let remaining = endOffset - currentOffset
+            let cmd = AFPCommandBuilder.read(
+                forkRefNum: forkRefNum,
+                offset: currentOffset,
+                length: remaining
+            )
+
+            let chunk: Data
+            do {
+                chunk = try await transport.sendAFPCommand(cmd)
+            } catch AFPError.afpError(let code, let payload) {
+                // AFP error -5009 (afpEofError) means EOF reached but payload contains valid data
+                if code == -5009 {
+                    result.append(payload)
+                    break  // EOF reached, we're done
+                }
+                throw AFPError.afpError(code: code, payload: payload)
             }
-            throw AFPError.afpError(code: code, payload: payload)
+
+            if chunk.isEmpty {
+                break  // No more data
+            }
+
+            result.append(chunk)
+            currentOffset += Int32(chunk.count)
         }
+
+        return result
     }
 
     /// Write data to an open fork
