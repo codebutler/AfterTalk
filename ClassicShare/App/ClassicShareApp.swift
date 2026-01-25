@@ -14,6 +14,21 @@ struct ClassicShareApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(appState)
+                .onAppear {
+                    // Auto-start proxy for testing
+                    // TODO: Make this configurable via UI
+                    Task {
+                        do {
+                            try appState.proxyService.start(
+                                forwardingTo: "192.168.180.103",
+                                port: 548,
+                                localPort: 5548
+                            )
+                        } catch {
+                            print("Failed to start proxy: \(error)")
+                        }
+                    }
+                }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -50,8 +65,45 @@ class AppState: ObservableObject {
     /// Error message to display
     @Published var errorMessage: String?
 
+    /// AFP proxy service for FSKit extension
+    let proxyService = AFPProxyService()
+
     init() {
         loadSavedServers()
+    }
+
+    // MARK: - Proxy Management
+
+    /// Start the proxy for a server, returns the localhost mount URL
+    func startProxy(forServer server: SavedServer) throws -> URL {
+        // Stop any existing proxy
+        proxyService.stop()
+
+        // Start new proxy
+        try proxyService.start(forwardingTo: server.host, port: server.port)
+
+        // Wait briefly for port assignment
+        guard let url = proxyService.mountURL else {
+            throw ProxyError.notRunning
+        }
+
+        return url
+    }
+
+    /// Get mount URL with credentials for FSKit
+    func getMountURL(for server: SavedServer, username: String, password: String) throws -> URL {
+        let baseURL = try startProxy(forServer: server)
+
+        // Build URL with credentials
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        components.user = username
+        components.password = password
+
+        guard let url = components.url else {
+            throw ProxyError.notRunning
+        }
+
+        return url
     }
 
     // MARK: - Server Management

@@ -10,8 +10,11 @@ import Foundation
 import Logging
 import NIOCore
 import NIOPosix
+import os.log
 import Shared
 import Utilities
+
+private let dsiLog = OSLog(subsystem: "com.classicshare.dsi", category: "connection")
 
 /// Manages a DSI connection to an AFP server
 actor DSISession {
@@ -55,12 +58,13 @@ actor DSISession {
     init(host: String, port: UInt16 = 548) {
         self.host = host
         self.port = port
-        self.eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        // Use NIO's shared singleton event loop - works better in sandboxed contexts
+        self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
     }
 
     deinit {
         tickleTask?.cancel()
-        try? eventLoopGroup.syncShutdownGracefully()
+        // Don't shutdown the singleton - it's shared
     }
 
     // MARK: - Connection Lifecycle
@@ -71,6 +75,8 @@ actor DSISession {
             throw DSIError.alreadyConnected
         }
 
+        // Debug logging that works in FSKit context
+        os_log(.error, log: dsiLog, "DSI: Starting connection to %{public}@:%{public}d", self.host, self.port)
         logger.info("Connecting to \(self.host):\(self.port)")
 
         // Create receive handler that will forward packets to us
@@ -94,6 +100,17 @@ actor DSISession {
             self.channel = channel
             isConnected = true
             logger.info("TCP connection established with \(self.host)")
+        } catch let error as NIOConnectionError {
+            // Extract and log the underlying connection errors for debugging
+            os_log(.error, log: dsiLog, "DSI: NIO connection failed to %{public}@:%{public}d", self.host, self.port)
+            os_log(.error, log: dsiLog, "DSI: DNS A error: %{public}@", String(describing: error.dnsAError))
+            os_log(.error, log: dsiLog, "DSI: DNS AAAA error: %{public}@", String(describing: error.dnsAAAAError))
+            os_log(.error, log: dsiLog, "DSI: Connection errors count: %{public}d", error.connectionErrors.count)
+            for (i, failure) in error.connectionErrors.enumerated() {
+                os_log(.error, log: dsiLog, "DSI: Conn[%d] to %{public}@: %{public}@", i, String(describing: failure.target), String(describing: failure.error))
+            }
+            logger.error("NIO connection failed to \(self.host):\(self.port)")
+            throw error
         } catch {
             logger.error("Connection failed: \(error)")
             throw error

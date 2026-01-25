@@ -164,5 +164,4 @@ private extension Data {
         guard offset + 2 <= count else { return 0 }
         return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
     }
-
 }

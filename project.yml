@@ -117,7 +117,7 @@ targets:
     type: framework
     platform: macOS
     sources:
-      - path: ClassicShareFS/Protocol
+      - path: Sources/AFPProtocol
         excludes:
           - "**/.DS_Store"
     settings:
