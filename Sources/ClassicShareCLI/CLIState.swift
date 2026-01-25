@@ -953,6 +953,11 @@ final class CLIState: @unchecked Sendable {
         let contents = fetchDirectorySync(dirID)
 
         let items = contents.filter { item in
+            // Skip invisible files (like ls without -a)
+            let isInvisible = item.attributes.contains(.invisible) ||
+                (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+            if isInvisible { return false }
+
             let nameMatches = item.name.lowercased().hasPrefix(prefix.lowercased())
             if directoriesOnly {
                 return nameMatches && item.isDirectory
