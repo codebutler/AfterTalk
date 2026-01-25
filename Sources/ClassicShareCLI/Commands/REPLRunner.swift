@@ -61,30 +61,7 @@ enum REPLRunner {
     /// Execute a CLI command
     static func executeCommand(_ input: String, state: CLIState) async throws -> Bool {
         let parts = parseCommandLine(input)
-        guard let command = parts.first?.lowercased() else { return true }
-        let args = Array(parts.dropFirst())
-
-        // Handle built-in commands that don't go through ArgumentParser
-        switch command {
-        case "help", "?":
-            if let subcommand = args.first {
-                // Show help for specific command
-                do {
-                    _ = try REPLCommands.Root.parseAsRoot([subcommand, "--help"])
-                } catch {
-                    print(REPLCommands.Root.fullMessage(for: error))
-                }
-            } else {
-                print(REPLCommands.Root.helpMessage())
-            }
-            return true
-
-        case "quit", "exit":
-            return false
-
-        default:
-            break
-        }
+        guard !parts.isEmpty else { return true }
 
         // Set state for commands to access
         REPLCommands.currentState = state
@@ -97,6 +74,8 @@ enum REPLRunner {
             } else {
                 try cmd.run()
             }
+        } catch is REPLExit {
+            return false
         } catch is CleanExit {
             // Help was requested and already printed by ArgumentParser
         } catch {
@@ -110,28 +89,6 @@ enum REPLRunner {
         }
 
         return true
-    }
-
-    private static func printHelp(for commandName: String? = nil) {
-        if let commandName = commandName {
-            // Find the specific command and show its help
-            if let subcommand = REPLCommands.Root.configuration.subcommands.first(where: {
-                $0.configuration.commandName == commandName
-            }) {
-                print(subcommand.helpMessage())
-            } else {
-                print("Unknown command: \(commandName)")
-            }
-        } else {
-            // Show all commands
-            print("Commands:")
-            for subcommand in REPLCommands.Root.configuration.subcommands {
-                let name = subcommand.configuration.commandName ?? String(describing: subcommand).lowercased()
-                let abstract = subcommand.configuration.abstract
-                let padded = name.padding(toLength: 14, withPad: " ", startingAt: 0)
-                print("  \(padded) \(abstract)")
-            }
-        }
     }
 
     /// Parse command line respecting quotes
@@ -176,8 +133,10 @@ enum REPLRunner {
         let parts = parseCommandLine(buffer)
 
         if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
-            // Complete command names
-            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "size", "stat", "settype", "detecttype", "ldetecttype", "help", "quit"]
+            // Complete command names - dynamically get from ArgumentParser config
+            let commands = REPLCommands.Root.configuration.subcommands.compactMap {
+                $0.configuration.commandName
+            }
             let prefix = parts.first ?? ""
             return commands.filter { $0.hasPrefix(prefix) }
         }
@@ -211,7 +170,7 @@ enum REPLRunner {
             // Complete directories only
             completions = state.completeRemotePath(partial, directoriesOnly: true)
 
-        case "ls", "cat", "get", "rm", "mv", "settype", "size":
+        case "ls", "cat", "get", "rm", "mv", "settype", "size", "resdump", "stat":
             // Complete files and directories
             completions = state.completeRemotePath(partial, directoriesOnly: false)
 
