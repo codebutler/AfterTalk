@@ -8,10 +8,6 @@ import SwiftUI
 import AppKit
 @preconcurrency import FSKit
 
-// Work around Swift name collision between statfs struct and statfs() function
-@_silgen_name("statfs")
-private func c_statfs(_ path: UnsafePointer<CChar>, _ buf: UnsafeMutablePointer<statfs>) -> Int32
-
 @main
 struct ClassicShareApp: App {
     @StateObject private var appState = AppState()
@@ -45,7 +41,7 @@ struct ClassicShareApp: App {
                     }
                 }
         }
-        .windowStyle(.hiddenTitleBar)
+        // Window chrome is handled by PlatinumWindow (borderless window with custom title bar)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Connect to Server...") {
@@ -133,94 +129,70 @@ class AppState: ObservableObject {
 
     /// Refresh the list of mounted volumes
     func refreshMountedVolumes() {
-        let fileManager = FileManager.default
-        let volumesURL = URL(filePath: "/Volumes")
+        var newVolumes: [MountedVolume] = []
 
-        guard let contents = try? fileManager.contentsOfDirectory(
-            at: volumesURL,
-            includingPropertiesForKeys: [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsReadOnlyKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        // Use getfsstat to enumerate all mounted filesystems
+        var mountCount = getfsstat(nil, 0, MNT_NOWAIT)
+        guard mountCount > 0 else {
             mountedVolumes = []
             return
         }
 
-        var newVolumes: [MountedVolume] = []
+        var mounts = Array<Darwin.statfs>(repeating: Darwin.statfs(), count: Int(mountCount))
+        mountCount = getfsstat(&mounts, Int32(MemoryLayout<Darwin.statfs>.stride * Int(mountCount)), MNT_NOWAIT)
 
-        for volumeURL in contents {
-            // Get volume info
-            guard let resourceValues = try? volumeURL.resourceValues(forKeys: [
-                .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsReadOnlyKey
-            ]) else {
+        for var mount in mounts.prefix(Int(mountCount)) {
+            // Get mount source (e.g., "csafp://host/volume")
+            let mntFromName = withUnsafePointer(to: &mount.f_mntfromname) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
+                    String(cString: $0)
+                }
+            }
+
+            // Get mount point
+            let mountPath = withUnsafePointer(to: &mount.f_mntonname) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
+                    String(cString: $0)
+                }
+            }
+
+            // Only include csafp:// mounts (our FSKit extension)
+            guard mntFromName.hasPrefix("csafp://") else {
                 continue
             }
 
-            let volumeName = resourceValues.volumeName ?? volumeURL.lastPathComponent
+            let volumeURL = URL(filePath: mountPath)
 
-            // Check if this volume matches any saved server or was mounted via our app
-            // For now, we track all network volumes - later we can filter more specifically
-            guard isClassicShareVolume(at: volumeURL) else {
-                continue
+            // Try to get volume name from URL resource values, fall back to mount path
+            let resourceKeys: Set<URLResourceKey> = [
+                .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsReadOnlyKey
+            ]
+            let resourceValues = try? volumeURL.resourceValues(forKeys: resourceKeys)
+            let volumeName = resourceValues?.volumeName ?? volumeURL.lastPathComponent
+
+            // Parse host from csafp:// URL
+            let serverHost: String
+            if let url = URL(string: mntFromName), let host = url.host {
+                serverHost = host
+            } else {
+                serverHost = mntFromName
             }
 
             let volume = MountedVolume(
                 name: volumeName,
-                serverHost: getServerHost(for: volumeURL) ?? "Unknown",
+                serverHost: serverHost,
                 serverPort: 548,
                 mountPoint: volumeURL,
-                isReadOnly: resourceValues.volumeIsReadOnly ?? false,
+                isReadOnly: resourceValues?.volumeIsReadOnly ?? false,
                 hasPassword: false,
-                totalBytes: UInt64(resourceValues.volumeTotalCapacity ?? 0),
-                freeBytes: UInt64(resourceValues.volumeAvailableCapacity ?? 0),
+                totalBytes: UInt64(resourceValues?.volumeTotalCapacity ?? 0),
+                freeBytes: UInt64(resourceValues?.volumeAvailableCapacity ?? 0),
                 mountedAt: Date()
             )
             newVolumes.append(volume)
         }
 
         mountedVolumes = newVolumes
-    }
-
-    /// Check if a volume was mounted via ClassicShare (FSKit with csafp://)
-    private func isClassicShareVolume(at url: URL) -> Bool {
-        // Check mount info to see if it's a csafp:// mount
-        // FSKit mounts show up with specific mount types
-        var stat = statfs()
-        guard c_statfs(url.path, &stat) == 0 else {
-            return false
-        }
-
-        let fsTypeName = withUnsafePointer(to: stat.f_fstypename) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) {
-                String(cString: $0)
-            }
-        }
-
-        // FSKit extensions show up as "fskit" filesystem type
-        // Also check for "afpfs" for native AFP mounts we might want to show
-        return fsTypeName == "fskit" || fsTypeName == "afpfs"
-    }
-
-    /// Extract server host from mount info if available
-    private func getServerHost(for volumeURL: URL) -> String? {
-        var stat = statfs()
-        guard c_statfs(volumeURL.path, &stat) == 0 else {
-            return nil
-        }
-
-        // f_mntfromname contains the source (e.g., "csafp://host/volume")
-        let mntFromName = withUnsafePointer(to: stat.f_mntfromname) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
-                String(cString: $0)
-            }
-        }
-
-        // Parse host from URL if it's a csafp:// URL
-        if let url = URL(string: mntFromName), let host = url.host {
-            return host
-        }
-
-        // Return raw mount source if not a URL
-        return mntFromName.isEmpty ? nil : mntFromName
     }
 
     // MARK: - Proxy Management
