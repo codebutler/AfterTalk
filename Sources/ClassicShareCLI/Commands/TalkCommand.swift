@@ -45,26 +45,133 @@ struct TalkCommand: AsyncParsableCommand {
         @Option(name: .long, help: "NBP object name filter (default: '=')")
         var name: String = "="
 
+        @Flag(name: .long, help: "Continuously watch for servers appearing/disappearing")
+        var watch: Bool = false
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
             let iface = parent.resolveInterface()
-            let servers = try await AppleTalkDiscovery.listServers(
-                interface: iface,
-                objectName: name == "=" ? nil : name,
-                zone: zone == "*" ? nil : zone,
-                mode: .local,
-                receiveInterface: nil,
-                localNode: nil
-            )
 
-            if servers.isEmpty {
-                print("No AppleTalk servers found.")
+            if watch {
+                try await runWatch(interface: iface)
             } else {
-                for server in servers {
-                    print(server.displayName)
+                let servers = try await AppleTalkDiscovery.listServers(
+                    interface: iface,
+                    objectName: name == "=" ? nil : name,
+                    zone: zone == "*" ? nil : zone,
+                    mode: .local,
+                    receiveInterface: nil,
+                    localNode: nil
+                )
+
+                if servers.isEmpty {
+                    print("No AppleTalk servers found.")
+                } else {
+                    for server in servers {
+                        print(server.displayName)
+                    }
                 }
             }
+        }
+
+        private func runWatch(interface: String) async throws {
+            let io = LocalAppleTalkService()
+            try await io.open(interface: interface, promiscuous: true)
+            defer { Task { await io.close() } }
+
+            let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
+            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+
+            let nbpRequest = NBPBuilder.lookupPacket(
+                object: name == "=" ? "=" : name,
+                type: "AFPServer",
+                zone: zone == "*" ? "*" : zone,
+                id: UInt8.random(in: 1...255),
+                address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
+            )
+
+            // Track servers: key -> (displayName, lastSeen, markedUnavailable)
+            var servers: [String: (display: String, lastSeen: Date, unavailable: Bool)] = [:]
+            var lastLookup = Date.distantPast
+            var lastRedraw = Date.distantPast
+            let unavailableTimeout: TimeInterval = 10.0
+            let removeTimeout: TimeInterval = 30.0
+
+            print("Watching for AppleTalk servers... (Ctrl+C to stop)\n")
+
+            while true {
+                // Send NBP lookup every 2 seconds
+                if Date().timeIntervalSince(lastLookup) >= 2.0 {
+                    try await io.sendDDP(
+                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                        sourceSocket: 0x20,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: nbpRequest
+                    )
+                    try await io.sendDDP(
+                        destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
+                        sourceSocket: 0x20,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: nbpRequest
+                    )
+                    lastLookup = Date()
+                }
+
+                // Read incoming packets (non-blocking due to BPF timeout)
+                if let datagram = try await io.readDDP() {
+                    if datagram.protocolType == DDPConstants.protocolNBP {
+                        let tuples = NBPParser.parseLookupReply(datagram.payload)
+                        for tuple in tuples {
+                            let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
+                            let addr = "\(tuple.network).\(tuple.node).\(tuple.socket)"
+                            let display = "\(tuple.object):\(tuple.type):\(tuple.zone) (\(addr))"
+                            servers[key] = (display: display, lastSeen: Date(), unavailable: false)
+                        }
+                    }
+                }
+
+                // Update display periodically (every 0.5s)
+                if Date().timeIntervalSince(lastRedraw) >= 0.5 {
+                    let now = Date()
+                    var needsRedraw = false
+
+                    // Check for servers that became unavailable or should be removed
+                    for (key, info) in servers {
+                        let elapsed = now.timeIntervalSince(info.lastSeen)
+                        if elapsed >= removeTimeout {
+                            servers.removeValue(forKey: key)
+                            needsRedraw = true
+                        } else if elapsed >= unavailableTimeout && !info.unavailable {
+                            servers[key] = (display: info.display, lastSeen: info.lastSeen, unavailable: true)
+                            needsRedraw = true
+                        }
+                    }
+
+                    // Redraw if needed
+                    if needsRedraw || Date().timeIntervalSince(lastRedraw) >= 1.0 {
+                        redrawServerList(servers)
+                        lastRedraw = now
+                    }
+                }
+            }
+        }
+
+        private func redrawServerList(_ servers: [String: (display: String, lastSeen: Date, unavailable: Bool)]) {
+            // Move cursor up and clear (we'll track how many lines we printed)
+            // For simplicity, clear screen and redraw from top
+            print("\u{1B}[2J\u{1B}[H", terminator: "") // Clear screen, move to home
+            print("Watching for AppleTalk servers... (Ctrl+C to stop)\n")
+
+            let sorted = servers.sorted { $0.value.display < $1.value.display }
+            for (_, info) in sorted {
+                if info.unavailable {
+                    print("\(info.display) (unavailable)")
+                } else {
+                    print(info.display)
+                }
+            }
+            fflush(stdout)
         }
     }
 
