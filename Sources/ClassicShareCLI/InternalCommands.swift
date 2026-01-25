@@ -41,6 +41,7 @@ enum InternalCommands {
         static let configuration = CommandConfiguration(commandName: "ls", abstract: "List directory contents")
         @Argument(help: "Path to list") var path: String?
         @Flag(name: .shortAndLong, help: "Show invisible files") var all: Bool = false
+        @Flag(name: .shortAndLong, help: "Long format (type, creator, size, dates)") var long: Bool = false
 
         /// Icon size - small icons shown by default
         var iconSize: IconSize { .small }

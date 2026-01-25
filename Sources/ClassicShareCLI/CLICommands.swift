@@ -11,8 +11,10 @@ enum CLICommands {
 
     // MARK: - ls
 
-    static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize = .small, showAll: Bool = false) async throws {
-        let items = try await state.listDirectory(path: path)
+    static func ls(state: CLIState, path: String?, iconSize: InternalCommands.IconSize = .small, showAll: Bool = false, longFormat: Bool = false) async throws {
+        let result = try await state.listDirectory(path: path)
+        let items = result.items
+        let listingDirectoryID = result.directoryID  // The directory we're actually listing
 
         // Filter invisible files unless showAll is set
         let visibleItems: [AFPFileInfo]
@@ -38,6 +40,92 @@ enum CLICommands {
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
 
+        // Simple format (default): multi-column with icons, like lsd
+        if !longFormat {
+            // Check Kitty support once (for custom icons from resource forks)
+            let kittySupported = KittyGraphics.isSupported()
+
+            // Build display entries with fallback icons first
+            var formattedItems: [FormattedItem] = sorted.map { item in
+                let icon = IconDisplay.getFallbackIcon(for: item)
+                let isInvisible = item.attributes.contains(.invisible) ||
+                    (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+                return FormattedItem(
+                    type: "",
+                    creator: "",
+                    size: "",
+                    created: "",
+                    modified: "",
+                    name: item.name + (item.isDirectory ? "/" : ""),
+                    icon: icon,
+                    isInvisible: isInvisible
+                )
+            }
+
+            // Fetch custom icons for files/folders that have them (in parallel)
+            if kittySupported, let volumeID = state.currentVolumeID {
+                await IconDisplay.fetchAndRenderIcons(
+                    items: sorted,
+                    formattedItems: &formattedItems,
+                    client: state.afpClient,
+                    volumeID: volumeID,
+                    directoryID: listingDirectoryID,  // Use the directory we actually enumerated
+                    useLargeIcons: false  // Always use small icons in simple mode
+                )
+            }
+
+            // Get terminal width
+            let terminalWidth = getTerminalWidth()
+
+            // Icon area is 3 cells: 2 for icon + 1 space
+            let iconAreaWidth = 3
+
+            // Find max entry width (icon area + name)
+            let maxWidth = formattedItems.map { iconAreaWidth + $0.name.count }.max() ?? 20
+
+            // Calculate columns (minimum 2 chars gap between columns)
+            let columnWidth = maxWidth + 2
+            let numColumns = max(1, terminalWidth / columnWidth)
+
+            // Print in columns
+            var column = 0
+            for item in formattedItems {
+                let dimStart = item.isInvisible ? TerminalProgress.colorDim : ""
+                let dimEnd = item.isInvisible ? TerminalProgress.colorReset : ""
+
+                // All icons get same width: 3 cells (icon takes 2, then 1 space)
+                // For Kitty graphics: image is 2 cells + 1 space
+                // For Nerd Font: icon is 1-2 cells, pad to 2 + 1 space
+                let iconPart: String
+                if item.icon.hasPrefix("\u{1b}_G") {
+                    // Kitty graphics (2 cells) + space
+                    iconPart = "\(item.icon) "
+                } else {
+                    // Nerd Font icon + space to make 3 cells total
+                    iconPart = "\(item.icon)  "
+                }
+
+                // Visual width: icon area (3) + name
+                let visualWidth = 3 + item.name.count
+                let padding = String(repeating: " ", count: max(0, columnWidth - visualWidth))
+
+                print("\(dimStart)\(iconPart)\(item.name)\(dimEnd)\(padding)", terminator: "")
+
+                column += 1
+                if column >= numColumns {
+                    print("")  // newline
+                    column = 0
+                }
+            }
+
+            // Final newline if we didn't just print one
+            if column > 0 {
+                print("")
+            }
+            return
+        }
+
+        // Long format (-l): detailed listing with type, creator, size, dates, icons
         let useLargeIcons = iconSize == .large
 
         // Check Kitty support once (for custom icons from resource forks)
@@ -103,7 +191,7 @@ enum CLICommands {
                 formattedItems: &formattedItems,
                 client: state.afpClient,
                 volumeID: volumeID,
-                directoryID: state.currentDirectoryID,
+                directoryID: listingDirectoryID,  // Use the directory we actually enumerated
                 useLargeIcons: useLargeIcons
             )
         }
@@ -519,9 +607,9 @@ enum CLICommands {
 
         // List contents - wrap in do/catch to ensure we navigate back on error
         do {
-            let contents = try await state.listDirectory()
+            let result = try await state.listDirectory()
 
-            for item in contents {
+            for item in result.items {
                 let localItemName = item.name.replacingOccurrences(of: "/", with: ":")
                 let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
 
@@ -774,8 +862,8 @@ enum CLICommands {
 
             var stats = SizeStats()
             // List current directory and calculate sizes
-            let contents = try await state.listDirectory()
-            for item in contents {
+            let result = try await state.listDirectory()
+            for item in result.items {
                 if item.isDirectory {
                     do {
                         try await calculateDirectorySize(state: state, path: item.name, stats: &stats)
@@ -838,9 +926,9 @@ enum CLICommands {
         stats.dirCount += 1
 
         do {
-            let contents = try await state.listDirectory()
+            let result = try await state.listDirectory()
 
-            for item in contents {
+            for item in result.items {
                 if item.isDirectory {
                     do {
                         try await calculateDirectorySize(
@@ -1041,6 +1129,20 @@ enum CLICommands {
     }
 
     // MARK: - Helpers
+
+    /// Get terminal width, defaulting to 80 if not available
+    private static func getTerminalWidth() -> Int {
+        var ws = winsize()
+        if ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 {
+            return Int(ws.ws_col)
+        }
+        // Fallback to COLUMNS environment variable or default
+        if let columns = ProcessInfo.processInfo.environment["COLUMNS"],
+           let width = Int(columns), width > 0 {
+            return width
+        }
+        return 80
+    }
 
     private static func formatSize(_ bytes: Int64) -> String {
         if bytes < 1024 {

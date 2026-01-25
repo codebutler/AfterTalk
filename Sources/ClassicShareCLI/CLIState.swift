@@ -208,7 +208,13 @@ final class CLIState: @unchecked Sendable {
 
     // MARK: - Directory Listing
 
-    func listDirectory(path: String? = nil) async throws -> [AFPFileInfo] {
+    /// Result of listDirectory containing items and the directory they're in
+    struct ListDirectoryResult {
+        let items: [AFPFileInfo]
+        let directoryID: UInt32  // The directory ID that was actually enumerated
+    }
+
+    func listDirectory(path: String? = nil) async throws -> ListDirectoryResult {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
@@ -239,7 +245,7 @@ final class CLIState: @unchecked Sendable {
             cacheDirectoryID = dirID
         }
 
-        return contents
+        return ListDirectoryResult(items: contents, directoryID: dirID)
     }
 
     // MARK: - File Info
