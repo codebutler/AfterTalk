@@ -55,145 +55,6 @@ enum IconDisplay {
         }
     }
 
-    // MARK: - BNDL/FREF Parsing for Application Icons
-
-    /// Parse BNDL resource to get ICN# local-ID to resource-ID mappings
-    /// BNDL format:
-    ///   - 4 bytes: signature (creator code)
-    ///   - 2 bytes: signature resource ID (always 0)
-    ///   - 2 bytes: array count (number of type arrays)
-    ///   - For each type array:
-    ///     - 4 bytes: resource type ('ICN#' or 'FREF')
-    ///     - 2 bytes: count minus 1
-    ///     - For each entry: 2 bytes local ID, 2 bytes resource ID
-    private static func parseICNMappingsFromBNDL(_ data: Data) -> [Int16: Int16]? {
-        guard data.count >= 8 else { return nil }
-
-        // Skip signature (4 bytes) and signature resource ID (2 bytes)
-        var offset = 6
-
-        // Read array count
-        guard offset + 2 <= data.count else { return nil }
-        let arrayCount = Int(data.readBigEndianUInt16(at: offset))
-        offset += 2
-
-        // Look for ICN# array
-        for _ in 0..<arrayCount {
-            guard offset + 6 <= data.count else { return nil }
-
-            let typeCode = String(bytes: data[offset..<offset+4], encoding: .macOSRoman) ?? ""
-            offset += 4
-
-            let countMinus1 = Int(data.readBigEndianUInt16(at: offset))
-            offset += 2
-
-            let entryCount = countMinus1 + 1
-
-            if typeCode == "ICN#" {
-                // Found ICN# mappings - parse them
-                var mappings: [Int16: Int16] = [:]
-                for _ in 0..<entryCount {
-                    guard offset + 4 <= data.count else { return mappings }
-                    let localID = Int16(bitPattern: data.readBigEndianUInt16(at: offset))
-                    let resourceID = Int16(bitPattern: data.readBigEndianUInt16(at: offset + 2))
-                    mappings[localID] = resourceID
-                    offset += 4
-                }
-                return mappings
-            } else {
-                // Skip this array's entries
-                offset += entryCount * 4
-            }
-        }
-
-        return nil
-    }
-
-    /// Parse FREF resource to get file type and local ID
-    /// FREF format:
-    ///   - 4 bytes: file type (e.g., 'APPL')
-    ///   - 2 bytes: local ID
-    ///   - 1 byte: empty string length (always 0)
-    private static func parseFREF(_ data: Data) -> (fileType: String, localID: Int16)? {
-        guard data.count >= 6 else { return nil }
-
-        let fileType = String(bytes: data[0..<4], encoding: .macOSRoman) ?? ""
-        let localID = Int16(bitPattern: data.readBigEndianUInt16(at: 4))
-
-        return (fileType, localID)
-    }
-
-    /// Find the icon resource ID for an application by parsing BNDL and FREF resources
-    private static func findAppIconID(
-        client: AFPClient,
-        forkRef: UInt16,
-        header: ResourceFork.Header,
-        mapData: Data
-    ) async throws -> Int16? {
-        // Find BNDL and FREF resources
-        let bndlType = Utilities.FourCharCode("BNDL")
-        let frefType = Utilities.FourCharCode("FREF")
-
-        let bndlLocations = ResourceFork.findResourceLocations(
-            header: header,
-            mapData: mapData,
-            types: [bndlType],
-            ids: nil
-        )
-
-        let frefLocations = ResourceFork.findResourceLocations(
-            header: header,
-            mapData: mapData,
-            types: [frefType],
-            ids: nil
-        )
-
-        // First, find the FREF for 'APPL' to get the local ID
-        var applLocalID: Int16? = nil
-        for frefLoc in frefLocations {
-            let frefRaw = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(frefLoc.dataOffset),
-                length: 16
-            )
-            guard frefRaw.count >= 4 else { continue }
-            let frefLength = Int(frefRaw.readBigEndianUInt32(at: 0))
-            guard frefLength >= 6, frefRaw.count >= 4 + frefLength else { continue }
-            let frefData = frefRaw.subdata(in: 4..<(4 + frefLength))
-
-            if let parsed = parseFREF(frefData), parsed.fileType == "APPL" {
-                applLocalID = parsed.localID
-                break
-            }
-        }
-
-        guard let localID = applLocalID else { return nil }
-
-        // If BNDL exists, use it to map local ID to resource ID
-        if let bndlLoc = bndlLocations.first {
-            let bndlRaw = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(bndlLoc.dataOffset),
-                length: 512
-            )
-            if bndlRaw.count >= 4 {
-                let bndlLength = Int(bndlRaw.readBigEndianUInt32(at: 0))
-                if bndlLength > 0, bndlRaw.count >= 4 + bndlLength {
-                    let bndlData = bndlRaw.subdata(in: 4..<(4 + bndlLength))
-                    if let icnMappings = parseICNMappingsFromBNDL(bndlData),
-                       let resourceID = icnMappings[localID] {
-                        return resourceID
-                    }
-                }
-            }
-        }
-
-        // No BNDL or mapping not found
-        // Some apps store colored icons at different IDs than the FREF suggests
-        // In this case, return nil to trigger offset-based fallback in the caller
-        return nil
-    }
-
     // MARK: - Fallback Icons (Nerd Font)
 
     /// Get Nerd Font fallback icon for an item
@@ -340,25 +201,8 @@ enum IconDisplay {
             )
         }
 
-        // Determine the icon resource ID to use
-        var effectiveID: Int16? = preferredID
-        if preferredID == 0 {
-            // APPL file - parse BNDL/FREF to find correct icon ID
-            if let appIconID = try? await findAppIconID(
-                client: client,
-                forkRef: forkRef,
-                header: header,
-                mapData: mapData
-            ) {
-                effectiveID = appIconID
-            } else {
-                // No BNDL found - default to ID 128 (standard app icon)
-                effectiveID = 128
-            }
-        }
-
-        // Find icon resource locations - get all icons first
-        let allLocations = ResourceFork.findResourceLocations(
+        // Find icon resource locations
+        let locations = ResourceFork.findResourceLocations(
             header: header,
             mapData: mapData,
             types: iconTypes,
@@ -366,23 +210,18 @@ enum IconDisplay {
         )
 
         // Build list of icons to try: each type in preference order
+        // For custom icons (preferredID == -16455), only look for that specific ID
+        // For applications (preferredID == 0 or 128), use lowest ID (typically 128)
         var iconsToTry: [ResourceFork.ResourceLocation] = []
         for iconType in iconTypes {
-            let matching = allLocations.filter { $0.type == iconType }
-            if matching.isEmpty { continue }
-
-            if let prefID = effectiveID, prefID != 0 {
-                // Try specific ID (from BNDL parsing, default 128, or -16455 for custom icons)
+            let matching = locations.filter { $0.type == iconType }
+            if let prefID = preferredID, prefID == customIconID {
+                // Custom icon - must be exactly ID -16455
                 if let loc = matching.first(where: { $0.id == prefID }) {
                     iconsToTry.append(loc)
-                } else {
-                    // Preferred ID not found - fall back to lowest ID
-                    if let loc = matching.min(by: { $0.id < $1.id }) {
-                        iconsToTry.append(loc)
-                    }
                 }
             } else {
-                // No preferred ID - use lowest ID (most likely to be the main icon)
+                // App or default - use lowest ID
                 if let loc = matching.min(by: { $0.id < $1.id }) {
                     iconsToTry.append(loc)
                 }
@@ -464,7 +303,12 @@ enum IconDisplay {
                 }
             }
 
-            return IconData(data: resourceData, type: iconTypeStr, maskData: maskData)
+            // Verify the icon can actually be parsed before returning
+            // (catches compressed resources that have wrong size for icon type)
+            if MacIconParser.parseIcon(data: resourceData, type: iconTypeStr, maskData: maskData) != nil {
+                return IconData(data: resourceData, type: iconTypeStr, maskData: maskData)
+            }
+            // Parsing failed (e.g., compressed data) - try next icon type
         }
 
         return nil
