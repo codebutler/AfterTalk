@@ -16,8 +16,7 @@ struct FormattedItem {
     let type: String
     let creator: String
     let size: String
-    let created: String
-    let modified: String
+    let date: String  // Single date field (modification or creation depending on flags)
     let name: String
     let icon: String  // Icon string (Kitty escape sequence or Nerd Font character)
     var isInvisible: Bool = false  // True if file has invisible flag (shown dimmed with -a)
@@ -457,8 +456,7 @@ enum IconDisplay {
                     type: formattedItems[index].type,
                     creator: formattedItems[index].creator,
                     size: formattedItems[index].size,
-                    created: formattedItems[index].created,
-                    modified: formattedItems[index].modified,
+                    date: formattedItems[index].date,
                     name: formattedItems[index].name,
                     icon: icon,
                     isInvisible: formattedItems[index].isInvisible

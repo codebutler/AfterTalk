@@ -10,7 +10,8 @@ struct Ls: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "ls", abstract: "List directory contents")
     @Argument(help: "Path to list") var path: String?
     @Flag(name: .shortAndLong, help: "Show invisible files") var all: Bool = false
-    @Flag(name: .shortAndLong, help: "Long format (type, creator, size, dates)") var long: Bool = false
+    @Flag(name: .shortAndLong, help: "Long format (type, creator, size, date)") var long: Bool = false
+    @Flag(name: .customShort("U"), help: "Show creation time instead of modification time") var creationTime: Bool = false
 
     /// Icon size - small icons shown by default
     var iconSize: REPLCommands.IconSize { .small }
@@ -61,8 +62,7 @@ struct Ls: AsyncParsableCommand {
                     type: "",
                     creator: "",
                     size: "",
-                    created: "",
-                    modified: "",
+                    date: "",
                     name: item.name + (item.isDirectory ? "/" : ""),
                     icon: icon,
                     isInvisible: isInvisible
@@ -167,8 +167,13 @@ struct Ls: AsyncParsableCommand {
                 }
             }
 
-            let createdStr = item.creationDate.map { REPLHelpers.formatDateCompact($0) } ?? "-"
-            let modifiedStr = item.modificationDate.map { REPLHelpers.formatDateCompact($0) } ?? "-"
+            // Show creation time (-U) or modification time (default), like Unix ls
+            let dateStr: String
+            if creationTime {
+                dateStr = item.creationDate.map { REPLHelpers.formatDateCompact($0) } ?? "-"
+            } else {
+                dateStr = item.modificationDate.map { REPLHelpers.formatDateCompact($0) } ?? "-"
+            }
 
             // Get icon (Nerd Font fallback)
             let iconStr = IconDisplay.getFallbackIcon(for: item)
@@ -182,8 +187,7 @@ struct Ls: AsyncParsableCommand {
                 type: typeStr,
                 creator: creatorStr,
                 size: sizeStr,
-                created: createdStr,
-                modified: modifiedStr,
+                date: dateStr,
                 name: item.name,
                 icon: iconStr,
                 isInvisible: isInvisible
@@ -206,12 +210,13 @@ struct Ls: AsyncParsableCommand {
         // Print header with dynamic size column width (skip for single file)
         // Icon column (before Name): small = 3 chars (2 icon + 1 space), large = 5 chars (4 icon + 1 space)
         let iconColWidth = useLargeIcons ? 5 : 3
+        let dateHeader = creationTime ? "Created" : "Modified"
         if !isSingleFile {
             let iconHeader = String(repeating: " ", count: iconColWidth)
             let sizeHeader = "Size".leftPadding(toLength: maxSizeWidth, withPad: " ")
             let sizeDashes = String(repeating: "-", count: 4).leftPadding(toLength: maxSizeWidth, withPad: " ")
-            print("Type     Creator  \(sizeHeader)  Created           Modified          \(iconHeader)Name")
-            print("----     -------  \(sizeDashes)  -------           --------          \(iconHeader)----")
+            print("Type     Creator  \(sizeHeader)  \(dateHeader.padding(toLength: 16, withPad: " ", startingAt: 0))  \(iconHeader)Name")
+            print("----     -------  \(sizeDashes)  \(String(repeating: "-", count: dateHeader.count).padding(toLength: 16, withPad: " ", startingAt: 0))  \(iconHeader)----")
         }
 
         // Second pass: print items
@@ -231,13 +236,12 @@ struct Ls: AsyncParsableCommand {
             let typePad = item.type.padding(toLength: 8, withPad: " ", startingAt: 0)
             let creatorPad = item.creator.padding(toLength: 8, withPad: " ", startingAt: 0)
             let sizePad = item.size.leftPadding(toLength: maxSizeWidth, withPad: " ")
-            let createdPad = item.created.padding(toLength: 16, withPad: " ", startingAt: 0)
-            let modifiedPad = item.modified.padding(toLength: 16, withPad: " ", startingAt: 0)
+            let datePad = item.date.padding(toLength: 16, withPad: " ", startingAt: 0)
 
             // Dim invisible files when shown with -a
             let dimStart = item.isInvisible ? TerminalProgress.colorDim : ""
             let dimEnd = item.isInvisible ? TerminalProgress.colorReset : ""
-            print("\(dimStart)\(typePad) \(creatorPad) \(sizePad)  \(createdPad)  \(modifiedPad)  \(iconPart)\(item.name)\(dimEnd)")
+            print("\(dimStart)\(typePad) \(creatorPad) \(sizePad)  \(datePad)  \(iconPart)\(item.name)\(dimEnd)")
 
             // Add blank line after each row for large icons (2x2 takes 2 rows)
             if useLargeIcons {
