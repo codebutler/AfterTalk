@@ -871,7 +871,12 @@ enum CLICommands {
     // MARK: - resdump (debug)
 
     /// Dump resource fork structure for debugging
-    static func resdump(state: CLIState, path: String) async throws {
+    /// Usage: resdump <path> [type] [id]
+    /// Examples:
+    ///   resdump "MacWeb 2.0c"           - list ALL resources
+    ///   resdump "MacWeb 2.0c" clut      - list all clut resources
+    ///   resdump "MacWeb 2.0c" clut 129  - hex dump clut ID 129
+    static func resdump(state: CLIState, path: String, filterType: String? = nil, filterID: Int16? = nil) async throws {
         // Read header
         let headerData = try await state.readResourceForkRange(path, offset: 0, length: 16)
         guard let header = ResourceFork.Header.parse(headerData) else {
@@ -893,30 +898,107 @@ enum CLICommands {
             length: Int32(header.mapLength)
         )
 
-        // Find ALL icon resources (no ID filter)
-        let iconTypes = [
-            FourCharCode("ics#"), FourCharCode("ics4"), FourCharCode("ics8"),
-            FourCharCode("ICN#"), FourCharCode("icl4"), FourCharCode("icl8"),
-            FourCharCode("icns")
-        ]
+        // Build type filter: nil means all types, otherwise filter to specific type
+        let typeFilter: [Utilities.FourCharCode]?
+        if let filterType = filterType {
+            typeFilter = [Utilities.FourCharCode(filterType)]
+        } else {
+            typeFilter = nil  // Get ALL resource types
+        }
 
         let locations = ResourceFork.findResourceLocations(
             header: header,
             mapData: mapData,
-            types: iconTypes,
-            ids: nil  // Get ALL IDs
+            types: typeFilter,
+            ids: nil  // Get ALL IDs (we filter below for hex dump)
         )
 
-        print("Icon Resources Found: \(locations.count)")
+        // Group by type for display
+        var byType: [String: [ResourceFork.ResourceLocation]] = [:]
         for loc in locations {
-            // Read length
-            let lengthData = try await state.readResourceForkRange(
-                path,
-                offset: Int32(loc.dataOffset),
-                length: 4
-            )
-            let length = lengthData.count >= 4 ? Int(lengthData.readBigEndianUInt32(at: 0)) : 0
-            print("  \(loc.type.stringValue) ID \(loc.id): offset=\(loc.dataOffset), length=\(length)")
+            let typeStr = loc.type.stringValue
+            byType[typeStr, default: []].append(loc)
+        }
+
+        // Sort type names for consistent output
+        let sortedTypes = byType.keys.sorted()
+
+        print("Resources Found: \(locations.count)")
+        for typeStr in sortedTypes {
+            guard let typeLocations = byType[typeStr] else { continue }
+            print("")
+            print("  \(typeStr) (\(typeLocations.count) resources):")
+
+            for loc in typeLocations {
+                // Read length + data
+                let rawData = try await state.readResourceForkRange(
+                    path,
+                    offset: Int32(loc.dataOffset),
+                    length: min(1028, 4 + 1024)  // 4 byte length + up to 1024 bytes of data
+                )
+                let length = rawData.count >= 4 ? Int(rawData.readBigEndianUInt32(at: 0)) : 0
+                print("    ID \(loc.id): offset=\(loc.dataOffset), length=\(length)")
+
+                // Hex dump if specific type AND id are provided (or just type with no id)
+                let shouldDump = filterType != nil && (filterID == nil || loc.id == filterID)
+                if shouldDump && length > 0 {
+                    // Read full resource data if larger than initial read
+                    let fullRawData: Data
+                    if length > 1024 {
+                        fullRawData = try await state.readResourceForkRange(
+                            path,
+                            offset: Int32(loc.dataOffset),
+                            length: Int32(4 + length)
+                        )
+                    } else {
+                        fullRawData = rawData
+                    }
+
+                    if fullRawData.count >= 4 + length {
+                        let resourceData = fullRawData.subdata(in: 4..<(4 + length))
+                        print("      Hex dump (\(length) bytes):")
+                        hexDump(resourceData, indent: "      ")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Print hex dump of data
+    private static func hexDump(_ data: Data, indent: String = "") {
+        let bytesPerLine = 16
+        for lineStart in stride(from: 0, to: data.count, by: bytesPerLine) {
+            let lineEnd = min(lineStart + bytesPerLine, data.count)
+            let lineData = data[lineStart..<lineEnd]
+
+            // Offset
+            var line = String(format: "%@%04x: ", indent, lineStart)
+
+            // Hex bytes
+            for (i, byte) in lineData.enumerated() {
+                line += String(format: "%02x ", byte)
+                if i == 7 { line += " " }  // Extra space in middle
+            }
+
+            // Padding for incomplete lines
+            let missing = bytesPerLine - lineData.count
+            for i in 0..<missing {
+                line += "   "
+                if lineData.count + i == 7 { line += " " }
+            }
+
+            // ASCII representation
+            line += " |"
+            for byte in lineData {
+                if byte >= 0x20 && byte < 0x7F {
+                    line += String(UnicodeScalar(byte))
+                } else {
+                    line += "."
+                }
+            }
+            line += "|"
+
+            print(line)
         }
     }
 

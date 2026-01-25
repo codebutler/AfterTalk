@@ -60,7 +60,8 @@ public enum ResourceFork {
         // Total: 24 bytes before type list offset
         let typeListOffset = Int(data.readBigEndianUInt16(at: mapOffset + 24))
         let nameListOffset = Int(data.readBigEndianUInt16(at: mapOffset + 26))
-        let typeCount = Int(data.readBigEndianUInt16(at: mapOffset + 28)) + 1  // Count is stored as count-1
+        // Type count is the first 2 bytes of the type list (count-1 format)
+        let typeCount = Int(data.readBigEndianUInt16(at: mapOffset + typeListOffset)) + 1
 
         guard typeCount > 0 && typeCount < 10000 else { return nil }
 
@@ -202,10 +203,16 @@ public enum ResourceFork {
         // 22-23: Attributes
         // 24-25: Type list offset (relative to map start)
         // 26-27: Name list offset (relative to map start)
-        // 28-29: Type count - 1
+        //
+        // Type list structure (at typeListOffset):
+        // 0-1: Type count - 1
+        // 2+: Type entries (8 bytes each)
 
         let typeListOffset = Int(mapData.readBigEndianUInt16(at: 24))
-        let typeCount = Int(mapData.readBigEndianUInt16(at: 28)) + 1
+
+        // Type count is the first 2 bytes of the type list, not at a fixed offset
+        guard typeListOffset + 2 <= mapData.count else { return [] }
+        let typeCount = Int(mapData.readBigEndianUInt16(at: typeListOffset)) + 1
 
         guard typeCount > 0 && typeCount < 10000 else { return [] }
 

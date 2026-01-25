@@ -387,34 +387,83 @@ final class CLIState: @unchecked Sendable {
     }
 
     /// Read a specific range from a file's resource fork
+    /// Supports colon-separated Mac paths (e.g., "Folder:SubFolder:File")
     func readResourceForkRange(_ remotePath: String, offset: Int32, length: Int32) async throws -> Data {
         guard let volID = _volumeID else {
             throw CLIError.noVolumeOpen
         }
 
-        let forkRef = try await _client.openFork(
-            volumeID: volID,
-            directoryID: currentDirectoryID,
-            path: remotePath,
-            resourceFork: true,
-            accessMode: .readOnly
-        )
+        // Parse colon-separated Mac path into components
+        let (dirComponents, fileName) = parseMacPath(remotePath)
 
-        defer {
-            Task {
-                try? await _client.closeFork(forkRef)
+        // Navigate to the target directory if needed
+        var navigatedCount = 0
+        if !dirComponents.isEmpty {
+            for component in dirComponents {
+                try await changeDirectory(component)
+                navigatedCount += 1
             }
         }
 
-        return try await _client.read(
-            forkRefNum: forkRef,
-            offset: offset,
-            length: length
-        )
+        // Helper to navigate back
+        func navigateBack() async {
+            for _ in 0..<navigatedCount {
+                try? await changeDirectory("..")
+            }
+        }
+
+        do {
+            let forkRef = try await _client.openFork(
+                volumeID: volID,
+                directoryID: currentDirectoryID,
+                path: fileName,
+                resourceFork: true,
+                accessMode: .readOnly
+            )
+
+            let result: Data
+            do {
+                result = try await _client.read(
+                    forkRefNum: forkRef,
+                    offset: offset,
+                    length: length
+                )
+            } catch {
+                try? await _client.closeFork(forkRef)
+                await navigateBack()
+                throw error
+            }
+
+            try? await _client.closeFork(forkRef)
+            await navigateBack()
+            return result
+        } catch {
+            await navigateBack()
+            throw error
+        }
+    }
+
+    /// Parse a Mac-style colon-separated path into directory components and filename
+    /// e.g., "Folder:SubFolder:File" -> (["Folder", "SubFolder"], "File")
+    /// Also handles forward-slash paths for compatibility
+    private func parseMacPath(_ path: String) -> (dirComponents: [String], fileName: String) {
+        // Check if path uses colons (Mac-style) or forward slashes
+        let separator: Character = path.contains(":") ? ":" : "/"
+
+        let components = path.split(separator: separator, omittingEmptySubsequences: true).map(String.init)
+
+        if components.isEmpty {
+            return ([], path)
+        } else if components.count == 1 {
+            return ([], components[0])
+        } else {
+            return (Array(components.dropLast()), components.last!)
+        }
     }
 
     /// Read multiple ranges from a file's resource fork with a single open/close
     /// Much more efficient than multiple readResourceForkRange calls
+    /// Supports colon-separated Mac paths (e.g., "Folder:SubFolder:File")
     func readResourceForkRanges(
         _ remotePath: String,
         ranges: [(offset: Int32, length: Int32)]
@@ -423,30 +472,57 @@ final class CLIState: @unchecked Sendable {
             throw CLIError.noVolumeOpen
         }
 
-        let forkRef = try await _client.openFork(
-            volumeID: volID,
-            directoryID: currentDirectoryID,
-            path: remotePath,
-            resourceFork: true,
-            accessMode: .readOnly
-        )
+        // Parse colon-separated Mac path into components
+        let (dirComponents, fileName) = parseMacPath(remotePath)
 
-        defer {
-            Task {
-                try? await _client.closeFork(forkRef)
+        // Navigate to the target directory if needed
+        var navigatedCount = 0
+        if !dirComponents.isEmpty {
+            for component in dirComponents {
+                try await changeDirectory(component)
+                navigatedCount += 1
             }
         }
 
-        var results: [Data] = []
-        for range in ranges {
-            let data = try await _client.read(
-                forkRefNum: forkRef,
-                offset: range.offset,
-                length: range.length
-            )
-            results.append(data)
+        // Helper to navigate back
+        func navigateBack() async {
+            for _ in 0..<navigatedCount {
+                try? await changeDirectory("..")
+            }
         }
-        return results
+
+        do {
+            let forkRef = try await _client.openFork(
+                volumeID: volID,
+                directoryID: currentDirectoryID,
+                path: fileName,
+                resourceFork: true,
+                accessMode: .readOnly
+            )
+
+            var results: [Data] = []
+            do {
+                for range in ranges {
+                    let data = try await _client.read(
+                        forkRefNum: forkRef,
+                        offset: range.offset,
+                        length: range.length
+                    )
+                    results.append(data)
+                }
+            } catch {
+                try? await _client.closeFork(forkRef)
+                await navigateBack()
+                throw error
+            }
+
+            try? await _client.closeFork(forkRef)
+            await navigateBack()
+            return results
+        } catch {
+            await navigateBack()
+            throw error
+        }
     }
 
     private func downloadForkWithProgress(

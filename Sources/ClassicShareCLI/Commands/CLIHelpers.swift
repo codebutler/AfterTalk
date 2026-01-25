@@ -117,10 +117,15 @@ enum CommandHelpers {
 
             case "resdump":
                 guard let path = args.first else {
-                    print("Usage: resdump <filename>")
+                    print("Usage: resdump <filename> [type] [id]")
+                    print("  resdump \"file\"           - list all icon resources")
+                    print("  resdump \"file\" icl8      - hex dump all icl8 resources")
+                    print("  resdump \"file\" icl8 128  - hex dump icl8 ID 128")
                     return true
                 }
-                try await CLICommands.resdump(state: state, path: path)
+                let filterType = args.count > 1 ? args[1] : nil
+                let filterID: Int16? = args.count > 2 ? Int16(args[2]) : nil
+                try await CLICommands.resdump(state: state, path: path, filterType: filterType, filterID: filterID)
 
             case "settype":
                 let cmd = try InternalCommands.Settype.parse(args)

@@ -446,38 +446,46 @@ public enum MacIconParser {
     ]
 
     /// Standard Mac OS 8-bit (256 color) palette
-    /// This is the System 7/8/9 standard clut
+    /// This is the System 7/8/9 standard clut (ID 8)
+    /// Based on the formula from belkadan.com/blog/2018/01/Color-Palette-8/
+    /// Index 0 = white, color cube indices 0-215, then primary shades 216-254, black at 255
     private static let palette8Bit: [RGBA] = {
         var palette = [RGBA](repeating: RGBA(0, 0, 0), count: 256)
 
-        // The Mac 256-color palette is organized as:
-        // - 0-214: 6x6x6 color cube (216 colors)
-        // - 215-255: Grayscale ramp + some special colors
-
-        // 6x6x6 color cube (indices 0-215)
-        // Values: 0, 51, 102, 153, 204, 255
-        let levels: [UInt8] = [255, 204, 153, 102, 51, 0]
-        var index = 0
-        for r in 0..<6 {
-            for g in 0..<6 {
-                for b in 0..<6 {
-                    palette[index] = RGBA(levels[r], levels[g], levels[b])
-                    index += 1
-                }
-            }
+        // Indices 0-215: 6x6x6 color cube
+        // Formula: r = (5 - (i/36))/5, g = (5 - (i/6%6))/5, b = (5 - (i%6))/5
+        // This gives index 0 = white (1,1,1), index 215 = black (0,0,0)
+        for i in 0..<216 {
+            let r = UInt8((5 - (i / 36)) * 51)
+            let g = UInt8((5 - ((i / 6) % 6)) * 51)
+            let b = UInt8((5 - (i % 6))) * 51
+            palette[i] = RGBA(r, g, b)
         }
 
-        // Remaining colors (216-255) - grayscale ramp and special colors
-        // Grayscale ramp from 216-255 (approximately)
-        for i in 216..<256 {
-            // Last 40 entries are a grayscale ramp + some extras
-            // Simplified: just use gray values
-            let gray = UInt8(255 - ((i - 216) * 255 / 40))
-            palette[i] = RGBA(gray, gray, gray)
-        }
+        // Indices 216-255: Primary color shades (red, green, blue, gray)
+        // 10 shades each using values 1-15 excluding multiples of 3
+        // Values: 17, 34, 68, 85, 119, 136, 170, 187, 221, 238
+        let shadeValues: [UInt8] = [238, 221, 187, 170, 136, 119, 85, 68, 34, 17]
 
-        // White at 255 (transparent marker in some cases)
-        palette[255] = RGBA(0, 0, 0, 0)  // Transparent
+        // 216-225: Red shades
+        for i in 0..<10 {
+            palette[216 + i] = RGBA(shadeValues[i], 0, 0)
+        }
+        // 226-235: Green shades
+        for i in 0..<10 {
+            palette[226 + i] = RGBA(0, shadeValues[i], 0)
+        }
+        // 236-245: Blue shades
+        for i in 0..<10 {
+            palette[236 + i] = RGBA(0, 0, shadeValues[i])
+        }
+        // 246-254: Gray shades
+        for i in 0..<9 {
+            let gray = shadeValues[i]
+            palette[246 + i] = RGBA(gray, gray, gray)
+        }
+        // 255: Black
+        palette[255] = RGBA(0, 0, 0)
 
         return palette
     }()
