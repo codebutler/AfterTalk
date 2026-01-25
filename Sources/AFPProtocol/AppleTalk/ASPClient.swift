@@ -26,6 +26,9 @@ public actor ASPClient {
     private var commandInFlight = false
     private var commandQueue: [CheckedContinuation<Void, Never>] = []
 
+    // Tickle timer to keep session alive (ASP spec: every 30 seconds)
+    private var tickleTask: Task<Void, Never>?
+
     public init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
         self.dispatcher = dispatcher
         self.serverSLS = serverSLS
@@ -59,6 +62,9 @@ public actor ASPClient {
         // Tell dispatcher our session ID so background handlers filter correctly
         await dispatcher.setSessionID(sessID)
 
+        // Start tickle timer to keep session alive
+        startTickleTimer()
+
         logger.info("session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
     }
 
@@ -70,7 +76,34 @@ public actor ASPClient {
         _ = try await atpClient.sendRequestWithoutWait(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
     }
 
+    // MARK: - Tickle Timer
+
+    /// Start the tickle timer to keep the ASP session alive.
+    /// Per ASP spec: tickle every 30 seconds, session times out after 2 minutes without any packets.
+    private func startTickleTimer() {
+        tickleTask = Task { [weak self] in
+            // Send tickle every 30 seconds to keep session alive
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)  // 30 seconds
+
+                if Task.isCancelled { break }
+                guard let self else { break }
+
+                do {
+                    try await self.sendTickle()
+                    self.logger.debug("Sent ASP tickle")
+                } catch {
+                    self.logger.warning("ASP tickle failed: \(error)")
+                }
+            }
+        }
+    }
+
     func closeSession() async throws {
+        // Stop tickle timer
+        tickleTask?.cancel()
+        tickleTask = nil
+
         guard let serverSSS else { return }
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionClose, sessionID: sessionID, sequence: nextSequence())
         _ = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
