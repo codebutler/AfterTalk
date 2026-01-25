@@ -94,21 +94,28 @@ enum IconDisplay {
         iconTypes: [Utilities.FourCharCode],
         preferredID: Int16? = nil
     ) async throws -> IconData? {
-        let forkRef = try await client.openFork(
-            volumeID: volumeID,
-            directoryID: directoryID,
-            path: fileName,
-            resourceFork: true,
-            accessMode: .readOnly
-        )
-
-        defer {
-            Task {
-                try? await client.closeFork(forkRef)
-            }
+        let forkRef: UInt16
+        do {
+            forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: fileName,
+                resourceFork: true,
+                accessMode: .readOnly
+            )
+        } catch {
+            throw error
         }
 
-        return try await readIconFromFork(client: client, forkRef: forkRef, iconTypes: iconTypes, preferredID: preferredID)
+        // Read icon, ensuring fork is closed in both success and error paths
+        do {
+            let result = try await readIconFromFork(client: client, forkRef: forkRef, iconTypes: iconTypes, preferredID: preferredID)
+            try? await client.closeFork(forkRef)
+            return result
+        } catch {
+            try? await client.closeFork(forkRef)
+            throw error
+        }
     }
 
     /// Fetch icon data from a folder's "Icon\r" file
@@ -142,24 +149,31 @@ enum IconDisplay {
                 accessMode: .readOnly
             )
         } catch {
-            // No Icon\r file or can't access it
+            // No Icon\r file or can't access it - this is normal for folders without custom icons
             return nil
         }
 
-        defer {
-            Task {
-                try? await client.closeFork(forkRef)
-            }
-        }
-
         // Folder custom icons always use ID -16455
-        return try await readIconFromFork(client: client, forkRef: forkRef, iconTypes: iconTypes, preferredID: customIconID)
+        // Read icon, ensuring fork is closed in both success and error paths
+        do {
+            let result = try await readIconFromFork(client: client, forkRef: forkRef, iconTypes: iconTypes, preferredID: customIconID)
+            try? await client.closeFork(forkRef)
+            return result
+        } catch {
+            try? await client.closeFork(forkRef)
+            throw error
+        }
     }
 
-    /// Read icon data from an already-opened resource fork
+    /// Read icon data from an already-opened resource fork using streaming parser
     ///
-    /// Reads the resource fork and uses ResourceFork.parse() which automatically
-    /// handles compressed resources.
+    /// Uses StreamingResourceFork to read only what's needed:
+    /// 1. Header (16 bytes) - to find map location
+    /// 2. Resource map (~100-500 bytes) - to find icon resources
+    /// 3. Individual icon resources - only the ones we need
+    ///
+    /// This is much more efficient than reading entire resource forks, which
+    /// can be 100KB+ for applications with CODE, PICT, snd resources.
     ///
     /// - Parameters:
     ///   - client: The AFP client
@@ -172,73 +186,76 @@ enum IconDisplay {
         iconTypes: [Utilities.FourCharCode],
         preferredID: Int16? = nil
     ) async throws -> IconData? {
-        // Read enough to cover most icon resource forks
-        // Start with 8KB - if fork is larger, we'll read more
-        let initialReadSize: Int32 = 8192
-        var buffer = try await client.read(forkRefNum: forkRef, offset: 0, length: initialReadSize)
-
-        guard buffer.count >= 16 else { return nil }
-
-        // Check if we need to read more (resource fork larger than initial read)
-        let header = ResourceFork.Header.parse(buffer)
-        if let header = header {
-            let totalSize = max(
-                header.dataOffset + header.dataLength,
-                header.mapOffset + header.mapLength
-            )
-            if totalSize > buffer.count {
-                // Need to read the full fork
-                buffer = try await client.read(forkRefNum: forkRef, offset: 0, length: Int32(totalSize))
-            }
+        // Create streaming reader that fetches data on demand
+        let streamer = StreamingResourceFork { offset, length in
+            try await client.read(forkRefNum: forkRef, offset: offset, length: length)
         }
 
-        // Parse all resources (automatically decompresses compressed ones)
-        guard let resources = ResourceFork.parse(buffer) else {
+        // Read resource map (internally reads header first, then map)
+        // Header: 16 bytes, Map: typically 100-500 bytes
+        let map: ResourceMap
+        do {
+            map = try await streamer.readResourceMap()
+        } catch {
             return nil
         }
 
-        // Build lookup by type
-        var resourcesByType: [String: [ResourceFork.Resource]] = [:]
-        for resource in resources {
-            let typeStr = resource.type.stringValue
-            resourcesByType[typeStr, default: []].append(resource)
+        // Find icon entries matching our types
+        let iconEntries = map.resources(ofTypes: iconTypes)
+        guard !iconEntries.isEmpty else {
+            return nil
+        }
+
+        // Build lookup by type for efficient searching
+        var entriesByType: [String: [ResourceEntry]] = [:]
+        for entry in iconEntries {
+            let typeStr = entry.type.stringValue
+            entriesByType[typeStr, default: []].append(entry)
         }
 
         // Try each icon type in preference order
         for iconType in iconTypes {
             let typeStr = iconType.stringValue
-            guard let matching = resourcesByType[typeStr], !matching.isEmpty else {
+            guard let matching = entriesByType[typeStr], !matching.isEmpty else {
                 continue
             }
 
             // Select resource by ID preference
-            let resource: ResourceFork.Resource?
+            let entry: ResourceEntry?
             if let prefID = preferredID, prefID == customIconID {
                 // Custom icon - must be exactly ID -16455
-                resource = matching.first { $0.id == prefID }
+                entry = matching.first { $0.id == prefID }
             } else {
                 // App or default - use lowest ID (typically 128)
-                resource = matching.min { $0.id < $1.id }
+                entry = matching.min { $0.id < $1.id }
             }
 
-            guard let res = resource else { continue }
+            guard let selectedEntry = entry else { continue }
+
+            // Read the icon resource data
+            let iconData: Data
+            do {
+                iconData = try await streamer.readResource(selectedEntry)
+            } catch {
+                continue  // Try next icon type if this one fails
+            }
 
             // For color icons, get the mask from companion B&W icon
             var maskData: Data? = nil
             if colorIconTypes.contains(typeStr),
                let maskType = maskTypeForColorIcon(typeStr) {
                 let maskTypeStr = maskType.stringValue
-                if let maskResources = resourcesByType[maskTypeStr] {
+                if let maskEntries = entriesByType[maskTypeStr] {
                     // Find mask with matching ID
-                    if let maskRes = maskResources.first(where: { $0.id == res.id }) {
-                        maskData = maskRes.data
+                    if let maskEntry = maskEntries.first(where: { $0.id == selectedEntry.id }) {
+                        maskData = try? await streamer.readResource(maskEntry)
                     }
                 }
             }
 
             // Verify the icon can be parsed
-            if MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) != nil {
-                return IconData(data: res.data, type: typeStr, maskData: maskData)
+            if MacIconParser.parseIcon(data: iconData, type: typeStr, maskData: maskData) != nil {
+                return IconData(data: iconData, type: typeStr, maskData: maskData)
             }
         }
 
@@ -269,6 +286,84 @@ enum IconDisplay {
         }
     }
 
+    // MARK: - BNDL/FREF Checking
+
+    /// Check if a file has a BNDL with FREF that registers its own type
+    ///
+    /// Classic Mac Finder shows icons for files that have:
+    /// 1. A BNDL resource (bundle)
+    /// 2. An FREF resource that maps the file's own type to an icon
+    ///
+    /// Files like MacsBug (type 'dbgr') have BNDL+FREF for 'dbgr', so they show icons.
+    /// Files like System Enablers don't have BNDL, so they don't show icons.
+    ///
+    /// FREF format: file type (4 bytes) + local icon ID (2 bytes) + optional filename
+    private static func hasRegisteredIcon(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        fileName: String,
+        fileType: Utilities.FourCharCode
+    ) async -> Bool {
+        let forkRef: UInt16
+        do {
+            forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: fileName,
+                resourceFork: true,
+                accessMode: .readOnly
+            )
+        } catch {
+            return false
+        }
+
+        // Create streaming reader
+        let streamer = StreamingResourceFork { offset, length in
+            try await client.read(forkRefNum: forkRef, offset: offset, length: length)
+        }
+
+        // Read resource map and check for BNDL + matching FREF
+        do {
+            let map = try await streamer.readResourceMap()
+
+            // Check for BNDL resource
+            let bndlType = Utilities.FourCharCode("BNDL")
+            let bndlResources = map.resources(ofTypes: [bndlType])
+            guard !bndlResources.isEmpty else {
+                try? await client.closeFork(forkRef)
+                return false
+            }
+
+            // Check for FREF resources
+            let frefType = Utilities.FourCharCode("FREF")
+            let frefEntries = map.resources(ofTypes: [frefType])
+            guard !frefEntries.isEmpty else {
+                try? await client.closeFork(forkRef)
+                return false
+            }
+
+            // Read each FREF and check if it maps our file type
+            for entry in frefEntries {
+                if let frefData = try? await streamer.readResource(entry),
+                   frefData.count >= 6 {
+                    // FREF: type (4) + local icon ID (2) + optional filename
+                    let frefTypeCode = Utilities.FourCharCode(data: frefData.subdata(in: 0..<4))
+                    if frefTypeCode == fileType {
+                        try? await client.closeFork(forkRef)
+                        return true
+                    }
+                }
+            }
+
+            try? await client.closeFork(forkRef)
+            return false
+        } catch {
+            try? await client.closeFork(forkRef)
+            return false
+        }
+    }
+
     // MARK: - Batch Icon Fetching for ls Command
 
     /// Fetch and render custom icons for files and folders (in parallel)
@@ -293,10 +388,16 @@ enum IconDisplay {
     ) async {
         // Find items that might have custom icons:
         // - Files with hasCustomIcon flag (custom icon in file's resource fork, ID -16455)
-        // - Applications (APPL type - have built-in icons in resource fork, ID 128)
+        // - Files with BNDL+FREF that registers their own type (apps, debuggers, etc.)
         // - Folders with hasCustomIcon flag (custom icon in folder's Icon\r file, ID -16455)
+        //
+        // Classic Mac Finder only shows icons for:
+        // 1. Files with hasCustomIcon flag (icon pasted via Get Info)
+        // 2. Files with BNDL resource + FREF that maps the file's own type
+        // Files without matching FREF (System Enablers, etc.) don't show icons
         var iconCandidates: [(index: Int, name: String, isFolder: Bool, nodeID: UInt32, preferredID: Int16)] = []
 
+        // First pass: collect definite candidates (hasCustomIcon)
         for (index, item) in items.enumerated() {
             if item.isDirectory {
                 // Folders: check for hasCustomIcon flag
@@ -305,22 +406,38 @@ enum IconDisplay {
                     iconCandidates.append((index: index, name: item.name, isFolder: true, nodeID: item.nodeID, preferredID: customIconID))
                 }
             } else {
-                // Files: check for hasCustomIcon or any file with a substantial resource fork
-                // Many file types (APPL, INIT, cdev, dbgr, etc.) have icons in their resource fork
-                guard let finderInfo = item.finderInfo,
-                      item.resourceForkLength > 256 else {  // Need at least header + some resources
-                    continue
-                }
+                // Files with hasCustomIcon are definite candidates
+                guard let finderInfo = item.finderInfo else { continue }
+                guard item.resourceForkLength > 256 else { continue }
 
-                let hasCustomIcon = finderInfo.finderFlags.contains(.hasCustomIcon)
-
-                if hasCustomIcon {
-                    // Custom icon set via Get Info uses ID -16455
+                if finderInfo.finderFlags.contains(.hasCustomIcon) {
                     iconCandidates.append((index: index, name: item.name, isFolder: false, nodeID: item.nodeID, preferredID: customIconID))
-                } else {
-                    // Try to find any icon resources - don't specify ID, let it pick by lowest ID
-                    iconCandidates.append((index: index, name: item.name, isFolder: false, nodeID: item.nodeID, preferredID: 0))
                 }
+            }
+        }
+
+        // Second pass: check BNDL+FREF for files that might have registered icons
+        for (index, item) in items.enumerated() {
+            guard !item.isDirectory else { continue }
+            guard let finderInfo = item.finderInfo else { continue }
+            guard item.resourceForkLength > 256 else { continue }
+
+            // Skip if already a candidate (hasCustomIcon)
+            if finderInfo.finderFlags.contains(.hasCustomIcon) {
+                continue
+            }
+
+            // Check if this file has BNDL+FREF registering its own type
+            let hasIcon = await hasRegisteredIcon(
+                client: client,
+                volumeID: volumeID,
+                directoryID: directoryID,
+                fileName: item.name,
+                fileType: finderInfo.fileType
+            )
+
+            if hasIcon {
+                iconCandidates.append((index: index, name: item.name, isFolder: false, nodeID: item.nodeID, preferredID: applicationIconID))
             }
         }
 
@@ -340,54 +457,43 @@ enum IconDisplay {
             Utilities.FourCharCode("ics#"),  // 16x16 1-bit with mask
         ]
 
-        // Spawn all icon fetches - ASPClient serializes commands internally for AppleTalk
-        await withTaskGroup(of: (Int, String?).self) { group in
-            for candidate in iconCandidates {
-                group.addTask {
-                    do {
-                        let iconData: IconData?
-                        if candidate.isFolder {
-                            // Use nodeID directly - no need to re-lookup folder info
-                            iconData = try await fetchFolderIconData(
-                                client: client,
-                                volumeID: volumeID,
-                                folderNodeID: candidate.nodeID,
-                                iconTypes: iconTypes
-                            )
-                        } else {
-                            iconData = try await fetchFileIconData(
-                                client: client,
-                                volumeID: volumeID,
-                                directoryID: directoryID,
-                                fileName: candidate.name,
-                                iconTypes: iconTypes,
-                                preferredID: candidate.preferredID
-                            )
-                        }
-
-                        if let data = iconData {
-                            return (candidate.index, renderIcon(data, useLargeIcons: useLargeIcons))
-                        }
-                        return (candidate.index, nil)
-                    } catch {
-                        return (candidate.index, nil)
-                    }
-                }
-            }
-
-            for await (index, iconStr) in group {
-                if let icon = iconStr {
-                    formattedItems[index] = FormattedItem(
-                        type: formattedItems[index].type,
-                        creator: formattedItems[index].creator,
-                        size: formattedItems[index].size,
-                        created: formattedItems[index].created,
-                        modified: formattedItems[index].modified,
-                        name: formattedItems[index].name,
-                        icon: icon,
-                        isInvisible: formattedItems[index].isInvisible
+        // Process icons one at a time to avoid exhausting server fork limits
+        for candidate in iconCandidates {
+            do {
+                let iconData: IconData?
+                if candidate.isFolder {
+                    iconData = try await fetchFolderIconData(
+                        client: client,
+                        volumeID: volumeID,
+                        folderNodeID: candidate.nodeID,
+                        iconTypes: iconTypes
+                    )
+                } else {
+                    iconData = try await fetchFileIconData(
+                        client: client,
+                        volumeID: volumeID,
+                        directoryID: directoryID,
+                        fileName: candidate.name,
+                        iconTypes: iconTypes,
+                        preferredID: candidate.preferredID
                     )
                 }
+
+                if let data = iconData,
+                   let icon = renderIcon(data, useLargeIcons: useLargeIcons) {
+                    formattedItems[candidate.index] = FormattedItem(
+                        type: formattedItems[candidate.index].type,
+                        creator: formattedItems[candidate.index].creator,
+                        size: formattedItems[candidate.index].size,
+                        created: formattedItems[candidate.index].created,
+                        modified: formattedItems[candidate.index].modified,
+                        name: formattedItems[candidate.index].name,
+                        icon: icon,
+                        isInvisible: formattedItems[candidate.index].isInvisible
+                    )
+                }
+            } catch {
+                // Skip this icon on error
             }
         }
     }
