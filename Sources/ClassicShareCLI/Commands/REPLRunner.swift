@@ -1,7 +1,7 @@
-// CLIHelpers.swift
+// REPLRunner.swift
 // ClassicShareCLI
 //
-// Terminal and command helpers for the AFP CLI
+// REPL execution and terminal helpers for the AFP CLI
 
 import ArgumentParser
 import AppleTalkCore
@@ -55,137 +55,61 @@ enum TerminalHelpers {
     }
 }
 
-// MARK: - Command Helpers
+// MARK: - REPL Runner
 
-enum CommandHelpers {
+enum REPLRunner {
     /// Execute a CLI command
     static func executeCommand(_ input: String, state: CLIState) async throws -> Bool {
         let parts = parseCommandLine(input)
         guard let command = parts.first?.lowercased() else { return true }
         let args = Array(parts.dropFirst())
 
-        do {
-            switch command {
-            case "help", "?":
-                printHelp(for: args.first)
-
-            case "quit", "exit":
-                return false
-
-            case "ls":
-                let cmd = try InternalCommands.Ls.parse(args)
-                try await CLICommands.ls(state: state, path: cmd.path, iconSize: cmd.iconSize, showAll: cmd.all, longFormat: cmd.long)
-
-            case "cd":
-                let cmd = try InternalCommands.Cd.parse(args)
-                try await CLICommands.cd(state: state, path: cmd.path)
-
-            case "cat":
-                let cmd = try InternalCommands.Cat.parse(args)
-                try await CLICommands.cat(state: state, path: cmd.path)
-
-            case "get":
-                let cmd = try InternalCommands.Get.parse(args)
-                try await CLICommands.get(state: state, remotePath: cmd.remotePath, localPath: cmd.localPath)
-
-            case "put":
-                let cmd = try InternalCommands.Put.parse(args)
-                try await CLICommands.put(state: state, localPath: cmd.localPath, remotePath: cmd.remotePath)
-
-            case "rm":
-                let cmd = try InternalCommands.Rm.parse(args)
-                try await CLICommands.rm(state: state, path: cmd.path)
-
-            case "mkdir":
-                let cmd = try InternalCommands.Mkdir.parse(args)
-                try await CLICommands.mkdir(state: state, name: cmd.name)
-
-            case "mv":
-                let cmd = try InternalCommands.Mv.parse(args)
-                try await CLICommands.mv(state: state, oldName: cmd.oldName, newName: cmd.newName)
-
-            case "size":
-                let cmd = try InternalCommands.Size.parse(args)
-                try await CLICommands.size(state: state, path: cmd.path)
-
-            case "stat":
-                if args.contains("--help") || args.contains("-h") {
-                    print(InternalCommands.Stat.helpMessage())
-                } else {
-                    try await CLICommands.stat(state: state)
+        // Handle built-in commands that don't go through ArgumentParser
+        switch command {
+        case "help", "?":
+            if let subcommand = args.first {
+                // Show help for specific command
+                do {
+                    _ = try REPLCommands.Root.parseAsRoot([subcommand, "--help"])
+                } catch {
+                    print(REPLCommands.Root.fullMessage(for: error))
                 }
-
-            case "resdump":
-                guard let path = args.first else {
-                    print("Usage: resdump <filename> [type] [id]")
-                    print("  resdump \"file\"           - list all icon resources")
-                    print("  resdump \"file\" icl8      - hex dump all icl8 resources")
-                    print("  resdump \"file\" icl8 128  - hex dump icl8 ID 128")
-                    return true
-                }
-                let filterType = args.count > 1 ? args[1] : nil
-                let filterID: Int16? = args.count > 2 ? Int16(args[2]) : nil
-                try await CLICommands.resdump(state: state, path: path, filterType: filterType, filterID: filterID)
-
-            case "settype":
-                let cmd = try InternalCommands.Settype.parse(args)
-                try await CLICommands.settype(state: state, path: cmd.path, type: cmd.type, creator: cmd.creator)
-
-            case "detecttype":
-                let cmd = try InternalCommands.Detecttype.parse(args)
-                try await CLICommands.detecttype(state: state, path: cmd.path, apply: cmd.apply)
-
-            case "ldetecttype":
-                let cmd = try InternalCommands.Ldetecttype.parse(args)
-                try CLICommands.ldetecttype(path: cmd.path, apply: cmd.apply)
-
-            default:
-                print("Unknown command: \(command). Type 'help' for available commands.")
-            }
-        } catch is CleanExit {
-            // Help or version requested - already printed by ArgumentParser
-            if let cmdType = commandType(for: command) {
-                print(cmdType.helpMessage())
+            } else {
+                print(REPLCommands.Root.helpMessage())
             }
             return true
-        } catch {
-            // Check if it's an ArgumentParser error (help, validation, etc.)
-            if let cmdType = commandType(for: command) {
-                let message = cmdType.fullMessage(for: error)
-                if !message.isEmpty {
-                    print(message)
-                    return true
-                }
+
+        case "quit", "exit":
+            return false
+
+        default:
+            break
+        }
+
+        // Set state for commands to access
+        REPLCommands.currentState = state
+
+        // Use ArgumentParser's built-in dispatch
+        do {
+            var cmd = try REPLCommands.Root.parseAsRoot(parts)
+            if var asyncCmd = cmd as? any AsyncParsableCommand {
+                try await asyncCmd.run()
+            } else {
+                try cmd.run()
             }
-            // Other errors - re-throw to be handled by caller
-            throw error
+        } catch is CleanExit {
+            // Help was requested and already printed by ArgumentParser
+        } catch {
+            // ArgumentParser error or command error
+            let message = REPLCommands.Root.fullMessage(for: error)
+            if !message.isEmpty {
+                print(message)
+            } else {
+                throw error
+            }
         }
 
         return true
-    }
-
-    private static func commandType(for name: String) -> ParsableCommand.Type? {
-        InternalCommands.Root.configuration.subcommands.first { $0.configuration.commandName == name }
-    }
-
-    private static func printHelp(for commandName: String? = nil) {
-        if let commandName = commandName {
-            // Find the specific command and show its help
-            if let cmd = commandType(for: commandName) {
-                print(cmd.helpMessage())
-            } else {
-                print("Unknown command: \(commandName)")
-            }
-        } else {
-            // Show all commands
-            print("Commands:")
-            for subcommand in InternalCommands.Root.configuration.subcommands {
-                let name = subcommand.configuration.commandName ?? String(describing: subcommand).lowercased()
-                let abstract = subcommand.configuration.abstract
-                let padded = name.padding(toLength: 14, withPad: " ", startingAt: 0)
-                print("  \(padded) \(abstract)")
-            }
-        }
     }
 
     /// Parse command line respecting quotes
@@ -230,8 +154,10 @@ enum CommandHelpers {
         let parts = parseCommandLine(buffer)
 
         if parts.isEmpty || (parts.count == 1 && !buffer.hasSuffix(" ")) {
-            // Complete command names
-            let commands = ["ls", "cd", "cat", "get", "put", "rm", "mkdir", "mv", "size", "stat", "settype", "detecttype", "ldetecttype", "help", "quit"]
+            // Complete command names from ArgumentParser configuration
+            let commands = REPLCommands.Root.configuration.subcommands.compactMap {
+                $0.configuration.commandName
+            } + ["help", "quit"]
             let prefix = parts.first ?? ""
             return commands.filter { $0.hasPrefix(prefix) }
         }
@@ -265,7 +191,7 @@ enum CommandHelpers {
             // Complete directories only
             completions = state.completeRemotePath(partial, directoriesOnly: true)
 
-        case "ls", "cat", "get", "rm", "mv", "settype", "size":
+        case "ls", "cat", "get", "rm", "mv", "settype", "size", "resdump", "dtdb":
             // Complete files and directories
             completions = state.completeRemotePath(partial, directoriesOnly: false)
 

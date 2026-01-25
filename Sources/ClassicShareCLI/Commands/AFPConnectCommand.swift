@@ -212,7 +212,7 @@ struct AFPCommand: AsyncParsableCommand {
             // Non-interactive: execute single command and exit
             if let cmd = command {
                 do {
-                    _ = try await CommandHelpers.executeCommand(cmd, state: state)
+                    _ = try await REPLRunner.executeCommand(cmd, state: state)
                 } catch {
                     print("Error: \(error.localizedDescription)")
                     await state.disconnect()
@@ -241,7 +241,7 @@ struct AFPCommand: AsyncParsableCommand {
 
                 // Set up tab completion
                 ln.setCompletionCallback { buffer in
-                    CommandHelpers.completions(for: buffer, state: state)
+                    REPLRunner.completions(for: buffer, state: state)
                 }
 
                 while true {
@@ -257,7 +257,7 @@ struct AFPCommand: AsyncParsableCommand {
                     ln.addHistory(trimmed)
 
                     do {
-                        let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                        let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
                         if !shouldContinue { break }
                     } catch {
                         print("Error: \(error.localizedDescription)")
@@ -279,7 +279,7 @@ struct AFPCommand: AsyncParsableCommand {
                     if trimmed.isEmpty { continue }
 
                     do {
-                        let shouldContinue = try await CommandHelpers.executeCommand(trimmed, state: state)
+                        let shouldContinue = try await REPLRunner.executeCommand(trimmed, state: state)
                         if !shouldContinue { break }
                     } catch {
                         print("Error: \(error.localizedDescription)")
