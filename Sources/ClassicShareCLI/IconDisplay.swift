@@ -158,9 +158,8 @@ enum IconDisplay {
 
     /// Read icon data from an already-opened resource fork
     ///
-    /// Optimized to read 4KB upfront to minimize round trips. Most icon resource forks
-    /// fit within 4KB (header + map + icon data). Falls back to additional reads only
-    /// if needed.
+    /// Reads the resource fork and uses ResourceFork.parse() which automatically
+    /// handles compressed resources.
     ///
     /// - Parameters:
     ///   - client: The AFP client
@@ -173,142 +172,74 @@ enum IconDisplay {
         iconTypes: [Utilities.FourCharCode],
         preferredID: Int16? = nil
     ) async throws -> IconData? {
-        // Read 4KB upfront - covers header, map, and icon data for most files
-        let initialReadSize: Int32 = 4096
-        let buffer = try await client.read(forkRefNum: forkRef, offset: 0, length: initialReadSize)
+        // Read enough to cover most icon resource forks
+        // Start with 8KB - if fork is larger, we'll read more
+        let initialReadSize: Int32 = 8192
+        var buffer = try await client.read(forkRefNum: forkRef, offset: 0, length: initialReadSize)
 
         guard buffer.count >= 16 else { return nil }
 
-        // Parse header from buffer
-        let headerData = buffer.prefix(16)
-        guard let header = ResourceFork.Header.parse(Data(headerData)) else {
+        // Check if we need to read more (resource fork larger than initial read)
+        let header = ResourceFork.Header.parse(buffer)
+        if let header = header {
+            let totalSize = max(
+                header.dataOffset + header.dataLength,
+                header.mapOffset + header.mapLength
+            )
+            if totalSize > buffer.count {
+                // Need to read the full fork
+                buffer = try await client.read(forkRefNum: forkRef, offset: 0, length: Int32(totalSize))
+            }
+        }
+
+        // Parse all resources (automatically decompresses compressed ones)
+        guard let resources = ResourceFork.parse(buffer) else {
             return nil
         }
 
-        // Check if map is within our buffer
-        let mapEnd = Int(header.mapOffset) + Int(header.mapLength)
-        let mapData: Data
-        if mapEnd <= buffer.count {
-            // Map is in buffer
-            let mapStart = Int(header.mapOffset)
-            mapData = buffer.subdata(in: mapStart..<mapEnd)
-        } else {
-            // Map extends beyond buffer - need additional read
-            mapData = try await client.read(
-                forkRefNum: forkRef,
-                offset: Int32(header.mapOffset),
-                length: Int32(header.mapLength)
-            )
+        // Build lookup by type
+        var resourcesByType: [String: [ResourceFork.Resource]] = [:]
+        for resource in resources {
+            let typeStr = resource.type.stringValue
+            resourcesByType[typeStr, default: []].append(resource)
         }
 
-        // Find icon resource locations
-        let locations = ResourceFork.findResourceLocations(
-            header: header,
-            mapData: mapData,
-            types: iconTypes,
-            ids: nil
-        )
-
-        // Build list of icons to try: each type in preference order
-        // For custom icons (preferredID == -16455), only look for that specific ID
-        // For applications (preferredID == 0 or 128), use lowest ID (typically 128)
-        var iconsToTry: [ResourceFork.ResourceLocation] = []
+        // Try each icon type in preference order
         for iconType in iconTypes {
-            let matching = locations.filter { $0.type == iconType }
+            let typeStr = iconType.stringValue
+            guard let matching = resourcesByType[typeStr], !matching.isEmpty else {
+                continue
+            }
+
+            // Select resource by ID preference
+            let resource: ResourceFork.Resource?
             if let prefID = preferredID, prefID == customIconID {
                 // Custom icon - must be exactly ID -16455
-                if let loc = matching.first(where: { $0.id == prefID }) {
-                    iconsToTry.append(loc)
-                }
+                resource = matching.first { $0.id == prefID }
             } else {
-                // App or default - use lowest ID
-                if let loc = matching.min(by: { $0.id < $1.id }) {
-                    iconsToTry.append(loc)
-                }
-            }
-        }
-
-        guard !iconsToTry.isEmpty else {
-            return nil
-        }
-
-        // Try to read each icon type until one works
-        for location in iconsToTry {
-            let iconStart = Int(location.dataOffset)
-            let iconReadSize = 1104  // 4 byte length + max icon size
-            let iconEnd = iconStart + iconReadSize
-
-            let iconData: Data
-            if iconEnd <= buffer.count {
-                // Icon data is in buffer
-                iconData = buffer.subdata(in: iconStart..<min(iconEnd, buffer.count))
-            } else if iconStart < buffer.count {
-                // Partial overlap - use what we have from buffer, may be enough
-                iconData = buffer.subdata(in: iconStart..<buffer.count)
-            } else {
-                // Icon data beyond buffer - need additional read
-                iconData = try await client.read(
-                    forkRefNum: forkRef,
-                    offset: Int32(location.dataOffset),
-                    length: Int32(iconReadSize)
-                )
+                // App or default - use lowest ID (typically 128)
+                resource = matching.min { $0.id < $1.id }
             }
 
-            guard iconData.count >= 4 else { continue }
+            guard let res = resource else { continue }
 
-            let resourceLength = Int(iconData.readBigEndianUInt32(at: 0))
-            guard resourceLength > 0, resourceLength <= 1100,
-                  iconData.count >= 4 + resourceLength else { continue }
-
-            let resourceData = iconData.subdata(in: 4..<(4 + resourceLength))
-            let iconTypeStr = location.type.stringValue
-
-            // For color icons, try to fetch the mask from the companion B&W icon
+            // For color icons, get the mask from companion B&W icon
             var maskData: Data? = nil
-            if colorIconTypes.contains(iconTypeStr),
-               let maskType = maskTypeForColorIcon(iconTypeStr) {
-                // Look for the mask resource with matching ID
-                let maskLocations = ResourceFork.findResourceLocations(
-                    header: header,
-                    mapData: mapData,
-                    types: [maskType],
-                    ids: [location.id]
-                )
-
-                if let maskLocation = maskLocations.first {
-                    let maskStart = Int(maskLocation.dataOffset)
-                    let maskReadSize = 260  // 4 byte length + max mask size (256 for ICN#)
-                    let maskEnd = maskStart + maskReadSize
-
-                    let rawMaskData: Data
-                    if maskEnd <= buffer.count {
-                        rawMaskData = buffer.subdata(in: maskStart..<min(maskEnd, buffer.count))
-                    } else if maskStart < buffer.count {
-                        rawMaskData = buffer.subdata(in: maskStart..<buffer.count)
-                    } else {
-                        rawMaskData = try await client.read(
-                            forkRefNum: forkRef,
-                            offset: Int32(maskLocation.dataOffset),
-                            length: Int32(maskReadSize)
-                        )
-                    }
-
-                    if rawMaskData.count >= 4 {
-                        let maskLength = Int(rawMaskData.readBigEndianUInt32(at: 0))
-                        if maskLength > 0, maskLength <= 256,
-                           rawMaskData.count >= 4 + maskLength {
-                            maskData = rawMaskData.subdata(in: 4..<(4 + maskLength))
-                        }
+            if colorIconTypes.contains(typeStr),
+               let maskType = maskTypeForColorIcon(typeStr) {
+                let maskTypeStr = maskType.stringValue
+                if let maskResources = resourcesByType[maskTypeStr] {
+                    // Find mask with matching ID
+                    if let maskRes = maskResources.first(where: { $0.id == res.id }) {
+                        maskData = maskRes.data
                     }
                 }
             }
 
-            // Verify the icon can actually be parsed before returning
-            // (catches compressed resources that have wrong size for icon type)
-            if MacIconParser.parseIcon(data: resourceData, type: iconTypeStr, maskData: maskData) != nil {
-                return IconData(data: resourceData, type: iconTypeStr, maskData: maskData)
+            // Verify the icon can be parsed
+            if MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) != nil {
+                return IconData(data: res.data, type: typeStr, maskData: maskData)
             }
-            // Parsing failed (e.g., compressed data) - try next icon type
         }
 
         return nil

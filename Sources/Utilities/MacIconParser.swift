@@ -448,41 +448,41 @@ public enum MacIconParser {
     /// Standard Mac OS 8-bit (256 color) palette
     /// This is the System 7/8/9 standard clut (ID 8)
     /// Based on the formula from belkadan.com/blog/2018/01/Color-Palette-8/
-    /// Index 0 = white, color cube indices 0-215, then primary shades 216-254, black at 255
+    /// Index 0 = white, color cube indices 0-214, then primary shades 215-254, black at 255
     private static let palette8Bit: [RGBA] = {
         var palette = [RGBA](repeating: RGBA(0, 0, 0), count: 256)
 
-        // Indices 0-215: 6x6x6 color cube
+        // Indices 0-214: 6x6x6 color cube (215 colors)
         // Formula: r = (5 - (i/36))/5, g = (5 - (i/6%6))/5, b = (5 - (i%6))/5
-        // This gives index 0 = white (1,1,1), index 215 = black (0,0,0)
-        for i in 0..<216 {
+        // This gives index 0 = white (1,1,1), index 214 = near-black
+        for i in 0..<215 {
             let r = UInt8((5 - (i / 36)) * 51)
             let g = UInt8((5 - ((i / 6) % 6)) * 51)
-            let b = UInt8((5 - (i % 6))) * 51
+            let b = UInt8((5 - (i % 6)) * 51)
             palette[i] = RGBA(r, g, b)
         }
 
-        // Indices 216-255: Primary color shades (red, green, blue, gray)
-        // 10 shades each using values 1-15 excluding multiples of 3
-        // Values: 17, 34, 68, 85, 119, 136, 170, 187, 221, 238
+        // Indices 215-254: Primary color shades (red, green, blue, gray)
+        // 10 shades each using values 1-15 excluding multiples of 3 (reversed)
+        // Values: 238, 221, 187, 170, 136, 119, 85, 68, 34, 17
         let shadeValues: [UInt8] = [238, 221, 187, 170, 136, 119, 85, 68, 34, 17]
 
-        // 216-225: Red shades
+        // 215-224: Red shades
         for i in 0..<10 {
-            palette[216 + i] = RGBA(shadeValues[i], 0, 0)
+            palette[215 + i] = RGBA(shadeValues[i], 0, 0)
         }
-        // 226-235: Green shades
+        // 225-234: Green shades
         for i in 0..<10 {
-            palette[226 + i] = RGBA(0, shadeValues[i], 0)
+            palette[225 + i] = RGBA(0, shadeValues[i], 0)
         }
-        // 236-245: Blue shades
+        // 235-244: Blue shades
         for i in 0..<10 {
-            palette[236 + i] = RGBA(0, 0, shadeValues[i])
+            palette[235 + i] = RGBA(0, 0, shadeValues[i])
         }
-        // 246-254: Gray shades
-        for i in 0..<9 {
+        // 245-254: Gray shades
+        for i in 0..<10 {
             let gray = shadeValues[i]
-            palette[246 + i] = RGBA(gray, gray, gray)
+            palette[245 + i] = RGBA(gray, gray, gray)
         }
         // 255: Black
         palette[255] = RGBA(0, 0, 0)

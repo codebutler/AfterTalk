@@ -116,7 +116,14 @@ public enum ResourceFork {
                 let resourceDataStart = absoluteDataOffset + 4
                 guard resourceDataStart + resourceLength <= data.count else { continue }
 
-                let resourceData = data.subdata(in: resourceDataStart..<(resourceDataStart + resourceLength))
+                var resourceData = data.subdata(in: resourceDataStart..<(resourceDataStart + resourceLength))
+
+                // Automatically decompress compressed resources
+                if ResourceDecompression.isCompressed(resourceData) {
+                    if let decompressed = ResourceDecompression.decompress(resourceData) {
+                        resourceData = decompressed
+                    }
+                }
 
                 resources.append(Resource(
                     type: typeCode,
