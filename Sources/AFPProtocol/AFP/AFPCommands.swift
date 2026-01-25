@@ -58,12 +58,18 @@ enum AFPCommand: UInt8 {
     case flush = 10
     case mapID = 21
     case mapName = 22
+
+    // Desktop Database Commands
+    case openDT = 48      // 0x30 - Open desktop database
+    case closeDT = 49     // 0x31 - Close desktop database
+    case getIcon = 51     // 0x33 - Get icon by creator/type/iconType
+    case getIconInfo = 52 // 0x34 - Enumerate icons for a creator
 }
 
 // MARK: - AFP Command Builder
 
 /// Builds AFP command packets for AFP 2.1/2.2
-struct AFPCommandBuilder {
+public struct AFPCommandBuilder {
     private var data: Data
 
     /// Create builder with automatic padding byte after command code.
@@ -585,6 +591,61 @@ extension AFPCommandBuilder {
         cmd.writeInt32(length)
         return cmd.build()
     }
+
+    // MARK: - Desktop Database Commands
+
+    /// FPOpenDT - Open a volume's desktop database
+    /// Returns a DTRefNum for use with other desktop database commands
+    static func openDT(volumeID: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .openDT)
+        cmd.writeUInt16(volumeID)
+        return cmd.build()
+    }
+
+    /// FPCloseDT - Close a desktop database
+    static func closeDT(dtRefNum: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .closeDT)
+        cmd.writeUInt16(dtRefNum)
+        return cmd.build()
+    }
+
+    /// FPGetIcon - Get icon data by creator/type/iconType
+    /// - Parameters:
+    ///   - dtRefNum: Desktop database reference from FPOpenDT
+    ///   - creator: File creator code (e.g., 'ttxt' for SimpleText)
+    ///   - fileType: File type code (e.g., 'TEXT')
+    ///   - iconType: Icon type (1=ICN#, 2=icl4, 3=icl8, 4=ics#, 5=ics4, 6=ics8)
+    ///   - length: Maximum bytes to return (should match expected icon size)
+    static func getIcon(dtRefNum: UInt16,
+                        creator: Utilities.FourCharCode,
+                        fileType: Utilities.FourCharCode,
+                        iconType: UInt8,
+                        length: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .getIcon)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeData(creator.data)
+        cmd.writeData(fileType.data)
+        cmd.writeUInt8(iconType)
+        cmd.writeUInt8(0)  // Pad
+        cmd.writeUInt16(length)
+        return cmd.build()
+    }
+
+    /// FPGetIconInfo - Enumerate icons registered for a creator
+    /// Call repeatedly with increasing iconIndex (starting at 1) until error
+    /// - Parameters:
+    ///   - dtRefNum: Desktop database reference from FPOpenDT
+    ///   - creator: File creator code to enumerate icons for
+    ///   - iconIndex: 1-based index of icon to retrieve (start at 1)
+    static func getIconInfo(dtRefNum: UInt16,
+                            creator: Utilities.FourCharCode,
+                            iconIndex: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .getIconInfo)
+        cmd.writeUInt16(dtRefNum)
+        cmd.writeData(creator.data)
+        cmd.writeUInt16(iconIndex)
+        return cmd.build()
+    }
 }
 
 // MARK: - Response Parsers
@@ -681,6 +742,49 @@ extension AFPCommandBuilder {
             }
 
             return (forkRefNum: forkRefNum, forkLength: forkLength)
+        }
+    }
+
+    /// Parse FPOpenDT response - returns desktop database reference number
+    static func parseOpenDT(data: Data) throws -> UInt16 {
+        try data.withParserSpan { input in
+            return try UInt16(parsingBigEndian: &input)
+        }
+    }
+
+    /// Parse FPGetIcon response - returns actual icon data
+    /// Response format: ActualLength (2 bytes) + IconBitmap (variable)
+    static func parseGetIcon(data: Data) throws -> Data {
+        // The response is just the icon bitmap data directly
+        // ActualLength is implicit from the response data size
+        return data
+    }
+
+    /// Icon info returned by FPGetIconInfo
+    public struct IconInfo: Sendable {
+        public let iconTag: UInt32      // Unique identifier for this icon registration
+        public let fileType: Utilities.FourCharCode  // File type this icon is for
+        public let iconType: UInt8      // Icon type (1-6)
+        public let iconSize: UInt16     // Size of the icon data
+    }
+
+    /// Parse FPGetIconInfo response - returns icon metadata
+    /// Response format: IconTag (4) + FileType (4) + IconType (1) + Pad (1) + Size (2)
+    public static func parseGetIconInfo(data: Data) throws -> IconInfo {
+        try data.withParserSpan { input in
+            let iconTag = try UInt32(parsingBigEndian: &input)
+            let fileTypeData = try Data(parsing: &input, byteCount: 4)
+            let fileType = Utilities.FourCharCode(data: fileTypeData)
+            let iconType = try UInt8(parsing: &input)
+            _ = try UInt8(parsing: &input)  // Pad
+            let iconSize = try UInt16(parsingBigEndian: &input)
+
+            return IconInfo(
+                iconTag: iconTag,
+                fileType: fileType,
+                iconType: iconType,
+                iconSize: iconSize
+            )
         }
     }
 }

@@ -776,6 +776,106 @@ public actor AFPClient {
         _ = try await transport.sendAFPCommand(cmd)
     }
 
+    // MARK: - Desktop Database Operations
+
+    /// Open a volume's desktop database
+    /// Returns a DTRefNum for use with getIcon, getIconInfo, and closeDT
+    public func openDT(volumeID: UInt16) async throws -> UInt16 {
+        let cmd = AFPCommandBuilder.openDT(volumeID: volumeID)
+        let response = try await transport.sendAFPCommand(cmd)
+        let dtRefNum = try AFPCommandBuilder.parseOpenDT(data: response)
+        logger.debug("Opened desktop database for volume \(volumeID), dtRefNum=\(dtRefNum)")
+        return dtRefNum
+    }
+
+    /// Close a desktop database
+    public func closeDT(dtRefNum: UInt16) async throws {
+        let cmd = AFPCommandBuilder.closeDT(dtRefNum: dtRefNum)
+        _ = try await transport.sendAFPCommand(cmd)
+        logger.debug("Closed desktop database \(dtRefNum)")
+    }
+
+    /// Get icon data by creator/type/iconType from the desktop database
+    /// - Parameters:
+    ///   - dtRefNum: Desktop database reference from openDT
+    ///   - creator: File creator code (e.g., 'ttxt' for SimpleText)
+    ///   - fileType: File type code (e.g., 'TEXT')
+    ///   - iconType: Icon type (1=ICN#, 2=icl4, 3=icl8, 4=ics#, 5=ics4, 6=ics8)
+    /// - Returns: Raw icon bitmap data, or nil if icon not found
+    public func getIcon(
+        dtRefNum: UInt16,
+        creator: Utilities.FourCharCode,
+        fileType: Utilities.FourCharCode,
+        iconType: UInt8
+    ) async throws -> Data? {
+        // Determine expected size based on icon type
+        let expectedSize: UInt16
+        switch iconType {
+        case 1: expectedSize = 256   // ICN# (32x32 1-bit + mask)
+        case 2: expectedSize = 512   // icl4 (32x32 4-bit)
+        case 3: expectedSize = 1024  // icl8 (32x32 8-bit)
+        case 4: expectedSize = 64    // ics# (16x16 1-bit + mask)
+        case 5: expectedSize = 128   // ics4 (16x16 4-bit)
+        case 6: expectedSize = 256   // ics8 (16x16 8-bit)
+        default: expectedSize = 1024 // Default to largest
+        }
+
+        let cmd = AFPCommandBuilder.getIcon(
+            dtRefNum: dtRefNum,
+            creator: creator,
+            fileType: fileType,
+            iconType: iconType,
+            length: expectedSize
+        )
+
+        do {
+            let response = try await transport.sendAFPCommand(cmd)
+            let iconData = try AFPCommandBuilder.parseGetIcon(data: response)
+            logger.debug("Got \(iconData.count) bytes of icon data for \(creator.stringValue)/\(fileType.stringValue) type \(iconType)")
+            return iconData
+        } catch AFPError.afpError(let code, _) {
+            // ItemNotFound (-5012) means no icon registered for this type/creator
+            if code == AFPResultCode.itemNotFound.rawValue {
+                return nil
+            }
+            throw AFPError.afpError(code: code)
+        }
+    }
+
+    /// Enumerate icons registered for a creator in the desktop database
+    /// - Parameters:
+    ///   - dtRefNum: Desktop database reference from openDT
+    ///   - creator: Creator code to enumerate icons for
+    /// - Returns: Array of icon info for all types registered for this creator
+    public func getIconInfos(dtRefNum: UInt16, creator: Utilities.FourCharCode) async throws -> [AFPCommandBuilder.IconInfo] {
+        var infos: [AFPCommandBuilder.IconInfo] = []
+        var index: UInt16 = 1
+
+        while true {
+            let cmd = AFPCommandBuilder.getIconInfo(
+                dtRefNum: dtRefNum,
+                creator: creator,
+                iconIndex: index
+            )
+
+            do {
+                let response = try await transport.sendAFPCommand(cmd)
+                let info = try AFPCommandBuilder.parseGetIconInfo(data: response)
+                infos.append(info)
+                index += 1
+            } catch AFPError.afpError(let code, _) {
+                // ItemNotFound means we've enumerated all icons
+                if code == AFPResultCode.itemNotFound.rawValue {
+                    break
+                }
+                throw AFPError.afpError(code: code)
+            }
+        }
+
+        logger.debug("Found \(infos.count) icon registrations for creator \(creator.stringValue)")
+        return infos
+    }
+
     // MARK: - Response Parsing
 
     private func parseEnumerateResponse(
