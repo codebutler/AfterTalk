@@ -58,5 +58,23 @@ extension String {
         }
         return String(repeating: pad, count: toPad) + self
     }
+
+    /// Sanitize a filename for terminal display by escaping control characters.
+    /// Classic Mac filenames can contain CR (Icon^M), which wreaks havoc on column alignment.
+    func sanitizedForDisplay() -> String {
+        var result = ""
+        for scalar in self.unicodeScalars {
+            let value = scalar.value
+            if value < 0x20 || value == 0x7F {
+                // Control character: show as ^X (e.g., ^M for CR, ^@ for NUL)
+                let letter = value < 0x20 ? Character(UnicodeScalar(value + 0x40)!) : "?"
+                result.append("^")
+                result.append(letter)
+            } else {
+                result.append(Character(scalar))
+            }
+        }
+        return result
+    }
 }
 

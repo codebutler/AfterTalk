@@ -58,12 +58,15 @@ struct Ls: AsyncParsableCommand {
                 let icon = IconDisplay.getFallbackIcon(for: item)
                 let isInvisible = item.attributes.contains(.invisible) ||
                     (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+                // Sanitize filename for display (escapes control chars like CR in "Icon^M")
+                let suffix = item.isDirectory ? "/" : ""
+                let sanitizedName = (item.name + suffix).sanitizedForDisplay()
                 return FormattedItem(
                     type: "",
                     creator: "",
                     size: "",
                     date: "",
-                    name: item.name + (item.isDirectory ? "/" : ""),
+                    name: sanitizedName,
                     icon: icon,
                     isInvisible: isInvisible
                 )
@@ -182,13 +185,16 @@ struct Ls: AsyncParsableCommand {
             let isInvisible = item.attributes.contains(.invisible) ||
                 (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
 
+            // Sanitize filename for display (escapes control chars)
+            let sanitizedName = item.name.sanitizedForDisplay()
+
             maxSizeWidth = max(maxSizeWidth, sizeStr.count)
             formattedItems.append(FormattedItem(
                 type: typeStr,
                 creator: creatorStr,
                 size: sizeStr,
                 date: dateStr,
-                name: item.name,
+                name: sanitizedName,
                 icon: iconStr,
                 isInvisible: isInvisible
             ))

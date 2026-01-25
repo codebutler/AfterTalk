@@ -17,7 +17,7 @@ struct FormattedItem {
     let creator: String
     let size: String
     let date: String  // Single date field (modification or creation depending on flags)
-    let name: String
+    let name: String  // Sanitized display name (control chars escaped as ^X)
     let icon: String  // Icon string (Kitty escape sequence or Nerd Font character)
     var isInvisible: Bool = false  // True if file has invisible flag (shown dimmed with -a)
 }
