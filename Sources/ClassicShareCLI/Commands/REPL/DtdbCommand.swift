@@ -1,108 +1,79 @@
 // DtdbCommand.swift
 // ClassicShareCLI
 //
-// Query Desktop DB for icon info
+// Query Desktop DB for icon info using AFP protocol APIs
 
 import ArgumentParser
-import Foundation
+import AFPProtocol
 import Utilities
 
 struct Dtdb: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "dtdb", abstract: "Query Desktop DB for icon info")
-    @Argument(help: "Creator code to look up (optional)") var creator: String?
-    @Argument(help: "Type code to look up (optional)") var type: String?
+    static let configuration = CommandConfiguration(
+        commandName: "dtdb",
+        abstract: "Query Desktop DB for icon info by creator"
+    )
+
+    @Argument(help: "Creator code to look up") var creator: String
+    @Argument(help: "Type code (optional)") var type: String?
 
     func run() async throws {
         let state = REPLCommands.state
+        guard let volumeID = state.currentVolumeID else {
+            print("No volume mounted")
+            return
+        }
+        let client = state.afpClient
 
-        // Download Desktop DB
-        print("Reading Desktop DB...")
+        let creatorCode = Utilities.FourCharCode(creator)
 
-        let tempPath = "/tmp/Desktop_DB_\(ProcessInfo.processInfo.processIdentifier)"
-        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+        let dtRef = try await client.openDT(volumeID: volumeID)
+        defer { Task { try? await client.closeDT(dtRefNum: dtRef) } }
 
-        try await downloadDesktopDB(state: state, tempPath: tempPath)
+        let infos = try await client.getIconInfos(dtRefNum: dtRef, creator: creatorCode)
 
-        guard let data = FileManager.default.contents(atPath: tempPath) else {
-            print("Failed to read Desktop DB")
+        if infos.isEmpty {
+            print("No icons registered for creator '\(creator)'")
             return
         }
 
-        guard let db = DesktopDB.parse(data) else {
-            print("Failed to parse Desktop DB")
-            return
-        }
+        if let typeStr = type {
+            // Filter to specific type, show available icon sizes
+            let typeCode = Utilities.FourCharCode(typeStr)
+            let filtered = infos.filter { $0.fileType == typeCode }
 
-        print("Parsed \(db.count) icon records")
-        print("")
-
-        if let creatorStr = creator {
-            // Filter by creator
-            let creatorCode = Utilities.FourCharCode(creatorStr)
-            let records = db.records(forCreator: creatorCode)
-
-            if records.isEmpty {
-                print("No records found for creator '\(creatorStr)'")
+            if filtered.isEmpty {
+                print("No icons for \(creator)/\(typeStr)")
                 return
             }
 
-            if let typeStr = type {
-                // Show specific creator/type
-                let typeCode = Utilities.FourCharCode(typeStr)
-                let filtered = records.filter { $0.fileType == typeCode }
-
-                if filtered.isEmpty {
-                    print("No records found for \(creatorStr)/\(typeStr)")
-                    return
-                }
-
-                print("Icons for \(creatorStr)/\(typeStr):")
-                for record in filtered.sorted(by: { $0.iconType.rawValue < $1.iconType.rawValue }) {
-                    let typeName = record.iconType.resourceType
-                    print("  \(typeName): offset=0x\(String(format: "%08x", record.dataOffset)), size=\(record.dataSize)")
-                }
-            } else {
-                // Show all types for this creator
-                var typesSeen: Set<String> = []
-                var types: [(type: Utilities.FourCharCode, icons: [DesktopDB.IconType])] = []
-
-                for record in records {
-                    let key = record.fileType.stringValue
-                    if !typesSeen.contains(key) {
-                        typesSeen.insert(key)
-                        let icons = records.filter { $0.fileType == record.fileType }.map { $0.iconType }
-                        types.append((record.fileType, icons))
-                    }
-                }
-
-                print("Types for creator '\(creatorStr)': \(types.count)")
-                for (typeCode, icons) in types.sorted(by: { $0.type.stringValue < $1.type.stringValue }) {
-                    let iconList = icons.map { $0.resourceType }.joined(separator: ", ")
-                    print("  \(typeCode.stringValue): \(iconList)")
-                }
+            print("Icons for \(creator)/\(typeStr):")
+            for info in filtered.sorted(by: { $0.iconType < $1.iconType }) {
+                print("  \(iconTypeName(info.iconType)): \(info.iconSize) bytes")
             }
         } else {
-            // Show summary - top creators by number of types
-            var creatorCounts: [Utilities.FourCharCode: Set<String>] = [:]
-            for creator in db.creators {
-                let types = Set(db.records(forCreator: creator).map { $0.fileType.stringValue })
-                creatorCounts[creator] = types
+            // Group by fileType, show what icon types are available
+            var byType: [Utilities.FourCharCode: [UInt8]] = [:]
+            for info in infos {
+                byType[info.fileType, default: []].append(info.iconType)
             }
 
-            let sorted = creatorCounts.sorted { $0.value.count > $1.value.count }
-            print("Top creators by type count:")
-            for (creator, types) in sorted.prefix(20) {
-                print("  \(creator.stringValue): \(types.count) types")
+            print("Types for creator '\(creator)':")
+            for (fileType, iconTypes) in byType.sorted(by: { $0.key.stringValue < $1.key.stringValue }) {
+                let names = iconTypes.sorted().map { iconTypeName($0) }.joined(separator: ", ")
+                print("  \(fileType.stringValue): \(names)")
             }
-            print("")
-            print("Total creators: \(db.creators.count)")
         }
     }
 
-    /// Download Desktop DB to a temp file
-    private func downloadDesktopDB(state: CLIState, tempPath: String) async throws {
-        let result = try await state.downloadFile("Desktop DB")
-        let url = URL(fileURLWithPath: tempPath)
-        try result.data.write(to: url)
+    func iconTypeName(_ type: UInt8) -> String {
+        switch type {
+        case 1: return "ICN#"
+        case 2: return "icl4"
+        case 3: return "icl8"
+        case 4: return "ics#"
+        case 5: return "ics4"
+        case 6: return "ics8"
+        default: return "?\(type)"
+        }
     }
 }
