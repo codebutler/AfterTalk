@@ -165,15 +165,4 @@ private extension Data {
         return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
     }
 
-    mutating func appendUInt32BE(_ value: UInt32) {
-        append(UInt8((value >> 24) & 0xFF))
-        append(UInt8((value >> 16) & 0xFF))
-        append(UInt8((value >> 8) & 0xFF))
-        append(UInt8(value & 0xFF))
-    }
-
-    mutating func appendUInt16BE(_ value: UInt16) {
-        append(UInt8((value >> 8) & 0xFF))
-        append(UInt8(value & 0xFF))
-    }
 }
