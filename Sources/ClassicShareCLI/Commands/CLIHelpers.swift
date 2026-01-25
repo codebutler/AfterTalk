@@ -143,13 +143,21 @@ enum CommandHelpers {
                 print("Unknown command: \(command). Type 'help' for available commands.")
             }
         } catch is CleanExit {
-            // --help was requested - print the help message for this command
+            // Help or version requested - already printed by ArgumentParser
             if let cmdType = commandType(for: command) {
                 print(cmdType.helpMessage())
             }
             return true
         } catch {
-            // All other errors - re-throw to be handled by caller
+            // Check if it's an ArgumentParser error (help, validation, etc.)
+            if let cmdType = commandType(for: command) {
+                let message = cmdType.fullMessage(for: error)
+                if !message.isEmpty {
+                    print(message)
+                    return true
+                }
+            }
+            // Other errors - re-throw to be handled by caller
             throw error
         }
 
