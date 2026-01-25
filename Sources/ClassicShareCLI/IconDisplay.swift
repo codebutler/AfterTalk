@@ -305,21 +305,20 @@ enum IconDisplay {
                     iconCandidates.append((index: index, name: item.name, isFolder: true, nodeID: item.nodeID, preferredID: customIconID))
                 }
             } else {
-                // Files: check for hasCustomIcon or APPL type
+                // Files: check for hasCustomIcon or any file with a substantial resource fork
+                // Many file types (APPL, INIT, cdev, dbgr, etc.) have icons in their resource fork
                 guard let finderInfo = item.finderInfo,
-                      item.resourceForkLength > 64 else {
+                      item.resourceForkLength > 256 else {  // Need at least header + some resources
                     continue
                 }
 
                 let hasCustomIcon = finderInfo.finderFlags.contains(.hasCustomIcon)
-                let isApp = finderInfo.fileType.stringValue == "APPL"
 
                 if hasCustomIcon {
                     // Custom icon set via Get Info uses ID -16455
                     iconCandidates.append((index: index, name: item.name, isFolder: false, nodeID: item.nodeID, preferredID: customIconID))
-                } else if isApp {
-                    // Application icons - don't specify ID, let it pick first by offset
-                    // (proper solution would parse BNDL to find correct ID)
+                } else {
+                    // Try to find any icon resources - don't specify ID, let it pick by lowest ID
                     iconCandidates.append((index: index, name: item.name, isFolder: false, nodeID: item.nodeID, preferredID: 0))
                 }
             }
