@@ -18,6 +18,9 @@ struct SavedServer: Identifiable, Codable, Hashable {
     /// Username (empty for guest)
     var username: String
 
+    /// Password (TODO: move to Keychain)
+    var password: String
+
     /// Display name for UI
     var displayName: String
 
@@ -30,12 +33,14 @@ struct SavedServer: Identifiable, Codable, Hashable {
     init(host: String,
          port: UInt16 = 548,
          username: String = "",
+         password: String = "",
          displayName: String? = nil,
          isFavorite: Bool = false) {
         self.id = UUID()
         self.host = host
         self.port = port
         self.username = username
+        self.password = password
         self.displayName = displayName ?? host
         self.isFavorite = isFavorite
     }

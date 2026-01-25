@@ -36,24 +36,31 @@ struct ConnectView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
+            // Header - Platinum style
             HStack {
                 Image(systemName: "desktopcomputer")
                     .font(.largeTitle)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(PlatinumColors.selection)
                 VStack(alignment: .leading) {
                     Text("Connect to Server")
-                        .font(.headline)
+                        .font(PlatinumFonts.systemBold)
+                        .foregroundColor(PlatinumColors.text)
                     Text("AFP File Sharing")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(PlatinumFonts.small)
+                        .foregroundStyle(PlatinumColors.inactiveText)
                 }
                 Spacer()
             }
             .padding()
-            .background(Color(NSColor.windowBackgroundColor))
+            .background(PlatinumColors.windowBackground)
 
-            Divider()
+            // Separator with 3D effect
+            Rectangle()
+                .fill(PlatinumColors.shadow)
+                .frame(height: 1)
+            Rectangle()
+                .fill(PlatinumColors.highlight)
+                .frame(height: 1)
 
             // Content based on stage
             switch connectionStage {
@@ -67,14 +74,21 @@ struct ConnectView: View {
                 connectingView
             }
 
-            Divider()
+            // Separator with 3D effect
+            Rectangle()
+                .fill(PlatinumColors.shadow)
+                .frame(height: 1)
+            Rectangle()
+                .fill(PlatinumColors.highlight)
+                .frame(height: 1)
 
-            // Buttons
+            // Buttons - Platinum style
             HStack {
                 if connectionStage == .selectVolume {
                     Button("Back") {
                         connectionStage = .enterAddress
                     }
+                    .buttonStyle(.platinum)
                 }
 
                 Spacer()
@@ -82,6 +96,7 @@ struct ConnectView: View {
                 Button("Cancel") {
                     dismiss()
                 }
+                .buttonStyle(.platinum)
                 .keyboardShortcut(.cancelAction)
 
                 switch connectionStage {
@@ -89,6 +104,7 @@ struct ConnectView: View {
                     Button("Connect") {
                         startConnection()
                     }
+                    .buttonStyle(.platinumDefault)
                     .keyboardShortcut(.defaultAction)
                     .disabled(serverAddress.isEmpty || isConnecting)
 
@@ -96,17 +112,36 @@ struct ConnectView: View {
                     Button("Mount") {
                         mountSelectedVolume()
                     }
+                    .buttonStyle(.platinumDefault)
                     .keyboardShortcut(.defaultAction)
                     .disabled(selectedVolume == nil || isConnecting)
 
                 case .connecting:
                     Button("Connect") {}
+                        .buttonStyle(.platinum)
                         .disabled(true)
                 }
             }
             .padding()
+            .background(PlatinumColors.windowBackground)
         }
+        .background(PlatinumColors.windowBackground)
         .frame(width: 480)
+        .onAppear {
+            // Pre-populate from saved server if one was selected
+            if let server = appState.serverToConnect {
+                serverAddress = server.host
+                port = String(server.port)
+                username = server.username
+                password = server.password
+                connectAsGuest = server.isGuestLogin
+                saveServer = false  // Already saved
+            }
+        }
+        .onDisappear {
+            // Clear the selected server when sheet closes
+            appState.serverToConnect = nil
+        }
         .alert(
             "Connection Error",
             isPresented: Binding(
@@ -129,60 +164,80 @@ struct ConnectView: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Server Address:")
+                        .font(PlatinumFonts.system)
+                        .foregroundColor(PlatinumColors.text)
                         .gridColumnAlignment(.trailing)
                     TextField("IP address or hostname", text: $serverAddress)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.platinum)
                 }
 
                 GridRow {
                     Text("Port:")
+                        .font(PlatinumFonts.system)
+                        .foregroundColor(PlatinumColors.text)
                     HStack {
                         TextField("548", text: $port)
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.platinum)
                             .frame(width: 80)
                         Spacer()
                     }
                 }
             }
 
-            Divider()
-                .padding(.vertical, 4)
+            // 3D separator
+            VStack(spacing: 0) {
+                Rectangle().fill(PlatinumColors.shadow).frame(height: 1)
+                Rectangle().fill(PlatinumColors.highlight).frame(height: 1)
+            }
+            .padding(.vertical, 4)
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("")
                         .gridColumnAlignment(.trailing)
                     Toggle("Connect as Guest", isOn: $connectAsGuest)
+                        .toggleStyle(.platinum)
                 }
 
                 if !connectAsGuest {
                     GridRow {
                         Text("Username:")
+                            .font(PlatinumFonts.system)
+                            .foregroundColor(PlatinumColors.text)
                         TextField("", text: $username)
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.platinum)
                     }
 
                     GridRow {
                         Text("Password:")
-                        SecureField("", text: $password)
-                            .textFieldStyle(.roundedBorder)
+                            .font(PlatinumFonts.system)
+                            .foregroundColor(PlatinumColors.text)
+                        PlatinumSecureField(title: "", text: $password)
                     }
 
                     GridRow {
                         Text("")
                         Toggle("Save password in Keychain", isOn: $savePassword)
+                            .toggleStyle(.platinum)
                     }
                 }
             }
 
-            Divider()
+            // Only show "Save this server" for new connections
+            if appState.serverToConnect == nil {
+                VStack(spacing: 0) {
+                    Rectangle().fill(PlatinumColors.shadow).frame(height: 1)
+                    Rectangle().fill(PlatinumColors.highlight).frame(height: 1)
+                }
                 .padding(.vertical, 4)
 
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                GridRow {
-                    Text("")
-                        .gridColumnAlignment(.trailing)
-                    Toggle("Save this server", isOn: $saveServer)
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
+                        Text("")
+                            .gridColumnAlignment(.trailing)
+                        Toggle("Save this server", isOn: $saveServer)
+                            .toggleStyle(.platinum)
+                    }
                 }
             }
 
@@ -192,11 +247,12 @@ struct ConnectView: View {
                         .foregroundStyle(.red)
                     Text(error)
                         .foregroundStyle(.red)
-                        .font(.callout)
+                        .font(PlatinumFonts.system)
                 }
             }
         }
         .padding()
+        .background(PlatinumColors.windowBackground)
     }
 
     // MARK: - Volume Selection
@@ -208,25 +264,40 @@ struct ConnectView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                     Text("Connected to \(info.serverName)")
-                        .fontWeight(.medium)
+                        .font(PlatinumFonts.systemBold)
+                        .foregroundColor(PlatinumColors.text)
                 }
 
                 Text("Select a volume to mount:")
-                    .foregroundStyle(.secondary)
+                    .font(PlatinumFonts.system)
+                    .foregroundStyle(PlatinumColors.inactiveText)
 
-                List(availableVolumes, id: \.self, selection: $selectedVolume) { volume in
-                    HStack {
-                        Image(systemName: "externaldrive.fill")
-                            .foregroundStyle(.blue)
-                        Text(volume)
+                // Platinum-style list with 3D inset border
+                ZStack {
+                    // Inset background
+                    Rectangle()
+                        .fill(Color.white)
+                    PlatinumTextFieldBackground()
+
+                    List(availableVolumes, id: \.self, selection: $selectedVolume) { volume in
+                        HStack {
+                            Image(systemName: "externaldrive.fill")
+                                .foregroundStyle(PlatinumColors.selection)
+                            Text(volume)
+                                .font(PlatinumFonts.system)
+                                .foregroundColor(PlatinumColors.text)
+                        }
+                        .tag(volume)
+                        .listRowBackground(Color.clear)
                     }
-                    .tag(volume)
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
-                .listStyle(.bordered)
                 .frame(height: 150)
             }
         }
         .padding()
+        .background(PlatinumColors.windowBackground)
     }
 
     // MARK: - Connecting
@@ -237,10 +308,13 @@ struct ConnectView: View {
                 .scaleEffect(1.5)
 
             Text("Connecting to \(serverAddress)...")
-                .foregroundStyle(.secondary)
+                .font(PlatinumFonts.system)
+                .foregroundStyle(PlatinumColors.inactiveText)
         }
         .frame(height: 150)
+        .frame(maxWidth: .infinity)
         .padding()
+        .background(PlatinumColors.windowBackground)
     }
 
     // MARK: - Actions
@@ -296,6 +370,7 @@ struct ConnectView: View {
                         host: serverAddress,
                         port: portNum,
                         username: connectAsGuest ? "" : username,
+                        password: connectAsGuest ? "" : password,
                         displayName: clientServerName
                     )
                     await MainActor.run {

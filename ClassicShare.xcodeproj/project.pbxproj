@@ -108,6 +108,7 @@
 		D507A7AA7AF1F31CC6A2167B /* ATPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1383E790B1454A3D3F2ECBE9 /* ATPClientTests.swift */; };
 		D6988E0FCACE2F707489B0B0 /* DarwinNetworking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AE654463C022E0561F990B0 /* DarwinNetworking.swift */; };
 		D9588CA97C6910ED3DAE9477 /* ClassicShareApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D69941D34CE6D63CD9F29C7 /* ClassicShareApp.swift */; };
+		PLATINUM01UI02SWIFT03BD /* PlatinumUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = PLATINUM04UI05SWIFT06FD /* PlatinumUI.swift */; };
 		DABDB2048A2AA82A8281BF0F /* AppleTalkPacketDispatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE0741E0C9ED939F4E8E375 /* AppleTalkPacketDispatcher.swift */; };
 		DBFCDDF4C73181827AEF835A /* AppleTalkDatagram.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5D631C052C069CA3864A6C /* AppleTalkDatagram.swift */; };
 		DFCA46CB66F87636A9356C94 /* MacRomanCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC59F6BD525AFBCA58A1C7D8 /* MacRomanCodec.swift */; };
@@ -344,6 +345,7 @@
 		4BBBE887D5FBBCE1D8123628 /* DataReaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataReaderTests.swift; sourceTree = "<group>"; };
 		4BC4AAAD45FF500D2ED3C434 /* AppleDoubleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleDoubleTests.swift; sourceTree = "<group>"; };
 		4D69941D34CE6D63CD9F29C7 /* ClassicShareApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassicShareApp.swift; sourceTree = "<group>"; };
+		PLATINUM04UI05SWIFT06FD /* PlatinumUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatinumUI.swift; sourceTree = "<group>"; };
 		53FE68B8252A20DA661F9F73 /* AppleTalkPacketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkPacketTests.swift; sourceTree = "<group>"; };
 		55259A879B5C718B5B087223 /* AFPClientParsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPClientParsingTests.swift; sourceTree = "<group>"; };
 		5A13784EC13DA306E46CDD85 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
@@ -667,6 +669,7 @@
 			isa = PBXGroup;
 			children = (
 				4D69941D34CE6D63CD9F29C7 /* ClassicShareApp.swift */,
+				PLATINUM04UI05SWIFT06FD /* PlatinumUI.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -1083,6 +1086,7 @@
 				A3A3912903827F469EA7A1F5 /* ConnectView.swift in Sources */,
 				89AF8D7641A1B2305586F059 /* ContentView.swift in Sources */,
 				323664AD825C721F807B2243 /* MountedVolume.swift in Sources */,
+				PLATINUM01UI02SWIFT03BD /* PlatinumUI.swift in Sources */,
 				2678FC08EFB2413AFC94CA80 /* SavedServer.swift in Sources */,
 				28AF2ED9BBBEB72B2CB70AE1 /* SettingsView.swift in Sources */,
 			);
