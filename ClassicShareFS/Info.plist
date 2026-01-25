@@ -20,6 +20,9 @@
     <key>CFBundleName</key>
     <string>$(PRODUCT_NAME)</string>
 
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
 
@@ -37,6 +40,9 @@
     <dict>
         <key>EXExtensionPointIdentifier</key>
         <string>com.apple.fskit.fsmodule</string>
+
+        <key>EXExtensionPrincipalClass</key>
+        <string>$(PRODUCT_MODULE_NAME).ClassicShareFSExtension</string>
 
         <!-- FSKit Configuration for URL-based filesystem -->
         <key>FSShortName</key>

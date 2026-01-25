@@ -98,8 +98,8 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let volumeName = url.pathComponents.dropFirst().joined(separator: "/")
         let username = url.user ?? ""
 
-        // Get password from options
-        let password = options.value(forKey: "password") as? String ?? ""
+        // Get password from URL (percent-decoded)
+        let password = url.password ?? ""
 
         // Check for guest login
         let isGuest = username.isEmpty || username.lowercased() == "guest"
@@ -134,13 +134,8 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
 
         // Check if volume requires password
-        let volumeInfo = availableVolumes.first { $0.name == targetVolume }
-        let volumePassword: String?
-        if volumeInfo?.hasPassword == true {
-            volumePassword = options.value(forKey: "volumePassword") as? String
-        } else {
-            volumePassword = nil
-        }
+        // Note: Volume passwords are not supported via URL - volumes requiring passwords will fail
+        let volumePassword: String? = nil
 
         // Open the volume
         let afpVolumeID = try await client.openVolume(name: targetVolume, password: volumePassword)

@@ -30,6 +30,27 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     // Root directory ID (always 2 in AFP)
     private static let rootDirectoryID: UInt32 = 2
 
+    // Debug logging to file (for sandbox debugging)
+    func debugLog(_ msg: String) {
+        // Try multiple locations in case of sandbox restrictions
+        let paths = ["/tmp/csafp_debug.log", "/var/tmp/csafp_debug.log"]
+        for debugFile in paths {
+            do {
+                if FileManager.default.fileExists(atPath: debugFile) {
+                    let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: debugFile))
+                    handle.seekToEndOfFile()
+                    handle.write("\(Date()): \(msg)\n".data(using: .utf8)!)
+                    handle.closeFile()
+                } else {
+                    try "\(Date()): \(msg)\n".write(toFile: debugFile, atomically: true, encoding: .utf8)
+                }
+                return  // Success, stop trying
+            } catch {
+                continue  // Try next path
+            }
+        }
+    }
+
     init(volumeID: FSVolume.Identifier, volumeName: FSFileName, client: AFPClient, afpVolumeID: UInt16) {
         self.client = client
         self.afpVolumeID = afpVolumeID
@@ -48,6 +69,14 @@ extension AFPVolume: FSVolume.PathConfOperations {
 
     var maximumNameLength: Int {
         return 31  // HFS filename limit
+    }
+
+    var maxFileSizeInBits: Int {
+        return 31  // HFS max file size is 2GB (2^31 bytes)
+    }
+
+    var maxFileSize: UInt64 {
+        return UInt64(Int64.max)  // Report as 64-bit max; actual limit is HFS 2GB
     }
 
     var restrictsOwnershipChanges: Bool {
@@ -86,7 +115,7 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     func activate(options: FSTaskOptions, replyHandler reply: @escaping (FSItem?, Error?) -> Void) {
-        logger.info("Activating volume '\(self.afpVolumeName)'")
+        debugLog("activate called for volume '\(self.afpVolumeName)'")
 
         // Create and cache root item
         let root = AFPItem.rootItem(volumeID: afpVolumeID)
@@ -141,11 +170,15 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     func getAttributes(_ request: FSItem.GetAttributesRequest, of item: FSItem, replyHandler reply: @escaping (FSItem.Attributes?, Error?) -> Void) {
+        debugLog("getAttributes called: item=\(type(of: item))")
+
         guard let afpItem = item as? AFPItem else {
+            debugLog("getAttributes: item is not AFPItem")
             reply(nil, POSIXError(.EINVAL))
             return
         }
 
+        debugLog("getAttributes: afpItem name=\(afpItem.name), nodeID=\(afpItem.nodeID)")
         reply(afpItem.buildAttributes(), nil)
     }
 
@@ -164,12 +197,16 @@ extension AFPVolume: FSVolume.Operations {
     private static let itemCacheTTL: TimeInterval = 15.0
 
     func lookupItem(named name: FSFileName, inDirectory directory: FSItem, replyHandler reply: @escaping (FSItem?, FSFileName?, Error?) -> Void) {
+        debugLog("lookupItem called: name=\(name.string ?? "<nil>"), directory=\(type(of: directory))")
+
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
+            debugLog("lookupItem: directory is not AFPItem directory")
             reply(nil, nil, POSIXError(.ENOTDIR))
             return
         }
 
         let nameString = name.string ?? ""
+        debugLog("lookupItem: looking up '\(nameString)' in dir nodeID=\(afpDir.nodeID)")
 
         // Check cache first, but only use if not stale
         if let cached = itemCache.get(parentID: afpDir.nodeID, name: nameString),
@@ -372,7 +409,10 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     func enumerateDirectory(_ directory: FSItem, startingAt cookie: FSDirectoryCookie, verifier: FSDirectoryVerifier, attributes: FSItem.GetAttributesRequest?, packer: FSDirectoryEntryPacker, replyHandler reply: @escaping (FSDirectoryVerifier, Error?) -> Void) {
+        logger.info("enumerateDirectory called for directory nodeID=\(String(describing: (directory as? AFPItem)?.nodeID))")
+
         guard let afpDir = directory as? AFPItem, afpDir.isDirectory else {
+            logger.error("enumerateDirectory: not a directory or wrong type")
             reply(verifier, POSIXError(.ENOTDIR))
             return
         }
@@ -398,11 +438,24 @@ extension AFPVolume: FSVolume.Operations {
                 // AFP enumerate uses 1-based indexing
                 let startIndex = UInt16(truncatingIfNeeded: cookieValue) + 1
 
+                self.logger.info("Calling AFP enumerate: volumeID=\(self.afpVolumeID), dirNodeID=\(dirNodeID), startIndex=\(startIndex)")
+
+                // Debug: write to file before enumerate
+                try? "Before enumerate: vol=\(self.afpVolumeID), dir=\(dirNodeID)\n".write(toFile: "/tmp/csafp_debug.log", atomically: false, encoding: .utf8)
+
                 let items = try await self.client.enumerate(
                     volumeID: self.afpVolumeID,
                     directoryID: dirNodeID,
                     startIndex: startIndex
                 )
+
+                self.logger.info("AFP enumerate returned \(items.count) items")
+                // Debug: write success
+                if let fh = FileHandle(forWritingAtPath: "/tmp/csafp_debug.log") {
+                    fh.seekToEndOfFile()
+                    fh.write("Enumerate success: \(items.count) items\n".data(using: .utf8)!)
+                    fh.closeFile()
+                }
 
                 // If no attributes requested, pack "." and ".." first (only for initial enumeration)
                 if !wantsAttributes && isInitial {
@@ -451,7 +504,22 @@ extension AFPVolume: FSVolume.Operations {
                 // Use a simple verifier (just use 1 - we don't track directory version)
                 sendableReply(FSDirectoryVerifier(rawValue: 1), nil)
             } catch {
-                sendableReply(FSDirectoryVerifier(rawValue: verifierValue), error)
+                self.logger.error("enumerateDirectory failed: \(error)")
+                // Write debug info to file
+                let debugMsg = "enumerateDirectory error: \(error), type: \(type(of: error))\n"
+                try? debugMsg.write(toFile: "/tmp/csafp_debug.log", atomically: false, encoding: .utf8)
+
+                // Convert to appropriate POSIX error
+                if let posixError = error as? POSIXError {
+                    sendableReply(FSDirectoryVerifier(rawValue: verifierValue), posixError)
+                } else if let afpError = error as? AFPError {
+                    self.logger.error("AFP error: \(afpError)")
+                    sendableReply(FSDirectoryVerifier(rawValue: verifierValue), POSIXError(.EIO))
+                } else {
+                    // Unknown error - likely network issue
+                    self.logger.error("Unknown error type: \(type(of: error))")
+                    sendableReply(FSDirectoryVerifier(rawValue: verifierValue), POSIXError(.EIO))
+                }
             }
         }
     }
@@ -462,21 +530,40 @@ extension AFPVolume: FSVolume.Operations {
 extension AFPVolume: FSVolume.OpenCloseOperations {
 
     func openItem(_ item: FSItem, modes: FSVolume.OpenModes, replyHandler reply: @escaping (Error?) -> Void) {
-        guard let afpItem = item as? AFPItem, !afpItem.isDirectory else {
-            reply(POSIXError(.EISDIR))
+        logger.fault("openItem called: item=\(type(of: item)), modes=\(modes.rawValue)")
+        debugLog("openItem called: item=\(type(of: item)), modes=\(modes.rawValue)")
+
+        guard let afpItem = item as? AFPItem else {
+            logger.fault("openItem: item is not AFPItem, type=\(type(of: item))")
+            debugLog("openItem: item is not AFPItem, type=\(type(of: item))")
+            reply(POSIXError(.EINVAL))
             return
         }
 
-        // Determine access mode
+        logger.fault("openItem: afpItem name=\(afpItem.name), isDirectory=\(afpItem.isDirectory), nodeID=\(afpItem.nodeID)")
+        debugLog("openItem: afpItem name=\(afpItem.name), isDirectory=\(afpItem.isDirectory), nodeID=\(afpItem.nodeID)")
+
+        // Directories can be "opened" for enumeration - no fork to open
+        if afpItem.isDirectory {
+            afpItem.openModes = modes
+            reply(nil)
+            return
+        }
+
+        // For files, determine access mode and open the data fork
         let accessMode: ForkAccessMode = modes.contains(.write) ? .readWrite : .readOnly
+
+        logger.fault("openItem: starting fork open for file '\(afpItem.name)' parentDirID=\(afpItem.parentDirectoryID)")
 
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (Error?) -> Void).self)
         Task.detached { [weak self] in
             guard let self = self else {
+                self?.logger.fault("openItem: self is nil")
                 sendableReply(POSIXError(.EIO))
                 return
             }
             do {
+                self.logger.fault("openItem: calling openFork")
                 let forkRefNum = try await self.client.openFork(
                     volumeID: self.afpVolumeID,
                     directoryID: afpItem.parentDirectoryID,
@@ -485,12 +572,15 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                     accessMode: accessMode
                 )
 
+                self.logger.fault("openItem: openFork succeeded, forkRefNum=\(forkRefNum)")
+
                 // Track the open fork
                 self.openForks[afpItem.nodeID] = forkRefNum
                 afpItem.openModes = modes
 
                 sendableReply(nil)
             } catch {
+                self.logger.fault("openItem: openFork failed: \(error)")
                 sendableReply(error)
             }
         }

@@ -123,6 +123,9 @@ final class AFPItem: FSItem {
         // Links
         attrs.linkCount = 1
 
+        // BSD flags (none set for AFP items)
+        attrs.flags = 0
+
         // Node ID
         attrs.fileID = FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
         attrs.parentID = FSItem.Identifier(rawValue: UInt64(parentDirectoryID)) ?? .parentOfRoot

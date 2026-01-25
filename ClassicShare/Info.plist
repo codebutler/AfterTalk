@@ -28,19 +28,6 @@
 	<string></string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>AFP URL</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>csafp</string>
-			</array>
-			<key>CFBundleTypeRole</key>
-			<string>Viewer</string>
-		</dict>
-	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>ClassicShare needs network access to connect to AFP file servers on your local network.</string>
 	<key>NSSystemExtensionUsageDescriptionKey</key>

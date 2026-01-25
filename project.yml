@@ -7,11 +7,23 @@ options:
   generateEmptyDirectories: true
   groupSortPosition: top
 
+packages:
+  swift-nio:
+    url: https://github.com/apple/swift-nio
+    from: "2.65.0"
+  swift-log:
+    url: https://github.com/apple/swift-log
+    from: "1.5.0"
+  swift-binary-parsing:
+    url: https://github.com/apple/swift-binary-parsing.git
+    branch: main
+
 settings:
   base:
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ZJ9GEQ36AH
     ENABLE_HARDENED_RUNTIME: YES
 
 targets:
@@ -24,7 +36,7 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app
         PRODUCT_NAME: ClassicShare
         INFOPLIST_FILE: ClassicShare/Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -38,6 +50,17 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ClassicShare/ClassicShare.entitlements
     dependencies:
       - target: AFPProtocol
+        embed: true
+        codeSign: true
+      - target: AppleTalkCore
+        embed: true
+        codeSign: true
+      - target: Utilities
+        embed: true
+        codeSign: true
+      - target: Shared
+        embed: true
+        codeSign: true
       - target: ClassicShareFS
         embed: true
         codeSign: true
@@ -61,7 +84,7 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.app.fs
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.fs
         PRODUCT_NAME: ClassicShareFS
         INFOPLIST_FILE: ClassicShareFS/Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -77,8 +100,17 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ClassicShareFS/ClassicShareFS.entitlements
     dependencies:
       - target: AFPProtocol
+        embed: true
+        codeSign: true
+      - target: AppleTalkCore
+        embed: true
+        codeSign: true
       - target: Utilities
+        embed: true
+        codeSign: true
       - target: Shared
+        embed: true
+        codeSign: true
       - sdk: FSKit.framework
 
   AFPProtocol:
@@ -98,6 +130,14 @@ targets:
       - target: AppleTalkCore
       - target: Utilities
       - target: Shared
+      - package: swift-binary-parsing
+        product: BinaryParsing
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
 
   AppleTalkCore:
     type: framework
@@ -119,12 +159,22 @@ targets:
         Release:
           OTHER_LDFLAGS:
             - "-lpcap"
+    dependencies:
+      - target: Utilities
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOConcurrencyHelpers
+      - package: swift-log
+        product: Logging
 
   Utilities:
     type: framework
     platform: macOS
     sources:
-      - path: ClassicShareFS/Utilities
+      - path: Sources/Utilities
         excludes:
           - "**/.DS_Store"
     settings:
@@ -133,6 +183,9 @@ targets:
         PRODUCT_NAME: Utilities
         DEFINES_MODULE: YES
         GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - package: swift-binary-parsing
+        product: BinaryParsing
 
   Shared:
     type: framework
@@ -141,12 +194,16 @@ targets:
       - path: Shared
         excludes:
           - "**/.DS_Store"
+          - "AppleTalkCore/**"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.shared
         PRODUCT_NAME: Shared
         DEFINES_MODULE: YES
         GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - package: swift-log
+        product: Logging
 
   AFPProtocolTests:
     type: bundle.unit-test
@@ -172,7 +229,7 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.app.ethertalkhelper
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.ethertalkhelper
         PRODUCT_NAME: ClassicShareEtherTalkHelper
         INFOPLIST_FILE: ClassicShareEtherTalkHelper/Info.plist
         GENERATE_INFOPLIST_FILE: NO

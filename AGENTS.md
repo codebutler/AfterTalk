@@ -58,7 +58,7 @@ swift build
 
 # Quick EtherTalk connection test
 .build/debug/csafp afp connect --transport ethertalk --host 65280.226.251 \
-  --interface vmenet1 --user Eric --pass password --command "ls" \
+  --user Eric --pass password --command "ls" \
   > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
 
 # Check for errors in output
@@ -461,23 +461,9 @@ EtherTalk mode sends raw AppleTalk frames directly over Ethernet using BPF (Berk
 - QEMU/UTM VMs use vmenet interfaces for networking
 - macOS host with root privileges (BPF requires sudo or permissions)
 
-**Find the correct interface**:
-```bash
-# List running QEMU processes to find VM network interfaces
-ps aux | grep -i qemu
-
-# Look for vmenet interfaces
-ifconfig | grep vmenet
-
-# Typically:
-# - vmenet0: First VM's network interface
-# - vmenet1: Second VM's network interface
-```
-
 **Discover servers via NBP**:
 ```bash
-# List AFP servers on vmenet0
-./.build/debug/csafp talk --interface vmenet0 discover
+./.build/debug/csafp talk discover
 
 # Example output:
 # Mac7:AFPServer:* (65280.226.254)
@@ -491,7 +477,7 @@ The address format is `network.node.socket`:
 **Test AFP connection**:
 ```bash
 # Connect to discovered server
-./.build/debug/csafp --debug afp connect --transport ethertalk --interface vmenet0 \
+./.build/debug/csafp --debug afp connect --transport ethertalk vmenet0 \
   --host 65280.226.254 --user Eric --pass password
 ```
 
@@ -521,6 +507,135 @@ EtherTalk mode is useful for debugging because:
 
 **Current Status**: EtherTalk is fully working - authentication, file reads, and file writes all work correctly. UDP tunnel has separate issues - see "UDP Tunnel Status" section.
 
+#### FSKit Extension Testing (macOS Finder Integration)
+
+The FSKit extension (`ClassicShareFS`) provides native Finder integration for AFP volumes via FSKit. This allows mounting Classic Mac OS AFP shares directly in Finder.
+
+**IMPORTANT Notes**:
+1. The extension uses the `csafp://` URL scheme (NOT `afp://`)
+2. FSKit mount uses `-F` flag: `mount -F -t <bundle-id> <url> <mountpoint>`
+3. After copying a new build to `/Applications/`, you MUST toggle the extension off/on in System Settings
+4. Use `/bin/bash -c '...'` for `log` commands to avoid zsh parsing issues
+
+**Build and Install**:
+```bash
+# Build with Xcode (signing requires development team)
+xcodebuild -project ClassicShare.xcodeproj -scheme ClassicShare -configuration Debug build
+
+# Copy to /Applications (replaces existing)
+rm -rf /Applications/ClassicShare.app
+cp -R ~/Library/Developer/Xcode/DerivedData/ClassicShare-*/Build/Products/Debug/ClassicShare.app /Applications/
+
+# Kill fskit_agent to pick up new extension
+pkill -9 fskit_agent
+
+# Verify extension is registered
+pluginkit -m -v -i com.retromount.app.fs
+```
+
+**Enable Extension** (required after each new build):
+1. Open System Settings > General > Login Items & Extensions
+2. Find "File System Extensions"
+3. Toggle OFF ClassicShare File System (if on)
+4. Toggle ON ClassicShare File System
+5. The extension UUID changes with each build, so this is required
+
+**Test Server Credentials**:
+- TCP/IP Server: `192.168.180.103:548`
+- Username: `User`
+- Password: `password`
+
+**Verify Server Availability** (bypasses FSKit, tests AFP directly):
+```bash
+.build/debug/csafp afp connect --host 192.168.180.103 --user User --pass password --command "ls -a"
+```
+
+**Mount Command**:
+```bash
+# Create mount point
+mkdir -p /tmp/mnt
+
+# Mount using FSKit (-F flag is critical!)
+# URL format: csafp://user:password@host:port/VolumeName
+# Use TCP/IP address (192.168.x.x), NOT AppleTalk address (65280.x.x)
+mount -F -t com.retromount.app.fs "csafp://User:password@192.168.180.103:548/" /tmp/mnt
+
+# Unmount when done
+umount /tmp/mnt
+```
+
+**Debugging FSKit Extension**:
+```bash
+# Stream logs while mounting (use /bin/bash to avoid zsh issues)
+/bin/bash -c 'log stream --level debug 2>&1 | grep -iE "fskit|classicshare|retromount" &
+LOG_PID=$!
+sleep 1
+mount -F -t com.retromount.app.fs "csafp://User:password@192.168.180.103:548/" /tmp/mnt 2>&1
+sleep 3
+kill $LOG_PID 2>/dev/null'
+
+# Check extension entitlements
+codesign -d --entitlements - /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex
+
+# Check Info.plist for URL schemes
+plutil -p /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex/Contents/Info.plist
+```
+
+**Common Errors**:
+- `mount: Unable to invoke task` (exit 69) - Multiple causes:
+  - Extension not enabled in System Settings (toggle it on)
+  - UUID mismatch after rebuild (toggle off then on again)
+  - Stale mount from previous session - check `mount | grep fskit` and unmount
+  - Corrupted FSKit state - logout/login or reboot may be required
+- `ExtensionKit error 2` - Stale registration; kill fskit_agent and toggle extension
+- `Resource busy` - Volume already mounted or mount point in use
+- EISDIR on file open - Fixed: directories can now be "opened" for enumeration
+- EINVAL on file read - Check `parentDirectoryID` is set correctly in enumerate()
+
+**Clearing Stale FSKit State**:
+```bash
+# Check for stale mounts
+mount | grep fskit
+
+# Force unmount stale mounts
+diskutil unmount force /path/to/stale/mount
+
+# Reset extension registration
+pluginkit -e ignore -i com.retromount.app.fs
+pluginkit -r /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex
+pkill -9 fskit_agent
+sleep 2
+pluginkit -a /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex
+pluginkit -e use -i com.retromount.app.fs
+
+# If still failing, try killing all FSKit daemons:
+sudo pkill -9 fskitd
+sudo pkill -9 pkd
+pkill -9 fskit_agent
+
+# If STILL failing (even Apple's ftp extension fails), logout/login is REQUIRED
+# FSKit caches state that survives daemon restarts
+# Test with: mount -F -t com.apple.fskit.ftp "ftp://ftp.gnu.org/" /tmp/mnt
+
+# Diagnostic: if fskitd logs show "About to get current agent" then connection
+# invalidated within ~1-2ms, the state is corrupted. Normal response takes longer.
+# Only logout/login fixes this.
+```
+
+**When FSKit is Broken - Use CLI Testing**:
+When FSKit is in a broken state requiring logout/login, use CLI to test AFP functionality:
+```bash
+# Verify server connectivity
+.build/debug/csafp afp connect --host 192.168.180.103 --user User --pass password --command "ls -a"
+
+# Test file download
+.build/debug/csafp afp connect --host 192.168.180.103 --user User --pass password \
+  --command "get small_test.txt /tmp/small_test.txt"
+cat /tmp/small_test.txt
+```
+
+**Current Status**: Directory listing works. File read in progress - recently fixed `parentDirectoryID` issue where enumerate() wasn't setting the parent directory ID on returned items.
+
 
 ---
 
@@ -533,7 +648,7 @@ csafp [--debug] <command> [command-options] <subcommand> [subcommand-options]
 ```
 
 **Commands:**
-- `talk` - AppleTalk network operations (requires `--interface`)
+- `talk` - AppleTalk network operations
   - `discover` - Discover servers via NBP
   - `resolve <address>` - Resolve AppleTalk address to MAC via AARP
 - `afp` - AFP operations
@@ -542,17 +657,17 @@ csafp [--debug] <command> [command-options] <subcommand> [subcommand-options]
 **Examples:**
 ```bash
 # Discover AppleTalk servers
-csafp talk --interface vmenet1 discover
+csafp talk discover
 
 # Resolve an AppleTalk address
-csafp talk --interface vmenet1 resolve 65280.226.254
+csafp talk resolve 65280.226.254
 
 # Connect via TCP
 csafp afp connect --host 192.168.1.100 --user Eric --pass password
 
 # Connect via EtherTalk with debug logging
 csafp --debug afp connect --transport ethertalk --host 65280.226.254 \
-  --interface vmenet1 --user Eric --pass password
+  --user Eric --pass password
 ```
 
 ---
@@ -579,10 +694,10 @@ Raw AppleTalk frames over Ethernet using BPF (Berkeley Packet Filter). Communica
 
 ```bash
 # Discover servers via NBP
-.build/debug/csafp talk --interface en0 discover
+.build/debug/csafp talk discover
 
 # Connect to discovered server
-.build/debug/csafp afp connect --transport ethertalk --interface en0 --host 65280.128.250 \
+.build/debug/csafp afp connect --transport ethertalk --host 65280.128.250 \
   --local-node 1 --user Eric --pass password
 ```
 
@@ -697,7 +812,7 @@ kill $SMB_PID
 
 **Test Command**:
 ```bash
-.build/debug/csafp afp connect --transport ethertalk --host 65280.226.254 --interface vmenet1 \
+.build/debug/csafp afp connect --transport ethertalk --host 65280.226.254 \
   --local-node 1 --user Eric --pass password
 ```
 

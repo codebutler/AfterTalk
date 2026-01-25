@@ -19,50 +19,55 @@ import AppleTalkCore
     func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void)
 }
 
+@MainActor
 final class EtherTalkHelper: NSObject, EtherTalkHelperProtocol, NSXPCListenerDelegate {
     private var service: LocalAppleTalkService?
 
-    func open(interface: String, promiscuous: Bool, reply: @escaping (Bool, String?) -> Void) {
-        Task {
+    nonisolated func open(interface: String, promiscuous: Bool, reply: @escaping (Bool, String?) -> Void) {
+        // XPC reply blocks are safe to call from any context
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
+        Task { @MainActor in
             do {
                 let service = LocalAppleTalkService()
                 try await service.open(interface: interface, promiscuous: promiscuous)
                 self.service = service
-                reply(true, nil)
+                sendableReply(true, nil)
             } catch {
-                reply(false, String(describing: error))
+                sendableReply(false, String(describing: error))
             }
         }
     }
 
-    func close(reply: @escaping () -> Void) {
-        Task {
+    nonisolated func close(reply: @escaping () -> Void) {
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable () -> Void).self)
+        Task { @MainActor in
             await service?.close()
             service = nil
-            reply()
+            sendableReply()
         }
     }
 
-    func send(frame: Data, reply: @escaping (Bool, String?) -> Void) {
+    nonisolated func send(frame: Data, reply: @escaping (Bool, String?) -> Void) {
         reply(false, "Raw frame send is not available in local service mode.")
     }
 
-    func readOnce(reply: @escaping (Data?, String?) -> Void) {
+    nonisolated func readOnce(reply: @escaping (Data?, String?) -> Void) {
         reply(nil, "Raw frame read is not available in local service mode.")
     }
 
-    func setLocalAddress(network: UInt16, node: UInt8, reply: @escaping (Bool, String?) -> Void) {
-        Task {
+    nonisolated func setLocalAddress(network: UInt16, node: UInt8, reply: @escaping (Bool, String?) -> Void) {
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
+        Task { @MainActor in
             do {
                 try await service?.setLocalAddress(network: network, node: node)
-                reply(true, nil)
+                sendableReply(true, nil)
             } catch {
-                reply(false, String(describing: error))
+                sendableReply(false, String(describing: error))
             }
         }
     }
 
-    func sendDDP(
+    nonisolated func sendDDP(
         destinationNet: UInt16,
         destinationNode: UInt8,
         destinationSocket: UInt8,
@@ -71,37 +76,39 @@ final class EtherTalkHelper: NSObject, EtherTalkHelperProtocol, NSXPCListenerDel
         payload: Data,
         reply: @escaping (Bool, String?) -> Void
     ) {
-        Task {
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
+        Task { @MainActor in
             guard let service else {
-                reply(false, "AppleTalk service not available")
+                sendableReply(false, "AppleTalk service not available")
                 return
             }
             do {
                 let destination = AppleTalkAddress(network: destinationNet, node: destinationNode, socket: destinationSocket)
                 try await service.sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
-                reply(true, nil)
+                sendableReply(true, nil)
             } catch {
-                reply(false, String(describing: error))
+                sendableReply(false, String(describing: error))
             }
         }
     }
 
-    func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void) {
-        Task {
+    nonisolated func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void) {
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (AppleTalkDatagram?, String?) -> Void).self)
+        Task { @MainActor in
             guard let service else {
-                reply(nil, "AppleTalk service not available")
+                sendableReply(nil, "AppleTalk service not available")
                 return
             }
             do {
                 let datagram = try await service.readDDP()
-                reply(datagram, nil)
+                sendableReply(datagram, nil)
             } catch {
-                reply(nil, String(describing: error))
+                sendableReply(nil, String(describing: error))
             }
         }
     }
 
-    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+    nonisolated func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
         let interface = NSXPCInterface(with: EtherTalkHelperProtocol.self)
         newConnection.exportedInterface = interface
         newConnection.exportedObject = self
