@@ -11,9 +11,11 @@ import Foundation
 /// use forward slashes. This struct normalizes user input by:
 /// - Trimming trailing slashes (so "dir/" becomes "dir")
 /// - Splitting into components for multi-level paths
-/// - Handling relative paths (from current directory)
+/// - Removing "." components (current directory)
+/// - Collapsing "dir/.." sequences where possible
+/// - Preserving leading ".." components (need base path context to resolve)
 public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
-    /// Path components (each is a filename)
+    /// Path components (each is a filename, may include leading ".." components)
     public let components: [String]
 
     /// Initialize from raw user path string
@@ -26,14 +28,44 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
             self.components = []
         } else {
             // Split on forward slash (user separator)
-            self.components = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+            let rawComponents = trimmed.split(separator: "/", omittingEmptySubsequences: true)
                 .map(String.init)
+            self.components = Self.normalize(rawComponents)
         }
     }
 
-    /// Initialize from components directly
+    /// Initialize from components directly (applies normalization)
     public init(components: [String]) {
-        self.components = components
+        self.components = Self.normalize(components)
+    }
+
+    /// Initialize from pre-normalized components (no normalization applied)
+    private init(normalizedComponents: [String]) {
+        self.components = normalizedComponents
+    }
+
+    /// Normalize path components by removing "." and collapsing "dir/.." where possible
+    private static func normalize(_ components: [String]) -> [String] {
+        var result: [String] = []
+
+        for component in components {
+            if component == "." {
+                // Skip current directory markers
+                continue
+            } else if component == ".." {
+                // Go up: pop if we have a real directory, otherwise keep the ".."
+                if let last = result.last, last != ".." {
+                    result.removeLast()
+                } else {
+                    // Leading ".." or consecutive ".." - keep it
+                    result.append(component)
+                }
+            } else {
+                result.append(component)
+            }
+        }
+
+        return result
     }
 
     /// True if this is empty (current directory)
@@ -53,7 +85,47 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
 
     /// Parent path (all but last component)
     public var parent: AFPPath {
-        AFPPath(components: Array(components.dropLast()))
+        AFPPath(normalizedComponents: Array(components.dropLast()))
+    }
+
+    /// Number of leading ".." components (parent directory references that need context to resolve)
+    public var leadingParentCount: Int {
+        components.prefix(while: { $0 == ".." }).count
+    }
+
+    /// True if this path has leading ".." components that need a base path to resolve
+    public var needsBaseToResolve: Bool {
+        leadingParentCount > 0
+    }
+
+    /// Components after any leading ".." references
+    public var componentsAfterParentRefs: [String] {
+        Array(components.dropFirst(leadingParentCount))
+    }
+
+    /// Resolve this path against a base path.
+    ///
+    /// For paths with leading ".." components, this applies them to the base path.
+    /// For example, `AFPPath("../../foo").resolved(against: AFPPath("a/b/c"))` returns `AFPPath("a/foo")`
+    ///
+    /// - Parameter base: The base path (e.g., current directory path)
+    /// - Returns: Resolved path with no remaining ".." components
+    public func resolved(against base: AFPPath) -> AFPPath {
+        var result = base.components
+
+        // Apply each component
+        for component in components {
+            if component == ".." {
+                if !result.isEmpty {
+                    result.removeLast()
+                }
+                // If result is empty, we're at root - just ignore extra ".."
+            } else {
+                result.append(component)
+            }
+        }
+
+        return AFPPath(normalizedComponents: result)
     }
 
     /// The normalized string (components joined by "/", no trailing slash)
@@ -66,6 +138,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
 
     /// Append a component
     public func appending(_ component: String) -> AFPPath {
+        // Use public init to get normalization (in case component is ".." or ".")
         AFPPath(components: components + [component])
     }
 

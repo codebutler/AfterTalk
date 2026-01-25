@@ -132,49 +132,22 @@ final class CLIState: @unchecked Sendable {
             throw CLIError.noVolumeOpen
         }
 
-        // Handle special cases
+        // Handle root
         if path.string == "/" || path.isEmpty {
-            // Go to volume root
             _currentDirectoryID = 2
             pathComponents = []
             return
         }
 
-        if path.string == ".." {
-            // Go up one level
-            if pathComponents.isEmpty {
-                return  // Already at root
-            }
+        // Resolve the path against current location
+        // AFPPath normalizes "." and collapses "a/.." internally,
+        // resolved() handles leading ".." against our current path
+        let currentPath = AFPPath(components: pathComponents)
+        let resolved = path.resolved(against: currentPath)
 
-            pathComponents.removeLast()
-
-            if pathComponents.isEmpty {
-                // Going back to volume root
-                _currentDirectoryID = 2
-            } else {
-                // Navigate from root to get parent directory ID
-                var dirID: UInt32 = 2
-                for component in pathComponents {
-                    let info = try await _client.getFileDirParams(
-                        volumeID: volID,
-                        directoryID: dirID,
-                        path: component
-                    )
-                    dirID = info.nodeID
-                }
-                _currentDirectoryID = dirID
-            }
-            return
-        }
-
-        // Use AFPPath's components (already normalized)
-        let components = path.components
-
-        // Navigate one component at a time from current directory
-        var dirID = currentDirectoryID
-        var builtComponents = pathComponents
-
-        for component in components {
+        // Navigate from root to build the directory ID
+        var dirID: UInt32 = 2
+        for component in resolved.components {
             let info = try await _client.getFileDirParams(
                 volumeID: volID,
                 directoryID: dirID,
@@ -186,11 +159,10 @@ final class CLIState: @unchecked Sendable {
             }
 
             dirID = info.nodeID
-            builtComponents.append(component)
         }
 
         _currentDirectoryID = dirID
-        pathComponents = builtComponents
+        pathComponents = resolved.components
     }
 
     // MARK: - Directory Listing
