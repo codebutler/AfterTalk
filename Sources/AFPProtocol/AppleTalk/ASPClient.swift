@@ -1,6 +1,7 @@
 import Foundation
 import AppleTalkCore
 import Logging
+import Utilities
 
 struct ASPCommandResponse {
     let resultCode: UInt32
@@ -129,7 +130,7 @@ public actor ASPClient {
         let afpCmdCode = commandBlock.first ?? 0
         logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(String(format: "%02X", afpCmdCode))")
         logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPConstants.functionCommand), sess=\(sessionID), seq=\(seq))")
-        logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))\(commandBlock.count > 20 ? "..." : "")")
+        logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.hexString(maxBytes: 20))")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
         logger.debug("command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
@@ -156,9 +157,8 @@ public actor ASPClient {
         inlinePayload.append(commandBlock)
         inlinePayload.append(writeData)
 
-        let payloadHex = inlinePayload.prefix(40).map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.debug("sendCommandWithInlineData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
-        logger.debug("  payload (\(inlinePayload.count) bytes): \(payloadHex)\(inlinePayload.count > 40 ? "..." : "")")
+        logger.debug("  payload (\(inlinePayload.count) bytes): \(inlinePayload.hexString(maxBytes: 40))")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true)
         logger.debug("inline command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
@@ -182,8 +182,7 @@ public actor ASPClient {
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendCommandWithWriteData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        let cmdHex = commandBlock.map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
+        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
@@ -226,8 +225,7 @@ public actor ASPClient {
         let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendWriteNoCBSize: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        let cmdHex = commandBlock.map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
+        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
@@ -268,11 +266,9 @@ public actor ASPClient {
         let requestPayload = buildWritePayload(commandBlock: commandBlock)
 
         // Log the exact bytes we're sending
-        let cmdHex = commandBlock.map { String(format: "%02X", $0) }.joined(separator: " ")
-        let payloadHex = requestPayload.map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.debug("sendWrite: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(cmdHex)")
-        logger.debug("  requestPayload (\(requestPayload.count) bytes): \(payloadHex)")
+        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
+        logger.debug("  requestPayload (\(requestPayload.count) bytes): \(requestPayload.hexString())")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)

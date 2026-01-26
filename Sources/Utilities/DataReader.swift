@@ -284,4 +284,23 @@ public extension Data {
     var hexDescription: String {
         return map { String(format: "%02x", $0) }.joined(separator: " ")
     }
+
+    /// Returns a hex string representation for logging, optionally limited to first N bytes.
+    /// Uses uppercase hex digits separated by spaces (e.g., "48 65 6C 6C 6F").
+    /// - Parameter maxBytes: If provided, only the first `maxBytes` bytes are included,
+    ///   with "..." appended if data was truncated.
+    /// - Returns: A hex string suitable for debug logging.
+    func hexString(maxBytes: Int? = nil) -> String {
+        let bytes: Data
+        let truncated: Bool
+        if let max = maxBytes, count > max {
+            bytes = prefix(max)
+            truncated = true
+        } else {
+            bytes = self
+            truncated = false
+        }
+        let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+        return truncated ? "\(hex)..." : hex
+    }
 }

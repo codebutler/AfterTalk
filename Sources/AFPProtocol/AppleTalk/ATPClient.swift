@@ -2,6 +2,7 @@ import BinaryParsing
 import Foundation
 import AppleTalkCore
 import Logging
+import Utilities
 
 public struct ATPResponse: Sendable {
     public let userBytes: UInt32
@@ -101,8 +102,7 @@ actor ATPClient {
         let transactionID = nextTransaction()
         let ctrl = ATPConstants.requestControl(exactlyOnce: exactlyOnce)
         logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
-        let payloadHex = payload.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.debug("  payload (\(payload.count) bytes): \(payloadHex)\(payload.count > 20 ? "..." : "")")
+        logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 20))")
 
         let packet = buildRequestPacket(
             transactionID: transactionID,
@@ -112,8 +112,7 @@ actor ATPClient {
         )
 
         // Log the full ATP packet for debugging
-        let packetHex = packet.map { String(format: "%02X", $0) }.joined(separator: " ")
-        logger.debug("  ATP packet (\(packet.count) bytes): \(packetHex)")
+        logger.debug("  ATP packet (\(packet.count) bytes): \(packet.hexString())")
 
         try await dispatcher.sendDDP(
             destination: destination,
@@ -141,11 +140,9 @@ actor ATPClient {
         packet.append(payload)
 
         // Detailed logging for debugging WriteContinue response
-        let headerHex = header.map { String(format: "%02X", $0) }.joined(separator: " ")
-        let payloadHex = payload.prefix(40).map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
-        logger.debug("  ATP header: \(headerHex)")
-        logger.debug("  payload (\(payload.count) bytes): \(payloadHex)\(payload.count > 40 ? "..." : "")")
+        logger.debug("  ATP header: \(header.hexString())")
+        logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 40))")
 
         try await dispatcher.sendDDP(
             destination: destination,
