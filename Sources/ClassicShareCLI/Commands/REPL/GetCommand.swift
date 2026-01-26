@@ -415,7 +415,7 @@ struct Get: AsyncParsableCommand {
 
         // Write resource fork if present
         if !result.resourceFork.isEmpty {
-            let rsrcPath = localPath + "/..namedfork/rsrc"
+            let rsrcPath = REPLHelpers.resourceForkPath(for: localPath)
             try result.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
         }
 

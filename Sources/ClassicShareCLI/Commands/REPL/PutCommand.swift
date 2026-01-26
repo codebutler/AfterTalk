@@ -29,7 +29,7 @@ struct Put: AsyncParsableCommand {
         let data = try Data(contentsOf: url)
 
         // Read resource fork (macOS stores at path/..namedfork/rsrc)
-        let rsrcPath = localPath + "/..namedfork/rsrc"
+        let rsrcPath = REPLHelpers.resourceForkPath(for: localPath)
         let resourceFork = (try? Data(contentsOf: URL(fileURLWithPath: rsrcPath))) ?? Data()
 
         // Get FinderInfo from xattr or infer from extension

@@ -13,6 +13,12 @@ enum REPLHelpers {
         isatty(STDOUT_FILENO) != 0
     }
 
+    /// Construct path to macOS resource fork for a file
+    /// macOS stores resource forks at path/..namedfork/rsrc
+    static func resourceForkPath(for filePath: String) -> String {
+        filePath + "/..namedfork/rsrc"
+    }
+
     /// Get terminal width, defaulting to 80 if not available
     static func getTerminalWidth() -> Int {
         var ws = winsize()
