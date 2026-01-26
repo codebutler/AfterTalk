@@ -366,6 +366,136 @@ final class HFSTypeCreatorTests: XCTestCase {
         XCTAssertEqual(parsed.location.h, -100)
     }
 
+    // MARK: - Directory FinderInfo (DInfo) Tests
+
+    func testDirectoryFinderInfoInit() {
+        let info = FinderInfo(isDirectory: true)
+
+        // Directories should return zero for fileType and creator
+        XCTAssertEqual(info.fileType.value, 0)
+        XCTAssertEqual(info.creator.value, 0)
+        XCTAssertTrue(info.isDirectory)
+        XCTAssertNotNil(info.windowRect)
+        XCTAssertEqual(info.windowRect?.top, 0)
+        XCTAssertEqual(info.windowRect?.left, 0)
+        XCTAssertEqual(info.windowRect?.bottom, 0)
+        XCTAssertEqual(info.windowRect?.right, 0)
+    }
+
+    func testDirectoryFinderInfoFromData() {
+        var data = Data(count: 32)
+
+        // Set windowRect: top=10, left=20, bottom=200, right=300
+        // top (bytes 0-1)
+        data[0] = 0x00
+        data[1] = 0x0A  // 10
+        // left (bytes 2-3)
+        data[2] = 0x00
+        data[3] = 0x14  // 20
+        // bottom (bytes 4-5)
+        data[4] = 0x00
+        data[5] = 0xC8  // 200
+        // right (bytes 6-7)
+        data[6] = 0x01
+        data[7] = 0x2C  // 300
+
+        // Set flags (big-endian) - isInvisible
+        data[8] = 0x40
+        data[9] = 0x00
+
+        // Set location v = 100 (big-endian)
+        data[10] = 0x00
+        data[11] = 0x64
+
+        // Set location h = 200 (big-endian)
+        data[12] = 0x00
+        data[13] = 0xC8
+
+        let info = FinderInfo(data: data, isDirectory: true)
+
+        // Directory should return zero for fileType/creator
+        XCTAssertEqual(info.fileType.value, 0)
+        XCTAssertEqual(info.creator.value, 0)
+
+        // But should correctly parse windowRect
+        XCTAssertNotNil(info.windowRect)
+        XCTAssertEqual(info.windowRect?.top, 10)
+        XCTAssertEqual(info.windowRect?.left, 20)
+        XCTAssertEqual(info.windowRect?.bottom, 200)
+        XCTAssertEqual(info.windowRect?.right, 300)
+
+        // Common fields should still work
+        XCTAssertTrue(info.finderFlags.contains(.isInvisible))
+        XCTAssertEqual(info.location.v, 100)
+        XCTAssertEqual(info.location.h, 200)
+    }
+
+    func testDirectoryFinderInfoIgnoresTypeCreatorSetter() {
+        var info = FinderInfo(isDirectory: true)
+
+        // Setting type/creator on directory should be ignored
+        info.fileType = .text
+        info.creator = .simpleText
+
+        // Should still return zero
+        XCTAssertEqual(info.fileType.value, 0)
+        XCTAssertEqual(info.creator.value, 0)
+    }
+
+    func testFileFinderInfoReturnsNilWindowRect() {
+        let info = FinderInfo(isDirectory: false)
+        XCTAssertNil(info.windowRect)
+    }
+
+    func testDirectoryFinderInfoDataRoundTrip() {
+        var original = FinderInfo(isDirectory: true)
+
+        // Set windowRect via direct data manipulation isn't possible through
+        // public API yet, but we can verify the raw data is preserved
+        original.finderFlags = [.hasBeenInited]
+        original.location = (v: 50, h: 100)
+
+        let data = original.data
+        let parsed = FinderInfo(data: data, isDirectory: true)
+
+        XCTAssertEqual(parsed.finderFlags.rawValue, original.finderFlags.rawValue)
+        XCTAssertEqual(parsed.location.v, original.location.v)
+        XCTAssertEqual(parsed.location.h, original.location.h)
+        // Type/creator should still be zero
+        XCTAssertEqual(parsed.fileType.value, 0)
+        XCTAssertEqual(parsed.creator.value, 0)
+    }
+
+    func testSameDataDifferentInterpretation() {
+        // Create data that could be either file or directory FinderInfo
+        var data = Data(count: 32)
+
+        // These bytes: TEXT as type, or top=0x5445, left=0x5854 as rect
+        data[0] = 0x54  // T
+        data[1] = 0x45  // E
+        data[2] = 0x58  // X
+        data[3] = 0x54  // T
+        data[4] = 0x74  // t
+        data[5] = 0x74  // t
+        data[6] = 0x78  // x
+        data[7] = 0x74  // t
+
+        // Parse as file
+        let fileInfo = FinderInfo(data: data, isDirectory: false)
+        XCTAssertEqual(fileInfo.fileType, .text)
+        XCTAssertEqual(fileInfo.creator, .simpleText)
+        XCTAssertNil(fileInfo.windowRect)
+
+        // Parse as directory
+        let dirInfo = FinderInfo(data: data, isDirectory: true)
+        XCTAssertEqual(dirInfo.fileType.value, 0)  // Zero for directories
+        XCTAssertEqual(dirInfo.creator.value, 0)   // Zero for directories
+        XCTAssertNotNil(dirInfo.windowRect)
+        // The rect values are the raw bytes interpreted as Int16
+        XCTAssertEqual(dirInfo.windowRect?.top, 0x5445)  // "TE"
+        XCTAssertEqual(dirInfo.windowRect?.left, 0x5854)  // "XT"
+    }
+
     // MARK: - Edge Cases
 
     func testHFSFourCharCodeAllNulls() {

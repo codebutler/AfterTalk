@@ -104,12 +104,76 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
 }
 
 /// Complete Finder Info structure (32 bytes for files, 32 bytes for folders)
+///
+/// Files use FInfo structure: type (4) + creator (4) + flags (2) + location (4) + folder (2)
+/// Directories use DInfo structure: windowRect (8) + flags (2) + location (4) + view (2)
+///
+/// The first 8 bytes are interpreted differently based on whether this is a file or directory.
 public struct FinderInfo: Sendable {
-    /// File type code (4 bytes)
-    public var fileType: FourCharCode
+    /// Whether this FinderInfo represents a directory (DInfo) vs file (FInfo)
+    public var isDirectory: Bool
 
-    /// Creator code (4 bytes)
-    public var creator: FourCharCode
+    /// Raw first 8 bytes - interpreted as type+creator for files, windowRect for directories
+    private var rawHeader: Data
+
+    /// File type code (4 bytes) - only meaningful for files
+    /// Returns zero FourCharCode for directories
+    public var fileType: FourCharCode {
+        get {
+            guard !isDirectory else { return FourCharCode(0) }
+            return FourCharCode(data: rawHeader.subdata(in: 0..<4))
+        }
+        set {
+            // Only allow setting for files
+            guard !isDirectory else { return }
+            let bytes = newValue.bytes
+            for i in 0..<4 {
+                rawHeader[i] = bytes[i]
+            }
+        }
+    }
+
+    /// Creator code (4 bytes) - only meaningful for files
+    /// Returns zero FourCharCode for directories
+    public var creator: FourCharCode {
+        get {
+            guard !isDirectory else { return FourCharCode(0) }
+            return FourCharCode(data: rawHeader.subdata(in: 4..<8))
+        }
+        set {
+            // Only allow setting for files
+            guard !isDirectory else { return }
+            let bytes = newValue.bytes
+            for i in 0..<4 {
+                rawHeader[4 + i] = bytes[i]
+            }
+        }
+    }
+
+    /// Window rectangle for directories (8 bytes: top, left, bottom, right as Int16)
+    /// Returns nil for files
+    public var windowRect: (top: Int16, left: Int16, bottom: Int16, right: Int16)? {
+        get {
+            guard isDirectory else { return nil }
+            return (
+                top: Int16(bitPattern: rawHeader.readUInt16(at: 0)),
+                left: Int16(bitPattern: rawHeader.readUInt16(at: 2)),
+                bottom: Int16(bitPattern: rawHeader.readUInt16(at: 4)),
+                right: Int16(bitPattern: rawHeader.readUInt16(at: 6))
+            )
+        }
+        set {
+            guard isDirectory, let rect = newValue else { return }
+            let topBytes = UInt16(bitPattern: rect.top).bigEndianBytes
+            let leftBytes = UInt16(bitPattern: rect.left).bigEndianBytes
+            let bottomBytes = UInt16(bitPattern: rect.bottom).bigEndianBytes
+            let rightBytes = UInt16(bitPattern: rect.right).bigEndianBytes
+            rawHeader[0] = topBytes[0]; rawHeader[1] = topBytes[1]
+            rawHeader[2] = leftBytes[0]; rawHeader[3] = leftBytes[1]
+            rawHeader[4] = bottomBytes[0]; rawHeader[5] = bottomBytes[1]
+            rawHeader[6] = rightBytes[0]; rawHeader[7] = rightBytes[1]
+        }
+    }
 
     /// Finder flags (2 bytes)
     public var finderFlags: FinderFlags
@@ -117,7 +181,7 @@ public struct FinderInfo: Sendable {
     /// Location in parent window (4 bytes: 2 for v, 2 for h)
     public var location: (v: Int16, h: Int16)
 
-    /// Reserved/window folder (2 bytes)
+    /// Reserved/window folder (2 bytes) for files, view type (2 bytes) for directories
     public var reservedFolder: UInt16
 
     // Extended Finder Info (additional 16 bytes)
@@ -128,9 +192,9 @@ public struct FinderInfo: Sendable {
     public var commentID: Int16
     public var homeDirectoryID: Int32
 
-    public init() {
-        self.fileType = FourCharCode(0)
-        self.creator = FourCharCode(0)
+    public init(isDirectory: Bool = false) {
+        self.isDirectory = isDirectory
+        self.rawHeader = Data(count: 8)
         self.finderFlags = FinderFlags()
         self.location = (0, 0)
         self.reservedFolder = 0
@@ -142,11 +206,16 @@ public struct FinderInfo: Sendable {
         self.homeDirectoryID = 0
     }
 
-    public init(data: Data) {
+    /// Initialize from raw data
+    /// - Parameters:
+    ///   - data: 32-byte FinderInfo data
+    ///   - isDirectory: Whether this is directory info (DInfo) vs file info (FInfo).
+    ///                  Defaults to false for backward compatibility.
+    public init(data: Data, isDirectory: Bool = false) {
         precondition(data.count >= 32)
 
-        self.fileType = FourCharCode(data: data.subdata(in: 0..<4))
-        self.creator = FourCharCode(data: data.subdata(in: 4..<8))
+        self.isDirectory = isDirectory
+        self.rawHeader = Data(data.subdata(in: 0..<8))
         self.finderFlags = FinderFlags(rawValue: data.readUInt16(at: 8))
         self.location = (
             v: Int16(bitPattern: data.readUInt16(at: 10)),
@@ -166,8 +235,7 @@ public struct FinderInfo: Sendable {
     public var data: Data {
         var result = Data(capacity: 32)
 
-        result.append(fileType.data)
-        result.append(creator.data)
+        result.append(rawHeader)
         result.append(contentsOf: finderFlags.rawValue.bigEndianBytes)
         result.append(contentsOf: UInt16(bitPattern: location.v).bigEndianBytes)
         result.append(contentsOf: UInt16(bitPattern: location.h).bigEndianBytes)
