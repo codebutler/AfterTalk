@@ -467,7 +467,7 @@ struct FileBitmap: OptionSet, Sendable {
 
     /// File bitmap for AFP 2.x (Classic Mac) - uses MacRoman long names
     static let classicFile: FileBitmap = [
-        .attributes, .nodeID,
+        .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
         .dataForkLength, .resourceForkLength,
         .finderInfo, .longName,
@@ -475,7 +475,7 @@ struct FileBitmap: OptionSet, Sendable {
 
     /// Directory bitmap for AFP 2.x (Classic Mac) - uses MacRoman long names
     static let classicDirectory: FileBitmap = [
-        .attributes, .nodeID,
+        .attributes, .parentDirID, .nodeID,
         .creationDate, .modificationDate,
         .offspringCount,
         .finderInfo, .longName,

@@ -1,64 +1,46 @@
 // EtherTalkHelperClient.swift
 // ClassicShareFS
 //
-// XPC client for elevated EtherTalk access on macOS.
+// XPC client for EtherTalk access via ClassicShareHelper on macOS.
 // On Linux, use AFPacketDevice directly with root privileges.
 
 #if os(macOS)
 import Foundation
 import AppleTalkCore
+import Shared
 
-@objc(EtherTalkHelperProtocol)
-protocol EtherTalkHelperProtocol {
-    func open(interface: String, promiscuous: Bool, reply: @escaping (Bool, String?) -> Void)
-    func close(reply: @escaping () -> Void)
-    func send(frame: Data, reply: @escaping (Bool, String?) -> Void)
-    func readOnce(reply: @escaping (Data?, String?) -> Void)
-    func setLocalAddress(network: UInt16, node: UInt8, reply: @escaping (Bool, String?) -> Void)
-    func sendDDP(
-        destinationNet: UInt16,
-        destinationNode: UInt8,
-        destinationSocket: UInt8,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data,
-        reply: @escaping (Bool, String?) -> Void
-    )
-    func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void)
-}
-
+/// XPC client that communicates with ClassicShareHelper for EtherTalk operations
 actor EtherTalkHelperClient: AppleTalkDatagramIO {
     private let connection: NSXPCConnection
-    private let proxy: EtherTalkHelperProtocol
+    private let proxy: ClassicShareHelperProtocol
 
     init() throws {
-        connection = NSXPCConnection(serviceName: "com.classicshare.app.ethertalkhelper")
-        let interface = NSXPCInterface(with: EtherTalkHelperProtocol.self)
+        connection = NSXPCConnection(serviceName: ClassicShareHelperServiceName)
+        let interface = NSXPCInterface(with: ClassicShareHelperProtocol.self)
         connection.remoteObjectInterface = interface
         connection.resume()
-        guard let proxy = connection.remoteObjectProxy as? EtherTalkHelperProtocol else {
+        guard let proxy = connection.remoteObjectProxy as? ClassicShareHelperProtocol else {
             connection.invalidate()
-            throw AFPError.protocolError("EtherTalk helper not available.")
+            throw AFPError.protocolError("ClassicShareHelper not available.")
         }
         self.proxy = proxy
     }
-
 
     func open(interface: String, promiscuous: Bool = true) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let result = XPCContinuation(continuation)
             let proxy = connection.remoteObjectProxyWithErrorHandler { error in
                 result.fail(AFPError.protocolError(error.localizedDescription))
-            } as? EtherTalkHelperProtocol
+            } as? ClassicShareHelperProtocol
             guard let proxy else {
-                result.fail(AFPError.protocolError("EtherTalk helper not available."))
+                result.fail(AFPError.protocolError("ClassicShareHelper not available."))
                 return
             }
-            proxy.open(interface: interface, promiscuous: promiscuous) { success, errorMessage in
+            proxy.openEtherTalk(interface: interface, promiscuous: promiscuous) { success, errorMessage in
                 if success {
                     result.succeed(())
                 } else {
-                    result.fail(AFPError.protocolError(errorMessage ?? "Failed to open EtherTalk helper."))
+                    result.fail(AFPError.protocolError(errorMessage ?? "Failed to open EtherTalk."))
                 }
             }
         }
@@ -69,9 +51,9 @@ actor EtherTalkHelperClient: AppleTalkDatagramIO {
             let result = XPCContinuation(continuation)
             let proxy = connection.remoteObjectProxyWithErrorHandler { error in
                 result.fail(AFPError.protocolError(error.localizedDescription))
-            } as? EtherTalkHelperProtocol
+            } as? ClassicShareHelperProtocol
             guard let proxy else {
-                result.fail(AFPError.protocolError("EtherTalk helper not available."))
+                result.fail(AFPError.protocolError("ClassicShareHelper not available."))
                 return
             }
             proxy.setLocalAddress(network: network, node: node) { success, errorMessage in
@@ -94,9 +76,9 @@ actor EtherTalkHelperClient: AppleTalkDatagramIO {
             let result = XPCContinuation(continuation)
             let proxy = connection.remoteObjectProxyWithErrorHandler { error in
                 result.fail(AFPError.protocolError(error.localizedDescription))
-            } as? EtherTalkHelperProtocol
+            } as? ClassicShareHelperProtocol
             guard let proxy else {
-                result.fail(AFPError.protocolError("EtherTalk helper not available."))
+                result.fail(AFPError.protocolError("ClassicShareHelper not available."))
                 return
             }
             proxy.sendDDP(
@@ -138,9 +120,9 @@ actor EtherTalkHelperClient: AppleTalkDatagramIO {
             let result = XPCContinuation(continuation)
             let proxy = connection.remoteObjectProxyWithErrorHandler { error in
                 result.fail(AFPError.protocolError(error.localizedDescription))
-            } as? EtherTalkHelperProtocol
+            } as? ClassicShareHelperProtocol
             guard let proxy else {
-                result.fail(AFPError.protocolError("EtherTalk helper not available."))
+                result.fail(AFPError.protocolError("ClassicShareHelper not available."))
                 return
             }
             proxy.readDDP { datagram, errorMessage in
@@ -157,8 +139,8 @@ actor EtherTalkHelperClient: AppleTalkDatagramIO {
         await withCheckedContinuation { continuation in
             let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
                 continuation.resume()
-            } as? EtherTalkHelperProtocol
-            proxy?.close {
+            } as? ClassicShareHelperProtocol
+            proxy?.closeEtherTalk {
                 continuation.resume()
             }
         }

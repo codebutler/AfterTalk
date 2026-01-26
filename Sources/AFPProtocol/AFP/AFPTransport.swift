@@ -1,6 +1,6 @@
 import Foundation
 
-protocol AFPTransport: Sendable {
+public protocol AFPTransport: Sendable {
     func connect() async throws
     func disconnect() async
     func getServerStatus() async throws -> Data
@@ -14,6 +14,11 @@ actor DSITransport: AFPTransport {
 
     init(host: String, port: UInt16) {
         self.session = DSISession(host: host, port: port)
+    }
+
+    /// Initialize with a Unix domain socket path (for app group proxy communication)
+    init(unixSocketPath: String) {
+        self.session = DSISession(unixSocketPath: unixSocketPath)
     }
 
     func connect() async throws {

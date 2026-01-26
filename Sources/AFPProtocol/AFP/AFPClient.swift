@@ -51,12 +51,18 @@ public actor AFPClient {
         self.transportKind = .dsi
     }
 
+    /// Initialize with a Unix domain socket path (for app group proxy communication)
+    public init(unixSocketPath: String) {
+        self.transport = DSITransport(unixSocketPath: unixSocketPath)
+        self.transportKind = .dsi
+    }
+
     public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
         self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
         self.transportKind = .appleTalk
     }
 
-    init(transport: AFPTransport) {
+    public init(transport: AFPTransport) {
         self.transport = transport
         if transport is AppleTalkTransport {
             self.transportKind = .appleTalk
@@ -106,7 +112,8 @@ public actor AFPClient {
         }
 
         // Step 3: Reconnect and open the DSI session
-        // Classic Mac OS servers close the connection after GetStatus
+        // Classic Mac OS servers (including Mac9) close the connection after GetStatus
+        // We need to reconnect before opening the session
         await transport.disconnect()
         try await transport.connect()
         try await transport.openSession()
@@ -124,6 +131,50 @@ public actor AFPClient {
 
         // DSI disconnect will send close session packet (fire-and-forget)
         await transport.disconnect()
+    }
+
+    /// Reconnect to server with provided credentials
+    /// Caller must re-open volumes and forks after reconnection
+    public func reconnect(username: String, password: String, isGuest: Bool = false) async throws {
+        logger.critical("AFPClient.reconnect: Starting...")
+
+        // Disconnect existing connection (clears openVolumes, openForks)
+        logger.critical("AFPClient.reconnect: Disconnecting existing connection...")
+        await disconnect()
+        logger.critical("AFPClient.reconnect: Disconnect complete")
+
+        // Re-establish connection (reuses cached serverInfo if available)
+        logger.critical("AFPClient.reconnect: Calling connect()...")
+        do {
+            try await connect()
+            logger.critical("AFPClient.reconnect: connect() succeeded")
+        } catch {
+            logger.critical("AFPClient.reconnect: connect() FAILED: \(error)")
+            throw error
+        }
+
+        // Re-authenticate
+        if isGuest {
+            logger.critical("AFPClient.reconnect: Logging in as guest...")
+            do {
+                try await loginGuest()
+                logger.critical("AFPClient.reconnect: Guest login succeeded")
+            } catch {
+                logger.critical("AFPClient.reconnect: Guest login FAILED: \(error)")
+                throw error
+            }
+        } else {
+            logger.critical("AFPClient.reconnect: Logging in as \(username)...")
+            do {
+                try await login(username: username, password: password)
+                logger.critical("AFPClient.reconnect: Login succeeded")
+            } catch {
+                logger.critical("AFPClient.reconnect: Login FAILED: \(error)")
+                throw error
+            }
+        }
+
+        logger.critical("AFPClient.reconnect: Reconnection complete!")
     }
 
     /// Set read-only mode (blocks write operations)
@@ -1009,7 +1060,7 @@ public actor AFPClient {
         // Bit 5: Finder Info (32 bytes)
         if bitmap.contains(.finderInfo) {
             let finderData = try Data(parsing: &input, byteCount: 32)
-            info.finderInfo = FinderInfo(data: finderData)
+            info.finderInfo = FinderInfo(data: finderData, isDirectory: isDirectory)
         }
 
         // Bit 6: Long Name - 2-byte offset to variable-length name
