@@ -612,7 +612,20 @@ final class CLIState: @unchecked Sendable {
         }
     }
 
-    private func uploadFork(volumeID: UInt16, path: String, resourceFork: Bool, data: Data) async throws {
+    /// Uploads a fork with optional progress reporting
+    /// - Parameters:
+    ///   - volumeID: Volume ID
+    ///   - path: Path to the file
+    ///   - resourceFork: true for resource fork, false for data fork
+    ///   - data: Data to upload
+    ///   - progress: Optional callback for progress updates (currentBytes, totalBytes)
+    private func uploadFork(
+        volumeID: UInt16,
+        path: String,
+        resourceFork: Bool,
+        data: Data,
+        progress: ((Int64, Int64) -> Void)? = nil
+    ) async throws {
         let forkRef = try await _client.openFork(
             volumeID: volumeID,
             directoryID: currentDirectoryID,
@@ -630,6 +643,7 @@ final class CLIState: @unchecked Sendable {
         // Write data in chunks
         var offset: Int32 = 0
         let chunkSize = AFPConstants.writeChunkSize
+        let total = Int64(data.count)
 
         while offset < Int32(data.count) {
             let end = min(Int(offset) + chunkSize, data.count)
@@ -642,6 +656,7 @@ final class CLIState: @unchecked Sendable {
             )
 
             offset += Int32(chunk.count)
+            progress?(Int64(offset), total)
         }
 
         // Flush
@@ -675,7 +690,7 @@ final class CLIState: @unchecked Sendable {
 
         // Upload data fork with progress
         if !data.isEmpty {
-            try await uploadForkWithProgress(
+            try await uploadFork(
                 volumeID: volID,
                 path: remoteName,
                 resourceFork: false,
@@ -688,7 +703,7 @@ final class CLIState: @unchecked Sendable {
 
         // Upload resource fork with progress
         if !resourceFork.isEmpty {
-            try await uploadForkWithProgress(
+            try await uploadFork(
                 volumeID: volID,
                 path: remoteName,
                 resourceFork: true,
@@ -709,51 +724,6 @@ final class CLIState: @unchecked Sendable {
                 finderInfo: info
             )
         }
-    }
-
-    private func uploadForkWithProgress(
-        volumeID: UInt16,
-        path: String,
-        resourceFork: Bool,
-        data: Data,
-        progress: (Int64, Int64) -> Void
-    ) async throws {
-        let forkRef = try await _client.openFork(
-            volumeID: volumeID,
-            directoryID: currentDirectoryID,
-            path: path,
-            resourceFork: resourceFork,
-            accessMode: .write
-        )
-
-        defer {
-            Task {
-                try? await _client.closeFork(forkRef)
-            }
-        }
-
-        // Write data in chunks
-        var offset: Int32 = 0
-        let chunkSize = AFPConstants.writeChunkSize
-
-        let total = Int64(data.count)
-
-        while offset < Int32(data.count) {
-            let end = min(Int(offset) + chunkSize, data.count)
-            let chunk = data.subdata(in: Int(offset)..<end)
-
-            _ = try await _client.write(
-                forkRefNum: forkRef,
-                offset: offset,
-                data: chunk
-            )
-
-            offset += Int32(chunk.count)
-            progress(Int64(offset), total)
-        }
-
-        // Flush
-        try await _client.flushFork(forkRef)
     }
 
     func deleteFile(_ path: AFPPath) async throws {
