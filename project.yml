@@ -35,14 +35,14 @@ targets:
     type: application
     platform: macOS
     sources:
-      - path: ClassicShare
+      - path: Apps/ClassicShare
         excludes:
           - "**/.DS_Store"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app
         PRODUCT_NAME: ClassicShare
-        INFOPLIST_FILE: ClassicShare/Info.plist
+        INFOPLIST_FILE: Apps/ClassicShare/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -55,9 +55,9 @@ targets:
           - "-lUtilities"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: ClassicShare/ClassicShare.debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShare/ClassicShare.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: ClassicShare/ClassicShare.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShare/ClassicShare.entitlements
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -88,17 +88,17 @@ targets:
     type: extensionkit-extension
     platform: macOS
     sources:
-      - path: ClassicShareFS/Extension
+      - path: Apps/ClassicShareFS/Extension
         excludes:
           - "**/.DS_Store"
-      - path: ClassicShareFS/FileSystem
+      - path: Apps/ClassicShareFS/FileSystem
         excludes:
           - "**/.DS_Store"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.fs
         PRODUCT_NAME: ClassicShareFS
-        INFOPLIST_FILE: ClassicShareFS/Info.plist
+        INFOPLIST_FILE: Apps/ClassicShareFS/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
@@ -110,9 +110,9 @@ targets:
           - "-lUtilities"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: ClassicShareFS/ClassicShareFS.debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShareFS/ClassicShareFS.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: ClassicShareFS/ClassicShareFS.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShareFS/ClassicShareFS.entitlements
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -130,7 +130,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Sources/AFPProtocol
+      - path: Libraries/AFPProtocol
         excludes:
           - "**/.DS_Store"
     settings:
@@ -176,7 +176,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Shared/AppleTalkCore
+      - path: Libraries/AppleTalkCore
         excludes:
           - "**/.DS_Store"
     settings:
@@ -220,7 +220,7 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Sources/Utilities
+      - path: Libraries/Utilities
         excludes:
           - "**/.DS_Store"
     settings:
@@ -235,10 +235,9 @@ targets:
     type: library.static
     platform: macOS
     sources:
-      - path: Shared
+      - path: Libraries/Shared
         excludes:
           - "**/.DS_Store"
-          - "AppleTalkCore/**"
     settings:
       base:
         PRODUCT_NAME: Shared
@@ -289,17 +288,17 @@ targets:
     type: xpc-service
     platform: macOS
     sources:
-      - path: ClassicShareHelper
+      - path: Apps/ClassicShareHelper
         excludes:
           - "**/.DS_Store"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.helper
         PRODUCT_NAME: ClassicShareHelper
-        INFOPLIST_FILE: ClassicShareHelper/Info.plist
+        INFOPLIST_FILE: Apps/ClassicShareHelper/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_ENTITLEMENTS: ClassicShareHelper/ClassicShareHelper.entitlements
+        CODE_SIGN_ENTITLEMENTS: Apps/ClassicShareHelper/ClassicShareHelper.entitlements
         OTHER_LDFLAGS:
           - "-lpcap"
           - "-lAFPProtocol"

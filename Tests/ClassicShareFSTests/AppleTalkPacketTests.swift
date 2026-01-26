@@ -5,9 +5,9 @@ import XCTest
 final class AppleTalkPacketTests: XCTestCase {
     func testNBPLookupPacketBuild() {
         let address = AppleTalkAddress(network: 0, node: 1, socket: 2)
-        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7, address: address)
+        let packet = AppleTalkCore.NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7, address: address)
         // First byte is (function << 4) | count, so lookup (0x02) << 4 | 1 = 0x21
-        XCTAssertEqual(packet.first, (NBPConstants.lookup << 4) | 0x01)
+        XCTAssertEqual(packet.first, (AppleTalkCore.NBPConstants.lookup << 4) | 0x01)
         XCTAssertGreaterThan(packet.count, 10)
     }
 
@@ -15,7 +15,7 @@ final class AppleTalkPacketTests: XCTestCase {
         var data = Data()
         // First byte is (function << 4) | count
         // lookupReply (0x03) << 4 | 1 tuple = 0x31
-        data.append((NBPConstants.lookupReply << 4) | 0x01)
+        data.append((AppleTalkCore.NBPConstants.lookupReply << 4) | 0x01)
         data.append(0x01)  // NBP ID
         // Tuple: network (2 bytes), node (1), socket (1), enumerator (1)
         data.append(contentsOf: [0x00, 0x10])  // network = 16
@@ -32,7 +32,7 @@ final class AppleTalkPacketTests: XCTestCase {
         data.append(1)
         data.append(UInt8(ascii: "*"))
 
-        let tuples = NBPParser.parseLookupReply(data)
+        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
         XCTAssertEqual(tuples.count, 1)
         XCTAssertEqual(tuples.first?.object, "Test")
         XCTAssertEqual(tuples.first?.type, "AFPServer")

@@ -34,8 +34,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Logging", package: "swift-log"),
             ],
-            path: "Shared",
-            exclude: ["AppleTalkCore"]
+            path: "Libraries/Shared"
         ),
 
         // AFP Protocol implementation
@@ -50,7 +49,7 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
             ],
-            path: "Sources/AFPProtocol"
+            path: "Libraries/AFPProtocol"
         ),
 
         .target(
@@ -61,7 +60,7 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
             ],
-            path: "Shared/AppleTalkCore"
+            path: "Libraries/AppleTalkCore"
         ),
 
         // Utilities
@@ -70,7 +69,7 @@ let package = Package(
             dependencies: [
                 .product(name: "BinaryParsing", package: "swift-binary-parsing"),
             ],
-            path: "Sources/Utilities",
+            path: "Libraries/Utilities",
             swiftSettings: [
                 .enableExperimentalFeature("Lifetimes"),
             ]
@@ -88,7 +87,7 @@ let package = Package(
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "Logging", package: "swift-log"),
             ],
-            path: "Sources/WebDAVServer"
+            path: "Libraries/WebDAVServer"
         ),
 
         // SMB Server library - exposes AFP via SMB2/3 for Finder access
@@ -102,7 +101,7 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "Logging", package: "swift-log"),
             ],
-            path: "Sources/SMBServer"
+            path: "Libraries/SMBServer"
         ),
 
         // CLI client
@@ -119,7 +118,7 @@ let package = Package(
                 .product(name: "LineNoise", package: "linenoise-swift"),
                 .product(name: "Logging", package: "swift-log"),
             ],
-            path: "Sources/ClassicShareCLI"
+            path: "Apps/ClassicShareCLI"
         ),
 
         // Tests

@@ -18,10 +18,10 @@
 		0D672849D270D1E578F8FB94 /* ResourceFork.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF38179C61D068DA44C56A1 /* ResourceFork.swift */; };
 		11D14AE2F0DBB128D49DE981 /* ASPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D0E2A39D76AA8784060A271 /* ASPClient.swift */; };
 		128EF67748D5B1498E9796F2 /* BinaryParsing in Frameworks */ = {isa = PBXBuildFile; productRef = 38C0A959FF974B5851B246DF /* BinaryParsing */; };
-		184BF156A9E48752527760C4 /* Logger+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F94118C9B7F1D38F982DAFA /* Logger+Extensions.swift */; };
 		1A2252158988B9249914DE8C /* XPCServerInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EB8F56C6B76E31EBCE2C0FE /* XPCServerInfo.swift */; };
 		1F9D6134D2C2E32BE610FA2C /* ResourceDecompression_System3.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E4FE80A58BD0014CD46ED81 /* ResourceDecompression_System3.swift */; };
 		2034005C5311961062198EE5 /* WebDAVTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D7080E7F8CB4AE037A4C55 /* WebDAVTests.swift */; };
+		208DA08C80C4C4FC7BECD832 /* AFPConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 732847CAFD58F802430AE6BA /* AFPConstants.swift */; };
 		2138C0DB5D651001E46226AD /* MacRomanParsing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7E139AFF35A34246D22D73 /* MacRomanParsing.swift */; };
 		2275BE819B710DDCAD1E0973 /* BinaryParsing in Frameworks */ = {isa = PBXBuildFile; productRef = 7B2F1AF0852A95E02D3F1437 /* BinaryParsing */; };
 		260D4E2044211942EED61290 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9C0B56234C1DEDC8BD2B92B9 /* NIOCore */; };
@@ -32,6 +32,7 @@
 		28226319407522FB723898A4 /* DSISession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A703492E9390A8AA2D2380 /* DSISession.swift */; };
 		28AF2ED9BBBEB72B2CB70AE1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F2A17CEC1E5AFB03BCA7C22 /* SettingsView.swift */; };
 		28BF622EC1E1EA7F3D5BE8F4 /* libAFPProtocol.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B94347B03085371387DF0729 /* libAFPProtocol.a */; };
+		2CBD5495CDA6B44F27EB79C1 /* Logger+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ABD4FF9C4C18DD0A0D8EF4B /* Logger+Extensions.swift */; };
 		2CFE2911ECD807F42923146B /* ClassicMacPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E8B8A0F999B9614E25FD7C /* ClassicMacPath.swift */; };
 		2E332F58A35F8ED23B147D64 /* DataWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18AD05CE8871A7909F1CCC5E /* DataWriter.swift */; };
 		2EACE9D7C736F2EA4F159C8B /* BinaryParsing in Frameworks */ = {isa = PBXBuildFile; productRef = 39C28096969EAA32969770D2 /* BinaryParsing */; };
@@ -47,7 +48,6 @@
 		3B1099A6921A1FA341FE91A1 /* PlatformNetworking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7150653711DD06123B5C6871 /* PlatformNetworking.swift */; };
 		3C950DE747D97590E4E15FF2 /* AFPItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC410F71C4C23D29AFE0C728 /* AFPItem.swift */; };
 		3E4641FC3AF3E4E82844A9B2 /* libUtilities.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 8CECA27136814136D4E81C3F /* libUtilities.a */; };
-		40F3A6ECFF3E7DB6FD189467 /* AFPConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C262D8283BBA322F8C6EDC3 /* AFPConstants.swift */; };
 		41A9E3EA0BFD002268259112 /* ResourceDecompression_System01.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4BE058C394F69A8DCDE085D /* ResourceDecompression_System01.swift */; };
 		471151D711A5748CD5B46996 /* DSStoreCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F8E78DC543B518DB6B8A7F9 /* DSStoreCache.swift */; };
 		4899D43F1401BA0D7CA0292B /* AppleTalkDiscoveryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31A44610B920394BA1488B80 /* AppleTalkDiscoveryService.swift */; };
@@ -346,6 +346,7 @@
 		55259A879B5C718B5B087223 /* AFPClientParsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPClientParsingTests.swift; sourceTree = "<group>"; };
 		5811E49C7AB3BAB072762E98 /* XPCLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCLogView.swift; sourceTree = "<group>"; };
 		5A13784EC13DA306E46CDD85 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
+		5ABD4FF9C4C18DD0A0D8EF4B /* Logger+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Logger+Extensions.swift"; sourceTree = "<group>"; };
 		5BDD27123958B7D5140F94FB /* ClassicShare.debug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ClassicShare.debug.entitlements; sourceTree = "<group>"; };
 		5D817B830CE8461327434807 /* XPCLogEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCLogEntry.swift; sourceTree = "<group>"; };
 		640BB9EBF18EE7A519E0CD52 /* XPCLogMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCLogMessage.swift; sourceTree = "<group>"; };
@@ -356,6 +357,7 @@
 		6EB8F56C6B76E31EBCE2C0FE /* XPCServerInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCServerInfo.swift; sourceTree = "<group>"; };
 		7071C7F292F9CBB4FABEC13D /* libAppleTalkCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAppleTalkCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		7150653711DD06123B5C6871 /* PlatformNetworking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformNetworking.swift; sourceTree = "<group>"; };
+		732847CAFD58F802430AE6BA /* AFPConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPConstants.swift; sourceTree = "<group>"; };
 		798125EE9491DA94C94FE443 /* AppleTalkStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkStack.swift; sourceTree = "<group>"; };
 		7AFCC4943E78F69EFC87E679 /* com.retromount.app.helper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = com.retromount.app.helper.plist; sourceTree = "<group>"; };
 		7C5D631C052C069CA3864A6C /* AppleTalkDatagram.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkDatagram.swift; sourceTree = "<group>"; };
@@ -366,7 +368,6 @@
 		85E7EA9D081D7BF303063BB7 /* AppleTalkAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkAddress.swift; sourceTree = "<group>"; };
 		8AC4B4A2E80359E7912DD8BC /* AppleTalkAddressAcquirer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkAddressAcquirer.swift; sourceTree = "<group>"; };
 		8B409E411C02AA3D5F8D795E /* SavedServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedServer.swift; sourceTree = "<group>"; };
-		8C262D8283BBA322F8C6EDC3 /* AFPConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPConstants.swift; sourceTree = "<group>"; };
 		8C8C559CCB34A91E75281501 /* XPCNetworkTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCNetworkTransport.swift; sourceTree = "<group>"; };
 		8CECA27136814136D4E81C3F /* libUtilities.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libUtilities.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		8DE0741E0C9ED939F4E8E375 /* AppleTalkPacketDispatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkPacketDispatcher.swift; sourceTree = "<group>"; };
@@ -375,7 +376,6 @@
 		9997A079E2023613D2777762 /* ClassicShareHelperProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClassicShareHelperProtocol.swift; sourceTree = "<group>"; };
 		99C29E9854B2E69241DA8DF6 /* ClassicShareFS.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = ClassicShareFS.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		9C60D783E10DF35C53276642 /* AFPProtocolTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AFPProtocolTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		9F94118C9B7F1D38F982DAFA /* Logger+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Logger+Extensions.swift"; sourceTree = "<group>"; };
 		A72754EC26C51717E2697F52 /* AppleTalkASPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkASPTests.swift; sourceTree = "<group>"; };
 		AB5AD898AB1FF4E956F3DBCC /* NetworkTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkTransport.swift; sourceTree = "<group>"; };
 		AC7E139AFF35A34246D22D73 /* MacRomanParsing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRomanParsing.swift; sourceTree = "<group>"; };
@@ -479,12 +479,13 @@
 		0400EF38F99DEE156A87E55C /* Shared */ = {
 			isa = PBXGroup;
 			children = (
-				3B9CD74F1758E8BF27501F34 /* AFPProtocol */,
-				AAAA01BE66282BB63F8AA693 /* Logging */,
 				E2A608F497D14175DE134707 /* XPC */,
+				732847CAFD58F802430AE6BA /* AFPConstants.swift */,
+				5ABD4FF9C4C18DD0A0D8EF4B /* Logger+Extensions.swift */,
 				AB5AD898AB1FF4E956F3DBCC /* NetworkTransport.swift */,
 			);
-			path = Shared;
+			name = Shared;
+			path = Libraries/Shared;
 			sourceTree = "<group>";
 		};
 		085ED52F9F16013D0F804555 /* Views */ = {
@@ -553,14 +554,6 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		3B9CD74F1758E8BF27501F34 /* AFPProtocol */ = {
-			isa = PBXGroup;
-			children = (
-				8C262D8283BBA322F8C6EDC3 /* AFPConstants.swift */,
-			);
-			path = AFPProtocol;
-			sourceTree = "<group>";
-		};
 		40C4F5052677DFB08727893C /* AppleTalk */ = {
 			isa = PBXGroup;
 			children = (
@@ -614,7 +607,8 @@
 				3698A25EACBA1AEE1B3F07B3 /* ClassicShare.entitlements */,
 				CD1B6FDA1A7EA85322E05A07 /* Info.plist */,
 			);
-			path = ClassicShare;
+			name = ClassicShare;
+			path = Apps/ClassicShare;
 			sourceTree = "<group>";
 		};
 		592515E3DE21E46013B662C9 /* FileSystem */ = {
@@ -626,7 +620,7 @@
 				2F8E78DC543B518DB6B8A7F9 /* DSStoreCache.swift */,
 			);
 			name = FileSystem;
-			path = ClassicShareFS/FileSystem;
+			path = Apps/ClassicShareFS/FileSystem;
 			sourceTree = "<group>";
 		};
 		9868E4C63167EE42CD466372 /* Models */ = {
@@ -650,14 +644,6 @@
 			path = App;
 			sourceTree = "<group>";
 		};
-		AAAA01BE66282BB63F8AA693 /* Logging */ = {
-			isa = PBXGroup;
-			children = (
-				9F94118C9B7F1D38F982DAFA /* Logger+Extensions.swift */,
-			);
-			path = Logging;
-			sourceTree = "<group>";
-		};
 		B59630C01B6E1615E443251F /* Utilities */ = {
 			isa = PBXGroup;
 			children = (
@@ -678,7 +664,7 @@
 				FAF38179C61D068DA44C56A1 /* ResourceFork.swift */,
 			);
 			name = Utilities;
-			path = Sources/Utilities;
+			path = Libraries/Utilities;
 			sourceTree = "<group>";
 		};
 		B8992D89B75291FB07A15CB2 /* ClassicShareHelper */ = {
@@ -690,7 +676,8 @@
 				2467CAEFA0AD91796FE1034E /* Info.plist */,
 				EAEA2A8ED1C3085916E63E93 /* main.swift */,
 			);
-			path = ClassicShareHelper;
+			name = ClassicShareHelper;
+			path = Apps/ClassicShareHelper;
 			sourceTree = "<group>";
 		};
 		BBBB0186B5AB04B6A82D3F37 /* AFPProtocol */ = {
@@ -703,7 +690,7 @@
 				BD3FDC8CFDF8FBED9BFD39E8 /* XPCTransport.swift */,
 			);
 			name = AFPProtocol;
-			path = Sources/AFPProtocol;
+			path = Libraries/AFPProtocol;
 			sourceTree = "<group>";
 		};
 		BD0A684DF470E102A9187EFB /* DSI */ = {
@@ -722,7 +709,7 @@
 				188B7E1E9161130088DC61BB /* OSLogHandler.swift */,
 			);
 			name = Extension;
-			path = ClassicShareFS/Extension;
+			path = Apps/ClassicShareFS/Extension;
 			sourceTree = "<group>";
 		};
 		E2A608F497D14175DE134707 /* XPC */ = {
@@ -755,7 +742,7 @@
 				7150653711DD06123B5C6871 /* PlatformNetworking.swift */,
 			);
 			name = AppleTalkCore;
-			path = Shared/AppleTalkCore;
+			path = Libraries/AppleTalkCore;
 			sourceTree = "<group>";
 		};
 		EEDD32003ED0D521E43428A9 /* ClassicShareFSTests */ = {
@@ -1176,9 +1163,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				40F3A6ECFF3E7DB6FD189467 /* AFPConstants.swift in Sources */,
+				208DA08C80C4C4FC7BECD832 /* AFPConstants.swift in Sources */,
 				92958970346697A57B4D5573 /* ClassicShareHelperProtocol.swift in Sources */,
-				184BF156A9E48752527760C4 /* Logger+Extensions.swift in Sources */,
+				2CBD5495CDA6B44F27EB79C1 /* Logger+Extensions.swift in Sources */,
 				6FFDA06E99957B282391AB35 /* NetworkTransport.swift in Sources */,
 				D922998FC4F18808978175DC /* XPCConnectionInfo.swift in Sources */,
 				AD644ED548EB8CB041DA12C2 /* XPCLogMessage.swift in Sources */,
@@ -1470,11 +1457,11 @@
 		0D98CCC40B64A88A193CE748 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = ClassicShareFS/ClassicShareFS.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Apps/ClassicShareFS/ClassicShareFS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ClassicShareFS/Info.plist;
+				INFOPLIST_FILE = Apps/ClassicShareFS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -1567,11 +1554,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = ClassicShare/ClassicShare.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Apps/ClassicShare/ClassicShare.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ClassicShare/Info.plist;
+				INFOPLIST_FILE = Apps/ClassicShare/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -1787,11 +1774,11 @@
 		824E9F0F78EDAFEFF42FF3FE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = ClassicShareFS/ClassicShareFS.debug.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Apps/ClassicShareFS/ClassicShareFS.debug.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ClassicShareFS/Info.plist;
+				INFOPLIST_FILE = Apps/ClassicShareFS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -1814,11 +1801,11 @@
 		B57CD2BA39CC328267DFFDCD /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = ClassicShareHelper/ClassicShareHelper.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Apps/ClassicShareHelper/ClassicShareHelper.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ClassicShareHelper/Info.plist;
+				INFOPLIST_FILE = Apps/ClassicShareHelper/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -1877,11 +1864,11 @@
 		BF8996705DAC3248808504BE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = ClassicShareHelper/ClassicShareHelper.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Apps/ClassicShareHelper/ClassicShareHelper.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ClassicShareHelper/Info.plist;
+				INFOPLIST_FILE = Apps/ClassicShareHelper/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -2017,11 +2004,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = ClassicShare/ClassicShare.debug.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Apps/ClassicShare/ClassicShare.debug.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = ClassicShare/Info.plist;
+				INFOPLIST_FILE = Apps/ClassicShare/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
