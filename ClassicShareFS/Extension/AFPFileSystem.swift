@@ -8,6 +8,7 @@ import Foundation
 @preconcurrency import FSKit
 import Logging
 import AFPProtocol
+import Shared
 
 // MARK: - Extension Entry Point
 
@@ -53,8 +54,8 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let url = urlResource.url
         logger.info("probeResource: URL = \(url.absoluteString)")
 
-        // Support both TCP (csafp://) and AppleTalk (csafp+at://) schemes
-        guard url.scheme == "csafp" || url.scheme == "csafp+at" else {
+        // Support TCP (csafp://), EtherTalk (csafp+at://), and UDP tunnel (csafp+udp://)
+        guard url.scheme == "csafp" || url.scheme == "csafp+at" || url.scheme == "csafp+udp" else {
             logger.info("probeResource: wrong scheme \(url.scheme ?? "nil")")
             reply(FSProbeResult.notRecognized, nil)
             return
@@ -69,6 +70,13 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             let pathComponents = url.pathComponents.filter { $0 != "/" }
             let addressPart = pathComponents.first ?? ""
             name = "\(interface)/\(addressPart)"
+        } else if url.scheme == "csafp+udp" {
+            // UDP tunnel: host:port is bind address, path contains address
+            let bindAddr = url.host ?? "0.0.0.0"
+            let bindPort = url.port ?? 1029
+            let pathComponents = url.pathComponents.filter { $0 != "/" }
+            let addressPart = pathComponents.first ?? ""
+            name = "\(bindAddr):\(bindPort)/\(addressPart)"
         } else {
             name = url.host ?? "AFP Volume"
         }
@@ -108,7 +116,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
 
         let url = urlResource.url
-        guard url.scheme == "csafp" || url.scheme == "csafp+at" else {
+        guard url.scheme == "csafp" || url.scheme == "csafp+at" || url.scheme == "csafp+udp" else {
             throw AFPFSError.invalidResource
         }
 
@@ -150,8 +158,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
             logger.info("Connecting via AppleTalk: interface=\(interface) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
+            let xpcNetworkTransport = XPCNetworkTransport(.etherTalk(interface: interface))
             transport = XPCTransport(
-                interface: interface,
+                xpcTransport: xpcNetworkTransport,
                 serverNet: serverNet,
                 serverNode: serverNode,
                 serverSocket: serverSocket,
@@ -160,6 +169,53 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             )
             connectionInfo = AFPConnectionInfo(
                 interface: interface,
+                serverNet: serverNet,
+                serverNode: serverNode,
+                serverSocket: serverSocket,
+                username: username,
+                password: password,
+                volumeName: volumeName,
+                isGuest: isGuest
+            )
+        } else if url.scheme == "csafp+udp" {
+            // UDP tunnel URL: csafp+udp://user:pass@bindAddr:port/net.node.socket/volumeName
+            // host = bind address (e.g., 0.0.0.0)
+            // port = UDP port (e.g., 1029)
+            // path = /net.node.socket/volumeName
+            let bindAddress = url.host ?? "0.0.0.0"
+            let bindPort = UInt16(url.port ?? 1029)
+
+            // Parse path components - first is address (net.node.socket), rest is volume name
+            let pathComponents = url.pathComponents.filter { $0 != "/" }
+            guard !pathComponents.isEmpty else {
+                throw AFPFSError.invalidURL("Missing AppleTalk address")
+            }
+
+            let addressString = pathComponents[0]
+            let addressParts = addressString.split(separator: ".")
+            guard addressParts.count == 3,
+                  let serverNet = UInt16(addressParts[0]),
+                  let serverNode = UInt8(addressParts[1]),
+                  let serverSocket = UInt8(addressParts[2]) else {
+                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString). Expected format: net.node.socket (e.g., 0.226.251)")
+            }
+
+            // Volume name is everything after the address
+            volumeName = pathComponents.dropFirst().joined(separator: "/")
+
+            logger.info("Connecting via UDP tunnel: bind=\(bindAddress):\(bindPort) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
+
+            let xpcNetworkTransport = XPCNetworkTransport(.udp(bindAddress: bindAddress, port: bindPort))
+            transport = XPCTransport(
+                xpcTransport: xpcNetworkTransport,
+                serverNet: serverNet,
+                serverNode: serverNode,
+                serverSocket: serverSocket,
+                clientHandler: XPCClientHandler(),
+                onInvalidation: { OSLogHandler.xpcConnection = nil }
+            )
+            connectionInfo = AFPConnectionInfo(
+                interface: "\(bindAddress):\(bindPort)",
                 serverNet: serverNet,
                 serverNode: serverNode,
                 serverSocket: serverSocket,
@@ -179,9 +235,12 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
             logger.info("Connecting via TCP: \(host):\(port) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
+            let xpcNetworkTransport = XPCNetworkTransport(.tcp(host: host, port: port))
             transport = XPCTransport(
-                host: host,
-                port: port,
+                xpcTransport: xpcNetworkTransport,
+                serverNet: 0,
+                serverNode: 0,
+                serverSocket: 0,
                 clientHandler: XPCClientHandler(),
                 onInvalidation: { OSLogHandler.xpcConnection = nil }
             )

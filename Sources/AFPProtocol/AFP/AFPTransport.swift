@@ -9,39 +9,39 @@ public protocol AFPTransport: Sendable {
     func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data
 }
 
-actor DSITransport: AFPTransport {
+public actor DSITransport: AFPTransport {
     private let session: DSISession
 
-    init(host: String, port: UInt16) {
+    public init(host: String, port: UInt16) {
         self.session = DSISession(host: host, port: port)
     }
 
     /// Initialize with a Unix domain socket path (for app group proxy communication)
-    init(unixSocketPath: String) {
+    public init(unixSocketPath: String) {
         self.session = DSISession(unixSocketPath: unixSocketPath)
     }
 
-    func connect() async throws {
+    public func connect() async throws {
         try await session.connect()
     }
 
-    func disconnect() async {
+    public func disconnect() async {
         await session.disconnect()
     }
 
-    func getServerStatus() async throws -> Data {
+    public func getServerStatus() async throws -> Data {
         try await session.getServerStatus()
     }
 
-    func openSession() async throws {
+    public func openSession() async throws {
         try await session.openSession()
     }
 
-    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+    public func sendAFPCommand(_ commandData: Data) async throws -> Data {
         try await session.sendAFPCommand(commandData)
     }
 
-    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+    public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
         try await session.sendAFPWrite(commandData, writeData: writeData)
     }
 }

@@ -47,38 +47,26 @@ public actor XPCTransport: AFPTransport {
     private nonisolated(unsafe) var _connection: NSXPCConnection?
     private var proxy: ClassicShareTransportProtocol?
 
-    /// Transport type
-    public enum TransportType: Sendable {
-        case tcp(host: String, port: UInt16)
-        case appleTalk(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8)
-    }
-
-    private let transportType: TransportType
+    private let xpcTransport: XPCNetworkTransport
+    private let serverNet: UInt16
+    private let serverNode: UInt8
+    private let serverSocket: UInt8
     private let clientHandler: ClassicShareTransportClientProtocol?
     private let onInvalidation: (@Sendable () -> Void)?
 
-    /// Initialize for TCP transport
+    /// Initialize with XPCNetworkTransport
     public init(
-        host: String,
-        port: UInt16 = 548,
-        clientHandler: ClassicShareTransportClientProtocol? = nil,
-        onInvalidation: (@Sendable () -> Void)? = nil
-    ) {
-        self.transportType = .tcp(host: host, port: port)
-        self.clientHandler = clientHandler
-        self.onInvalidation = onInvalidation
-    }
-
-    /// Initialize for AppleTalk transport
-    public init(
-        interface: String,
+        xpcTransport: XPCNetworkTransport,
         serverNet: UInt16,
         serverNode: UInt8,
         serverSocket: UInt8,
         clientHandler: ClassicShareTransportClientProtocol? = nil,
         onInvalidation: (@Sendable () -> Void)? = nil
     ) {
-        self.transportType = .appleTalk(interface: interface, serverNet: serverNet, serverNode: serverNode, serverSocket: serverSocket)
+        self.xpcTransport = xpcTransport
+        self.serverNet = serverNet
+        self.serverNode = serverNode
+        self.serverSocket = serverSocket
         self.clientHandler = clientHandler
         self.onInvalidation = onInvalidation
     }
@@ -86,21 +74,24 @@ public actor XPCTransport: AFPTransport {
     // MARK: - AFPTransport Protocol
 
     public func connect() async throws {
-        let transportDesc: String
-        switch transportType {
-        case .tcp(let host, let port):
-            transportDesc = "TCP \(host):\(port)"
-        case .appleTalk(let iface, let net, let node, let socket):
-            transportDesc = "AppleTalk \(iface)/\(net).\(node).\(socket)"
-        }
-        logger.info("XPCTransport: connect() for \(transportDesc)")
+        logger.info("XPCTransport: connect() for \(xpcTransport.description)")
 
         let activeProxy: ClassicShareTransportProtocol
         if let existingProxy = proxy {
             activeProxy = existingProxy
         } else {
             let conn = NSXPCConnection(machServiceName: ClassicShareHelperServiceName, options: .privileged)
-            conn.remoteObjectInterface = NSXPCInterface(with: ClassicShareTransportProtocol.self)
+            let transportInterface = NSXPCInterface(with: ClassicShareTransportProtocol.self)
+
+            // Register XPCNetworkTransport for the unified connect method
+            transportInterface.setClasses(
+                NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
+                for: #selector(ClassicShareTransportProtocol.connect(transport:serverNet:serverNode:serverSocket:reply:)),
+                argumentIndex: 0,
+                ofReply: false
+            )
+
+            conn.remoteObjectInterface = transportInterface
 
             if let handler = clientHandler {
                 conn.exportedInterface = NSXPCInterface(with: ClassicShareTransportClientProtocol.self)
@@ -124,35 +115,18 @@ public actor XPCTransport: AFPTransport {
             activeProxy = remoteProxy
         }
 
-        switch transportType {
-        case .tcp(let host, let port):
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                activeProxy.connectTCP(host: host, port: port) { success, error in
-                    if success { cont.resume() }
-                    else { cont.resume(throwing: XPCTransportError.connectionFailed(error ?? "Unknown")) }
-                }
-            }
-        case .appleTalk(let iface, let net, let node, let socket):
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                activeProxy.connectAppleTalk(interface: iface, serverNet: net, serverNode: node, serverSocket: socket) { success, error in
-                    if success { cont.resume() }
-                    else { cont.resume(throwing: XPCTransportError.connectionFailed(error ?? "Unknown")) }
-                }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            activeProxy.connect(transport: xpcTransport, serverNet: serverNet, serverNode: serverNode, serverSocket: serverSocket) { success, error in
+                if success { cont.resume() }
+                else { cont.resume(throwing: XPCTransportError.connectionFailed(error ?? "Unknown")) }
             }
         }
     }
 
     public func disconnect() async {
         guard let proxy = proxy else { return }
-        switch transportType {
-        case .tcp:
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                proxy.disconnectTCP { cont.resume() }
-            }
-        case .appleTalk:
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                proxy.disconnectAppleTalk { cont.resume() }
-            }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            proxy.disconnect { cont.resume() }
         }
     }
 

@@ -53,14 +53,8 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "UDP port for AppleTalk tunnel (default: 1029)")
         var udpPort: UInt16 = 1029
 
-        @Option(name: [.customLong("appletalk-recv-interface"), .customLong("apple-talk-recv-interface")], help: "Interface for AppleTalk receive path in local mode (e.g. pktap)")
-        var appleTalkReceiveInterface: String?
-
         @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/udp (default: 1)")
         var localNode: UInt8?
-
-        @Option(name: [.customLong("apple-talk-mode"), .customLong("appletalk-mode")], help: "AppleTalk mode (xpc or local)")
-        var appleTalkMode: String = "local"
 
         @Option(name: .shortAndLong, help: "Username for authentication")
         var user: String?
@@ -87,10 +81,6 @@ struct AFPCommand: AsyncParsableCommand {
             if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "udp" {
                 throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
             }
-            let mode = appleTalkMode.lowercased()
-            if mode != "xpc" && mode != "local" {
-                throw ValidationError("Invalid AppleTalk mode. Use 'xpc' or 'local'.")
-            }
         }
 
         func run() async throws {
@@ -98,24 +88,40 @@ struct AFPCommand: AsyncParsableCommand {
 
             let transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
 
-            let state: CLIState
-            if transportMode == "ethertalk" {
+            let factory = parent.root.globalOptions.serviceFactory
+
+            // Build NetworkTransport based on mode
+            let networkTransport: NetworkTransport
+            let serverAddress: AppleTalkAddress?
+            let node: UInt8?
+
+            switch transportMode {
+            case "ethertalk":
                 let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
                 let address = try AppleTalkAddressParser.parse(host)
-                let mode = AppleTalkMode(rawValue: appleTalkMode.lowercased()) ?? .xpc
-                let node = localNode ?? 1
-                state = CLIState(appleTalkInterface: interfaceName, serverSLS: address, localNode: node, mode: mode, receiveInterface: appleTalkReceiveInterface, readOnly: readOnly)
-            } else if transportMode == "udp" {
-                let bindSpec = "\(udpBind):\(udpPort)"
+                networkTransport = .etherTalk(interface: interfaceName)
+                serverAddress = address
+                node = localNode ?? 1
+
+            case "udp":
                 let address = try AppleTalkAddressParser.parse(host)
-                let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
-                    AppleTalkUDPTunnelService(defaultPort: udpPort)
-                }
-                let node = localNode ?? 0xC8
-                state = CLIState(appleTalkInterface: bindSpec, serverSLS: address, localNode: node, ioFactory: ioFactory, readOnly: readOnly)
-            } else {
-                state = CLIState(host: host, port: port, readOnly: readOnly)
+                networkTransport = .udp(bindAddress: udpBind, port: udpPort)
+                serverAddress = address
+                node = localNode ?? 0xC8
+
+            default:  // tcp
+                networkTransport = .tcp(host: host, port: port)
+                serverAddress = nil
+                node = nil
             }
+
+            // Create transport via ServiceFactory (unified path for all transports)
+            let afpTransport = factory.createTransport(
+                transport: networkTransport,
+                serverAddress: serverAddress,
+                localNode: node
+            )
+            let state = CLIState(transport: afpTransport, readOnly: readOnly)
             let nonInteractive = command != nil || listVolumes
 
             // Connect

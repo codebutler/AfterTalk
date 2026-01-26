@@ -69,28 +69,32 @@ struct WebDAVCommand: AsyncParsableCommand {
             parent.root.globalOptions.configureLogging()
             let logger = Logger(label: "com.classicshare.webdav.cli")
 
-            let transport = afpTransport.lowercased()
+            let transportMode = afpTransport.lowercased()
+            let factory = parent.root.globalOptions.serviceFactory
 
             // Create AFP client
             let afpClient: AFPClient
-            if transport == "ethertalk" {
+            if transportMode == "ethertalk" {
                 guard let interfaceName = interface else {
                     logger.error("--interface is required for EtherTalk")
                     Self.exit(withError: ExitCode(1))
                 }
                 let address = try AppleTalkAddressParser.parse(afpHost)
-                // Use LocalAppleTalkService for direct BPF access (no helper app)
-                let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
-                    LocalAppleTalkService()
-                }
-                afpClient = AFPClient(
-                    appleTalkInterface: interfaceName,
-                    serverSLS: address,
-                    localNode: localNode,
-                    ioFactory: ioFactory
+                let networkTransport = NetworkTransport.etherTalk(interface: interfaceName)
+                let transport = factory.createTransport(
+                    transport: networkTransport,
+                    serverAddress: address,
+                    localNode: localNode
                 )
+                afpClient = AFPClient(transport: transport)
             } else {
-                afpClient = AFPClient(host: afpHost, port: afpPort)
+                let networkTransport = NetworkTransport.tcp(host: afpHost, port: afpPort)
+                let transport = factory.createTransport(
+                    transport: networkTransport,
+                    serverAddress: nil,
+                    localNode: nil
+                )
+                afpClient = AFPClient(transport: transport)
             }
 
             // Create WebDAV backend (connection deferred until first authenticated request)

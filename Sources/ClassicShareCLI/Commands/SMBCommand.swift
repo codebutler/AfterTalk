@@ -117,9 +117,17 @@ struct SMBCommand: AsyncParsableCommand {
                 // Create AFP client based on transport
                 let afpClient: AFPClient
 
+                let factory = parent.root.globalOptions.serviceFactory
+
                 if transport == "tcp" {
                     logger.info("Connecting to AFP server at \(host):\(afpPort) via TCP")
-                    afpClient = AFPClient(host: host, port: afpPort)
+                    let networkTransport = NetworkTransport.tcp(host: host, port: afpPort)
+                    let afpTransport = factory.createTransport(
+                        transport: networkTransport,
+                        serverAddress: nil,
+                        localNode: nil
+                    )
+                    afpClient = AFPClient(transport: afpTransport)
                 } else {
                     // EtherTalk transport - auto-detect interface if not specified
                     let iface = interface ?? NetworkInterfaces.defaultEthernetInterface()
@@ -128,16 +136,13 @@ struct SMBCommand: AsyncParsableCommand {
                     let address = try AppleTalkAddressParser.parse(host)
                     logger.info("Connecting to AFP server at \(address) via EtherTalk on \(iface)")
 
-                    // Use LocalAppleTalkService for direct BPF access (no helper app)
-                    let ioFactory: @Sendable () throws -> AppleTalkDatagramIO = {
-                        LocalAppleTalkService()
-                    }
-                    afpClient = AFPClient(
-                        appleTalkInterface: iface,
-                        serverSLS: address,
-                        localNode: localNode,
-                        ioFactory: ioFactory
+                    let networkTransport = NetworkTransport.etherTalk(interface: iface)
+                    let afpTransport = factory.createTransport(
+                        transport: networkTransport,
+                        serverAddress: address,
+                        localNode: localNode
                     )
+                    afpClient = AFPClient(transport: afpTransport)
                 }
 
                 // Create AFP backend and connect

@@ -215,10 +215,38 @@ final class ClassicShareHelper: NSObject, NSXPCListenerDelegate {
             argumentIndex: 0,
             ofReply: true
         )
-        // Register XPCServerInfo for discoverAppleTalkServers return value
+        // Register XPCNetworkTransport for unified connect method
+        interface.setClasses(
+            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperProtocol.connect(transport:serverNet:serverNode:serverSocket:reply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        // Register XPCNetworkTransport for unified discoverServers method
+        interface.setClasses(
+            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperProtocol.discoverServers(transport:timeout:reply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        // Register XPCServerInfo for unified discoverServers return value
         interface.setClasses(
             NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
-            for: #selector(ClassicShareHelperProtocol.discoverAppleTalkServers(interface:timeout:reply:)),
+            for: #selector(ClassicShareHelperProtocol.discoverServers(transport:timeout:reply:)),
+            argumentIndex: 0,
+            ofReply: true
+        )
+        // Register XPCNetworkTransport for subscribeToServerDiscovery method
+        interface.setClasses(
+            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperProtocol.subscribeToServerDiscovery(transport:reply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        // Register XPCServerInfo for subscribeToServerDiscovery return value
+        interface.setClasses(
+            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperProtocol.subscribeToServerDiscovery(transport:reply:)),
             argumentIndex: 0,
             ofReply: true
         )
@@ -236,6 +264,12 @@ final class ClassicShareHelper: NSObject, NSXPCListenerDelegate {
         clientInterface.setClasses(
             NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
             for: #selector(ClassicShareHelperClientProtocol.didReceiveConnectionUpdate(_:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        clientInterface.setClasses(
+            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareMonitorClientProtocol.didReceiveServerUpdate(_:)),
             argumentIndex: 0,
             ofReply: false
         )
@@ -299,7 +333,7 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
 
     /// Execute an operation on the active transport with unified error handling
     private func withActiveTransport<T>(
-        _ operation: (any AFPTransportProtocol) async throws -> T
+        _ operation: (any AFPTransport) async throws -> T
     ) async throws -> T {
         switch self.activeTransport {
         case .tcp:
@@ -375,94 +409,7 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
         appleTalkInterface = ""
     }
 
-    // MARK: - AFP over TCP (DSI) - ClassicShareHelperProtocol
-
-    nonisolated func connectTCP(host: String, port: UInt16, reply: @escaping (Bool, String?) -> Void) {
-        logger.info("connectTCP: \(host):\(port)")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
-
-        Task {
-            do {
-                let session = DSISession(host: host, port: port)
-                try await session.connect()
-                self.dsiSession = session
-                self.activeTransport = .tcp
-
-                // Track connection info
-                self.transportType = "tcp"
-                self.serverAddress = "\(host):\(port)"
-                self.connectedAt = Date()
-                self.isSessionOpen = false
-                LogStore.shared.registerConnection(self, id: self.connectionID)
-                LogStore.shared.broadcastConnectionUpdate()
-
-                sendableReply(true, nil)
-            } catch {
-                sendableReply(false, error.localizedDescription)
-            }
-        }
-    }
-
-    nonisolated func disconnectTCP(reply: @escaping () -> Void) {
-        logger.info("disconnectTCP")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable () -> Void).self)
-
-        Task {
-            await self.dsiSession?.disconnect()
-            self.dsiSession = nil
-            self.activeTransport = .none
-            sendableReply()
-        }
-    }
-
-    // MARK: - AFP over AppleTalk (ASP/ATP) - ClassicShareHelperProtocol
-
-    nonisolated func connectAppleTalk(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping (Bool, String?) -> Void) {
-        logger.info("connectAppleTalk: interface=\(interface) server=\(serverNet).\(serverNode).\(serverSocket)")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
-
-        Task {
-            do {
-                let serverSLS = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
-                let transport = AppleTalkTransport(
-                    interface: interface,
-                    serverSLS: serverSLS,
-                    sourceSocket: 244,
-                    localNode: 1,
-                    ioFactory: { LocalAppleTalkService() }
-                )
-                try await transport.connect()
-                self.appleTalkTransport = transport
-                self.appleTalkInterface = interface
-                self.activeTransport = .appleTalk
-
-                // Track connection info
-                self.transportType = "ethertalk"
-                self.serverAddress = "\(serverNet).\(serverNode).\(serverSocket)"
-                self.connectedAt = Date()
-                self.isSessionOpen = false
-                LogStore.shared.registerConnection(self, id: self.connectionID)
-                LogStore.shared.broadcastConnectionUpdate()
-
-                sendableReply(true, nil)
-            } catch {
-                self.logger.error("connectAppleTalk failed: \(error.localizedDescription)")
-                sendableReply(false, error.localizedDescription)
-            }
-        }
-    }
-
-    nonisolated func disconnectAppleTalk(reply: @escaping () -> Void) {
-        logger.info("disconnectAppleTalk")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable () -> Void).self)
-
-        Task {
-            await self.appleTalkTransport?.disconnect()
-            self.appleTalkTransport = nil
-            self.activeTransport = .none
-            sendableReply()
-        }
-    }
+    // MARK: - AFP Transport Operations
 
     nonisolated func getServerStatus(reply: @escaping (Data?, String?) -> Void) {
         logger.debug("getServerStatus")
@@ -567,15 +514,145 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
         reply(LogStore.shared.getActiveConnectionInfos())
     }
 
-    // MARK: - AppleTalk Discovery
+    nonisolated func setConnectionInfo(username: String, reply: @escaping () -> Void) {
+        self.username = username
+        LogStore.shared.broadcastConnectionUpdate()
+        reply()
+    }
 
-    nonisolated func discoverAppleTalkServers(interface: String, timeout: Double, reply: @escaping ([XPCServerInfo], String?) -> Void) {
-        logger.info("discoverAppleTalkServers: interface=\(interface) timeout=\(timeout)")
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable ([XPCServerInfo], String?) -> Void).self)
+    /// Get connection info for this handler
+    func getConnectionInfo() -> XPCConnectionInfo? {
+        guard let connectedAt = connectedAt, !transportType.isEmpty else {
+            return nil
+        }
+        return XPCConnectionInfo(
+            connectionID: connectionID,
+            transportType: transportType,
+            serverAddress: serverAddress,
+            username: username,
+            connectedAt: connectedAt,
+            isSessionOpen: isSessionOpen
+        )
+    }
+
+    // MARK: - Transport-Generic Methods (Unified API)
+
+    /// Connect using the unified transport specification
+    nonisolated func connect(transport: XPCNetworkTransport, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping (Bool, String?) -> Void) {
+        logger.info("connect: transport=\(transport.description) server=\(serverNet).\(serverNode).\(serverSocket)")
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
+
+        // Extract the transport before Task to avoid capturing XPCNetworkTransport
+        let networkTransport = transport.transport
 
         Task {
             do {
-                let io = LocalAppleTalkService()
+                switch networkTransport {
+                case .tcp(let host, let port):
+                    // TCP/DSI connection
+                    let session = DSISession(host: host, port: port)
+                    try await session.connect()
+                    self.dsiSession = session
+                    self.activeTransport = .tcp
+                    self.transportType = "tcp"
+                    self.serverAddress = "\(host):\(port)"
+
+                case .etherTalk(let interface):
+                    // EtherTalk connection
+                    let serverSLS = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
+                    let atTransport = AppleTalkTransport(
+                        interface: interface,
+                        serverSLS: serverSLS,
+                        sourceSocket: 244,
+                        localNode: 1,
+                        ioFactory: { LocalAppleTalkService() }
+                    )
+                    try await atTransport.connect()
+                    self.appleTalkTransport = atTransport
+                    self.appleTalkInterface = interface
+                    self.activeTransport = .appleTalk
+                    self.transportType = "ethertalk"
+                    self.serverAddress = "\(serverNet).\(serverNode).\(serverSocket)"
+
+                case .udp(let bindAddress, let port):
+                    // UDP tunnel connection
+                    let bindSpec = "\(bindAddress):\(port)"
+                    let serverSLS = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
+                    let atTransport = AppleTalkTransport(
+                        interface: bindSpec,
+                        serverSLS: serverSLS,
+                        sourceSocket: 244,
+                        localNode: 0xC8,
+                        ioFactory: { AppleTalkUDPTunnelService(defaultPort: port) }
+                    )
+                    try await atTransport.connect()
+                    self.appleTalkTransport = atTransport
+                    self.appleTalkInterface = bindSpec
+                    self.activeTransport = .appleTalk
+                    self.transportType = "udp"
+                    self.serverAddress = "\(serverNet).\(serverNode).\(serverSocket)"
+                }
+
+                self.connectedAt = Date()
+                self.isSessionOpen = false
+                LogStore.shared.registerConnection(self, id: self.connectionID)
+                LogStore.shared.broadcastConnectionUpdate()
+
+                sendableReply(true, nil)
+            } catch {
+                self.logger.error("connect failed: \(error.localizedDescription)")
+                sendableReply(false, error.localizedDescription)
+            }
+        }
+    }
+
+    /// Disconnect from any active transport (unified)
+    nonisolated func disconnect(reply: @escaping () -> Void) {
+        logger.info("disconnect (unified)")
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable () -> Void).self)
+
+        Task {
+            switch self.activeTransport {
+            case .tcp:
+                await self.dsiSession?.disconnect()
+                self.dsiSession = nil
+            case .appleTalk:
+                await self.appleTalkTransport?.disconnect()
+                self.appleTalkTransport = nil
+            case .none:
+                break
+            }
+            self.activeTransport = .none
+            sendableReply()
+        }
+    }
+
+    /// Discover servers using the unified transport specification
+    nonisolated func discoverServers(transport: XPCNetworkTransport, timeout: Double, reply: @escaping ([XPCServerInfo], String?) -> Void) {
+        logger.info("discoverServers: transport=\(transport.description) timeout=\(timeout)")
+        let sendableReply = unsafeBitCast(reply, to: (@Sendable ([XPCServerInfo], String?) -> Void).self)
+
+        // Extract the transport before Task to avoid capturing XPCNetworkTransport
+        let networkTransport = transport.transport
+
+        Task {
+            do {
+                let interface: String
+                let io: AppleTalkDatagramIO
+
+                switch networkTransport {
+                case .tcp:
+                    // TCP doesn't support NBP discovery
+                    sendableReply([], "TCP transport does not support NBP discovery")
+                    return
+                case .etherTalk(let iface):
+                    interface = iface
+                    io = LocalAppleTalkService()
+                case .udp(let bindAddress, let port):
+                    interface = "\(bindAddress):\(port)"
+                    io = AppleTalkUDPTunnelService(defaultPort: port)
+                }
+
                 try await io.open(interface: interface, promiscuous: true)
                 defer { Task { await io.close() } }
 
@@ -599,9 +676,7 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
                 var lastLookup = Date.distantPast
 
                 while Date() < deadline {
-                    // Send NBP lookup every 2 seconds
                     if Date().timeIntervalSince(lastLookup) >= 2.0 {
-                        // Broadcast to network 0 and local network
                         try await io.sendDDP(
                             destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
                             sourceSocket: 0x20,
@@ -617,7 +692,6 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
                         lastLookup = Date()
                     }
 
-                    // Read responses
                     if let datagram = try await io.readDDP() {
                         guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
 
@@ -632,7 +706,6 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
                     }
                 }
 
-                // Convert to XPCServerInfo
                 let servers = tuples.map { tuple in
                     XPCServerInfo(
                         name: tuple.object,
@@ -641,36 +714,28 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
                         network: tuple.network,
                         node: tuple.node,
                         socket: tuple.socket,
-                        tcpAddresses: []  // Could query GetStatus for TCP addresses
+                        tcpAddresses: []
                     )
                 }
 
                 sendableReply(servers, nil)
             } catch {
-                self.logger.error("discoverAppleTalkServers failed: \(error.localizedDescription)")
+                self.logger.error("discoverServers failed: \(error.localizedDescription)")
                 sendableReply([], error.localizedDescription)
             }
         }
     }
 
-    nonisolated func setConnectionInfo(username: String, reply: @escaping () -> Void) {
-        self.username = username
-        LogStore.shared.broadcastConnectionUpdate()
-        reply()
+    /// Subscribe to continuous server discovery (watch mode)
+    nonisolated func subscribeToServerDiscovery(transport: XPCNetworkTransport, reply: @escaping ([XPCServerInfo]) -> Void) {
+        // For now, just return empty - continuous watch requires more infrastructure
+        logger.info("subscribeToServerDiscovery: not yet implemented")
+        reply([])
     }
 
-    /// Get connection info for this handler
-    func getConnectionInfo() -> XPCConnectionInfo? {
-        guard let connectedAt = connectedAt, !transportType.isEmpty else {
-            return nil
-        }
-        return XPCConnectionInfo(
-            connectionID: connectionID,
-            transportType: transportType,
-            serverAddress: serverAddress,
-            username: username,
-            connectedAt: connectedAt,
-            isSessionOpen: isSessionOpen
-        )
+    /// Unsubscribe from server discovery
+    nonisolated func unsubscribeFromServerDiscovery(reply: @escaping () -> Void) {
+        logger.info("unsubscribeFromServerDiscovery")
+        reply()
     }
 }

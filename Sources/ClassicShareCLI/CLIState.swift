@@ -35,53 +35,9 @@ final class CLIState: @unchecked Sendable {
     private var cachedContents: [AFPFileInfo] = []
     private var cacheDirectoryID: UInt32 = 0
 
-    init(host: String, port: UInt16, readOnly: Bool = false) {
-        self._client = AFPClient(host: host, port: port)
-        self.readOnly = readOnly
-    }
-
-    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, readOnly: Bool = false) {
-        self._client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: { LocalAppleTalkService() })
-        self.readOnly = readOnly
-    }
-
-    init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, mode: AppleTalkMode, receiveInterface: String?, readOnly: Bool = false) {
-        switch mode {
-        case .local:
-            // Local mode: use AppleTalkTransport with LocalAppleTalkService for direct BPF access
-            let interfaceSpec = receiveInterface != nil
-                ? "\(appleTalkInterface),\(receiveInterface!)"
-                : appleTalkInterface
-            self._client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: { LocalAppleTalkService() })
-        case .xpc:
-            #if os(macOS)
-            // XPC mode: use XPCTransport which talks to ClassicShareHelper
-            let transport = XPCTransport(
-                interface: appleTalkInterface,
-                serverNet: serverSLS.network,
-                serverNode: serverSLS.node,
-                serverSocket: serverSLS.socket
-            )
-            self._client = AFPClient(transport: transport)
-            #else
-            // XPC mode not available on Linux - fall back to local mode
-            let interfaceSpec = receiveInterface != nil
-                ? "\(appleTalkInterface),\(receiveInterface!)"
-                : appleTalkInterface
-            self._client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: { LocalAppleTalkService() })
-            #endif
-        }
-        self.readOnly = readOnly
-    }
-
-    init(
-        appleTalkInterface: String,
-        serverSLS: AppleTalkAddress,
-        localNode: UInt8,
-        ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO,
-        readOnly: Bool = false
-    ) {
-        self._client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
+    /// Initialize with a pre-configured transport (use serviceFactory.createTransport)
+    init(transport: AFPTransport, readOnly: Bool = false) {
+        self._client = AFPClient(transport: transport)
         self.readOnly = readOnly
     }
 

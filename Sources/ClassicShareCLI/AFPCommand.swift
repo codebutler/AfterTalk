@@ -15,6 +15,19 @@ struct GlobalOptions: ParsableArguments {
             help: "Log level: none, trace, debug, info, notice, warning, error, critical")
     var logLevel: String = "none"
 
+    @Option(name: [.customShort("m"), .customLong("mode")],
+            help: "Runtime mode: standalone (direct network), xpc (via helper)")
+    var mode: RuntimeMode = .standalone
+
+    @Option(name: .customLong("recv-interface"),
+            help: "Separate receive interface for standalone mode (e.g., pktap)")
+    var receiveInterface: String?
+
+    /// The service factory for this session (created once, used everywhere)
+    var serviceFactory: ServiceFactory {
+        createServiceFactory(mode: mode, receiveInterface: receiveInterface)
+    }
+
     func configureLogging() {
         if logLevel.lowercased() == "none" {
             // Use a no-op handler that discards all log messages

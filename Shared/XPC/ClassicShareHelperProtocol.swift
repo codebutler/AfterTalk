@@ -14,33 +14,18 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
 /// XPC protocol for AFP transport operations
 /// Used by FSKit extension to communicate with AFP servers via the helper daemon
 @objc public protocol ClassicShareTransportProtocol {
-    // MARK: - AFP over TCP (DSI)
-
-    /// Connect to an AFP server via TCP
+    /// Connect using a NetworkTransport specification
     /// - Parameters:
-    ///   - host: Server hostname or IP address
-    ///   - port: Server port (default 548)
+    ///   - transport: The transport configuration (TCP, EtherTalk, or UDP)
+    ///   - serverNet: AppleTalk network number (ignored for TCP)
+    ///   - serverNode: AppleTalk node number (ignored for TCP)
+    ///   - serverSocket: AppleTalk socket number (ignored for TCP)
     ///   - reply: Callback with success flag and optional error message
-    func connectTCP(host: String, port: UInt16, reply: @escaping (Bool, String?) -> Void)
+    func connect(transport: XPCNetworkTransport, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping (Bool, String?) -> Void)
 
-    /// Disconnect from the TCP connection
+    /// Disconnect from any active transport
     /// - Parameter reply: Callback when disconnect is complete
-    func disconnectTCP(reply: @escaping () -> Void)
-
-    // MARK: - AFP over AppleTalk (ASP/ATP)
-
-    /// Connect to an AFP server via AppleTalk (EtherTalk)
-    /// - Parameters:
-    ///   - interface: Network interface name (e.g., "vmenet0", "en0")
-    ///   - serverNet: AppleTalk network number
-    ///   - serverNode: AppleTalk node number
-    ///   - serverSocket: AppleTalk socket number (typically 254 for AFP)
-    ///   - reply: Callback with success flag and optional error message
-    func connectAppleTalk(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping (Bool, String?) -> Void)
-
-    /// Disconnect from the AppleTalk connection
-    /// - Parameter reply: Callback when disconnect is complete
-    func disconnectAppleTalk(reply: @escaping () -> Void)
+    func disconnect(reply: @escaping () -> Void)
 
     /// Get server status (FPGetSrvrInfo) without opening a session
     /// - Parameter reply: Callback with status payload or error message
@@ -107,21 +92,31 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
     /// - Parameter reply: Callback with array of connection info objects
     func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void)
 
-    // MARK: - AppleTalk Discovery
+    // MARK: - Server Discovery
 
-    /// Discover AppleTalk servers on the network via NBP lookup
+    /// Discover servers using the specified transport
     /// - Parameters:
-    ///   - interface: Network interface name (e.g., "vmenet0", "en0")
+    ///   - transport: The transport configuration (EtherTalk or UDP - throws for TCP)
     ///   - timeout: Discovery timeout in seconds
     ///   - reply: Callback with array of discovered servers and optional error message
-    func discoverAppleTalkServers(interface: String, timeout: Double, reply: @escaping ([XPCServerInfo], String?) -> Void)
+    func discoverServers(transport: XPCNetworkTransport, timeout: Double, reply: @escaping ([XPCServerInfo], String?) -> Void)
+
+    /// Subscribe to continuous server discovery updates
+    /// - Parameters:
+    ///   - transport: The transport configuration (EtherTalk or UDP - throws for TCP)
+    ///   - reply: Callback with initial server list
+    func subscribeToServerDiscovery(transport: XPCNetworkTransport, reply: @escaping ([XPCServerInfo]) -> Void)
+
+    /// Unsubscribe from server discovery updates
+    /// - Parameter reply: Callback when unsubscribed
+    func unsubscribeFromServerDiscovery(reply: @escaping () -> Void)
 }
 
 // MARK: - Client Callback Protocols
 
 /// XPC protocol for callbacks from helper to transport clients (FSKit extension)
 @objc public protocol ClassicShareTransportClientProtocol {
-    /// Called when the TCP connection is lost unexpectedly
+    /// Called when the connection is lost unexpectedly
     func connectionDidClose(error: String?)
 
     /// Called when unsolicited data is received (e.g., attention packets)
@@ -135,14 +130,15 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
 
     /// Called when active connections change (connect, disconnect, auth)
     @objc optional func didReceiveConnectionUpdate(_ connections: [XPCConnectionInfo])
+
+    /// Called when server discovery results are updated (continuous watch mode)
+    @objc optional func didReceiveServerUpdate(_ servers: [XPCServerInfo])
 }
 
-// MARK: - Legacy Compatibility
+// MARK: - Combined Protocols
 
 /// Combined protocol for helpers that support both transport and monitor operations
-/// This is used by the helper implementation to conform to all required methods
 @objc public protocol ClassicShareHelperProtocol: ClassicShareTransportProtocol, ClassicShareMonitorProtocol {}
 
 /// Combined client protocol for helpers that need both callback types
-/// This is used by the helper to set up the remote object interface
 @objc public protocol ClassicShareHelperClientProtocol: ClassicShareTransportClientProtocol, ClassicShareMonitorClientProtocol {}

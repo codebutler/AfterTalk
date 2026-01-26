@@ -17,7 +17,7 @@ import Utilities
 private let dsiLog = OSLog(subsystem: "com.classicshare.dsi", category: "connection")
 
 /// Manages a DSI connection to an AFP server
-public actor DSISession {
+public actor DSISession: AFPTransport {
     private let logger = Logger(label: "com.classicshare.fs.dsi")
 
     // Connection state
