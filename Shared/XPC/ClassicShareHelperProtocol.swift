@@ -23,9 +23,24 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
     ///   - reply: Callback with success flag and optional error message
     func connectTCP(host: String, port: UInt16, reply: @escaping (Bool, String?) -> Void)
 
-    /// Disconnect from the AFP server
+    /// Disconnect from the TCP connection
     /// - Parameter reply: Callback when disconnect is complete
     func disconnectTCP(reply: @escaping () -> Void)
+
+    // MARK: - AFP over AppleTalk (ASP/ATP)
+
+    /// Connect to an AFP server via AppleTalk (EtherTalk)
+    /// - Parameters:
+    ///   - interface: Network interface name (e.g., "vmenet0", "en0")
+    ///   - serverNet: AppleTalk network number
+    ///   - serverNode: AppleTalk node number
+    ///   - serverSocket: AppleTalk socket number (typically 254 for AFP)
+    ///   - reply: Callback with success flag and optional error message
+    func connectAppleTalk(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping (Bool, String?) -> Void)
+
+    /// Disconnect from the AppleTalk connection
+    /// - Parameter reply: Callback when disconnect is complete
+    func disconnectAppleTalk(reply: @escaping () -> Void)
 
     /// Get server status (FPGetSrvrInfo) without opening a session
     /// - Parameter reply: Callback with status payload or error message
@@ -91,6 +106,15 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
     /// Get details of all active connections
     /// - Parameter reply: Callback with array of connection info objects
     func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void)
+
+    // MARK: - AppleTalk Discovery
+
+    /// Discover AppleTalk servers on the network via NBP lookup
+    /// - Parameters:
+    ///   - interface: Network interface name (e.g., "vmenet0", "en0")
+    ///   - timeout: Discovery timeout in seconds
+    ///   - reply: Callback with array of discovered servers and optional error message
+    func discoverAppleTalkServers(interface: String, timeout: Double, reply: @escaping ([XPCServerInfo], String?) -> Void)
 }
 
 // MARK: - Client Callback Protocols

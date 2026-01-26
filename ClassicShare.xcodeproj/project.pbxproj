@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		0214C9E7090F8CD73218995E /* XPCTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB8A7B061036F3CA6E016271 /* XPCTransport.swift */; };
 		02E25D22813454EC6C40036F /* NIOConcurrencyHelpers in Frameworks */ = {isa = PBXBuildFile; productRef = 7CFB865B06F33C4ECF2A43D2 /* NIOConcurrencyHelpers */; };
 		02F0E75728ED731126F15278 /* AppleTalkIOChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE375577F45A3139B07F9CEF /* AppleTalkIOChannel.swift */; };
 		04EF5ED77952B28395E4F45B /* HFSTypeCreatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57FA266CFA7507EF84CDBFD /* HFSTypeCreatorTests.swift */; };
@@ -20,12 +19,14 @@
 		11D14AE2F0DBB128D49DE981 /* ASPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D0E2A39D76AA8784060A271 /* ASPClient.swift */; };
 		128EF67748D5B1498E9796F2 /* BinaryParsing in Frameworks */ = {isa = PBXBuildFile; productRef = 38C0A959FF974B5851B246DF /* BinaryParsing */; };
 		184BF156A9E48752527760C4 /* Logger+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F94118C9B7F1D38F982DAFA /* Logger+Extensions.swift */; };
+		1A2252158988B9249914DE8C /* XPCServerInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EB8F56C6B76E31EBCE2C0FE /* XPCServerInfo.swift */; };
 		1F9D6134D2C2E32BE610FA2C /* ResourceDecompression_System3.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E4FE80A58BD0014CD46ED81 /* ResourceDecompression_System3.swift */; };
 		2034005C5311961062198EE5 /* WebDAVTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D7080E7F8CB4AE037A4C55 /* WebDAVTests.swift */; };
 		2138C0DB5D651001E46226AD /* MacRomanParsing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7E139AFF35A34246D22D73 /* MacRomanParsing.swift */; };
 		2275BE819B710DDCAD1E0973 /* BinaryParsing in Frameworks */ = {isa = PBXBuildFile; productRef = 7B2F1AF0852A95E02D3F1437 /* BinaryParsing */; };
 		260D4E2044211942EED61290 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9C0B56234C1DEDC8BD2B92B9 /* NIOCore */; };
 		2678FC08EFB2413AFC94CA80 /* SavedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B409E411C02AA3D5F8D795E /* SavedServer.swift */; };
+		26A7352C84B88F4CDE36FCFB /* XPCTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD3FDC8CFDF8FBED9BFD39E8 /* XPCTransport.swift */; };
 		27703686D082702CEAB1FC55 /* DataWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFE044C96F744654A6F620DD /* DataWriterTests.swift */; };
 		27A20F7868DA04A8BD593892 /* ASPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4715058823735B2BE80F5A /* ASPClientTests.swift */; };
 		28226319407522FB723898A4 /* DSISession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A703492E9390A8AA2D2380 /* DSISession.swift */; };
@@ -350,6 +351,7 @@
 		6D173F3E965265304A3A432C /* ATPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATPClient.swift; sourceTree = "<group>"; };
 		6D9FCA4F39E9A4B9B8F5B1A5 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		6E174F7F45EB04AF451E3CEF /* AppleTalkUDPTunnelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkUDPTunnelService.swift; sourceTree = "<group>"; };
+		6EB8F56C6B76E31EBCE2C0FE /* XPCServerInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCServerInfo.swift; sourceTree = "<group>"; };
 		7071C7F292F9CBB4FABEC13D /* libAppleTalkCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAppleTalkCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		7150653711DD06123B5C6871 /* PlatformNetworking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformNetworking.swift; sourceTree = "<group>"; };
 		798125EE9491DA94C94FE443 /* AppleTalkStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkStack.swift; sourceTree = "<group>"; };
@@ -372,12 +374,12 @@
 		9C60D783E10DF35C53276642 /* AFPProtocolTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AFPProtocolTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		9F94118C9B7F1D38F982DAFA /* Logger+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Logger+Extensions.swift"; sourceTree = "<group>"; };
 		A72754EC26C51717E2697F52 /* AppleTalkASPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkASPTests.swift; sourceTree = "<group>"; };
-		AB8A7B061036F3CA6E016271 /* XPCTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCTransport.swift; sourceTree = "<group>"; };
 		AC7E139AFF35A34246D22D73 /* MacRomanParsing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRomanParsing.swift; sourceTree = "<group>"; };
 		AE375577F45A3139B07F9CEF /* AppleTalkIOChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkIOChannel.swift; sourceTree = "<group>"; };
 		B5C0DEA53DF22B30B80B66B5 /* AFPFileSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPFileSystem.swift; sourceTree = "<group>"; };
 		B94347B03085371387DF0729 /* libAFPProtocol.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAFPProtocol.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		BD174AE56C8F766F05E057E1 /* AFPInfoStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPInfoStream.swift; sourceTree = "<group>"; };
+		BD3FDC8CFDF8FBED9BFD39E8 /* XPCTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCTransport.swift; sourceTree = "<group>"; };
 		BE7E1FB221BF08C6B5592DA6 /* AFPConnectionEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPConnectionEntry.swift; sourceTree = "<group>"; };
 		BFCBCA505D511B069CABC030 /* AppleTalkTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkTransport.swift; sourceTree = "<group>"; };
 		C13209F08E06D5D342084AD2 /* libShared.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libShared.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -693,6 +695,7 @@
 				40C4F5052677DFB08727893C /* AppleTalk */,
 				2C5DC7D67412C30FB163ABC9 /* Authentication */,
 				BD0A684DF470E102A9187EFB /* DSI */,
+				BD3FDC8CFDF8FBED9BFD39E8 /* XPCTransport.swift */,
 			);
 			name = AFPProtocol;
 			path = Sources/AFPProtocol;
@@ -712,7 +715,6 @@
 				B5C0DEA53DF22B30B80B66B5 /* AFPFileSystem.swift */,
 				E4CE164BA335284F8174D3D8 /* AFPVolume.swift */,
 				188B7E1E9161130088DC61BB /* OSLogHandler.swift */,
-				AB8A7B061036F3CA6E016271 /* XPCTransport.swift */,
 			);
 			name = Extension;
 			path = ClassicShareFS/Extension;
@@ -724,6 +726,7 @@
 				9997A079E2023613D2777762 /* ClassicShareHelperProtocol.swift */,
 				C1A7A4928D6A78AA75FD4876 /* XPCConnectionInfo.swift */,
 				640BB9EBF18EE7A519E0CD52 /* XPCLogMessage.swift */,
+				6EB8F56C6B76E31EBCE2C0FE /* XPCServerInfo.swift */,
 			);
 			path = XPC;
 			sourceTree = "<group>";
@@ -1172,6 +1175,7 @@
 				184BF156A9E48752527760C4 /* Logger+Extensions.swift in Sources */,
 				D922998FC4F18808978175DC /* XPCConnectionInfo.swift in Sources */,
 				AD644ED548EB8CB041DA12C2 /* XPCLogMessage.swift in Sources */,
+				1A2252158988B9249914DE8C /* XPCServerInfo.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1214,6 +1218,7 @@
 				ABE852D0D48FA7D05496EFC6 /* BackgroundPacketHandlers.swift in Sources */,
 				28226319407522FB723898A4 /* DSISession.swift in Sources */,
 				FAD0EC6E1C885DCD0A0E2097 /* RandNumAuth.swift in Sources */,
+				26A7352C84B88F4CDE36FCFB /* XPCTransport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1262,7 +1267,6 @@
 				91F43D503CBA272B4CBE9CD7 /* AFPVolume.swift in Sources */,
 				471151D711A5748CD5B46996 /* DSStoreCache.swift in Sources */,
 				F653E9BCDF3644BAEF05E655 /* OSLogHandler.swift in Sources */,
-				0214C9E7090F8CD73218995E /* XPCTransport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

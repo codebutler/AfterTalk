@@ -1,6 +1,7 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
+import Shared
 import Logging
 
 private let logger = Logger(label: "com.classicshare.discovery")
@@ -65,14 +66,16 @@ enum AppleTalkDiscovery {
         let interface = interface ?? NetworkInterfaces.defaultEthernetInterface()
         let label = modeLabel ?? mode.rawValue
         logger.debug("mode=\(label), interface=\(interface)")
-        let io: AppleTalkDatagramIO = try ioFactory?() ?? {
-            switch mode {
-            case .local:
-                return LocalAppleTalkService()
-            case .xpc:
-                return try createCLIXPCHelperClient()
-            }
-        }()
+
+        #if os(macOS)
+        // Use ClassicShareHelper's high-level discovery for XPC mode
+        if mode == .xpc && ioFactory == nil {
+            return try await listServersViaXPC(interface: interface, timeout: waitForever ? 30.0 : 3.0)
+        }
+        #endif
+
+        // Local mode or custom ioFactory: use low-level DDP discovery
+        let io: AppleTalkDatagramIO = try ioFactory?() ?? LocalAppleTalkService()
         logger.debug("opening interface")
         let interfaceSpec = (ioFactory == nil && mode == .local && receiveInterface != nil)
             ? "\(interface),\(receiveInterface!)"
@@ -279,5 +282,48 @@ enum AppleTalkDiscovery {
         return tuples.isEmpty ? nil : tuples
     }
 
-    
+    #if os(macOS)
+    /// Discover servers via ClassicShareHelper's XPC interface
+    private static func listServersViaXPC(interface: String, timeout: Double) async throws -> [AppleTalkServer] {
+        logger.debug("Using ClassicShareHelper XPC for discovery")
+
+        let conn = NSXPCConnection(machServiceName: ClassicShareHelperServiceName, options: .privileged)
+        conn.remoteObjectInterface = NSXPCInterface(with: ClassicShareMonitorProtocol.self)
+
+        // Register XPCServerInfo for the reply
+        let monitorInterface = conn.remoteObjectInterface!
+        monitorInterface.setClasses(
+            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareMonitorProtocol.discoverAppleTalkServers(interface:timeout:reply:)),
+            argumentIndex: 0,
+            ofReply: true
+        )
+
+        conn.resume()
+        defer { conn.invalidate() }
+
+        guard let proxy = conn.remoteObjectProxy as? ClassicShareMonitorProtocol else {
+            throw AppleTalkDiscoveryError.notAvailable("ClassicShareHelper XPC service unavailable")
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            proxy.discoverAppleTalkServers(interface: interface, timeout: timeout) { servers, error in
+                if let error = error {
+                    continuation.resume(throwing: AppleTalkDiscoveryError.notAvailable(error))
+                } else {
+                    let result = servers.map { info in
+                        AppleTalkServer(
+                            object: info.name,
+                            type: info.type,
+                            zone: info.nbpZone,
+                            address: info.appleTalkAddress,
+                            tcpAddresses: info.tcpAddresses
+                        )
+                    }
+                    continuation.resume(returning: result)
+                }
+            }
+        }
+    }
+    #endif
 }

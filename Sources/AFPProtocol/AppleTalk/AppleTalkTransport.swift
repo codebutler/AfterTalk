@@ -1,7 +1,7 @@
 import Foundation
 import AppleTalkCore
 
-actor AppleTalkTransport: AFPTransport {
+public actor AppleTalkTransport: AFPTransport {
     private let interface: String
     private let serverSLS: AppleTalkAddress
     private let sourceSocket: UInt8
@@ -13,7 +13,7 @@ actor AppleTalkTransport: AFPTransport {
     private var isConnected = false
     private var hasSession = false
 
-    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
+    public init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
         self.interface = interface
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
@@ -21,7 +21,7 @@ actor AppleTalkTransport: AFPTransport {
         self.ioFactory = ioFactory
     }
 
-    func connect() async throws {
+    public func connect() async throws {
         // AppleTalk is stateless - don't recreate if already connected
         // (DSI needs reconnect after GetStatus, but AppleTalk doesn't)
         if isConnected && io != nil && dispatcher != nil && aspClient != nil {
@@ -58,7 +58,7 @@ actor AppleTalkTransport: AFPTransport {
         self.isConnected = true
     }
 
-    func disconnect() async {
+    public func disconnect() async {
         // For AppleTalk, disconnect() before session is opened is a no-op
         // (DSI needs reconnect after GetStatus, but AppleTalk doesn't)
         guard hasSession else { return }
@@ -79,14 +79,14 @@ actor AppleTalkTransport: AFPTransport {
         hasSession = false
     }
 
-    func getServerStatus() async throws -> Data {
+    public func getServerStatus() async throws -> Data {
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }
         return try await aspClient.getStatus()
     }
 
-    func openSession() async throws {
+    public func openSession() async throws {
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }
@@ -94,7 +94,7 @@ actor AppleTalkTransport: AFPTransport {
         hasSession = true
     }
 
-    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+    public func sendAFPCommand(_ commandData: Data) async throws -> Data {
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }
@@ -109,7 +109,7 @@ actor AppleTalkTransport: AFPTransport {
         return response.payload
     }
 
-    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+    public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
         guard let aspClient else {
             throw AFPError.protocolError("ASP client not configured.")
         }

@@ -53,7 +53,8 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let url = urlResource.url
         logger.info("probeResource: URL = \(url.absoluteString)")
 
-        guard url.scheme == "csafp" else {
+        // Support both TCP (csafp://) and AppleTalk (csafp+at://) schemes
+        guard url.scheme == "csafp" || url.scheme == "csafp+at" else {
             logger.info("probeResource: wrong scheme \(url.scheme ?? "nil")")
             reply(FSProbeResult.notRecognized, nil)
             return
@@ -61,7 +62,16 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
         // We recognize AFP URLs
         let containerID = FSContainerIdentifier(uuid: UUID())
-        let name = url.host ?? "AFP Volume"
+        let name: String
+        if url.scheme == "csafp+at" {
+            // AppleTalk: host is interface name, path contains address
+            let interface = url.host ?? "unknown"
+            let pathComponents = url.pathComponents.filter { $0 != "/" }
+            let addressPart = pathComponents.first ?? ""
+            name = "\(interface)/\(addressPart)"
+        } else {
+            name = url.host ?? "AFP Volume"
+        }
         logger.info("probeResource: recognized, name = \(name)")
         reply(FSProbeResult.usable(name: name, containerID: containerID), nil)
     }
@@ -98,49 +108,110 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
 
         let url = urlResource.url
-        guard url.scheme == "csafp" else {
+        guard url.scheme == "csafp" || url.scheme == "csafp+at" else {
             throw AFPFSError.invalidResource
         }
 
         logger.info("Loading CSAFP resource: \(url.absoluteString)")
 
-        // Parse AFP URL components
-        guard let host = url.host, !host.isEmpty else {
-            throw AFPFSError.invalidURL("Missing host")
-        }
-
-        let port = UInt16(url.port ?? 548)
-        let volumeName = url.pathComponents.dropFirst().joined(separator: "/")
         let username = url.user ?? ""
-
-        // Get password from URL (percent-decoded)
         let password = url.password ?? ""
-
-        // Check for guest login
         let isGuest = username.isEmpty || username.lowercased() == "guest"
 
-        logger.info("Connecting to \(host):\(port) via XPC, volume: '\(volumeName)', user: \(isGuest ? "guest" : username)")
+        let transport: XPCTransport
+        let connectionInfo: AFPConnectionInfo
+        let volumeName: String
 
-        // Create XPC transport - this forwards all network calls to the main app
-        // which has Local Network permission and can connect to any address
-        let transport = XPCTransport(host: host, port: port)
+        if url.scheme == "csafp+at" {
+            // AppleTalk URL: csafp+at://user:pass@interface/net.node.socket/volumeName
+            // host = interface name (e.g., vmenet0)
+            // path = /net.node.socket/volumeName or just /net.node.socket
+            guard let interface = url.host, !interface.isEmpty else {
+                throw AFPFSError.invalidURL("Missing interface name")
+            }
+
+            // Parse path components - first is address (net.node.socket), rest is volume name
+            let pathComponents = url.pathComponents.filter { $0 != "/" }
+            guard !pathComponents.isEmpty else {
+                throw AFPFSError.invalidURL("Missing AppleTalk address")
+            }
+
+            let addressString = pathComponents[0]
+            let addressParts = addressString.split(separator: ".")
+            guard addressParts.count == 3,
+                  let serverNet = UInt16(addressParts[0]),
+                  let serverNode = UInt8(addressParts[1]),
+                  let serverSocket = UInt8(addressParts[2]) else {
+                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString). Expected format: net.node.socket (e.g., 65280.226.254)")
+            }
+
+            // Volume name is everything after the address
+            volumeName = pathComponents.dropFirst().joined(separator: "/")
+
+            logger.info("Connecting via AppleTalk: interface=\(interface) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
+
+            transport = XPCTransport(
+                interface: interface,
+                serverNet: serverNet,
+                serverNode: serverNode,
+                serverSocket: serverSocket,
+                clientHandler: XPCClientHandler(),
+                onInvalidation: { OSLogHandler.xpcConnection = nil }
+            )
+            connectionInfo = AFPConnectionInfo(
+                interface: interface,
+                serverNet: serverNet,
+                serverNode: serverNode,
+                serverSocket: serverSocket,
+                username: username,
+                password: password,
+                volumeName: volumeName,
+                isGuest: isGuest
+            )
+        } else {
+            // TCP URL: csafp://user:pass@host:port/volumeName
+            guard let host = url.host, !host.isEmpty else {
+                throw AFPFSError.invalidURL("Missing host")
+            }
+
+            let port = UInt16(url.port ?? 548)
+            volumeName = url.pathComponents.dropFirst().joined(separator: "/")
+
+            logger.info("Connecting via TCP: \(host):\(port) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
+
+            transport = XPCTransport(
+                host: host,
+                port: port,
+                clientHandler: XPCClientHandler(),
+                onInvalidation: { OSLogHandler.xpcConnection = nil }
+            )
+            connectionInfo = AFPConnectionInfo(
+                host: host,
+                port: port,
+                username: username,
+                password: password,
+                volumeName: volumeName,
+                isGuest: isGuest
+            )
+        }
+
         let client = AFPClient(transport: transport)
 
         do {
             try await client.connect()
+            // Enable log forwarding to main app
+            OSLogHandler.xpcConnection = await transport.xpcConnection
         } catch {
             logger.error("XPC connection failed: \(error.localizedDescription)")
-            throw AFPFSError.invalidURL("XPC connection failed - is ClassicShare.app running? Error: \(error.localizedDescription)")
+            throw AFPFSError.invalidURL("XPC connection failed - is ClassicShare helper running? Error: \(error.localizedDescription)")
         }
 
         // Authenticate
         if isGuest {
             try await client.loginGuest()
-            // Report guest login for connection tracking
             await transport.setConnectionInfo(username: "guest")
         } else {
             try await client.login(username: username, password: password)
-            // Report authenticated user for connection tracking
             await transport.setConnectionInfo(username: username)
         }
 
@@ -151,7 +222,6 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         // Find and open the requested volume
         var targetVolume = volumeName
         if targetVolume.isEmpty && !availableVolumes.isEmpty {
-            // If no volume specified, use the first one
             targetVolume = availableVolumes[0].name
             logger.info("No volume specified, using '\(targetVolume)'")
         }
@@ -160,34 +230,44 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             throw AFPFSError.volumeNotFound(targetVolume)
         }
 
-        // Check if volume requires password
-        // Note: Volume passwords are not supported via URL - volumes requiring passwords will fail
-        let volumePassword: String? = nil
-
         // Open the volume
-        let afpVolumeID = try await client.openVolume(name: targetVolume, password: volumePassword)
+        let afpVolumeID = try await client.openVolume(name: targetVolume, password: nil)
 
-        // Create volume identifier
+        // Create and return the FSVolume
         let volumeID = FSVolume.Identifier(uuid: UUID())
         let volumeFSName = FSFileName(string: targetVolume)
 
-        // Create connection info for auto-reconnection
-        let connectionInfo = AFPConnectionInfo(
-            host: host,
-            port: port,
-            username: username,
-            password: password,
-            volumeName: targetVolume,
-            isGuest: isGuest
-        )
+        // Update connection info with resolved volume name
+        let finalConnectionInfo: AFPConnectionInfo
+        switch connectionInfo.transport {
+        case .tcp(let host, let port):
+            finalConnectionInfo = AFPConnectionInfo(
+                host: host,
+                port: port,
+                username: username,
+                password: password,
+                volumeName: targetVolume,
+                isGuest: isGuest
+            )
+        case .appleTalk(let interface, let serverNet, let serverNode, let serverSocket):
+            finalConnectionInfo = AFPConnectionInfo(
+                interface: interface,
+                serverNet: serverNet,
+                serverNode: serverNode,
+                serverSocket: serverSocket,
+                username: username,
+                password: password,
+                volumeName: targetVolume,
+                isGuest: isGuest
+            )
+        }
 
-        // Create and return the FSVolume
         let volume = AFPVolume(
             volumeID: volumeID,
             volumeName: volumeFSName,
             client: client,
             afpVolumeID: afpVolumeID,
-            connectionInfo: connectionInfo
+            connectionInfo: finalConnectionInfo
         )
 
         logger.info("Successfully loaded volume '\(targetVolume)'")

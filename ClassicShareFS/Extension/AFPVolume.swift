@@ -12,12 +12,35 @@ import NIOCore
 
 /// Connection credentials for auto-reconnection
 struct AFPConnectionInfo: Sendable {
-    let host: String
-    let port: UInt16
+    /// Transport type for the connection
+    enum Transport: Sendable {
+        case tcp(host: String, port: UInt16)
+        case appleTalk(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8)
+    }
+
+    let transport: Transport
     let username: String
     let password: String
     let volumeName: String
     let isGuest: Bool
+
+    /// Convenience initializer for TCP connections (backwards compatible)
+    init(host: String, port: UInt16, username: String, password: String, volumeName: String, isGuest: Bool) {
+        self.transport = .tcp(host: host, port: port)
+        self.username = username
+        self.password = password
+        self.volumeName = volumeName
+        self.isGuest = isGuest
+    }
+
+    /// Initializer for AppleTalk connections
+    init(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, username: String, password: String, volumeName: String, isGuest: Bool) {
+        self.transport = .appleTalk(interface: interface, serverNet: serverNet, serverNode: serverNode, serverSocket: serverSocket)
+        self.username = username
+        self.password = password
+        self.volumeName = volumeName
+        self.isGuest = isGuest
+    }
 }
 
 /// Actor to serialize reconnection attempts

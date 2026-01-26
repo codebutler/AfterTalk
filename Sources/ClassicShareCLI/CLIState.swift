@@ -46,18 +46,31 @@ final class CLIState: @unchecked Sendable {
     }
 
     init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, mode: AppleTalkMode, receiveInterface: String?, readOnly: Bool = false) {
-        let factory: @Sendable () throws -> AppleTalkDatagramIO = {
-            switch mode {
-            case .local:
-                return LocalAppleTalkService()
-            case .xpc:
-                return try createCLIXPCHelperClient()
-            }
+        switch mode {
+        case .local:
+            // Local mode: use AppleTalkTransport with LocalAppleTalkService for direct BPF access
+            let interfaceSpec = receiveInterface != nil
+                ? "\(appleTalkInterface),\(receiveInterface!)"
+                : appleTalkInterface
+            self._client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: { LocalAppleTalkService() })
+        case .xpc:
+            #if os(macOS)
+            // XPC mode: use XPCTransport which talks to ClassicShareHelper
+            let transport = XPCTransport(
+                interface: appleTalkInterface,
+                serverNet: serverSLS.network,
+                serverNode: serverSLS.node,
+                serverSocket: serverSLS.socket
+            )
+            self._client = AFPClient(transport: transport)
+            #else
+            // XPC mode not available on Linux - fall back to local mode
+            let interfaceSpec = receiveInterface != nil
+                ? "\(appleTalkInterface),\(receiveInterface!)"
+                : appleTalkInterface
+            self._client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: { LocalAppleTalkService() })
+            #endif
         }
-        let interfaceSpec = (mode == .local && receiveInterface != nil)
-            ? "\(appleTalkInterface),\(receiveInterface!)"
-            : appleTalkInterface
-        self._client = AFPClient(appleTalkInterface: interfaceSpec, serverSLS: serverSLS, localNode: localNode, ioFactory: factory)
         self.readOnly = readOnly
     }
 
