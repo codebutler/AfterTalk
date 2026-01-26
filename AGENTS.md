@@ -31,6 +31,17 @@ Quick reference for which spec to consult:
 - **NTLM auth**: `Documentation/[MS-NLMP].txt`
 - **DCE/RPC**: `Documentation/[MS-RPCE].txt`
 
+### Xcode Project Changes - NEVER Edit .xcodeproj Directly
+**IMPORTANT**: The Xcode project is generated from `project.yml` using XcodeGen.
+1. **NEVER** edit `ClassicShare.xcodeproj/project.pbxproj` directly
+2. **ALWAYS** edit `project.yml` to add files, targets, build settings, etc.
+3. **ALWAYS** run `xcodegen` after modifying `project.yml` to regenerate the project
+
+```bash
+# After editing project.yml
+xcodegen generate
+```
+
 ### Verify Your Work - ALWAYS Test After Changes
 **IMPORTANT**: After implementing or fixing protocol code:
 1. **Build first**: `swift build`
