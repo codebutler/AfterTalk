@@ -233,6 +233,11 @@ final class AFPItem: FSItem {
         return finderInfo?.creator
     }
 
+    /// Formatted type/creator string for logging (e.g., "TEXT/ttxt" or "none")
+    var typeCreatorString: String {
+        return finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
+    }
+
     /// Whether this item is invisible (Finder flag)
     var isInvisible: Bool {
         return fileAttributes.contains(.invisible) ||

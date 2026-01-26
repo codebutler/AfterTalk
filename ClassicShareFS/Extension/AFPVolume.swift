@@ -434,8 +434,7 @@ extension AFPVolume: FSVolume.Operations {
             return
         }
 
-        let typeCreator = afpItem.finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
-        logger.trace("getAttributes: '\(afpItem.name)' nodeID=\(afpItem.nodeID) finderInfo=\(afpItem.finderInfo != nil) type/creator=\(typeCreator)")
+        logger.trace("getAttributes: '\(afpItem.name)' nodeID=\(afpItem.nodeID) finderInfo=\(afpItem.finderInfo != nil) type/creator=\(afpItem.typeCreatorString)")
         reply(afpItem.buildAttributes(), nil)
     }
 
@@ -483,9 +482,7 @@ extension AFPVolume: FSVolume.Operations {
         // Check cache first, but only use if not stale
         if let cached = itemCache.get(parentID: afpDir.nodeID, name: nameString),
            !itemCache.isStale(cached.nodeID, maxAge: Self.itemCacheTTL) {
-            let hasFinderInfo = cached.finderInfo != nil
-            let typeCreator = cached.finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
-            logger.debug("lookupItem: CACHE HIT '\(nameString)' nodeID=\(cached.nodeID) finderInfo=\(hasFinderInfo) type/creator=\(typeCreator)")
+            logger.debug("lookupItem: CACHE HIT '\(nameString)' nodeID=\(cached.nodeID) finderInfo=\(cached.finderInfo != nil) type/creator=\(cached.typeCreatorString)")
             reply(cached, name, nil)
             return
         }
@@ -507,9 +504,7 @@ extension AFPVolume: FSVolume.Operations {
 
                 let item = AFPItem(info: info, volumeID: self.afpVolumeID)
                 self.itemCache.cache(item)
-                let hasFinderInfo = item.finderInfo != nil
-                let typeCreator = item.finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
-                self.logger.debug("lookupItem: FRESH '\(nameString)' nodeID=\(item.nodeID) finderInfo=\(hasFinderInfo) type/creator=\(typeCreator)")
+                self.logger.debug("lookupItem: FRESH '\(nameString)' nodeID=\(item.nodeID) finderInfo=\(item.finderInfo != nil) type/creator=\(item.typeCreatorString)")
                 sendableReply(item, name, nil)
             } catch let error as AFPError {
                 if error.isNotFound {
@@ -939,9 +934,7 @@ extension AFPVolume: FSVolume.Operations {
                     self.itemCache.cache(item)
 
                     // Debug: log finderInfo status for each enumerated item
-                    let hasFinderInfo = item.finderInfo != nil
-                    let typeCreator = item.finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
-                    self.logger.trace("enumerate: '\(info.name)' nodeID=\(item.nodeID) finderInfo=\(hasFinderInfo) type/creator=\(typeCreator)")
+                    self.logger.trace("enumerate: '\(info.name)' nodeID=\(item.nodeID) finderInfo=\(item.finderInfo != nil) type/creator=\(item.typeCreatorString)")
 
                     let name = FSFileName(string: info.name)
                     let nextCookie = FSDirectoryCookie(rawValue: UInt64(startIndex) + UInt64(offset))
@@ -1426,8 +1419,7 @@ extension AFPVolume: FSVolume.XattrOperations {
             throw POSIXError(.EINVAL)
         }
 
-        let typeCreator = afpItem.finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
-        logger.debug("xattrs: item '\(afpItem.name)' nodeID=\(afpItem.nodeID) isDir=\(afpItem.isDirectory) finderInfo=\(afpItem.finderInfo != nil) type/creator=\(typeCreator) rsrcLen=\(afpItem.resourceForkLength)")
+        logger.debug("xattrs: item '\(afpItem.name)' nodeID=\(afpItem.nodeID) isDir=\(afpItem.isDirectory) finderInfo=\(afpItem.finderInfo != nil) type/creator=\(afpItem.typeCreatorString) rsrcLen=\(afpItem.resourceForkLength)")
 
         // Synthetic AppleDouble items don't have their own xattrs - they ARE the metadata carrier
         if afpItem.isSyntheticAppleDouble {
@@ -1443,8 +1435,7 @@ extension AFPVolume: FSVolume.XattrOperations {
 
         // Refresh item metadata if stale (ensure finderInfo is current)
         try await refreshItemIfStale(afpItem)
-        let typeCreatorAfter = afpItem.finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
-        logger.debug("xattrs: AFTER REFRESH '\(afpItem.name)' finderInfo=\(afpItem.finderInfo != nil) type/creator=\(typeCreatorAfter) rsrcLen=\(afpItem.resourceForkLength)")
+        logger.debug("xattrs: AFTER REFRESH '\(afpItem.name)' finderInfo=\(afpItem.finderInfo != nil) type/creator=\(afpItem.typeCreatorString) rsrcLen=\(afpItem.resourceForkLength)")
 
         var names: [FSFileName] = []
 
