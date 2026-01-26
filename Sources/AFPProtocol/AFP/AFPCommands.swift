@@ -348,10 +348,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(startIndex)
         cmd.writeUInt16(AFPConstants.enumerateMaxReplySize)
         cmd.writePathname(path, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
@@ -367,10 +364,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(fileBitmap.rawValue)
         cmd.writeUInt16(directoryBitmap.rawValue)
         cmd.writePathname(path, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
@@ -382,10 +376,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writePathname(name, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
@@ -403,10 +394,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt32(directoryID)
         // Use longName (type 2) for better compatibility with Classic Mac OS
         cmd.writePathname(name, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
@@ -418,10 +406,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writePathname(path, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
@@ -435,10 +420,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt32(directoryID)
         cmd.writePathname(oldPath, type: .longName)
         cmd.writePathname(newName, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
@@ -506,10 +488,7 @@ extension AFPCommandBuilder {
 
         cmd.writeUInt16(accessMode.rawValue)
         cmd.writePathname(path, type: .longName)
-        // AFP 2.x requires even-byte alignment
-        if cmd.count % 2 != 0 {
-            cmd.writeUInt8(0)
-        }
+        cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
 
