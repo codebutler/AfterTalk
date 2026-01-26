@@ -304,7 +304,7 @@ final class CLIState: @unchecked Sendable {
         }
 
         // Download data fork with progress
-        let data = try await downloadForkWithProgress(
+        let data = try await downloadFork(
             volumeID: volID,
             path: path.string,
             resourceFork: false,
@@ -315,7 +315,7 @@ final class CLIState: @unchecked Sendable {
         )
 
         // Download resource fork with progress
-        let rsrc = try await downloadForkWithProgress(
+        let rsrc = try await downloadFork(
             volumeID: volID,
             path: path.string,
             resourceFork: true,
@@ -512,12 +512,19 @@ final class CLIState: @unchecked Sendable {
         }
     }
 
-    private func downloadForkWithProgress(
+    /// Downloads a fork with optional progress reporting
+    /// - Parameters:
+    ///   - volumeID: Volume ID
+    ///   - path: Path to the file
+    ///   - resourceFork: true for resource fork, false for data fork
+    ///   - size: Size of the fork
+    ///   - progress: Optional callback for progress updates (currentBytes, totalBytes)
+    private func downloadFork(
         volumeID: UInt16,
         path: String,
         resourceFork: Bool,
         size: Int32,
-        progress: (Int64, Int64) -> Void
+        progress: ((Int64, Int64) -> Void)? = nil
     ) async throws -> Data {
         guard size > 0 else { return Data() }
 
@@ -540,8 +547,8 @@ final class CLIState: @unchecked Sendable {
         let chunkSize: Int32 = 65536  // 64KB chunks
         let totalSize = Int64(size)
 
-        // Report initial progress
-        progress(0, totalSize)
+        // Report initial progress if callback provided
+        progress?(0, totalSize)
 
         while offset < size {
             let toRead = min(chunkSize, size - offset)
@@ -553,45 +560,8 @@ final class CLIState: @unchecked Sendable {
             data.append(chunk)
             offset += Int32(chunk.count)
 
-            // Report progress
-            progress(Int64(offset), totalSize)
-
-            if chunk.isEmpty { break }
-        }
-
-        return data
-    }
-
-    private func downloadFork(volumeID: UInt16, path: String, resourceFork: Bool, size: Int32) async throws -> Data {
-        guard size > 0 else { return Data() }
-
-        let forkRef = try await _client.openFork(
-            volumeID: volumeID,
-            directoryID: currentDirectoryID,
-            path: path,
-            resourceFork: resourceFork,
-            accessMode: .readOnly
-        )
-
-        defer {
-            Task {
-                try? await _client.closeFork(forkRef)
-            }
-        }
-
-        var data = Data()
-        var offset: Int32 = 0
-        let chunkSize: Int32 = 65536  // 64KB chunks
-
-        while offset < size {
-            let toRead = min(chunkSize, size - offset)
-            let chunk = try await _client.read(
-                forkRefNum: forkRef,
-                offset: offset,
-                length: toRead
-            )
-            data.append(chunk)
-            offset += Int32(chunk.count)
+            // Report progress if callback provided
+            progress?(Int64(offset), totalSize)
 
             if chunk.isEmpty { break }
         }
