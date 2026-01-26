@@ -17,7 +17,7 @@ import Utilities
 private let dsiLog = OSLog(subsystem: "com.classicshare.dsi", category: "connection")
 
 /// Manages a DSI connection to an AFP server
-actor DSISession {
+public actor DSISession {
     private let logger = Logger(label: "com.classicshare.fs.dsi")
 
     // Connection state
@@ -31,6 +31,7 @@ actor DSISession {
     // Server info
     private let host: String
     private let port: UInt16
+    private let unixSocketPath: String?
 
     // Session parameters negotiated during open
     private var serverAttentionQuantum: UInt32 = 1024
@@ -38,6 +39,10 @@ actor DSISession {
 
     // Background tasks
     private var tickleTask: Task<Void, Never>?
+
+    // Request serialization - Mac OS 9 AFP server doesn't handle pipelining well
+    private var requestInFlight = false
+    private var waitingRequests: [CheckedContinuation<Void, Never>] = []
 
     // NIO event loop group
     private let eventLoopGroup: EventLoopGroup
@@ -55,10 +60,19 @@ actor DSISession {
 
     // MARK: - Initialization
 
-    init(host: String, port: UInt16 = 548) {
+    public init(host: String, port: UInt16 = 548) {
         self.host = host
         self.port = port
+        self.unixSocketPath = nil
         // Use NIO's shared singleton event loop - works better in sandboxed contexts
+        self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
+    }
+
+    /// Initialize with a Unix domain socket path (for app group proxy communication)
+    init(unixSocketPath: String) {
+        self.host = "unix"
+        self.port = 0
+        self.unixSocketPath = unixSocketPath
         self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
     }
 
@@ -70,7 +84,7 @@ actor DSISession {
     // MARK: - Connection Lifecycle
 
     /// Connect to the AFP server and open a DSI session
-    func connect() async throws {
+    public func connect() async throws {
         guard !isConnected else {
             throw DSIError.alreadyConnected
         }
@@ -96,10 +110,21 @@ actor DSISession {
             }
 
         do {
-            let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
-            self.channel = channel
-            isConnected = true
-            logger.info("TCP connection established with \(self.host)")
+            let channel: Channel
+            if let socketPath = unixSocketPath {
+                // Connect via Unix domain socket
+                os_log(.error, log: dsiLog, "DSI: Connecting via Unix socket: %{public}@", socketPath)
+                channel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
+                self.channel = channel
+                isConnected = true
+                logger.info("Unix socket connection established: \(socketPath)")
+            } else {
+                // Connect via TCP
+                channel = try await bootstrap.connect(host: host, port: Int(port)).get()
+                self.channel = channel
+                isConnected = true
+                logger.info("TCP connection established with \(self.host)")
+            }
         } catch let error as NIOConnectionError {
             // Extract and log the underlying connection errors for debugging
             os_log(.error, log: dsiLog, "DSI: NIO connection failed to %{public}@:%{public}d", self.host, self.port)
@@ -118,7 +143,7 @@ actor DSISession {
     }
 
     /// Open the DSI session (call after connect and optionally after getServerStatus)
-    func openSession() async throws {
+    public func openSession() async throws {
         // Build DSIOpenSession options
         var options = Data()
 
@@ -162,7 +187,7 @@ actor DSISession {
     }
 
     /// Disconnect from the server
-    func disconnect() async {
+    public func disconnect() async {
         logger.debug("Disconnecting from \(self.host)")
 
         // Cancel background tasks first
@@ -203,7 +228,7 @@ actor DSISession {
     // MARK: - Public Command Interface
 
     /// Send an AFP command and wait for response
-    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+    public func sendAFPCommand(_ commandData: Data) async throws -> Data {
         let response = try await sendCommand(.command, payload: commandData)
 
         if response.errorCode != 0 {
@@ -214,7 +239,7 @@ actor DSISession {
     }
 
     /// Send an AFP command with additional write data (for FPWrite)
-    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+    public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
         // For DSI Write, the command goes in the header area, data follows
         var payload = Data()
         payload.append(commandData)
@@ -234,14 +259,79 @@ actor DSISession {
     }
 
     /// Get server status (FPGetSrvrInfo) without opening a session
-    func getServerStatus() async throws -> Data {
+    public func getServerStatus() async throws -> Data {
         let response = try await sendCommand(.getStatus, payload: Data())
         return response.payload
+    }
+
+    /// Send a tickle (keep-alive) - fire and forget, no response expected
+    private func sendTickle() async throws {
+        guard isConnected, let channel = channel else {
+            throw DSIError.notConnected
+        }
+
+        let reqID = nextRequestID()
+
+        // Build DSI tickle header (16 bytes, no payload)
+        var header = Data(capacity: 16)
+        header.append(0x00)                                         // Flags: Request
+        header.append(DSICommand.tickle.rawValue)                   // Command: Tickle
+        header.append(contentsOf: reqID.bigEndianBytes)             // Request ID
+        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Error Code (0)
+        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Total Data Length (0)
+        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Reserved
+
+        logger.trace("Sending DSI Tickle request \(reqID), 0 bytes")
+        debugHexDump("DSI SEND Tickle", header)
+
+        var buffer = channel.allocator.buffer(capacity: header.count)
+        buffer.writeBytes(header)
+
+        // Fire and forget - don't wait for response
+        try await channel.writeAndFlush(buffer)
+    }
+
+    // MARK: - Request Serialization
+
+    /// Wait until no other request is in flight
+    private func acquireRequestSlot() async {
+        if requestInFlight {
+            await withCheckedContinuation { continuation in
+                waitingRequests.append(continuation)
+            }
+        }
+        requestInFlight = true
+    }
+
+    /// Signal that the current request is complete
+    private func releaseRequestSlot() {
+        requestInFlight = false
+        if !waitingRequests.isEmpty {
+            let next = waitingRequests.removeFirst()
+            next.resume()
+        }
     }
 
     // MARK: - Low-Level DSI Commands
 
     private func sendCommand(
+        _ command: DSICommand,
+        payload: Data,
+        writeOffset: UInt32 = 0
+    ) async throws -> DSIResponse {
+        // Serialize requests - Mac OS 9 AFP server doesn't handle pipelining
+        await acquireRequestSlot()
+        do {
+            let response = try await sendCommandInternal(command, payload: payload, writeOffset: writeOffset)
+            releaseRequestSlot()
+            return response
+        } catch {
+            releaseRequestSlot()
+            throw error
+        }
+    }
+
+    private func sendCommandInternal(
         _ command: DSICommand,
         payload: Data,
         writeOffset: UInt32 = 0
@@ -264,7 +354,7 @@ actor DSISession {
         var packet = header
         packet.append(payload)
 
-        logger.debug("Sending DSI \(command) request \(reqID), \(payload.count) bytes")
+        logger.trace("Sending DSI \(command) request \(reqID), \(payload.count) bytes")
         debugHexDump("DSI SEND \(command)", packet)
 
         return try await withCheckedThrowingContinuation { continuation in
@@ -297,15 +387,16 @@ actor DSISession {
     // MARK: - Incoming Packet Handling
 
     private func handleIncomingPacket(header: DSIHeader, payload: Data) async {
-        logger.debug("Received DSI \(header.command) response \(header.requestID)")
+        logger.trace("Received DSI \(header.command) response \(header.requestID)")
 
         switch header.command {
         case .tickle:
-            // Server sent tickle - respond immediately
+            // Server sent tickle - respond immediately (fire-and-forget, no response expected)
             do {
-                _ = try await sendCommand(.tickle, payload: Data())
+                try await sendTickle()
+                logger.debug("Responded to server tickle")
             } catch {
-                logger.warning("Failed to respond to tickle: \(error)")
+                logger.warning("Failed to respond to server tickle: \(error)")
             }
 
         case .attention:
@@ -353,30 +444,34 @@ actor DSISession {
     }
 
     private func handleConnectionError(_ error: Error) async {
+        logger.critical("DSI handleConnectionError: \(error) (pending requests: \(pendingRequests.count))")
         isConnected = false
 
         // Cancel pending requests
-        for (_, continuation) in pendingRequests {
+        for (reqID, continuation) in pendingRequests {
+            logger.critical("DSI: Cancelling pending request \(reqID) with error: \(error)")
             continuation.resume(throwing: error)
         }
         pendingRequests.removeAll()
 
         try? await channel?.close()
+        logger.critical("DSI handleConnectionError: Channel closed")
     }
 
     // MARK: - Tickle Timer
 
     private func startTickleTimer() {
         tickleTask = Task {
-            // Send tickle every 30 seconds to keep connection alive
+            // Send tickle every 15 seconds to keep connection alive
+            // Mac OS 9 AFP servers have ~30 second idle timeout, so 15s gives us margin
             while !Task.isCancelled && isConnected {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)  // 30 seconds
+                try? await Task.sleep(nanoseconds: 15_000_000_000)  // 15 seconds
 
                 if Task.isCancelled { break }
 
                 do {
-                    _ = try await sendCommand(.tickle, payload: Data())
-                    logger.debug("Sent tickle")
+                    try await sendTickle()
+                    logger.debug("Sent tickle (fire-and-forget)")
                 } catch {
                     logger.warning("Tickle failed: \(error)")
                 }
@@ -532,7 +627,7 @@ struct DSIHeader {
 
 // MARK: - DSI Errors
 
-enum DSIError: Error, LocalizedError {
+public enum DSIError: Error, LocalizedError {
     case notConnected
     case alreadyConnected
     case connectionCancelled
@@ -543,7 +638,7 @@ enum DSIError: Error, LocalizedError {
     case incompleteRead
     case timeout
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .notConnected:
             return "Not connected to server"
