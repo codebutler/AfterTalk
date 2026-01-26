@@ -99,13 +99,7 @@ public actor AppleTalkTransport: AFPTransport {
             throw AFPError.protocolError("ASP client not configured.")
         }
         let response = try await aspClient.sendCommand(commandData)
-
-        // Check for AFP error in result code
-        if response.resultCode != 0 {
-            let signedCode = Int32(bitPattern: response.resultCode)
-            throw AFPError.afpError(code: signedCode, payload: response.payload)
-        }
-
+        try checkResultCode(response.resultCode, payload: response.payload)
         return response.payload
     }
 
@@ -118,13 +112,16 @@ public actor AppleTalkTransport: AFPTransport {
         // Mac OS 9 Personal File Sharing doesn't support ASP Write function 6,
         // but it does send WriteContinue when it sees FPWrite in an ASP Command.
         let response = try await aspClient.sendCommandWithWriteData(commandData, writeData: writeData)
-
-        // Check for AFP error in result code
-        if response.resultCode != 0 {
-            let signedCode = Int32(bitPattern: response.resultCode)
-            throw AFPError.afpError(code: signedCode, payload: response.payload)
-        }
-
+        try checkResultCode(response.resultCode, payload: response.payload)
         return response.payload
+    }
+
+    // MARK: - Private Helpers
+
+    /// Check ASP result code and throw AFPError if non-zero.
+    private func checkResultCode(_ resultCode: UInt32, payload: Data) throws {
+        guard resultCode != 0 else { return }
+        let signedCode = Int32(bitPattern: resultCode)
+        throw AFPError.afpError(code: signedCode, payload: payload)
     }
 }
