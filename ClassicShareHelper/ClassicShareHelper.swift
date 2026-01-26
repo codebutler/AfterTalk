@@ -96,18 +96,25 @@ final class LogStore: @unchecked Sendable {
 
     private init() {}
 
+    /// Execute a closure while holding the lock
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
     /// Add a log entry and broadcast to all subscribers
     func log(_ message: XPCLogMessage) {
-        lock.lock()
-        logs.append(message)
-        // Keep last 1000 entries
-        if logs.count > 1000 {
-            logs.removeFirst(logs.count - 1000)
+        let currentSubscribers = withLock {
+            logs.append(message)
+            // Keep last 1000 entries
+            if logs.count > 1000 {
+                logs.removeFirst(logs.count - 1000)
+            }
+            return subscribers
         }
-        let currentSubscribers = subscribers
-        lock.unlock()
 
-        // Broadcast to subscribers
+        // Broadcast to subscribers (outside lock)
         for (_, connection) in currentSubscribers {
             if let client = connection.remoteObjectProxy as? ClassicShareHelperClientProtocol {
                 client.didReceiveLogMessage?(message)
@@ -117,77 +124,55 @@ final class LogStore: @unchecked Sendable {
 
     /// Get all existing logs
     func getAllLogs() -> [XPCLogMessage] {
-        lock.lock()
-        defer { lock.unlock() }
-        return logs
+        withLock { logs }
     }
 
     /// Subscribe a connection to receive log updates
     func subscribe(_ connection: NSXPCConnection) {
-        lock.lock()
-        subscribers[ObjectIdentifier(connection)] = connection
-        lock.unlock()
+        withLock { subscribers[ObjectIdentifier(connection)] = connection }
     }
 
     /// Unsubscribe a connection
     func unsubscribe(_ connection: NSXPCConnection) {
-        lock.lock()
-        subscribers.removeValue(forKey: ObjectIdentifier(connection))
-        lock.unlock()
+        withLock { subscribers.removeValue(forKey: ObjectIdentifier(connection)) }
     }
 
     /// Track connection count
     func incrementConnectionCount() {
-        lock.lock()
-        connectionCount += 1
-        lock.unlock()
+        withLock { connectionCount += 1 }
     }
 
     func decrementConnectionCount() {
-        lock.lock()
-        connectionCount = max(0, connectionCount - 1)
-        lock.unlock()
+        withLock { connectionCount = max(0, connectionCount - 1) }
     }
 
     /// Clear all logs
     func clear() {
-        lock.lock()
-        logs.removeAll()
-        lock.unlock()
+        withLock { logs.removeAll() }
     }
 
     // MARK: - Connection Registry
 
     /// Register a connection handler for tracking
     func registerConnection(_ handler: ConnectionHandler, id: String) {
-        lock.lock()
-        activeConnections[id] = handler
-        lock.unlock()
+        withLock { activeConnections[id] = handler }
     }
 
     /// Unregister a connection handler
     func unregisterConnection(id: String) {
-        lock.lock()
-        activeConnections.removeValue(forKey: id)
-        lock.unlock()
+        withLock { activeConnections.removeValue(forKey: id) }
     }
 
     /// Get info for all active connections
     func getActiveConnectionInfos() -> [XPCConnectionInfo] {
-        lock.lock()
-        let handlers = activeConnections.values
-        lock.unlock()
-
+        let handlers = withLock { Array(activeConnections.values) }
         return handlers.compactMap { $0.getConnectionInfo() }
     }
 
     /// Broadcast connection update to all subscribers
     func broadcastConnectionUpdate() {
         let infos = getActiveConnectionInfos()
-
-        lock.lock()
-        let currentSubscribers = subscribers
-        lock.unlock()
+        let currentSubscribers = withLock { subscribers }
 
         for (_, connection) in currentSubscribers {
             if let client = connection.remoteObjectProxy as? ClassicShareHelperClientProtocol {
