@@ -1,5 +1,5 @@
 // HFSTypeCreator.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // HFS Type and Creator code handling for Classic Mac OS file metadata
 

@@ -28,7 +28,7 @@ public struct WriteContinueRequest: Sendable {
 
 /// Central packet dispatcher that owns the read loop and dispatches to handlers
 public actor AppleTalkPacketDispatcher {
-    private let logger = Logger(label: "com.classicshare.dispatch")
+    private let logger = Logger(label: "com.codebutler.aftertalk.dispatch")
     private let io: AppleTalkDatagramIO
     public let sourceSocket: UInt8
     public private(set) var localNode: UInt8 = 0

@@ -72,7 +72,7 @@ public enum DarwinPlatformServices: PlatformServices {
     /// Get the interface used by the system's default route.
     /// Uses SystemConfiguration framework to query network state.
     public static func defaultRouteInterface() -> String? {
-        guard let store = SCDynamicStoreCreate(nil, "ClassicShare" as CFString, nil, nil) else {
+        guard let store = SCDynamicStoreCreate(nil, "AfterTalk" as CFString, nil, nil) else {
             return nil
         }
 

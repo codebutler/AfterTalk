@@ -30,7 +30,7 @@ public struct DDPMessage: Sendable {
 /// High-level AppleTalk I/O channel using efficient event-driven reads.
 /// Replaces actor-based LocalAppleTalkService for better performance.
 public final class AppleTalkIOChannel: @unchecked Sendable {
-    private let logger = Logger(label: "com.classicshare.appletalkio")
+    private let logger = Logger(label: "com.codebutler.aftertalk.appletalkio")
     private let frameSource: RawFrameSource
     private let device: RawEthernetIO
     private let sourceMac: [UInt8]

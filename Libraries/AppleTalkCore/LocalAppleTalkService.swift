@@ -7,7 +7,7 @@ import Darwin
 import Glibc
 #endif
 
-private let logger = Logger(label: "com.classicshare.local")
+private let logger = Logger(label: "com.codebutler.aftertalk.local")
 
 public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO {
     private var device: (any RawEthernetIO)?

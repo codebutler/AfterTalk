@@ -1,5 +1,5 @@
 // XPCConnectionInfo.swift
-// ClassicShare
+// AfterTalk
 //
 // Model for active AFP connection details, passed over XPC
 

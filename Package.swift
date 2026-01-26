@@ -4,7 +4,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "ClassicShare",
+    name: "AfterTalk",
     platforms: [
         .macOS(.v13),
     ],
@@ -16,8 +16,8 @@ let package = Package(
         ),
         // AFP CLI client
         .executable(
-            name: "csafp",
-            targets: ["ClassicShareCLI"]
+            name: "aft",
+            targets: ["AfterTalkCLI"]
         ),
     ],
     dependencies: [
@@ -106,7 +106,7 @@ let package = Package(
 
         // CLI client
         .executableTarget(
-            name: "ClassicShareCLI",
+            name: "AfterTalkCLI",
             dependencies: [
                 "AFPProtocol",
                 "AppleTalkCore",
@@ -118,14 +118,14 @@ let package = Package(
                 .product(name: "LineNoise", package: "linenoise-swift"),
                 .product(name: "Logging", package: "swift-log"),
             ],
-            path: "Apps/ClassicShareCLI"
+            path: "Apps/AfterTalkCLI"
         ),
 
         // Tests
         .testTarget(
             name: "AFPProtocolTests",
-            dependencies: ["AFPProtocol", "Utilities", "ClassicShareCLI", "WebDAVServer", "AppleTalkCore", "SMBServer"],
-            path: "Tests/ClassicShareFSTests"
+            dependencies: ["AFPProtocol", "Utilities", "AfterTalkCLI", "WebDAVServer", "AppleTalkCore", "SMBServer"],
+            path: "Tests/AfterTalkFSTests"
         ),
     ]
 )

@@ -1,5 +1,5 @@
 // MacRomanCodec.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // MacRoman (Mac OS Roman) character encoding support for Classic Mac OS filenames
 

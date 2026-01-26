@@ -1,6 +1,6 @@
-name: ClassicShare
+name: AfterTalk
 options:
-  bundleIdPrefix: com.classicshare
+  bundleIdPrefix: com.codebutler.aftertalk
   deploymentTarget:
     macOS: "26.0"
   xcodeVersion: "16.0"
@@ -31,18 +31,18 @@ settings:
     BUILD_LIBRARY_FOR_DISTRIBUTION: NO
 
 targets:
-  ClassicShare:
+  AfterTalk:
     type: application
     platform: macOS
     sources:
-      - path: Apps/ClassicShare
+      - path: Apps/AfterTalk
         excludes:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app
-        PRODUCT_NAME: ClassicShare
-        INFOPLIST_FILE: Apps/ClassicShare/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk
+        PRODUCT_NAME: AfterTalk
+        INFOPLIST_FILE: Apps/AfterTalk/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -55,20 +55,20 @@ targets:
           - "-lUtilities"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShare/ClassicShare.debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalk/AfterTalk.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShare/ClassicShare.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalk/AfterTalk.entitlements
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
       - target: Utilities
       - target: Shared
-      - target: ClassicShareFS
+      - target: AfterTalkFS
         embed: true
         codeSign: true
         copyPhase:
           destination: extensions
-      - target: ClassicShareHelper
+      - target: AfterTalkHelper
         embed: true
         codeSign: true
         copyPhase:
@@ -84,21 +84,21 @@ targets:
       - package: swift-binary-parsing
         product: BinaryParsing
 
-  ClassicShareFS:
+  AfterTalkFS:
     type: extensionkit-extension
     platform: macOS
     sources:
-      - path: Apps/ClassicShareFS/Extension
+      - path: Apps/AfterTalkFS/Extension
         excludes:
           - "**/.DS_Store"
-      - path: Apps/ClassicShareFS/FileSystem
+      - path: Apps/AfterTalkFS/FileSystem
         excludes:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.fs
-        PRODUCT_NAME: ClassicShareFS
-        INFOPLIST_FILE: Apps/ClassicShareFS/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.fs
+        PRODUCT_NAME: AfterTalkFS
+        INFOPLIST_FILE: Apps/AfterTalkFS/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
@@ -110,9 +110,9 @@ targets:
           - "-lUtilities"
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShareFS/ClassicShareFS.debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkFS/AfterTalkFS.debug.entitlements
         Release:
-          CODE_SIGN_ENTITLEMENTS: Apps/ClassicShareFS/ClassicShareFS.entitlements
+          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkFS/AfterTalkFS.entitlements
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
@@ -273,32 +273,32 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: Tests/ClassicShareFSTests
+      - path: Tests/AfterTalkFSTests
         excludes:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.afpprotocoltests
+        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.tests
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: AFPProtocol
       - target: Utilities
 
-  ClassicShareHelper:
+  AfterTalkHelper:
     type: xpc-service
     platform: macOS
     sources:
-      - path: Apps/ClassicShareHelper
+      - path: Apps/AfterTalkHelper
         excludes:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.helper
-        PRODUCT_NAME: ClassicShareHelper
-        INFOPLIST_FILE: Apps/ClassicShareHelper/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.helper
+        PRODUCT_NAME: AfterTalkHelper
+        INFOPLIST_FILE: Apps/AfterTalkHelper/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
-        CODE_SIGN_ENTITLEMENTS: Apps/ClassicShareHelper/ClassicShareHelper.entitlements
+        CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkHelper/AfterTalkHelper.entitlements
         OTHER_LDFLAGS:
           - "-lpcap"
           - "-lAFPProtocol"
@@ -322,10 +322,10 @@ targets:
         product: BinaryParsing
 
 schemes:
-  ClassicShare:
+  AfterTalk:
     build:
       targets:
-        ClassicShare: all
+        AfterTalk: all
         AFPProtocol: all
         Utilities: all
         Shared: all

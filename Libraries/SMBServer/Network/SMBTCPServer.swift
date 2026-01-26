@@ -44,9 +44,9 @@ public actor SMBTCPServer {
     ) {
         self.host = host
         self.port = port
-        self.logger = logger ?? Logger(label: "com.classicshare.smb.server")
+        self.logger = logger ?? Logger(label: "com.codebutler.aftertalk.smb.server")
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: System.coreCount)
-        self.sessionManager = SMBSessionManager(serverName: "ClassicShare", logger: logger)
+        self.sessionManager = SMBSessionManager(serverName: "AfterTalk", logger: logger)
         self.commandHandler = SMBCommandHandler(sessionManager: sessionManager, logger: logger)
     }
 

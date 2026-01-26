@@ -1,5 +1,5 @@
 // DataWriter.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // Binary data writing helpers for building AFP/DSI protocol packets
 

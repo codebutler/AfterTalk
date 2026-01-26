@@ -1,5 +1,5 @@
 // RandNumAuth.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // Randnum Exchange authentication for AFP 2.1/2.2
 // Uses DES encryption with password as key

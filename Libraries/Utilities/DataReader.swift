@@ -1,5 +1,5 @@
 // DataReader.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // Binary data reading helpers for parsing AFP/DSI protocol data
 //

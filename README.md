@@ -1,10 +1,10 @@
-# ClassicShare
+# AfterTalk
 
 A native macOS application for mounting AFP shares from vintage Macs running System 7, 8, or 9.
 
 ## Overview
 
-ClassicShare allows modern Macs to connect to Classic Mac OS file servers using AFP 2.1/2.2, filling the gap left when Apple removed legacy AFP support from macOS.
+AfterTalk allows modern Macs to connect to Classic Mac OS file servers using AFP 2.1/2.2, filling the gap left when Apple removed legacy AFP support from macOS.
 
 **Key Features:**
 - Pure Swift implementation with no third-party dependencies
@@ -29,9 +29,9 @@ ClassicShare allows modern Macs to connect to Classic Mac OS file servers using 
 ### Building from Source
 
 ```bash
-git clone https://github.com/yourusername/ClassicShare.git
-cd ClassicShare
-open ClassicShare.xcodeproj
+git clone https://github.com/yourusername/AfterTalk.git
+cd AfterTalk
+open AfterTalk.xcodeproj
 ```
 
 Build the project in Xcode (⌘B).
@@ -40,48 +40,48 @@ Build the project in Xcode (⌘B).
 
 ### Connecting to a Server
 
-1. Launch ClassicShare
+1. Launch AfterTalk
 2. Click "Connect to Server" or press ⌘K
 3. Enter the IP address of your vintage Mac
 4. Choose guest access or enter credentials
 5. Select a volume to mount
 
-### CLI Tool (csafp)
+### CLI Tool (aft)
 
-The `csafp` command-line tool provides full AFP client functionality.
+The `aft` command-line tool provides full AFP client functionality.
 
 ```
-csafp [--debug] <command> [options]
+aft [--debug] <command> [options]
 ```
 
 #### AppleTalk Operations
 
 **Discover servers** (Chooser-like discovery):
 ```bash
-csafp talk --interface vmenet0 discover
+aft talk --interface vmenet0 discover
 ```
 
 **Resolve address to MAC** (AARP lookup):
 ```bash
-csafp talk --interface vmenet0 resolve 65280.226.254
+aft talk --interface vmenet0 resolve 65280.226.254
 ```
 
 #### AFP Connections
 
 **Connect via TCP/IP:**
 ```bash
-csafp afp connect --host 192.168.1.100 --user Eric --pass password
+aft afp connect --host 192.168.1.100 --user Eric --pass password
 ```
 
 **Connect via EtherTalk** (net.node.socket address):
 ```bash
-csafp afp connect --transport ethertalk --host 65280.226.254 \
+aft afp connect --transport ethertalk --host 65280.226.254 \
   --interface vmenet0 --user Eric --pass password
 ```
 
 **With debug logging:**
 ```bash
-csafp --debug afp connect --host 192.168.1.100 --user Eric --pass password
+aft --debug afp connect --host 192.168.1.100 --user Eric --pass password
 ```
 
 **Interactive mode** supports `ls`, `cd`, `get`, `put`, and other commands with progress bars for large file transfers.
@@ -102,8 +102,8 @@ On your Classic Mac:
 ## Architecture
 
 ```
-ClassicShare.app
-├── ClassicShareFS.appex    # FSKit file system extension
+AfterTalk.app
+├── AfterTalkFS.appex    # FSKit file system extension
 │   ├── DSI Session       # TCP connection management
 │   ├── AFP Client        # Protocol implementation
 │   └── FSVolume          # Finder integration
@@ -157,7 +157,7 @@ See [Testing-With-Basilisk.md](Documentation/Testing-With-Basilisk.md) for emula
 
 ## AppleTalk (EtherTalk) Support
 
-ClassicShare supports native AppleTalk over Ethernet using raw EtherTalk frames via BPF (Berkeley Packet Filter). This enables direct communication with Classic Mac systems without TCP/IP.
+AfterTalk supports native AppleTalk over Ethernet using raw EtherTalk frames via BPF (Berkeley Packet Filter). This enables direct communication with Classic Mac systems without TCP/IP.
 
 **Features:**
 - NBP (Name Binding Protocol) for server discovery
@@ -168,12 +168,12 @@ ClassicShare supports native AppleTalk over Ethernet using raw EtherTalk frames 
 
 Discover AppleTalk servers on the network:
 ```bash
-csafp talk --interface vmenet0 discover
+aft talk --interface vmenet0 discover
 ```
 
 Connect to a discovered server:
 ```bash
-csafp afp connect --transport ethertalk --host 65280.226.254 \
+aft afp connect --transport ethertalk --host 65280.226.254 \
   --interface vmenet0 --user Eric --pass password
 ```
 
@@ -182,13 +182,13 @@ csafp afp connect --transport ethertalk --host 65280.226.254 \
 ## Project Structure
 
 ```
-ClassicShare/
-├── ClassicShare/           # Main app (SwiftUI)
+AfterTalk/
+├── AfterTalk/           # Main app (SwiftUI)
 │   ├── App/              # App entry point
 │   ├── Views/            # UI views
 │   ├── Models/           # Data models
 │   └── Services/         # Business logic
-├── ClassicShareFS/         # FSKit extension
+├── AfterTalkFS/         # FSKit extension
 │   ├── Extension/        # FSKit entry point
 │   ├── Protocol/         # AFP/DSI/AppleTalk implementation
 │   │   ├── DSI/          # Data Stream Interface (TCP)
@@ -198,7 +198,7 @@ ClassicShare/
 │   ├── FileSystem/       # FSKit volume/item
 │   └── Utilities/        # Helpers
 ├── Sources/
-│   └── ClassicShareCLI/  # CLI tool (csafp)
+│   └── AfterTalkCLI/  # CLI tool (aft)
 ├── Shared/               # Shared code
 ├── Tests/                # Unit & integration tests
 └── Documentation/        # Protocol notes & specs

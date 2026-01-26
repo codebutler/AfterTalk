@@ -1,5 +1,5 @@
 // MacRomanParsing.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // BinaryParsing extensions for MacRoman strings and AFP timestamps
 

@@ -72,7 +72,7 @@ public actor SMBConnection {
         self.connectionId = UUID()
         self.remoteAddress = remoteAddress
         self.serverGuid = serverGuid
-        self.logger = logger ?? Logger(label: "com.classicshare.smb.connection")
+        self.logger = logger ?? Logger(label: "com.codebutler.aftertalk.smb.connection")
     }
 
     // MARK: - State Management
@@ -198,10 +198,10 @@ public actor SMBSessionManager {
     /// Logger
     private let logger: Logger
 
-    public init(serverName: String = "ClassicShare", logger: Logger? = nil) {
+    public init(serverName: String = "AfterTalk", logger: Logger? = nil) {
         self.serverGuid = UUID()
         self.serverName = serverName
-        self.logger = logger ?? Logger(label: "com.classicshare.smb.sessions")
+        self.logger = logger ?? Logger(label: "com.codebutler.aftertalk.smb.sessions")
     }
 
     /// Create a new connection

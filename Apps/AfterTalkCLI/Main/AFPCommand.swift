@@ -1,0 +1,70 @@
+// main.swift
+// AfterTalkCLI
+//
+// AFP command-line client for Classic Mac OS file servers
+
+import ArgumentParser
+import Foundation
+import Logging
+
+// MARK: - Global Options
+
+/// Shared options available to all commands
+struct GlobalOptions: ParsableArguments {
+    @Option(name: [.customShort("l"), .customLong("log-level")],
+            help: "Log level: none, trace, debug, info, notice, warning, error, critical")
+    var logLevel: String = "none"
+
+    @Option(name: [.customShort("m"), .customLong("mode")],
+            help: "Runtime mode: standalone (direct network), xpc (via helper)")
+    var mode: RuntimeMode = .standalone
+
+    @Option(name: .customLong("recv-interface"),
+            help: "Separate receive interface for standalone mode (e.g., pktap)")
+    var receiveInterface: String?
+
+    /// The service factory for this session (created once, used everywhere)
+    var serviceFactory: ServiceFactory {
+        createServiceFactory(mode: mode, receiveInterface: receiveInterface)
+    }
+
+    func configureLogging() {
+        if logLevel.lowercased() == "none" {
+            // Use a no-op handler that discards all log messages
+            LoggingSystem.bootstrap { _ in SwiftLogNoOpLogHandler() }
+        } else {
+            let level = parseLogLevel(logLevel)
+            LoggingSystem.bootstrap { label in
+                var handler = StreamLogHandler.standardError(label: label)
+                handler.logLevel = level
+                return handler
+            }
+        }
+    }
+
+    private func parseLogLevel(_ string: String) -> Logger.Level {
+        switch string.lowercased() {
+        case "trace": return .trace
+        case "debug": return .debug
+        case "info": return .info
+        case "notice": return .notice
+        case "warning": return .warning
+        case "error": return .error
+        case "critical": return .critical
+        default: return .info
+        }
+    }
+}
+
+// MARK: - Root Command
+
+@main
+struct AFTCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "aft",
+        abstract: "AFP client for Classic Mac OS file servers",
+        subcommands: [TalkCommand.self, AFPCommand.self, WebDAVCommand.self, SMBCommand.self]
+    )
+
+    @OptionGroup var globalOptions: GlobalOptions
+}

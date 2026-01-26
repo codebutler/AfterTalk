@@ -1,4 +1,4 @@
-# Documentation Index for ClassicShare
+# Documentation Index for AfterTalk
 
 ## Critical Workflow Rules
 
@@ -33,7 +33,7 @@ Quick reference for which spec to consult:
 
 ### Xcode Project Changes - NEVER Edit .xcodeproj Directly
 **IMPORTANT**: The Xcode project is generated from `project.yml` using XcodeGen.
-1. **NEVER** edit `ClassicShare.xcodeproj/project.pbxproj` directly
+1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly
 2. **ALWAYS** edit `project.yml` to add files, targets, build settings, etc.
 3. **ALWAYS** run `xcodegen` after modifying `project.yml` to regenerate the project
 
@@ -50,7 +50,7 @@ xcodegen generate
 
 ```bash
 # CORRECT - redirect to file, check exit status
-.build/debug/csafp --log-level debug afp connect ... \
+.build/debug/aft --log-level debug afp connect ... \
   > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
 
 # Then examine log file if needed
@@ -89,14 +89,14 @@ swift build -c release   # Release build
 swift test               # Run tests
 ```
 
-The binary will be at `.build/debug/csafp` (or `.build/release/csafp`).
+The binary will be at `.build/debug/aft` (or `.build/release/aft`).
 
 ---
 
 ## CLI Command Structure
 
 ```
-csafp [--log-level debug] <command> [subcommand] [options]
+aft [--log-level debug] <command> [subcommand] [options]
 ```
 
 **Commands:**
@@ -110,13 +110,13 @@ csafp [--log-level debug] <command> [subcommand] [options]
 
 ## Transport Protocols and Testing
 
-The `csafp` CLI supports three transport protocols:
+The `aft` CLI supports three transport protocols:
 
 ### 1. TCP/DSI (Default)
 AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
 
 ```bash
-.build/debug/csafp afp connect --host 192.168.180.103 --user eric --pass password
+.build/debug/aft afp connect --host 192.168.180.103 --user eric --pass password
 ```
 
 **Status**: Fully working
@@ -126,11 +126,11 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 
 ```bash
 # Always discover servers first to get current addresses
-.build/debug/csafp talk discover
+.build/debug/aft talk discover
 # Example output: Mac7:AFPServer:* (65280.226.254)
 
 # Connect using discovered address
-.build/debug/csafp afp connect --transport ethertalk --interface vmenet0 \
+.build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
   --host <address-from-discover> --user eric --pass password
 ```
 
@@ -139,10 +139,10 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 **Note**: vmenet virtual interfaces don't require elevated privileges. Physical interfaces may need sudo.
 
 ### 3. UDP Tunnel (Custom Driver)
-AppleTalk tunneled over UDP, used with the ClassicDriver on Classic Mac.
+AppleTalk tunneled over UDP, used with the AfterTalkDriver on Classic Mac.
 
 ```bash
-.build/debug/csafp afp connect --transport udp --host 0.226.251 --user eric --pass password
+.build/debug/aft afp connect --transport udp --host 0.226.251 --user eric --pass password
 ```
 
 **Status**: Experimental, not verified since I/O refactoring.
@@ -158,20 +158,20 @@ AppleTalk tunneled over UDP, used with the ClassicDriver on Classic Mac.
 
 ```bash
 # Discover available servers
-.build/debug/csafp talk discover
+.build/debug/aft talk discover
 
 # Test connection with directory listing (redirect output!)
-.build/debug/csafp --log-level debug afp connect \
+.build/debug/aft --log-level debug afp connect \
   --transport ethertalk --interface vmenet0 \
   --host <address> --user eric --pass password --command "ls" \
   > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
 
 # Test file operations
-.build/debug/csafp afp connect --transport ethertalk --interface vmenet0 \
+.build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
   --host <address> --user eric --pass password \
   --command "get SomeFile.txt /tmp/downloaded.txt"
 
-.build/debug/csafp afp connect --transport ethertalk --interface vmenet0 \
+.build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
   --host <address> --user eric --pass password \
   --command "put /tmp/local.txt RemoteFile.txt"
 ```
@@ -188,35 +188,35 @@ grep "ATP\|TReq\|TResp" /tmp/test.log | head -20  # ATP transaction flow
 
 ## FSKit Extension (macOS Finder Integration)
 
-The FSKit extension (`ClassicShareFS`) provides native Finder integration for AFP volumes.
+The FSKit extension (`AfterTalkFS`) provides native Finder integration for AFP volumes.
 
 ### Architecture
 
-The FSKit extension (`ClassicShareFS.appex`) cannot make network connections directly due to sandbox restrictions. It communicates via XPC to `ClassicShareHelper`, which runs as a **launchd daemon** in the system namespace.
+The FSKit extension (`AfterTalkFS.appex`) cannot make network connections directly due to sandbox restrictions. It communicates via XPC to `AfterTalkHelper`, which runs as a **launchd daemon** in the system namespace.
 
 ```
-FSKit Extension (fskitd namespace) ──XPC──> ClassicShareHelper (system daemon) ──TCP──> AFP Server
+FSKit Extension (fskitd namespace) ──XPC──> AfterTalkHelper (system daemon) ──TCP──> AFP Server
 ```
 
 **Why daemon, not agent?** FSKit extensions run under `fskitd` which is in the system/global bootstrap namespace. Launchd agents (user namespace) are invisible to fskitd. Only daemons in `/Library/LaunchDaemons/` are accessible.
 
 ### Prerequisites
-1. **ClassicShareHelper daemon must be running** - installed via `install-daemon.sh`
+1. **AfterTalkHelper daemon must be running** - installed via `install-daemon.sh`
 2. **Extension must be enabled** in System Settings
 
 ### Build and Install
 
 ```bash
 # Build
-xcodebuild -project ClassicShare.xcodeproj -scheme ClassicShare -configuration Debug build
+xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug build
 
 # Install
-rm -rf /Applications/ClassicShare.app
-cp -R ~/Library/Developer/Xcode/DerivedData/ClassicShare-*/Build/Products/Debug/ClassicShare.app /Applications/
+rm -rf /Applications/AfterTalk.app
+cp -R ~/Library/Developer/Xcode/DerivedData/AfterTalk-*/Build/Products/Debug/AfterTalk.app /Applications/
 
 # Reset extension registration
 pkill -9 fskit_agent
-pluginkit -a /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex
+pluginkit -a /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex
 ```
 
 ### Enable Extension (REQUIRED after every build)
@@ -224,7 +224,7 @@ pluginkit -a /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.a
 **CRITICAL**: After installing a new build, you MUST toggle the extension off then on in:
 **System Settings > General > Login Items & Extensions > File System Extensions**
 
-The extension UUID changes with each build. Mount will fail with "File system named csafp not found" until this is done.
+The extension UUID changes with each build. Mount will fail with "File system named aft not found" until this is done.
 
 ### Mount Command
 
@@ -233,7 +233,7 @@ mkdir -p /tmp/afpmount
 # NOTE: If you get "Stale NFS file handle", use a different path (e.g., /tmp/afp2)
 
 # Connect directly to AFP server (helper daemon handles the connection)
-mount -F -t csafp "csafp://User:password@192.168.180.103:548/" /tmp/afpmount
+mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afpmount
 open /tmp/afpmount
 umount /tmp/afpmount
 ```
@@ -242,10 +242,10 @@ umount /tmp/afpmount
 
 | Error | Fix |
 |-------|-----|
-| `File system named csafp not found` | Toggle extension off/on in System Settings |
+| `File system named aft not found` | Toggle extension off/on in System Settings |
 | `invalid file system` | **Use a different mount point path** (e.g., `/tmp/afp2` instead of `/tmp/afpmount`) - stale mount points cause this |
 | `Resource busy` | `sudo pkill -9 fskitd` |
-| `NIOConnectionError` | Launch ClassicShare.app |
+| `NIOConnectionError` | Launch AfterTalk.app |
 | `Stale NFS file handle` | Use different mount point |
 | `Couldn't communicate with helper` | Daemon not running or XPC issue - check daemon status |
 | `extensionKit.errorDomain error 2` | Extension blocked by system policy or crashing - check crash logs |
@@ -263,10 +263,10 @@ pkill -9 fskit_agent
 
 ```bash
 # List recent FSKit extension crashes
-ls -lt ~/Library/Logs/DiagnosticReports/ | grep -i classicshare | head -5
+ls -lt ~/Library/Logs/DiagnosticReports/ | grep -i aftertalk | head -5
 
 # View most recent crash (look for "faultingThread" and stack trace)
-head -100 ~/Library/Logs/DiagnosticReports/ClassicShareFS-*.ips | tail -1
+head -100 ~/Library/Logs/DiagnosticReports/AfterTalkFS-*.ips | tail -1
 ```
 
 **Common crash causes:**
@@ -277,30 +277,30 @@ head -100 ~/Library/Logs/DiagnosticReports/ClassicShareFS-*.ips | tail -1
 
 ```bash
 # Check if extension is registered with pluginkit
-pluginkit -m -v | grep -i classicshare
+pluginkit -m -v | grep -i aftertalk
 pluginkit -m -p com.apple.fskit.fsmodule
 
 # Check if extension is blocked by system policy
-spctl --assess -vvv /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex
+spctl --assess -vvv /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex
 # If "rejected" → clear quarantine:
-sudo xattr -rd com.apple.quarantine /Applications/ClassicShare.app
+sudo xattr -rd com.apple.quarantine /Applications/AfterTalk.app
 ```
 
 ### XPC Helper Daemon
 
-The FSKit extension communicates with ClassicShareHelper via XPC. The helper must run as a **launchd daemon** (not agent) because fskitd runs in the system namespace.
+The FSKit extension communicates with AfterTalkHelper via XPC. The helper must run as a **launchd daemon** (not agent) because fskitd runs in the system namespace.
 
 ```bash
 # Check daemon status
-sudo launchctl list com.retromount.app.helper
-ps aux | grep ClassicShareHelper  # Should show running as root
+sudo launchctl list com.codebutler.aftertalk.helper
+ps aux | grep AfterTalkHelper  # Should show running as root
 
 # Check daemon plist exists
-ls -la /Library/LaunchDaemons/com.retromount.app.helper.plist
+ls -la /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
 
 # Restart daemon
-sudo launchctl unload /Library/LaunchDaemons/com.retromount.app.helper.plist
-sudo launchctl load /Library/LaunchDaemons/com.retromount.app.helper.plist
+sudo launchctl unload /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
+sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
 ```
 
 ### Full Reset Procedure
@@ -309,26 +309,26 @@ When mount completely fails:
 
 ```bash
 # 1. Kill all related processes
-sudo pkill -9 ClassicShareHelper
+sudo pkill -9 AfterTalkHelper
 sudo pkill -9 fskitd
 pkill -9 fskit_agent
 
 # 2. Reinstall app
-sudo rm -rf /Applications/ClassicShare.app
-sudo cp -R ~/Library/Developer/Xcode/DerivedData/ClassicShare-*/Build/Products/Debug/ClassicShare.app /Applications/
-sudo xattr -rd com.apple.quarantine /Applications/ClassicShare.app
+sudo rm -rf /Applications/AfterTalk.app
+sudo cp -R ~/Library/Developer/Xcode/DerivedData/AfterTalk-*/Build/Products/Debug/AfterTalk.app /Applications/
+sudo xattr -rd com.apple.quarantine /Applications/AfterTalk.app
 
 # 3. Re-register extension
-pluginkit -a /Applications/ClassicShare.app/Contents/Extensions/ClassicShareFS.appex
+pluginkit -a /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex
 
 # 4. Reload daemon
-sudo launchctl unload /Library/LaunchDaemons/com.retromount.app.helper.plist 2>/dev/null
-sudo launchctl load /Library/LaunchDaemons/com.retromount.app.helper.plist
+sudo launchctl unload /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist 2>/dev/null
+sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
 
 # 5. Toggle extension in System Settings → General → Login Items & Extensions → File System Extensions
 
 # 6. Test mount
-mount -F -t csafp "csafp://User:password@192.168.180.103:548/" /tmp/afptest
+mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afptest
 ```
 
 ### FSKit Implementation Notes
@@ -336,7 +336,7 @@ mount -F -t csafp "csafp://User:password@192.168.180.103:548/" /tmp/afptest
 1. **xattrs**: Don't implement `supportedXattrNames(for:)` - let FSKit call `xattrs(of:)` instead
 2. **AFP Bitmap**: Must include `.parentDirID` or `openFork` fails with "object not found"
 3. **FinderInfo**: Only report in `xattrs(of:)` if non-nil; throw `ENOATTR` if missing
-4. **Debugging**: Use `logger.fault()`, view with: `/bin/bash -c 'log show --predicate "subsystem == \"com.classicshare.fs\"" --last 30s'`
+4. **Debugging**: Use `logger.fault()`, view with: `/bin/bash -c 'log show --predicate "subsystem == \"com.aftertalk.fs\"" --last 30s'`
 5. **Auto-reconnection**: Connection errors trigger automatic reconnect; open forks are cleared
 
 ---
@@ -428,13 +428,13 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 
 ---
 
-## ClassicDriver (System 7 AppleTalk/UDP)
+## AfterTalkDriver (System 7 AppleTalk/UDP)
 
 The UDP tunnel driver uses a hybrid architecture:
 
-**CFM Application** (`ClassicDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'CSUP'`
+**CFM Application** (`AfterTalkDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'CSUP'`
 
-**ATLK/DRVR Driver** (`ClassicDriver/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
+**ATLK/DRVR Driver** (`AfterTalkDriver/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
 
 **Build**: CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS disk image for file transfer.
 

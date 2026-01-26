@@ -1,5 +1,5 @@
 // AFPErrors.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // AFP protocol error codes and error handling
 

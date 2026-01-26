@@ -1,5 +1,5 @@
 // XPCServerInfo.swift
-// ClassicShare
+// AfterTalk
 //
 // Model for discovered AppleTalk AFP servers, passed over XPC
 

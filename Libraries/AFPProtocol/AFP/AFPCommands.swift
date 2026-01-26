@@ -1,5 +1,5 @@
 // AFPCommands.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // AFP command codes and command builders for AFP 2.1/2.2
 // Focused on Classic Mac OS (System 7/8/9) Personal File Sharing compatibility

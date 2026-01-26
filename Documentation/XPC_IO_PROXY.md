@@ -59,10 +59,10 @@ XPC mode (unified):
 
 ### 1. New XPC I/O Protocol
 
-**File**: `Shared/XPC/ClassicShareIOProtocol.swift` (NEW)
+**File**: `Shared/XPC/AfterTalkIOProtocol.swift` (NEW)
 
 ```swift
-@objc public protocol ClassicShareIOProtocol {
+@objc public protocol AfterTalkIOProtocol {
     // Stream I/O (for TCP)
     func openStream(host: String, port: UInt16, reply: @escaping (Bool, String?) -> Void)
     func closeStream(reply: @escaping () -> Void)
@@ -89,7 +89,7 @@ XPC mode (unified):
 #if os(macOS)
 /// AppleTalkDatagramIO that proxies through XPC to helper daemon
 public actor XPCDatagramIO: AppleTalkDatagramIO {
-    private let proxy: ClassicShareIOProtocol
+    private let proxy: AfterTalkIOProtocol
 
     public func open(interface: String, promiscuous: Bool) async throws {
         try await withCheckedThrowingContinuation { cont in
@@ -117,7 +117,7 @@ public actor XPCDatagramIO: AppleTalkDatagramIO {
 #if os(macOS)
 /// TCP stream I/O that proxies through XPC to helper daemon
 public actor XPCStreamIO {
-    private let proxy: ClassicShareIOProtocol
+    private let proxy: AfterTalkIOProtocol
 
     public func connect(host: String, port: UInt16) async throws { ... }
     public func send(_ data: Data) async throws { ... }
@@ -146,7 +146,7 @@ protocol StreamIO: Sendable {
 
 ### 4. Update Helper to implement I/O proxy
 
-**File**: `ClassicShareHelper/ClassicShareHelper.swift`
+**File**: `AfterTalkHelper/AfterTalkHelper.swift`
 
 ```swift
 // Per-connection I/O state
@@ -154,7 +154,7 @@ private var streamSocket: NWConnection?  // For TCP
 private var datagramIO: LocalAppleTalkService?  // For BPF
 private var udpSocket: NWConnection?  // For UDP
 
-// Implement ClassicShareIOProtocol
+// Implement AfterTalkIOProtocol
 func openStream(host: String, port: UInt16, reply: @escaping (Bool, String?) -> Void) {
     let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
     conn.start(queue: .main)
@@ -215,20 +215,20 @@ func openDatagram(interface: String, mode: String, reply: @escaping (Bool, Strin
 ## Implementation Order
 
 ### Phase 1: XPC I/O Protocol
-1. Create `ClassicShareIOProtocol.swift` with stream + datagram methods
-2. Implement I/O proxy in `ClassicShareHelper.swift`
+1. Create `AfterTalkIOProtocol.swift` with stream + datagram methods
+2. Implement I/O proxy in `AfterTalkHelper.swift`
 3. Test helper I/O directly
 
 ### Phase 2: Datagram I/O (AppleTalk/UDP)
 4. Create `XPCDatagramIO` implementing `AppleTalkDatagramIO`
 5. Update `XPCServiceFactory` to use `XPCDatagramIO`
-6. Test AppleTalk over XPC: `csafp --mode xpc talk discover`
+6. Test AppleTalk over XPC: `aft --mode xpc talk discover`
 
 ### Phase 3: Stream I/O (TCP)
 7. Create `StreamIO` protocol abstraction
 8. Refactor `DSISession` to use `StreamIO` instead of NIO directly
 9. Create `NIOStreamIO` (current behavior) and `XPCStreamIO`
-10. Test TCP over XPC: `csafp --mode xpc afp connect --host ...`
+10. Test TCP over XPC: `aft --mode xpc afp connect --host ...`
 
 ### Phase 4: FSKit Update
 11. Update FSKit to use `AppleTalkTransport` + `XPCDatagramIO` or `DSISession` + `XPCStreamIO`
@@ -244,15 +244,15 @@ func openDatagram(interface: String, mode: String, reply: @escaping (Bool, Strin
 
 | File | Change |
 |------|--------|
-| `Shared/XPC/ClassicShareIOProtocol.swift` | **NEW**: Unified I/O protocol |
+| `Shared/XPC/AfterTalkIOProtocol.swift` | **NEW**: Unified I/O protocol |
 | `Shared/AppleTalkCore/XPCDatagramIO.swift` | **NEW**: AppleTalkDatagramIO over XPC |
 | `Sources/AFPProtocol/StreamIO.swift` | **NEW**: Stream I/O abstraction |
 | `Sources/AFPProtocol/XPCStreamIO.swift` | **NEW**: TCP stream over XPC |
 | `Sources/AFPProtocol/NIOStreamIO.swift` | **NEW**: Extract NIO impl from DSISession |
 | `Sources/AFPProtocol/DSI/DSISession.swift` | Use StreamIO abstraction |
-| `ClassicShareHelper/ClassicShareHelper.swift` | Implement I/O proxy, remove protocol logic |
-| `Sources/ClassicShareCLI/XPCServiceFactory.swift` | Use XPCDatagramIO |
-| `ClassicShareFS/ClassicShareFSVolume.swift` | Use new I/O abstractions |
+| `AfterTalkHelper/AfterTalkHelper.swift` | Implement I/O proxy, remove protocol logic |
+| `Sources/AfterTalkCLI/XPCServiceFactory.swift` | Use XPCDatagramIO |
+| `AfterTalkFS/AfterTalkFSVolume.swift` | Use new I/O abstractions |
 | `Sources/AFPProtocol/XPCTransport.swift` | **REMOVE** |
 
 ## Verification
@@ -262,39 +262,39 @@ func openDatagram(interface: String, mode: String, reply: @escaping (Bool, Strin
 swift build
 
 # Standalone mode (unchanged)
-.build/debug/csafp --mode standalone talk discover
-.build/debug/csafp --mode standalone talk discover --watch
+.build/debug/aft --mode standalone talk discover
+.build/debug/aft --mode standalone talk discover --watch
 
 # XPC mode - AppleTalk now uses I/O proxy
-.build/debug/csafp --mode xpc talk discover
-.build/debug/csafp --mode xpc talk discover --watch  # Now works!
-.build/debug/csafp --mode xpc afp connect --transport ethertalk --interface vmenet0 \
+.build/debug/aft --mode xpc talk discover
+.build/debug/aft --mode xpc talk discover --watch  # Now works!
+.build/debug/aft --mode xpc afp connect --transport ethertalk --interface vmenet0 \
   --host 65280.226.254 --user eric --pass password
 ```
 
 ### Phase 3: TCP over XPC
 ```bash
 # Standalone TCP (unchanged)
-.build/debug/csafp afp connect --host 192.168.180.103 --user User --pass password
+.build/debug/aft afp connect --host 192.168.180.103 --user User --pass password
 
 # XPC mode TCP - uses stream I/O proxy
-.build/debug/csafp --mode xpc afp connect --host 192.168.180.103 --user User --pass password
+.build/debug/aft --mode xpc afp connect --host 192.168.180.103 --user User --pass password
 ```
 
 ### Phase 4: FSKit
 ```bash
 # Rebuild and install
-xcodebuild -project ClassicShare.xcodeproj -scheme ClassicShare -configuration Debug build
+xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug build
 sudo ./install-daemon.sh
 # Toggle extension in System Settings
 
 # Test TCP mount
-mount -F -t csafp "csafp://User:password@192.168.180.103:548/" /tmp/afpmount
+mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afpmount
 ls /tmp/afpmount
 umount /tmp/afpmount
 
 # Test AppleTalk mount (if supported)
-mount -F -t csafp "csafp://User:password@65280.226.254/" /tmp/afpmount
+mount -F -t aft "aft://User:password@65280.226.254/" /tmp/afpmount
 ls /tmp/afpmount
 umount /tmp/afpmount
 ```
@@ -303,8 +303,8 @@ umount /tmp/afpmount
 Compare latency before/after for XPC overhead:
 ```bash
 # Before: Direct TCP
-time .build/debug/csafp afp connect --host 192.168.180.103 -u User -P password -c "ls"
+time .build/debug/aft afp connect --host 192.168.180.103 -u User -P password -c "ls"
 
 # After: XPC TCP
-time .build/debug/csafp --mode xpc afp connect --host 192.168.180.103 -u User -P password -c "ls"
+time .build/debug/aft --mode xpc afp connect --host 192.168.180.103 -u User -P password -c "ls"
 ```

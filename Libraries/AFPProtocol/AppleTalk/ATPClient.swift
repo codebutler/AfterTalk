@@ -10,7 +10,7 @@ public struct ATPResponse: Sendable {
 }
 
 actor ATPClient {
-    private let logger = Logger(label: "com.classicshare.atp")
+    private let logger = Logger(label: "com.codebutler.aftertalk.atp")
     private let dispatcher: AppleTalkPacketDispatcher
     private let sourceSocket: UInt8
     private var nextTransactionID: UInt16

@@ -1,5 +1,5 @@
 // AFPTypes.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // Core data types and structures for the AFP protocol
 

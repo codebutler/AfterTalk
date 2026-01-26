@@ -44,7 +44,7 @@ private struct VolumePath {
 /// WebDAV backend that proxies operations to an AFP server
 /// Exposes all AFP volumes at the WebDAV root
 public actor AFPWebDAVBackend: WebDAVBackend {
-    private let logger = Logger(label: "com.classicshare.webdav.afp")
+    private let logger = Logger(label: "com.codebutler.aftertalk.webdav.afp")
 
     private let client: AFPClient
     private var isConnected = false
@@ -73,7 +73,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         self.appleDoubleHelper = AppleDoubleHelper(
             client: client,
             cacheTTL: 60,
-            logger: Logger(label: "com.classicshare.webdav.appledouble")
+            logger: Logger(label: "com.codebutler.aftertalk.webdav.appledouble")
         )
     }
 

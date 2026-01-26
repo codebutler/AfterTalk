@@ -1,11 +1,11 @@
 // XPCLogMessage.swift
-// ClassicShare
+// AfterTalk
 //
 // Simple log message - just captures Logger output
 
 import Foundation
 
-/// Log message capturing os.log output from ClassicShareHelper
+/// Log message capturing os.log output from AfterTalkHelper
 @objc public class XPCLogMessage: NSObject, NSSecureCoding {
     public static var supportsSecureCoding: Bool { true }
 

@@ -1,7 +1,7 @@
 // XPCTransport.swift
 // AFPProtocol
 //
-// AFPTransport implementation that forwards all calls via XPC to ClassicShareHelper
+// AFPTransport implementation that forwards all calls via XPC to AfterTalkHelper
 // Used by both FSKit extension and CLI for AFP connections
 
 #if os(macOS)
@@ -9,7 +9,7 @@ import Foundation
 import Shared
 import Logging
 
-private let logger = Logger(label: "com.classicshare.xpctransport")
+private let logger = Logger(label: "com.codebutler.aftertalk.xpctransport")
 
 /// Parse an error message for AFP error codes
 private func parseAFPErrorFromString(_ message: String) -> AFPError? {
@@ -32,7 +32,7 @@ public enum XPCTransportError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .serviceUnavailable:
-            return "ClassicShareHelper XPC service unavailable"
+            return "AfterTalkHelper XPC service unavailable"
         case .connectionFailed(let message):
             return "Connection failed: \(message)"
         case .commandFailed(let message):
@@ -41,17 +41,17 @@ public enum XPCTransportError: LocalizedError {
     }
 }
 
-/// AFPTransport implementation that forwards to ClassicShareHelper via XPC
+/// AFPTransport implementation that forwards to AfterTalkHelper via XPC
 public actor XPCTransport: AFPTransport {
     // Using nonisolated(unsafe) because NSXPCConnection is thread-safe
     private nonisolated(unsafe) var _connection: NSXPCConnection?
-    private var proxy: ClassicShareTransportProtocol?
+    private var proxy: AfterTalkTransportProtocol?
 
     private let xpcTransport: XPCNetworkTransport
     private let serverNet: UInt16
     private let serverNode: UInt8
     private let serverSocket: UInt8
-    private let clientHandler: ClassicShareTransportClientProtocol?
+    private let clientHandler: AfterTalkTransportClientProtocol?
     private let onInvalidation: (@Sendable () -> Void)?
 
     /// Initialize with XPCNetworkTransport
@@ -60,7 +60,7 @@ public actor XPCTransport: AFPTransport {
         serverNet: UInt16,
         serverNode: UInt8,
         serverSocket: UInt8,
-        clientHandler: ClassicShareTransportClientProtocol? = nil,
+        clientHandler: AfterTalkTransportClientProtocol? = nil,
         onInvalidation: (@Sendable () -> Void)? = nil
     ) {
         self.xpcTransport = xpcTransport
@@ -76,17 +76,17 @@ public actor XPCTransport: AFPTransport {
     public func connect() async throws {
         logger.info("XPCTransport: connect() for \(xpcTransport.description)")
 
-        let activeProxy: ClassicShareTransportProtocol
+        let activeProxy: AfterTalkTransportProtocol
         if let existingProxy = proxy {
             activeProxy = existingProxy
         } else {
-            let conn = NSXPCConnection(machServiceName: ClassicShareHelperServiceName, options: .privileged)
-            let transportInterface = NSXPCInterface(with: ClassicShareTransportProtocol.self)
+            let conn = NSXPCConnection(machServiceName: AfterTalkHelperServiceName, options: .privileged)
+            let transportInterface = NSXPCInterface(with: AfterTalkTransportProtocol.self)
 
             // Register XPCNetworkTransport for the unified connect method
             transportInterface.setClasses(
                 NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
-                for: #selector(ClassicShareTransportProtocol.connect(transport:serverNet:serverNode:serverSocket:reply:)),
+                for: #selector(AfterTalkTransportProtocol.connect(transport:serverNet:serverNode:serverSocket:reply:)),
                 argumentIndex: 0,
                 ofReply: false
             )
@@ -94,7 +94,7 @@ public actor XPCTransport: AFPTransport {
             conn.remoteObjectInterface = transportInterface
 
             if let handler = clientHandler {
-                conn.exportedInterface = NSXPCInterface(with: ClassicShareTransportClientProtocol.self)
+                conn.exportedInterface = NSXPCInterface(with: AfterTalkTransportClientProtocol.self)
                 conn.exportedObject = handler
             }
 
@@ -108,7 +108,7 @@ public actor XPCTransport: AFPTransport {
             conn.resume()
             self._connection = conn
 
-            guard let remoteProxy = conn.remoteObjectProxy as? ClassicShareTransportProtocol else {
+            guard let remoteProxy = conn.remoteObjectProxy as? AfterTalkTransportProtocol else {
                 throw XPCTransportError.serviceUnavailable
             }
             self.proxy = remoteProxy
@@ -197,7 +197,7 @@ public actor XPCTransport: AFPTransport {
     public nonisolated var xpcConnection: NSXPCConnection? { _connection }
 
     /// Get the proxy or throw if not connected
-    private func requireProxy() throws -> ClassicShareTransportProtocol {
+    private func requireProxy() throws -> AfterTalkTransportProtocol {
         guard let proxy = proxy else { throw XPCTransportError.serviceUnavailable }
         return proxy
     }
@@ -208,8 +208,8 @@ public actor XPCTransport: AFPTransport {
     }
 }
 
-/// Handles callbacks from ClassicShareHelper
-public final class XPCClientHandler: NSObject, ClassicShareTransportClientProtocol {
+/// Handles callbacks from AfterTalkHelper
+public final class XPCClientHandler: NSObject, AfterTalkTransportClientProtocol {
     public override init() { super.init() }
     public func connectionDidClose(error: String?) {}
     public func didReceiveData(_ data: Data) {}

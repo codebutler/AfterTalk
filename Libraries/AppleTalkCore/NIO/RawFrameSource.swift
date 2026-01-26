@@ -12,7 +12,7 @@ import Logging
 /// A raw Ethernet frame source using kqueue via DispatchSource for true event-driven I/O.
 /// This eliminates actor hops - frames flow directly from the device to consumers.
 public final class RawFrameSource: @unchecked Sendable {
-    private let logger = Logger(label: "com.classicshare.rawframesource")
+    private let logger = Logger(label: "com.codebutler.aftertalk.rawframesource")
     private let device: RawEthernetIO
     private let readQueue: DispatchQueue
     private var readSource: DispatchSourceRead?
@@ -31,7 +31,7 @@ public final class RawFrameSource: @unchecked Sendable {
     ///   - device: The raw Ethernet I/O device (BPFDevice on macOS)
     public init(device: RawEthernetIO) {
         self.device = device
-        self.readQueue = DispatchQueue(label: "com.classicshare.rawframe", qos: .userInteractive)
+        self.readQueue = DispatchQueue(label: "com.codebutler.aftertalk.rawframe", qos: .userInteractive)
 
         // Create the async sequence producer
         let delegate = RawFrameSourceDelegate()

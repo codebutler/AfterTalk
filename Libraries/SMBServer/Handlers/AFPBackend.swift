@@ -149,7 +149,7 @@ struct DirectoryEnumerationCache {
 /// SMB backend that proxies operations to an AFP server
 /// Maps SMB file operations to AFP protocol commands
 public actor AFPBackend: SMBBackend {
-    private let logger = Logger(label: "com.classicshare.smb.afp")
+    private let logger = Logger(label: "com.codebutler.aftertalk.smb.afp")
 
     private let client: AFPClient
     private var isConnected = false
@@ -199,7 +199,7 @@ public actor AFPBackend: SMBBackend {
         self.appleDoubleHelper = AppleDoubleHelper(
             client: client,
             cacheTTL: 60,
-            logger: Logger(label: "com.classicshare.smb.appledouble")
+            logger: Logger(label: "com.codebutler.aftertalk.smb.appledouble")
         )
     }
 

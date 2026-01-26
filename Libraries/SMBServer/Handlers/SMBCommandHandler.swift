@@ -64,7 +64,7 @@ public actor SMBCommandHandler {
 
     public init(sessionManager: SMBSessionManager, logger: Logger? = nil) {
         self.sessionManager = sessionManager
-        self.logger = logger ?? Logger(label: "com.classicshare.smb.handler")
+        self.logger = logger ?? Logger(label: "com.codebutler.aftertalk.smb.handler")
     }
 
     /// Set the backend for file operations
@@ -971,7 +971,7 @@ public actor SMBCommandHandler {
                 aaplResponse.volumeCapabilities = volumeCaps
             }
             if aaplReq.requestBitmap.contains(.modelInfo) {
-                aaplResponse.modelString = "ClassicShare"
+                aaplResponse.modelString = "AfterTalk"
             }
 
             // Mark connection as AAPL-negotiated
@@ -2262,7 +2262,7 @@ public actor SMBCommandHandler {
             encoder.encodeFSAttributeInfo(
                 fileSystemAttributes: 0x00040003,
                 maximumComponentNameLength: 255,
-                fileSystemName: "ClassicShare"
+                fileSystemName: "AfterTalk"
             )
 
         case SMB2FSInfoClass.deviceInformation.rawValue:

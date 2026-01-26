@@ -14,7 +14,7 @@ struct ASPWriteResponse {
 }
 
 public actor ASPClient {
-    private let logger = Logger(label: "com.classicshare.asp")
+    private let logger = Logger(label: "com.codebutler.aftertalk.asp")
     private let dispatcher: AppleTalkPacketDispatcher
     private let atpClient: ATPClient
     private let sourceSocket: UInt8

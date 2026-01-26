@@ -1,14 +1,14 @@
 // Logger+Extensions.swift
 // Shared
 //
-// Logging extensions for ClassicShare
+// Logging extensions for AfterTalk
 
 import Foundation
 import Logging
 
 // MARK: - Debug Network Traffic
 
-private let hexDumpLogger = Logging.Logger(label: "com.classicshare.hexdump")
+private let hexDumpLogger = Logging.Logger(label: "com.codebutler.aftertalk.hexdump")
 
 /// Print hex dump to stdout if debug mode is enabled
 public func debugHexDump(_ label: String, _ data: Data) {

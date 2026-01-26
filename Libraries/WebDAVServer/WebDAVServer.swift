@@ -27,7 +27,7 @@ public struct WebDAVServerConfig: Sendable {
 
 /// WebDAV server that proxies to a backend storage
 public actor WebDAVServer {
-    private let logger = Logger(label: "com.classicshare.webdav")
+    private let logger = Logger(label: "com.codebutler.aftertalk.webdav")
 
     private let config: WebDAVServerConfig
     private let eventLoopGroup: MultiThreadedEventLoopGroup
@@ -122,7 +122,7 @@ final class WebDAVChannelHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
-    private let logger = Logger(label: "com.classicshare.webdav.channel")
+    private let logger = Logger(label: "com.codebutler.aftertalk.webdav.channel")
     private let handler: WebDAVHandler
 
     // Request accumulation

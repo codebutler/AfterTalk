@@ -1,5 +1,5 @@
-# Dockerfile for testing Linux build of ClassicShare
-# Usage: docker build -t classicshare-linux-test .
+# Dockerfile for testing Linux build of AfterTalk
+# Usage: docker build -t aftertalk-linux-test .
 
 FROM swift:6.0
 

@@ -14,7 +14,7 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable {
     /// AFP over AppleTalk/ASP via EtherTalk (raw Ethernet frames)
     case etherTalk(interface: String)
 
-    /// AFP over AppleTalk/ASP via UDP tunnel (for ClassicShareUDP-Hybrid driver)
+    /// AFP over AppleTalk/ASP via UDP tunnel (for AfterTalkUDP-Hybrid driver)
     case udp(bindAddress: String, port: UInt16)
 
     /// Human-readable description

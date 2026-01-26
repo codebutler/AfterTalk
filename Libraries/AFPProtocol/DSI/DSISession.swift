@@ -1,5 +1,5 @@
 // DSISession.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // Data Stream Interface (DSI) session management
 // DSI is the transport layer for AFP over TCP/IP (port 548)
@@ -14,11 +14,11 @@ import os.log
 import Shared
 import Utilities
 
-private let dsiLog = OSLog(subsystem: "com.classicshare.dsi", category: "connection")
+private let dsiLog = OSLog(subsystem: "com.codebutler.aftertalk.dsi", category: "connection")
 
 /// Manages a DSI connection to an AFP server
 public actor DSISession: AFPTransport {
-    private let logger = Logger(label: "com.classicshare.fs.dsi")
+    private let logger = Logger(label: "com.codebutler.aftertalk.fs.dsi")
 
     // Connection state
     private var channel: Channel?

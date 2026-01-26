@@ -10,7 +10,7 @@ import Logging
 
 /// Adapter that provides AppleTalkDatagramIO interface over AppleTalkIOChannel
 public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable {
-    private let logger = Logger(label: "com.classicshare.ioadapter")
+    private let logger = Logger(label: "com.codebutler.aftertalk.ioadapter")
     private var channel: AppleTalkIOChannel?
     private var device: (any RawEthernetIO)?
     private var readBuffer: [AppleTalkDatagram] = []

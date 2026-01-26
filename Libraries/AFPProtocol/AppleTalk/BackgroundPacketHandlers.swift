@@ -2,7 +2,7 @@ import Foundation
 import AppleTalkCore
 import Logging
 
-private let logger = Logger(label: "com.classicshare.handlers")
+private let logger = Logger(label: "com.codebutler.aftertalk.handlers")
 
 // MARK: - AEP Handler
 

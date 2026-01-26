@@ -313,6 +313,6 @@ public struct SMBFilesystemAttributeInfo: Sendable {
     public static let standard = SMBFilesystemAttributeInfo(
         attributes: 0x03,  // FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES
         maximumComponentNameLength: 255,
-        filesystemName: "ClassicShare"
+        filesystemName: "AfterTalk"
     )
 }

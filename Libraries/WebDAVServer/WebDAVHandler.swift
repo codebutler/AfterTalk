@@ -134,7 +134,7 @@ struct WebDAVResponse: Sendable {
 
 /// Handles WebDAV requests
 actor WebDAVHandler {
-    private let logger = Logger(label: "com.classicshare.webdav.handler")
+    private let logger = Logger(label: "com.codebutler.aftertalk.webdav.handler")
     private let backend: WebDAVBackend
     private let lockManager = WebDAVLockManager()
     private let propertyManager = WebDAVPropertyManager()
@@ -159,7 +159,7 @@ actor WebDAVHandler {
 
         // Extract and validate HTTP Basic Auth credentials
         guard let credentials = extractBasicAuth(from: request) else {
-            return .unauthorized(realm: "ClassicShare AFP")
+            return .unauthorized(realm: "AfterTalk AFP")
         }
 
         do {
@@ -259,7 +259,7 @@ actor WebDAVHandler {
         } catch WebDAVError.preconditionFailed {
             return .preconditionFailed()
         } catch WebDAVError.unauthorized {
-            return .unauthorized(realm: "ClassicShare AFP")
+            return .unauthorized(realm: "AfterTalk AFP")
         } catch let error as AFPError {
             // Convert AFP errors to HTTP status codes
             if case .afpError(let code, _) = error {

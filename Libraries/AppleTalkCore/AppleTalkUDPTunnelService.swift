@@ -8,7 +8,7 @@ import Glibc
 #endif
 
 public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
-    private let logger = Logger(label: "com.classicshare.udp")
+    private let logger = Logger(label: "com.codebutler.aftertalk.udp")
     private enum AuthState {
         case none
         case challenged
@@ -127,7 +127,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         )
         let lapType: UInt8 = 1  // LAP type 1 = short DDP header
         var packet = Data()
-        // 4-byte header (matches ClassicShare UDP driver format)
+        // 4-byte header (matches AfterTalk UDP driver format)
         packet.append(0) // status
         packet.append(UInt8(AppleTalkUDPConstants.protocolData)) // command
         packet.append(lapType) // LAP type

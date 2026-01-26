@@ -1,5 +1,5 @@
 // AFPClient.swift
-// ClassicShareFS
+// AfterTalkFS
 //
 // High-level AFP client for Classic Mac OS (AFP 2.1/2.2)
 // Designed for connecting to System 7/8/9 Personal File Sharing
@@ -12,7 +12,7 @@ import AppleTalkCore
 
 /// AFP client for connecting to vintage Mac file servers
 public actor AFPClient {
-    private let logger = Logger(label: "com.classicshare.afp")
+    private let logger = Logger(label: "com.codebutler.aftertalk.afp")
 
     private let transport: AFPTransport
     private let transportKind: TransportKind

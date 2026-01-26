@@ -43,11 +43,11 @@ public actor SMBServer {
     ///   - port: Port to listen on (0 for random available port, 445 requires root)
     ///   - serverName: Server name for NetBIOS/SMB negotiation
     ///   - host: Host address to bind to (default: localhost only)
-    public init(port: UInt16 = 0, serverName: String = "ClassicShare", host: String = "127.0.0.1") {
+    public init(port: UInt16 = 0, serverName: String = "AfterTalk", host: String = "127.0.0.1") {
         self.requestedPort = port
         self.serverName = serverName
         self.host = host
-        self.logger = Logger(label: "com.classicshare.smb.server")
+        self.logger = Logger(label: "com.codebutler.aftertalk.smb.server")
     }
 
     /// Set the backend for file operations
@@ -138,7 +138,7 @@ public enum SMBError: Error {
 /// - Returns: Configured SMBServer instance
 public func createSMBServer(
     port: UInt16 = 0,
-    serverName: String = "ClassicShare",
+    serverName: String = "AfterTalk",
     backend: SMBBackend,
     host: String = "127.0.0.1"
 ) async -> SMBServer {
