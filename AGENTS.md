@@ -139,7 +139,7 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 **Note**: vmenet virtual interfaces don't require elevated privileges. Physical interfaces may need sudo.
 
 ### 3. UDP Tunnel (Custom Driver)
-AppleTalk tunneled over UDP, used with the ClassicShareUDP-Hybrid driver on Classic Mac.
+AppleTalk tunneled over UDP, used with the ClassicDriver on Classic Mac.
 
 ```bash
 .build/debug/csafp afp connect --transport udp --host 0.226.251 --user eric --pass password
@@ -428,13 +428,13 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 
 ---
 
-## ClassicShareUDP-Hybrid Driver
+## ClassicDriver (System 7 AppleTalk/UDP)
 
 The UDP tunnel driver uses a hybrid architecture:
 
-**CFM Application** (`ClassicShareUDP-Hybrid/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'CSUP'`
+**CFM Application** (`ClassicDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'CSUP'`
 
-**ATLK/DRVR Driver** (`ClassicShareUDP-Hybrid/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
+**ATLK/DRVR Driver** (`ClassicDriver/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
 
 **Build**: CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS disk image for file transfer.
 
