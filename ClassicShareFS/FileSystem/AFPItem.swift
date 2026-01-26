@@ -36,6 +36,21 @@ final class AFPItem: FSItem {
     // For tracking open files - we track open mode per item
     var openModes: FSVolume.OpenModes = []
 
+    // Synthetic AppleDouble support
+    /// Whether this is a synthetic AppleDouble item (._filename)
+    var isSyntheticAppleDouble: Bool = false
+
+    /// For synthetic items: the base file's node ID
+    var baseFileNodeID: UInt32?
+
+    // Synthetic .DS_Store support
+    /// Whether this is a synthetic .DS_Store item (stored only in memory)
+    var isSyntheticDSStore: Bool = false
+
+    /// Timestamp of last metadata refresh from server
+    /// Used to avoid excessive network calls for xattr reads
+    var lastRefreshed: Date = Date()
+
     init(info: AFPFileInfo, volumeID: UInt16) {
         self.volumeID = volumeID
         self.nodeID = info.nodeID
@@ -55,14 +70,74 @@ final class AFPItem: FSItem {
     }
 
     /// Create root directory item
-    static func rootItem(volumeID: UInt16) -> AFPItem {
+    /// Uses a fixed timestamp (AFP epoch: 2000-01-01) for stability.
+    /// Changing timestamps cause Finder to invalidate its caches, so we use
+    /// a stable value that won't change between activate() calls.
+    static func rootItem(volumeID: UInt16, volumeName: String = "AFP Volume") -> AFPItem {
         let rootInfo = AFPFileInfo(
             nodeID: 2,  // AFP root directory is always ID 2
             parentDirectoryID: 1,
             isDirectory: true,
-            name: ""
+            name: volumeName
         )
-        return AFPItem(info: rootInfo, volumeID: volumeID)
+        let item = AFPItem(info: rootInfo, volumeID: volumeID)
+        // Use AFP epoch (2000-01-01 00:00:00 UTC) for stable timestamps
+        // This prevents Finder cache invalidation from timestamp changes
+        let afpEpoch = Date(timeIntervalSince1970: 946_684_800)
+        item.creationDate = afpEpoch
+        item.modificationDate = afpEpoch
+        return item
+    }
+
+    /// Create a synthetic AppleDouble item from a base file
+    /// - Parameters:
+    ///   - baseItem: The base file that this AppleDouble represents
+    ///   - appleDoubleSize: The calculated size of the AppleDouble data
+    /// - Returns: A synthetic AFPItem representing the ._filename
+    static func syntheticAppleDouble(from baseItem: AFPItem, appleDoubleSize: Int) -> AFPItem {
+        // Use high bit to mark synthetic node IDs (won't collide with AFP's 31-bit node IDs)
+        let syntheticNodeID = baseItem.nodeID | 0x80000000
+        let info = AFPFileInfo(
+            nodeID: syntheticNodeID,
+            parentDirectoryID: baseItem.parentDirectoryID,
+            isDirectory: false,
+            name: "._" + baseItem.name
+        )
+        let item = AFPItem(info: info, volumeID: baseItem.volumeID)
+        item.isSyntheticAppleDouble = true
+        item.baseFileNodeID = baseItem.nodeID
+        item.dataForkLength = Int64(appleDoubleSize)
+        item.creationDate = baseItem.creationDate
+        item.modificationDate = baseItem.modificationDate
+        item.finderInfo = nil  // Synthetic items don't have their own FinderInfo
+        return item
+    }
+
+    /// Create a synthetic .DS_Store item for a directory
+    /// - Parameters:
+    ///   - parentNodeID: The node ID of the parent directory
+    ///   - volumeID: The volume ID
+    ///   - size: The size of the cached .DS_Store data
+    /// - Returns: A synthetic AFPItem representing the .DS_Store file
+    /// Uses bit 30 (0x40000000) to mark synthetic .DS_Store node IDs
+    static func syntheticDSStore(parentNodeID: UInt32, volumeID: UInt16, size: Int) -> AFPItem {
+        // Use bit 30 for synthetic .DS_Store (bit 31 is used for AppleDouble)
+        let syntheticNodeID = parentNodeID | 0x40000000
+        let info = AFPFileInfo(
+            nodeID: syntheticNodeID,
+            parentDirectoryID: parentNodeID,
+            isDirectory: false,
+            name: ".DS_Store"
+        )
+        let item = AFPItem(info: info, volumeID: volumeID)
+        item.isSyntheticDSStore = true
+        item.dataForkLength = Int64(size)
+        // Use current time for .DS_Store timestamps
+        let now = Date()
+        item.creationDate = now
+        item.modificationDate = now
+        item.finderInfo = nil  // .DS_Store files don't have FinderInfo
+        return item
     }
 
     /// Update item with fresh info from server
@@ -75,12 +150,16 @@ final class AFPItem: FSItem {
         resourceForkLength = info.resourceForkLength
         finderInfo = info.finderInfo
         offspringCount = info.offspringCount
+        lastRefreshed = Date()
     }
 
     // MARK: - FSItem.Identifier
 
     /// FSKit item identifier (used when packing directory entries)
     var itemIdentifier: FSItem.Identifier {
+        if nodeID == 2 {
+            return .rootDirectory
+        }
         return FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
     }
 
@@ -126,9 +205,15 @@ final class AFPItem: FSItem {
         // BSD flags (none set for AFP items)
         attrs.flags = 0
 
-        // Node ID
-        attrs.fileID = FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
-        attrs.parentID = FSItem.Identifier(rawValue: UInt64(parentDirectoryID)) ?? .parentOfRoot
+        // Node ID - use proper FSKit identifiers for root directory
+        if nodeID == 2 {
+            // AFP root directory (nodeID=2) maps to FSKit's root directory
+            attrs.fileID = .rootDirectory
+            attrs.parentID = .parentOfRoot
+        } else {
+            attrs.fileID = FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
+            attrs.parentID = FSItem.Identifier(rawValue: UInt64(parentDirectoryID)) ?? .parentOfRoot
+        }
 
         return attrs
     }

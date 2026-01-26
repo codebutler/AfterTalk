@@ -6,7 +6,8 @@
 
 import Foundation
 @preconcurrency import FSKit
-import os.log
+import os.log  // For startupLogger (before swift-log is bootstrapped)
+import Logging
 import AFPProtocol
 
 // MARK: - Extension Entry Point
@@ -14,8 +15,19 @@ import AFPProtocol
 /// Main entry point for the FSKit extension
 @main
 struct ClassicShareFSExtension: UnaryFileSystemExtension {
+    // Use Apple's os.Logger for early startup before swift-log is bootstrapped
+    static let startupLogger = os.Logger(subsystem: "com.classicshare.fs", category: "startup")
+
+    init() {
+        Self.startupLogger.fault("ClassicShareFSExtension: INIT called")
+        // Configure swift-log to output to OSLog BEFORE any Logger is created
+        configureOSLogging(level: .trace)
+        Self.startupLogger.fault("ClassicShareFSExtension: logging configured")
+    }
+
     var fileSystem: some FSUnaryFileSystem & FSUnaryFileSystemOperations {
-        AFPFileSystem()
+        Self.startupLogger.fault("ClassicShareFSExtension: fileSystem property accessed")
+        return AFPFileSystem()
     }
 }
 
@@ -23,7 +35,7 @@ struct ClassicShareFSExtension: UnaryFileSystemExtension {
 
 /// FSKit file system implementation for AFP volumes
 final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unchecked Sendable {
-    private let logger = Logger(subsystem: "com.classicshare.fs", category: "FileSystem")
+    private let logger = Logging.Logger(label: "com.classicshare.fs.filesystem")
 
     override init() {
         super.init()
@@ -34,13 +46,19 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
     /// Probe a resource to check if we can handle it
     func probeResource(resource: FSResource, replyHandler reply: @escaping (FSProbeResult?, Error?) -> Void) {
+        logger.info("probeResource called with resource: \(String(describing: resource))")
+
         guard let urlResource = resource as? FSGenericURLResource else {
+            logger.info("probeResource: not a FSGenericURLResource")
             reply(FSProbeResult.notRecognized, nil)
             return
         }
 
         let url = urlResource.url
+        logger.info("probeResource: URL = \(url.absoluteString)")
+
         guard url.scheme == "csafp" else {
+            logger.info("probeResource: wrong scheme \(url.scheme ?? "nil")")
             reply(FSProbeResult.notRecognized, nil)
             return
         }
@@ -48,6 +66,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         // We recognize AFP URLs
         let containerID = FSContainerIdentifier(uuid: UUID())
         let name = url.host ?? "AFP Volume"
+        logger.info("probeResource: recognized, name = \(name)")
         reply(FSProbeResult.usable(name: name, containerID: containerID), nil)
     }
 
@@ -104,11 +123,19 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         // Check for guest login
         let isGuest = username.isEmpty || username.lowercased() == "guest"
 
-        logger.info("Connecting to \(host):\(port), volume: '\(volumeName)', user: \(isGuest ? "guest" : username)")
+        logger.info("Connecting to \(host):\(port) via XPC, volume: '\(volumeName)', user: \(isGuest ? "guest" : username)")
 
-        // Create and connect AFP client
-        let client = AFPClient(host: host, port: port)
-        try await client.connect()
+        // Create XPC transport - this forwards all network calls to the main app
+        // which has Local Network permission and can connect to any address
+        let transport = XPCTransport(host: host, port: port)
+        let client = AFPClient(transport: transport)
+
+        do {
+            try await client.connect()
+        } catch {
+            logger.error("XPC connection failed: \(error.localizedDescription)")
+            throw AFPFSError.invalidURL("XPC connection failed - is ClassicShare.app running? Error: \(error.localizedDescription)")
+        }
 
         // Authenticate
         if isGuest {
@@ -144,12 +171,23 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let volumeID = FSVolume.Identifier(uuid: UUID())
         let volumeFSName = FSFileName(string: targetVolume)
 
+        // Create connection info for auto-reconnection
+        let connectionInfo = AFPConnectionInfo(
+            host: host,
+            port: port,
+            username: username,
+            password: password,
+            volumeName: targetVolume,
+            isGuest: isGuest
+        )
+
         // Create and return the FSVolume
         let volume = AFPVolume(
             volumeID: volumeID,
             volumeName: volumeFSName,
             client: client,
-            afpVolumeID: afpVolumeID
+            afpVolumeID: afpVolumeID,
+            connectionInfo: connectionInfo
         )
 
         logger.info("Successfully loaded volume '\(targetVolume)'")
