@@ -6,10 +6,6 @@
 import Foundation
 import Logging
 
-#if canImport(os)
-import os.log
-#endif
-
 // MARK: - Debug Network Traffic
 
 private let hexDumpLogger = Logging.Logger(label: "com.classicshare.hexdump")
@@ -18,36 +14,6 @@ private let hexDumpLogger = Logging.Logger(label: "com.classicshare.hexdump")
 public func debugHexDump(_ label: String, _ data: Data) {
     hexDumpLogger.trace("[\(label)] \(data.count) bytes:\n\(data.hexDump(bytesPerLine: 16, maxLines: 50))")
 }
-
-/// Logging subsystems
-public enum LogSubsystem {
-    public static let app = "com.classicshare.app"
-    public static let fs = "com.classicshare.fs"
-    public static let protocol_ = "com.classicshare.protocol"
-}
-
-/// Logging categories
-public enum LogCategory {
-    public static let general = "General"
-    public static let connection = "Connection"
-    public static let authentication = "Authentication"
-    public static let volume = "Volume"
-    public static let file = "File"
-    public static let dsi = "DSI"
-    public static let afp = "AFP"
-}
-
-#if canImport(os)
-/// Create a logger for a specific subsystem and category (macOS only)
-public func makeLogger(subsystem: String = LogSubsystem.fs, category: String) -> os.Logger {
-    return os.Logger(subsystem: subsystem, category: category)
-}
-#else
-/// Create a swift-log Logger (Linux fallback)
-public func makeLogger(subsystem: String = LogSubsystem.fs, category: String) -> Logging.Logger {
-    return Logging.Logger(label: "\(subsystem).\(category)")
-}
-#endif
 
 // MARK: - Data Logging Extension
 
