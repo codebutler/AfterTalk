@@ -31,10 +31,121 @@ enum EtherTalkConstants {
     static let broadcastMac = MacAddress(bytes: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
 }
 
-enum DDPConstants {
-    static let shortHeaderSize = 5
-    static let longHeaderSize = 13
-    static let lengthMask: UInt16 = 0x03FF
+public enum DDPConstants {
+    public static let shortHeaderSize = 5
+    public static let longHeaderSize = 13
+    public static let lengthMask: UInt16 = 0x03FF
+    public static let protocolNBP: UInt8 = 0x02
+}
+
+public enum NBPConstants {
+    public static let lookup: UInt8 = 0x02
+    public static let lookupReply: UInt8 = 0x03
+    public static let nisSocket: UInt8 = 2
+}
+
+public struct NBPTuple: Sendable {
+    public let network: UInt16
+    public let node: UInt8
+    public let socket: UInt8
+    public let object: String
+    public let type: String
+    public let zone: String
+
+    public init(network: UInt16, node: UInt8, socket: UInt8, object: String, type: String, zone: String) {
+        self.network = network
+        self.node = node
+        self.socket = socket
+        self.object = object
+        self.type = type
+        self.zone = zone
+    }
+}
+
+public enum NBPBuilder {
+    public static func lookupPacket(
+        object: String,
+        type: String,
+        zone: String,
+        id: UInt8,
+        address: AppleTalkAddress
+    ) -> Data {
+        var data = Data()
+        // Function (high nibble) = 2 (LkUp), count (low nibble) = 1
+        data.append((NBPConstants.lookup << 4) | 1)
+        data.append(id)
+
+        // Tuple
+        data.append(UInt8((address.network >> 8) & 0xFF))
+        data.append(UInt8(address.network & 0xFF))
+        data.append(address.node)
+        data.append(address.socket)
+        data.append(0) // enumerator
+
+        // Name strings (Pascal-style: length byte followed by characters)
+        let objectBytes = Array(object.utf8)
+        data.append(UInt8(objectBytes.count))
+        data.append(contentsOf: objectBytes)
+
+        let typeBytes = Array(type.utf8)
+        data.append(UInt8(typeBytes.count))
+        data.append(contentsOf: typeBytes)
+
+        let zoneBytes = Array(zone.utf8)
+        data.append(UInt8(zoneBytes.count))
+        data.append(contentsOf: zoneBytes)
+
+        return data
+    }
+}
+
+public enum NBPParser {
+    public static func parseLookupReply(_ data: Data) -> [NBPTuple] {
+        guard data.count >= 2 else { return [] }
+        let function = data[0] >> 4
+        let count = Int(data[0] & 0x0F)
+
+        // Only process lookup replies (function = 3)
+        guard function == NBPConstants.lookupReply else { return [] }
+
+        var tuples: [NBPTuple] = []
+        var offset = 2
+
+        for _ in 0..<count {
+            guard offset + 5 <= data.count else { break }
+
+            let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+            let node = data[offset + 2]
+            let socket = data[offset + 3]
+            offset += 5 // Skip enumerator too
+
+            // Parse name strings
+            guard offset < data.count else { break }
+            let objectLen = Int(data[offset])
+            offset += 1
+            guard offset + objectLen <= data.count else { break }
+            let object = String(decoding: data[offset..<(offset + objectLen)], as: UTF8.self)
+            offset += objectLen
+
+            guard offset < data.count else { break }
+            let typeLen = Int(data[offset])
+            offset += 1
+            guard offset + typeLen <= data.count else { break }
+            let type = String(decoding: data[offset..<(offset + typeLen)], as: UTF8.self)
+            offset += typeLen
+
+            guard offset < data.count else { break }
+            let zoneLen = Int(data[offset])
+            offset += 1
+            guard offset + zoneLen <= data.count else { break }
+            let zone = String(decoding: data[offset..<(offset + zoneLen)], as: UTF8.self)
+            offset += zoneLen
+
+            tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
+        }
+
+        return tuples
+    }
 }
 
 struct DDPDatagram {
