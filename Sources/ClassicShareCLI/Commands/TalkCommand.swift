@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import AppleTalkCore
+import AFPProtocol
 
 // MARK: - Talk Command (AppleTalk operations)
 
@@ -91,8 +92,8 @@ struct TalkCommand: AsyncParsableCommand {
                 address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
             )
 
-            // Track servers: key -> (displayName, lastSeen, markedUnavailable)
-            var servers: [String: (display: String, lastSeen: Date, unavailable: Bool)] = [:]
+            // Use actor for thread-safe server tracking
+            let serverTracker = WatchServerTracker()
             var lastLookup = Date.distantPast
             var lastRedraw = Date.distantPast
             let unavailableTimeout: TimeInterval = 10.0
@@ -125,53 +126,170 @@ struct TalkCommand: AsyncParsableCommand {
                         for tuple in tuples {
                             let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
                             let addr = "\(tuple.network).\(tuple.node).\(tuple.socket)"
-                            let display = "\(tuple.object):\(tuple.type):\(tuple.zone) (\(addr))"
-                            servers[key] = (display: display, lastSeen: Date(), unavailable: false)
+                            let nbpName = "\(tuple.object):\(tuple.type):\(tuple.zone)"
+                            let serverAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+
+                            let isNew = await serverTracker.updateServer(
+                                key: key,
+                                nbpName: nbpName,
+                                atalkAddress: addr
+                            )
+
+                            // Query GetStatus for new servers
+                            if isNew {
+                                Task {
+                                    let tcpAddresses = await self.fetchTCPAddresses(
+                                        serverAddress: serverAddr,
+                                        localNode: localAddress.node,
+                                        interface: interface
+                                    )
+                                    await serverTracker.setTCPAddresses(key: key, addresses: tcpAddresses)
+                                }
+                            }
                         }
                     }
                 }
 
                 // Update display periodically (every 0.5s)
                 if Date().timeIntervalSince(lastRedraw) >= 0.5 {
-                    let now = Date()
-                    var needsRedraw = false
+                    await serverTracker.expireServers(
+                        unavailableTimeout: unavailableTimeout,
+                        removeTimeout: removeTimeout
+                    )
 
-                    // Check for servers that became unavailable or should be removed
-                    for (key, info) in servers {
-                        let elapsed = now.timeIntervalSince(info.lastSeen)
-                        if elapsed >= removeTimeout {
-                            servers.removeValue(forKey: key)
-                            needsRedraw = true
-                        } else if elapsed >= unavailableTimeout && !info.unavailable {
-                            servers[key] = (display: info.display, lastSeen: info.lastSeen, unavailable: true)
-                            needsRedraw = true
-                        }
-                    }
-
-                    // Redraw if needed
-                    if needsRedraw || Date().timeIntervalSince(lastRedraw) >= 1.0 {
+                    // Redraw periodically
+                    if Date().timeIntervalSince(lastRedraw) >= 1.0 {
+                        let servers = await serverTracker.allServers()
                         redrawServerList(servers)
-                        lastRedraw = now
+                        lastRedraw = Date()
                     }
                 }
             }
         }
 
-        private func redrawServerList(_ servers: [String: (display: String, lastSeen: Date, unavailable: Bool)]) {
-            // Move cursor up and clear (we'll track how many lines we printed)
-            // For simplicity, clear screen and redraw from top
-            print("\u{1B}[2J\u{1B}[H", terminator: "") // Clear screen, move to home
+        /// Fetch TCP addresses from a server via AFP GetStatus
+        private func fetchTCPAddresses(
+            serverAddress: AppleTalkAddress,
+            localNode: UInt8,
+            interface: String
+        ) async -> [String] {
+            do {
+                // Create a separate I/O channel for GetStatus
+                let statusIO = LocalAppleTalkService()
+                try await statusIO.open(interface: interface, promiscuous: true)
+                defer { Task { await statusIO.close() } }
+
+                try await statusIO.setLocalAddress(network: serverAddress.network, node: localNode)
+
+                // Create dispatcher and ASP client
+                let sourceSocket: UInt8 = 0x21  // Different socket than NBP
+                let dispatcher = AppleTalkPacketDispatcher(io: statusIO, sourceSocket: sourceSocket)
+                await dispatcher.setLocalNode(localNode)
+                await dispatcher.setServerNode(serverAddress.node)
+                await dispatcher.start()
+                defer { Task { await dispatcher.stop() } }
+
+                let aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverAddress, sourceSocket: sourceSocket)
+                let statusData = try await aspClient.getStatus()
+
+                // Parse server info to extract TCP addresses
+                let info = try AFPServerInfo(data: statusData)
+                return info.networkAddresses.compactMap { addr -> String? in
+                    switch addr {
+                    case .ip(let ip, let port):
+                        if let port, port != 548 {
+                            return "\(ip):\(port)"
+                        }
+                        return ip
+                    case .dns(let name):
+                        return name
+                    case .ipv6, .unknown:
+                        return nil
+                    }
+                }
+            } catch {
+                return []
+            }
+        }
+
+        private func redrawServerList(_ servers: [String: WatchServerInfo]) {
+            // Clear screen and redraw from top
+            print("\u{1B}[2J\u{1B}[H", terminator: "")
             print("Watching for AppleTalk servers... (Ctrl+C to stop)\n")
 
-            let sorted = servers.sorted { $0.value.display < $1.value.display }
+            let sorted = servers.sorted { $0.value.nbpName < $1.value.nbpName }
             for (_, info) in sorted {
-                if info.unavailable {
-                    print("\(info.display) (unavailable)")
-                } else {
-                    print(info.display)
+                var line = "\(info.nbpName) (\(info.atalkAddress))"
+                if !info.tcpAddresses.isEmpty {
+                    line += " " + info.tcpAddresses.joined(separator: " ")
                 }
+                if info.unavailable {
+                    line += " (unavailable)"
+                }
+                print(line)
             }
             fflush(stdout)
+        }
+    }
+
+    /// Server info for watch mode
+    struct WatchServerInfo: Sendable {
+        let nbpName: String
+        let atalkAddress: String
+        var tcpAddresses: [String]
+        var lastSeen: Date
+        var unavailable: Bool
+    }
+
+    /// Actor to track servers in watch mode (thread-safe)
+    actor WatchServerTracker {
+        private var servers: [String: WatchServerInfo] = [:]
+        private var pendingQueries: Set<String> = []
+
+        /// Update a server's info, returns true if this is a new server
+        func updateServer(key: String, nbpName: String, atalkAddress: String) -> Bool {
+            let isNew = servers[key] == nil && !pendingQueries.contains(key)
+            if isNew {
+                pendingQueries.insert(key)
+            }
+            servers[key] = WatchServerInfo(
+                nbpName: nbpName,
+                atalkAddress: atalkAddress,
+                tcpAddresses: servers[key]?.tcpAddresses ?? [],
+                lastSeen: Date(),
+                unavailable: false
+            )
+            return isNew
+        }
+
+        /// Set TCP addresses for a server
+        func setTCPAddresses(key: String, addresses: [String]) {
+            pendingQueries.remove(key)
+            if var server = servers[key] {
+                server.tcpAddresses = addresses
+                servers[key] = server
+            }
+        }
+
+        /// Expire old servers
+        func expireServers(unavailableTimeout: TimeInterval, removeTimeout: TimeInterval) {
+            let now = Date()
+            for (key, info) in servers {
+                let elapsed = now.timeIntervalSince(info.lastSeen)
+                if elapsed >= removeTimeout {
+                    servers.removeValue(forKey: key)
+                    pendingQueries.remove(key)
+                } else if elapsed >= unavailableTimeout && !info.unavailable {
+                    var updated = info
+                    updated.unavailable = true
+                    servers[key] = updated
+                }
+            }
+        }
+
+        /// Get all servers sorted by name
+        func allServers() -> [String: WatchServerInfo] {
+            servers
         }
     }
 
