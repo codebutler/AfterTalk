@@ -57,7 +57,7 @@ public actor AFPClient {
         self.transportKind = .dsi
     }
 
-    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
+    public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
         self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)
         self.transportKind = .appleTalk
     }

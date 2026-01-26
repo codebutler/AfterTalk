@@ -13,12 +13,12 @@ actor AppleTalkTransport: AFPTransport {
     private var isConnected = false
     private var hasSession = false
 
-    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1, ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil) {
+    init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
         self.interface = interface
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
         self.localNode = localNode
-        self.ioFactory = ioFactory ?? { try createXPCHelperClient() }
+        self.ioFactory = ioFactory
     }
 
     func connect() async throws {

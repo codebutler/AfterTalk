@@ -6,8 +6,14 @@
 import SwiftUI
 import AppKit
 
+enum XPCLogTab: String, CaseIterable {
+    case logs = "Logs"
+    case connections = "Connections"
+}
+
 struct XPCLogView: View {
     @ObservedObject var logService: XPCLogService
+    @State private var selectedTab: XPCLogTab = .logs
     @State private var autoScroll = true
     @State private var filterText = ""
     @State private var showDebug = true
@@ -35,8 +41,18 @@ struct XPCLogView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Toolbar
-            HStack(spacing: 8) {
+            // Tab picker header
+            HStack {
+                Picker("", selection: $selectedTab) {
+                    ForEach(XPCLogTab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 180)
+
+                Spacer()
+
                 // Service status indicator
                 HStack(spacing: 4) {
                     Circle()
@@ -52,13 +68,39 @@ struct XPCLogView: View {
                             .foregroundColor(.secondary)
                     }
                 }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(colorScheme == .dark ? Color(white: 0.15) : Color(white: 0.92))
 
-                Spacer()
+            Divider()
 
+            // Content based on selected tab
+            switch selectedTab {
+            case .logs:
+                logsContent
+            case .connections:
+                ConnectionsView(logService: logService)
+            }
+        }
+        .frame(minWidth: 600, minHeight: 300)
+        .onAppear {
+            if !logService.isConnected {
+                logService.connect()
+            }
+        }
+    }
+
+    private var logsContent: some View {
+        VStack(spacing: 0) {
+            // Logs toolbar
+            HStack(spacing: 8) {
                 // Debug toggle
                 Toggle("Debug", isOn: $showDebug)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 11))
+
+                Spacer()
 
                 // Filter field
                 HStack(spacing: 4) {
@@ -118,7 +160,7 @@ struct XPCLogView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(colorScheme == .dark ? Color(white: 0.15) : Color(white: 0.92))
+            .background(colorScheme == .dark ? Color(white: 0.18) : Color(white: 0.95))
 
             Divider()
 
@@ -170,12 +212,6 @@ struct XPCLogView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(colorScheme == .dark ? Color(white: 0.12) : Color(white: 0.95))
-        }
-        .frame(minWidth: 600, minHeight: 300)
-        .onAppear {
-            if !logService.isConnected {
-                logService.connect()
-            }
         }
     }
 }

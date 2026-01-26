@@ -50,7 +50,7 @@ enum XPCTransportError: LocalizedError {
 /// The helper handles the actual network connection (TCP/DSI)
 actor XPCTransport: AFPTransport {
     private var connection: NSXPCConnection?
-    private var proxy: ClassicShareHelperProtocol?
+    private var proxy: ClassicShareTransportProtocol?
 
     private let host: String
     private let port: UInt16
@@ -70,7 +70,7 @@ actor XPCTransport: AFPTransport {
         logger.info("XPCTransport: connect() called for \(self.host):\(self.port)")
 
         // Reuse existing XPC connection if available, otherwise create new one
-        let activeProxy: ClassicShareHelperProtocol
+        let activeProxy: ClassicShareTransportProtocol
         if let existingProxy = proxy {
             logger.info("XPCTransport: Reusing existing XPC connection")
             activeProxy = existingProxy
@@ -79,10 +79,10 @@ actor XPCTransport: AFPTransport {
             // The service is registered with launchd and accessible by FSKit extension
             logger.info("XPCTransport: Creating NSXPCConnection to \(ClassicShareHelperServiceName)")
             let conn = NSXPCConnection(machServiceName: ClassicShareHelperServiceName, options: .privileged)
-            conn.remoteObjectInterface = NSXPCInterface(with: ClassicShareHelperProtocol.self)
+            conn.remoteObjectInterface = NSXPCInterface(with: ClassicShareTransportProtocol.self)
 
             // Set up client interface for callbacks
-            conn.exportedInterface = NSXPCInterface(with: ClassicShareHelperClientProtocol.self)
+            conn.exportedInterface = NSXPCInterface(with: ClassicShareTransportClientProtocol.self)
             conn.exportedObject = XPCClientHandler()
 
             conn.invalidationHandler = { [weak self] in
@@ -101,7 +101,7 @@ actor XPCTransport: AFPTransport {
 
             // Get proxy and verify it's available
             logger.info("XPCTransport: Getting remote proxy...")
-            guard let remoteProxy = conn.remoteObjectProxy as? ClassicShareHelperProtocol else {
+            guard let remoteProxy = conn.remoteObjectProxy as? ClassicShareTransportProtocol else {
                 logger.info("XPCTransport: Failed to get proxy!")
                 throw XPCTransportError.serviceUnavailable
             }
@@ -253,7 +253,7 @@ actor XPCTransport: AFPTransport {
 // MARK: - XPC Client Handler (receives callbacks from helper)
 
 /// Handles callbacks from ClassicShareHelper to the extension
-final class XPCClientHandler: NSObject, ClassicShareHelperClientProtocol {
+final class XPCClientHandler: NSObject, ClassicShareTransportClientProtocol {
     func connectionDidClose(error: String?) {
         // Connection was closed unexpectedly
         // The AFPClient/AFPVolume will handle reconnection

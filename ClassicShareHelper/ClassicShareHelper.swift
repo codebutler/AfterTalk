@@ -1,11 +1,10 @@
 // ClassicShareHelper.swift
 // ClassicShareHelper
 //
-// Unified XPC service that handles both AFP/DSI (TCP) and EtherTalk operations
+// XPC service that handles AFP/DSI (TCP) operations
 // Both the main UI app and FSKit extension connect to this service
 
 import Foundation
-import AppleTalkCore
 import AFPProtocol
 import Shared
 import os.log
@@ -92,6 +91,7 @@ final class LogStore: @unchecked Sendable {
     private var logs: [XPCLogMessage] = []
     private var subscribers: [ObjectIdentifier: NSXPCConnection] = [:]
     private(set) var connectionCount: Int = 0
+    private var activeConnections: [String: ConnectionHandler] = [:]
 
     private init() {}
 
@@ -154,6 +154,46 @@ final class LogStore: @unchecked Sendable {
         logs.removeAll()
         lock.unlock()
     }
+
+    // MARK: - Connection Registry
+
+    /// Register a connection handler for tracking
+    func registerConnection(_ handler: ConnectionHandler, id: String) {
+        lock.lock()
+        activeConnections[id] = handler
+        lock.unlock()
+    }
+
+    /// Unregister a connection handler
+    func unregisterConnection(id: String) {
+        lock.lock()
+        activeConnections.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    /// Get info for all active connections
+    func getActiveConnectionInfos() -> [XPCConnectionInfo] {
+        lock.lock()
+        let handlers = activeConnections.values
+        lock.unlock()
+
+        return handlers.compactMap { $0.getConnectionInfo() }
+    }
+
+    /// Broadcast connection update to all subscribers
+    func broadcastConnectionUpdate() {
+        let infos = getActiveConnectionInfos()
+
+        lock.lock()
+        let currentSubscribers = subscribers
+        lock.unlock()
+
+        for (_, connection) in currentSubscribers {
+            if let client = connection.remoteObjectProxy as? ClassicShareHelperClientProtocol {
+                client.didReceiveConnectionUpdate?(infos)
+            }
+        }
+    }
 }
 
 // MARK: - XPC Listener Delegate
@@ -182,6 +222,13 @@ final class ClassicShareHelper: NSObject, NSXPCListenerDelegate {
             argumentIndex: 0,
             ofReply: true
         )
+        // Register XPCConnectionInfo for getActiveConnections return value
+        interface.setClasses(
+            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperProtocol.getActiveConnections(reply:)),
+            argumentIndex: 0,
+            ofReply: true
+        )
         newConnection.exportedInterface = interface
         newConnection.exportedObject = handler
 
@@ -190,6 +237,12 @@ final class ClassicShareHelper: NSObject, NSXPCListenerDelegate {
         clientInterface.setClasses(
             NSSet(array: [XPCLogMessage.self]) as! Set<AnyHashable>,
             for: #selector(ClassicShareHelperClientProtocol.didReceiveLogMessage(_:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        clientInterface.setClasses(
+            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperClientProtocol.didReceiveConnectionUpdate(_:)),
             argumentIndex: 0,
             ofReply: false
         )
@@ -216,8 +269,8 @@ final class ClassicShareHelper: NSObject, NSXPCListenerDelegate {
 // MARK: - Per-Connection Handler
 
 /// Handles XPC requests for a single connection
-/// Each XPC client gets its own instance with separate TCP and EtherTalk state
-final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPCProtocol, @unchecked Sendable {
+/// Each XPC client gets its own instance with separate TCP state
+final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked Sendable {
     private let logger = Logger(label: "com.retromount.app.helper.handler")
 
     /// Reference to the XPC connection for callbacks
@@ -226,20 +279,36 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPC
     /// Unique connection ID for logging
     var connectionID: String = "unknown"
 
+    // MARK: - Connection Tracking
+
+    /// Transport type: "tcp"
+    private var transportType: String = ""
+
+    /// Server address (host:port)
+    private var serverAddress: String = ""
+
+    /// When the connection was established
+    private var connectedAt: Date?
+
+    /// Whether a session is open (DSI OpenSession or ASP session)
+    private var isSessionOpen: Bool = false
+
+    /// Authenticated username (set via setConnectionInfo from FSKit extension)
+    private var username: String = ""
+
     // MARK: - DSI State
 
     /// DSI session for AFP over TCP communication
     private var dsiSession: DSISession?
 
-    // MARK: - EtherTalk State
-
-    /// AppleTalk service for EtherTalk communication
-    private var appleTalkService: LocalAppleTalkService?
-
     // MARK: - Connection Lifecycle
 
     func handleConnectionInvalidated() {
         logger.info("XPC connection invalidated")
+
+        // Unregister from connection tracking
+        LogStore.shared.unregisterConnection(id: connectionID)
+        LogStore.shared.broadcastConnectionUpdate()
 
         // Disconnect DSI session
         Task {
@@ -247,11 +316,12 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPC
             dsiSession = nil
         }
 
-        // Close AppleTalk
-        Task { @MainActor in
-            await appleTalkService?.close()
-            appleTalkService = nil
-        }
+        // Reset connection tracking state
+        transportType = ""
+        serverAddress = ""
+        connectedAt = nil
+        isSessionOpen = false
+        username = ""
     }
 
     // MARK: - AFP over TCP (DSI) - ClassicShareHelperProtocol
@@ -265,6 +335,15 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPC
                 let session = DSISession(host: host, port: port)
                 try await session.connect()
                 self.dsiSession = session
+
+                // Track connection info
+                self.transportType = "tcp"
+                self.serverAddress = "\(host):\(port)"
+                self.connectedAt = Date()
+                self.isSessionOpen = false
+                LogStore.shared.registerConnection(self, id: self.connectionID)
+                LogStore.shared.broadcastConnectionUpdate()
+
                 sendableReply(true, nil)
             } catch {
                 sendableReply(false, error.localizedDescription)
@@ -312,6 +391,8 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPC
             }
             do {
                 try await session.openSession()
+                self.isSessionOpen = true
+                LogStore.shared.broadcastConnectionUpdate()
                 sendableReply(true, nil)
             } catch {
                 sendableReply(false, error.localizedDescription)
@@ -358,84 +439,6 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPC
         }
     }
 
-    // MARK: - EtherTalk (AppleTalk over Ethernet)
-
-    nonisolated func openEtherTalk(interface: String, promiscuous: Bool, reply: @escaping (Bool, String?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
-        Task { @MainActor in
-            do {
-                let service = LocalAppleTalkService()
-                try await service.open(interface: interface, promiscuous: promiscuous)
-                self.appleTalkService = service
-                sendableReply(true, nil)
-            } catch {
-                sendableReply(false, String(describing: error))
-            }
-        }
-    }
-
-    nonisolated func closeEtherTalk(reply: @escaping () -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable () -> Void).self)
-        Task { @MainActor in
-            await self.appleTalkService?.close()
-            self.appleTalkService = nil
-            sendableReply()
-        }
-    }
-
-    nonisolated func setLocalAddress(network: UInt16, node: UInt8, reply: @escaping (Bool, String?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
-        Task { @MainActor in
-            do {
-                try await self.appleTalkService?.setLocalAddress(network: network, node: node)
-                sendableReply(true, nil)
-            } catch {
-                sendableReply(false, String(describing: error))
-            }
-        }
-    }
-
-    nonisolated func sendDDP(
-        destinationNet: UInt16,
-        destinationNode: UInt8,
-        destinationSocket: UInt8,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data,
-        reply: @escaping (Bool, String?) -> Void
-    ) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (Bool, String?) -> Void).self)
-        Task { @MainActor in
-            guard let service = self.appleTalkService else {
-                sendableReply(false, "AppleTalk service not available")
-                return
-            }
-            do {
-                let destination = AppleTalkAddress(network: destinationNet, node: destinationNode, socket: destinationSocket)
-                try await service.sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
-                sendableReply(true, nil)
-            } catch {
-                sendableReply(false, String(describing: error))
-            }
-        }
-    }
-
-    nonisolated func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void) {
-        let sendableReply = unsafeBitCast(reply, to: (@Sendable (AppleTalkDatagram?, String?) -> Void).self)
-        Task { @MainActor in
-            guard let service = self.appleTalkService else {
-                sendableReply(nil, "AppleTalk service not available")
-                return
-            }
-            do {
-                let datagram = try await service.readDDP()
-                sendableReply(datagram, nil)
-            } catch {
-                sendableReply(nil, String(describing: error))
-            }
-        }
-    }
-
     // MARK: - Logging
 
     nonisolated func sendLog(level: String, category: String, message: String) {
@@ -464,5 +467,30 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, AFPProxyXPC
 
     nonisolated func getConnectionCount(reply: @escaping (Int) -> Void) {
         reply(LogStore.shared.connectionCount)
+    }
+
+    nonisolated func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void) {
+        reply(LogStore.shared.getActiveConnectionInfos())
+    }
+
+    nonisolated func setConnectionInfo(username: String, reply: @escaping () -> Void) {
+        self.username = username
+        LogStore.shared.broadcastConnectionUpdate()
+        reply()
+    }
+
+    /// Get connection info for this handler
+    func getConnectionInfo() -> XPCConnectionInfo? {
+        guard let connectedAt = connectedAt, !transportType.isEmpty else {
+            return nil
+        }
+        return XPCConnectionInfo(
+            connectionID: connectionID,
+            transportType: transportType,
+            serverAddress: serverAddress,
+            username: username,
+            connectedAt: connectedAt,
+            isSessionOpen: isSessionOpen
+        )
     }
 }

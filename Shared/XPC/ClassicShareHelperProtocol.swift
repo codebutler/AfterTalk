@@ -1,18 +1,19 @@
 // ClassicShareHelperProtocol.swift
 // ClassicShare
 //
-// XPC protocol for the unified ClassicShareHelper service
-// Handles both AFP/DSI (TCP) and EtherTalk (AppleTalk) network operations
+// XPC protocols for the ClassicShareHelper service
+// Split into Transport (FSKit extension) and Monitor (GUI app) protocols
 
 import Foundation
-import AppleTalkCore
 
-/// Service name for the unified ClassicShareHelper XPC service
+/// Service name for the ClassicShareHelper XPC service
 public let ClassicShareHelperServiceName = "com.retromount.app.helper"
 
-/// Unified XPC protocol for ClassicShareHelper
-/// Combines AFP/DSI operations and EtherTalk operations into a single service
-@objc public protocol ClassicShareHelperProtocol {
+// MARK: - Transport Protocol (FSKit Extension)
+
+/// XPC protocol for AFP transport operations
+/// Used by FSKit extension to communicate with AFP servers via the helper daemon
+@objc public protocol ClassicShareTransportProtocol {
     // MARK: - AFP over TCP (DSI)
 
     /// Connect to an AFP server via TCP
@@ -47,48 +48,13 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
     ///   - reply: Callback with response payload or error message
     func sendAFPWrite(_ commandData: Data, writeData: Data, reply: @escaping (Data?, String?) -> Void)
 
-    // MARK: - EtherTalk (AppleTalk over Ethernet)
+    // MARK: - Connection Tracking
 
-    /// Open an EtherTalk interface for AppleTalk communication
+    /// Set connection info (called by FSKit extension after login to report username)
     /// - Parameters:
-    ///   - interface: Network interface name (e.g., "vmenet0", "en0")
-    ///   - promiscuous: Whether to enable promiscuous mode
-    ///   - reply: Callback with success flag and optional error message
-    func openEtherTalk(interface: String, promiscuous: Bool, reply: @escaping (Bool, String?) -> Void)
-
-    /// Close the EtherTalk interface
-    /// - Parameter reply: Callback when close is complete
-    func closeEtherTalk(reply: @escaping () -> Void)
-
-    /// Set the local AppleTalk address for outgoing packets
-    /// - Parameters:
-    ///   - network: AppleTalk network number
-    ///   - node: AppleTalk node number
-    ///   - reply: Callback with success flag and optional error message
-    func setLocalAddress(network: UInt16, node: UInt8, reply: @escaping (Bool, String?) -> Void)
-
-    /// Send a DDP datagram
-    /// - Parameters:
-    ///   - destinationNet: Destination network number
-    ///   - destinationNode: Destination node number
-    ///   - destinationSocket: Destination socket number
-    ///   - sourceSocket: Source socket number
-    ///   - protocolType: DDP protocol type
-    ///   - payload: DDP payload data
-    ///   - reply: Callback with success flag and optional error message
-    func sendDDP(
-        destinationNet: UInt16,
-        destinationNode: UInt8,
-        destinationSocket: UInt8,
-        sourceSocket: UInt8,
-        protocolType: UInt8,
-        payload: Data,
-        reply: @escaping (Bool, String?) -> Void
-    )
-
-    /// Read a DDP datagram (blocks until one is available or times out)
-    /// - Parameter reply: Callback with the datagram or error message
-    func readDDP(reply: @escaping (AppleTalkDatagram?, String?) -> Void)
+    ///   - username: The authenticated username
+    ///   - reply: Callback when info is updated
+    func setConnectionInfo(username: String, reply: @escaping () -> Void)
 
     // MARK: - Logging
 
@@ -98,32 +64,61 @@ public let ClassicShareHelperServiceName = "com.retromount.app.helper"
     ///   - category: Log category (e.g., "XPCTransport", "AFPClient")
     ///   - message: The log message
     func sendLog(level: String, category: String, message: String)
+}
 
-    // MARK: - Monitoring
+// MARK: - Monitor Protocol (GUI App)
+
+/// XPC protocol for monitoring helper operations
+/// Used by GUI app to display logs and track active connections
+@objc public protocol ClassicShareMonitorProtocol {
+    // MARK: - Log Subscription
 
     /// Subscribe to receive log messages from the helper
     /// Returns all existing log entries, then sends new ones via didReceiveLogMessage callback
-    /// The client must implement ClassicShareHelperClientProtocol to receive new logs
+    /// The client must implement ClassicShareMonitorClientProtocol to receive new logs
     /// - Parameter reply: Callback with existing log entries array
     func subscribeToLogs(reply: @escaping ([XPCLogMessage]) -> Void)
 
     /// Unsubscribe from log messages
     func unsubscribeFromLogs(reply: @escaping () -> Void)
 
+    // MARK: - Connection Monitoring
+
     /// Get current connection count (for status display)
     /// - Parameter reply: Callback with number of active connections
     func getConnectionCount(reply: @escaping (Int) -> Void)
+
+    /// Get details of all active connections
+    /// - Parameter reply: Callback with array of connection info objects
+    func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void)
 }
 
-/// XPC protocol for callbacks from helper to clients (inbound: helper → client)
-/// Clients implement this to receive async events
-@objc public protocol ClassicShareHelperClientProtocol {
+// MARK: - Client Callback Protocols
+
+/// XPC protocol for callbacks from helper to transport clients (FSKit extension)
+@objc public protocol ClassicShareTransportClientProtocol {
     /// Called when the TCP connection is lost unexpectedly
     func connectionDidClose(error: String?)
 
     /// Called when unsolicited data is received (e.g., attention packets)
     func didReceiveData(_ data: Data)
+}
 
+/// XPC protocol for callbacks from helper to monitor clients (GUI app)
+@objc public protocol ClassicShareMonitorClientProtocol {
     /// Called when a log message is generated (for monitoring clients)
     @objc optional func didReceiveLogMessage(_ message: XPCLogMessage)
+
+    /// Called when active connections change (connect, disconnect, auth)
+    @objc optional func didReceiveConnectionUpdate(_ connections: [XPCConnectionInfo])
 }
+
+// MARK: - Legacy Compatibility
+
+/// Combined protocol for helpers that support both transport and monitor operations
+/// This is used by the helper implementation to conform to all required methods
+@objc public protocol ClassicShareHelperProtocol: ClassicShareTransportProtocol, ClassicShareMonitorProtocol {}
+
+/// Combined client protocol for helpers that need both callback types
+/// This is used by the helper to set up the remote object interface
+@objc public protocol ClassicShareHelperClientProtocol: ClassicShareTransportClientProtocol, ClassicShareMonitorClientProtocol {}

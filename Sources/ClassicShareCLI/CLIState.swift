@@ -41,7 +41,7 @@ final class CLIState: @unchecked Sendable {
     }
 
     init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8, readOnly: Bool = false) {
-        self._client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode)
+        self._client = AFPClient(appleTalkInterface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: { LocalAppleTalkService() })
         self.readOnly = readOnly
     }
 

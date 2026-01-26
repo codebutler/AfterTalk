@@ -110,32 +110,32 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
         let connection = NSXPCConnection(machServiceName: ClassicShareHelperServiceName)
 
         // Set up the helper protocol interface
-        let interface = NSXPCInterface(with: ClassicShareHelperProtocol.self)
+        let interface = NSXPCInterface(with: ClassicShareMonitorProtocol.self)
         interface.setClasses(
             NSSet(array: [NSArray.self, XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(ClassicShareHelperProtocol.subscribeToLogs(reply:)),
+            for: #selector(ClassicShareMonitorProtocol.subscribeToLogs(reply:)),
             argumentIndex: 0,
             ofReply: true
         )
         interface.setClasses(
             NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(ClassicShareHelperProtocol.getActiveConnections(reply:)),
+            for: #selector(ClassicShareMonitorProtocol.getActiveConnections(reply:)),
             argumentIndex: 0,
             ofReply: true
         )
         connection.remoteObjectInterface = interface
 
         // Set up the client protocol for callbacks
-        let clientInterface = NSXPCInterface(with: ClassicShareHelperClientProtocol.self)
+        let clientInterface = NSXPCInterface(with: ClassicShareMonitorClientProtocol.self)
         clientInterface.setClasses(
             NSSet(array: [XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(ClassicShareHelperClientProtocol.didReceiveLogMessage(_:)),
+            for: #selector(ClassicShareMonitorClientProtocol.didReceiveLogMessage(_:)),
             argumentIndex: 0,
             ofReply: false
         )
         clientInterface.setClasses(
             NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(ClassicShareHelperClientProtocol.didReceiveConnectionUpdate(_:)),
+            for: #selector(ClassicShareMonitorClientProtocol.didReceiveConnectionUpdate(_:)),
             argumentIndex: 0,
             ofReply: false
         )
@@ -159,7 +159,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 
     func stop() {
-        if isSubscribed, let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareHelperProtocol {
+        if isSubscribed, let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareMonitorProtocol {
             proxy.unsubscribeFromLogs { }
         }
         xpcConnection?.invalidate()
@@ -168,7 +168,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 
     func refreshConnectionCount() {
-        guard let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareHelperProtocol else {
+        guard let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareMonitorProtocol else {
             return
         }
 
@@ -182,7 +182,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 
     func refreshActiveConnections() {
-        guard let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareHelperProtocol else {
+        guard let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareMonitorProtocol else {
             return
         }
 
@@ -217,7 +217,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
             DispatchQueue.main.async {
                 callback?(errorDesc)
             }
-        } as? ClassicShareHelperProtocol
+        } as? ClassicShareMonitorProtocol
 
         proxy?.subscribeToLogs { [weak self] existingLogs in
             logger.info("XPCLogConnection: Got \(existingLogs.count) existing logs")
@@ -261,17 +261,9 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 }
 
-// MARK: - ClassicShareHelperClientProtocol
+// MARK: - ClassicShareMonitorClientProtocol
 
-extension XPCLogConnection: ClassicShareHelperClientProtocol {
-    func connectionDidClose(error: String?) {
-        // Not used for monitoring connection
-    }
-
-    func didReceiveData(_ data: Data) {
-        // Not used for monitoring connection
-    }
-
+extension XPCLogConnection: ClassicShareMonitorClientProtocol {
     func didReceiveLogMessage(_ message: XPCLogMessage) {
         let entry = Self.convertMessage(message)
         let callback = onLogEntry
