@@ -6,7 +6,6 @@
 
 import Foundation
 @preconcurrency import FSKit
-import os.log  // For startupLogger (before swift-log is bootstrapped)
 import Logging
 import AFPProtocol
 
@@ -15,18 +14,15 @@ import AFPProtocol
 /// Main entry point for the FSKit extension
 @main
 struct ClassicShareFSExtension: UnaryFileSystemExtension {
-    // Use Apple's os.Logger for early startup before swift-log is bootstrapped
-    static let startupLogger = os.Logger(subsystem: "com.classicshare.fs", category: "startup")
-
     init() {
-        Self.startupLogger.fault("ClassicShareFSExtension: INIT called")
+        earlyLog("ClassicShareFSExtension: INIT called")
         // Configure swift-log to output to OSLog BEFORE any Logger is created
         configureOSLogging(level: .trace)
-        Self.startupLogger.fault("ClassicShareFSExtension: logging configured")
+        earlyLog("ClassicShareFSExtension: logging configured")
     }
 
     var fileSystem: some FSUnaryFileSystem & FSUnaryFileSystemOperations {
-        Self.startupLogger.fault("ClassicShareFSExtension: fileSystem property accessed")
+        earlyLog("ClassicShareFSExtension: fileSystem property accessed")
         return AFPFileSystem()
     }
 }
@@ -140,8 +136,12 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         // Authenticate
         if isGuest {
             try await client.loginGuest()
+            // Report guest login for connection tracking
+            await transport.setConnectionInfo(username: "guest")
         } else {
             try await client.login(username: username, password: password)
+            // Report authenticated user for connection tracking
+            await transport.setConnectionInfo(username: username)
         }
 
         // Get available volumes

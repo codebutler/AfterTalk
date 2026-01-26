@@ -7,7 +7,6 @@
 import Foundation
 import AFPProtocol
 import Shared
-import os.log
 import Logging
 
 private let logger = Logger(label: "com.classicshare.fs.XPCTransport")
@@ -97,6 +96,9 @@ actor XPCTransport: AFPTransport {
             conn.resume()
             self.connection = conn
 
+            // Enable log forwarding to main app's XPCLogView
+            OSLogHandler.xpcConnection = conn
+
             // Get proxy and verify it's available
             logger.info("XPCTransport: Getting remote proxy...")
             guard let remoteProxy = conn.remoteObjectProxy as? ClassicShareHelperProtocol else {
@@ -144,6 +146,17 @@ actor XPCTransport: AFPTransport {
         connection?.invalidate()
         connection = nil
         self.proxy = nil
+    }
+
+    /// Report authenticated username to the helper for connection tracking
+    func setConnectionInfo(username: String) async {
+        guard let proxy = proxy else { return }
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            proxy.setConnectionInfo(username: username) {
+                continuation.resume()
+            }
+        }
     }
 
     func getServerStatus() async throws -> Data {
@@ -233,6 +246,7 @@ actor XPCTransport: AFPTransport {
     private func handleConnectionInvalidated() {
         connection = nil
         proxy = nil
+        OSLogHandler.xpcConnection = nil
     }
 }
 

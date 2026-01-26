@@ -6,9 +6,9 @@
 import Foundation
 import Shared
 import Combine
-import os.log
+import Logging
 
-private let logger = Logger(subsystem: "com.retromount.app", category: "XPCLogService")
+private let logger = Logger(label: "com.retromount.app.XPCLogService")
 
 /// Observable service that connects to ClassicShareHelper and receives log entries
 @MainActor
@@ -23,6 +23,9 @@ final class XPCLogService: ObservableObject {
 
     /// Number of active connections in the helper
     @Published var connectionCount = 0
+
+    /// Active AFP connections
+    @Published private(set) var activeConnections: [AFPConnectionEntry] = []
 
     /// Error message if connection failed
     @Published private(set) var errorMessage: String?
@@ -53,6 +56,9 @@ final class XPCLogService: ObservableObject {
         conn.onConnectionCount = { [weak self] count in
             self?.connectionCount = count
         }
+        conn.onActiveConnections = { [weak self] connections in
+            self?.activeConnections = connections
+        }
 
         connection = conn
         isConnected = true
@@ -77,6 +83,11 @@ final class XPCLogService: ObservableObject {
     func refreshConnectionCount() {
         connection?.refreshConnectionCount()
     }
+
+    /// Refresh active connections list
+    func refreshConnections() {
+        connection?.refreshActiveConnections()
+    }
 }
 
 // MARK: - XPC Connection (non-isolated)
@@ -92,6 +103,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     nonisolated(unsafe) var onDisconnect: (() -> Void)?
     nonisolated(unsafe) var onSubscribed: (([XPCLogEntry]) -> Void)?
     nonisolated(unsafe) var onConnectionCount: ((Int) -> Void)?
+    nonisolated(unsafe) var onActiveConnections: (([AFPConnectionEntry]) -> Void)?
 
     func start() {
         logger.info("XPCLogConnection: Starting connection to \(ClassicShareHelperServiceName)")
@@ -105,6 +117,12 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
             argumentIndex: 0,
             ofReply: true
         )
+        interface.setClasses(
+            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperProtocol.getActiveConnections(reply:)),
+            argumentIndex: 0,
+            ofReply: true
+        )
         connection.remoteObjectInterface = interface
 
         // Set up the client protocol for callbacks
@@ -112,6 +130,12 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
         clientInterface.setClasses(
             NSSet(array: [XPCLogMessage.self]) as! Set<AnyHashable>,
             for: #selector(ClassicShareHelperClientProtocol.didReceiveLogMessage(_:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        clientInterface.setClasses(
+            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
+            for: #selector(ClassicShareHelperClientProtocol.didReceiveConnectionUpdate(_:)),
             argumentIndex: 0,
             ofReply: false
         )
@@ -153,6 +177,31 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
             let callback = self.onConnectionCount
             DispatchQueue.main.async {
                 callback?(count)
+            }
+        }
+    }
+
+    func refreshActiveConnections() {
+        guard let proxy = xpcConnection?.remoteObjectProxy as? ClassicShareHelperProtocol else {
+            return
+        }
+
+        proxy.getActiveConnections { [weak self] connections in
+            guard let self = self else { return }
+            // Convert XPCConnectionInfo to AFPConnectionEntry on current queue
+            let entries = connections.map { info in
+                AFPConnectionEntry(
+                    id: info.connectionID,
+                    transportType: info.transportType,
+                    serverAddress: info.serverAddress,
+                    username: info.username,
+                    connectedAt: info.connectedAt,
+                    isSessionOpen: info.isSessionOpen
+                )
+            }
+            let callback = self.onActiveConnections
+            DispatchQueue.main.async {
+                callback?(entries)
             }
         }
     }
@@ -228,6 +277,23 @@ extension XPCLogConnection: ClassicShareHelperClientProtocol {
         let callback = onLogEntry
         DispatchQueue.main.async {
             callback?(entry)
+        }
+    }
+
+    func didReceiveConnectionUpdate(_ connections: [XPCConnectionInfo]) {
+        let entries = connections.map { info in
+            AFPConnectionEntry(
+                id: info.connectionID,
+                transportType: info.transportType,
+                serverAddress: info.serverAddress,
+                username: info.username,
+                connectedAt: info.connectedAt,
+                isSessionOpen: info.isSessionOpen
+            )
+        }
+        let callback = onActiveConnections
+        DispatchQueue.main.async {
+            callback?(entries)
         }
     }
 }

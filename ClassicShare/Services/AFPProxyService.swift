@@ -7,14 +7,14 @@
 
 import Foundation
 import Network
-import os.log
+import Logging
 
 /// Service that proxies AFP connections to remote servers
 /// FSKit extensions have sandbox restrictions that prevent direct connections
 /// to local networks. This proxy runs in the main app which has Local Network permission.
 @MainActor
 class AFPProxyService: ObservableObject {
-    private let logger = Logger(subsystem: "com.classicshare.app", category: "proxy")
+    private let logger = Logger(label: "com.classicshare.app.proxy")
 
     /// App group identifier for Unix socket path
     static let appGroupID = "ZJ9GEQ36AH.com.classicshare"
@@ -251,7 +251,7 @@ class AFPProxyService: ObservableObject {
     }
 
     private func handleNewConnection(_ incomingConnection: NWConnection, source: String) {
-        logger.fault("Proxy: New \(source) connection from \(String(describing: incomingConnection.endpoint)), total connections: \(self.connections.count + 1)")
+        logger.critical("Proxy: New \(source) connection from \(String(describing: incomingConnection.endpoint)), total connections: \(self.connections.count + 1)")
 
         let proxyConnection = ProxyConnection(
             incoming: incomingConnection,
@@ -277,7 +277,7 @@ class AFPProxyService: ObservableObject {
 
 /// Handles a single proxied connection
 private final class ProxyConnection: @unchecked Sendable {
-    private let logger = Logger(subsystem: "com.classicshare.app", category: "proxy-conn")
+    private let logger = Logger(label: "com.classicshare.app.proxy-conn")
 
     private let incoming: NWConnection
     private var outgoing: NWConnection?
@@ -321,15 +321,15 @@ private final class ProxyConnection: @unchecked Sendable {
     private func handleOutgoingState(_ state: NWConnection.State) {
         switch state {
         case .ready:
-            logger.fault("Proxy: Connected to remote server \(self.remoteHost):\(self.remotePort)")
+            logger.critical("Proxy: Connected to remote server \(self.remoteHost):\(self.remotePort)")
             // Start forwarding data in both directions
             forwardData(from: incoming, to: outgoing!, isClientToServer: true)
             forwardData(from: outgoing!, to: incoming, isClientToServer: false)
         case .failed(let error):
-            logger.fault("Proxy: Outgoing connection to \(self.remoteHost):\(self.remotePort) failed: \(String(describing: error))")
+            logger.critical("Proxy: Outgoing connection to \(self.remoteHost):\(self.remotePort) failed: \(String(describing: error))")
             close()
         case .cancelled:
-            logger.fault("Proxy: Outgoing connection cancelled")
+            logger.critical("Proxy: Outgoing connection cancelled")
             close()
         default:
             break
@@ -339,12 +339,12 @@ private final class ProxyConnection: @unchecked Sendable {
     private func handleIncomingState(_ state: NWConnection.State) {
         switch state {
         case .ready:
-            logger.fault("Proxy: Incoming connection ready")
+            logger.critical("Proxy: Incoming connection ready")
         case .failed(let error):
-            logger.fault("Proxy: Incoming connection failed: \(String(describing: error))")
+            logger.critical("Proxy: Incoming connection failed: \(String(describing: error))")
             close()
         case .cancelled:
-            logger.fault("Proxy: Incoming connection cancelled")
+            logger.critical("Proxy: Incoming connection cancelled")
             close()
         default:
             break
@@ -355,16 +355,16 @@ private final class ProxyConnection: @unchecked Sendable {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             if let data = data, !data.isEmpty {
                 if isClientToServer {
-                    self?.logger.fault("Proxy: client->server forwarding \(data.count) bytes")
+                    self?.logger.critical("Proxy: client->server forwarding \(data.count) bytes")
                 } else {
-                    self?.logger.fault("Proxy: server->client forwarding \(data.count) bytes")
+                    self?.logger.critical("Proxy: server->client forwarding \(data.count) bytes")
                 }
                 dest.send(content: data, completion: .contentProcessed { sendError in
                     if let sendError = sendError {
                         if isClientToServer {
-                            self?.logger.fault("Proxy: client->server send error: \(String(describing: sendError))")
+                            self?.logger.critical("Proxy: client->server send error: \(String(describing: sendError))")
                         } else {
-                            self?.logger.fault("Proxy: server->client send error: \(String(describing: sendError))")
+                            self?.logger.critical("Proxy: server->client send error: \(String(describing: sendError))")
                         }
                         self?.close()
                     } else {
@@ -374,16 +374,16 @@ private final class ProxyConnection: @unchecked Sendable {
                 })
             } else if isComplete {
                 if isClientToServer {
-                    self?.logger.fault("Proxy: client->server EOF (FSKit extension closed connection)")
+                    self?.logger.critical("Proxy: client->server EOF (FSKit extension closed connection)")
                 } else {
-                    self?.logger.fault("Proxy: server->client EOF (AFP server closed connection)")
+                    self?.logger.critical("Proxy: server->client EOF (AFP server closed connection)")
                 }
                 self?.close()
             } else if let error = error {
                 if isClientToServer {
-                    self?.logger.fault("Proxy: client->server receive error: \(String(describing: error))")
+                    self?.logger.critical("Proxy: client->server receive error: \(String(describing: error))")
                 } else {
-                    self?.logger.fault("Proxy: server->client receive error: \(String(describing: error))")
+                    self?.logger.critical("Proxy: server->client receive error: \(String(describing: error))")
                 }
                 self?.close()
             }

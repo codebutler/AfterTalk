@@ -6,12 +6,12 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
-import os.log
+import Logging
 
 /// Service that discovers AppleTalk servers on the network using NBP
 @MainActor
 class AppleTalkDiscoveryService: ObservableObject {
-    private let logger = Logger(subsystem: "com.classicshare.app", category: "discovery")
+    private let logger = Logger(label: "com.classicshare.app.discovery")
 
     // MARK: - Published State
 
