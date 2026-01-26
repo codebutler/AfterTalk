@@ -113,7 +113,9 @@ struct PlatinumWindow<Content: View, Toolbar: View>: View {
     let title: String
     let content: Content
     let toolbar: Toolbar?
+    // Default to active - borderless windows have focus detection issues
     @State private var isWindowActive = true
+    @State private var windowRef: NSWindow?
 
     init(title: String, @ViewBuilder content: () -> Content) where Toolbar == EmptyView {
         self.title = title
@@ -132,46 +134,87 @@ struct PlatinumWindow<Content: View, Toolbar: View>: View {
             // Custom title bar
             PlatinumTitleBar(title: title, isActive: isWindowActive)
 
+            // Groove below title bar (dark line then light line)
+            PlatinumGroove()
+
             // Optional toolbar
             if let toolbar = toolbar {
                 PlatinumToolbarContainer {
                     toolbar
                 }
+                PlatinumGroove()  // Groove below toolbar too
             }
 
-            // Content area
+            // Content area (individual elements handle their own inset borders)
             content
                 .background(PlatinumColors.windowBackground)
         }
+        // Classic Mac OS 3D window frame (2px bevel: black + highlight/shadow)
+        .padding(2)
+        .background(
+            PlatinumWindowFrame(isActive: isWindowActive)
+        )
         .background(WindowAccessor { window in
+            windowRef = window
             configureWindow(window)
         })
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            if let window = notification.object as? NSWindow,
-               window == NSApp.keyWindow {
-                isWindowActive = true
-            }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            isWindowActive = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             isWindowActive = false
         }
     }
 
     private func configureWindow(_ window: NSWindow) {
-        // Hide the standard title bar buttons
-        window.standardWindowButton(.closeButton)?.isHidden = true
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isHidden = true
-
-        // Make title bar transparent so our custom one shows
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        // Remove the title bar entirely - we provide our own
+        // Keep resizable, closable, miniaturizable for standard window behaviors
+        window.styleMask = [.borderless, .resizable, .closable, .miniaturizable]
 
         // Set the window background
         window.backgroundColor = NSColor(PlatinumColors.windowBackground)
 
-        // Keep standard window behaviors
-        window.isMovableByWindowBackground = false  // We handle this ourselves
+        // Disable global background dragging - only title bar should drag
+        window.isMovableByWindowBackground = false
+    }
+}
+
+// MARK: - Platinum Window Frame
+
+/// Classic Mac OS 3D beveled window frame - simple bevel like the real thing
+struct PlatinumWindowFrame: View {
+    let isActive: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size)
+
+            // Colors for active vs inactive
+            let black = Color.black
+            let white = isActive ? Color.white : Color(white: 0.95)
+            let lightGray = Color(white: 0.87)  // Background fill
+            let darkGray = isActive ? Color(white: 0.53) : Color(white: 0.70)
+
+            // Fill background
+            context.fill(Path(rect), with: .color(lightGray))
+
+            // Outer black border
+            context.stroke(Path(rect.insetBy(dx: 0.5, dy: 0.5)), with: .color(black), lineWidth: 1)
+
+            // White highlight on top/left (inside black border)
+            var highlight = Path()
+            highlight.move(to: CGPoint(x: 1, y: size.height - 1))
+            highlight.addLine(to: CGPoint(x: 1, y: 1))
+            highlight.addLine(to: CGPoint(x: size.width - 1, y: 1))
+            context.stroke(highlight, with: .color(white), lineWidth: 1)
+
+            // Dark shadow on bottom/right (inside black border)
+            var shadow = Path()
+            shadow.move(to: CGPoint(x: 1, y: size.height - 1))
+            shadow.addLine(to: CGPoint(x: size.width - 1, y: size.height - 1))
+            shadow.addLine(to: CGPoint(x: size.width - 1, y: 1))
+            context.stroke(shadow, with: .color(darkGray), lineWidth: 1)
+        }
     }
 }
 
@@ -277,49 +320,104 @@ struct PlatinumTitleBar: View {
 
     var body: some View {
         ZStack {
-            // Gradient background (authentic Platinum - NOT pinstripes)
-            LinearGradient(
-                colors: isActive ? [
-                    PlatinumColors.titleBarTop,
-                    PlatinumColors.titleBarMiddle,
-                    PlatinumColors.titleBarBottom
-                ] : [
-                    PlatinumColors.inactiveTitleBarTop,
-                    PlatinumColors.inactiveTitleBarMiddle,
-                    PlatinumColors.inactiveTitleBarBottom
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            // Pinstripe background (authentic Platinum)
+            // Force active appearance for now - focus detection has issues
+            PlatinumPinstripes(isActive: true)
 
             HStack(spacing: 0) {
                 // Close box on the left
-                PlatinumCloseBox(isActive: isActive)
-                    .padding(.leading, PlatinumMetrics.boxInset)
+                PlatinumCloseBox(isActive: true)
+                    .padding(.leading, 7)
 
                 Spacer()
 
                 // Centered title
                 Text(title)
                     .font(PlatinumFonts.windowTitle)
-                    .foregroundColor(isActive ? PlatinumColors.text : PlatinumColors.inactiveText)
+                    .foregroundColor(PlatinumColors.text)
 
                 Spacer()
 
                 // Zoom box on the right
-                PlatinumZoomBox(isActive: isActive)
-                    .padding(.trailing, PlatinumMetrics.boxInset)
+                PlatinumZoomBox(isActive: true)
+                    .padding(.trailing, 7)
             }
         }
-        .frame(height: PlatinumMetrics.titleBarHeight)
-        .overlay(
-            // Bottom border
+        .frame(height: 20)
+        .contentShape(Rectangle())
+        .windowDraggable()
+    }
+}
+
+// MARK: - Groove (Divider Line)
+
+/// Classic Mac OS groove - a dark line followed by a light line
+struct PlatinumGroove: View {
+    var body: some View {
+        VStack(spacing: 0) {
             Rectangle()
-                .fill(PlatinumColors.darkShadow)
-                .frame(height: 1),
-            alignment: .bottom
-        )
-        .gesture(WindowDragGesture())
+                .fill(Color(white: 0.5))
+                .frame(height: 1)
+            Rectangle()
+                .fill(Color.white)
+                .frame(height: 1)
+        }
+    }
+}
+
+// MARK: - Content Inset Border
+
+/// Inset border for content areas - creates sunken appearance
+struct PlatinumContentInset: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            Canvas { context, size in
+                // Top edge - dark (shadow)
+                var topEdge = Path()
+                topEdge.move(to: CGPoint(x: 0, y: 0.5))
+                topEdge.addLine(to: CGPoint(x: size.width, y: 0.5))
+                context.stroke(topEdge, with: .color(Color(white: 0.5)), lineWidth: 1)
+
+                // Left edge - dark (shadow)
+                var leftEdge = Path()
+                leftEdge.move(to: CGPoint(x: 0.5, y: 0))
+                leftEdge.addLine(to: CGPoint(x: 0.5, y: size.height))
+                context.stroke(leftEdge, with: .color(Color(white: 0.5)), lineWidth: 1)
+
+                // Bottom edge - light (highlight)
+                var bottomEdge = Path()
+                bottomEdge.move(to: CGPoint(x: 0, y: size.height - 0.5))
+                bottomEdge.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
+                context.stroke(bottomEdge, with: .color(Color.white), lineWidth: 1)
+
+                // Right edge - light (highlight)
+                var rightEdge = Path()
+                rightEdge.move(to: CGPoint(x: size.width - 0.5, y: 0))
+                rightEdge.addLine(to: CGPoint(x: size.width - 0.5, y: size.height))
+                context.stroke(rightEdge, with: .color(Color.white), lineWidth: 1)
+            }
+        }
+    }
+}
+
+// MARK: - Pinstripes Background
+
+struct PlatinumPinstripes: View {
+    let isActive: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            // Draw alternating horizontal stripes
+            let light = Color(nsColor: NSColor(white: 0.85, alpha: 1.0))
+            let dark = Color(nsColor: NSColor(white: 0.65, alpha: 1.0))
+
+            for y in stride(from: 0, to: size.height, by: 1) {
+                let color = Int(y) % 2 == 0 ? light : dark
+                let rect = CGRect(x: 0, y: y, width: size.width, height: 1)
+                context.fill(Path(rect), with: .color(color))
+            }
+        }
     }
 }
 
@@ -331,35 +429,40 @@ struct PlatinumCloseBox: View {
     @State private var isHovered = false
 
     var body: some View {
-        ZStack {
-            // Outer border
-            Rectangle()
-                .fill(Color.black)
-                .frame(width: PlatinumMetrics.closeBoxSize, height: PlatinumMetrics.closeBoxSize)
+        Canvas { context, size in
+            let s = min(size.width, size.height)
 
-            // Inner face with 3D bevel
-            if isPressed {
-                PlatinumInsetBox()
-                    .frame(width: PlatinumMetrics.closeBoxSize - 2, height: PlatinumMetrics.closeBoxSize - 2)
-            } else {
-                PlatinumRaisedBox()
-                    .frame(width: PlatinumMetrics.closeBoxSize - 2, height: PlatinumMetrics.closeBoxSize - 2)
+            // Background fill
+            let fill = isPressed ? Color(nsColor: .init(white: 0.65, alpha: 1))
+                                 : Color(nsColor: .init(white: 0.82, alpha: 1))
+            context.fill(Path(CGRect(x: 0, y: 0, width: s, height: s)), with: .color(fill))
+
+            // Black border
+            context.stroke(Path(CGRect(x: 0.5, y: 0.5, width: s-1, height: s-1)),
+                          with: .color(.black), lineWidth: 1)
+
+            if !isPressed {
+                // White highlight on top
+                context.fill(Path(CGRect(x: 1, y: 1, width: s-2, height: 1)), with: .color(.white))
+                // White highlight on left
+                context.fill(Path(CGRect(x: 1, y: 1, width: 1, height: s-2)), with: .color(.white))
+                // Dark shadow on bottom
+                context.fill(Path(CGRect(x: 1, y: s-2, width: s-2, height: 1)),
+                            with: .color(Color(nsColor: .init(white: 0.45, alpha: 1))))
+                // Dark shadow on right
+                context.fill(Path(CGRect(x: s-2, y: 1, width: 1, height: s-2)),
+                            with: .color(Color(nsColor: .init(white: 0.45, alpha: 1))))
             }
         }
-        .opacity(isActive ? 1.0 : 0.5)
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .frame(width: 13, height: 13)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    isPressed = true
-                }
+                .onChanged { _ in isPressed = true }
                 .onEnded { _ in
                     isPressed = false
-                    if isHovered {
-                        NSApp.keyWindow?.close()
-                    }
+                    if isHovered { NSApp.keyWindow?.close() }
                 }
         )
     }
@@ -373,48 +476,47 @@ struct PlatinumZoomBox: View {
     @State private var isHovered = false
 
     var body: some View {
-        ZStack {
-            // Outer border
-            Rectangle()
-                .fill(Color.black)
-                .frame(width: PlatinumMetrics.zoomBoxSize, height: PlatinumMetrics.zoomBoxSize)
+        Canvas { context, size in
+            let s = min(size.width, size.height)
+            let fill = isPressed ? Color(nsColor: .init(white: 0.65, alpha: 1))
+                                 : Color(nsColor: .init(white: 0.82, alpha: 1))
 
-            // Inner face with 3D bevel
-            if isPressed {
-                PlatinumInsetBox()
-                    .frame(width: PlatinumMetrics.zoomBoxSize - 2, height: PlatinumMetrics.zoomBoxSize - 2)
-            } else {
-                PlatinumRaisedBox()
-                    .frame(width: PlatinumMetrics.zoomBoxSize - 2, height: PlatinumMetrics.zoomBoxSize - 2)
+            // Background fill
+            context.fill(Path(CGRect(x: 0, y: 0, width: s, height: s)), with: .color(fill))
+
+            // Black border
+            context.stroke(Path(CGRect(x: 0.5, y: 0.5, width: s-1, height: s-1)),
+                          with: .color(.black), lineWidth: 1)
+
+            if !isPressed {
+                // White highlight on top
+                context.fill(Path(CGRect(x: 1, y: 1, width: s-2, height: 1)), with: .color(.white))
+                // White highlight on left
+                context.fill(Path(CGRect(x: 1, y: 1, width: 1, height: s-2)), with: .color(.white))
+                // Dark shadow on bottom
+                context.fill(Path(CGRect(x: 1, y: s-2, width: s-2, height: 1)),
+                            with: .color(Color(nsColor: .init(white: 0.45, alpha: 1))))
+                // Dark shadow on right
+                context.fill(Path(CGRect(x: s-2, y: 1, width: 1, height: s-2)),
+                            with: .color(Color(nsColor: .init(white: 0.45, alpha: 1))))
             }
 
-            // Nested squares icon (zoom indicator)
-            ZStack {
-                Rectangle()
-                    .stroke(Color.black, lineWidth: 1)
-                    .frame(width: 5, height: 5)
-                    .offset(x: -1, y: -1)
-
-                Rectangle()
-                    .stroke(Color.black, lineWidth: 1)
-                    .frame(width: 4, height: 4)
-                    .offset(x: 1, y: 1)
-            }
+            // Zoom icon: two overlapping squares
+            // Back square
+            context.stroke(Path(CGRect(x: 3, y: 3, width: 5, height: 5)), with: .color(.black), lineWidth: 1)
+            // Front square (filled to cover)
+            context.fill(Path(CGRect(x: 5, y: 5, width: 5, height: 5)), with: .color(fill))
+            context.stroke(Path(CGRect(x: 5, y: 5, width: 5, height: 5)), with: .color(.black), lineWidth: 1)
         }
-        .opacity(isActive ? 1.0 : 0.5)
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .frame(width: 13, height: 13)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    isPressed = true
-                }
+                .onChanged { _ in isPressed = true }
                 .onEnded { _ in
                     isPressed = false
-                    if isHovered {
-                        NSApp.keyWindow?.zoom(nil)
-                    }
+                    if isHovered { NSApp.keyWindow?.zoom(nil) }
                 }
         )
     }
@@ -494,21 +596,52 @@ struct PlatinumInsetBox: View {
     }
 }
 
-// MARK: - Window Drag Gesture
+// MARK: - Window Drag Modifier
 
-struct WindowDragGesture: Gesture {
-    var body: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                if let window = NSApp.keyWindow {
-                    let currentLocation = NSEvent.mouseLocation
-                    let newOrigin = CGPoint(
-                        x: currentLocation.x - value.startLocation.x,
-                        y: currentLocation.y - value.startLocation.y
-                    )
-                    window.setFrameOrigin(newOrigin)
-                }
-            }
+/// A view modifier that enables window dragging via gesture
+struct WindowDraggable: ViewModifier {
+    // Store initial positions when drag starts, reset when drag ends
+    @GestureState private var dragState: DragState = .inactive
+
+    enum DragState {
+        case inactive
+        case dragging(initialWindowOrigin: CGPoint, initialMouseLocation: CGPoint)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($dragState) { value, state, _ in
+                        guard let window = NSApp.keyWindow else { return }
+
+                        switch state {
+                        case .inactive:
+                            // Drag just started - capture initial positions
+                            state = .dragging(
+                                initialWindowOrigin: window.frame.origin,
+                                initialMouseLocation: NSEvent.mouseLocation
+                            )
+                        case .dragging(let initialWindowOrigin, let initialMouseLocation):
+                            // Calculate delta from initial mouse position
+                            let currentMouse = NSEvent.mouseLocation
+                            let deltaX = currentMouse.x - initialMouseLocation.x
+                            let deltaY = currentMouse.y - initialMouseLocation.y
+
+                            let newOrigin = CGPoint(
+                                x: initialWindowOrigin.x + deltaX,
+                                y: initialWindowOrigin.y + deltaY
+                            )
+                            window.setFrameOrigin(newOrigin)
+                        }
+                    }
+            )
+    }
+}
+
+extension View {
+    func windowDraggable() -> some View {
+        modifier(WindowDraggable())
     }
 }
 
@@ -528,7 +661,6 @@ struct PlatinumButtonStyle: ButtonStyle {
 private struct PlatinumButtonContent: View {
     let configuration: ButtonStyle.Configuration
     let isDefault: Bool
-    private let cornerRadius: CGFloat = 4
 
     @Environment(\.isEnabled) private var isEnabled
 
@@ -536,111 +668,86 @@ private struct PlatinumButtonContent: View {
         configuration.label
             .font(PlatinumFonts.system)
             .foregroundColor(isEnabled ? PlatinumColors.text : PlatinumColors.disabledText)
-            .padding(.horizontal, PlatinumMetrics.buttonPadding)
-            .padding(.vertical, 4)
-            .frame(minHeight: PlatinumMetrics.buttonHeight)
-            .background(buttonBackground)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(buttonBorder)
-    }
-
-    @ViewBuilder
-    private var buttonBackground: some View {
-        if configuration.isPressed {
-            PlatinumInsetButtonBackground()
-        } else {
-            PlatinumRaisedButtonBackground()
-        }
-    }
-
-    @ViewBuilder
-    private var buttonBorder: some View {
-        if isDefault {
-            // Default button has a thicker outer ring
-            RoundedRectangle(cornerRadius: cornerRadius + 2)
-                .stroke(Color.black, lineWidth: 3)
-                .padding(-2)
-        }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .frame(minHeight: 18)
+            .background(
+                PlatinumButtonBackground(isPressed: configuration.isPressed, isDefault: isDefault)
+            )
     }
 }
 
-struct PlatinumRaisedButtonBackground: View {
-    private let cornerRadius: CGFloat = 4
+/// Mac OS 9 style button background with proper 3D bevel
+struct PlatinumButtonBackground: View {
+    let isPressed: Bool
+    var isDefault: Bool = false
 
     var body: some View {
-        ZStack {
-            // Base fill
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(PlatinumColors.buttonFace)
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            let r: CGFloat = 3  // corner radius
 
-            // Outer border
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .stroke(Color.black, lineWidth: 1)
+            // Colors
+            let fillColor = isPressed ? Color(white: 0.75) : Color(white: 0.87)
+            let highlightColor = isPressed ? Color(white: 0.5) : Color.white
+            let shadowColor = isPressed ? Color.white : Color(white: 0.5)
 
-            // Inner highlight (top-left)
-            RoundedRectangle(cornerRadius: cornerRadius - 1)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [PlatinumColors.highlight, PlatinumColors.highlight, .clear, .clear],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-                .padding(1)
+            // Create rounded rect path
+            let rect = CGRect(x: 0, y: 0, width: w, height: h)
+            let path = Path(roundedRect: rect, cornerRadius: r)
 
-            // Inner shadow (bottom-right)
-            RoundedRectangle(cornerRadius: cornerRadius - 1)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.clear, .clear, PlatinumColors.shadow, PlatinumColors.shadow],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-                .padding(1)
+            // Fill
+            context.fill(path, with: .color(fillColor))
+
+            // Black border
+            context.stroke(path, with: .color(.black), lineWidth: 1)
+
+            // Inner highlight - top (inside border)
+            var topHL = Path()
+            topHL.move(to: CGPoint(x: r + 1, y: 1))
+            topHL.addLine(to: CGPoint(x: w - r - 1, y: 1))
+            context.stroke(topHL, with: .color(highlightColor), lineWidth: 1)
+
+            // Inner highlight - left
+            var leftHL = Path()
+            leftHL.move(to: CGPoint(x: 1, y: r + 1))
+            leftHL.addLine(to: CGPoint(x: 1, y: h - r - 1))
+            context.stroke(leftHL, with: .color(highlightColor), lineWidth: 1)
+
+            // Inner shadow - bottom
+            var bottomSH = Path()
+            bottomSH.move(to: CGPoint(x: r + 1, y: h - 2))
+            bottomSH.addLine(to: CGPoint(x: w - r - 1, y: h - 2))
+            context.stroke(bottomSH, with: .color(shadowColor), lineWidth: 1)
+
+            // Inner shadow - right
+            var rightSH = Path()
+            rightSH.move(to: CGPoint(x: w - 2, y: r + 1))
+            rightSH.addLine(to: CGPoint(x: w - 2, y: h - r - 1))
+            context.stroke(rightSH, with: .color(shadowColor), lineWidth: 1)
+
+            // Default button: outer ring
+            if isDefault && !isPressed {
+                let ringRect = rect.insetBy(dx: -3, dy: -3)
+                let ringPath = Path(roundedRect: ringRect, cornerRadius: r + 3)
+                context.stroke(ringPath, with: .color(.black), lineWidth: 2)
+            }
         }
+        .padding(isDefault ? 3 : 0)
+    }
+}
+
+// Keep old names for compatibility
+struct PlatinumRaisedButtonBackground: View {
+    var body: some View {
+        PlatinumButtonBackground(isPressed: false)
     }
 }
 
 struct PlatinumInsetButtonBackground: View {
-    private let cornerRadius: CGFloat = 4
-
     var body: some View {
-        ZStack {
-            // Base fill (slightly darker when pressed)
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(PlatinumColors.buttonFace.opacity(0.7))
-
-            // Outer border
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .stroke(Color.black, lineWidth: 1)
-
-            // Inner shadow (top-left - inverted from raised)
-            RoundedRectangle(cornerRadius: cornerRadius - 1)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [PlatinumColors.shadow, PlatinumColors.shadow, .clear, .clear],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-                .padding(1)
-
-            // Inner highlight (bottom-right - inverted from raised)
-            RoundedRectangle(cornerRadius: cornerRadius - 1)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.clear, .clear, PlatinumColors.highlight, PlatinumColors.highlight],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-                .padding(1)
-        }
+        PlatinumButtonBackground(isPressed: true)
     }
 }
 
