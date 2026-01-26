@@ -13,4 +13,5 @@ DerivedData/
 .swiftpm/xcode/
 logs/
 *.log
+*.profraw
 finder-smb-attempt.log

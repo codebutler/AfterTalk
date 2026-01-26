@@ -121,11 +121,36 @@ let package = Package(
             path: "Apps/AfterTalkCLI"
         ),
 
-        // Tests
+        // Tests - organized by library
         .testTarget(
             name: "AFPProtocolTests",
-            dependencies: ["AFPProtocol", "Utilities", "AfterTalkCLI", "WebDAVServer", "AppleTalkCore", "SMBServer"],
-            path: "Tests/AfterTalkFSTests"
+            dependencies: ["AFPProtocol", "Shared"],
+            path: "Tests/AFPProtocolTests"
+        ),
+        .testTarget(
+            name: "AppleTalkCoreTests",
+            dependencies: ["AppleTalkCore", "AFPProtocol", "AfterTalkCLI"],
+            path: "Tests/AppleTalkCoreTests"
+        ),
+        .testTarget(
+            name: "UtilitiesTests",
+            dependencies: ["Utilities"],
+            path: "Tests/UtilitiesTests"
+        ),
+        .testTarget(
+            name: "SMBServerTests",
+            dependencies: ["SMBServer"],
+            path: "Tests/SMBServerTests"
+        ),
+        .testTarget(
+            name: "WebDAVServerTests",
+            dependencies: ["WebDAVServer", "AFPProtocol"],
+            path: "Tests/WebDAVServerTests"
+        ),
+        .testTarget(
+            name: "SharedTests",
+            dependencies: ["Shared"],
+            path: "Tests/SharedTests"
         ),
     ]
 )

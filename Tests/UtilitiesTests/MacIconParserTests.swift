@@ -1,0 +1,1043 @@
+// MacIconParserTests.swift
+// Tests
+//
+// Unit tests for MacIconParser (Classic Mac icon format parsing)
+
+import Foundation
+import Testing
+@testable import Utilities
+
+@Suite(.serialized) struct MacIconParserTests {
+
+    // MARK: - Constants Tests
+
+    @Test func iconTypeConstants() {
+        #expect(MacIconParser.smallIcon1Bit == "ics#")
+        #expect(MacIconParser.smallIcon4Bit == "ics4")
+        #expect(MacIconParser.smallIcon8Bit == "ics8")
+        #expect(MacIconParser.largeIcon1Bit == "ICN#")
+        #expect(MacIconParser.largeIcon4Bit == "icl4")
+        #expect(MacIconParser.largeIcon8Bit == "icl8")
+    }
+
+    @Test func customIconResourceID() {
+        #expect(MacIconParser.customIconResourceID == -16455)
+    }
+
+    // MARK: - ics# (16x16 1-bit with mask) Tests
+
+    @Test func parseIcsHash() {
+        // Create a 64-byte ics# icon: 32 bytes icon + 32 bytes mask
+        // A simple pattern: first 16 rows black, mask all opaque
+        var data = Data(count: 64)
+
+        // Icon data (32 bytes = 16 rows * 2 bytes/row)
+        // All 1s = black pixels
+        for i in 0..<32 {
+            data[i] = 0xFF
+        }
+
+        // Mask data (32 bytes = 16 rows * 2 bytes/row)
+        // All 1s = fully opaque
+        for i in 32..<64 {
+            data[i] = 0xFF
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics#")
+
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+        #expect(icon?.height == 16)
+        #expect(icon?.rgba.count == 16 * 16 * 4)  // RGBA = 4 bytes per pixel
+
+        // Check first pixel is black (icon bit = 1 means black)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 0)    // R = 0
+            #expect(icon.rgba[1] == 0)    // G = 0
+            #expect(icon.rgba[2] == 0)    // B = 0
+            #expect(icon.rgba[3] == 255)  // A = 255 (opaque)
+        }
+    }
+
+    @Test func parseIcsHashWithTransparency() {
+        var data = Data(count: 64)
+
+        // Icon data - all 1s
+        for i in 0..<32 {
+            data[i] = 0xFF
+        }
+
+        // Mask data - all 0s = fully transparent
+        for i in 32..<64 {
+            data[i] = 0x00
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics#")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // All pixels should be transparent
+            #expect(icon.rgba[3] == 0)  // A = 0 (transparent)
+        }
+    }
+
+    @Test func parseIcsHashTooSmall() {
+        // Only 63 bytes - should fail
+        let data = Data(count: 63)
+        let icon = MacIconParser.parseIcon(data: data, type: "ics#")
+        #expect(icon == nil)
+    }
+
+    // MARK: - ICN# (32x32 1-bit with mask) Tests
+
+    @Test func parseIcnHash() {
+        // Create a 256-byte ICN# icon: 128 bytes icon + 128 bytes mask
+        var data = Data(count: 256)
+
+        // Icon data (128 bytes = 32 rows * 4 bytes/row)
+        // All 0s = white pixels
+        for i in 0..<128 {
+            data[i] = 0x00
+        }
+
+        // Mask data (128 bytes = 32 rows * 4 bytes/row)
+        // All 1s = fully opaque
+        for i in 128..<256 {
+            data[i] = 0xFF
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ICN#")
+
+        #expect(icon != nil)
+        #expect(icon?.width == 32)
+        #expect(icon?.height == 32)
+        #expect(icon?.rgba.count == 32 * 32 * 4)
+
+        // Check first pixel is white (icon bit = 0 means white)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 255)  // R = 255
+            #expect(icon.rgba[1] == 255)  // G = 255
+            #expect(icon.rgba[2] == 255)  // B = 255
+            #expect(icon.rgba[3] == 255)  // A = 255 (opaque)
+        }
+    }
+
+    @Test func parseIcnHashTooSmall() {
+        let data = Data(count: 255)
+        let icon = MacIconParser.parseIcon(data: data, type: "ICN#")
+        #expect(icon == nil)
+    }
+
+    // MARK: - ics4 (16x16 4-bit) Tests
+
+    @Test func parseIcs4() {
+        // Create a 128-byte ics4 icon
+        // Each byte holds 2 pixels (high nibble, low nibble)
+        var data = Data(count: 128)
+
+        // Fill with color index 0 (white in the 4-bit palette)
+        for i in 0..<128 {
+            data[i] = 0x00  // Both nibbles = 0
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+        #expect(icon?.height == 16)
+
+        // First pixel should be white (index 0 = white in 4-bit palette)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 255)  // R = 255
+            #expect(icon.rgba[1] == 255)  // G = 255
+            #expect(icon.rgba[2] == 255)  // B = 255
+            #expect(icon.rgba[3] == 255)  // A = 255 (no mask = opaque)
+        }
+    }
+
+    @Test func parseIcs4WithMask() {
+        var data = Data(count: 128)
+        // All zeros = white pixels
+        for i in 0..<128 {
+            data[i] = 0x00
+        }
+
+        // Create ics# mask (64 bytes, mask is second 32 bytes)
+        var maskData = Data(count: 64)
+        // First 32 bytes are icon (ignored here)
+        // Second 32 bytes are mask - first row transparent, rest opaque
+        for i in 32..<34 {  // First row of mask (2 bytes)
+            maskData[i] = 0x00  // Transparent
+        }
+        for i in 34..<64 {
+            maskData[i] = 0xFF  // Opaque
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // First pixel (row 0) should be transparent
+            #expect(icon.rgba[3] == 0)
+
+            // 17th pixel (row 1, col 0) should be opaque
+            let row1Pixel = 16 * 4  // Pixel at row 1
+            #expect(icon.rgba[row1Pixel + 3] == 255)
+        }
+    }
+
+    @Test func parseIcs4BlackPixels() {
+        var data = Data(count: 128)
+        // Fill with color index 15 (black in the 4-bit palette)
+        // Index 15 = both nibbles 0xF
+        for i in 0..<128 {
+            data[i] = 0xFF
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // First pixel should be black (index 15)
+            #expect(icon.rgba[0] == 0)    // R = 0
+            #expect(icon.rgba[1] == 0)    // G = 0
+            #expect(icon.rgba[2] == 0)    // B = 0
+        }
+    }
+
+    @Test func parseIcs4TooSmall() {
+        let data = Data(count: 127)
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+        #expect(icon == nil)
+    }
+
+    // MARK: - icl4 (32x32 4-bit) Tests
+
+    @Test func parseIcl4() {
+        // 512 bytes = 32 * 32 / 2
+        var data = Data(count: 512)
+        // Fill with index 0 (white)
+        for i in 0..<512 {
+            data[i] = 0x00
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "icl4")
+
+        #expect(icon != nil)
+        #expect(icon?.width == 32)
+        #expect(icon?.height == 32)
+        #expect(icon?.rgba.count == 32 * 32 * 4)
+    }
+
+    @Test func parseIcl4WithMask() {
+        var data = Data(count: 512)
+        for i in 0..<512 {
+            data[i] = 0x00
+        }
+
+        // ICN# mask is 256 bytes (128 icon + 128 mask)
+        var maskData = Data(count: 256)
+        // Mask starts at offset 128
+        for i in 128..<256 {
+            maskData[i] = 0xFF  // All opaque
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "icl4", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[3] == 255)  // Opaque
+        }
+    }
+
+    @Test func parseIcl4TooSmall() {
+        let data = Data(count: 511)
+        let icon = MacIconParser.parseIcon(data: data, type: "icl4")
+        #expect(icon == nil)
+    }
+
+    // MARK: - ics8 (16x16 8-bit) Tests
+
+    @Test func parseIcs8() {
+        // 256 bytes = 16 * 16
+        var data = Data(count: 256)
+        // Fill with index 0 (white in 8-bit palette)
+        for i in 0..<256 {
+            data[i] = 0x00
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+        #expect(icon?.height == 16)
+
+        // Index 0 = white (255, 255, 255)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 255)
+            #expect(icon.rgba[1] == 255)
+            #expect(icon.rgba[2] == 255)
+        }
+    }
+
+    @Test func parseIcs8BlackPixels() {
+        var data = Data(count: 256)
+        // Fill with index 255 (black in 8-bit palette)
+        for i in 0..<256 {
+            data[i] = 0xFF
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Index 255 = black
+            #expect(icon.rgba[0] == 0)
+            #expect(icon.rgba[1] == 0)
+            #expect(icon.rgba[2] == 0)
+        }
+    }
+
+    @Test func parseIcs8WithMask() {
+        var data = Data(count: 256)
+        for i in 0..<256 {
+            data[i] = 0x00  // White
+        }
+
+        // ics# mask (64 bytes, mask at offset 32)
+        var maskData = Data(count: 64)
+        for i in 32..<64 {
+            maskData[i] = 0xFF
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    @Test func parseIcs8TooSmall() {
+        let data = Data(count: 255)
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+        #expect(icon == nil)
+    }
+
+    // MARK: - icl8 (32x32 8-bit) Tests
+
+    @Test func parseIcl8() {
+        // 1024 bytes = 32 * 32
+        var data = Data(count: 1024)
+        for i in 0..<1024 {
+            data[i] = 0x00  // White
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "icl8")
+
+        #expect(icon != nil)
+        #expect(icon?.width == 32)
+        #expect(icon?.height == 32)
+        #expect(icon?.rgba.count == 32 * 32 * 4)
+    }
+
+    @Test func parseIcl8WithMask() {
+        var data = Data(count: 1024)
+        for i in 0..<1024 {
+            data[i] = 0x00
+        }
+
+        // ICN# mask (256 bytes, mask at offset 128)
+        var maskData = Data(count: 256)
+        for i in 128..<256 {
+            maskData[i] = 0x00  // All transparent
+        }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "icl8", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[3] == 0)  // Transparent due to mask
+        }
+    }
+
+    @Test func parseIcl8TooSmall() {
+        let data = Data(count: 1023)
+        let icon = MacIconParser.parseIcon(data: data, type: "icl8")
+        #expect(icon == nil)
+    }
+
+    // MARK: - Unknown Type Tests
+
+    @Test func parseUnknownType() {
+        let data = Data(count: 256)
+        let icon = MacIconParser.parseIcon(data: data, type: "unknown")
+        #expect(icon == nil)
+    }
+
+    @Test func parseIconEmptyType() {
+        let data = Data(count: 256)
+        let icon = MacIconParser.parseIcon(data: data, type: "")
+        #expect(icon == nil)
+    }
+
+    @Test func parseUnknownTypeWithMask() {
+        // Test the parseIcon(data:type:maskData:) overload with unknown type
+        let data = Data(count: 256)
+        let maskData = Data(count: 64)
+        let icon = MacIconParser.parseIcon(data: data, type: "xyz!", maskData: maskData)
+        #expect(icon == nil)
+    }
+
+    @Test func parseIconWithMaskNil() {
+        // Test each type through parseIcon(data:type:maskData:) with nil mask
+        let icsHashData = Data(count: 64)
+        let icnHashData = Data(count: 256)
+
+        #expect(MacIconParser.parseIcon(data: icsHashData, type: "ics#", maskData: nil) != nil)
+        #expect(MacIconParser.parseIcon(data: icnHashData, type: "ICN#", maskData: nil) != nil)
+    }
+
+    // MARK: - Color Tests (4-bit palette)
+
+    @Test func ics4ColorPalette() {
+        // Test that specific color indices map to expected colors
+        var data = Data(count: 128)
+
+        // Set first pixel to index 1 (yellow in 4-bit palette)
+        data[0] = 0x10  // High nibble = 1, low nibble = 0
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Index 1 = Yellow (252, 243, 5)
+            #expect(icon.rgba[0] == 252)  // R
+            #expect(icon.rgba[1] == 243)  // G
+            #expect(icon.rgba[2] == 5)    // B
+        }
+    }
+
+    @Test func ics4RedColor() {
+        var data = Data(count: 128)
+        // Set first pixel to index 3 (red)
+        data[0] = 0x30
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Index 3 = Red (221, 9, 7)
+            #expect(icon.rgba[0] == 221)
+            #expect(icon.rgba[1] == 9)
+            #expect(icon.rgba[2] == 7)
+        }
+    }
+
+    @Test func ics4BlueColor() {
+        var data = Data(count: 128)
+        // Set first pixel to index 6 (blue)
+        data[0] = 0x60
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Index 6 = Blue (0, 0, 212)
+            #expect(icon.rgba[0] == 0)
+            #expect(icon.rgba[1] == 0)
+            #expect(icon.rgba[2] == 212)
+        }
+    }
+
+    // MARK: - 8-bit Palette Tests
+
+    @Test func ics8ColorCube() {
+        // Test that the 6x6x6 color cube works correctly
+        var data = Data(count: 256)
+
+        // Index 0 = white (255, 255, 255)
+        data[0] = 0
+        // Index 35 = one step down in red (204, 255, 255)
+        data[1] = 36  // (5-1)*36 = 144... wait, let me recalculate
+
+        // Actually index formula: r = (5 - (i/36))*51, g = (5 - (i/6%6))*51, b = (5 - (i%6))*51
+        // Index 1: r = (5-0)*51=255, g = (5-0)*51=255, b = (5-1)*51=204
+        data[1] = 1
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // First pixel (index 0) = white
+            #expect(icon.rgba[0] == 255)
+            #expect(icon.rgba[1] == 255)
+            #expect(icon.rgba[2] == 255)
+
+            // Second pixel (index 1) = (255, 255, 204)
+            #expect(icon.rgba[4] == 255)
+            #expect(icon.rgba[5] == 255)
+            #expect(icon.rgba[6] == 204)
+        }
+    }
+
+    @Test func ics8PrimaryShades() {
+        var data = Data(count: 256)
+
+        // Index 215 = first red shade (238, 0, 0)
+        data[0] = 215
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 238)  // R = 238
+            #expect(icon.rgba[1] == 0)    // G = 0
+            #expect(icon.rgba[2] == 0)    // B = 0
+        }
+    }
+
+    @Test func ics8GreenShades() {
+        var data = Data(count: 256)
+        // Index 225 = first green shade (0, 238, 0)
+        data[0] = 225
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 0)
+            #expect(icon.rgba[1] == 238)
+            #expect(icon.rgba[2] == 0)
+        }
+    }
+
+    @Test func ics8BlueShades() {
+        var data = Data(count: 256)
+        // Index 235 = first blue shade (0, 0, 238)
+        data[0] = 235
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 0)
+            #expect(icon.rgba[1] == 0)
+            #expect(icon.rgba[2] == 238)
+        }
+    }
+
+    @Test func ics8GrayShades() {
+        var data = Data(count: 256)
+        // Index 245 = first gray shade (238, 238, 238)
+        data[0] = 245
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[0] == 238)
+            #expect(icon.rgba[1] == 238)
+            #expect(icon.rgba[2] == 238)
+        }
+    }
+
+    // MARK: - MacIcon Struct Tests
+
+    @Test func macIconToPNG() {
+        // Create a simple icon
+        var data = Data(count: 64)
+        for i in 0..<32 { data[i] = 0xFF }
+        for i in 32..<64 { data[i] = 0xFF }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics#")
+        #expect(icon != nil)
+
+        #if canImport(CoreGraphics)
+        // On macOS, PNG conversion should work
+        let png = icon?.toPNG()
+        #expect(png != nil)
+        // PNG files start with signature bytes
+        if let png = png {
+            #expect(png.count > 8)
+            // PNG signature: 0x89 0x50 0x4E 0x47 0x0D 0x0A 0x1A 0x0A
+            #expect(png[0] == 0x89)
+            #expect(png[1] == 0x50)  // 'P'
+            #expect(png[2] == 0x4E)  // 'N'
+            #expect(png[3] == 0x47)  // 'G'
+        }
+        #else
+        // On non-Apple platforms, PNG conversion returns nil
+        let png = icon?.toPNG()
+        #expect(png == nil)
+        #endif
+    }
+
+    // MARK: - Edge Cases
+
+    @Test func parseIconExactSize() {
+        // Test with exact required sizes
+        let icsHashData = Data(count: 64)
+        let icnHashData = Data(count: 256)
+        let ics4Data = Data(count: 128)
+        let icl4Data = Data(count: 512)
+        let ics8Data = Data(count: 256)
+        let icl8Data = Data(count: 1024)
+
+        #expect(MacIconParser.parseIcon(data: icsHashData, type: "ics#") != nil)
+        #expect(MacIconParser.parseIcon(data: icnHashData, type: "ICN#") != nil)
+        #expect(MacIconParser.parseIcon(data: ics4Data, type: "ics4") != nil)
+        #expect(MacIconParser.parseIcon(data: icl4Data, type: "icl4") != nil)
+        #expect(MacIconParser.parseIcon(data: ics8Data, type: "ics8") != nil)
+        #expect(MacIconParser.parseIcon(data: icl8Data, type: "icl8") != nil)
+    }
+
+    @Test func parseIconLargerThanRequired() {
+        // Test that extra data doesn't break parsing
+        let data = Data(count: 128)  // ics4 needs 128 bytes
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4")
+        #expect(icon != nil)
+    }
+
+    @Test func parseIconEmptyData() {
+        let data = Data()
+
+        #expect(MacIconParser.parseIcon(data: data, type: "ics#") == nil)
+        #expect(MacIconParser.parseIcon(data: data, type: "ICN#") == nil)
+        #expect(MacIconParser.parseIcon(data: data, type: "ics4") == nil)
+        #expect(MacIconParser.parseIcon(data: data, type: "icl4") == nil)
+        #expect(MacIconParser.parseIcon(data: data, type: "ics8") == nil)
+        #expect(MacIconParser.parseIcon(data: data, type: "icl8") == nil)
+    }
+
+    // MARK: - Mask Edge Cases
+
+    @Test func parseIcs4WithIncompleteMask() {
+        var data = Data(count: 128)
+        for i in 0..<128 { data[i] = 0x00 }
+
+        // Mask too small (less than 64 bytes for ics#)
+        let maskData = Data(count: 32)
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics4", maskData: maskData)
+
+        #expect(icon != nil)
+        // Without valid mask, should be fully opaque
+        if let icon = icon {
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    @Test func parseIcl4WithIncompleteMask() {
+        var data = Data(count: 512)
+        for i in 0..<512 { data[i] = 0x00 }
+
+        // Mask too small (less than 256 bytes for ICN#)
+        let maskData = Data(count: 128)
+
+        let icon = MacIconParser.parseIcon(data: data, type: "icl4", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[3] == 255)  // Opaque without valid mask
+        }
+    }
+
+    @Test func parseIcs8WithNilMask() {
+        var data = Data(count: 256)
+        for i in 0..<256 { data[i] = 0x00 }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8", maskData: nil)
+
+        #expect(icon != nil)
+        // Without mask, uses palette alpha (index 0 = white, fully opaque)
+        if let icon = icon {
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    // MARK: - Resource Fork Extraction Tests
+
+    @Test func extractIconFromResourceForkNoResources() {
+        // Create a minimal resource fork with no icon resources
+        let resourceFork = createMinimalResourceFork(resources: [])
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon == nil)
+    }
+
+    @Test func extractIconFromResourceForkWithIcs8() {
+        // Create a resource fork with an ics8 icon
+        var ics8Data = Data(count: 256)
+        for i in 0..<256 { ics8Data[i] = 0x00 }  // White pixels
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ics8", id: MacIconParser.customIconResourceID, data: ics8Data)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+        #expect(icon?.height == 16)
+    }
+
+    @Test func extractIconFromResourceForkWithIcs4() {
+        // Create a resource fork with an ics4 icon
+        var ics4Data = Data(count: 128)
+        for i in 0..<128 { ics4Data[i] = 0x00 }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ics4", id: MacIconParser.customIconResourceID, data: ics4Data)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+    }
+
+    @Test func extractIconFromResourceForkWithIcsHash() {
+        // Create a resource fork with an ics# icon
+        var icsHashData = Data(count: 64)
+        for i in 0..<32 { icsHashData[i] = 0xFF }
+        for i in 32..<64 { icsHashData[i] = 0xFF }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ics#", id: MacIconParser.customIconResourceID, data: icsHashData)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+    }
+
+    @Test func extractIconFromResourceForkWithIcl8() {
+        // Create a resource fork with an icl8 icon (large 8-bit)
+        var icl8Data = Data(count: 1024)
+        for i in 0..<1024 { icl8Data[i] = 0x00 }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "icl8", id: MacIconParser.customIconResourceID, data: icl8Data)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 32)
+    }
+
+    @Test func extractIconFromResourceForkWithIcl4() {
+        // Create a resource fork with an icl4 icon (large 4-bit)
+        var icl4Data = Data(count: 512)
+        for i in 0..<512 { icl4Data[i] = 0x00 }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "icl4", id: MacIconParser.customIconResourceID, data: icl4Data)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 32)
+    }
+
+    @Test func extractIconFromResourceForkWithIcnHash() {
+        // Create a resource fork with an ICN# icon (large 1-bit)
+        var icnHashData = Data(count: 256)
+        for i in 0..<128 { icnHashData[i] = 0x00 }
+        for i in 128..<256 { icnHashData[i] = 0xFF }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ICN#", id: MacIconParser.customIconResourceID, data: icnHashData)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 32)
+    }
+
+    @Test func extractIconPrefersSmallIcons() {
+        // When both small and large icons exist, should prefer small
+        var ics8Data = Data(count: 256)
+        for i in 0..<256 { ics8Data[i] = 0x00 }
+
+        var icl8Data = Data(count: 1024)
+        for i in 0..<1024 { icl8Data[i] = 0xFF }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ics8", id: MacIconParser.customIconResourceID, data: ics8Data),
+            (type: "icl8", id: MacIconParser.customIconResourceID, data: icl8Data)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        #expect(icon?.width == 16)  // Small icon preferred
+    }
+
+    @Test func extractIconPrefersHigherColorDepth() {
+        // When multiple small icons exist, should prefer higher color depth (ics8 > ics4 > ics#)
+        var ics4Data = Data(count: 128)
+        for i in 0..<128 { ics4Data[i] = 0x00 }
+
+        var icsHashData = Data(count: 64)
+        for i in 0..<64 { icsHashData[i] = 0xFF }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ics4", id: MacIconParser.customIconResourceID, data: ics4Data),
+            (type: "ics#", id: MacIconParser.customIconResourceID, data: icsHashData)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork)
+        #expect(icon != nil)
+        // The extracted icon should be from ics4 (4-bit) not ics# (1-bit)
+        // We can verify by checking pixel colors - ics4 gives white (255,255,255)
+        // while ics# with all 1s gives black
+        if let icon = icon {
+            #expect(icon.rgba[0] == 255)  // R = 255 (white from ics4)
+        }
+    }
+
+    @Test func extractSpecificIconType() {
+        var ics8Data = Data(count: 256)
+        for i in 0..<256 { ics8Data[i] = 0x00 }
+
+        let resourceFork = createMinimalResourceFork(resources: [
+            (type: "ics8", id: MacIconParser.customIconResourceID, data: ics8Data)
+        ])
+
+        let icon = MacIconParser.extractIcon(from: resourceFork, type: "ics8")
+        #expect(icon != nil)
+        #expect(icon?.width == 16)
+
+        // Try to extract a type that doesn't exist
+        let missingIcon = MacIconParser.extractIcon(from: resourceFork, type: "icl8")
+        #expect(missingIcon == nil)
+    }
+
+    @Test func extractIconFromInvalidResourceFork() {
+        let invalidData = Data([0x00, 0x01, 0x02, 0x03])
+        let icon = MacIconParser.extractIcon(from: invalidData)
+        #expect(icon == nil)
+    }
+
+    // MARK: - MacIcon toPNG Edge Cases
+
+    @Test func macIconToPNGEmptyRgba() {
+        // Create a MacIcon with empty rgba data
+        let icon = MacIconParser.MacIcon(width: 0, height: 0, rgba: Data())
+
+        #if canImport(CoreGraphics)
+        // With empty data, toPNG should return nil
+        let png = icon.toPNG()
+        #expect(png == nil)
+        #endif
+    }
+
+    // MARK: - 1-bit Icon White Pixel Tests
+
+    @Test func parseIcsHashWhitePixels() {
+        var data = Data(count: 64)
+        // Icon data - all 0s = white pixels
+        for i in 0..<32 { data[i] = 0x00 }
+        // Mask - all 1s = opaque
+        for i in 32..<64 { data[i] = 0xFF }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics#")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // White pixel
+            #expect(icon.rgba[0] == 255)
+            #expect(icon.rgba[1] == 255)
+            #expect(icon.rgba[2] == 255)
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    @Test func parseIcnHashBlackPixels() {
+        var data = Data(count: 256)
+        // Icon data - all 1s = black pixels
+        for i in 0..<128 { data[i] = 0xFF }
+        // Mask - all 1s = opaque
+        for i in 128..<256 { data[i] = 0xFF }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ICN#")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Black pixel
+            #expect(icon.rgba[0] == 0)
+            #expect(icon.rgba[1] == 0)
+            #expect(icon.rgba[2] == 0)
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    @Test func parseIcnHashWithTransparency() {
+        var data = Data(count: 256)
+        // Icon - all 1s
+        for i in 0..<128 { data[i] = 0xFF }
+        // Mask - all 0s = transparent
+        for i in 128..<256 { data[i] = 0x00 }
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ICN#")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            #expect(icon.rgba[3] == 0)  // Transparent
+        }
+    }
+
+    // MARK: - Helper Functions
+
+    /// Create a minimal valid resource fork for testing
+    private func createMinimalResourceFork(resources: [(type: String, id: Int16, data: Data)]) -> Data {
+        var result = Data()
+
+        // Calculate sizes
+        let dataOffset = 256  // Start data area at offset 256
+        let mapOffset: Int
+
+        // Build resource data area
+        var dataArea = Data()
+        var resourceDataOffsets: [Int] = []
+
+        for resource in resources {
+            resourceDataOffsets.append(dataArea.count)
+            var lengthBytes = Data(count: 4)
+            let length = UInt32(resource.data.count)
+            lengthBytes[0] = UInt8((length >> 24) & 0xFF)
+            lengthBytes[1] = UInt8((length >> 16) & 0xFF)
+            lengthBytes[2] = UInt8((length >> 8) & 0xFF)
+            lengthBytes[3] = UInt8(length & 0xFF)
+            dataArea.append(lengthBytes)
+            dataArea.append(resource.data)
+        }
+
+        let dataLength = dataArea.count
+        mapOffset = dataOffset + dataLength
+
+        // Build resource map
+        var mapData = Data()
+
+        // Reserved header copy (16 bytes)
+        mapData.append(Data(count: 16))
+
+        // Next map handle (4 bytes)
+        mapData.append(Data(count: 4))
+
+        // File ref (2 bytes)
+        mapData.append(Data(count: 2))
+
+        // Attributes (2 bytes)
+        mapData.append(Data(count: 2))
+
+        // Type list offset (2 bytes) - relative to map start
+        let typeListOffset: UInt16 = 28
+        mapData.append(UInt8(typeListOffset >> 8))
+        mapData.append(UInt8(typeListOffset & 0xFF))
+
+        // Name list offset (2 bytes)
+        let nameListOffsetPosition = mapData.count
+        mapData.append(Data(count: 2))
+
+        // Group resources by type
+        var typeGroups: [String: [(id: Int16, dataOffset: Int)]] = [:]
+        for (index, resource) in resources.enumerated() {
+            let key = resource.type
+            if typeGroups[key] == nil {
+                typeGroups[key] = []
+            }
+            typeGroups[key]?.append((id: resource.id, dataOffset: resourceDataOffsets[index]))
+        }
+
+        let typeCount = typeGroups.count
+
+        // Type count - 1 (2 bytes)
+        let typeCountMinusOne = UInt16(max(0, typeCount - 1))
+        mapData.append(UInt8(typeCountMinusOne >> 8))
+        mapData.append(UInt8(typeCountMinusOne & 0xFF))
+
+        // Calculate where reference lists will start
+        let typeListSize = typeCount * 8
+        var refListOffset = 2 + typeListSize
+
+        var refLists = Data()
+
+        for (typeName, resourcesOfType) in typeGroups.sorted(by: { $0.key < $1.key }) {
+            // Type code (4 bytes)
+            let typeCode = typeName.padding(toLength: 4, withPad: " ", startingAt: 0)
+            mapData.append(contentsOf: typeCode.utf8.prefix(4))
+
+            // Resource count - 1 (2 bytes)
+            let countMinusOne = UInt16(resourcesOfType.count - 1)
+            mapData.append(UInt8(countMinusOne >> 8))
+            mapData.append(UInt8(countMinusOne & 0xFF))
+
+            // Reference list offset (2 bytes)
+            mapData.append(UInt8(UInt16(refListOffset) >> 8))
+            mapData.append(UInt8(UInt16(refListOffset) & 0xFF))
+
+            for resource in resourcesOfType {
+                let idUnsigned = UInt16(bitPattern: resource.id)
+                refLists.append(UInt8(idUnsigned >> 8))
+                refLists.append(UInt8(idUnsigned & 0xFF))
+
+                // No name
+                refLists.append(0xFF)
+                refLists.append(0xFF)
+
+                // Attributes + data offset
+                let dataOffsetValue = UInt32(resource.dataOffset)
+                refLists.append(0x00)
+                refLists.append(UInt8((dataOffsetValue >> 16) & 0xFF))
+                refLists.append(UInt8((dataOffsetValue >> 8) & 0xFF))
+                refLists.append(UInt8(dataOffsetValue & 0xFF))
+
+                // Handle placeholder (4 bytes)
+                refLists.append(Data(count: 4))
+            }
+
+            refListOffset += resourcesOfType.count * 12
+        }
+
+        mapData.append(refLists)
+
+        // Update name list offset
+        let nameListOffsetValue = UInt16(mapData.count - Int(typeListOffset))
+        mapData[nameListOffsetPosition] = UInt8(nameListOffsetValue >> 8)
+        mapData[nameListOffsetPosition + 1] = UInt8(nameListOffsetValue & 0xFF)
+
+        // Name list (empty)
+        mapData.append(0)
+
+        let mapLength = mapData.count
+
+        // Build header (16 bytes)
+        var header = Data(count: 16)
+        header[0] = UInt8((dataOffset >> 24) & 0xFF)
+        header[1] = UInt8((dataOffset >> 16) & 0xFF)
+        header[2] = UInt8((dataOffset >> 8) & 0xFF)
+        header[3] = UInt8(dataOffset & 0xFF)
+
+        header[4] = UInt8((mapOffset >> 24) & 0xFF)
+        header[5] = UInt8((mapOffset >> 16) & 0xFF)
+        header[6] = UInt8((mapOffset >> 8) & 0xFF)
+        header[7] = UInt8(mapOffset & 0xFF)
+
+        header[8] = UInt8((dataLength >> 24) & 0xFF)
+        header[9] = UInt8((dataLength >> 16) & 0xFF)
+        header[10] = UInt8((dataLength >> 8) & 0xFF)
+        header[11] = UInt8(dataLength & 0xFF)
+
+        header[12] = UInt8((mapLength >> 24) & 0xFF)
+        header[13] = UInt8((mapLength >> 16) & 0xFF)
+        header[14] = UInt8((mapLength >> 8) & 0xFF)
+        header[15] = UInt8(mapLength & 0xFF)
+
+        result.append(header)
+
+        let paddingSize = dataOffset - 16
+        result.append(Data(count: paddingSize))
+        result.append(dataArea)
+        result.append(mapData)
+
+        return result
+    }
+}

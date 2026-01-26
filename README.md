@@ -1,232 +1,228 @@
 # AfterTalk
 
-A native macOS application for mounting AFP shares from vintage Macs running System 7, 8, or 9.
+A toolkit for connecting modern systems to vintage Macs running Classic Mac OS (System 7, 8, or 9) via AFP and AppleTalk protocols.
 
 ## Overview
 
-AfterTalk allows modern Macs to connect to Classic Mac OS file servers using AFP 2.1/2.2, filling the gap left when Apple removed legacy AFP support from macOS.
+AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure Swift, supporting both client and server functionality. It fills the gap left when Apple removed legacy AFP support from macOS, enabling modern Macs to communicate with Classic Mac file servers.
 
-**Key Features:**
-- Pure Swift implementation with no third-party dependencies
-- FSKit integration for first-class Finder volume support
-- Support for AFP 2.1 and 2.2 (Classic Mac OS)
-- Guest and password authentication
-- Resource fork access via extended attributes
-- MacRoman filename encoding
+**Key Capabilities:**
+
+- **AFP Client** - Connect to Classic Mac file servers via TCP/IP or native EtherTalk
+- **AFP Server** - Share directories to Classic Macs via native AppleTalk
+- **SMB Bridge** - Expose AFP volumes via SMB2/3 for Finder integration
+- **WebDAV Bridge** - Proxy AFP volumes over HTTP/WebDAV
+- **FSKit Extension** - Native Finder volume support (macOS 26+)
+- **Classic Mac Driver** - UDP tunnel driver for System 7-9
 
 ## Requirements
 
-- macOS 15 (Sequoia) or later for CLI; macOS 26 (Tahoe) for FSKit app
-- A vintage Mac running System 7, 8, or 9 with Personal File Sharing enabled
-- Network connectivity between the Macs (TCP/IP or EtherTalk)
+- **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
+- **macOS 15+** for CLI tool
+- **macOS 26 (Tahoe)** for FSKit app
+- **Linux** - Swift 6.2+ (Ubuntu 22.04+), root privileges required for EtherTalk
 
 ## Installation
-
-### From the Mac App Store
-
-*(Coming soon)*
 
 ### Building from Source
 
 ```bash
-git clone https://github.com/yourusername/AfterTalk.git
+git clone https://github.com/codebutler/AfterTalk.git
 cd AfterTalk
+swift build              # Debug build
+swift build -c release   # Release build
+```
+
+The CLI binary will be at `.build/debug/aft` (or `.build/release/aft`).
+
+### Xcode Project
+
+The Xcode project is generated from `project.yml` using XcodeGen:
+
+```bash
+xcodegen generate
 open AfterTalk.xcodeproj
 ```
 
-Build the project in Xcode (⌘B).
-
-## Usage
-
-### Connecting to a Server
-
-1. Launch AfterTalk
-2. Click "Connect to Server" or press ⌘K
-3. Enter the IP address of your vintage Mac
-4. Choose guest access or enter credentials
-5. Select a volume to mount
-
-### CLI Tool (aft)
-
-The `aft` command-line tool provides full AFP client functionality.
+## CLI Tool (aft)
 
 ```
-aft [--debug] <command> [options]
+aft [--log-level <level>] <command> [subcommand] [options]
 ```
 
-#### AppleTalk Operations
+### AppleTalk Operations
 
-**Discover servers** (Chooser-like discovery):
+**Discover servers** (like the Chooser):
 ```bash
-aft talk --interface vmenet0 discover
+aft talk discover --interface vmenet0
+aft talk discover --interface vmenet0 --watch  # Live monitoring
 ```
 
 **Resolve address to MAC** (AARP lookup):
 ```bash
-aft talk --interface vmenet0 resolve 65280.226.254
+aft talk resolve --interface vmenet0 65280.226.254
 ```
 
-#### AFP Connections
+### AFP Client
 
-**Connect via TCP/IP:**
+**Connect via TCP/IP (port 548):**
 ```bash
 aft afp connect --host 192.168.1.100 --user Eric --pass password
 ```
 
-**Connect via EtherTalk** (net.node.socket address):
+**Connect via EtherTalk:**
 ```bash
-aft afp connect --transport ethertalk --host 65280.226.254 \
-  --interface vmenet0 --user Eric --pass password
+# First discover available servers
+aft talk discover --interface vmenet0
+
+# Connect using discovered address
+aft afp connect --transport ethertalk --interface vmenet0 \
+  --host 65280.226.254 --user Eric --pass password
 ```
 
-**With debug logging:**
+**Non-interactive mode:**
 ```bash
-aft --debug afp connect --host 192.168.1.100 --user Eric --pass password
+aft afp connect --host 192.168.1.100 --user Eric --pass password \
+  --command "ls"
+
+aft afp connect --host 192.168.1.100 --user Eric --pass password \
+  --command "get RemoteFile.txt /tmp/local.txt"
 ```
 
-**Interactive mode** supports `ls`, `cd`, `get`, `put`, and other commands with progress bars for large file transfers.
+### AFP Server
 
-### Finding Your Vintage Mac's IP Address
+Share local directories to Classic Macs via native AppleTalk:
 
-On your Classic Mac:
-1. Open the **TCP/IP** control panel (Apple Menu → Control Panels)
-2. Note the IP Address shown
-
-### Enabling File Sharing on Classic Mac OS
-
-1. Open **File Sharing** control panel
-2. Enter an Owner Name and Password
-3. Click **Start** to enable sharing
-4. Select folders to share via File → Sharing
-
-## Architecture
-
+```bash
+aft afp serve --transport ethertalk --interface vmenet0 \
+  --name "My Server" --volume /path/to/share
 ```
-AfterTalk.app
-├── AfterTalkFS.appex    # FSKit file system extension
-│   ├── DSI Session       # TCP connection management
-│   ├── AFP Client        # Protocol implementation
-│   └── FSVolume          # Finder integration
-└── Main App              # SwiftUI interface
+
+### SMB Bridge
+
+Expose AFP volumes via SMB2/3 for macOS Finder access:
+
+```bash
+aft smb serve --afp-host 192.168.1.100 --afp-user Eric --afp-pass password
 ```
+
+Then connect in Finder via `smb://localhost:<port>/`
+
+### WebDAV Bridge
+
+Proxy AFP volumes over HTTP/WebDAV:
+
+```bash
+aft webdav serve --afp-host 192.168.1.100 --port 8080
+```
+
+### Interactive REPL Commands
+
+When connected to an AFP server, the following commands are available:
+
+| Command | Description |
+|---------|-------------|
+| `ls [-la] [path]` | List directory (`-a` show hidden, `-l` detailed) |
+| `cd [path]` | Change directory |
+| `cat <file>` | Display file contents |
+| `get <remote> [local]` | Download file |
+| `put <local> [remote]` | Upload file |
+| `mkdir <path>` | Create directory |
+| `rm <path>` | Delete file/directory |
+| `mv <source> <target>` | Rename/move |
+| `stat <path>` | Show file statistics |
+| `df` | Show volume capacity/usage |
+| `settype <file> <type> <creator>` | Set Mac file type/creator |
+| `resdump <file> [type]` | Display resource fork |
 
 ## Supported Features
 
 ### Authentication Methods
-- ✅ No User Authent (Guest)
-- ✅ Cleartxt Passwrd
-- ✅ Randnum Exchange
-- ✅ 2-Way Randnum Exchange
-- ❌ DHX/DHX2 (AFP 3.x only)
-
-### File Operations
-- ✅ Browse directories
-- ✅ Read files
-- ✅ Write files
-- ✅ Create files/folders
-- ✅ Delete files/folders
-- ✅ Rename files/folders
-- ✅ Resource fork access
+- Guest access (No User Authent)
+- Cleartext Password
+- Randnum Exchange
+- 2-Way Randnum Exchange
 
 ### Transport Protocols
-- ✅ TCP/IP (DSI) - AFP over TCP port 548
-- ✅ EtherTalk - Native AppleTalk over Ethernet (requires BPF access)
-- 🔬 UDP Tunnel - Experimental AppleTalk-over-UDP for Classic Mac driver
+- **TCP/DSI** - AFP over TCP port 548 (default)
+- **EtherTalk** - Native AppleTalk over Ethernet via BPF
+- **UDP Tunnel** - AppleTalk-over-UDP for Classic Mac driver
+
+### File Operations
+- Browse directories
+- Read/write files with progress display
+- Create/delete files and folders
+- Rename and move items
+- Resource fork access via extended attributes
+- File type/creator preservation
+- Desktop database (DTDB) support
+
+### Protocol Support
+- AFP 2.0, 2.1, 2.2 (Classic Mac OS)
+- MacRoman filename encoding
+- AppleDouble format
 
 ### Not Supported
 - AFP 3.x features (Unicode filenames, >2GB files)
-- Bonjour discovery (manual IP entry only)
+- DHX/DHX2 authentication (AFP 3.x only)
+- Bonjour/mDNS discovery
 
-## Testing
+## FSKit Extension (macOS 26+)
 
-### Unit Tests
-
-```bash
-swift test
-```
-
-### Integration Tests
-
-Requires an AFP server (Basilisk II, SheepShaver, or Netatalk):
+The FSKit extension provides native Finder integration. See [CLAUDE.md](CLAUDE.md) for detailed setup instructions.
 
 ```bash
-AFP_TEST_HOST=192.168.1.100 swift test --filter AFPServerTests
+# Mount an AFP volume in Finder
+mount -F -t aft "aft://User:password@192.168.1.100:548/" /tmp/afpmount
 ```
-
-See [Testing-With-Basilisk.md](Documentation/Testing-With-Basilisk.md) for emulator setup.
-
-## AppleTalk (EtherTalk) Support
-
-AfterTalk supports native AppleTalk over Ethernet using raw EtherTalk frames via BPF (Berkeley Packet Filter). This enables direct communication with Classic Mac systems without TCP/IP.
-
-**Features:**
-- NBP (Name Binding Protocol) for server discovery
-- AARP (AppleTalk Address Resolution Protocol) for node addressing
-- Full AFP functionality including file reads and writes
-
-**Usage:**
-
-Discover AppleTalk servers on the network:
-```bash
-aft talk --interface vmenet0 discover
-```
-
-Connect to a discovered server:
-```bash
-aft afp connect --transport ethertalk --host 65280.226.254 \
-  --interface vmenet0 --user Eric --pass password
-```
-
-**Note:** On virtual machine interfaces (vmenet), BPF access works without elevated privileges. Physical interfaces may require root or membership in the `access_bpf` group.
 
 ## Project Structure
 
 ```
 AfterTalk/
-├── AfterTalk/           # Main app (SwiftUI)
-│   ├── App/              # App entry point
-│   ├── Views/            # UI views
-│   ├── Models/           # Data models
-│   └── Services/         # Business logic
-├── AfterTalkFS/         # FSKit extension
-│   ├── Extension/        # FSKit entry point
-│   ├── Protocol/         # AFP/DSI/AppleTalk implementation
-│   │   ├── DSI/          # Data Stream Interface (TCP)
-│   │   ├── AFP/          # Apple Filing Protocol
-│   │   ├── AppleTalk/    # EtherTalk transport (ATP/ASP/DDP)
-│   │   └── Authentication/
-│   ├── FileSystem/       # FSKit volume/item
-│   └── Utilities/        # Helpers
-├── Sources/
-│   └── AfterTalkCLI/  # CLI tool (aft)
-├── Shared/               # Shared code
-├── Tests/                # Unit & integration tests
-└── Documentation/        # Protocol notes & specs
+├── Apps/
+│   ├── AfterTalk/           # Main SwiftUI app
+│   ├── AfterTalkCLI/        # CLI tool (aft)
+│   ├── AfterTalkFS/         # FSKit extension
+│   └── AfterTalkHelper/     # XPC helper daemon
+├── Libraries/
+│   ├── AFPProtocol/         # AFP 2.x implementation
+│   ├── AppleTalkCore/       # EtherTalk/ATP/ASP/DDP
+│   ├── SMBServer/           # SMB2/3 server
+│   ├── WebDAVServer/        # WebDAV server
+│   ├── Shared/              # Common networking types
+│   └── Utilities/           # MacRoman, AppleDouble, etc.
+├── AfterTalkDriver/         # Classic Mac OS driver (68K/PPC)
+├── Tests/                   # Unit & integration tests
+└── Documentation/           # Protocol specs
+```
+
+## AfterTalkDriver (Classic Mac OS)
+
+A System 7-9 driver enabling AppleTalk-over-UDP communication:
+
+- **CFM Application** - Open Transport UDP networking
+- **ATLK/DRVR Driver** - LAP Manager integration
+
+Build with CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS disk images for file transfer.
+
+## Testing
+
+```bash
+swift test                                    # Unit tests
+AFP_TEST_HOST=192.168.1.100 swift test        # Integration tests
 ```
 
 ## Contributing
 
-Contributions are welcome! Please read the protocol documentation in the `Documentation/` folder before implementing new features.
-
-### Areas for Contribution
-
-- [ ] Subnet scanning for server discovery
-- [ ] Better error messages for common issues
-- [ ] Finder sidebar integration
-- [ ] Menu bar app mode
-- [ ] Automatic reconnection
-
-## License
-
-[Your license here]
+Contributions are welcome. Please consult the protocol documentation in `Documentation/` before implementing new features.
 
 ## Acknowledgments
 
 - Apple's [Inside AppleTalk](https://developer.apple.com/library/archive/documentation/mac/pdf/Networking/AppleTalk_Filing_Protocol.pdf) documentation
-- The [Netatalk](https://netatalk.io/) project for protocol reference
+- The [Netatalk](https://netatalk.io/) project
 - The Mac emulation community
 
-## See Also
+## License
 
-- [AFP Protocol Notes](Documentation/AFP-Protocol-Notes.md)
-- [Testing with Basilisk II](Documentation/Testing-With-Basilisk.md)
+MIT License
