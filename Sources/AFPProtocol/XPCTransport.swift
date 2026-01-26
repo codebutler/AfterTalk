@@ -171,7 +171,7 @@ public actor XPCTransport: AFPTransport {
     }
 
     public func getServerStatus() async throws -> Data {
-        guard let proxy = proxy else { throw XPCTransportError.serviceUnavailable }
+        let proxy = try requireProxy()
         return try await withCheckedThrowingContinuation { cont in
             proxy.getServerStatus { data, error in
                 if let data = data { cont.resume(returning: data) }
@@ -181,7 +181,7 @@ public actor XPCTransport: AFPTransport {
     }
 
     public func openSession() async throws {
-        guard let proxy = proxy else { throw XPCTransportError.serviceUnavailable }
+        let proxy = try requireProxy()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             proxy.openSession { success, error in
                 if success { cont.resume() }
@@ -191,7 +191,7 @@ public actor XPCTransport: AFPTransport {
     }
 
     public func sendAFPCommand(_ commandData: Data) async throws -> Data {
-        guard let proxy = proxy else { throw XPCTransportError.serviceUnavailable }
+        let proxy = try requireProxy()
         return try await withCheckedThrowingContinuation { cont in
             proxy.sendAFPCommand(commandData) { data, error in
                 if let data = data {
@@ -206,7 +206,7 @@ public actor XPCTransport: AFPTransport {
     }
 
     public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
-        guard let proxy = proxy else { throw XPCTransportError.serviceUnavailable }
+        let proxy = try requireProxy()
         return try await withCheckedThrowingContinuation { cont in
             proxy.sendAFPWrite(commandData, writeData: writeData) { data, error in
                 if let data = data {
@@ -221,6 +221,12 @@ public actor XPCTransport: AFPTransport {
     }
 
     public nonisolated var xpcConnection: NSXPCConnection? { _connection }
+
+    /// Get the proxy or throw if not connected
+    private func requireProxy() throws -> ClassicShareTransportProtocol {
+        guard let proxy = proxy else { throw XPCTransportError.serviceUnavailable }
+        return proxy
+    }
 
     private func handleConnectionInvalidated() {
         _connection = nil
