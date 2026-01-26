@@ -8,6 +8,11 @@ import Foundation
 // MARK: - Formatting Helpers
 
 enum REPLHelpers {
+    /// Check if stdout is connected to an interactive terminal
+    static func isInteractiveMode() -> Bool {
+        isatty(STDOUT_FILENO) != 0
+    }
+
     /// Get terminal width, defaulting to 80 if not available
     static func getTerminalWidth() -> Int {
         var ws = winsize()

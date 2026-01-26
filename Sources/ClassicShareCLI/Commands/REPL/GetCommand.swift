@@ -68,7 +68,7 @@ struct Get: AsyncParsableCommand {
         // Check if we should show progress (interactive mode + large file)
         let sizes = try await state.getFileSizes(remotePath)
         let totalSize = sizes.dataFork + sizes.resourceFork
-        let isInteractive = isatty(STDOUT_FILENO) != 0
+        let isInteractive = REPLHelpers.isInteractiveMode()
         let showProgress = isInteractive && totalSize >= TerminalProgress.progressBarThreshold
 
         let result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?)
@@ -118,7 +118,7 @@ struct Get: AsyncParsableCommand {
     private func getDirectoryWithScan(state: CLIState, remotePath: AFPPath, localPath: String) async throws {
         let dirName = remotePath.filename
         let startTime = Date()
-        let isInteractive = isatty(STDOUT_FILENO) != 0
+        let isInteractive = REPLHelpers.isInteractiveMode()
 
         // Phase 1: Scan directory tree
         var scan = DirectoryScan()

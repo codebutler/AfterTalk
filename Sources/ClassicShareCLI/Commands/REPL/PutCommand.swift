@@ -50,7 +50,7 @@ struct Put: AsyncParsableCommand {
 
         // Check if we should show progress (interactive mode + large file)
         let totalSize = Int64(data.count + resourceFork.count)
-        let isInteractive = isatty(STDOUT_FILENO) != 0
+        let isInteractive = REPLHelpers.isInteractiveMode()
         let showProgress = isInteractive && totalSize >= TerminalProgress.progressBarThreshold
 
         if showProgress {
