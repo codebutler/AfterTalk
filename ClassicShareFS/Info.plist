@@ -35,6 +35,10 @@
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2024. All rights reserved.</string>
 
+    <!-- Local network access for connecting to AFP servers -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>ClassicShare needs network access to connect to AFP file servers on your local network.</string>
+
     <!-- EXAppExtensionAttributes for FSKit (matching Apple's FTP pattern) -->
     <key>EXAppExtensionAttributes</key>
     <dict>
