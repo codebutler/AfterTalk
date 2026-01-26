@@ -459,49 +459,63 @@ struct ConnectView: View {
         }
     }
 
-    /// Try to mount via FSKit by opening the URL
-    /// Returns true if FSKit handled the mount, false if we should fall back
+    /// Mount via FSKit using the mount command
+    /// Returns true on success, throws on failure
     private func mountViaFSKitURL(_ url: URL, password: String) async throws -> Bool {
-        // First check if our FSKit extension is registered
-        let extensions = await checkFSKitExtensions()
-        print("Installed FSKit extensions: \(extensions)")
-
-        // Try using NSWorkspace to open the URL
-        // If FSKit is registered for the csafp:// scheme, this should trigger the mount
-        let workspace = NSWorkspace.shared
-
-        // Check if any app (including FSKit extensions) can handle this URL scheme
-        if let handlerApp = workspace.urlForApplication(toOpen: url) {
-            print("Found handler for csafp:// scheme: \(handlerApp)")
-
-            // Open the URL - this should trigger FSKit
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = false  // Don't bring app to foreground
-
-            do {
-                try await workspace.open(url, configuration: config)
-                // Give FSKit a moment to mount
-                try await Task.sleep(for: .seconds(1))
-                return true
-            } catch {
-                print("NSWorkspace.open failed: \(error)")
-                // Fall through to return false
-            }
-        } else {
-            print("No handler found for csafp:// scheme - FSKit extension may not be registered")
+        // Build URL with credentials for mount command
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        if !password.isEmpty {
+            components.password = password
+        }
+        guard let mountURL = components.url else {
+            throw MountError.invalidURL
         }
 
-        return false
+        // Create mount point using volume name
+        let volumeName = url.lastPathComponent.isEmpty ? "AFPVolume" : url.lastPathComponent
+        let mountPoint = "/tmp/classicshare-\(volumeName)"
+
+        // Ensure mount point directory exists
+        try FileManager.default.createDirectory(
+            atPath: mountPoint,
+            withIntermediateDirectories: true
+        )
+
+        // Run: mount -F -t csafp <url> <mountpoint>
+        let process = Process()
+        process.executableURL = URL(filePath: "/sbin/mount")
+        process.arguments = ["-F", "-t", "csafp", mountURL.absoluteString, mountPoint]
+
+        let errorPipe = Pipe()
+        process.standardError = errorPipe
+
+        try process.run()
+        process.waitUntilExit()
+
+        if process.terminationStatus == 0 {
+            // Refresh mounted volumes list
+            await MainActor.run {
+                appState.refreshMountedVolumes()
+            }
+            return true
+        } else {
+            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+            let errorMessage = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown error"
+            throw MountError.mountFailed(errorMessage)
+        }
     }
 
-    /// Check what FSKit extensions are installed
-    private nonisolated func checkFSKitExtensions() async -> [String] {
-        do {
-            let extensions = try await FSClient.shared.installedExtensions
-            return extensions.map { $0.bundleIdentifier }
-        } catch {
-            print("Failed to get FSKit extensions: \(error)")
-            return []
+    enum MountError: LocalizedError {
+        case invalidURL
+        case mountFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidURL:
+                return "Invalid mount URL"
+            case .mountFailed(let message):
+                return "Mount failed: \(message)"
+            }
         }
     }
 

@@ -1,27 +1,35 @@
 // AFPProxyService.swift
 // ClassicShare
 //
-// TCP proxy service that forwards connections from localhost to AFP servers
-// This allows the sandboxed FSKit extension to connect through localhost
-// while the main app handles the actual network routing
+// Proxy service that forwards connections from the FSKit extension to AFP servers
+// Supports both TCP (localhost) and Unix domain socket (app group container) modes
+// The Unix socket mode allows the sandboxed FSKit extension to connect via app groups
 
 import Foundation
 import Network
 import os.log
 
-/// Service that proxies AFP connections from localhost to remote servers
+/// Service that proxies AFP connections to remote servers
 /// FSKit extensions have sandbox restrictions that prevent direct connections
-/// to certain networks (like VM bridges). This proxy runs in the main app
-/// which has fewer restrictions.
+/// to local networks. This proxy runs in the main app which has Local Network permission.
 @MainActor
 class AFPProxyService: ObservableObject {
     private let logger = Logger(subsystem: "com.classicshare.app", category: "proxy")
 
+    /// App group identifier for Unix socket path
+    static let appGroupID = "ZJ9GEQ36AH.com.classicshare"
+
+    /// Socket filename in the app group container
+    static let socketFilename = "afpproxy.sock"
+
     /// Whether the proxy is currently running
     @Published private(set) var isRunning = false
 
-    /// The local port the proxy is listening on
+    /// The local port the proxy is listening on (TCP mode)
     @Published private(set) var localPort: UInt16 = 0
+
+    /// The Unix socket path (Unix socket mode)
+    @Published private(set) var socketPath: String?
 
     /// The remote server being proxied
     @Published private(set) var remoteHost: String = ""
@@ -33,16 +41,29 @@ class AFPProxyService: ObservableObject {
     /// Error message if proxy failed to start
     @Published var errorMessage: String?
 
-    private var listener: NWListener?
+    private var tcpListener: NWListener?
+    private var unixListener: NWListener?
     private var connections: [ProxyConnection] = []
+
+    // MARK: - App Group Container
+
+    /// Get the app group container URL
+    static var appGroupContainerURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+    }
+
+    /// Get the Unix socket path in the app group container
+    static var unixSocketPath: String? {
+        appGroupContainerURL?.appendingPathComponent(socketFilename).path
+    }
 
     // MARK: - Public API
 
-    /// Start the proxy, listening on localhost and forwarding to the specified server
+    /// Start the proxy, listening on both localhost TCP and Unix socket
     /// - Parameters:
     ///   - host: Remote AFP server hostname or IP
     ///   - port: Remote AFP server port (default 548)
-    ///   - localPort: Local port to listen on (0 = auto-assign)
+    ///   - localPort: Local TCP port to listen on (0 = auto-assign)
     func start(forwardingTo host: String, port: UInt16 = 548, localPort: UInt16 = 0) throws {
         guard !isRunning else {
             logger.warning("Proxy already running")
@@ -52,42 +73,123 @@ class AFPProxyService: ObservableObject {
         self.remoteHost = host
         self.remotePort = port
 
-        // Create listener on localhost only
+        // Start TCP listener on localhost
+        try startTCPListener(localPort: localPort)
+
+        // Start Unix socket listener in app group container
+        startUnixSocketListener()
+
+        isRunning = true
+        logger.info("Proxy starting, forwarding to \(host):\(self.remotePort)")
+    }
+
+    /// Start only the Unix socket listener (for app group communication)
+    func startUnixSocket(forwardingTo host: String, port: UInt16 = 548) throws {
+        guard !isRunning else {
+            logger.warning("Proxy already running")
+            return
+        }
+
+        self.remoteHost = host
+        self.remotePort = port
+
+        startUnixSocketListener()
+
+        if unixListener != nil {
+            isRunning = true
+            logger.info("Unix socket proxy starting, forwarding to \(host):\(self.remotePort)")
+        } else {
+            throw ProxyError.failedToListen(NSError(domain: "AFPProxy", code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to create Unix socket listener"]))
+        }
+    }
+
+    private func startTCPListener(localPort: UInt16) throws {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
 
         let port = localPort == 0 ? NWEndpoint.Port.any : NWEndpoint.Port(rawValue: localPort)!
 
         do {
-            listener = try NWListener(using: parameters, on: port)
+            tcpListener = try NWListener(using: parameters, on: port)
         } catch {
-            logger.error("Failed to create listener: \(error.localizedDescription)")
+            logger.error("Failed to create TCP listener: \(error.localizedDescription)")
             throw ProxyError.failedToListen(error)
         }
 
-        listener?.stateUpdateHandler = { [weak self] state in
+        tcpListener?.stateUpdateHandler = { [weak self] state in
             Task { @MainActor in
-                self?.handleListenerState(state)
+                self?.handleTCPListenerState(state)
             }
         }
 
-        listener?.newConnectionHandler = { [weak self] connection in
+        tcpListener?.newConnectionHandler = { [weak self] connection in
             Task { @MainActor in
-                self?.handleNewConnection(connection)
+                self?.handleNewConnection(connection, source: "TCP")
             }
         }
 
-        listener?.start(queue: .main)
-        isRunning = true
-        logger.info("Proxy starting, forwarding to \(host):\(self.remotePort)")
+        tcpListener?.start(queue: .main)
+    }
+
+    private func startUnixSocketListener() {
+        guard let socketPath = Self.unixSocketPath else {
+            logger.error("Could not get app group container path for Unix socket")
+            return
+        }
+
+        // Remove existing socket file if present
+        try? FileManager.default.removeItem(atPath: socketPath)
+
+        // Ensure the directory exists
+        if let containerURL = Self.appGroupContainerURL {
+            try? FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
+        }
+
+        // Create parameters for Unix socket (using default stream protocol)
+        let parameters = NWParameters()
+        parameters.allowLocalEndpointReuse = true
+        // Explicitly set required local endpoint for Unix socket
+        parameters.requiredLocalEndpoint = NWEndpoint.unix(path: socketPath)
+
+        do {
+            // For Unix socket, use .any port and set endpoint via parameters
+            unixListener = try NWListener(using: parameters)
+        } catch {
+            logger.error("Failed to create Unix socket listener: \(error.localizedDescription)")
+            return
+        }
+
+        unixListener?.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                self?.handleUnixListenerState(state)
+            }
+        }
+
+        unixListener?.newConnectionHandler = { [weak self] connection in
+            Task { @MainActor in
+                self?.handleNewConnection(connection, source: "Unix")
+            }
+        }
+
+        unixListener?.start(queue: .main)
+        self.socketPath = socketPath
     }
 
     /// Stop the proxy
     func stop() {
         guard isRunning else { return }
 
-        listener?.cancel()
-        listener = nil
+        tcpListener?.cancel()
+        tcpListener = nil
+
+        unixListener?.cancel()
+        unixListener = nil
+
+        // Clean up Unix socket file
+        if let socketPath = socketPath {
+            try? FileManager.default.removeItem(atPath: socketPath)
+        }
 
         // Close all active connections
         for connection in connections {
@@ -97,38 +199,59 @@ class AFPProxyService: ObservableObject {
 
         isRunning = false
         localPort = 0
+        socketPath = nil
         activeConnections = 0
         logger.info("Proxy stopped")
     }
 
-    /// Get the localhost URL for mounting via FSKit
+    /// Get the localhost URL for mounting via FSKit (TCP mode)
     var mountURL: URL? {
         guard isRunning, localPort > 0 else { return nil }
         return URL(string: "csafp://127.0.0.1:\(localPort)/")
     }
 
+    /// Get the Unix socket URL for mounting via FSKit (app group mode)
+    var unixSocketURL: URL? {
+        guard isRunning, let path = socketPath else { return nil }
+        // Use a custom URL scheme that the extension can parse
+        return URL(string: "csafp-unix://\(path)/")
+    }
+
     // MARK: - Private
 
-    private func handleListenerState(_ state: NWListener.State) {
+    private func handleTCPListenerState(_ state: NWListener.State) {
         switch state {
         case .ready:
-            if let port = listener?.port?.rawValue {
+            if let port = tcpListener?.port?.rawValue {
                 self.localPort = port
-                logger.info("Proxy listening on localhost:\(port)")
+                logger.info("Proxy TCP listener ready on localhost:\(port)")
             }
         case .failed(let error):
-            logger.error("Listener failed: \(error.localizedDescription)")
-            errorMessage = "Proxy failed: \(error.localizedDescription)"
-            stop()
+            logger.error("TCP listener failed: \(error.localizedDescription)")
+            errorMessage = "TCP proxy failed: \(error.localizedDescription)"
         case .cancelled:
-            logger.info("Listener cancelled")
+            logger.info("TCP listener cancelled")
         default:
             break
         }
     }
 
-    private func handleNewConnection(_ incomingConnection: NWConnection) {
-        logger.info("New connection from \(String(describing: incomingConnection.endpoint))")
+    private func handleUnixListenerState(_ state: NWListener.State) {
+        switch state {
+        case .ready:
+            logger.info("Proxy Unix socket listener ready at \(self.socketPath ?? "unknown")")
+        case .failed(let error):
+            logger.error("Unix socket listener failed: \(error.localizedDescription)")
+            // Don't set errorMessage - Unix socket is optional/fallback
+        case .cancelled:
+            logger.info("Unix socket listener cancelled")
+        default:
+            break
+        }
+    }
+
+    private func handleNewConnection(_ incomingConnection: NWConnection, source: String) {
+        logger.fault("Proxy: New \(source) connection from \(String(describing: incomingConnection.endpoint)), total connections: \(self.connections.count + 1)")
 
         let proxyConnection = ProxyConnection(
             incoming: incomingConnection,
@@ -198,14 +321,15 @@ private final class ProxyConnection: @unchecked Sendable {
     private func handleOutgoingState(_ state: NWConnection.State) {
         switch state {
         case .ready:
-            logger.debug("Connected to remote server")
+            logger.fault("Proxy: Connected to remote server \(self.remoteHost):\(self.remotePort)")
             // Start forwarding data in both directions
-            forwardData(from: incoming, to: outgoing!, label: "client->server")
-            forwardData(from: outgoing!, to: incoming, label: "server->client")
+            forwardData(from: incoming, to: outgoing!, isClientToServer: true)
+            forwardData(from: outgoing!, to: incoming, isClientToServer: false)
         case .failed(let error):
-            logger.error("Outgoing connection failed: \(error.localizedDescription)")
+            logger.fault("Proxy: Outgoing connection to \(self.remoteHost):\(self.remotePort) failed: \(String(describing: error))")
             close()
         case .cancelled:
+            logger.fault("Proxy: Outgoing connection cancelled")
             close()
         default:
             break
@@ -214,33 +338,53 @@ private final class ProxyConnection: @unchecked Sendable {
 
     private func handleIncomingState(_ state: NWConnection.State) {
         switch state {
+        case .ready:
+            logger.fault("Proxy: Incoming connection ready")
         case .failed(let error):
-            logger.error("Incoming connection failed: \(error.localizedDescription)")
+            logger.fault("Proxy: Incoming connection failed: \(String(describing: error))")
             close()
         case .cancelled:
+            logger.fault("Proxy: Incoming connection cancelled")
             close()
         default:
             break
         }
     }
 
-    private func forwardData(from source: NWConnection, to dest: NWConnection, label: String) {
+    private func forwardData(from source: NWConnection, to dest: NWConnection, isClientToServer: Bool) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             if let data = data, !data.isEmpty {
+                if isClientToServer {
+                    self?.logger.fault("Proxy: client->server forwarding \(data.count) bytes")
+                } else {
+                    self?.logger.fault("Proxy: server->client forwarding \(data.count) bytes")
+                }
                 dest.send(content: data, completion: .contentProcessed { sendError in
                     if let sendError = sendError {
-                        self?.logger.error("\(label) send error: \(sendError.localizedDescription)")
+                        if isClientToServer {
+                            self?.logger.fault("Proxy: client->server send error: \(String(describing: sendError))")
+                        } else {
+                            self?.logger.fault("Proxy: server->client send error: \(String(describing: sendError))")
+                        }
                         self?.close()
                     } else {
                         // Continue forwarding
-                        self?.forwardData(from: source, to: dest, label: label)
+                        self?.forwardData(from: source, to: dest, isClientToServer: isClientToServer)
                     }
                 })
             } else if isComplete {
-                self?.logger.debug("\(label) connection complete")
+                if isClientToServer {
+                    self?.logger.fault("Proxy: client->server EOF (FSKit extension closed connection)")
+                } else {
+                    self?.logger.fault("Proxy: server->client EOF (AFP server closed connection)")
+                }
                 self?.close()
             } else if let error = error {
-                self?.logger.error("\(label) receive error: \(error.localizedDescription)")
+                if isClientToServer {
+                    self?.logger.fault("Proxy: client->server receive error: \(String(describing: error))")
+                } else {
+                    self?.logger.fault("Proxy: server->client receive error: \(String(describing: error))")
+                }
                 self?.close()
             }
         }

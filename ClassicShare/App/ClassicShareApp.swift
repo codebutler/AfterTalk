@@ -11,6 +11,7 @@ import AppKit
 @main
 struct ClassicShareApp: App {
     @StateObject private var appState = AppState()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup {
@@ -25,21 +26,6 @@ struct ClassicShareApp: App {
                     }
                 }
                 .environmentObject(appState)
-                .onAppear {
-                    // Auto-start proxy for testing
-                    // TODO: Make this configurable via UI
-                    Task {
-                        do {
-                            try appState.proxyService.start(
-                                forwardingTo: "192.168.180.103",
-                                port: 548,
-                                localPort: 5548
-                            )
-                        } catch {
-                            print("Failed to start proxy: \(error)")
-                        }
-                    }
-                }
         }
         // Window chrome is handled by PlatinumWindow (borderless window with custom title bar)
         .commands {
@@ -49,7 +35,20 @@ struct ClassicShareApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
             }
+            CommandGroup(after: .windowArrangement) {
+                Divider()
+                Button("XPC Log") {
+                    openWindow(id: "xpc-log")
+                }
+                .keyboardShortcut("l", modifiers: .command)
+            }
         }
+
+        // XPC Log Window
+        Window("XPC Log", id: "xpc-log") {
+            XPCLogView(logService: XPCLogService.shared)
+        }
+        .defaultSize(width: 700, height: 400)
 
         Settings {
             SettingsView()
@@ -83,8 +82,8 @@ class AppState: ObservableObject {
     /// FSKit extension status
     @Published var extensionStatus: ExtensionStatus = .checking
 
-    /// AFP proxy service for FSKit extension
-    let proxyService = AFPProxyService()
+    /// AppleTalk server discovery service
+    let discoveryService = AppleTalkDiscoveryService()
 
     /// Volume observer for tracking mount/unmount events
     private var volumeObserver: VolumeObserver?
@@ -195,38 +194,25 @@ class AppState: ObservableObject {
         mountedVolumes = newVolumes
     }
 
-    // MARK: - Proxy Management
+    // MARK: - Mount URL Generation
 
-    /// Start the proxy for a server, returns the localhost mount URL
-    func startProxy(forServer server: SavedServer) throws -> URL {
-        // Stop any existing proxy
-        proxyService.stop()
-
-        // Start new proxy
-        try proxyService.start(forwardingTo: server.host, port: server.port)
-
-        // Wait briefly for port assignment
-        guard let url = proxyService.mountURL else {
-            throw ProxyError.notRunning
-        }
-
-        return url
-    }
-
-    /// Get mount URL with credentials for FSKit
-    func getMountURL(for server: SavedServer, username: String, password: String) throws -> URL {
-        let baseURL = try startProxy(forServer: server)
-
-        // Build URL with credentials
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+    /// Get mount URL with credentials for FSKit (uses XPC transport)
+    /// - Parameters:
+    ///   - server: The server to connect to
+    ///   - username: Username for authentication
+    ///   - password: Password for authentication
+    /// - Returns: A csafp:// URL that FSKit will use with XPC transport
+    func getMountURL(for server: SavedServer, username: String, password: String) -> URL {
+        // Build csafp:// URL with credentials
+        // FSKit extension will connect via XPC to the main app
+        var components = URLComponents()
+        components.scheme = "csafp"
+        components.host = server.host
+        components.port = Int(server.port)
         components.user = username
         components.password = password
 
-        guard let url = components.url else {
-            throw ProxyError.notRunning
-        }
-
-        return url
+        return components.url!
     }
 
     // MARK: - Server Management

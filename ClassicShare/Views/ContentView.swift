@@ -13,7 +13,7 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             // Custom sidebar
-            PlatinumSidebar(width: sidebarWidth)
+            PlatinumSidebar(width: sidebarWidth, discoveryService: appState.discoveryService)
                 .environmentObject(appState)
 
             // Resizable divider
@@ -47,7 +47,13 @@ struct ContentView: View {
 
 struct PlatinumSidebar: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject var discoveryService: AppleTalkDiscoveryService
     let width: CGFloat
+
+    init(width: CGFloat, discoveryService: AppleTalkDiscoveryService) {
+        self.width = width
+        self.discoveryService = discoveryService
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -63,6 +69,10 @@ struct PlatinumSidebar: View {
                         }
                     }
                 }
+
+                // Discovered Servers section (AppleTalk)
+                DiscoveredServersSection(discoveryService: discoveryService)
+                    .environmentObject(appState)
 
                 // Saved Servers section
                 PlatinumSidebarSection(title: "Saved Servers") {
@@ -461,6 +471,208 @@ struct SavedServerRow: View {
             appState.savedServers[index].isFavorite.toggle()
             appState.saveSavedServers()
         }
+    }
+}
+
+// MARK: - Discovered Servers Section
+
+struct DiscoveredServersSection: View {
+    @EnvironmentObject var appState: AppState
+    @ObservedObject var discoveryService: AppleTalkDiscoveryService
+    @State private var isExpanded = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Section header with interface picker and toggle
+            HStack {
+                Text("AppleTalk")
+                    .font(PlatinumFonts.systemBold)
+                    .foregroundColor(PlatinumColors.text)
+
+                Spacer()
+
+                // Interface picker
+                if !discoveryService.availableInterfaces.isEmpty {
+                    Picker("", selection: $discoveryService.selectedInterface) {
+                        ForEach(discoveryService.availableInterfaces) { iface in
+                            Text(iface.name).tag(iface.name as String?)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 90)
+                    .font(PlatinumFonts.small)
+                }
+
+                // Discovery toggle button
+                Button {
+                    Task {
+                        await discoveryService.toggleDiscovery()
+                    }
+                } label: {
+                    if discoveryService.isDiscovering {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10))
+                    } else {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 10))
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(discoveryService.isDiscovering ? PlatinumColors.selection : PlatinumColors.inactiveText)
+                .help(discoveryService.isDiscovering ? "Stop discovery" : "Start discovery")
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+
+            // Server list
+            VStack(alignment: .leading, spacing: 0) {
+                if discoveryService.availableInterfaces.isEmpty {
+                    PlatinumEmptyRow(text: "No interfaces")
+                } else if !discoveryService.isDiscovering {
+                    PlatinumEmptyRow(text: "Click antenna to scan")
+                } else if discoveryService.discoveredServers.isEmpty {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .scaleEffect(0.6)
+                        Text("Scanning...")
+                            .font(PlatinumFonts.system)
+                            .foregroundStyle(PlatinumColors.inactiveText)
+                            .italic()
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                } else {
+                    ForEach(discoveryService.discoveredServers) { server in
+                        DiscoveredServerRow(server: server)
+                            .environmentObject(appState)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white)
+            .overlay(PlatinumInsetBorder())
+            .padding(.bottom, 8)
+
+            // Error message
+            if let error = discoveryService.errorMessage {
+                Text(error)
+                    .font(PlatinumFonts.small)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 4)
+            }
+        }
+    }
+}
+
+// MARK: - Discovered Server Row
+
+struct DiscoveredServerRow: View {
+    @EnvironmentObject var appState: AppState
+    let server: DiscoveredServer
+    @State private var isSelected = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            // AppleTalk icon with availability indicator
+            ZStack {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 12))
+                    .foregroundStyle(isSelected ? .white : (server.isUnavailable ? PlatinumColors.inactiveText : PlatinumColors.text))
+
+                if server.hasTCPAddress {
+                    // Small TCP indicator
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 6, height: 6)
+                        .offset(x: 6, y: -6)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Text(server.displayName)
+                        .font(PlatinumFonts.system)
+                        .foregroundColor(isSelected ? .white : (server.isUnavailable ? PlatinumColors.inactiveText : PlatinumColors.text))
+
+                    if server.isUnavailable {
+                        Text("(offline)")
+                            .font(PlatinumFonts.small)
+                            .foregroundStyle(isSelected ? .white.opacity(0.6) : PlatinumColors.inactiveText)
+                    }
+                }
+
+                // Show address info
+                Text(server.hasTCPAddress ? server.tcpAddresses.first! : server.addressString)
+                    .font(PlatinumFonts.small)
+                    .foregroundStyle(isSelected ? .white.opacity(0.8) : PlatinumColors.inactiveText)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(isSelected ? PlatinumColors.selection : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            isSelected = true
+        }
+        .onTapGesture(count: 2) {
+            connectToServer()
+        }
+        .contextMenu {
+            Button("Connect") {
+                connectToServer()
+            }
+
+            if server.hasTCPAddress {
+                Button("Connect via TCP/IP") {
+                    connectViaTCP()
+                }
+            }
+
+            Button("Connect via AppleTalk") {
+                connectViaAppleTalk()
+            }
+        }
+    }
+
+    private func connectToServer() {
+        // Prefer TCP if available
+        if server.hasTCPAddress {
+            connectViaTCP()
+        } else {
+            connectViaAppleTalk()
+        }
+    }
+
+    private func connectViaTCP() {
+        guard let address = server.tcpAddresses.first else { return }
+
+        // Parse host:port if present
+        let parts = address.split(separator: ":")
+        let host = String(parts[0])
+        let port = parts.count > 1 ? UInt16(parts[1]) ?? 548 : 548
+
+        let savedServer = SavedServer(
+            host: host,
+            port: port,
+            displayName: server.displayName
+        )
+        appState.serverToConnect = savedServer
+        appState.showConnectSheet = true
+    }
+
+    private func connectViaAppleTalk() {
+        // For AppleTalk, we'd need to implement EtherTalk mounting
+        // For now, show error or create a server entry with AppleTalk address
+        let savedServer = SavedServer(
+            host: server.addressString,
+            port: 548,
+            displayName: "\(server.displayName) (AppleTalk)"
+        )
+        appState.serverToConnect = savedServer
+        appState.showConnectSheet = true
     }
 }
 
