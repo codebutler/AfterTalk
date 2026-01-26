@@ -1176,6 +1176,48 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
         }
     }
 
+    /// Generic helper to read from synthetic data (AppleDouble or .DS_Store)
+    /// - Parameters:
+    ///   - data: The synthetic data to read from
+    ///   - offset: Starting offset for the read
+    ///   - length: Number of bytes to read
+    ///   - buffer: FSKit buffer to copy data into
+    ///   - description: Description for logging (e.g., "AppleDouble", ".DS_Store")
+    ///   - reply: Reply handler
+    private func readSyntheticData(
+        data: Data,
+        offset: Int64,
+        length: Int,
+        buffer: UnsafeMutableRawBufferPointer,
+        description: String,
+        reply: @escaping (Int, Error?) -> Void
+    ) {
+        let dataSize = data.count
+        let startOffset = Int(offset)
+
+        // Check if offset is beyond data
+        if startOffset >= dataSize {
+            logger.debug("readSyntheticData(\(description)): offset \(startOffset) >= dataSize \(dataSize), returning 0 bytes (EOF)")
+            reply(0, nil)
+            return
+        }
+
+        // Calculate how many bytes to read
+        let availableBytes = dataSize - startOffset
+        let bytesToRead = min(length, availableBytes)
+
+        // Copy data into buffer
+        if bytesToRead > 0 {
+            let subdata = data.subdata(in: startOffset..<(startOffset + bytesToRead))
+            subdata.withUnsafeBytes { srcPtr in
+                memcpy(buffer.baseAddress, srcPtr.baseAddress, bytesToRead)
+            }
+        }
+
+        logger.debug("readSyntheticData(\(description)): read \(bytesToRead) bytes from offset \(startOffset)")
+        reply(bytesToRead, nil)
+    }
+
     /// Read synthesized AppleDouble data for a synthetic ._* item
     private func readAppleDoubleData(from afpItem: AFPItem, at offset: Int64, length: Int, into buffer: FSMutableFileDataBuffer, replyHandler reply: @escaping (Int, Error?) -> Void) {
         // Extract base filename from synthetic item name (remove "._" prefix)
@@ -1215,34 +1257,16 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                     return
                 }
 
-                // Extract requested byte range
-                let dataSize = appleDoubleData.count
-                let startOffset = Int(offset)
-
-                // Check if offset is beyond data
-                if startOffset >= dataSize {
-                    self.logger.debug("readAppleDoubleData: offset \(startOffset) >= dataSize \(dataSize), returning 0 bytes (EOF)")
-                    sendableReply(0, nil)
-                    return
+                unsafeBuffer.withUnsafeMutableBytes { bufferPtr in
+                    self.readSyntheticData(
+                        data: appleDoubleData,
+                        offset: offset,
+                        length: length,
+                        buffer: bufferPtr,
+                        description: "AppleDouble",
+                        reply: sendableReply
+                    )
                 }
-
-                // Calculate how many bytes to read
-                let availableBytes = dataSize - startOffset
-                let bytesToRead = min(length, availableBytes)
-
-                // Copy data into buffer
-                if bytesToRead > 0 {
-                    let subdata = appleDoubleData.subdata(in: startOffset..<(startOffset + bytesToRead))
-                    subdata.withUnsafeBytes { srcPtr in
-                        unsafeBuffer.withUnsafeMutableBytes { dstPtr in
-                            memcpy(dstPtr.baseAddress, srcPtr.baseAddress, bytesToRead)
-                        }
-                    }
-                }
-
-                self.logger.debug("readAppleDoubleData: read \(bytesToRead) bytes from offset \(startOffset)")
-                sendableReply(bytesToRead, nil)
-
             } catch {
                 self.logger.debug("readAppleDoubleData: error: \(error)")
                 sendableReply(0, error)
@@ -1274,33 +1298,16 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                 return
             }
 
-            // Extract requested byte range
-            let dataSize = dsStoreData.count
-            let startOffset = Int(offset)
-
-            // Check if offset is beyond data
-            if startOffset >= dataSize {
-                self.logger.debug("readDSStoreData: offset \(startOffset) >= dataSize \(dataSize), returning 0 bytes (EOF)")
-                sendableReply(0, nil)
-                return
+            unsafeBuffer.withUnsafeMutableBytes { bufferPtr in
+                self.readSyntheticData(
+                    data: dsStoreData,
+                    offset: offset,
+                    length: length,
+                    buffer: bufferPtr,
+                    description: ".DS_Store",
+                    reply: sendableReply
+                )
             }
-
-            // Calculate how many bytes to read
-            let availableBytes = dataSize - startOffset
-            let bytesToRead = min(length, availableBytes)
-
-            // Copy data into buffer
-            if bytesToRead > 0 {
-                let subdata = dsStoreData.subdata(in: startOffset..<(startOffset + bytesToRead))
-                subdata.withUnsafeBytes { srcPtr in
-                    unsafeBuffer.withUnsafeMutableBytes { dstPtr in
-                        memcpy(dstPtr.baseAddress, srcPtr.baseAddress, bytesToRead)
-                    }
-                }
-            }
-
-            self.logger.debug("readDSStoreData: read \(bytesToRead) bytes from offset \(startOffset)")
-            sendableReply(bytesToRead, nil)
         }
     }
 

@@ -310,6 +310,40 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
     }
     private var activeTransport: ActiveTransport = .none
 
+    // MARK: - Transport Dispatch Helper
+
+    /// Execute an operation on the active transport with unified error handling
+    private func withActiveTransport<T>(
+        _ operation: (any AFPTransportProtocol) async throws -> T
+    ) async throws -> T {
+        switch self.activeTransport {
+        case .tcp:
+            guard let session = self.dsiSession else {
+                throw XPCTransportError.notConnected
+            }
+            return try await operation(session)
+        case .appleTalk:
+            guard let transport = self.appleTalkTransport else {
+                throw XPCTransportError.notConnected
+            }
+            return try await operation(transport)
+        case .none:
+            throw XPCTransportError.notConnected
+        }
+    }
+
+    /// Error for transport dispatch
+    private enum XPCTransportError: LocalizedError {
+        case notConnected
+
+        var errorDescription: String? {
+            switch self {
+            case .notConnected:
+                return "Not connected"
+            }
+        }
+    }
+
     // MARK: - DSI State
 
     /// DSI session for AFP over TCP communication
@@ -451,23 +485,8 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
 
         Task {
             do {
-                let data: Data
-                switch self.activeTransport {
-                case .tcp:
-                    guard let session = self.dsiSession else {
-                        sendableReply(nil, "Not connected")
-                        return
-                    }
-                    data = try await session.getServerStatus()
-                case .appleTalk:
-                    guard let transport = self.appleTalkTransport else {
-                        sendableReply(nil, "Not connected")
-                        return
-                    }
-                    data = try await transport.getServerStatus()
-                case .none:
-                    sendableReply(nil, "Not connected")
-                    return
+                let data = try await self.withActiveTransport { transport in
+                    try await transport.getServerStatus()
                 }
                 sendableReply(data, nil)
             } catch {
@@ -482,22 +501,8 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
 
         Task {
             do {
-                switch self.activeTransport {
-                case .tcp:
-                    guard let session = self.dsiSession else {
-                        sendableReply(false, "Not connected")
-                        return
-                    }
-                    try await session.openSession()
-                case .appleTalk:
-                    guard let transport = self.appleTalkTransport else {
-                        sendableReply(false, "Not connected")
-                        return
-                    }
+                try await self.withActiveTransport { transport in
                     try await transport.openSession()
-                case .none:
-                    sendableReply(false, "Not connected")
-                    return
                 }
                 self.isSessionOpen = true
                 LogStore.shared.broadcastConnectionUpdate()
@@ -517,23 +522,8 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
 
         Task {
             do {
-                let data: Data
-                switch self.activeTransport {
-                case .tcp:
-                    guard let session = self.dsiSession else {
-                        sendableReply(nil, "Not connected")
-                        return
-                    }
-                    data = try await session.sendAFPCommand(commandData)
-                case .appleTalk:
-                    guard let transport = self.appleTalkTransport else {
-                        sendableReply(nil, "Not connected")
-                        return
-                    }
-                    data = try await transport.sendAFPCommand(commandData)
-                case .none:
-                    sendableReply(nil, "Not connected")
-                    return
+                let data = try await self.withActiveTransport { transport in
+                    try await transport.sendAFPCommand(commandData)
                 }
                 sendableReply(data, nil)
             } catch {
@@ -548,23 +538,8 @@ final class ConnectionHandler: NSObject, ClassicShareHelperProtocol, @unchecked 
 
         Task {
             do {
-                let data: Data
-                switch self.activeTransport {
-                case .tcp:
-                    guard let session = self.dsiSession else {
-                        sendableReply(nil, "Not connected")
-                        return
-                    }
-                    data = try await session.sendAFPWrite(commandData, writeData: writeData)
-                case .appleTalk:
-                    guard let transport = self.appleTalkTransport else {
-                        sendableReply(nil, "Not connected")
-                        return
-                    }
-                    data = try await transport.sendAFPWrite(commandData, writeData: writeData)
-                case .none:
-                    sendableReply(nil, "Not connected")
-                    return
+                let data = try await self.withActiveTransport { transport in
+                    try await transport.sendAFPWrite(commandData, writeData: writeData)
                 }
                 sendableReply(data, nil)
             } catch {
