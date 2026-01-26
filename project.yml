@@ -25,6 +25,10 @@ settings:
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ZJ9GEQ36AH
     ENABLE_HARDENED_RUNTIME: YES
+    # Force static linking for Swift packages
+    SWIFT_PACKAGE_LINK_LIBRARIES_STATICALLY: YES
+    SWIFT_SERIALIZE_DEBUGGING_OPTIONS: NO
+    BUILD_LIBRARY_FOR_DISTRIBUTION: NO
 
 targets:
   ClassicShare:
@@ -43,6 +47,12 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
+        OTHER_LDFLAGS:
+          - "-lpcap"
+          - "-lAFPProtocol"
+          - "-lAppleTalkCore"
+          - "-lShared"
+          - "-lUtilities"
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: ClassicShare/ClassicShare.debug.entitlements
@@ -50,27 +60,29 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ClassicShare/ClassicShare.entitlements
     dependencies:
       - target: AFPProtocol
-        embed: true
-        codeSign: true
       - target: AppleTalkCore
-        embed: true
-        codeSign: true
       - target: Utilities
-        embed: true
-        codeSign: true
       - target: Shared
-        embed: true
-        codeSign: true
       - target: ClassicShareFS
         embed: true
         codeSign: true
         copyPhase:
           destination: extensions
-      - target: ClassicShareEtherTalkHelper
+      - target: ClassicShareHelper
         embed: true
         codeSign: true
         copyPhase:
           destination: xpcServices
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOConcurrencyHelpers
+      - package: swift-binary-parsing
+        product: BinaryParsing
 
   ClassicShareFS:
     type: extensionkit-extension
@@ -90,9 +102,12 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
-        LD_RUNPATH_SEARCH_PATHS:
-          - "@executable_path/../Frameworks"
-          - "@executable_path/../../../../Frameworks"
+        OTHER_LDFLAGS:
+          - "-lpcap"
+          - "-lAFPProtocol"
+          - "-lAppleTalkCore"
+          - "-lShared"
+          - "-lUtilities"
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: ClassicShareFS/ClassicShareFS.debug.entitlements
@@ -100,21 +115,19 @@ targets:
           CODE_SIGN_ENTITLEMENTS: ClassicShareFS/ClassicShareFS.entitlements
     dependencies:
       - target: AFPProtocol
-        embed: true
-        codeSign: true
       - target: AppleTalkCore
-        embed: true
-        codeSign: true
       - target: Utilities
-        embed: true
-        codeSign: true
       - target: Shared
-        embed: true
-        codeSign: true
       - sdk: FSKit.framework
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-binary-parsing
+        product: BinaryParsing
 
   AFPProtocol:
-    type: framework
+    type: library.static
     platform: macOS
     sources:
       - path: Sources/AFPProtocol
@@ -122,10 +135,30 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.afpprotocol
         PRODUCT_NAME: AFPProtocol
         DEFINES_MODULE: YES
-        GENERATE_INFOPLIST_FILE: YES
+        # Pass C module maps from swift-nio packages (needed for static library compilation)
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: AppleTalkCore
       - target: Utilities
@@ -140,7 +173,7 @@ targets:
         product: NIOPosix
 
   AppleTalkCore:
-    type: framework
+    type: library.static
     platform: macOS
     sources:
       - path: Shared/AppleTalkCore
@@ -148,17 +181,30 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.appletalkcore
         PRODUCT_NAME: AppleTalkCore
         DEFINES_MODULE: YES
-        GENERATE_INFOPLIST_FILE: YES
-      configs:
-        Debug:
-          OTHER_LDFLAGS:
-            - "-lpcap"
-        Release:
-          OTHER_LDFLAGS:
-            - "-lpcap"
+        # Pass C module maps from swift-nio packages (needed for static library compilation)
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
       - target: Utilities
       - package: swift-nio
@@ -171,7 +217,7 @@ targets:
         product: Logging
 
   Utilities:
-    type: framework
+    type: library.static
     platform: macOS
     sources:
       - path: Sources/Utilities
@@ -179,16 +225,14 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.utilities
         PRODUCT_NAME: Utilities
         DEFINES_MODULE: YES
-        GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - package: swift-binary-parsing
         product: BinaryParsing
 
   Shared:
-    type: framework
+    type: library.static
     platform: macOS
     sources:
       - path: Shared
@@ -197,11 +241,32 @@ targets:
           - "AppleTalkCore/**"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.classicshare.shared
         PRODUCT_NAME: Shared
         DEFINES_MODULE: YES
-        GENERATE_INFOPLIST_FILE: YES
+        # Pass C module maps from swift-nio packages (needed for static library compilation)
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
+      - target: AppleTalkCore
       - package: swift-log
         product: Logging
 
@@ -220,22 +285,42 @@ targets:
       - target: AFPProtocol
       - target: Utilities
 
-  ClassicShareEtherTalkHelper:
+  ClassicShareHelper:
     type: xpc-service
     platform: macOS
     sources:
-      - path: ClassicShareEtherTalkHelper
+      - path: ClassicShareHelper
         excludes:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.ethertalkhelper
-        PRODUCT_NAME: ClassicShareEtherTalkHelper
-        INFOPLIST_FILE: ClassicShareEtherTalkHelper/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.retromount.app.helper
+        PRODUCT_NAME: ClassicShareHelper
+        INFOPLIST_FILE: ClassicShareHelper/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: ClassicShareHelper/ClassicShareHelper.entitlements
+        OTHER_LDFLAGS:
+          - "-lpcap"
+          - "-lAFPProtocol"
+          - "-lAppleTalkCore"
+          - "-lShared"
+          - "-lUtilities"
     dependencies:
+      - target: AFPProtocol
       - target: AppleTalkCore
+      - target: Shared
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOConcurrencyHelpers
+      - package: swift-binary-parsing
+        product: BinaryParsing
 
 schemes:
   ClassicShare:

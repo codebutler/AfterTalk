@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "728C23061BAB52A889E5F4A7"
-               BuildableName = "AFPProtocol.framework"
+               BuildableName = "libAFPProtocol.a"
                BlueprintName = "AFPProtocol"
                ReferencedContainer = "container:ClassicShare.xcodeproj">
             </BuildableReference>
@@ -44,7 +44,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "EB8351ACBBD45A091091BCFC"
-               BuildableName = "Shared.framework"
+               BuildableName = "libShared.a"
                BlueprintName = "Shared"
                ReferencedContainer = "container:ClassicShare.xcodeproj">
             </BuildableReference>
@@ -58,7 +58,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D1DFE55330376150275F7ACD"
-               BuildableName = "Utilities.framework"
+               BuildableName = "libUtilities.a"
                BlueprintName = "Utilities"
                ReferencedContainer = "container:ClassicShare.xcodeproj">
             </BuildableReference>
@@ -75,7 +75,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "728C23061BAB52A889E5F4A7"
-            BuildableName = "AFPProtocol.framework"
+            BuildableName = "libAFPProtocol.a"
             BlueprintName = "AFPProtocol"
             ReferencedContainer = "container:ClassicShare.xcodeproj">
          </BuildableReference>
@@ -110,7 +110,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "728C23061BAB52A889E5F4A7"
-            BuildableName = "AFPProtocol.framework"
+            BuildableName = "libAFPProtocol.a"
             BlueprintName = "AFPProtocol"
             ReferencedContainer = "container:ClassicShare.xcodeproj">
          </BuildableReference>
@@ -130,7 +130,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "728C23061BAB52A889E5F4A7"
-            BuildableName = "AFPProtocol.framework"
+            BuildableName = "libAFPProtocol.a"
             BlueprintName = "AFPProtocol"
             ReferencedContainer = "container:ClassicShare.xcodeproj">
          </BuildableReference>
