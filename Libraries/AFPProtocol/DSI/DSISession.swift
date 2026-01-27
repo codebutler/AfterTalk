@@ -1,11 +1,18 @@
 // DSISession.swift
-// AfterTalkFS
+// AfterTalk
 //
 // Data Stream Interface (DSI) session management
 // DSI is the transport layer for AFP over TCP/IP (port 548)
 // Cross-platform implementation using SwiftNIO
+//
+// Pure logic (parsing, building, framing) has been extracted to:
+// - DSIPacketBuilder.swift - Packet construction
+// - DSIResponseParser.swift - Response parsing
+// - DSIFramer.swift - Frame accumulation
+// - DSIHeader.swift - Header parsing
+// - DSICommand.swift - Command codes
+// - DSIError.swift - Error types
 
-import BinaryParsing
 import Foundation
 import Logging
 import NIOCore
@@ -144,41 +151,15 @@ public actor DSISession: AFPTransport {
 
     /// Open the DSI session (call after connect and optionally after getServerStatus)
     public func openSession() async throws {
-        // Build DSIOpenSession options
-        var options = Data()
-
-        // Option 0x01: Request Attention Quantum
-        options.append(0x01)                                      // Option type
-        options.append(0x04)                                      // Option length
-        options.append(contentsOf: UInt32(1024).bigEndianBytes)   // Requested quantum
+        // Build DSIOpenSession options using the packet builder
+        let options = DSIPacketBuilder.openSessionOptions(requestedQuantum: 1024)
 
         let response = try await sendCommand(.openSession, payload: options)
 
-        // Parse response options using BinaryParsing
-        try response.payload.withParserSpan { input in
-            while !input.isEmpty {
-                guard let optionType = try? UInt8(parsing: &input),
-                      let optionLength = try? UInt8(parsing: &input) else {
-                    break
-                }
-
-                switch optionType {
-                case 0x01:  // Attention Quantum
-                    if optionLength == 4 {
-                        serverAttentionQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 1024
-                    }
-                case 0x02:  // Server Session ID (AFP 3.1+)
-                    if optionLength == 4 {
-                        serverSessionID = (try? UInt32(parsingBigEndian: &input)) ?? 0
-                    }
-                default:
-                    // Skip unknown options
-                    if input.count >= Int(optionLength) {
-                        _ = try? Data(parsing: &input, byteCount: Int(optionLength))
-                    }
-                }
-            }
-        }
+        // Parse response options using the response parser
+        let result = DSIResponseParser.parseOpenSessionResponse(response.payload)
+        serverAttentionQuantum = result.attentionQuantum
+        serverSessionID = result.sessionID
 
         // Start tickle timer to keep connection alive
         startTickleTimer()
@@ -197,16 +178,10 @@ public actor DSISession: AFPTransport {
         // Send close session packet (fire and forget - don't wait for response)
         // Classic Mac OS servers often close the connection without responding
         if isConnected, let channel = channel {
-            var header = Data(capacity: 16)
-            header.append(0x00)  // Flags: Request
-            header.append(DSICommand.closeSession.rawValue)
-            header.append(contentsOf: UInt16(0).bigEndianBytes)  // Request ID (doesn't matter)
-            header.append(contentsOf: UInt32(0).bigEndianBytes)  // Error code
-            header.append(contentsOf: UInt32(0).bigEndianBytes)  // Total length
-            header.append(contentsOf: UInt32(0).bigEndianBytes)  // Reserved
+            let packet = DSIPacketBuilder.closeSessionPacket()
 
-            var buffer = channel.allocator.buffer(capacity: header.count)
-            buffer.writeBytes(header)
+            var buffer = channel.allocator.buffer(capacity: packet.count)
+            buffer.writeBytes(packet)
             channel.writeAndFlush(buffer, promise: nil)
         }
 
@@ -272,20 +247,14 @@ public actor DSISession: AFPTransport {
 
         let reqID = nextRequestID()
 
-        // Build DSI tickle header (16 bytes, no payload)
-        var header = Data(capacity: 16)
-        header.append(0x00)                                         // Flags: Request
-        header.append(DSICommand.tickle.rawValue)                   // Command: Tickle
-        header.append(contentsOf: reqID.bigEndianBytes)             // Request ID
-        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Error Code (0)
-        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Total Data Length (0)
-        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Reserved
+        // Build DSI tickle packet using the packet builder
+        let packet = DSIPacketBuilder.ticklePacket(requestID: reqID)
 
         logger.trace("Sending DSI Tickle request \(reqID), 0 bytes")
-        debugHexDump("DSI SEND Tickle", header)
+        debugHexDump("DSI SEND Tickle", packet)
 
-        var buffer = channel.allocator.buffer(capacity: header.count)
-        buffer.writeBytes(header)
+        var buffer = channel.allocator.buffer(capacity: packet.count)
+        buffer.writeBytes(packet)
 
         // Fire and forget - don't wait for response
         try await channel.writeAndFlush(buffer)
@@ -342,15 +311,13 @@ public actor DSISession: AFPTransport {
 
         let reqID = nextRequestID()
 
-        // Build DSI header (16 bytes)
-        var header = Data(capacity: 16)
-        header.append(0x00)                                         // Flags: Request
-        header.append(command.rawValue)                             // Command
-        header.append(contentsOf: reqID.bigEndianBytes)             // Request ID
-        header.append(contentsOf: writeOffset.bigEndianBytes)       // Write Offset / Error Code
-        header.append(contentsOf: UInt32(payload.count).bigEndianBytes)  // Total Data Length
-        header.append(contentsOf: UInt32(0).bigEndianBytes)         // Reserved
-
+        // Build DSI packet using the packet builder
+        let header = DSIPacketBuilder.requestHeader(
+            command: command,
+            requestID: reqID,
+            writeOffset: writeOffset,
+            payloadLength: UInt32(payload.count)
+        )
         var packet = header
         packet.append(payload)
 
@@ -424,22 +391,16 @@ public actor DSISession: AFPTransport {
     }
 
     private func handleAttention(payload: Data) {
-        // Attention flags are in the first 2 bytes
-        guard payload.count >= 2 else { return }
+        // Parse attention flags using the response parser
+        let flags = DSIResponseParser.parseAttentionFlags(payload)
 
-        let flags = payload.readUInt16(at: 0)
-
-        if flags & 0x8000 != 0 {
-            logger.warning("Server shutting down!")
-        }
-        if flags & 0x4000 != 0 {
-            logger.warning("Server going down for maintenance")
-        }
-        if flags & 0x2000 != 0 {
-            logger.info("Server message available")
-        }
-        if flags & 0x1000 != 0 {
-            logger.warning("Disconnect requested")
+        // Log each flag condition
+        for description in DSIResponseParser.describeAttentionFlags(flags) {
+            if flags.isShutdownNotification {
+                logger.warning("\(description)")
+            } else {
+                logger.info("\(description)")
+            }
         }
     }
 
@@ -550,114 +511,6 @@ private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendabl
                 debugHexDump("DSI RECV payload", payload)
             }
             onPacket(header, payload)
-        }
-    }
-}
-
-// MARK: - DSI Protocol Types
-
-/// DSI command codes
-enum DSICommand: UInt8, CustomStringConvertible {
-    case closeSession = 1
-    case command = 2
-    case getStatus = 3
-    case openSession = 4
-    case tickle = 5
-    case write = 6
-    case attention = 8
-
-    var description: String {
-        switch self {
-        case .closeSession: return "CloseSession"
-        case .command: return "Command"
-        case .getStatus: return "GetStatus"
-        case .openSession: return "OpenSession"
-        case .tickle: return "Tickle"
-        case .write: return "Write"
-        case .attention: return "Attention"
-        }
-    }
-}
-
-/// Parsed DSI header (16 bytes)
-struct DSIHeader {
-    let flags: UInt8
-    let command: DSICommand
-    let requestID: UInt16
-    let errorCode: UInt32      // Also used as write offset for write requests
-    let totalLength: UInt32
-    let reserved: UInt32
-
-    var isRequest: Bool { flags == 0x00 }
-    var isReply: Bool { flags == 0x01 }
-
-    /// Parse from raw data
-    init(data: Data) throws {
-        guard data.count >= 16 else {
-            throw DSIError.invalidHeader
-        }
-
-        do {
-            self = try data.withParserSpan { span in
-                try DSIHeader(parsing: &span)
-            }
-        } catch let error as DSIError {
-            throw error
-        } catch {
-            throw DSIError.invalidHeader
-        }
-    }
-
-    /// Parse from a ParserSpan (swift-binary-parsing)
-    init(parsing input: inout ParserSpan) throws {
-        self.flags = try UInt8(parsing: &input)
-
-        let commandByte = try UInt8(parsing: &input)
-        guard let cmd = DSICommand(rawValue: commandByte) else {
-            throw DSIError.unknownCommand(commandByte)
-        }
-        self.command = cmd
-
-        self.requestID = try UInt16(parsingBigEndian: &input)
-        self.errorCode = try UInt32(parsingBigEndian: &input)
-        self.totalLength = try UInt32(parsingBigEndian: &input)
-        self.reserved = try UInt32(parsingBigEndian: &input)
-    }
-}
-
-// MARK: - DSI Errors
-
-public enum DSIError: Error, LocalizedError {
-    case notConnected
-    case alreadyConnected
-    case connectionCancelled
-    case connectionClosed
-    case sessionClosed
-    case invalidHeader
-    case unknownCommand(UInt8)
-    case incompleteRead
-    case timeout
-
-    public var errorDescription: String? {
-        switch self {
-        case .notConnected:
-            return "Not connected to server"
-        case .alreadyConnected:
-            return "Already connected"
-        case .connectionCancelled:
-            return "Connection was cancelled"
-        case .connectionClosed:
-            return "Connection closed by server"
-        case .sessionClosed:
-            return "DSI session closed by server"
-        case .invalidHeader:
-            return "Invalid DSI header"
-        case .unknownCommand(let cmd):
-            return "Unknown DSI command: \(cmd)"
-        case .incompleteRead:
-            return "Incomplete data read from server"
-        case .timeout:
-            return "Request timed out"
         }
     }
 }

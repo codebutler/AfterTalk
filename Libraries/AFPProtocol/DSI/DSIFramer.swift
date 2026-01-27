@@ -1,0 +1,109 @@
+// DSIFramer.swift
+// AfterTalk
+//
+// DSI packet framing - accumulates incoming data and extracts complete packets
+// This is a pure state machine with no network dependencies
+
+import Foundation
+
+/// Accumulates incoming data and extracts complete DSI packets
+/// This allows testing of frame parsing without network I/O
+public struct DSIFramer: Sendable {
+    private var buffer: Data
+
+    /// Represents a complete DSI packet
+    public struct Packet: Sendable, Equatable {
+        public let header: DSIHeader
+        public let payload: Data
+
+        public init(header: DSIHeader, payload: Data) {
+            self.header = header
+            self.payload = payload
+        }
+    }
+
+    /// Error from framing
+    public enum FramingError: Error, Sendable {
+        case invalidHeader
+    }
+
+    public init() {
+        self.buffer = Data()
+    }
+
+    /// Feed incoming data and extract any complete packets
+    /// - Parameter data: New data received from the network
+    /// - Returns: Array of complete packets extracted from the buffer
+    /// - Throws: If the buffer contains an invalid header that cannot be recovered
+    public mutating func feed(_ data: Data) throws -> [Packet] {
+        buffer.append(data)
+        return try extractPackets()
+    }
+
+    /// Extract all complete packets from the current buffer
+    private mutating func extractPackets() throws -> [Packet] {
+        var packets: [Packet] = []
+
+        // Need at least 16 bytes for header
+        while buffer.count >= DSIHeader.size {
+            // Try to parse header
+            let header: DSIHeader
+            do {
+                header = try DSIHeader(data: buffer)
+            } catch DSIError.unknownCommand {
+                // Invalid command - clear buffer and throw
+                buffer.removeAll()
+                throw FramingError.invalidHeader
+            } catch {
+                // Other parse error - likely incomplete data
+                break
+            }
+
+            let totalNeeded = DSIHeader.size + Int(header.totalLength)
+            guard buffer.count >= totalNeeded else {
+                // Wait for more data
+                break
+            }
+
+            // Extract the complete packet using startIndex-relative indexing
+            let packetStart = buffer.startIndex
+            let headerEnd = buffer.index(packetStart, offsetBy: DSIHeader.size)
+            let packetEnd = buffer.index(packetStart, offsetBy: totalNeeded)
+
+            // Extract payload
+            let payload = header.totalLength > 0
+                ? Data(buffer[headerEnd..<packetEnd])
+                : Data()
+
+            // Remove processed data
+            buffer.removeFirst(totalNeeded)
+
+            packets.append(Packet(header: header, payload: payload))
+        }
+
+        return packets
+    }
+
+    /// Current buffer size (for diagnostics)
+    public var pendingBytes: Int {
+        return buffer.count
+    }
+
+    /// Clear the internal buffer
+    public mutating func reset() {
+        buffer.removeAll()
+    }
+}
+
+// MARK: - DSIHeader Equatable
+
+extension DSIHeader: Equatable {
+    public static func == (lhs: DSIHeader, rhs: DSIHeader) -> Bool {
+        return lhs.flags == rhs.flags &&
+               lhs.command == rhs.command &&
+               lhs.requestID == rhs.requestID &&
+               lhs.errorCode == rhs.errorCode &&
+               lhs.totalLength == rhs.totalLength &&
+               lhs.reserved == rhs.reserved
+    }
+}
