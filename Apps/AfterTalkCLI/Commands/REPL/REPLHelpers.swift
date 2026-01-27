@@ -22,9 +22,15 @@ enum REPLHelpers {
     /// Get terminal width, defaulting to 80 if not available
     static func getTerminalWidth() -> Int {
         var ws = winsize()
+        #if os(Linux)
+        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0 && ws.ws_col > 0 {
+            return Int(ws.ws_col)
+        }
+        #else
         if ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 {
             return Int(ws.ws_col)
         }
+        #endif
         // Fallback to COLUMNS environment variable or default
         if let columns = ProcessInfo.processInfo.environment["COLUMNS"],
            let width = Int(columns), width > 0 {

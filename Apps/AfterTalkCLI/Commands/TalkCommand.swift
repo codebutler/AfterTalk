@@ -107,7 +107,8 @@ struct TalkCommand: AsyncParsableCommand {
                 for server in sorted {
                     print(server.displayName)
                 }
-                fflush(stdout)
+                // Flush output buffer to ensure display updates immediately
+                try? FileHandle.standardOutput.synchronize()
             }
         }
     }

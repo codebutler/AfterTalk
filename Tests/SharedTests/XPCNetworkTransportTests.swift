@@ -7,6 +7,7 @@ import Testing
 import Foundation
 @testable import Shared
 
+#if os(macOS)
 @Suite(.serialized) struct XPCNetworkTransportTests {
 
     // MARK: - Initialization Tests
@@ -327,3 +328,4 @@ import Foundation
         #expect(wrapper1.transport != wrapper2.transport)
     }
 }
+#endif
