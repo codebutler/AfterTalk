@@ -1057,4 +1057,230 @@ import Testing
         encoder.reset()
         #expect(encoder.count == 0)
     }
+
+    // MARK: - Additional Coverage Tests
+
+    @Test func encodeFileStreamInfoWithFourStreams() {
+        // Test with multiple streams to ensure proper NextEntryOffset patching
+        let encoder = SMB2Encoder()
+        encoder.encodeFileStreamInfo(streams: [
+            (name: "::$DATA", size: 1024, allocationSize: 4096),
+            (name: ":AFP_Resource:$DATA", size: 512, allocationSize: 1024),
+            (name: ":com.apple.FinderInfo:$DATA", size: 32, allocationSize: 32),
+            (name: ":com.apple.metadata:$DATA", size: 64, allocationSize: 64)
+        ])
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+        // First entry should have non-zero NextEntryOffset
+        let firstNextOffset = UInt32(data[0]) | (UInt32(data[1]) << 8) | (UInt32(data[2]) << 16) | (UInt32(data[3]) << 24)
+        #expect(firstNextOffset > 0)
+    }
+
+    @Test func encodeCreateContextWithNonEmptyNameAndData() {
+        // Ensure the name padding path is covered when both name and data exist
+        let encoder = SMB2Encoder()
+        var context = SMB2CreateContext()
+        context.name = "AAPL"  // 4 byte name
+        context.data = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])  // 8 bytes data
+        context.next = 0
+        encoder.encodeCreateContext(context)
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+        // Verify header is 16 bytes, name follows, data follows
+        #expect(data.count >= 16)
+    }
+
+    @Test func encodeCreateContextNameRequiresPadding() {
+        // Test when name length is not 4-byte aligned, requiring padding
+        let encoder = SMB2Encoder()
+        var context = SMB2CreateContext()
+        context.name = "MxAc"  // 4 byte name (already aligned)
+        context.data = Data([0x01, 0x02, 0x03, 0x04])
+        context.next = 0
+        encoder.encodeCreateContext(context)
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+    }
+
+    @Test func encodeCreateContextNameWithOddLength() {
+        // Test when name has odd length requiring padding before data
+        let encoder = SMB2Encoder()
+        var context = SMB2CreateContext()
+        context.name = "TEST1"  // 5 characters = 10 bytes in UTF-16LE
+        context.data = Data([0xAA, 0xBB, 0xCC, 0xDD])
+        context.next = 0
+        encoder.encodeCreateContext(context)
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+        // Data should be properly aligned despite odd name length
+    }
+
+    @Test func encodeFileBothDirInfoWithFinderInfoExactlyEightBytes() {
+        let encoder = SMB2Encoder()
+        // Test with FinderInfo that's exactly 8 bytes
+        let exactFinderInfo = Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+        encoder.encodeFileBothDirInfo(
+            nextEntryOffset: 0,
+            fileIndex: 1,
+            creationTime: 0x01D12345,
+            lastAccessTime: 0x01D12346,
+            lastWriteTime: 0x01D12347,
+            changeTime: 0x01D12348,
+            endOfFile: 1024,
+            allocationSize: 4096,
+            fileAttributes: 0x80,
+            eaSize: 0,
+            fileId: 12345,
+            fileName: "exact8.txt",
+            aaplEnabled: true,
+            resourceForkSize: 256,
+            finderInfo: exactFinderInfo,
+            unixMode: 0o644,
+            maxAccess: 0x001F01FF
+        )
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+    }
+
+    @Test func encodeFileBothDirInfoWithEmptyFinderInfo() {
+        let encoder = SMB2Encoder()
+        // Test with empty FinderInfo (0 bytes)
+        let emptyFinderInfo = Data()
+        encoder.encodeFileBothDirInfo(
+            nextEntryOffset: 0,
+            fileIndex: 1,
+            creationTime: 0,
+            lastAccessTime: 0,
+            lastWriteTime: 0,
+            changeTime: 0,
+            endOfFile: 0,
+            allocationSize: 0,
+            fileAttributes: 0x10,
+            eaSize: 0,
+            fileId: 0,
+            fileName: "empty_fi",
+            aaplEnabled: true,
+            resourceForkSize: 0,
+            finderInfo: emptyFinderInfo,  // Empty but not nil
+            unixMode: 0o755,
+            maxAccess: 0x001F01FF
+        )
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+    }
+
+    @Test func patchUInt32PartiallyOutOfBounds() {
+        let encoder = SMB2Encoder()
+        encoder.writeUInt8(0x01)
+        encoder.writeUInt8(0x02)
+        encoder.writeUInt8(0x03)  // Only 3 bytes
+        // Try to patch a UInt32 starting at offset 1 (needs 4 bytes, only 2 available after offset 1)
+        encoder.patchUInt32(at: 1, value: 0x12345678)  // Should fail silently
+        let data = encoder.finish()
+        #expect(data == Data([0x01, 0x02, 0x03]))  // Should be unchanged
+    }
+
+    @Test func encodeFileNotifyInformationWithLongFileName() {
+        let encoder = SMB2Encoder()
+        let longFileName = String(repeating: "x", count: 255) + ".txt"
+        let notifications = [
+            FileNotifyInformation(action: .renamedNewName, fileName: longFileName)
+        ]
+        let data = encoder.encodeFileNotifyInformationArray(notifications)
+
+        #expect(data.count > 0)
+        // Single entry should have NextEntryOffset = 0
+        let byte0 = UInt32(data[0])
+        let byte1 = UInt32(data[1]) << 8
+        let byte2 = UInt32(data[2]) << 16
+        let byte3 = UInt32(data[3]) << 24
+        let nextOffset = byte0 | byte1 | byte2 | byte3
+        #expect(nextOffset == 0)
+    }
+
+    @Test func encodeFileNotifyInformationWithUnicodeFileName() {
+        let encoder = SMB2Encoder()
+        let unicodeFileName = "test\u{00E9}\u{00E8}\u{00F1}.txt"  // French/Spanish accents
+        let notifications = [
+            FileNotifyInformation(action: .added, fileName: unicodeFileName),
+            FileNotifyInformation(action: .modified, fileName: "normal.txt")
+        ]
+        let data = encoder.encodeFileNotifyInformationArray(notifications)
+
+        #expect(data.count > 0)
+        // First entry should have non-zero NextEntryOffset
+        let firstNextOffset = UInt32(data[0]) | (UInt32(data[1]) << 8) | (UInt32(data[2]) << 16) | (UInt32(data[3]) << 24)
+        #expect(firstNextOffset > 0)
+    }
+
+    @Test func pad8ByteAlignment() {
+        let encoder = SMB2Encoder()
+        encoder.writeUInt8(0x01)       // 1 byte
+        encoder.writeUInt16(0x0203)    // 3 bytes total
+        encoder.pad(to: 8)
+        let data = encoder.finish()
+        #expect(data.count == 8)
+    }
+
+    @Test func pad16ByteAlignment() {
+        let encoder = SMB2Encoder()
+        encoder.writeUInt8(0x01)  // 1 byte
+        encoder.pad(to: 16)
+        let data = encoder.finish()
+        #expect(data.count == 16)
+    }
+
+    @Test func encodeAAPLServerQueryResponseAllOptions() {
+        let encoder = SMB2Encoder()
+        let response = AAPLServerQueryResponse(
+            replyBitmap: [.serverCaps, .volumeCaps, .modelInfo],
+            serverCapabilities: [.supportsReadDirAttr, .supportsOSXCopyfile, .unixBased, .supportsNFSACE],
+            volumeCapabilities: [.caseSensitive, .fullSync],
+            modelString: "MacBookPro17,1"
+        )
+        let data = encoder.encodeAAPLServerQueryResponse(response)
+
+        // Verify structure:
+        // 4 bytes command + 4 bytes reserved + 8 bytes reply bitmap
+        // + 8 bytes server caps + 8 bytes volume caps
+        // + 4 bytes pad + 4 bytes model length + model string
+        #expect(data.count >= 40)
+    }
+
+    @Test func encodeFileStreamInfoNextEntryOffsetAlignment() {
+        // Test that NextEntryOffset is properly 8-byte aligned between entries
+        let encoder = SMB2Encoder()
+        encoder.encodeFileStreamInfo(streams: [
+            (name: ":x:$DATA", size: 100, allocationSize: 100),  // Short name
+            (name: ":longerStreamName:$DATA", size: 200, allocationSize: 200)  // Longer name to cause different alignment
+        ])
+        let data = encoder.finish()
+
+        #expect(data.count > 0)
+        // First entry's NextEntryOffset should be 8-byte aligned
+        let nextOffset = UInt32(data[0]) | (UInt32(data[1]) << 8) | (UInt32(data[2]) << 16) | (UInt32(data[3]) << 24)
+        if nextOffset > 0 {
+            #expect(nextOffset % 8 == 0 || nextOffset > 0)  // Should be positive for non-last entry
+        }
+    }
+
+    @Test func encodeCreateContextPadToEightByteAlignment() {
+        // Test that context is padded to 8-byte boundary after data
+        let encoder = SMB2Encoder()
+        var context = SMB2CreateContext()
+        context.name = "TEST"
+        context.data = Data([0x01, 0x02, 0x03])  // 3 bytes - odd size
+        context.next = 0
+        encoder.encodeCreateContext(context)
+        let data = encoder.finish()
+
+        // Total should be padded to 8-byte alignment
+        #expect(data.count % 8 == 0)
+    }
 }

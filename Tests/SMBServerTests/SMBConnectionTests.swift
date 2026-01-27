@@ -699,6 +699,53 @@ import Testing
     }
 }
 
+// MARK: - Additional Edge Case Tests for Full Coverage
+
+@Suite(.serialized) struct SMBConnectionFullCoverageTests {
+
+    /// Test validateMessageId returns false for message ID less than expected
+    /// This specifically tests the else branch (line 165)
+    @Test func validateMessageIdReturnsFlaseForPastIds() async {
+        let connection = SMBConnection(remoteAddress: "test", serverGuid: UUID())
+
+        // First validate message 10
+        _ = await connection.validateMessageId(10)
+        // Now 11 should be valid
+        #expect(await connection.validateMessageId(11) == true)
+        // But 5 should be invalid (already past)
+        #expect(await connection.validateMessageId(5) == false)
+        // And 10 should also be invalid (already used)
+        #expect(await connection.validateMessageId(10) == false)
+    }
+
+    /// Test that removeSession logs appropriately even for non-existent sessions
+    @Test func removeSessionNonExistentLogsDebug() async {
+        let connection = SMBConnection(remoteAddress: "test-remove", serverGuid: UUID())
+
+        // Removing non-existent session should return nil
+        let result = await connection.removeSession(999999)
+        #expect(result == nil)
+
+        // Removing session 0 should also return nil
+        let result2 = await connection.removeSession(0)
+        #expect(result2 == nil)
+    }
+
+    /// Test supportsReadDirAttr when AAPL is negotiated but client doesn't support it
+    @Test func supportsReadDirAttrFalseWhenClientDoesntSupport() async {
+        let connection = SMBConnection(remoteAddress: "test", serverGuid: UUID())
+
+        // Negotiate AAPL with server having the capability but client not having it
+        await connection.setAAPLNegotiated(
+            serverCaps: [.supportsReadDirAttr, .unixBased],
+            clientCaps: [.unixBased]  // Client has unixBased but NOT supportsReadDirAttr
+        )
+
+        #expect(await connection.aaplNegotiated == true)
+        #expect(await connection.supportsReadDirAttr == false)
+    }
+}
+
 @Suite(.serialized) struct AAPLServerCapsTests {
 
     @Test func emptyCapabilities() {

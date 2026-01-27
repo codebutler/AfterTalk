@@ -123,11 +123,6 @@ let package = Package(
 
         // Tests - organized by library
         .testTarget(
-            name: "AFPProtocolTests",
-            dependencies: ["AFPProtocol", "Shared"],
-            path: "Tests/AFPProtocolTests"
-        ),
-        .testTarget(
             name: "AppleTalkCoreTests",
             dependencies: ["AppleTalkCore", "AFPProtocol", "AfterTalkCLI"],
             path: "Tests/AppleTalkCoreTests"

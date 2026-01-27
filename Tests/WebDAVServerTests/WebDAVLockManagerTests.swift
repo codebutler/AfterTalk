@@ -1174,4 +1174,190 @@ import Testing
         #expect(xml.contains("<D:shared/>"))
         #expect(xml.contains("<D:depth>infinity</D:depth>"))
     }
+
+    // MARK: - Additional Coverage Tests for Lock Conflicts
+
+    @Test func sharedLockOnParentWithDepthInfinityConflictsWithSharedChildAndExclusiveNew() async throws {
+        let manager = WebDAVLockManager()
+
+        // Create a shared lock on a child path
+        _ = try await manager.createLock(
+            path: "/parent/deep/child.txt",
+            owner: "user1",
+            depth: .zero,
+            scope: .shared,  // Shared lock
+            timeout: 3600
+        )
+
+        // Try to create an exclusive lock on the parent with depth infinity
+        // This tests the branch where existing lock is shared but new is exclusive
+        do {
+            _ = try await manager.createLock(
+                path: "/parent",
+                owner: "user2",
+                depth: .infinity,  // depth infinity triggers child check
+                scope: .exclusive,  // exclusive conflicts with any existing lock
+                timeout: 3600
+            )
+            Issue.record("Should have thrown conflict error")
+        } catch WebDAVLockManager.LockError.conflict {
+            // Expected - exclusive scope conflicts with existing shared lock
+        }
+    }
+
+    @Test func exclusiveLockOnChildConflictsWithSharedParentDepthInfinityRequested() async throws {
+        let manager = WebDAVLockManager()
+
+        // Create an exclusive lock on a nested child
+        _ = try await manager.createLock(
+            path: "/root/mid/leaf.txt",
+            owner: "user1",
+            depth: .zero,
+            scope: .exclusive,  // Exclusive lock
+            timeout: 3600
+        )
+
+        // Try to create a shared lock on a parent with depth infinity
+        // Tests branch where existing lock is exclusive (conflicts with anything)
+        do {
+            _ = try await manager.createLock(
+                path: "/root",
+                owner: "user2",
+                depth: .infinity,
+                scope: .shared,  // Even shared conflicts with existing exclusive
+                timeout: 3600
+            )
+            Issue.record("Should have thrown conflict error")
+        } catch WebDAVLockManager.LockError.conflict {
+            // Expected - existing exclusive lock blocks new locks
+        }
+    }
+
+    @Test func depthInfinityCheckSkipsExpiredChildLocks() async throws {
+        let manager = WebDAVLockManager()
+
+        // Note: We can't easily test the expired lock cleanup inline since we'd need
+        // to actually wait for expiration. This test verifies the non-expired path works.
+
+        // Create a shared lock on a child that is not expired
+        _ = try await manager.createLock(
+            path: "/folder/subdir/file.doc",
+            owner: "user1",
+            depth: .zero,
+            scope: .shared,
+            timeout: 3600  // Not expired
+        )
+
+        // Verify that trying to create another shared lock on parent works
+        // (shared locks don't conflict with each other)
+        let parentLock = try await manager.createLock(
+            path: "/folder",
+            owner: "user2",
+            depth: .infinity,
+            scope: .shared,
+            timeout: 3600
+        )
+
+        #expect(parentLock.path == "/folder")
+    }
+
+    @Test func depthInfinityWithMultipleChildrenOneExclusive() async throws {
+        let manager = WebDAVLockManager()
+
+        // Create a shared lock on one child
+        _ = try await manager.createLock(
+            path: "/base/child1.txt",
+            owner: "user1",
+            depth: .zero,
+            scope: .shared,
+            timeout: 3600
+        )
+
+        // Create an exclusive lock on another child
+        _ = try await manager.createLock(
+            path: "/base/child2.txt",
+            owner: "user2",
+            depth: .zero,
+            scope: .exclusive,
+            timeout: 3600
+        )
+
+        // Try to lock parent with depth infinity - should fail due to exclusive child
+        do {
+            _ = try await manager.createLock(
+                path: "/base",
+                owner: "user3",
+                depth: .infinity,
+                scope: .shared,  // Even shared will conflict with exclusive child
+                timeout: 3600
+            )
+            Issue.record("Should have thrown conflict error due to exclusive child lock")
+        } catch WebDAVLockManager.LockError.conflict {
+            // Expected
+        }
+    }
+
+    @Test func directLockWithExclusiveAffectsLockingAttempt() async throws {
+        let manager = WebDAVLockManager()
+
+        // Create exclusive lock on exact path
+        _ = try await manager.createLock(
+            path: "/exact/path.txt",
+            owner: "user1",
+            depth: .zero,
+            scope: .exclusive,
+            timeout: 3600
+        )
+
+        // Try shared lock on same path - should fail
+        do {
+            _ = try await manager.createLock(
+                path: "/exact/path.txt",
+                owner: "user2",
+                depth: .zero,
+                scope: .shared,
+                timeout: 3600
+            )
+            Issue.record("Should have thrown conflict error")
+        } catch WebDAVLockManager.LockError.conflict {
+            // Expected
+        }
+    }
+
+    @Test func findLocksAffectingDeepPath() async throws {
+        let manager = WebDAVLockManager()
+
+        // Create depth infinity lock at intermediate level
+        _ = try await manager.createLock(
+            path: "/a/b/c",
+            owner: "user1",
+            depth: .infinity,
+            scope: .shared,
+            timeout: 3600
+        )
+
+        // Query locks affecting a deep child
+        let locks = await manager.getLocksOnPath(path: "/a/b/c/d/e/f")
+        #expect(locks.count == 1)
+        #expect(locks.first?.path == "/a/b/c")
+    }
+
+    @Test func lockTypePersistence() async throws {
+        // Test that lock type is always .write as per RFC 4918
+        let manager = WebDAVLockManager()
+
+        let lock = try await manager.createLock(
+            path: "/test.txt",
+            owner: "user",
+            depth: .zero,
+            scope: .exclusive,
+            timeout: 3600
+        )
+
+        // Lock type should always be .write
+        switch lock.type {
+        case .write:
+            #expect(true)
+        }
+    }
 }

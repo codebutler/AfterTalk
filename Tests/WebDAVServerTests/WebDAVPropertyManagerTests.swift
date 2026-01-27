@@ -982,4 +982,166 @@ import Testing
             Issue.record("Expected prop")
         }
     }
+
+    // MARK: - Additional Coverage Tests for PropfindRequestParser
+
+    @Test func parsePropfindWithNonPrefixedPropElements() {
+        // Test <prop> without D: prefix - hits different regex patterns
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <propfind xmlns="DAV:">
+            <prop>
+                <displayname></displayname>
+                <getcontentlength />
+            </prop>
+        </propfind>
+        """
+
+        let result = PropfindRequestParser.parse(xml.data(using: .utf8)!)
+
+        switch result {
+        case .prop(let properties):
+            #expect(properties.contains { $0.localName == "displayname" })
+            #expect(properties.contains { $0.localName == "getcontentlength" })
+        default:
+            Issue.record("Expected prop")
+        }
+    }
+
+    @Test func parsePropfindWithMixedPrefixProperties() {
+        // Test properties with different prefix styles to hit group 4 matching
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <D:propfind xmlns:D="DAV:" xmlns:c="http://custom.org/">
+            <D:prop>
+                <c:customProperty/>
+                <d:anotherProp/>
+            </D:prop>
+        </D:propfind>
+        """
+
+        let result = PropfindRequestParser.parse(xml.data(using: .utf8)!)
+
+        switch result {
+        case .prop(let properties):
+            #expect(properties.contains { $0.localName == "customProperty" })
+            #expect(properties.contains { $0.localName == "anotherProp" })
+        default:
+            Issue.record("Expected prop")
+        }
+    }
+
+    @Test func parseProppatchWithPrefixedNamespaceProperties() {
+        // Test proppatch with prefixed namespace to hit alternative parsing paths
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <propertyupdate xmlns="DAV:">
+            <set>
+                <prop>
+                    <displayname>Test Name</displayname>
+                </prop>
+            </set>
+        </propertyupdate>
+        """
+
+        let result = ProppatchRequestParser.parse(xml.data(using: .utf8)!)
+
+        #expect(result != nil)
+        if case .set(let name, let value) = result?.first {
+            #expect(name.localName == "displayname")
+            #expect(value == "Test Name")
+        } else {
+            Issue.record("Expected set instruction")
+        }
+    }
+
+    @Test func parseProppatchRemoveWithPrefixedElements() {
+        // Test remove instruction with different prefixing to cover group 2 matching
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <propertyupdate xmlns="DAV:">
+            <remove>
+                <prop>
+                    <customProp/>
+                </prop>
+            </remove>
+        </propertyupdate>
+        """
+
+        let result = ProppatchRequestParser.parse(xml.data(using: .utf8)!)
+
+        #expect(result != nil)
+        if case .remove(let name) = result?.first {
+            #expect(name.localName == "customProp")
+        } else {
+            Issue.record("Expected remove instruction")
+        }
+    }
+
+    @Test func parseProppatchSetWithSelfClosingPrefixed() {
+        // Test set with self-closing element with prefix - hits group 5 branch
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:c="http://custom/">
+            <D:set>
+                <D:prop>
+                    <c:emptyProp/>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """
+
+        let result = ProppatchRequestParser.parse(xml.data(using: .utf8)!)
+
+        #expect(result != nil)
+        if case .set(let name, let value) = result?.first {
+            #expect(name.localName == "emptyProp")
+            #expect(value.isEmpty)
+        } else {
+            Issue.record("Expected set instruction")
+        }
+    }
+
+    @Test func parseLockRequestWithNamespacedOwner() {
+        // Test lock request parsing with prefixed owner element
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <lockinfo xmlns="DAV:">
+            <lockscope><exclusive/></lockscope>
+            <locktype><write/></locktype>
+            <owner>
+                <href>http://example.com/user</href>
+            </owner>
+        </lockinfo>
+        """
+
+        let result = LockRequestParser.parse(xml.data(using: .utf8)!)
+
+        #expect(result != nil)
+        // Owner should contain the nested href content
+        #expect(result?.owner?.contains("href") == true)
+    }
+
+    @Test func parsePropfindIncludeWithNonPrefixedElements() {
+        // Test allprop with include using non-prefixed elements
+        let xml = """
+        <?xml version="1.0" encoding="utf-8" ?>
+        <propfind xmlns="DAV:">
+            <allprop/>
+            <include>
+                <lockdiscovery/>
+                <supportedlock/>
+            </include>
+        </propfind>
+        """
+
+        let result = PropfindRequestParser.parse(xml.data(using: .utf8)!)
+
+        switch result {
+        case .allprop(let include):
+            #expect(include.count == 2)
+        default:
+            Issue.record("Expected allprop with include")
+        }
+    }
 }

@@ -1582,4 +1582,21 @@ import Testing
         #expect(cache.mac(for: address1) == mac1)
         #expect(cache.mac(for: address2) == mac2)
     }
+
+    // MARK: - Additional test for findSequence not found case
+
+    @Test func etherTalkFramerParseNoMatchingSequence() {
+        // Frame with valid Ethernet header structure but neither AppleTalk nor AARP markers
+        // and no SNAP header - tests the findSequence "not found" return path
+        var frame = Data()
+        // Ethernet header with unknown type
+        frame.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])  // Dest
+        frame.append(contentsOf: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05])  // Src
+        frame.append(contentsOf: [0x00, 0x20])  // Length (not EtherType for AppleTalk/AARP)
+        // Junk data that doesn't contain AppleTalk OUI+PID or AARP OUI+PID
+        frame.append(contentsOf: [UInt8](repeating: 0x55, count: 30))
+
+        let parsed = EtherTalkFramer.parse(frame)
+        #expect(parsed == nil)
+    }
 }

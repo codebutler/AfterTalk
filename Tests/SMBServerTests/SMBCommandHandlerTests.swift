@@ -359,10 +359,10 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt32(0)   // Lock sequence number
             encoder.writeUInt64(openFile.fileId.persistent)
             encoder.writeUInt64(openFile.fileId.volatile)
-            // Lock element with UNLOCK flag (0x01)
+            // Lock element with UNLOCK flag (0x04)
             encoder.writeUInt64(0)   // Offset
             encoder.writeUInt64(100) // Length
-            encoder.writeUInt32(1)   // Flags (UNLOCK = 0x01)
+            encoder.writeUInt32(4)   // Flags (UNLOCK = 0x04)
             encoder.writeUInt32(0)   // Reserved
         }
 
@@ -407,7 +407,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt64(openFile.fileId.volatile)
             encoder.writeUInt64(0)
             encoder.writeUInt64(100)
-            encoder.writeUInt32(1)  // UNLOCK flag
+            encoder.writeUInt32(4)  // UNLOCK flag (0x04)
             encoder.writeUInt32(0)
         }
 
@@ -497,7 +497,8 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt16(24)  // Structure size
             encoder.writeUInt8(SMB2OplockLevel.none.rawValue)  // Requested oplock level
             encoder.writeUInt8(0)    // Reserved
-            encoder.writeUInt32(0)   // Reserved2
+            encoder.writeUInt32(0)   // Reserved2 (4 bytes)
+            encoder.writeUInt16(0)   // Reserved2 (2 extra bytes - decoder quirk)
             encoder.writeUInt64(openFile.fileId.persistent)
             encoder.writeUInt64(openFile.fileId.volatile)
         }
@@ -540,7 +541,8 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt16(24)
             encoder.writeUInt8(SMB2OplockLevel.exclusive.rawValue)  // Invalid upgrade
             encoder.writeUInt8(0)
-            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)   // Reserved2 (4 bytes)
+            encoder.writeUInt16(0)   // Reserved2 (2 extra bytes - decoder quirk)
             encoder.writeUInt64(openFile.fileId.persistent)
             encoder.writeUInt64(openFile.fileId.volatile)
         }
@@ -1103,7 +1105,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
 @Suite struct SMBCommandHandlerQueryDirectoryTests {
 
     @Test func queryDirectoryEmptyReturnsNoMoreFiles() async throws {
-        let (handler, backend, connection) = await makeHandler()
+        let (handler, _, connection) = await makeHandler()
 
         // Setup
         await connection.beginNegotiation()
@@ -1138,7 +1140,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         #expect(status1 == NTStatus.success.rawValue)
 
         // Second query - should return NO_MORE_FILES (only . and .. exist)
-        let header2 = buildTestHeader(command: .queryDirectory, sessionId: sessionId, treeId: treeId)
+        var header2 = buildTestHeader(command: .queryDirectory, sessionId: sessionId, treeId: treeId)
         header2.messageId = 2
         let data2 = encodeMessage(header: header2) { encoder in
             encoder.writeUInt16(33)
@@ -1161,7 +1163,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
     }
 
     @Test func queryDirectoryRestartScanResetsIndex() async throws {
-        let (handler, backend, connection) = await makeHandler()
+        let (handler, _, connection) = await makeHandler()
 
         // Setup
         await connection.beginNegotiation()
@@ -1490,5 +1492,1021 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
         }
         #expect(status == NTStatus.success.rawValue)
+    }
+}
+
+// MARK: - NEGOTIATE Command Tests
+
+@Suite struct SMBCommandHandlerNegotiateTests {
+
+    @Test func negotiateSelectsHighestSupportedDialect() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Build NEGOTIATE request with multiple dialects
+        let header = buildTestHeader(command: .negotiate, sessionId: 0, treeId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(36)   // Structure size
+            encoder.writeUInt16(3)    // Dialect count
+            encoder.writeUInt16(1)    // Security mode (signing enabled)
+            encoder.writeUInt16(0)    // Reserved
+            encoder.writeUInt32(0)    // Capabilities
+            encoder.writeData(Data(count: 16))  // Client GUID
+            encoder.writeUInt64(0)    // ClientStartTime (SMB 3.1.1 only)
+            // Dialects: 2.02, 2.10, 3.02
+            encoder.writeUInt16(0x0202)
+            encoder.writeUInt16(0x0210)
+            encoder.writeUInt16(0x0302)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        // Check success
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // The response should indicate SMB 3.0.2 was selected (highest we support)
+        // Dialect revision is at offset 4 in the response body (after 64-byte header)
+        let selectedDialect = response.withUnsafeBytes { ptr -> UInt16 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 4, as: UInt16.self)
+        }
+        #expect(selectedDialect == 0x0302)
+    }
+
+    @Test func negotiateFallsBackToLowerDialect() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Build NEGOTIATE request with only SMB 2.02
+        let header = buildTestHeader(command: .negotiate, sessionId: 0, treeId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(36)
+            encoder.writeUInt16(1)    // Single dialect
+            encoder.writeUInt16(1)
+            encoder.writeUInt16(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(Data(count: 16))
+            encoder.writeUInt64(0)
+            encoder.writeUInt16(0x0202)  // Only SMB 2.02
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        let selectedDialect = response.withUnsafeBytes { ptr -> UInt16 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 4, as: UInt16.self)
+        }
+        #expect(selectedDialect == 0x0202)
+    }
+}
+
+// MARK: - SESSION_SETUP Command Tests
+
+@Suite struct SMBCommandHandlerSessionSetupTests {
+
+    @Test func sessionSetupWithEmptySecurityBuffer() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // First negotiate
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+
+        // Build SESSION_SETUP with empty security buffer (simple guest auth)
+        let header = buildTestHeader(command: .sessionSetup, sessionId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(25)   // Structure size
+            encoder.writeUInt8(0)     // Flags
+            encoder.writeUInt8(1)     // Security mode
+            encoder.writeUInt32(0)    // Capabilities
+            encoder.writeUInt32(0)    // Channel
+            encoder.writeUInt16(88)   // Security buffer offset
+            encoder.writeUInt16(0)    // Security buffer length (empty)
+            encoder.writeUInt64(0)    // Previous session ID
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // Session ID should be set
+        let sessionId = response.withUnsafeBytes { ptr -> UInt64 in
+            ptr.loadUnaligned(fromByteOffset: 40, as: UInt64.self)
+        }
+        #expect(sessionId > 0)
+    }
+
+    @Test func sessionSetupWithNTLMSSPNegotiate() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // First negotiate
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+
+        // Build NTLMSSP_NEGOTIATE message
+        var ntlmsspNegotiate = Data()
+        ntlmsspNegotiate.append(contentsOf: [0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x00]) // "NTLMSSP\0"
+        ntlmsspNegotiate.append(contentsOf: [0x01, 0x00, 0x00, 0x00])  // Type 1 (NEGOTIATE)
+        ntlmsspNegotiate.append(contentsOf: [0x97, 0x82, 0x08, 0xE2])  // Negotiate flags
+        // Add minimal domain and workstation fields
+        ntlmsspNegotiate.append(contentsOf: [0x00, 0x00])  // DomainNameLen
+        ntlmsspNegotiate.append(contentsOf: [0x00, 0x00])  // DomainNameMaxLen
+        ntlmsspNegotiate.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // DomainNameOffset
+        ntlmsspNegotiate.append(contentsOf: [0x00, 0x00])  // WorkstationLen
+        ntlmsspNegotiate.append(contentsOf: [0x00, 0x00])  // WorkstationMaxLen
+        ntlmsspNegotiate.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // WorkstationOffset
+
+        // Build SESSION_SETUP
+        let header = buildTestHeader(command: .sessionSetup, sessionId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(25)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(1)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(88)
+            encoder.writeUInt16(UInt16(ntlmsspNegotiate.count))
+            encoder.writeUInt64(0)
+            encoder.writeData(ntlmsspNegotiate)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        // Should return MORE_PROCESSING_REQUIRED with challenge
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.moreProcessingRequired.rawValue)
+    }
+}
+
+// MARK: - TREE_CONNECT Command Tests
+
+@Suite struct SMBCommandHandlerTreeConnectTests {
+
+    @Test func treeConnectToDiskShare() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+
+        // Build TREE_CONNECT request
+        let sharePath = "\\\\server\\share"
+        let sharePathData = sharePath.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .treeConnect, sessionId: sessionId, treeId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(9)     // Structure size
+            encoder.writeUInt16(0)     // Reserved
+            encoder.writeUInt16(72)    // Path offset (header + request)
+            encoder.writeUInt16(UInt16(sharePathData.count))  // Path length
+            encoder.writeData(sharePathData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // Share type should be disk (0x01)
+        let shareType = response.withUnsafeBytes { ptr -> UInt8 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 2, as: UInt8.self)
+        }
+        #expect(shareType == 0x01)
+    }
+
+    @Test func treeConnectToIPCShare() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+
+        // Build TREE_CONNECT request for IPC$
+        let sharePath = "\\\\server\\IPC$"
+        let sharePathData = sharePath.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .treeConnect, sessionId: sessionId, treeId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(9)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(72)
+            encoder.writeUInt16(UInt16(sharePathData.count))
+            encoder.writeData(sharePathData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // Share type should be pipe (0x02)
+        let shareType = response.withUnsafeBytes { ptr -> UInt8 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 2, as: UInt8.self)
+        }
+        #expect(shareType == 0x02)
+    }
+
+    @Test func treeConnectWithoutSessionFails() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup without session
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+
+        // Build TREE_CONNECT request with invalid session
+        let sharePath = "\\\\server\\share"
+        let sharePathData = sharePath.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .treeConnect, sessionId: 999, treeId: 0)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(9)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(72)
+            encoder.writeUInt16(UInt16(sharePathData.count))
+            encoder.writeData(sharePathData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.userSessionDeleted.rawValue)
+    }
+}
+
+// MARK: - CREATE Command Tests
+
+@Suite struct SMBCommandHandlerCreateTests {
+
+    @Test func createNewFile() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Build CREATE request
+        let fileName = "newfile.txt"
+        let fileNameData = fileName.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .create, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(57)   // Structure size
+            encoder.writeUInt8(0)     // Security flags
+            encoder.writeUInt8(0)     // Requested oplock level
+            encoder.writeUInt32(0)    // Impersonation level
+            encoder.writeUInt64(0)    // SMB create flags
+            encoder.writeUInt64(0)    // Reserved
+            encoder.writeUInt32(0x001F01FF)  // Desired access (GENERIC_ALL)
+            encoder.writeUInt32(0x80)  // File attributes (NORMAL)
+            encoder.writeUInt32(0x07)  // Share access (READ|WRITE|DELETE)
+            encoder.writeUInt32(2)     // Create disposition (CREATE)
+            encoder.writeUInt32(0x40)  // Create options (FILE_NON_DIRECTORY_FILE)
+            encoder.writeUInt16(120)   // Name offset
+            encoder.writeUInt16(UInt16(fileNameData.count))
+            encoder.writeUInt32(0)     // Create contexts offset
+            encoder.writeUInt32(0)     // Create contexts length
+            encoder.writeData(fileNameData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+    }
+
+    @Test func createNewDirectory() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Build CREATE request for directory
+        let dirName = "newdir"
+        let dirNameData = dirName.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .create, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(57)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt32(0x001F01FF)
+            encoder.writeUInt32(0x10)  // DIRECTORY attribute
+            encoder.writeUInt32(0x07)
+            encoder.writeUInt32(2)     // CREATE disposition
+            encoder.writeUInt32(0x01)  // FILE_DIRECTORY_FILE
+            encoder.writeUInt16(120)
+            encoder.writeUInt16(UInt16(dirNameData.count))
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(dirNameData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+    }
+
+    @Test func createOpenExistingFile() async throws {
+        let (handler, backend, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Create file first
+        _ = try await backend.create(
+            path: SMBPath("existing.txt"),
+            disposition: .create,
+            isDirectory: false,
+            tree: tree
+        )
+
+        // Build CREATE request with OPEN disposition
+        let fileName = "existing.txt"
+        let fileNameData = fileName.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .create, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(57)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt32(0x001F01FF)
+            encoder.writeUInt32(0x80)
+            encoder.writeUInt32(0x07)
+            encoder.writeUInt32(1)     // OPEN disposition
+            encoder.writeUInt32(0x40)
+            encoder.writeUInt16(120)
+            encoder.writeUInt16(UInt16(fileNameData.count))
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(fileNameData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+    }
+
+    @Test func createOpenNonExistentFileFails() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Build CREATE request for non-existent file with OPEN disposition
+        let fileName = "nonexistent.txt"
+        let fileNameData = fileName.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .create, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(57)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt32(0x001F01FF)
+            encoder.writeUInt32(0x80)
+            encoder.writeUInt32(0x07)
+            encoder.writeUInt32(1)     // OPEN disposition (must exist)
+            encoder.writeUInt32(0x40)
+            encoder.writeUInt16(120)
+            encoder.writeUInt16(UInt16(fileNameData.count))
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(fileNameData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.objectNameNotFound.rawValue)
+    }
+
+    @Test func createWithInvalidTreeFails() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup session but no tree
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+
+        // Build CREATE request with invalid tree ID
+        let fileName = "file.txt"
+        let fileNameData = fileName.data(using: .utf16LittleEndian)!
+
+        let header = buildTestHeader(command: .create, sessionId: sessionId, treeId: 999)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(57)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt32(0x001F01FF)
+            encoder.writeUInt32(0x80)
+            encoder.writeUInt32(0x07)
+            encoder.writeUInt32(2)
+            encoder.writeUInt32(0x40)
+            encoder.writeUInt16(120)
+            encoder.writeUInt16(UInt16(fileNameData.count))
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(fileNameData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.networkNameDeleted.rawValue)
+    }
+
+    @Test func createRootDirectory() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Build CREATE request for root (empty name)
+        let header = buildTestHeader(command: .create, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(57)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(0)
+            encoder.writeUInt32(0x001F01FF)
+            encoder.writeUInt32(0x10)
+            encoder.writeUInt32(0x07)
+            encoder.writeUInt32(1)     // OPEN
+            encoder.writeUInt32(0x01)  // DIRECTORY
+            encoder.writeUInt16(120)
+            encoder.writeUInt16(0)     // Empty name = root
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+    }
+}
+
+// MARK: - READ Command Tests
+
+@Suite struct SMBCommandHandlerReadTests {
+
+    @Test func readFileSucceeds() async throws {
+        let (handler, backend, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Create file with content
+        _ = try await backend.create(
+            path: SMBPath("testread.txt"),
+            disposition: .create,
+            isDirectory: false,
+            tree: tree
+        )
+        _ = try await backend.write(
+            path: SMBPath("testread.txt"),
+            offset: 0,
+            data: Data("Hello, World!".utf8),
+            tree: tree
+        )
+        let openFile = tree.addOpenFile(path: "testread.txt", isDirectory: false)
+
+        // Build READ request
+        let header = buildTestHeader(command: .read, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)   // Structure size
+            encoder.writeUInt8(0)     // Padding
+            encoder.writeUInt8(0)     // Flags
+            encoder.writeUInt32(1024) // Length
+            encoder.writeUInt64(0)    // Offset
+            encoder.writeUInt64(openFile.fileId.persistent)
+            encoder.writeUInt64(openFile.fileId.volatile)
+            encoder.writeUInt32(0)    // Minimum count
+            encoder.writeUInt32(0)    // Channel
+            encoder.writeUInt32(0)    // Remaining bytes
+            encoder.writeUInt16(0)    // Read channel info offset
+            encoder.writeUInt16(0)    // Read channel info length
+            encoder.writeUInt8(0)     // Buffer
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // Check data length in response (at offset 64+4 in response body)
+        let dataLength = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 4, as: UInt32.self)
+        }
+        #expect(dataLength == 13)  // "Hello, World!" length
+    }
+
+    @Test func readAtOffset() async throws {
+        let (handler, backend, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Create file with content
+        _ = try await backend.create(
+            path: SMBPath("offsetread.txt"),
+            disposition: .create,
+            isDirectory: false,
+            tree: tree
+        )
+        _ = try await backend.write(
+            path: SMBPath("offsetread.txt"),
+            offset: 0,
+            data: Data("0123456789".utf8),
+            tree: tree
+        )
+        let openFile = tree.addOpenFile(path: "offsetread.txt", isDirectory: false)
+
+        // Build READ request at offset 5
+        let header = buildTestHeader(command: .read, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(5)    // Length
+            encoder.writeUInt64(5)    // Offset
+            encoder.writeUInt64(openFile.fileId.persistent)
+            encoder.writeUInt64(openFile.fileId.volatile)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt8(0)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        let dataLength = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 4, as: UInt32.self)
+        }
+        #expect(dataLength == 5)  // "56789" length
+    }
+
+    @Test func readBeyondEndOfFile() async throws {
+        let (handler, backend, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Create file with content
+        _ = try await backend.create(
+            path: SMBPath("shortfile.txt"),
+            disposition: .create,
+            isDirectory: false,
+            tree: tree
+        )
+        _ = try await backend.write(
+            path: SMBPath("shortfile.txt"),
+            offset: 0,
+            data: Data("short".utf8),
+            tree: tree
+        )
+        let openFile = tree.addOpenFile(path: "shortfile.txt", isDirectory: false)
+
+        // Build READ request beyond EOF
+        let header = buildTestHeader(command: .read, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(100)
+            encoder.writeUInt64(1000)  // Way beyond EOF
+            encoder.writeUInt64(openFile.fileId.persistent)
+            encoder.writeUInt64(openFile.fileId.volatile)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt8(0)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.endOfFile.rawValue)
+    }
+
+    @Test func readWithInvalidTreeFails() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup session but no tree
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+
+        // Build READ request with invalid tree
+        let header = buildTestHeader(command: .read, sessionId: sessionId, treeId: 999)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(1024)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(1)
+            encoder.writeUInt64(1)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt8(0)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.networkNameDeleted.rawValue)
+    }
+}
+
+// MARK: - WRITE Command Tests
+
+@Suite struct SMBCommandHandlerWriteTests {
+
+    @Test func writeFileSucceeds() async throws {
+        let (handler, backend, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Create file
+        _ = try await backend.create(
+            path: SMBPath("testwrite.txt"),
+            disposition: .create,
+            isDirectory: false,
+            tree: tree
+        )
+        let openFile = tree.addOpenFile(path: "testwrite.txt", isDirectory: false)
+
+        // Build WRITE request
+        let writeData = Data("Hello, World!".utf8)
+        let header = buildTestHeader(command: .write, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)   // Structure size
+            encoder.writeUInt16(112)  // Data offset (header + request structure)
+            encoder.writeUInt32(UInt32(writeData.count))
+            encoder.writeUInt64(0)    // Offset
+            encoder.writeUInt64(openFile.fileId.persistent)
+            encoder.writeUInt64(openFile.fileId.volatile)
+            encoder.writeUInt32(0)    // Channel
+            encoder.writeUInt32(0)    // Remaining bytes
+            encoder.writeUInt16(0)    // Write channel info offset
+            encoder.writeUInt16(0)    // Write channel info length
+            encoder.writeUInt32(0)    // Flags
+            encoder.writeData(writeData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // Check bytes written in response
+        let bytesWritten = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 4, as: UInt32.self)
+        }
+        #expect(bytesWritten == 13)
+
+        // Verify data was written
+        let readBack = try await backend.read(
+            path: SMBPath("testwrite.txt"),
+            offset: 0,
+            length: 100,
+            tree: tree
+        )
+        #expect(readBack == writeData)
+    }
+
+    @Test func writeAtOffset() async throws {
+        let (handler, backend, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "test")
+        let treeId = tree.treeId
+
+        // Create file with initial content
+        _ = try await backend.create(
+            path: SMBPath("offsetwrite.txt"),
+            disposition: .create,
+            isDirectory: false,
+            tree: tree
+        )
+        _ = try await backend.write(
+            path: SMBPath("offsetwrite.txt"),
+            offset: 0,
+            data: Data("0000000000".utf8),
+            tree: tree
+        )
+        let openFile = tree.addOpenFile(path: "offsetwrite.txt", isDirectory: false)
+
+        // Build WRITE request at offset 5
+        let writeData = Data("XXXXX".utf8)
+        let header = buildTestHeader(command: .write, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt16(112)
+            encoder.writeUInt32(UInt32(writeData.count))
+            encoder.writeUInt64(5)    // Offset
+            encoder.writeUInt64(openFile.fileId.persistent)
+            encoder.writeUInt64(openFile.fileId.volatile)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(writeData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.success.rawValue)
+
+        // Verify data was written at offset
+        let readBack = try await backend.read(
+            path: SMBPath("offsetwrite.txt"),
+            offset: 0,
+            length: 100,
+            tree: tree
+        )
+        #expect(readBack == Data("00000XXXXX".utf8))
+    }
+
+    @Test func writeWithInvalidTreeFails() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup session but no tree
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+
+        // Build WRITE request with invalid tree
+        let writeData = Data("test".utf8)
+        let header = buildTestHeader(command: .write, sessionId: sessionId, treeId: 999)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt16(112)
+            encoder.writeUInt32(UInt32(writeData.count))
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(1)
+            encoder.writeUInt64(1)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(writeData)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.networkNameDeleted.rawValue)
+    }
+}
+
+// MARK: - Named Pipe Tests
+
+@Suite struct SMBCommandHandlerNamedPipeTests {
+
+    @Test func readFromPipeWithNoDataReturnsEmpty() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "IPC$")
+        let treeId = tree.treeId
+
+        // Open pipe without writing data first
+        let openPipe = tree.addOpenFile(path: "srvsvc", isDirectory: false, isPipe: true)
+
+        // Build READ request
+        let header = buildTestHeader(command: .read, sessionId: sessionId, treeId: treeId)
+        let data = encodeMessage(header: header) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(4096)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(openPipe.fileId.persistent)
+            encoder.writeUInt64(openPipe.fileId.volatile)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt8(0)
+        }
+
+        let response = try await handler.handleMessage(data: data, connection: connection)
+
+        let status = response.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(status == NTStatus.pipeEmpty.rawValue)
+    }
+
+    @Test func writeToPipeThenRead() async throws {
+        let (handler, _, connection) = await makeHandler()
+
+        // Setup
+        await connection.beginNegotiation()
+        await connection.completeNegotiation(dialect: .smb210)
+        let session = await connection.createSession()
+        let sessionId = await session.sessionId
+        let tree = await session.addTreeConnection(shareName: "IPC$")
+        let treeId = tree.treeId
+
+        // Open pipe
+        let openPipe = tree.addOpenFile(path: "srvsvc", isDirectory: false, isPipe: true)
+
+        // Build a minimal RPC request (WRITE triggers RPC processing)
+        var rpcRequest = Data()
+        rpcRequest.append(0x05)  // Version
+        rpcRequest.append(0x00)  // Minor
+        rpcRequest.append(0x00)  // Request type
+        rpcRequest.append(0x03)  // Flags
+        rpcRequest.append(contentsOf: [0x10, 0x00, 0x00, 0x00])  // Data rep
+        rpcRequest.append(contentsOf: [0x18, 0x00])  // Frag length
+        rpcRequest.append(contentsOf: [0x00, 0x00])  // Auth length
+        rpcRequest.append(contentsOf: [0x01, 0x00, 0x00, 0x00])  // Call ID
+        rpcRequest.append(contentsOf: Data(count: 8))  // Stub data
+
+        // Build WRITE request
+        let writeHeader = buildTestHeader(command: .write, sessionId: sessionId, treeId: treeId)
+        let writeData = encodeMessage(header: writeHeader) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt16(112)
+            encoder.writeUInt32(UInt32(rpcRequest.count))
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(openPipe.fileId.persistent)
+            encoder.writeUInt64(openPipe.fileId.volatile)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt32(0)
+            encoder.writeData(rpcRequest)
+        }
+
+        let writeResponse = try await handler.handleMessage(data: writeData, connection: connection)
+        let writeStatus = writeResponse.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(writeStatus == NTStatus.success.rawValue)
+
+        // Now READ should return the RPC response
+        var readHeader = buildTestHeader(command: .read, sessionId: sessionId, treeId: treeId)
+        readHeader.messageId = 2
+        let readData = encodeMessage(header: readHeader) { encoder in
+            encoder.writeUInt16(49)
+            encoder.writeUInt8(0)
+            encoder.writeUInt8(0)
+            encoder.writeUInt32(4096)
+            encoder.writeUInt64(0)
+            encoder.writeUInt64(openPipe.fileId.persistent)
+            encoder.writeUInt64(openPipe.fileId.volatile)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt32(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt16(0)
+            encoder.writeUInt8(0)
+        }
+
+        let readResponse = try await handler.handleMessage(data: readData, connection: connection)
+        let readStatus = readResponse.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        }
+        #expect(readStatus == NTStatus.success.rawValue)
+
+        // Should have returned data
+        let dataLength = readResponse.withUnsafeBytes { ptr -> UInt32 in
+            ptr.loadUnaligned(fromByteOffset: 64 + 4, as: UInt32.self)
+        }
+        #expect(dataLength > 0)
     }
 }

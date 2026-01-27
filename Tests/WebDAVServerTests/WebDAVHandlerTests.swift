@@ -13,7 +13,7 @@ import NIOHTTP1
 // MARK: - Mock Backend
 
 /// Mock WebDAV backend for testing
-final class TrackingWebDAVBackend: WebDAVBackend, @unchecked Sendable {
+class TrackingWebDAVBackend: WebDAVBackend, @unchecked Sendable {
     // Track calls for verification
     var ensureConnectedCalls: [(username: String, password: String)] = []
     var getInfoCalls: [String] = []
@@ -2989,7 +2989,9 @@ extension String {
         #expect(response.status.code == 207)
         #expect(backend.setAppleExtendedAttributeCalls.count == 1)
         // Should be plain text as UTF-8 bytes
-        #expect(backend.setAppleExtendedAttributeCalls[0].value == Data("plain text value".utf8))
+        if backend.setAppleExtendedAttributeCalls.count > 0 {
+            #expect(backend.setAppleExtendedAttributeCalls[0].value == Data("plain text value".utf8))
+        }
     }
 }
 
@@ -3564,5 +3566,984 @@ extension String {
         // No Content-Location header when path already has trailing slash
         let contentLocation = response.headers.first { $0.0 == "Content-Location" }?.1
         #expect(contentLocation == nil)
+    }
+}
+
+// MARK: - Additional macOS Metadata Filtering Tests
+
+@Suite struct WebDAVHandlerMetadataFilteringExtendedTests {
+
+    @Test func filtersMetadataNeverIndexUnlessRootfs() async {
+        let backend = TrackingWebDAVBackend()
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/.metadata_never_index_unless_rootfs",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        #expect(response.status == .notFound)
+        #expect(backend.getInfoCalls.isEmpty)
+    }
+
+    @Test func filtersMetadataDirectScopeOnly() async {
+        let backend = TrackingWebDAVBackend()
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/.metadata_direct_scope_only",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        #expect(response.status == .notFound)
+        #expect(backend.getInfoCalls.isEmpty)
+    }
+
+    @Test func filtersQLDisableCache() async {
+        let backend = TrackingWebDAVBackend()
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/.ql_disablecache",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        #expect(response.status == .notFound)
+        #expect(backend.getInfoCalls.isEmpty)
+    }
+
+    @Test func filtersDSStoreInSubfolder() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/folder/.DS_Store"] = makeFileInfo(href: "/folder/.DS_Store", size: 100)
+        backend.fileContents["/folder/.DS_Store"] = Data("content".utf8)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/folder/.DS_Store",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        // DS_Store is filtered at any level per the macOSSystemFiles set
+        #expect(response.status == .notFound)
+        // Backend should not be called since metadata is filtered early
+        #expect(backend.getInfoCalls.isEmpty)
+    }
+}
+
+// MARK: - Range Request Edge Cases Extended
+
+@Suite struct WebDAVHandlerRangeEdgeCasesExtended {
+
+    @Test func rangeWithNoHyphen() async {
+        let backend = TrackingWebDAVBackend()
+        let content = "0123456789"
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: UInt64(content.count))
+        backend.fileContents["/test.txt"] = Data(content.utf8)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // Range with no hyphen at all
+        let request = makeRequest(
+            method: "GET",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Range", "bytes=5")  // Invalid - no hyphen
+            ]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        // Invalid range falls back to full file
+        #expect(response.status == .ok)
+        #expect(String(buffer: response.body!) == content)
+    }
+
+    @Test func rangeSuffixWithInvalidNumber() async {
+        let backend = TrackingWebDAVBackend()
+        let content = "0123456789"
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: UInt64(content.count))
+        backend.fileContents["/test.txt"] = Data(content.utf8)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Range", "bytes=-abc")  // Invalid suffix
+            ]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        // Invalid falls back to full file
+        #expect(response.status == .ok)
+    }
+
+    @Test func rangeOpenEndedWithInvalidStart() async {
+        let backend = TrackingWebDAVBackend()
+        let content = "0123456789"
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: UInt64(content.count))
+        backend.fileContents["/test.txt"] = Data(content.utf8)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Range", "bytes=abc-")  // Invalid start
+            ]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        // Invalid falls back to full file
+        #expect(response.status == .ok)
+    }
+}
+
+// MARK: - PROPFIND Propname with Dead Properties Tests
+
+@Suite struct WebDAVHandlerPropfindPropnameDeadPropertiesTests {
+
+    @Test func propnameIncludesDeadProperties() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // First, set a dead property via PROPPATCH
+        var proppatchBody = ByteBuffer()
+        proppatchBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns/">
+            <D:set>
+                <D:prop>
+                    <Z:myprop>test value</Z:myprop>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """)
+
+        let proppatchRequest = makeRequest(
+            method: "PROPPATCH",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        _ = await handler.handle(request: proppatchRequest, body: proppatchBody)
+
+        // Now do PROPFIND with propname
+        var propfindBody = ByteBuffer()
+        propfindBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:propname/>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: propfindBody)
+
+        #expect(response.status.code == 207)
+        let body = String(buffer: response.body!)
+        // Should include the dead property name
+        #expect(body.contains("myprop"))
+        #expect(body.contains("http://example.com/ns/"))
+    }
+}
+
+// MARK: - PROPPATCH Apple Extended Attribute Error Tests
+
+@Suite struct WebDAVHandlerProppatchAppleXattrErrorTests {
+
+    @Test func proppatchAppleXattrBackendError() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
+
+        // Make setAppleExtendedAttribute throw an error
+        class FailingBackend: TrackingWebDAVBackend {
+            override func setAppleExtendedAttribute(path: String, name: String, value: Data) async throws {
+                throw WebDAVError.conflict
+            }
+        }
+
+        let failingBackend = FailingBackend()
+        failingBackend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
+
+        let handler = WebDAVHandler(backend: failingBackend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <propertyupdate xmlns="DAV:" xmlns:A="http://www.apple.com/webdav_fs/props/">
+            <set>
+                <prop>
+                    <A:com.apple.FinderInfo>dGVzdA==</A:com.apple.FinderInfo>
+                </prop>
+            </set>
+        </propertyupdate>
+        """)
+
+        let request = makeRequest(
+            method: "PROPPATCH",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        // Should report conflict for the Apple xattr
+        #expect(responseBody.contains("409 Conflict") || responseBody.contains("424 Failed Dependency"))
+    }
+}
+
+// MARK: - MOVE Property Transfer Tests
+
+@Suite struct WebDAVHandlerMovePropertyTests {
+
+    @Test func moveTransfersProperties() async {
+        let backend = TrackingWebDAVBackend()
+        backend.moveReturnsCreated = true
+        backend.fileInfos["/source.txt"] = makeFileInfo(href: "/source.txt", size: 100)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // First set a dead property on source
+        var proppatchBody = ByteBuffer()
+        proppatchBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns/">
+            <D:set>
+                <D:prop>
+                    <Z:custom>property value</Z:custom>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """)
+
+        let proppatchRequest = makeRequest(
+            method: "PROPPATCH",
+            uri: "/source.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        _ = await handler.handle(request: proppatchRequest, body: proppatchBody)
+
+        // Now move the file
+        let moveRequest = makeRequest(
+            method: "MOVE",
+            uri: "/source.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Destination", "http://localhost/dest.txt"),
+                ("Host", "localhost")
+            ]
+        )
+        let moveResponse = await handler.handle(request: moveRequest, body: ByteBuffer())
+
+        #expect(moveResponse.status == .created)
+
+        // Verify the property was moved by doing PROPFIND on destination
+        backend.listPropertiesResults["/dest.txt"] = [
+            makeFileInfo(href: "/dest.txt", size: 100)
+        ]
+
+        let propfindRequest = makeRequest(
+            method: "PROPFIND",
+            uri: "/dest.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let propfindResponse = await handler.handle(request: propfindRequest, body: ByteBuffer())
+
+        let body = String(buffer: propfindResponse.body!)
+        #expect(body.contains("property value"))
+    }
+}
+
+// MARK: - PROPFIND Request Specific Properties Tests
+
+@Suite struct WebDAVHandlerPropfindSpecificPropertiesTests {
+
+    @Test func propfindRequestsGetetag() async {
+        let backend = TrackingWebDAVBackend()
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:prop>
+                <D:getetag/>
+            </D:prop>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("getetag"))
+        #expect(responseBody.contains("200 OK"))
+    }
+
+    @Test func propfindRequestsDisplayname() async {
+        let backend = TrackingWebDAVBackend()
+        backend.listPropertiesResults["/myfile.txt"] = [
+            makeFileInfo(href: "/myfile.txt", displayName: "myfile.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:prop>
+                <D:displayname/>
+            </D:prop>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/myfile.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("displayname"))
+        #expect(responseBody.contains("myfile.txt"))
+    }
+
+    @Test func propfindRequestsCreationdate() async {
+        let backend = TrackingWebDAVBackend()
+        let creationDate = Date(timeIntervalSince1970: 1704067200)
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100, creationDate: creationDate)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:prop>
+                <D:creationdate/>
+            </D:prop>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("creationdate"))
+        #expect(responseBody.contains("2024"))  // ISO8601 date
+    }
+
+    @Test func propfindRequestsGetcontenttype() async {
+        let backend = TrackingWebDAVBackend()
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:prop>
+                <D:getcontenttype/>
+            </D:prop>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("getcontenttype"))
+        #expect(responseBody.contains("application/octet-stream"))
+    }
+
+    @Test func propfindRequestsGetlastmodified() async {
+        let backend = TrackingWebDAVBackend()
+        let modDate = Date(timeIntervalSince1970: 1704067200)
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100, modificationDate: modDate)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:prop>
+                <D:getlastmodified/>
+            </D:prop>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("getlastmodified"))
+    }
+
+    @Test func propfindRequestsDeadPropertyThatExists() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // First set a dead property
+        var proppatchBody = ByteBuffer()
+        proppatchBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://custom.ns/">
+            <D:set>
+                <D:prop>
+                    <Z:customProp>custom value here</Z:customProp>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """)
+
+        let proppatchRequest = makeRequest(
+            method: "PROPPATCH",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        _ = await handler.handle(request: proppatchRequest, body: proppatchBody)
+
+        // Now request that specific dead property
+        var propfindBody = ByteBuffer()
+        propfindBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:" xmlns:Z="http://custom.ns/">
+            <D:prop>
+                <Z:customProp/>
+            </D:prop>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: propfindBody)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("custom value here"))
+        #expect(responseBody.contains("200 OK"))
+    }
+}
+
+// MARK: - PROPFIND Allprop with Include Tests
+
+@Suite struct WebDAVHandlerPropfindAllpropIncludeTests {
+
+    @Test func propfindAllpropWithInclude() async {
+        let backend = TrackingWebDAVBackend()
+        backend.listPropertiesResults["/test.txt"] = [
+            makeFileInfo(href: "/test.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // Allprop with include (RFC 4918 section 9.1)
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+            <D:allprop/>
+            <D:include>
+                <D:lockdiscovery/>
+                <D:supportedlock/>
+            </D:include>
+        </D:propfind>
+        """)
+
+        let request = makeRequest(
+            method: "PROPFIND",
+            uri: "/test.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("lockdiscovery"))
+        #expect(responseBody.contains("supportedlock"))
+    }
+}
+
+// MARK: - Non-AFP Error Handling Tests
+
+@Suite struct WebDAVHandlerNonAFPErrorTests {
+
+    @Test func afpErrorNonMatchingPattern() async {
+        // Test AFPError that doesn't match the .afpError pattern
+        let backend = TrackingWebDAVBackend()
+
+        class ErrorBackend: TrackingWebDAVBackend {
+            override func delete(path: String) async throws {
+                // Throw an AFPError that isn't the afpError case
+                throw AFPError.protocolError("test error")
+            }
+        }
+
+        let errorBackend = ErrorBackend()
+        let handler = WebDAVHandler(backend: errorBackend)
+
+        let request = makeRequest(
+            method: "DELETE",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        // Should fall through to generic error handling
+        #expect(response.status == .internalServerError)
+    }
+}
+
+// MARK: - COPY Deep Directory Tests
+
+@Suite struct WebDAVHandlerCopyDeepTests {
+
+    @Test func copyDeepDirectory() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/srcdir"] = makeFileInfo(href: "/srcdir", isDirectory: true)
+        backend.copyReturnsCreated = true
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // Default depth is infinity for COPY
+        let request = makeRequest(
+            method: "COPY",
+            uri: "/srcdir",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Destination", "http://localhost/destdir"),
+                ("Host", "localhost")
+                // No Depth header = infinity
+            ]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        #expect(response.status == .created)
+        // Should use copy, not createDirectoryIfNotExists
+        #expect(backend.copyCalls.count == 1)
+        #expect(backend.createDirectoryIfNotExistsCalls.isEmpty)
+    }
+
+    @Test func copyWithExplicitDepthInfinity() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/srcdir"] = makeFileInfo(href: "/srcdir", isDirectory: true)
+        backend.copyReturnsCreated = true
+
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "COPY",
+            uri: "/srcdir",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Destination", "http://localhost/destdir"),
+                ("Host", "localhost"),
+                ("Depth", "infinity")
+            ]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        #expect(response.status == .created)
+        #expect(backend.copyCalls.count == 1)
+    }
+}
+
+// MARK: - Lock Depth Infinity Tests
+
+@Suite struct WebDAVHandlerLockDepthTests {
+
+    @Test func lockDepthInfinity() async {
+        let backend = TrackingWebDAVBackend()
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:lockinfo xmlns:D="DAV:">
+            <D:lockscope><D:exclusive/></D:lockscope>
+            <D:locktype><D:write/></D:locktype>
+        </D:lockinfo>
+        """)
+
+        // Depth infinity (default or explicit)
+        let request = makeRequest(
+            method: "LOCK",
+            uri: "/folder",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "infinity")
+            ]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status == .created)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("<D:depth>infinity</D:depth>"))
+    }
+}
+
+// MARK: - If Header Parsing Tests
+
+@Suite struct WebDAVHandlerIfHeaderTests {
+
+    @Test func ifHeaderWithMultipleTokens() async {
+        let backend = TrackingWebDAVBackend()
+        let handler = WebDAVHandler(backend: backend)
+
+        // Create two locks on different resources
+        var lockBody = ByteBuffer()
+        lockBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:lockinfo xmlns:D="DAV:">
+            <D:lockscope><D:shared/></D:lockscope>
+            <D:locktype><D:write/></D:locktype>
+        </D:lockinfo>
+        """)
+
+        let lockRequest1 = makeRequest(
+            method: "LOCK",
+            uri: "/file1.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let lockResponse1 = await handler.handle(request: lockRequest1, body: lockBody)
+        var token1 = lockResponse1.headers.first { $0.0 == "Lock-Token" }!.1
+        if token1.hasPrefix("<") { token1 = String(token1.dropFirst()) }
+        if token1.hasSuffix(">") { token1 = String(token1.dropLast()) }
+
+        var lockBody2 = ByteBuffer()
+        lockBody2.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:lockinfo xmlns:D="DAV:">
+            <D:lockscope><D:shared/></D:lockscope>
+            <D:locktype><D:write/></D:locktype>
+        </D:lockinfo>
+        """)
+
+        let lockRequest2 = makeRequest(
+            method: "LOCK",
+            uri: "/file1.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let lockResponse2 = await handler.handle(request: lockRequest2, body: lockBody2)
+        var token2 = lockResponse2.headers.first { $0.0 == "Lock-Token" }!.1
+        if token2.hasPrefix("<") { token2 = String(token2.dropFirst()) }
+        if token2.hasSuffix(">") { token2 = String(token2.dropLast()) }
+
+        // Try to write with multiple tokens in If header
+        var putBody = ByteBuffer()
+        putBody.writeString("content")
+
+        let putRequest = makeRequest(
+            method: "PUT",
+            uri: "/file1.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("If", "(<\(token1)>) (<\(token2)>)")
+            ]
+        )
+        let putResponse = await handler.handle(request: putRequest, body: putBody)
+
+        #expect(putResponse.status == .created)
+    }
+
+    @Test func ifHeaderWithNoMatch() async {
+        let backend = TrackingWebDAVBackend()
+        let handler = WebDAVHandler(backend: backend)
+
+        // If header with invalid token format should return empty set
+        let putRequest = makeRequest(
+            method: "PUT",
+            uri: "/file.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("If", "(not-a-valid-token)")  // Wrong format
+            ]
+        )
+
+        var putBody = ByteBuffer()
+        putBody.writeString("content")
+
+        let response = await handler.handle(request: putRequest, body: putBody)
+
+        // No lock on file, so PUT should succeed
+        #expect(response.status == .created)
+    }
+}
+
+// MARK: - Directory Listing Parent Path Tests
+
+@Suite struct WebDAVHandlerDirectoryListingParentTests {
+
+    @Test func directoryListingParentLinkFormat() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/deep/nested/folder"] = makeFileInfo(href: "/deep/nested/folder", isDirectory: true)
+        backend.listPropertiesResults["/deep/nested/folder"] = [
+            makeFileInfo(href: "/deep/nested/folder", displayName: "folder", isDirectory: true),
+            makeFileInfo(href: "/deep/nested/folder/file.txt", displayName: "file.txt", size: 100)
+        ]
+
+        let handler = WebDAVHandler(backend: backend)
+
+        let request = makeRequest(
+            method: "GET",
+            uri: "/deep/nested/folder",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: ByteBuffer())
+
+        #expect(response.status == .ok)
+        let body = String(buffer: response.body!)
+        // Parent link should go to /deep/nested
+        #expect(body.contains("/deep/nested"))
+        #expect(body.contains(".."))
+    }
+}
+
+// MARK: - PROPPATCH Multiple Properties Same Namespace Tests
+
+@Suite struct WebDAVHandlerProppatchMultiplePropertiesTests {
+
+    @Test func proppatchMultiplePropertiesSameRequest() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns/">
+            <D:set>
+                <D:prop>
+                    <Z:prop1>value1</Z:prop1>
+                    <Z:prop2>value2</Z:prop2>
+                    <Z:prop3>value3</Z:prop3>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """)
+
+        let request = makeRequest(
+            method: "PROPPATCH",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+        let responseBody = String(buffer: response.body!)
+        #expect(responseBody.contains("200 OK"))
+    }
+
+    @Test func proppatchSetAndRemoveInSameRequest() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // First set a property
+        var setupBody = ByteBuffer()
+        setupBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns/">
+            <D:set>
+                <D:prop>
+                    <Z:toremove>will be removed</Z:toremove>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """)
+
+        let setupRequest = makeRequest(
+            method: "PROPPATCH",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        _ = await handler.handle(request: setupRequest, body: setupBody)
+
+        // Now set and remove in same request
+        var body = ByteBuffer()
+        body.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns/">
+            <D:set>
+                <D:prop>
+                    <Z:newprop>new value</Z:newprop>
+                </D:prop>
+            </D:set>
+            <D:remove>
+                <D:prop>
+                    <Z:toremove/>
+                </D:prop>
+            </D:remove>
+        </D:propertyupdate>
+        """)
+
+        let request = makeRequest(
+            method: "PROPPATCH",
+            uri: "/test.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        let response = await handler.handle(request: request, body: body)
+
+        #expect(response.status.code == 207)
+    }
+}
+
+// MARK: - COPY Property Copy Tests
+
+@Suite struct WebDAVHandlerCopyPropertyTests {
+
+    @Test func copyAlsoCopiesDeadProperties() async {
+        let backend = TrackingWebDAVBackend()
+        backend.fileInfos["/source.txt"] = makeFileInfo(href: "/source.txt", size: 100)
+        backend.copyReturnsCreated = true
+
+        let handler = WebDAVHandler(backend: backend)
+
+        // First set a dead property on source
+        var proppatchBody = ByteBuffer()
+        proppatchBody.writeString("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns/">
+            <D:set>
+                <D:prop>
+                    <Z:mycustom>copied value</Z:mycustom>
+                </D:prop>
+            </D:set>
+        </D:propertyupdate>
+        """)
+
+        let proppatchRequest = makeRequest(
+            method: "PROPPATCH",
+            uri: "/source.txt",
+            headers: [("Authorization", basicAuth(username: "u", password: "p"))]
+        )
+        _ = await handler.handle(request: proppatchRequest, body: proppatchBody)
+
+        // Copy the file
+        let copyRequest = makeRequest(
+            method: "COPY",
+            uri: "/source.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Destination", "http://localhost/dest.txt"),
+                ("Host", "localhost")
+            ]
+        )
+        let copyResponse = await handler.handle(request: copyRequest, body: ByteBuffer())
+
+        #expect(copyResponse.status == .created)
+
+        // Verify property was copied
+        backend.listPropertiesResults["/dest.txt"] = [
+            makeFileInfo(href: "/dest.txt", size: 100)
+        ]
+
+        let propfindRequest = makeRequest(
+            method: "PROPFIND",
+            uri: "/dest.txt",
+            headers: [
+                ("Authorization", basicAuth(username: "u", password: "p")),
+                ("Depth", "0")
+            ]
+        )
+        let propfindResponse = await handler.handle(request: propfindRequest, body: ByteBuffer())
+
+        let body = String(buffer: propfindResponse.body!)
+        #expect(body.contains("copied value"))
     }
 }

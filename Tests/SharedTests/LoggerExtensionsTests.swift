@@ -259,4 +259,32 @@ import Testing
         #expect(result.contains("|"))
         #expect(result.hasSuffix("|\n"))
     }
+
+    // MARK: - Additional tests for remaining coverage
+
+    @Test func hexDumpTruncatedAtExactBoundary() {
+        // Create data where truncation happens exactly at a line boundary
+        // 3 lines of 16 bytes = 48 bytes, limit to 2 lines
+        var data = Data()
+        for i: UInt8 in 0..<48 {
+            data.append(i)
+        }
+        let result = data.hexDump(bytesPerLine: 16, maxLines: 2)
+        // After 2 lines (32 bytes), 16 bytes remain
+        #expect(result.contains("... (16 more bytes)"))
+    }
+
+    @Test func hexDumpWithByte126() {
+        // Byte 126 (0x7E, tilde) is the last printable ASCII character
+        let data = Data([0x7E])
+        let result = data.hexDump()
+        #expect(result.contains("|~|"))
+    }
+
+    @Test func hexDumpWithByte127() {
+        // Byte 127 (0x7F, DEL) is non-printable
+        let data = Data([0x7F])
+        let result = data.hexDump()
+        #expect(result.contains("|.|"))
+    }
 }

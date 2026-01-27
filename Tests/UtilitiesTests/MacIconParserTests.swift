@@ -884,6 +884,74 @@ import Testing
         }
     }
 
+    // MARK: - Additional Coverage Tests for 100%
+
+    @Test func parseIcs8WithoutMaskUsesAlpha() {
+        // Test ics8 without mask - should use palette alpha for transparency
+        var data = Data(count: 256)
+        // Set all pixels to index 0 (white, fully opaque in palette)
+        for i in 0..<256 { data[i] = 0x00 }
+
+        // Parse without providing any mask
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Without mask, alpha comes from palette (index 0 = opaque)
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    @Test func parseIcl8WithoutMaskUsesAlpha() {
+        // Test icl8 without mask - should use palette alpha for transparency
+        var data = Data(count: 1024)
+        // Set all pixels to index 0 (white, fully opaque in palette)
+        for i in 0..<1024 { data[i] = 0x00 }
+
+        // Parse without providing any mask
+        let icon = MacIconParser.parseIcon(data: data, type: "icl8")
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Without mask, alpha comes from palette (index 0 = opaque)
+            #expect(icon.rgba[3] == 255)
+        }
+    }
+
+    @Test func parseIcs8WithIncompleteMask() {
+        // ics# mask requires 64 bytes, provide less
+        var data = Data(count: 256)
+        for i in 0..<256 { data[i] = 0x00 }
+
+        // Incomplete mask (less than 64 bytes)
+        let maskData = Data(count: 32)
+
+        let icon = MacIconParser.parseIcon(data: data, type: "ics8", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Without valid mask (too small), falls back to palette alpha
+            #expect(icon.rgba[3] == 255)  // Opaque from palette
+        }
+    }
+
+    @Test func parseIcl8WithIncompleteMask() {
+        // ICN# mask requires 256 bytes, provide less
+        var data = Data(count: 1024)
+        for i in 0..<1024 { data[i] = 0x00 }
+
+        // Incomplete mask (less than 256 bytes)
+        let maskData = Data(count: 128)
+
+        let icon = MacIconParser.parseIcon(data: data, type: "icl8", maskData: maskData)
+
+        #expect(icon != nil)
+        if let icon = icon {
+            // Without valid mask (too small), falls back to palette alpha
+            #expect(icon.rgba[3] == 255)  // Opaque from palette
+        }
+    }
+
     // MARK: - Helper Functions
 
     /// Create a minimal valid resource fork for testing

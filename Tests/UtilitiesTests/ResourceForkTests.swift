@@ -1402,6 +1402,293 @@ import Testing
         #expect(result == nil || result?.count ?? 0 <= 2)
     }
 
+    // MARK: - Additional Edge Case Tests for 100% Coverage
+
+    @Test func parseWithNameExceedingDataBounds() throws {
+        // Create a resource fork with a named resource, then modify name length to be invalid
+        let resourceFork = try createMinimalResourceFork(resources: [
+            (type: "TEST", id: 1, name: "TestName", data: Data([0x01]))
+        ])
+
+        guard let header = ResourceFork.Header.parse(resourceFork) else {
+            Issue.record("Failed to parse header")
+            return
+        }
+
+        var modifiedFork = resourceFork
+
+        // Find the name list offset in the map
+        let nameListOffsetPos = header.mapOffset + 26
+        let nameListOffset = Int(resourceFork.readBigEndianUInt16(at: nameListOffsetPos))
+        let nameStart = header.mapOffset + nameListOffset
+
+        // Set name length to exceed remaining data
+        if nameStart < modifiedFork.count {
+            modifiedFork[nameStart] = 200  // Invalid name length
+        }
+
+        let result = ResourceFork.parse(modifiedFork)
+        #expect(result != nil)
+        // Resource should be parsed but name should be nil due to bounds check
+        #expect(result?.first?.name == nil)
+    }
+
+    @Test func parseWithNameStartBeyondData() throws {
+        // Create a resource fork with a named resource, then modify name list offset to be invalid
+        let resourceFork = try createMinimalResourceFork(resources: [
+            (type: "TEST", id: 1, name: "TestName", data: Data([0x01]))
+        ])
+
+        guard let header = ResourceFork.Header.parse(resourceFork) else {
+            Issue.record("Failed to parse header")
+            return
+        }
+
+        var modifiedFork = resourceFork
+
+        // Modify the name list offset to point beyond the data
+        let nameListOffsetPos = header.mapOffset + 26
+        modifiedFork[nameListOffsetPos] = 0xFF
+        modifiedFork[nameListOffsetPos + 1] = 0xF0  // 0xFFF0 - way beyond data
+
+        let result = ResourceFork.parse(modifiedFork)
+        #expect(result != nil)
+        // nameStart would be beyond data, so name should be nil
+        #expect(result?.first?.name == nil)
+    }
+
+    @Test func parseWithNegativeResourceID() throws {
+        // Test that negative resource IDs are handled correctly
+        let testData = Data([0x01, 0x02, 0x03])
+        let resourceFork = try createMinimalResourceFork(resources: [
+            (type: "TEST", id: -1, name: nil, data: testData)
+        ])
+
+        let result = ResourceFork.parse(resourceFork)
+
+        #expect(result != nil)
+        #expect(result?.count == 1)
+        #expect(result?.first?.id == -1)
+    }
+
+    @Test func findResourceLocationsTypeEntryOutOfBounds() throws {
+        // Create map data where type entry would extend beyond data
+        let header = ResourceFork.Header(dataOffset: 0, mapOffset: 0, dataLength: 0, mapLength: 50)
+        var mapData = Data(count: 35)  // Just enough for header + type count but not full type entry
+
+        // Type list offset = 28
+        mapData[24] = 0x00
+        mapData[25] = 0x1C
+
+        // Type count = 1
+        mapData[28] = 0x00
+        mapData[29] = 0x00
+
+        // Type entry would start at offset 30, needs 8 bytes, but we only have 5 bytes left
+        mapData[30] = 0x54  // Partial type entry...
+
+        let locations = ResourceFork.findResourceLocations(header: header, mapData: mapData)
+        #expect(locations.isEmpty)
+    }
+
+    @Test func findResourceLocationsRefEntryOutOfBounds() throws {
+        // Create map data where ref entry would extend beyond data
+        let header = ResourceFork.Header(dataOffset: 0, mapOffset: 0, dataLength: 0, mapLength: 50)
+        var mapData = Data(count: 45)  // Enough for header + type entry but not full ref entry
+
+        // Type list offset = 28
+        mapData[24] = 0x00
+        mapData[25] = 0x1C
+
+        // Type count = 1
+        mapData[28] = 0x00
+        mapData[29] = 0x00
+
+        // Full type entry at offset 30
+        mapData[30] = 0x54; mapData[31] = 0x45; mapData[32] = 0x53; mapData[33] = 0x54  // "TEST"
+        mapData[34] = 0x00; mapData[35] = 0x00  // count-1 = 0 (1 resource)
+        mapData[36] = 0x00; mapData[37] = 0x08  // refListOffset = 8
+
+        // Reference list would start at 28 + 8 = 36, needs 12 bytes
+        // We have space from 38-44 = only 7 bytes, not enough for full ref entry
+        mapData[38] = 0x00  // Partial ref entry
+
+        let locations = ResourceFork.findResourceLocations(header: header, mapData: mapData)
+        #expect(locations.isEmpty)
+    }
+
+    @Test func findResourceLocationsInvalidTypeCount() {
+        // Type count 0 (from count-1 = 0xFFFF) exceeds 10000 limit
+        let header = ResourceFork.Header(dataOffset: 0, mapOffset: 0, dataLength: 0, mapLength: 50)
+        var mapData = Data(count: 50)
+
+        mapData[24] = 0x00; mapData[25] = 0x1C  // Type list offset = 28
+        mapData[28] = 0xFF; mapData[29] = 0xFF  // count-1 = 0xFFFF (65536 types)
+
+        let locations = ResourceFork.findResourceLocations(header: header, mapData: mapData)
+        #expect(locations.isEmpty)
+    }
+
+    @Test func streamingResourceForkTypeEntryOutOfBounds() async throws {
+        // Create map data where iteration breaks early due to truncated type entry
+        var headerData = Data(count: 16)
+        headerData[0] = 0; headerData[1] = 0; headerData[2] = 0; headerData[3] = 50  // dataOffset
+        headerData[4] = 0; headerData[5] = 0; headerData[6] = 0; headerData[7] = 100 // mapOffset
+        headerData[8] = 0; headerData[9] = 0; headerData[10] = 0; headerData[11] = 50 // dataLength
+        headerData[12] = 0; headerData[13] = 0; headerData[14] = 0; headerData[15] = 35 // mapLength = 35
+
+        var mapData = Data(count: 35)
+        mapData[24] = 0x00; mapData[25] = 0x1C  // Type list offset = 28
+        mapData[26] = 0x00; mapData[27] = 0x30  // Name list offset
+        mapData[28] = 0x00; mapData[29] = 0x00  // Type count = 1
+        // Type entry would need 8 bytes starting at offset 30, but map is only 35 bytes
+
+        var fullData = Data(count: 200)
+        fullData.replaceSubrange(0..<16, with: headerData)
+        fullData.replaceSubrange(100..<135, with: mapData)
+
+        let streamer = StreamingResourceFork { offset, length in
+            let start = Int(offset)
+            let end = min(start + Int(length), fullData.count)
+            return fullData.subdata(in: start..<end)
+        }
+
+        let map = try await streamer.readResourceMap()
+        // Should return empty entries because type entry is truncated
+        #expect(map.entries.isEmpty)
+    }
+
+    @Test func streamingResourceForkRefEntryOutOfBounds() async throws {
+        // Create valid type entry but truncated reference entry
+        var headerData = Data(count: 16)
+        headerData[0] = 0; headerData[1] = 0; headerData[2] = 0; headerData[3] = 50  // dataOffset
+        headerData[4] = 0; headerData[5] = 0; headerData[6] = 0; headerData[7] = 100 // mapOffset
+        headerData[8] = 0; headerData[9] = 0; headerData[10] = 0; headerData[11] = 50 // dataLength
+        headerData[12] = 0; headerData[13] = 0; headerData[14] = 0; headerData[15] = 45 // mapLength = 45
+
+        var mapData = Data(count: 45)
+        mapData[24] = 0x00; mapData[25] = 0x1C  // Type list offset = 28
+        mapData[26] = 0x00; mapData[27] = 0x40  // Name list offset
+        mapData[28] = 0x00; mapData[29] = 0x00  // Type count = 1
+
+        // Type entry at offset 30
+        mapData[30] = 0x54; mapData[31] = 0x45; mapData[32] = 0x53; mapData[33] = 0x54  // "TEST"
+        mapData[34] = 0x00; mapData[35] = 0x00  // count-1 = 0 (1 resource)
+        mapData[36] = 0x00; mapData[37] = 0x08  // refListOffset = 8
+
+        // Ref entry would start at 28 + 8 = 36, needs 12 bytes (36-47)
+        // But map is only 45 bytes, so ref entry is truncated
+
+        var fullData = Data(count: 200)
+        fullData.replaceSubrange(0..<16, with: headerData)
+        fullData.replaceSubrange(100..<145, with: mapData)
+
+        let streamer = StreamingResourceFork { offset, length in
+            let start = Int(offset)
+            let end = min(start + Int(length), fullData.count)
+            return fullData.subdata(in: start..<end)
+        }
+
+        let map = try await streamer.readResourceMap()
+        // Should have 0 entries because ref entry is truncated
+        #expect(map.entries.isEmpty)
+    }
+
+    @Test func streamingResourceForkNameExceedsMapBounds() async throws {
+        // Create resource with name that would extend beyond map data
+        // Use the helper function for cleaner resource creation
+        let resourceFork = try createMinimalResourceFork(resources: [
+            (type: "TEST", id: 1, name: "Test", data: Data([0x01]))
+        ])
+
+        // Modify the name list to have an invalid name length
+        var modifiedFork = resourceFork
+
+        // Parse to find the name list location
+        guard let header = ResourceFork.Header.parse(resourceFork) else {
+            Issue.record("Failed to parse header")
+            return
+        }
+
+        // Find the name list offset in the map
+        let nameListOffsetPos = header.mapOffset + 26
+        let nameListOffset = Int(resourceFork.readBigEndianUInt16(at: nameListOffsetPos))
+        let nameStart = header.mapOffset + nameListOffset
+
+        // Set name length to exceed remaining data
+        if nameStart < modifiedFork.count {
+            modifiedFork[nameStart] = 200  // Invalid name length
+        }
+
+        let streamer = StreamingResourceFork { offset, length in
+            let start = Int(offset)
+            let end = min(start + Int(length), modifiedFork.count)
+            return modifiedFork.subdata(in: start..<end)
+        }
+
+        let map = try await streamer.readResourceMap()
+        // Should parse but name should be nil due to length exceeding bounds
+        #expect(map.entries.count == 1)
+        #expect(map.entries.first?.name == nil)
+    }
+
+    @Test func streamingResourceForkNameStartBeyondMapBounds() async throws {
+        // Create resource with name, then modify name list offset to be invalid
+        let resourceFork = try createMinimalResourceFork(resources: [
+            (type: "TEST", id: 1, name: "Test", data: Data([0x01]))
+        ])
+
+        guard let header = ResourceFork.Header.parse(resourceFork) else {
+            Issue.record("Failed to parse header")
+            return
+        }
+
+        // Modify the name list offset to point beyond map
+        var modifiedFork = resourceFork
+        let nameListOffsetPos = header.mapOffset + 26
+        modifiedFork[nameListOffsetPos] = 0xFF
+        modifiedFork[nameListOffsetPos + 1] = 0x00  // Name list offset = 0xFF00 (beyond map)
+
+        let streamer = StreamingResourceFork { offset, length in
+            let start = Int(offset)
+            let end = min(start + Int(length), modifiedFork.count)
+            return modifiedFork.subdata(in: start..<end)
+        }
+
+        let map = try await streamer.readResourceMap()
+        #expect(map.entries.count == 1)
+        #expect(map.entries.first?.name == nil)
+    }
+
+    @Test func getResourcesFromInvalidData() {
+        // Test getResources with invalid data that fails to parse
+        let invalidData = Data(count: 10)  // Too short
+
+        let resources = ResourceFork.getResources(from: invalidData, type: FourCharCode("TEXT"))
+        #expect(resources.isEmpty)
+    }
+
+    @Test func getResourceFromInvalidData() {
+        // Test getResource with invalid data
+        let invalidData = Data(count: 10)
+
+        let resource = ResourceFork.getResource(from: invalidData, type: FourCharCode("TEXT"), id: 1)
+        #expect(resource == nil)
+    }
+
+    @Test func parseMapTooShort() {
+        // Test parse() with valid header but mapLength < 30
+        var data = Data(count: 100)
+        // dataOffset = 16, mapOffset = 50, dataLength = 30, mapLength = 20
+        data[0] = 0; data[1] = 0; data[2] = 0; data[3] = 16
+        data[4] = 0; data[5] = 0; data[6] = 0; data[7] = 50
+        data[8] = 0; data[9] = 0; data[10] = 0; data[11] = 30
+        data[12] = 0; data[13] = 0; data[14] = 0; data[15] = 20  // mapLength < 30
+
+        let result = ResourceFork.parse(data)
+        #expect(result == nil)
+    }
+
     // MARK: - Helper for creating compressed resources
 
     /// Create a simple compressed resource with dcmp header

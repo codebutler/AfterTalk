@@ -597,4 +597,42 @@ import Testing
             try reader.readUTF8String()
         }
     }
+
+    // MARK: - Additional Coverage Tests for 100%
+
+    @Test func remainingDataWhenOffsetBeyondCount() throws {
+        // Create a reader and seek to the end
+        let data = Data([0x01, 0x02])
+        var reader = DataReader(data: data)
+        try reader.seek(to: 2)  // at the end (offset == count)
+        #expect(reader.remainingData == Data())
+
+        // Test the guard when offset >= count
+        #expect(reader.remaining == 0)
+    }
+
+    @Test func alignWhenAlreadyAtBoundary() throws {
+        let data = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+        var reader = DataReader(data: data)
+        _ = try reader.readUInt32()  // offset is now 4
+        reader.align(to: 4)          // already at boundary 4, no change
+        #expect(try reader.readUInt8() == 0x05)
+    }
+
+    @Test func alignToLargerBoundary() throws {
+        let data = Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09])
+        var reader = DataReader(data: data)
+        _ = try reader.readUInt8()   // offset is now 1
+        reader.align(to: 8)          // should move to 8
+        #expect(try reader.readUInt8() == 0x09)
+    }
+
+    @Test func peekAtExactLastByte() {
+        let data = Data([0x01, 0x02, 0x03])
+        let reader = DataReader(data: data)
+        // Peek at the last byte (index 2)
+        #expect(reader.peek(at: 2) == 0x03)
+        // Peek one past the last byte should return nil
+        #expect(reader.peek(at: 3) == nil)
+    }
 }

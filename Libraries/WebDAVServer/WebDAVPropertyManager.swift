@@ -377,7 +377,8 @@ struct ProppatchRequestParser {
         var result: [(WebDAVPropertyName, String)] = []
 
         // Match elements with content or self-closing
-        let pattern = "<([a-zA-Z_][a-zA-Z0-9_]*:)?([a-zA-Z_][a-zA-Z0-9_-]*)\\s*>([\\s\\S]*?)</\\1?\\2>|<([a-zA-Z_][a-zA-Z0-9_]*:)?([a-zA-Z_][a-zA-Z0-9_-]*)\\s*/>"
+        // Note: Allow dots in local names for Apple extended attributes (e.g., com.apple.FinderInfo)
+        let pattern = "<([a-zA-Z_][a-zA-Z0-9_]*:)?([a-zA-Z_][a-zA-Z0-9_.-]*)\\s*>([\\s\\S]*?)</\\1?\\2>|<([a-zA-Z_][a-zA-Z0-9_]*:)?([a-zA-Z_][a-zA-Z0-9_.-]*)\\s*/>"
 
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             return result
@@ -410,7 +411,16 @@ struct ProppatchRequestParser {
             }
 
             if let name = localName {
-                let namespace = (prefix == nil || prefix == "D" || prefix == "d") ? "DAV:" : "custom:"
+                // Determine namespace based on prefix and property name
+                let namespace: String
+                if prefix == nil || prefix == "D" || prefix == "d" {
+                    namespace = "DAV:"
+                } else if name.hasPrefix("com.apple.") {
+                    // Apple extended attributes use the webdav_fs/props namespace
+                    namespace = WebDAVPropertyName.appleNamespace
+                } else {
+                    namespace = "custom:"
+                }
                 result.append((WebDAVPropertyName(namespace: namespace, localName: name), value))
             }
         }
@@ -421,7 +431,8 @@ struct ProppatchRequestParser {
     private static func parsePropertyNamesOnly(_ content: String) -> [WebDAVPropertyName] {
         var result: [WebDAVPropertyName] = []
 
-        let pattern = "<([a-zA-Z_][a-zA-Z0-9_]*:)?([a-zA-Z_][a-zA-Z0-9_-]*)"
+        // Allow dots in local names for Apple extended attributes
+        let pattern = "<([a-zA-Z_][a-zA-Z0-9_]*:)?([a-zA-Z_][a-zA-Z0-9_.-]*)"
 
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             return result
@@ -436,7 +447,15 @@ struct ProppatchRequestParser {
                 if let prefixRange = Range(match.range(at: 1), in: content), !content[prefixRange].isEmpty {
                     prefix = String(content[prefixRange].dropLast())
                 }
-                let namespace = (prefix == nil || prefix == "D" || prefix == "d") ? "DAV:" : "custom:"
+                // Determine namespace based on prefix and property name
+                let namespace: String
+                if prefix == nil || prefix == "D" || prefix == "d" {
+                    namespace = "DAV:"
+                } else if localName.hasPrefix("com.apple.") {
+                    namespace = WebDAVPropertyName.appleNamespace
+                } else {
+                    namespace = "custom:"
+                }
                 result.append(WebDAVPropertyName(namespace: namespace, localName: localName))
             }
         }

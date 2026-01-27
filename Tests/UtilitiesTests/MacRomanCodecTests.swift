@@ -501,4 +501,11 @@ import BinaryParsing
         let error = MacRomanDecodingError()
         #expect(error is Error)
     }
+
+    // MARK: - Tests for MacRomanDecodingError throws
+
+    // Note: MacRomanDecodingError is thrown when String(data:encoding:.macOSRoman) returns nil.
+    // On Darwin platforms, .macOSRoman never fails for any byte sequence since MacRoman
+    // has a character defined for all 256 byte values. These error paths are defensive
+    // and cannot be triggered with standard inputs on Darwin.
 }

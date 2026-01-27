@@ -492,4 +492,34 @@ import Testing
         ])
         #expect(writer.build() == expected)
     }
+
+    // MARK: - Additional Coverage Tests for 100%
+
+    @Test func padToBoundary2FromOffset1() {
+        var writer = DataWriter()
+        writer.writeUInt8(0x01)  // offset is 1
+        writer.pad(to: 2)        // should pad 1 byte to reach 2
+        #expect(writer.build() == Data([0x01, 0x00]))
+    }
+
+    @Test func padToBoundary3() {
+        var writer = DataWriter()
+        writer.writeUInt8(0x01)  // offset is 1
+        writer.pad(to: 3)        // should pad 2 bytes to reach 3
+        #expect(writer.build() == Data([0x01, 0x00, 0x00]))
+    }
+
+    @Test func writeFixedStringLongerThanLength() {
+        var writer = DataWriter()
+        // String "Hello World!" is 12 chars, but we only want 4
+        writer.writeFixedString("Hello World!", length: 4)
+        #expect(writer.build() == Data([0x48, 0x65, 0x6C, 0x6C]))  // "Hell"
+    }
+
+    @Test func writeFixedStringWithPaddingNeeded() {
+        var writer = DataWriter()
+        // String "AB" is 2 chars, length is 6, so needs 4 padding bytes
+        writer.writeFixedString("AB", length: 6)
+        #expect(writer.build() == Data([0x41, 0x42, 0x00, 0x00, 0x00, 0x00]))
+    }
 }
