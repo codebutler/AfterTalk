@@ -67,7 +67,8 @@ public struct TickleHandler: BackgroundPacketHandler {
             return .ignored
         }
 
-        let reqSessionID = UInt8((atpHeader.userBytes >> 16) & 0xFF)
+        // Use ASPPacketBuilder for session ID extraction (no code duplication)
+        let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let currentSession = await dispatcher.sessionID
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
@@ -129,7 +130,8 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
             return .ignored
         }
 
-        let reqSessionID = UInt8((atpHeader.userBytes >> 16) & 0xFF)
+        // Use ASPPacketBuilder for session ID extraction (no code duplication)
+        let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let datagram = packet.datagram
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
