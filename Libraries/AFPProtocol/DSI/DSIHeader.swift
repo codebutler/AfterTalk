@@ -7,7 +7,7 @@ import BinaryParsing
 import Foundation
 
 /// Parsed DSI header (16 bytes)
-public struct DSIHeader: Sendable {
+public struct DSIHeader: Sendable, Equatable {
     public let flags: UInt8
     public let command: DSICommand
     public let requestID: UInt16

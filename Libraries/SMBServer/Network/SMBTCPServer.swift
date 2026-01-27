@@ -8,15 +8,7 @@ import NIOCore
 import NIOPosix
 import Logging
 
-/// NetBIOS session message types
-private enum NetBIOSMessageType: UInt8 {
-    case sessionMessage = 0x00
-    case sessionRequest = 0x81
-    case positiveResponse = 0x82
-    case negativeResponse = 0x83
-    case retargetResponse = 0x84
-    case keepAlive = 0x85
-}
+// Note: NetBIOSMessageType is defined in Protocol/NetBIOSFraming.swift
 
 /// SMB2 TCP server
 public actor SMBTCPServer {

@@ -5,6 +5,7 @@
 
 import Foundation
 
+#if os(macOS)
 /// Information about a discovered AppleTalk server via NBP lookup
 @objc public class XPCServerInfo: NSObject, NSSecureCoding {
     public static var supportsSecureCoding: Bool { true }
@@ -91,3 +92,4 @@ import Foundation
         return result
     }
 }
+#endif

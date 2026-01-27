@@ -5,6 +5,7 @@
 
 import Foundation
 
+#if os(macOS)
 /// NSSecureCoding wrapper for NetworkTransport to pass over XPC
 @objc public class XPCNetworkTransport: NSObject, NSSecureCoding {
     /// The underlying transport enum
@@ -67,3 +68,4 @@ import Foundation
         transport.description
     }
 }
+#endif
