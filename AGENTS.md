@@ -57,6 +57,13 @@ xcodegen generate
 grep -i "error\|fail\|timeout" /tmp/test.log
 ```
 
+### Swift Installation on Linux - Agent MUST Install If Missing
+**CRITICAL**: If Swift is not installed or the wrong version is present:
+1. **DO NOT** tell the user Swift needs to be installed - **INSTALL IT YOURSELF**
+2. **DO NOT** use apt/apt-get - Swift is not available via apt
+3. **MUST** install Swift **6.2 or higher** - older versions WILL NOT WORK
+4. Follow the exact steps in "Installing Swift on Linux" below
+
 ---
 
 ## Build Requirements
@@ -68,16 +75,18 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 
 ### Installing Swift on Linux
 
-Swift is **not available via apt**. Download directly from swift.org:
+**AGENT INSTRUCTIONS**: If `swift --version` shows Swift is missing or < 6.2, run these commands yourself:
 
 ```bash
-# Download Swift (Ubuntu 24.04 x86_64 example)
+# Download Swift 6.2.3 (Ubuntu 24.04 x86_64)
 cd /tmp
 curl -LO https://download.swift.org/swift-6.2.3-release/ubuntu2404/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
 tar xzf swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
 export PATH=/tmp/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin:"$PATH"
-swift --version
+swift --version  # MUST show 6.2.x
 ```
+
+**CRITICAL**: The version number in the URL and path **MUST be 6.2.x** (e.g., 6.2.3). Do NOT use 6.0.x, 6.1.x, or any version below 6.2.
 
 **For other platforms**: https://www.swift.org/install/linux/
 
