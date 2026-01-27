@@ -1480,51 +1480,45 @@ extension Data {
         data.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0])
 
         let contextOffset: UInt32 = 8
-        let firstContextStart = data.count
 
-        // First context with data
-        data.appendUInt32LE(40)  // Next (points to second context)
-        data.appendUInt16LE(16)  // Name offset
+        // First context with data (32 bytes total: 16 header + 4 name + 4 padding + 8 data)
+        data.appendUInt32LE(32)  // Next (offset to second context = size of this context)
+        data.appendUInt16LE(16)  // Name offset (from start of context)
         data.appendUInt16LE(4)   // Name length
         data.appendUInt16LE(0)   // Reserved
-        data.appendUInt16LE(24)  // Data offset
+        data.appendUInt16LE(24)  // Data offset (from start of context)
         data.appendUInt32LE(8)   // Data length
-        // Name at offset 16
+        // Name at offset 16 from context start
         data.append(contentsOf: [0x4D, 0x78, 0x41, 0x63])  // "MxAc"
-        // Padding to align
+        // Padding to align data to offset 24
         data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
-        // Data at offset 24
+        // Data at offset 24 from context start
         data.append(contentsOf: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
 
-        // Second context (last)
-        data.appendUInt32LE(0)   // Next = 0
-        data.appendUInt16LE(16)  // Name offset
+        // Second context (last, 24 bytes total: 16 header + 4 name + 4 data)
+        data.appendUInt32LE(0)   // Next = 0 (last context)
+        data.appendUInt16LE(16)  // Name offset (from start of context)
         data.appendUInt16LE(4)   // Name length
         data.appendUInt16LE(0)   // Reserved
-        data.appendUInt16LE(20)  // Data offset
+        data.appendUInt16LE(20)  // Data offset (from start of context)
         data.appendUInt32LE(4)   // Data length
+        // Name at offset 16 from context start
         data.append(contentsOf: [0x41, 0x41, 0x50, 0x4C])  // "AAPL"
+        // Data at offset 20 from context start
         data.append(contentsOf: [0xAA, 0xBB, 0xCC, 0xDD])  // Data
 
         let contextLength = UInt32(data.count) - contextOffset
         let decoder = SMB2Decoder(data: data)
-        // Known issue: test data construction causes buffer overrun
-        do {
-            let contexts = try decoder.decodeCreateContexts(
-                contextOffset: contextOffset,
-                contextLength: contextLength
-            )
+        let contexts = try decoder.decodeCreateContexts(
+            contextOffset: contextOffset,
+            contextLength: contextLength
+        )
 
-            #expect(contexts.count == 2)
-            #expect(contexts[0].name == "MxAc")
-            #expect(contexts[0].data.count == 8)
-            #expect(contexts[1].name == "AAPL")
-            #expect(contexts[1].data.count == 4)
-        } catch {
-            withKnownIssue {
-                Issue.record("Buffer overrun: \(error)")
-            }
-        }
+        #expect(contexts.count == 2)
+        #expect(contexts[0].name == "MxAc")
+        #expect(contexts[0].data.count == 8)
+        #expect(contexts[1].name == "AAPL")
+        #expect(contexts[1].data.count == 4)
     }
 
     @Test func readRemainingProperty() {

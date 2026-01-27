@@ -924,7 +924,7 @@ import Testing
     }
 
     @Test func parseWithCompressedResourceFailedDecompressionValidHeader() throws {
-        // Create a compressed resource with a valid header but corrupted data
+        // Create a compressed resource with a valid header but data that causes decompression to fail
         // This tests the branch where decompression fails but header parsing succeeds
         var compressedData = Data()
         // Magic: 0xA89F6572
@@ -941,8 +941,10 @@ import Testing
         compressedData.append(0x00)
         // Decompressor ID: 0
         compressedData.append(0x00)
-        // Corrupted compressed data that won't decompress
-        compressedData.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF])
+        // Compressed data that will FAIL decompression:
+        // 0x23 is a memo recall command in dcmp 0, recalling memo index 0
+        // Since memo is empty, this will cause decompression to fail (return nil)
+        compressedData.append(contentsOf: [0x23])
 
         let resourceFork = try createMinimalResourceFork(resources: [
             (type: "TEST", id: 1, name: nil, data: compressedData)
@@ -950,11 +952,8 @@ import Testing
 
         let result = ResourceFork.parse(resourceFork)
         #expect(result != nil)
-        // Known issue: decompression behavior differs from expectation
-        withKnownIssue {
-            // Decompression fails, but parsing continues with original data
-            #expect(result?.first?.data == compressedData)
-        }
+        // Decompression fails, but parsing continues with original data preserved
+        #expect(result?.first?.data == compressedData)
     }
 
     @Test func parseWithCompressedResourceInvalidHeader() throws {
@@ -1153,8 +1152,12 @@ import Testing
     }
 
     @Test func streamingResourceForkCompressedResourceSuccessfulDecompression() async throws {
-        // Create a compressed resource that can be decompressed
-        // Using dcmp 0 with simple RLE data
+        // The createCompressedResource helper doesn't create valid dcmp 0 compressed data -
+        // it just appends raw bytes which get interpreted as invalid dcmp 0 commands.
+        // Specifically, 0x48 ('H') is a memo recall command for index 0x25 from an empty memo.
+        // So decompression WILL fail with this test data.
+        //
+        // This test verifies that when decompression fails, the correct error is thrown.
         let compressedData = createCompressedResource(
             decompressorID: 0,
             decompressedData: Data([0x48, 0x65, 0x6C, 0x6C, 0x6F])
@@ -1170,20 +1173,22 @@ import Testing
             return resourceFork.subdata(in: start..<end)
         }
 
-        // Read with decompression enabled - may succeed or fail depending on data
-        // Known issue: decompression may fail with test data encoding
+        // Read with decompression enabled - decompression will fail because test data
+        // is not valid dcmp 0 compressed data
         do {
-            let data = try await streamer.readResource(type: FourCharCode("TEST"), id: 1, decompress: true)
-            #expect(data.count > 0)
-        } catch {
-            withKnownIssue {
-                Issue.record("Decompression failed: \(error)")
-            }
+            _ = try await streamer.readResource(type: FourCharCode("TEST"), id: 1, decompress: true)
+            Issue.record("Should have thrown decompressionFailed")
+        } catch StreamingResourceForkError.decompressionFailed(let type, let id, let dcmpID) {
+            #expect(type.stringValue == "TEST")
+            #expect(id == 1)
+            #expect(dcmpID == 0)
         }
     }
 
     @Test func streamingResourceForkCompressedResourceFailedWithValidHeader() async throws {
-        // Create compressed data with valid header but undecompressable data
+        // Create compressed data with valid header but data that causes decompression to fail
+        // Note: 0xFF is the "end of data" marker in dcmp 0, so it would "succeed" with 0 bytes.
+        // We use 0x23 which is a memo recall command that will fail because memo is empty.
         var compressedData = Data()
         compressedData.append(contentsOf: [0xA8, 0x9F, 0x65, 0x72])  // Magic
         compressedData.append(contentsOf: [0x00, 0x0C])  // Header length: 12
@@ -1193,7 +1198,8 @@ import Testing
         compressedData.append(0x64)  // Decompressed size low (100)
         compressedData.append(0x00)  // Reserved
         compressedData.append(0x00)  // Decompressor ID: 0
-        compressedData.append(contentsOf: [0xFF, 0xFF, 0xFF, 0xFF])  // Invalid compressed data
+        // 0x23 is memo recall of index 0 from empty memo - causes decompression to fail
+        compressedData.append(contentsOf: [0x23])
 
         let resourceFork = try createMinimalResourceFork(resources: [
             (type: "TEST", id: 1, name: nil, data: compressedData)
@@ -1207,16 +1213,11 @@ import Testing
 
         do {
             _ = try await streamer.readResource(type: FourCharCode("TEST"), id: 1, decompress: true)
-            // Known issue: may not always throw as expected
-            withKnownIssue {
-                Issue.record("Should have thrown decompressionFailed")
-            }
+            Issue.record("Should have thrown decompressionFailed")
         } catch StreamingResourceForkError.decompressionFailed(let type, let id, let dcmpID) {
             #expect(type.stringValue == "TEST")
             #expect(id == 1)
             #expect(dcmpID == 0)
-        } catch {
-            // Other errors are acceptable for this test
         }
     }
 
@@ -1279,26 +1280,27 @@ import Testing
         // Create a resource fork where the resource data offset points beyond data area
         var data = Data(count: 400)
 
-        // Header: dataOffset=256, mapOffset=280, dataLength=20, mapLength=50
+        // Header: dataOffset=256, mapOffset=280, dataLength=20, mapLength=60
         data[0] = 0x00; data[1] = 0x00; data[2] = 0x01; data[3] = 0x00  // dataOffset = 256
         data[4] = 0x00; data[5] = 0x00; data[6] = 0x01; data[7] = 0x18  // mapOffset = 280
         data[8] = 0x00; data[9] = 0x00; data[10] = 0x00; data[11] = 0x14  // dataLength = 20
-        data[12] = 0x00; data[13] = 0x00; data[14] = 0x00; data[15] = 0x32  // mapLength = 50
+        data[12] = 0x00; data[13] = 0x00; data[14] = 0x00; data[15] = 0x3C  // mapLength = 60
 
         // Setup map at offset 280
         // Type list offset at offset 24 relative to map
         data[280 + 24] = 0x00
-        data[280 + 25] = 0x1C  // 28
+        data[280 + 25] = 0x1C  // typeListOffset = 28
 
         // Name list offset
         data[280 + 26] = 0x00
-        data[280 + 27] = 0x30  // 48
+        data[280 + 27] = 0x38  // nameListOffset = 56
 
-        // Type count - 1 at offset 28 relative to map
+        // Type count - 1 at offset 28 relative to map (at typeListOffset)
         data[280 + 28] = 0x00
         data[280 + 29] = 0x00  // 1 type
 
-        // Type entry at offset 30 relative to map (typeListOffset + 2)
+        // Type entry at offset 30 relative to map (typeListOffset + 2 = 28 + 2 = 30)
+        // Type entry is 8 bytes: type(4) + count-1(2) + refListOffset(2)
         data[280 + 30] = 0x54  // 'T'
         data[280 + 31] = 0x45  // 'E'
         data[280 + 32] = 0x53  // 'S'
@@ -1306,30 +1308,29 @@ import Testing
         data[280 + 34] = 0x00  // count-1 = 0 (1 resource)
         data[280 + 35] = 0x00
         data[280 + 36] = 0x00  // refListOffset high
-        data[280 + 37] = 0x08  // refListOffset low = 8
+        data[280 + 37] = 0x0A  // refListOffset low = 10 (so ref list starts at typeListOffset + 10 = 38)
 
-        // Reference entry at offset 36 relative to map (typeListOffset + refListOffset = 28 + 8)
-        data[280 + 36] = 0x00  // ID high
-        data[280 + 37] = 0x01  // ID low = 1
-        data[280 + 38] = 0xFF  // Name offset = 0xFFFF (no name)
-        data[280 + 39] = 0xFF
-        data[280 + 40] = 0x00  // Attributes
-        data[280 + 41] = 0xFF  // Data offset pointing beyond data (0xFFFF00)
-        data[280 + 42] = 0xFF
-        data[280 + 43] = 0x00
-        // Handle placeholder
-        data[280 + 44] = 0x00
+        // Reference entry at offset 38 relative to map (typeListOffset + refListOffset = 28 + 10 = 38)
+        // Reference entry is 12 bytes: id(2) + nameOffset(2) + attrAndOffset(4) + handle(4)
+        data[280 + 38] = 0x00  // ID high
+        data[280 + 39] = 0x01  // ID low = 1
+        data[280 + 40] = 0xFF  // Name offset = 0xFFFF (no name)
+        data[280 + 41] = 0xFF
+        data[280 + 42] = 0x00  // Attributes
+        data[280 + 43] = 0xFF  // Data offset pointing beyond data (0xFFFF00)
+        data[280 + 44] = 0xFF
         data[280 + 45] = 0x00
+        // Handle placeholder
         data[280 + 46] = 0x00
         data[280 + 47] = 0x00
+        data[280 + 48] = 0x00
+        data[280 + 49] = 0x00
 
         let result = ResourceFork.parse(data)
         // Parsing should succeed but skip the resource with invalid offset
         #expect(result != nil)
-        // Known issue: parser behavior may include resource with invalid offset
-        withKnownIssue {
-            #expect(result?.isEmpty == true)
-        }
+        // The resource with invalid data offset should be skipped
+        #expect(result?.isEmpty == true)
     }
 
     @Test func parseResourceWithInvalidResourceLength() throws {

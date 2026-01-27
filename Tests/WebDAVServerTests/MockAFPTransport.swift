@@ -152,6 +152,17 @@ public actor MockAFPTransport: AFPTransport {
         let commandByte = commandData[0]
         recordedWrites.append((command: commandByte, commandData: commandData, writeData: writeData))
 
+        // Check for dynamic handler first (allows call-count based responses)
+        if let handler = dynamicCommandHandlers[commandByte] {
+            let result = handler(writeData)
+            switch result {
+            case .success(let data):
+                return data
+            case .failure(let error):
+                throw error
+            }
+        }
+
         // Check write-specific responses first
         if let response = writeResponses[commandByte] {
             switch response {

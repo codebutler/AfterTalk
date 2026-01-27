@@ -826,6 +826,13 @@ actor WebDAVHandler {
             return .badRequest(message: "Missing or invalid Destination header")
         }
 
+        // RFC 4918: Destination header MUST be an absolute URI
+        // Check that it has a valid scheme (http or https)
+        guard let scheme = destURL.scheme, !scheme.isEmpty,
+              scheme.lowercased() == "http" || scheme.lowercased() == "https" else {
+            return .badRequest(message: "Destination must be an absolute URL with http or https scheme")
+        }
+
         // Get the host from the request
         let requestHost = request.headers.first(name: "Host") ?? serverHost
 
