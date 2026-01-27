@@ -6,7 +6,7 @@
 import Foundation
 
 /// DSI protocol errors
-public enum DSIError: Error, LocalizedError {
+public enum DSIError: Error, LocalizedError, Equatable {
     case notConnected
     case alreadyConnected
     case connectionCancelled
