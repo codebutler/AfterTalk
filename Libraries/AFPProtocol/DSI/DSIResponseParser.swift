@@ -1,0 +1,136 @@
+// DSIResponseParser.swift
+// AfterTalk
+//
+// Pure functions for parsing DSI protocol responses
+// These functions are network-independent and fully testable
+
+import BinaryParsing
+import Foundation
+
+/// Pure functions for parsing DSI responses
+public enum DSIResponseParser {
+
+    // MARK: - Open Session Response
+
+    /// Result from parsing an OpenSession response
+    public struct OpenSessionResult: Sendable, Equatable {
+        public let attentionQuantum: UInt32
+        public let sessionID: UInt32
+
+        public init(attentionQuantum: UInt32, sessionID: UInt32) {
+            self.attentionQuantum = attentionQuantum
+            self.sessionID = sessionID
+        }
+    }
+
+    /// Parse OpenSession response options
+    /// - Parameter payload: Response payload data
+    /// - Returns: Parsed session parameters
+    public static func parseOpenSessionResponse(_ payload: Data) -> OpenSessionResult {
+        var attentionQuantum: UInt32 = 1024  // Default
+        var sessionID: UInt32 = 0
+
+        do {
+            try payload.withParserSpan { input in
+                while !input.isEmpty {
+                    guard let optionType = try? UInt8(parsing: &input),
+                          let optionLength = try? UInt8(parsing: &input) else {
+                        break
+                    }
+
+                    switch optionType {
+                    case 0x01:  // Attention Quantum
+                        if optionLength == 4 {
+                            attentionQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 1024
+                        } else {
+                            // Skip unknown length
+                            _ = try? Data(parsing: &input, byteCount: Int(optionLength))
+                        }
+                    case 0x02:  // Server Session ID (AFP 3.1+)
+                        if optionLength == 4 {
+                            sessionID = (try? UInt32(parsingBigEndian: &input)) ?? 0
+                        } else {
+                            _ = try? Data(parsing: &input, byteCount: Int(optionLength))
+                        }
+                    default:
+                        // Skip unknown options
+                        if input.count >= Int(optionLength) {
+                            _ = try? Data(parsing: &input, byteCount: Int(optionLength))
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Return defaults on parse error
+        }
+
+        return OpenSessionResult(attentionQuantum: attentionQuantum, sessionID: sessionID)
+    }
+
+    // MARK: - Attention Flags
+
+    /// Attention flags from DSIAttention packets
+    public struct AttentionFlags: OptionSet, Sendable {
+        public let rawValue: UInt16
+
+        public init(rawValue: UInt16) {
+            self.rawValue = rawValue
+        }
+
+        /// Server is shutting down
+        public static let serverShutdown = AttentionFlags(rawValue: 0x8000)
+        /// Server is going down for maintenance
+        public static let serverCrash = AttentionFlags(rawValue: 0x4000)
+        /// Server has a message for the user
+        public static let serverMessage = AttentionFlags(rawValue: 0x2000)
+        /// Server requests disconnect
+        public static let serverDisconnect = AttentionFlags(rawValue: 0x1000)
+        /// DontReconnect flag
+        public static let dontReconnect = AttentionFlags(rawValue: 0x0001)
+
+        /// Minutes until shutdown (if applicable) - stored in lower byte
+        public var shutdownMinutes: UInt8 {
+            return UInt8(rawValue & 0x00FF)
+        }
+
+        /// Check if this represents a shutdown notification
+        public var isShutdownNotification: Bool {
+            return contains(.serverShutdown) || contains(.serverCrash)
+        }
+    }
+
+    /// Parse attention payload to extract flags
+    /// - Parameter payload: Attention packet payload (at least 2 bytes)
+    /// - Returns: Parsed attention flags, or empty flags if payload too short
+    public static func parseAttentionFlags(_ payload: Data) -> AttentionFlags {
+        guard payload.count >= 2 else {
+            return []
+        }
+
+        let rawFlags = UInt16(payload[payload.startIndex]) << 8 | UInt16(payload[payload.startIndex + 1])
+        return AttentionFlags(rawValue: rawFlags)
+    }
+
+    /// Describe attention flags as human-readable strings
+    public static func describeAttentionFlags(_ flags: AttentionFlags) -> [String] {
+        var descriptions: [String] = []
+
+        if flags.contains(.serverShutdown) {
+            descriptions.append("Server shutting down")
+        }
+        if flags.contains(.serverCrash) {
+            descriptions.append("Server going down for maintenance")
+        }
+        if flags.contains(.serverMessage) {
+            descriptions.append("Server message available")
+        }
+        if flags.contains(.serverDisconnect) {
+            descriptions.append("Disconnect requested")
+        }
+        if flags.contains(.dontReconnect) {
+            descriptions.append("Don't reconnect")
+        }
+
+        return descriptions
+    }
+}
