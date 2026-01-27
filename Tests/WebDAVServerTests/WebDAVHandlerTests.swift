@@ -3304,10 +3304,7 @@ extension String {
         )
         let response = await handler.handle(request: request, body: ByteBuffer())
 
-        // Known issue: handler may accept invalid destination URLs
-        withKnownIssue {
-            #expect(response.status == .badRequest)
-        }
+        #expect(response.status == .badRequest)
     }
 }
 
@@ -3769,12 +3766,9 @@ extension String {
 
         #expect(response.status.code == 207)
         let body = String(buffer: response.body!)
-        // Known issue: dead property may not be included in propname response
-        withKnownIssue {
-            // Should include the dead property name
-            #expect(body.contains("myprop"))
-            #expect(body.contains("http://example.com/ns/"))
-        }
+        // Should include the dead property name
+        #expect(body.contains("myprop"))
+        #expect(body.contains("http://example.com/ns/"))
     }
 }
 

@@ -2715,23 +2715,25 @@ import Testing
         // Alternative approach: Use a single stream of 63 bytes + backref
         // This exercises readIntMax with bytesWritten = 63 which falls in 150 range (0x50-0xA0)
         var data2 = makeSystem3Header(decompressedSize: 66)
-        // Stream 63 zeros: 00 1111111111 [63*8 zeros]
+        // Stream 63 zeros: 00 1 11 1111 111 (12 bits) + [63*8 zeros]
+        // decodeInt1To63(63) = 32 + (15-12)*8 + 7 = 63, which=15, v=7
+        // Byte 0: 0011 1111 = 0x3F
+        // Byte 1: 1111 0000 = 0xF0 (bits 8-11 = 1111 from header, bits 12-15 = 0000 from literal)
         data2.append(0x3F)  // 0011 1111
-        data2.append(0xFC)  // 1111 1100 (includes 2 bits of first zero byte)
-        for _ in 0..<63 {
+        data2.append(0xF0)  // 1111 0000
+        for _ in 0..<62 {
             data2.append(0x00)
         }
-        // After stream: bit 10 + 504 = 514
-        // Backref: 01 (3 bytes) + readIntMax150(63)
-        // readIntMax150(63): b0=0 -> read 4 bits + 1
-        data2.append(0x40)  // Next bits: 0100... = 01 + 00...
+        // After 63 literal bytes (bits 12-515), backref starts at bit 516
+        // Backref: decodeInt0To2042=1 (01) + readIntMax150(63)=1 (0 0000)
+        // Byte 64: bits 512-519 = last 4 literal bits (0000) + first 4 backref bits (0100)
+        data2.append(0x04)  // 0000 0100
+        // Byte 65: bits 520-527 = last 3 backref bits (000) + padding
+        data2.append(0x00)
 
         let result2 = ResourceDecompression.decompress(data2)
-        // Known issue: bit encoding in test data is incorrect - backref bits don't align properly
-        withKnownIssue {
-            #expect(result2 != nil)
-            #expect(result2?.count == 66)
-        }
+        #expect(result2 != nil)
+        #expect(result2?.count == 66)
     }
 
     @Test func readIntMax2A0() {
@@ -2848,25 +2850,25 @@ import Testing
         var data = makeSystem3Header(decompressedSize: 66)
         // Stream 63 bytes then backref 3 from offset 1
         // decodeInt1To63 for 63: 1 11 1111 111 (which=15, v=7)
-        // = 10 bits total
-
-        // Header: 00 1111111111 [504 bits of 0x00] 01 [readIntMax]
+        // Header: 00 1 11 1111 111 = 12 bits
+        // Byte 0: 0011 1111 = 0x3F
+        // Byte 1: 1111 0000 = 0xF0 (bits 8-11 from header, bits 12-15 from literal)
         data.append(0x3F)  // 0011 1111
-        data.append(0xFC)  // 1111 1100
-        for _ in 0..<63 { data.append(0x00) }
+        data.append(0xF0)  // 1111 0000
+        for _ in 0..<62 { data.append(0x00) }
         // After stream: streamBlockAllowed = true (63 >= 0x3F)
 
         // Now backref: decodeInt0To2042 = 1 -> backreferenceBytes = 1 + 2 = 3
         // (no +1 because streamBlockAllowed is true)
-        // 01 + readIntMax150(63)
-        data.append(0x40)
+        // Backref at bit 516: 01 + readIntMax150(63)=1 (0 0000)
+        // Byte 64: 0000 0100 = 0x04
+        data.append(0x04)
+        // Byte 65: remaining bits + padding
+        data.append(0x00)
 
         let result = ResourceDecompression.decompress(data)
-        // Known issue: bit encoding in test data is incorrect - backref bits don't align properly
-        withKnownIssue {
-            #expect(result != nil)
-            #expect(result?.count == 66)
-        }
+        #expect(result != nil)
+        #expect(result?.count == 66)
     }
 
     @Test func streamBlockAllowedLessThan63() {

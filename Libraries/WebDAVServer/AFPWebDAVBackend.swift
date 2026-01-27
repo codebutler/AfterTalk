@@ -122,9 +122,13 @@ public actor AFPWebDAVBackend: WebDAVBackend {
     /// Ensure connected with the given credentials (for WebDAV HTTP Basic Auth)
     /// Returns true if authenticated successfully, throws if credentials are invalid
     public func ensureConnected(username: String, password: String) async throws {
+        // Normalize empty strings to nil (both represent guest auth)
+        let normalizedUsername: String? = username.isEmpty ? nil : username
+        let normalizedPassword: String? = password.isEmpty ? nil : password
+
         if isConnected {
             // Already connected - validate credentials match
-            guard authenticatedUsername == username && authenticatedPassword == password else {
+            guard authenticatedUsername == normalizedUsername && authenticatedPassword == normalizedPassword else {
                 logger.warning("Credential mismatch for user '\(username)' (connected as '\(authenticatedUsername ?? "guest")')")
                 throw WebDAVError.unauthorized
             }
@@ -132,7 +136,7 @@ public actor AFPWebDAVBackend: WebDAVBackend {
         }
 
         // Not connected yet - connect with provided credentials
-        try await connect(username: username, password: password)
+        try await connect(username: normalizedUsername, password: normalizedPassword)
     }
 
     // MARK: - WebDAVBackend Protocol

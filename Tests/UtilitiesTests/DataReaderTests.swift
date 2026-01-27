@@ -569,11 +569,8 @@ import Testing
         // Length byte = 3, followed by 3 bytes that aren't valid UTF-16
         let data = Data([0x03, 0xFF, 0xFE, 0xFF])  // 3 bytes of data
         var reader = DataReader(data: data)
-        // Known issue: implementation returns empty string instead of throwing
-        withKnownIssue {
-            #expect(throws: DataReaderError.self) {
-                try reader.readPascalString(encoding: .utf16)
-            }
+        #expect(throws: DataReaderError.self) {
+            try reader.readPascalString(encoding: .utf16)
         }
     }
 
@@ -582,11 +579,8 @@ import Testing
         // UTF-16 requires pairs of bytes, so a single byte followed by null is invalid
         let data = Data([0xFF, 0x00])  // Single byte then null
         var reader = DataReader(data: data)
-        // Known issue: implementation returns empty string instead of throwing
-        withKnownIssue {
-            #expect(throws: DataReaderError.self) {
-                try reader.readNullTerminatedString(encoding: .utf16)
-            }
+        #expect(throws: DataReaderError.self) {
+            try reader.readNullTerminatedString(encoding: .utf16)
         }
     }
 

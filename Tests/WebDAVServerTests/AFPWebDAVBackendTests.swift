@@ -729,8 +729,8 @@ import Foundation
         // File doesn't exist
         await transport.setCommandResponse(34, result: .failure(AFPError.afpError(code: -5018)))
 
-        // Create file response
-        await transport.setCommandResponse(5, result: .success(Data()))
+        // Create file response (FPCreateFile = 7)
+        await transport.setCommandResponse(7, result: .success(Data()))
 
         // Open fork
         let openForkResponse = MockAFPTransport.makeOpenForkResponse(forkRefNum: 1)
@@ -741,8 +741,8 @@ import Foundation
         writeResponse.append(contentsOf: withUnsafeBytes(of: Int32(5).bigEndian) { Array($0) })
         await transport.setWriteResponse(33, result: .success(writeResponse))
 
-        // Flush fork
-        await transport.setCommandResponse(3, result: .success(Data()))
+        // Flush fork (FPFlushFork = 11)
+        await transport.setCommandResponse(11, result: .success(Data()))
 
         // Close fork
         await transport.setCommandResponse(4, result: .success(Data()))
@@ -752,11 +752,8 @@ import Foundation
         let created = try await backend.writeFile(path: "/TestVol/test.txt", data: Data("Hello".utf8))
 
         #expect(created == true)
-        let wasSent = await transport.wasCommandSent(5)  // FPCreateFile
-        // Known issue: mock transport may not track all commands correctly
-        withKnownIssue {
-            #expect(wasSent)
-        }
+        let wasSent = await transport.wasCommandSent(7)  // FPCreateFile
+        #expect(wasSent)
     }
 
     @Test func afpBackendWriteFileOverwritesExisting() async throws {
@@ -1592,26 +1589,24 @@ import Foundation
             resourceForkLength: 0
         )
 
+        // Cross-directory move uses copy+delete:
+        // 1. readFile resolves dir1, gets src.txt info
+        // 2. writeFile resolves dir2, checks dst.txt (fails), creates file
+        // 3. delete uses cached dir1
         let getParamsCounter = CallCounter()
         await transport.setDynamicCommandHandler(34) { _ in
             getParamsCounter.increment()
             switch getParamsCounter.count {
             case 1:
-                return .success(dir2Params)  // Resolve dir2 for dest check
+                return .success(dir1Params)  // Resolve dir1 for readFile
             case 2:
-                return .failure(AFPError.afpError(code: -5018))  // Dest doesn't exist
+                return .success(srcFileParams)  // Get source file info
             case 3:
-                return .success(dir1Params)  // Resolve dir1 for read
+                return .success(dir2Params)  // Resolve dir2 for writeFile
             case 4:
-                return .success(srcFileParams)  // Read source file info
-            case 5:
-                return .success(dir2Params)  // Resolve dir2 for write
-            case 6:
-                return .failure(AFPError.afpError(code: -5018))  // Dest doesn't exist (for create)
-            case 7:
-                return .success(dir1Params)  // Resolve dir1 for delete
+                return .failure(AFPError.afpError(code: -5018))  // Dest doesn't exist
             default:
-                return .success(dir1Params)
+                return .success(dir1Params)  // Fallback
             }
         }
 
@@ -1626,31 +1621,24 @@ import Foundation
         // Close fork
         await transport.setCommandResponse(4, result: .success(Data()))
 
-        // Create file
-        await transport.setCommandResponse(5, result: .success(Data()))
+        // Create file (FPCreateFile = 7)
+        await transport.setCommandResponse(7, result: .success(Data()))
 
         // Write response
         var writeResponse = Data()
         writeResponse.append(contentsOf: withUnsafeBytes(of: Int32(5).bigEndian) { Array($0) })
         await transport.setWriteResponse(33, result: .success(writeResponse))
 
-        // Flush fork
-        await transport.setCommandResponse(3, result: .success(Data()))
+        // Flush fork (FPFlushFork = 11)
+        await transport.setCommandResponse(11, result: .success(Data()))
 
         // Delete source
         await transport.setCommandResponse(8, result: .success(Data()))
 
         try await backend.connect(username: nil, password: nil)
 
-        // Known issue: mock transport dynamic handler may not handle all call sequences
-        do {
-            let created = try await backend.move(from: "/TestVol/dir1/src.txt", to: "/TestVol/dir2/dst.txt", overwrite: false)
-            #expect(created == true)
-        } catch {
-            withKnownIssue {
-                Issue.record("Move failed: \(error)")
-            }
-        }
+        let created = try await backend.move(from: "/TestVol/dir1/src.txt", to: "/TestVol/dir2/dst.txt", overwrite: false)
+        #expect(created == true)
     }
 
     // MARK: - AppleDouble Write Tests
@@ -1814,8 +1802,8 @@ import Foundation
         // File doesn't exist
         await transport.setCommandResponse(34, result: .failure(AFPError.afpError(code: -5018)))
 
-        // Create file
-        await transport.setCommandResponse(5, result: .success(Data()))
+        // Create file (FPCreateFile = 7)
+        await transport.setCommandResponse(7, result: .success(Data()))
 
         // Open fork
         let openForkResponse = MockAFPTransport.makeOpenForkResponse(forkRefNum: 1)
@@ -1830,13 +1818,8 @@ import Foundation
             return .success(response)
         }
 
-        // Write response as fallback
-        var writeResponse = Data()
-        writeResponse.append(contentsOf: withUnsafeBytes(of: Int32(1000).bigEndian) { Array($0) })
-        await transport.setWriteResponse(33, result: .success(writeResponse))
-
-        // Flush fork
-        await transport.setCommandResponse(3, result: .success(Data()))
+        // Flush fork (FPFlushFork = 11)
+        await transport.setCommandResponse(11, result: .success(Data()))
 
         // Close fork
         await transport.setCommandResponse(4, result: .success(Data()))
@@ -1847,12 +1830,9 @@ import Foundation
         let largeData = Data(repeating: 0xAB, count: 2000)
         _ = try await backend.writeFile(path: "/TestVol/large.bin", data: largeData)
 
-        // Known issue: dynamic handler not being called for writes
-        withKnownIssue {
-            // Should have made multiple write calls (at least 2 for 2000 bytes at 512/chunk)
-            let writeCount = writeCounter.count
-            #expect(writeCount >= 2)
-        }
+        // Should have made multiple write calls (at least 2 for 2000 bytes at 512/chunk)
+        let writeCount = writeCounter.count
+        #expect(writeCount >= 2)
     }
 
     @Test func afpBackendSetResourceForkLargeUsesChunking() async throws {
@@ -1967,16 +1947,9 @@ import Foundation
         try await backend.connect(username: nil, password: nil)
 
         // ensureConnected with empty strings should work (treated as guest)
-        // Known issue: may throw unauthorized when credentials change
-        do {
-            try await backend.ensureConnected(username: "", password: "")
-            let connected = await backend.connected
-            #expect(connected == true)
-        } catch {
-            withKnownIssue {
-                Issue.record("ensureConnected failed: \(error)")
-            }
-        }
+        try await backend.ensureConnected(username: "", password: "")
+        let connected = await backend.connected
+        #expect(connected == true)
     }
 
     // MARK: - Path Resolution Cache Tests
@@ -2237,22 +2210,22 @@ import Foundation
         await setupMockTransport(transport)
 
         // Get volumes response with multiple volumes
+        // Format: 4 bytes server time, 1 byte volume count, then for each volume:
+        //   1 byte flags (bit 0 = hasPassword), Pascal string (length byte + name)
         var getVolParamsResponse = Data()
-        getVolParamsResponse.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Padding
-        // Volume 1
-        getVolParamsResponse.append(0x01)  // Has password flag
-        getVolParamsResponse.append(0x00)  // Padding
+        getVolParamsResponse.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Server time (4 bytes)
+        getVolParamsResponse.append(0x03)  // Volume count = 3
+        // Volume 1 (has password)
+        getVolParamsResponse.append(0x01)  // Flags: has password
         getVolParamsResponse.append(0x04)  // Name length
         getVolParamsResponse.append(contentsOf: "Vol1".data(using: .macOSRoman)!)
-        // Volume 2
-        getVolParamsResponse.append(0x00)  // No password flag
-        getVolParamsResponse.append(0x00)  // Padding
+        // Volume 2 (no password)
+        getVolParamsResponse.append(0x00)  // Flags: no password
         getVolParamsResponse.append(0x04)  // Name length
         getVolParamsResponse.append(contentsOf: "Vol2".data(using: .macOSRoman)!)
-        // Volume 3
-        getVolParamsResponse.append(0x00)
-        getVolParamsResponse.append(0x00)
-        getVolParamsResponse.append(0x04)
+        // Volume 3 (no password)
+        getVolParamsResponse.append(0x00)  // Flags: no password
+        getVolParamsResponse.append(0x04)  // Name length
         getVolParamsResponse.append(contentsOf: "Vol3".data(using: .macOSRoman)!)
         await transport.setCommandResponse(16, result: .success(getVolParamsResponse))
 
@@ -2260,16 +2233,11 @@ import Foundation
 
         let entries = try await backend.listProperties(path: "/", depth: 1)
 
-        // Known issue: volume list parsing may not return all volumes
-        withKnownIssue {
-            // Should have root + 3 volumes
-            #expect(entries.count == 4)
-        }
+        // Should have root + 3 volumes
+        #expect(entries.count == 4)
         // Root entry should be present
-        if !entries.isEmpty {
-            #expect(entries[0].displayName == "")  // Root
-            #expect(entries[0].isDirectory == true)
-        }
+        #expect(entries[0].displayName == "")  // Root
+        #expect(entries[0].isDirectory == true)
     }
 
     // MARK: - createDirectory with Nested Path

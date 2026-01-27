@@ -131,6 +131,11 @@ public struct DataReader {
         guard let string = String(data: stringData, encoding: encoding) else {
             throw DataReaderError.invalidString(encoding: encoding)
         }
+        // If we had non-empty input but got empty output, the encoding failed silently
+        // (e.g., UTF-16 with odd number of bytes returns empty string instead of nil)
+        if string.isEmpty {
+            throw DataReaderError.invalidString(encoding: encoding)
+        }
         return string
     }
 
@@ -156,6 +161,11 @@ public struct DataReader {
         }
 
         guard let string = String(bytes: bytes, encoding: encoding) else {
+            throw DataReaderError.invalidString(encoding: encoding)
+        }
+        // If we had non-empty input but got empty output, the encoding failed silently
+        // (e.g., UTF-16 with odd number of bytes returns empty string instead of nil)
+        if !bytes.isEmpty && string.isEmpty {
             throw DataReaderError.invalidString(encoding: encoding)
         }
         return string
