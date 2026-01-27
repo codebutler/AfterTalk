@@ -13,13 +13,13 @@ actor ATPClient {
     private let logger = Logger(label: "com.codebutler.aftertalk.atp")
     private let dispatcher: AppleTalkPacketDispatcher
     private let sourceSocket: UInt8
-    private var nextTransactionID: UInt16
+    private var tidGenerator: ATPTransactionIDGenerator
 
     init(dispatcher: AppleTalkPacketDispatcher, sourceSocket: UInt8) {
         self.dispatcher = dispatcher
         self.sourceSocket = sourceSocket
         // Start with random TID to avoid conflicts with cached responses from previous connections
-        self.nextTransactionID = UInt16.random(in: 1...65535)
+        self.tidGenerator = ATPTransactionIDGenerator()
     }
 
     func sendRequest(
@@ -35,8 +35,8 @@ actor ATPClient {
         let baseTimeout: Double = 1.0
 
         // Use single transaction ID for all retries (XO semantics ensure idempotency)
-        let transactionID = nextTransaction()
-        let packet = buildRequestPacket(
+        let transactionID = tidGenerator.next()
+        let packet = ATPPacketBuilder.requestPacket(
             transactionID: transactionID,
             userBytes: userBytes,
             payload: payload,
@@ -99,12 +99,12 @@ actor ATPClient {
         payload: Data,
         exactlyOnce: Bool = true
     ) async throws -> UInt16 {
-        let transactionID = nextTransaction()
-        let ctrl = ATPConstants.requestControl(exactlyOnce: exactlyOnce)
+        let transactionID = tidGenerator.next()
+        let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce)
         logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
         logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 20))")
 
-        let packet = buildRequestPacket(
+        let packet = ATPPacketBuilder.requestPacket(
             transactionID: transactionID,
             userBytes: userBytes,
             payload: payload,
@@ -130,11 +130,9 @@ actor ATPClient {
         payload: Data,
         endOfMessage: Bool = true
     ) async throws {
-        var control = ATPConstants.responseControl
-        if endOfMessage {
-            control |= ATPConstants.endOfMessageBit
-        }
-        let header = buildHeader(control: control, bitmapOrSeq: 0, transactionID: transactionID, userBytes: userBytes)
+        // Use ATPPacketBuilder for response construction (no code duplication)
+        let control = ATPPacketBuilder.responseControlByte(endOfMessage: endOfMessage)
+        let header = ATPPacketBuilder.header(control: control, bitmapOrSeq: 0, transactionID: transactionID, userBytes: userBytes)
         var packet = Data()
         packet.append(header)
         packet.append(payload)
@@ -159,81 +157,22 @@ actor ATPClient {
     // MARK: - Private
 
     func sendTRel(destination: AppleTalkAddress, transactionID: UInt16) async throws {
-        let header = buildHeader(
-            control: ATPConstants.releaseControl,
-            bitmapOrSeq: 0,
-            transactionID: transactionID,
-            userBytes: 0
-        )
+        // Use ATPPacketBuilder for release packet construction (no code duplication)
+        let packet = ATPPacketBuilder.releasePacket(transactionID: transactionID)
         logger.trace("TX: TRel TID=0x\(String(format: "%04X", transactionID)) to \(destination.node):\(destination.socket)")
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
             protocolType: ATPConstants.protocolType,
-            payload: header
+            payload: packet
         )
     }
 
-    private func buildRequestPacket(
-        transactionID: UInt16,
-        userBytes: UInt32,
-        payload: Data,
-        exactlyOnce: Bool
-    ) -> Data {
-        // NOTE: Do NOT set EOM bit on TReq - EOM is for TResp only.
-        // Mac OS 9 sends TReq with ctrl=0x60 (TReq+XO), not 0x70 (TReq+XO+EOM).
-        // Use bitmapAll (0xFF) to request up to 8 packets, allowing responses > 578 bytes
-        let header = buildHeader(
-            control: ATPConstants.requestControl(exactlyOnce: exactlyOnce),
-            bitmapOrSeq: ATPConstants.bitmapAll,
-            transactionID: transactionID,
-            userBytes: userBytes
-        )
-        var packet = Data()
-        packet.append(header)
-        packet.append(payload)
-        return packet
-    }
-
-    private func buildHeader(control: UInt8, bitmapOrSeq: UInt8, transactionID: UInt16, userBytes: UInt32) -> Data {
-        var header = Data(capacity: ATPConstants.headerSize)
-        header.append(control)
-        header.append(bitmapOrSeq)
-        header.append(UInt8((transactionID >> 8) & 0xFF))
-        header.append(UInt8(transactionID & 0xFF))
-        header.append(UInt8((userBytes >> 24) & 0xFF))
-        header.append(UInt8((userBytes >> 16) & 0xFF))
-        header.append(UInt8((userBytes >> 8) & 0xFF))
-        header.append(UInt8(userBytes & 0xFF))
-        return header
-    }
-
-    private func nextTransaction() -> UInt16 {
-        let tid = nextTransactionID
-        nextTransactionID &+= 1
-        if nextTransactionID == 0 {
-            nextTransactionID = 1
-        }
-        return tid
-    }
 }
 
+/// DDP protocol type for ATP - not in ATPPacketBuilder since it's a DDP layer concept
 enum ATPConstants {
     static let protocolType: UInt8 = 0x03
-    static let headerSize = 8
-    static let requestControl: UInt8 = 0x40
-    static let responseControl: UInt8 = 0x80
-    static let releaseControl: UInt8 = 0xC0  // TRel - Transaction Release
-    static let controlMask: UInt8 = 0xC0
-    static let exactlyOnceBit: UInt8 = 0x20
-    static let endOfMessageBit: UInt8 = 0x10
-    static let bitmapSingle: UInt8 = 0x01  // Request only packet 0
-    static let bitmapAll: UInt8 = 0xFF     // Request all 8 packets
-    static let maxUserData: Int = 578      // Maximum user data per ATP packet
-
-    static func requestControl(exactlyOnce: Bool) -> UInt8 {
-        requestControl | (exactlyOnce ? exactlyOnceBit : 0)
-    }
 }
 
 enum AEPConstants {
@@ -267,7 +206,7 @@ public struct ATPHeader: Sendable {
 
     /// Parse an ATP header from raw data using BinaryParsing
     public init?(data: Data) {
-        guard data.count >= ATPConstants.headerSize else { return nil }
+        guard data.count >= ATPPacketBuilder.headerSize else { return nil }
         do {
             self = try data.withParserSpan { span in
                 try ATPHeader(parsing: &span)

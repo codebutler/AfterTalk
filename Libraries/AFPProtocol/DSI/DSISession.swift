@@ -454,10 +454,11 @@ public actor DSISession: AFPTransport {
 // MARK: - NIO Channel Handler
 
 /// Channel handler for receiving DSI packets
+/// Uses DSIFramer for pure packet extraction logic (no code duplication)
 private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
-    private var buffer = Data()
+    private var framer = DSIFramer()
     private let onPacket: @Sendable (DSIHeader, Data) -> Void
 
     init(onPacket: @escaping @Sendable (DSIHeader, Data) -> Void) {
@@ -466,12 +467,32 @@ private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendabl
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var byteBuffer = unwrapInboundIn(data)
-        if let bytes = byteBuffer.readBytes(length: byteBuffer.readableBytes) {
-            buffer.append(contentsOf: bytes)
+        guard let bytes = byteBuffer.readBytes(length: byteBuffer.readableBytes) else {
+            return
         }
 
-        // Process complete packets
-        processBuffer()
+        // Use DSIFramer for packet extraction (pure, tested logic)
+        do {
+            let packets = try framer.feed(Data(bytes))
+            for packet in packets {
+                // Debug logging - reconstruct header bytes for hex dump
+                let headerData = DSIPacketBuilder.header(
+                    flags: packet.header.flags,
+                    command: packet.header.command,
+                    requestID: packet.header.requestID,
+                    errorOrOffset: packet.header.errorCode,
+                    payloadLength: packet.header.totalLength
+                )
+                debugHexDump("DSI RECV header", headerData)
+                if !packet.payload.isEmpty {
+                    debugHexDump("DSI RECV payload", packet.payload)
+                }
+                onPacket(packet.header, packet.payload)
+            }
+        } catch {
+            // Invalid header - framer already cleared buffer
+            // Connection will likely fail on next operation
+        }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
@@ -481,46 +502,5 @@ private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendabl
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         context.close(promise: nil)
-    }
-
-    private func processBuffer() {
-        // Need at least 16 bytes for header
-        while buffer.count >= 16 {
-            // Parse header to get total length
-            guard let header = try? DSIHeader(data: buffer) else {
-                // Invalid header, clear buffer
-                buffer.removeAll()
-                return
-            }
-
-            let totalNeeded = 16 + Int(header.totalLength)
-            guard buffer.count >= totalNeeded else {
-                // Wait for more data
-                return
-            }
-
-            // Extract the complete packet (header + payload) using startIndex-relative indexing
-            let packetStart = buffer.startIndex
-            let headerEnd = buffer.index(packetStart, offsetBy: 16)
-            let packetEnd = buffer.index(packetStart, offsetBy: totalNeeded)
-
-            // Extract header bytes for debug (before removal)
-            let headerData = Data(buffer[packetStart..<headerEnd])
-
-            // Extract payload
-            let payload = header.totalLength > 0
-                ? Data(buffer[headerEnd..<packetEnd])
-                : Data()
-
-            // Remove processed data
-            buffer.removeFirst(totalNeeded)
-
-            // Deliver packet (use saved headerData, not buffer which has been modified)
-            debugHexDump("DSI RECV header", headerData)
-            if !payload.isEmpty {
-                debugHexDump("DSI RECV payload", payload)
-            }
-            onPacket(header, payload)
-        }
     }
 }

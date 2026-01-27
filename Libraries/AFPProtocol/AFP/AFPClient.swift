@@ -93,21 +93,12 @@ public actor AFPClient {
             logger.debug("Supported versions: \(info.afpVersions)")
             logger.debug("Supported UAMs: \(info.uamList)")
 
-            // Negotiate version (prefer highest supported)
-            // Note: Classic AppleTalk servers use "AFPVersion X.X" format, DSI/TCP use "AFPX.X"
-            // We must use the exact string the server advertises
-            if let v = info.afpVersions.first(where: { $0 == "AFP2.2" || $0 == "AFPVersion 2.2" }) {
-                negotiatedVersion = .afp22
-                negotiatedVersionString = v
-            } else if let v = info.afpVersions.first(where: { $0 == "AFP2.1" || $0 == "AFPVersion 2.1" }) {
-                negotiatedVersion = .afp21
-                negotiatedVersionString = v
-            } else if let v = info.afpVersions.first(where: { $0 == "AFP2.0" || $0 == "AFPVersion 2.0" }) {
-                negotiatedVersion = .afp20
-                negotiatedVersionString = v
-            } else {
+            // Negotiate version using pure logic from AFPVersionNegotiator
+            guard let version = AFPVersionNegotiator.selectVersion(serverVersions: info.afpVersions) else {
                 throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
             }
+            negotiatedVersion = version
+            negotiatedVersionString = AFPVersionNegotiator.versionString(for: version, from: info.afpVersions)
             logger.info("Negotiated version \(negotiatedVersionString)")
         }
 
@@ -202,22 +193,16 @@ public actor AFPClient {
 
     // MARK: - Authentication
 
-    /// Check if server supports a UAM (case-insensitive, whitespace-tolerant)
+    /// Check if server supports a UAM (uses pure logic from AFPVersionNegotiator)
     private func supportsUAM(_ uamName: String) -> Bool {
         let uams = serverInfo?.uamList ?? []
-        let normalizedName = uamName.lowercased().trimmingCharacters(in: .whitespaces)
-        return uams.contains { uam in
-            uam.lowercased().trimmingCharacters(in: .whitespaces) == normalizedName
-        }
+        return AFPVersionNegotiator.supportsUAM(uamName, serverUAMs: uams)
     }
 
-    /// Get the actual UAM name from server that matches (for sending in login command)
+    /// Get the actual UAM name from server that matches (uses pure logic from AFPVersionNegotiator)
     private func getMatchingUAM(_ uamName: String) -> String? {
         let uams = serverInfo?.uamList ?? []
-        let normalizedName = uamName.lowercased().trimmingCharacters(in: .whitespaces)
-        return uams.first { uam in
-            uam.lowercased().trimmingCharacters(in: .whitespaces) == normalizedName
-        }
+        return AFPVersionNegotiator.findUAM(uamName, in: uams)
     }
 
     /// Login as guest (No User Authent)
