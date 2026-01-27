@@ -1826,16 +1826,13 @@ import Foundation
 
         try await backend.connect(username: nil, password: nil)
 
-        // Write a file larger than one chunk (AFPConstants.writeChunkSize is typically 512)
-        let largeData = Data(repeating: 0xAB, count: 2000)
+        // Write a file larger than one chunk (AFPConstants.writeChunkSize = 4096)
+        let largeData = Data(repeating: 0xAB, count: 10000)
         _ = try await backend.writeFile(path: "/TestVol/large.bin", data: largeData)
 
-        // Known issue: chunking not implemented - writes happen in single call
-        withKnownIssue {
-            // Should have made multiple write calls (at least 2 for 2000 bytes at 512/chunk)
-            let writeCount = writeCounter.count
-            #expect(writeCount >= 2)
-        }
+        // Should have made multiple write calls (at least 2 for 10000 bytes at 4096/chunk)
+        let writeCount = writeCounter.count
+        #expect(writeCount >= 2)
     }
 
     @Test func afpBackendSetResourceForkLargeUsesChunking() async throws {
@@ -1867,20 +1864,17 @@ import Foundation
 
         try await backend.connect(username: nil, password: nil)
 
-        // Write a large resource fork
-        let largeResourceFork = Data(repeating: 0xCD, count: 3000)
+        // Write a large resource fork (>4096 to trigger chunking)
+        let largeResourceFork = Data(repeating: 0xCD, count: 10000)
         try await backend.setAppleExtendedAttribute(
             path: "/TestVol/test.txt",
             name: "com.apple.ResourceFork",
             value: largeResourceFork
         )
 
-        // Known issue: chunking not implemented - writes happen in single call
-        withKnownIssue {
-            // Should have made multiple write calls
-            let writeCount = writeCounter.count
-            #expect(writeCount >= 2)
-        }
+        // Should have made multiple write calls
+        let writeCount = writeCounter.count
+        #expect(writeCount >= 2)
     }
 
     // MARK: - listProperties Additional Tests
