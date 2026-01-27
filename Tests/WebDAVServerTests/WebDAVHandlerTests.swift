@@ -4110,11 +4110,9 @@ extension String {
 
         #expect(response.status.code == 207)
         let responseBody = String(buffer: response.body!)
-        // Known issue: mock backend doesn't support dead property persistence
-        withKnownIssue {
-            #expect(responseBody.contains("custom value here"))
-            #expect(responseBody.contains("200 OK"))
-        }
+        // Now works correctly - PropfindRequestParser properly resolves namespace declarations
+        #expect(responseBody.contains("custom value here"))
+        #expect(responseBody.contains("200 OK"))
     }
 }
 
