@@ -330,7 +330,9 @@ enum MockAARPFrameBuilder {
     }
 
     // MARK: - Acquire with FrameIO - Success Path (using real interface)
+    // These tests require macOS network interfaces (en0)
 
+    #if os(macOS)
     @Test func acquireWithFrameIOAndRealInterfaceSucceeds() async throws {
         let mockIO = MockFrameIO()
 
@@ -590,6 +592,7 @@ enum MockAARPFrameBuilder {
             #expect(address.network == 0xFF00)
         }
     }
+    #endif
 }
 
 // MARK: - AppleTalkInterfaceSpec Additional Tests
@@ -651,7 +654,9 @@ enum MockAARPFrameBuilder {
 }
 
 // MARK: - Additional Coverage Tests for Conflict Detection Paths
+// These tests require macOS network interfaces (en0)
 
+#if os(macOS)
 @Suite(.serialized) struct AppleTalkAddressAcquirerConflictTests {
 
     /// Test that conflict is detected when source protocol address matches probed address
@@ -747,3 +752,4 @@ enum MockAARPFrameBuilder {
         }
     }
 }
+#endif
