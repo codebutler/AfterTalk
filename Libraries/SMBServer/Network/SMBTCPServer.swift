@@ -130,53 +130,50 @@ public enum SMBServerError: Error {
 // MARK: - Frame Decoder
 
 /// Decodes SMB2 messages from the TCP stream
-/// SMB2 uses NetBIOS session framing: 1 byte type + 3 bytes length + payload
+/// Uses NetBIOSFrameParser for header parsing (no code duplication)
 private final class SMBFrameDecoder: ByteToMessageDecoder {
     typealias InboundOut = ByteBuffer
 
     func decode(context: ChannelHandlerContext, buffer: inout ByteBuffer) throws -> DecodingState {
-        // Need at least 4 bytes for the NetBIOS header
-        guard buffer.readableBytes >= 4 else {
+        // Need at least header size bytes for the NetBIOS header
+        guard buffer.readableBytes >= NetBIOSFrameParser.headerSize else {
             return .needMoreData
         }
 
-        // Peek at the header
+        // Peek at the header bytes and parse using NetBIOSFrameParser
         let readerIndex = buffer.readerIndex
-        guard let byte0 = buffer.getInteger(at: readerIndex, as: UInt8.self),
-              let byte1 = buffer.getInteger(at: readerIndex + 1, as: UInt8.self),
-              let byte2 = buffer.getInteger(at: readerIndex + 2, as: UInt8.self),
-              let byte3 = buffer.getInteger(at: readerIndex + 3, as: UInt8.self) else {
+        guard let headerBytes = buffer.getBytes(at: readerIndex, length: NetBIOSFrameParser.headerSize) else {
             return .needMoreData
         }
 
-        // Parse NetBIOS header
-        // For SMB Direct over TCP: byte0 is 0x00, bytes 1-3 are length (big-endian)
-        let messageType = byte0
-        let length = (UInt32(byte1) << 16) | (UInt32(byte2) << 8) | UInt32(byte3)
+        // Use NetBIOSFrameParser for header parsing (no code duplication)
+        guard let header = NetBIOSFrameParser.parseHeader(Data(headerBytes)) else {
+            return .needMoreData
+        }
 
-        // Validate message type
-        guard messageType == NetBIOSMessageType.sessionMessage.rawValue ||
-              messageType == NetBIOSMessageType.keepAlive.rawValue else {
+        // Validate message type using header properties
+        guard header.isSMBMessage || header.isKeepAlive else {
             // Unknown message type - skip it
-            buffer.moveReaderIndex(forwardBy: 4)
+            buffer.moveReaderIndex(forwardBy: NetBIOSFrameParser.headerSize)
             return .continue
         }
 
-        // Check if we have the complete message
-        guard buffer.readableBytes >= 4 + Int(length) else {
+        // Check if we have the complete message using frameSize helper
+        let totalFrameSize = NetBIOSFrameParser.frameSize(payloadLength: header.length)
+        guard buffer.readableBytes >= totalFrameSize else {
             return .needMoreData
         }
 
         // Skip the NetBIOS header
-        buffer.moveReaderIndex(forwardBy: 4)
+        buffer.moveReaderIndex(forwardBy: NetBIOSFrameParser.headerSize)
 
         // Read the SMB2 message
-        guard let messageBuffer = buffer.readSlice(length: Int(length)) else {
+        guard let messageBuffer = buffer.readSlice(length: Int(header.length)) else {
             return .needMoreData
         }
 
         // Handle keep-alive (empty response)
-        if messageType == NetBIOSMessageType.keepAlive.rawValue {
+        if header.isKeepAlive {
             return .continue
         }
 
@@ -189,16 +186,14 @@ private final class SMBFrameDecoder: ByteToMessageDecoder {
 // MARK: - Frame Encoder
 
 /// Encodes SMB2 messages with NetBIOS framing
+/// Uses NetBIOSFrameEncoder for header encoding (no code duplication)
 private final class SMBFrameEncoder: MessageToByteEncoder {
     typealias OutboundIn = ByteBuffer
 
     func encode(data: ByteBuffer, out: inout ByteBuffer) throws {
-        // Write NetBIOS session header
-        let length = UInt32(data.readableBytes)
-        out.writeInteger(UInt8(0x00))  // Session message type
-        out.writeInteger(UInt8((length >> 16) & 0xFF))
-        out.writeInteger(UInt8((length >> 8) & 0xFF))
-        out.writeInteger(UInt8(length & 0xFF))
+        // Use NetBIOSFrameEncoder for header encoding (no code duplication)
+        let header = NetBIOSFrameEncoder.encodeSessionMessageHeader(payloadLength: data.readableBytes)
+        out.writeBytes(header)
 
         // Write the SMB2 message
         var dataCopy = data

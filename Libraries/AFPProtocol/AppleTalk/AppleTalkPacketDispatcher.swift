@@ -40,9 +40,9 @@ public actor AppleTalkPacketDispatcher {
     private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
     private var earlyResponses: [UInt16: ATPResponse] = [:]
 
-    // Multi-packet response assembly: tracks partial responses by transaction ID
-    // Key: transactionID, Value: (userBytes, [sequence: payload])
-    private var partialResponses: [UInt16: (userBytes: UInt32, packets: [UInt8: Data])] = [:]
+    // Multi-packet response assembly using ATPResponseAssembler (no code duplication)
+    // Key: transactionID, Value: (userBytes, assembler)
+    private var responseAssemblers: [UInt16: (userBytes: UInt32, assembler: ATPResponseAssembler)] = [:]
 
     // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
     private var writeContinueContinuations: [UInt32: AsyncStream<WriteContinueRequest>.Continuation] = [:]
@@ -94,8 +94,8 @@ public actor AppleTalkPacketDispatcher {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
-        // Clear partial responses
-        partialResponses.removeAll()
+        // Clear response assemblers
+        responseAssemblers.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -208,7 +208,7 @@ public actor AppleTalkPacketDispatcher {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
-        partialResponses.removeAll()
+        responseAssemblers.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -251,12 +251,11 @@ public actor AppleTalkPacketDispatcher {
 
             logger.trace("  TResp: TID=0x\(String(format: "%04X", tid)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
 
-            // Determine if this is a single-packet or multi-packet response
+            // Use ATPResponseAssembler for single-packet detection (no code duplication)
             // Classic Mac quirk: may not set EOM on single-packet responses
-            // If payload < 578 bytes (max ATP data), it's definitely single-packet
-            let isSinglePacket = hasEOM || payloadSize < ATPPacketBuilder.maxUserData
+            let isSinglePacket = ATPResponseAssembler.isSinglePacketResponse(isEOM: hasEOM, payloadSize: payloadSize)
 
-            if isSinglePacket && seq == 0 && partialResponses[tid] == nil {
+            if isSinglePacket && seq == 0 && responseAssemblers[tid] == nil {
                 // Single-packet response - deliver immediately
                 if let continuation = responseWaiters.removeValue(forKey: tid) {
                     cancelTimeout(for: tid)
@@ -275,93 +274,76 @@ public actor AppleTalkPacketDispatcher {
                 }
             }
 
-            // Multi-packet response - store and assemble
-            if partialResponses[tid] == nil {
-                partialResponses[tid] = (userBytes: header.userBytes, packets: [:])
+            // Multi-packet response - use ATPResponseAssembler (no code duplication)
+            if responseAssemblers[tid] == nil {
+                responseAssemblers[tid] = (userBytes: header.userBytes, assembler: ATPResponseAssembler())
             }
-            partialResponses[tid]?.packets[seq] = header.payload
-            logger.trace("  -> Multi-packet: stored seq \(seq), total packets=\(partialResponses[tid]?.packets.count ?? 0)")
 
-            // Check if we have all packets (when EOM arrives)
-            if hasEOM {
-                // Assemble all packets in sequence order
-                if let partial = partialResponses.removeValue(forKey: tid) {
-                    let sortedSeqs = partial.packets.keys.sorted()
-                    // Pre-calculate total size to avoid reallocations during assembly
-                    let totalSize = partial.packets.values.reduce(0) { $0 + $1.count }
-                    var assembledPayload = Data()
-                    assembledPayload.reserveCapacity(totalSize)
-                    for s in sortedSeqs {
-                        if let pkt = partial.packets[s] {
-                            assembledPayload.append(pkt)
-                        }
+            // Add packet to assembler and check if response is complete
+            if let assembledPayload = responseAssemblers[tid]?.assembler.addPacket(sequence: seq, data: header.payload, isEOM: hasEOM) {
+                // Response complete - deliver
+                let userBytes = responseAssemblers[tid]?.userBytes ?? header.userBytes
+                responseAssemblers.removeValue(forKey: tid)
+
+                logger.trace("  -> Multi-packet complete: \(assembledPayload.count) bytes total")
+
+                if let continuation = responseWaiters.removeValue(forKey: tid) {
+                    cancelTimeout(for: tid)
+                    let response = ATPResponse(userBytes: userBytes, payload: assembledPayload)
+                    continuation.resume(returning: response)
+                    return
+                } else {
+                    // Cache assembled response
+                    if earlyResponses.count > 64 {
+                        earlyResponses.removeAll()
                     }
-
-                    logger.trace("  -> Multi-packet complete: \(sortedSeqs.count) packets, \(assembledPayload.count) bytes total")
-
-                    if let continuation = responseWaiters.removeValue(forKey: tid) {
-                        cancelTimeout(for: tid)
-                        let response = ATPResponse(userBytes: partial.userBytes, payload: assembledPayload)
-                        continuation.resume(returning: response)
-                        return
-                    } else {
-                        // Cache assembled response
-                        if earlyResponses.count > 64 {
-                            earlyResponses.removeAll()
-                        }
-                        earlyResponses[tid] = ATPResponse(userBytes: partial.userBytes, payload: assembledPayload)
-                        return
-                    }
+                    earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload)
+                    return
                 }
+            } else {
+                logger.trace("  -> Multi-packet: stored seq \(seq), total packets=\(responseAssemblers[tid]?.assembler.packetCount ?? 0)")
             }
             return
         }
 
         // Check if this is a WriteContinue request we should capture
+        // Use WriteContinuePacketMatcher for parsing (no code duplication)
         if let header = atpHeader,
            ATPPacketBuilder.functionType(from: header.control) == .request {
-            let function = ASPPacketBuilder.functionCode(from: header.userBytes)
-            let reqSessionID = ASPPacketBuilder.sessionID(from: header.userBytes)
-            let reqSequence = ASPPacketBuilder.sequenceNumber(from: header.userBytes)
 
             // Log WriteContinue matching details
-            if function == ASPPacketBuilder.FunctionCode.writeContinue.rawValue {
-                logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(header.payload.count >= 2 ? (Int(header.payload[0]) << 8 | Int(header.payload[1])) : 0)")
+            if let parsed = WriteContinuePacketMatcher.parseRequest(userBytes: header.userBytes, payload: header.payload) {
+                logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(parsed.bufferSize)")
                 logger.debug("    ctrl=0x\(String(format: "%02X", header.control)) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) userBytes=0x\(String(format: "%08X", header.userBytes))")
-                logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(reqSessionID) ourSess=\(sessionID) reqSeq=\(reqSequence) expectedSeq=\(expectedWriteSequence)")
-            }
+                logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(parsed.sessionID) ourSess=\(sessionID) reqSeq=\(parsed.sequence) expectedSeq=\(expectedWriteSequence)")
 
-            if writeContinueEnabled,
-               function == ASPPacketBuilder.FunctionCode.writeContinue.rawValue,
-               reqSessionID == sessionID,
-               reqSequence == expectedWriteSequence {
-                // Queue this WriteContinue request
-                let bufferSize = header.payload.count >= 2
-                    ? (Int(header.payload[0]) << 8 | Int(header.payload[1]))
-                    : 578 // Default ATP buffer size
+                if writeContinueEnabled,
+                   parsed.sessionID == sessionID,
+                   parsed.sequence == expectedWriteSequence {
+                    // Queue this WriteContinue request
+                    let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
+                    let destination = AppleTalkAddress(
+                        network: datagram.sourceNet,
+                        node: destNode,
+                        socket: datagram.sourceSocket
+                    )
 
-                let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
-                let destination = AppleTalkAddress(
-                    network: datagram.sourceNet,
-                    node: destNode,
-                    socket: datagram.sourceSocket
-                )
+                    let request = WriteContinueRequest(
+                        transactionID: header.transactionID,
+                        bufferSize: parsed.bufferSize,
+                        destination: destination
+                    )
 
-                let request = WriteContinueRequest(
-                    transactionID: header.transactionID,
-                    bufferSize: bufferSize,
-                    destination: destination
-                )
-
-                // Yield to the continuation immediately (event-driven, no queue)
-                let key = makeWriteKey(sessionID: sessionID, sequence: reqSequence)
-                if let continuation = writeContinueContinuations[key] {
-                    continuation.yield(request)
-                    logger.trace("  -> Yielded WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(bufferSize)")
-                } else {
-                    logger.warning("  -> WriteContinue arrived but no listener for key \(key)")
+                    // Yield to the continuation immediately (event-driven, no queue)
+                    let key = makeWriteKey(sessionID: sessionID, sequence: parsed.sequence)
+                    if let continuation = writeContinueContinuations[key] {
+                        continuation.yield(request)
+                        logger.trace("  -> Yielded WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(parsed.bufferSize)")
+                    } else {
+                        logger.warning("  -> WriteContinue arrived but no listener for key \(key)")
+                    }
+                    return
                 }
-                return
             }
         }
 
