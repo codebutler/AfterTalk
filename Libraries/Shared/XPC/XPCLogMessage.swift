@@ -5,6 +5,7 @@
 
 import Foundation
 
+#if os(macOS)
 /// Log message capturing os.log output from AfterTalkHelper
 @objc public class XPCLogMessage: NSObject, NSSecureCoding {
     public static var supportsSecureCoding: Bool { true }
@@ -44,3 +45,4 @@ import Foundation
         coder.encode(message as NSString, forKey: "message")
     }
 }
+#endif

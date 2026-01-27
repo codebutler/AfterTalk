@@ -13,7 +13,7 @@ import Utilities
 /// Note: Classic Mac OS servers (System 7-9) use "AFPVersion X.X" format
 /// Modern servers (Mac OS X) use "AFPX.X" format
 /// We use the classic format in rawValue since it's the common denominator
-enum AFPVersion: String, Comparable, CaseIterable, Sendable {
+public enum AFPVersion: String, Comparable, CaseIterable, Sendable {
     case afp20 = "AFPVersion 2.0"  // System 7, AppleShare 2.0
     case afp21 = "AFPVersion 2.1"  // System 7.5+, AppleShare 3.0
     case afp22 = "AFPVersion 2.2"  // Mac OS 8.5, AppleShare 3.8
@@ -23,7 +23,7 @@ enum AFPVersion: String, Comparable, CaseIterable, Sendable {
     case afp33 = "AFP3.3"  // Mac OS X 10.4
     case afp34 = "AFP3.4"  // Mac OS X 10.5+
 
-    static func < (lhs: AFPVersion, rhs: AFPVersion) -> Bool {
+    public static func < (lhs: AFPVersion, rhs: AFPVersion) -> Bool {
         let order: [AFPVersion] = [.afp20, .afp21, .afp22, .afp30, .afp31, .afp32, .afp33, .afp34]
         guard let lIndex = order.firstIndex(of: lhs),
             let rIndex = order.firstIndex(of: rhs)
@@ -326,10 +326,14 @@ public struct AFPVolumeInfo: Sendable {
 }
 
 /// Bitmap for volume parameters to request/return
-struct VolumeBitmap: OptionSet, Sendable {
-    let rawValue: UInt16
+public struct VolumeBitmap: OptionSet, Sendable {
+    public let rawValue: UInt16
 
-    static let attributes = VolumeBitmap(rawValue: 0x0001)
+    public init(rawValue: UInt16) {
+        self.rawValue = rawValue
+    }
+
+    public static let attributes = VolumeBitmap(rawValue: 0x0001)
     static let signature = VolumeBitmap(rawValue: 0x0002)
     static let creationDate = VolumeBitmap(rawValue: 0x0004)
     static let modificationDate = VolumeBitmap(rawValue: 0x0008)
@@ -504,26 +508,11 @@ public struct ForkAccessMode: OptionSet, Sendable {
 // MARK: - Path Types
 
 /// AFP pathname type
-enum PathnameType: UInt8, Sendable {
+public enum PathnameType: UInt8, Sendable {
     case shortName = 1  // Up to 31 chars, MacRoman encoding
     case longName = 2  // Up to 255 chars, MacRoman encoding
     case utf8Name = 3  // UTF-8 encoding, AFP 3.0+
 }
 
 // MARK: - AFP Date Conversion
-
-extension Date {
-    /// Create a Date from AFP time (seconds since Jan 1, 2000 00:00:00 UTC)
-    init(afpTimestamp: UInt32) {
-        // AFP epoch is 2000-01-01 00:00:00 UTC
-        let afpEpoch = Date(timeIntervalSince1970: 946_684_800)
-        self = afpEpoch.addingTimeInterval(TimeInterval(Int32(bitPattern: afpTimestamp)))
-    }
-
-    /// Convert to AFP timestamp
-    var afpTimestamp: UInt32 {
-        let afpEpoch: TimeInterval = 946_684_800
-        let interval = self.timeIntervalSince1970 - afpEpoch
-        return UInt32(bitPattern: Int32(interval))
-    }
-}
+// Date extension moved to AFPDateConverter.swift

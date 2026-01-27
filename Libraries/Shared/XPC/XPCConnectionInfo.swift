@@ -5,6 +5,7 @@
 
 import Foundation
 
+#if os(macOS)
 /// Connection details passed over XPC from helper to UI clients
 @objc public class XPCConnectionInfo: NSObject, NSSecureCoding {
     public static var supportsSecureCoding: Bool { true }
@@ -60,3 +61,4 @@ import Foundation
         coder.encode(isSessionOpen, forKey: "isSessionOpen")
     }
 }
+#endif

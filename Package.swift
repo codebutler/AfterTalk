@@ -147,5 +147,10 @@ let package = Package(
             dependencies: ["Shared"],
             path: "Tests/SharedTests"
         ),
+        .testTarget(
+            name: "AFPProtocolTests",
+            dependencies: ["AFPProtocol"],
+            path: "Tests/AFPProtocolTests"
+        ),
     ]
 )

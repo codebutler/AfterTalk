@@ -9,6 +9,7 @@ import Foundation
 /// Service name for the AfterTalkHelper XPC service
 public let AfterTalkHelperServiceName = "com.codebutler.aftertalk.helper"
 
+#if os(macOS)
 // MARK: - Transport Protocol (FSKit Extension)
 
 /// XPC protocol for AFP transport operations
@@ -142,3 +143,4 @@ public let AfterTalkHelperServiceName = "com.codebutler.aftertalk.helper"
 
 /// Combined client protocol for helpers that need both callback types
 @objc public protocol AfterTalkHelperClientProtocol: AfterTalkTransportClientProtocol, AfterTalkMonitorClientProtocol {}
+#endif

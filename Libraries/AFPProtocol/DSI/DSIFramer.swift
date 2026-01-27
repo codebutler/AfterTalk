@@ -94,16 +94,3 @@ public struct DSIFramer: Sendable {
         buffer.removeAll()
     }
 }
-
-// MARK: - DSIHeader Equatable
-
-extension DSIHeader: Equatable {
-    public static func == (lhs: DSIHeader, rhs: DSIHeader) -> Bool {
-        return lhs.flags == rhs.flags &&
-               lhs.command == rhs.command &&
-               lhs.requestID == rhs.requestID &&
-               lhs.errorCode == rhs.errorCode &&
-               lhs.totalLength == rhs.totalLength &&
-               lhs.reserved == rhs.reserved
-    }
-}

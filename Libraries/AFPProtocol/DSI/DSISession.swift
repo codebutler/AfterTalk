@@ -17,11 +17,15 @@ import Foundation
 import Logging
 import NIOCore
 import NIOPosix
+#if os(macOS)
 import os.log
+#endif
 import Shared
 import Utilities
 
+#if os(macOS)
 private let dsiLog = OSLog(subsystem: "com.codebutler.aftertalk.dsi", category: "connection")
+#endif
 
 /// Manages a DSI connection to an AFP server
 public actor DSISession: AFPTransport {
@@ -97,7 +101,9 @@ public actor DSISession: AFPTransport {
         }
 
         // Debug logging that works in FSKit context
+        #if os(macOS)
         os_log(.error, log: dsiLog, "DSI: Starting connection to %{public}@:%{public}d", self.host, self.port)
+        #endif
         logger.info("Connecting to \(self.host):\(self.port)")
 
         // Create receive handler that will forward packets to us
@@ -120,7 +126,9 @@ public actor DSISession: AFPTransport {
             let channel: Channel
             if let socketPath = unixSocketPath {
                 // Connect via Unix domain socket
+                #if os(macOS)
                 os_log(.error, log: dsiLog, "DSI: Connecting via Unix socket: %{public}@", socketPath)
+                #endif
                 channel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
                 self.channel = channel
                 isConnected = true
@@ -134,6 +142,7 @@ public actor DSISession: AFPTransport {
             }
         } catch let error as NIOConnectionError {
             // Extract and log the underlying connection errors for debugging
+            #if os(macOS)
             os_log(.error, log: dsiLog, "DSI: NIO connection failed to %{public}@:%{public}d", self.host, self.port)
             os_log(.error, log: dsiLog, "DSI: DNS A error: %{public}@", String(describing: error.dnsAError))
             os_log(.error, log: dsiLog, "DSI: DNS AAAA error: %{public}@", String(describing: error.dnsAAAAError))
@@ -141,6 +150,7 @@ public actor DSISession: AFPTransport {
             for (i, failure) in error.connectionErrors.enumerated() {
                 os_log(.error, log: dsiLog, "DSI: Conn[%d] to %{public}@: %{public}@", i, String(describing: failure.target), String(describing: failure.error))
             }
+            #endif
             logger.error("NIO connection failed to \(self.host):\(self.port)")
             throw error
         } catch {

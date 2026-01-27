@@ -64,12 +64,4 @@ extension Date {
     }
 }
 
-// MARK: - BinaryParsing Extension
-
-extension Date {
-    /// Parse AFP timestamp from binary data
-    public init(parsingAFPTimestamp input: inout ParserSpan) throws {
-        let timestamp = try UInt32(parsingBigEndian: &input)
-        self = AFPDateConverter.fromAFPTimestamp(timestamp)
-    }
-}
+// Note: Date.init(parsingAFPTimestamp:) is defined in Utilities/MacRomanParsing.swift
