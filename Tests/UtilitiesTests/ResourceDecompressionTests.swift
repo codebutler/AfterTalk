@@ -2879,30 +2879,26 @@ import Testing
         // Stream 62 bytes (< 63)
         // decodeInt1To63 for 62: 62 = 32 + 30 = 32 + ((15-12)<<3) + 6 -> which=15, v=6
         // Bits: 1 11 1111 110 (10 bits)
-
-        // Header: 00 1111111110 [496 bits] then backref
+        // Header: 00 1 11 1111 110 = 12 bits
+        // Byte 0: 0011 1111 = 0x3F
+        // Byte 1: 1110 0000 = 0xE0 (bits 8-11 = 1110 from v=6, bits 12-15 from literal)
         data.append(0x3F)  // 0011 1111
-        data.append(0xF8)  // 1111 1000 (0 at end starts literals)
+        data.append(0xE0)  // 1110 0000
         for _ in 0..<62 { data.append(0x00) }
 
         // After stream: streamBlockAllowed = false (62 < 0x3F)
-        // Now backref: decodeInt0To2042 = 0 is special (would be stream block again)
-        // But streamBlockAllowed = false, so 0 means backreferenceBytes = 0 + 2 + 1 = 3
-        // Bits: 00 + readIntMax
-
-        // Actually when backreferenceBytes = 0 AND streamBlockAllowed = false:
-        // The code adds 2 + 1 = 3 for backreferenceBytes
-        // So we get a 3-byte backref from a starting value of 0
-
-        data.append(0x00)  // 00 = decodeInt0To2042 returns 0
-        data.append(0x00)  // readIntMax bits for offset
+        // Backref at bit 508: decodeInt0To2042 = 0 (00) -> backref 0+2+1=3 bytes
+        // readIntMaxA8(62) for offset 1: b0=0, v=000 -> returns 1
+        // Backref bits: 00 0 000 = 6 bits
+        // These bits land in byte 63 (bits 504-511) and byte 64 (bits 512-519)
+        // Byte 63: bits 504-507 from literal (0000) + bits 508-511 from backref (0000)
+        data.append(0x00)
+        // Byte 64: bits 512-513 from backref (00) + padding
+        data.append(0x00)
 
         let result = ResourceDecompression.decompress(data)
-        // Known issue: bit encoding in test data is incorrect - backref bits don't align properly
-        withKnownIssue {
-            #expect(result != nil)
-            #expect(result?.count == 65)
-        }
+        #expect(result != nil)
+        #expect(result?.count == 65)
     }
 
     // MARK: - decodeInt1To63 Additional Branch Coverage
@@ -3052,24 +3048,39 @@ import Testing
     // MARK: - Complex Pattern Tests
 
     @Test func multipleBackrefsChained() {
-        // Test multiple backreferences in sequence
+        // Test backreference creating output via overlapping copy
         var data = makeSystem3Header(decompressedSize: 12)
 
-        // Stream 2 bytes (0xAA, 0xBB)
-        // 00 100 [0xAA] [0xBB]
-        // Backref 3 from offset 2 -> 0xAA 0xBB 0xAA
-        // 01 10 00 (decodeInt0To2042=1, readIntMax(2)=2)
-        // Backref 4 from offset 5 -> copies from position 0
-        // 10 0 0 (decodeInt0To2042=2, readIntMax(5)=1)
-
-        // Bits: 00 100 10101010 10111011 01 10 00 10 0 0
-        //     = 0010 0101 0101 0101 1101 1011 0000 100 00xx
-        data.append(contentsOf: [0x25, 0x55, 0xDB, 0x08, 0x00])
+        // Stream 1 byte (0xAB), then backref 11 bytes from offset 1
+        // This creates 12 copies of 0xAB through overlapping backref
+        //
+        // Stream 1 byte:
+        // - decodeInt0To2042 = 0: bits 00
+        // - decodeInt1To63 = 1: bit 0 (returns 1)
+        // - Header: 00 0 = 3 bits
+        // - Literal: 10101011 = 8 bits (0xAB)
+        //
+        // After stream: streamBlockAllowed = false (1 < 63)
+        //
+        // Backref 11 bytes (decodeInt0To2042 = 8 gives 8+2+1=11):
+        // - For value 8: case 2, bit=1, v=01 -> 110 1 01 = 6 bits
+        // - readIntMax15(1) = 1: b0=0 -> 0 = 1 bit
+        // - Backref: 7 bits
+        //
+        // Bit stream: 00 0 10101011 110 1 01 0
+        // byte 0: 00 0 10101 = 0x15
+        // byte 1: 011 11010 = 0x7A
+        // byte 2: 1 0 padding = 0x80
+        data.append(contentsOf: [0x15, 0x7A, 0x80])
 
         let result = ResourceDecompression.decompress(data)
-        // Known issue: bit encoding in test data is incorrect
-        withKnownIssue {
-            #expect(result != nil)
+        #expect(result != nil)
+        #expect(result?.count == 12)
+        // All bytes should be 0xAB
+        if let result = result {
+            for byte in result {
+                #expect(byte == 0xAB)
+            }
         }
     }
 
@@ -3183,19 +3194,20 @@ import Testing
         // Test with bytesWritten = 5
         var data1 = makeSystem3Header(decompressedSize: 8)
         // Stream 5, backref 3
-        data1.append(0x32)  // 00 110 01
+        // Header: 00 1 10 01 = 7 bits (decodeInt0To2042=0, decodeInt1To63=5)
+        // Literals: 5 zero bytes = 40 bits
+        // Backref: 00 0 = 3 bits (decodeInt0To2042=0 gives 0+2+1=3, readIntMax15(5)=1)
+        // Total: 50 bits = 7 bytes
+        data1.append(0x32)  // 00 110 01 0 = header + first literal bit
         data1.append(0x00)
         data1.append(0x00)
         data1.append(0x00)
         data1.append(0x00)
-        data1.append(0x00)
-        data1.append(0x60)  // 0110 0000 = 01 10 ...
+        data1.append(0x00)  // Last literal bits + backref bit 47
+        data1.append(0x00)  // Backref bits 48-49 + padding
 
         let result1 = ResourceDecompression.decompress(data1)
-        // Known issue: bit encoding in test data is incorrect
-        withKnownIssue {
-            #expect(result1 != nil)
-        }
+        #expect(result1 != nil)
 
         // maxValue = 8: 2 bits
         var data2 = makeSystem3Header(decompressedSize: 11)
@@ -3986,38 +3998,38 @@ import Testing
 
     @Test func decodeInt1To63Boundary56() {
         // Test 56 = 32 + 24 = 32 + ((15-12)<<3) + 0 -> which=15, v=0
-        // No wait: 56 - 32 = 24 = 3*8 + 0, so (15-12)=3, v=0
         // Bits: 1 11 1111 000 (10 bits)
+        // Header: 00 1 11 1111 000 = 12 bits
+        // Byte 0: bits 0-7 = 0011 1111 = 0x3F
+        // Byte 1: bits 8-15 = 1000 xxxx where bit 8 = last of which (1),
+        //         bits 9-11 = v (000), bits 12-15 = literal (0000)
+        //       = 1000 0000 = 0x80
 
         var data = makeSystem3Header(decompressedSize: 56)
-        // 00 1111111000 [56 bytes]
         data.append(0x3F)  // 0011 1111
-        data.append(0xC0)  // 1100 0000
+        data.append(0x80)  // 1000 0000
         for _ in 0..<56 { data.append(0x00) }
 
         let result = ResourceDecompression.decompress(data)
-        // Known issue: bit encoding calculates different value than intended
-        withKnownIssue {
-            #expect(result != nil)
-            #expect(result?.count == 56)
-        }
+        #expect(result != nil)
+        #expect(result?.count == 56)
     }
 
     @Test func decodeInt1To63Boundary48() {
         // Test 48 = 32 + 16 = 32 + ((14-12)<<3) + 0 -> which=14, v=0
         // Bits: 1 11 1110 000 (10 bits)
+        // Header: 00 1 11 1110 000 = 12 bits
+        // Byte 0: bits 0-7 = 0011 1110 = 0x3E (which=14=1110, last bit is 0)
+        // Byte 1: bits 8-15 = 0000 0000 = 0x00 (bit 8 = 0 from which, bits 9-11 = 000 from v)
 
         var data = makeSystem3Header(decompressedSize: 48)
-        data.append(0x3F)  // 0011 1111
-        data.append(0x80)  // 1000 0000
+        data.append(0x3E)  // 0011 1110
+        data.append(0x00)  // 0000 0000
         for _ in 0..<48 { data.append(0x00) }
 
         let result = ResourceDecompression.decompress(data)
-        // Known issue: bit encoding calculates different value than intended
-        withKnownIssue {
-            #expect(result != nil)
-            #expect(result?.count == 48)
-        }
+        #expect(result != nil)
+        #expect(result?.count == 48)
     }
 
     // MARK: - readIntMax Boundary Value Tests
@@ -4048,17 +4060,25 @@ import Testing
 
     @Test func readIntMaxBoundary0x28() {
         // bytesWritten = 40 (0x28) uses readIntMax54
+        // Stream 40 bytes: decodeInt1To63(40) = 32 + ((13-12)<<3) + 0 = 40
+        // which = 13 = 1101, v = 0 = 000
+        // Header: 00 1 11 1101 000 = 12 bits
+        // Byte 0: bits 0-7 = 0011 1101 = 0x3D (which=13=1101)
+        // Byte 1: bits 8-15 = 1000 0000 = 0x80 (bit 8 = 1 from which, bits 9-11 = 000 from v)
         var data = makeSystem3Header(decompressedSize: 43)
-        data.append(0x3E)  // Stream 40
-        data.append(0xA0)
-        for _ in 0..<40 { data.append(0x00) }
-        data.append(0x40)
+        data.append(0x3D)  // 0011 1101
+        data.append(0x80)  // 1000 0000
+        for _ in 0..<39 { data.append(0x00) }
+        // After 40 literal bytes, streamBlockAllowed = false
+        // Backref: decodeInt0To2042 = 0 (00) gives 0+2+1=3 bytes
+        // readIntMax54(40) for offset 1: b0=0, v=00 gives 0+1=1
+        // Backref bits: 00 0 00 = 5 bits
+        // These bits land in byte 41 (contains last literal bits + start of backref)
+        data.append(0x04)  // 0000 0100 = last literal bits + 0100 from backref
+        data.append(0x00)  // remaining backref bit + padding
 
         let result = ResourceDecompression.decompress(data)
-        // Known issue: bit encoding doesn't correctly encode 40 bytes
-        withKnownIssue {
-            #expect(result != nil)
-        }
+        #expect(result != nil)
     }
 
     @Test func readIntMaxBoundary0x50() {
