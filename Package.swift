@@ -134,7 +134,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SMBServerTests",
-            dependencies: ["SMBServer"],
+            dependencies: ["SMBServer", "AFPProtocol"],
             path: "Tests/SMBServerTests"
         ),
         .testTarget(
