@@ -21,7 +21,7 @@ public actor ASPClient {
     private let serverSLS: AppleTalkAddress
     private var serverSSS: AppleTalkAddress?
     private var sessionID: UInt8 = 0
-    private var sequenceNumber: UInt16 = 0
+    private var sequenceCounter = ASPSequenceCounter()
 
     // Command serialization: ASP processes one command at a time
     private var commandInFlight = false
@@ -39,29 +39,28 @@ public actor ASPClient {
 
     func openSession() async throws {
         logger.debug("openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
-        let userBytes = ASPConstants.openSessionUserBytes(wssSocket: sourceSocket, version: ASPConstants.version)
-        logger.trace("openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPConstants.functionOpen), WSS=\(sourceSocket), ver=0x\(String(ASPConstants.version, radix: 16)))")
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.openSessionUserBytes(wssSocket: sourceSocket)
+        logger.trace("openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPPacketBuilder.FunctionCode.openSession.rawValue), WSS=\(sourceSocket), ver=0x\(String(ASPPacketBuilder.version, radix: 16)))")
 
         let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true)
 
-        // Classic Mac returns: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
-        let sss = UInt8((response.userBytes >> 24) & 0xFF)
-        let sessID = UInt8((response.userBytes >> 16) & 0xFF)
-        let error = UInt16(response.userBytes & 0xFFFF)
+        // Use ASPResponseParser for response parsing (no code duplication)
+        let parsed = ASPResponseParser.parseOpenSessionResponse(response.userBytes)
 
         logger.trace("openSession RESPONSE raw userBytes: 0x\(String(format: "%08X", response.userBytes))")
-        logger.trace("  Parsed: SSS=\(sss) (0x\(String(format: "%02X", sss))), sessionID=\(sessID) (0x\(String(format: "%02X", sessID))), error=\(error)")
+        logger.trace("  Parsed: SSS=\(parsed.sss) (0x\(String(format: "%02X", parsed.sss))), sessionID=\(parsed.sessionID) (0x\(String(format: "%02X", parsed.sessionID))), error=\(parsed.error)")
 
-        if error != 0 {
-            throw AFPError.protocolError("ASP OpenSess failed: \(error)")
+        if !parsed.isSuccess {
+            throw AFPError.protocolError("ASP OpenSess failed: \(parsed.error)")
         }
 
-        sessionID = sessID
-        serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: sss)
-        sequenceNumber = 0
+        sessionID = parsed.sessionID
+        serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
+        sequenceCounter.reset()
 
         // Tell dispatcher our session ID so background handlers filter correctly
-        await dispatcher.setSessionID(sessID)
+        await dispatcher.setSessionID(parsed.sessionID)
 
         // Start tickle timer to keep session alive
         startTickleTimer()
@@ -70,7 +69,8 @@ public actor ASPClient {
     }
 
     func sendTickle() async throws {
-        let userBytes = ASPConstants.tickleUserBytes(sessionID: sessionID)
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.tickleUserBytes(sessionID: sessionID)
         logger.trace("sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
         // Tickle is ALO (at-least-once), not XO - use exactlyOnce: false
         // Don't wait for response - just send
@@ -106,12 +106,14 @@ public actor ASPClient {
         tickleTask = nil
 
         guard let serverSSS else { return }
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionClose, sessionID: sessionID, sequence: nextSequence())
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: sequenceCounter.next())
         _ = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
     }
 
     public func getStatus() async throws -> Data {
-        let userBytes = ASPConstants.getStatusUserBytes()
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.getStatusUserBytes()
         let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
         return response.payload
     }
@@ -125,11 +127,12 @@ public actor ASPClient {
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
 
-        let seq = nextSequence()
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
+        let seq = sequenceCounter.next()
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: seq)
         let afpCmdCode = commandBlock.first ?? 0
         logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(String(format: "%02X", afpCmdCode))")
-        logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPConstants.functionCommand), sess=\(sessionID), seq=\(seq))")
+        logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPPacketBuilder.FunctionCode.command.rawValue), sess=\(sessionID), seq=\(seq))")
         logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.hexString(maxBytes: 20))")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
@@ -149,8 +152,9 @@ public actor ASPClient {
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
 
-        let seq = nextSequence()
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: seq)
+        let seq = sequenceCounter.next()
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: seq)
 
         // Concatenate command and data like DSI does
         var inlinePayload = Data()
@@ -178,8 +182,9 @@ public actor ASPClient {
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
 
-        let sequence = nextSequence()
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionCommand, sessionID: sessionID, sequence: sequence)
+        let sequence = sequenceCounter.next()
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendCommandWithWriteData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
         logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
@@ -221,8 +226,9 @@ public actor ASPClient {
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
 
-        let sequence = nextSequence()
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
+        let sequence = sequenceCounter.next()
+        // Use ASPPacketBuilder for user bytes construction (no code duplication)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendWriteNoCBSize: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
         logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
@@ -261,9 +267,10 @@ public actor ASPClient {
         await acquireCommandSlot()
         defer { releaseCommandSlot() }
 
-        let sequence = nextSequence()
-        let userBytes = ASPConstants.commandUserBytes(function: ASPConstants.functionWrite, sessionID: sessionID, sequence: sequence)
-        let requestPayload = buildWritePayload(commandBlock: commandBlock)
+        let sequence = sequenceCounter.next()
+        // Use ASPPacketBuilder for user bytes and payload construction (no code duplication)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
+        let requestPayload = ASPPacketBuilder.writePayload(commandBlock: commandBlock)
 
         // Log the exact bytes we're sending
         logger.debug("sendWrite: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
@@ -292,18 +299,6 @@ public actor ASPClient {
         )
     }
 
-    private func nextSequence() -> UInt16 {
-        // Return current value, then increment for next call
-        // Mac OS 9 sends seq=0 for the first command, so we must start at 0
-        let current = sequenceNumber
-        sequenceNumber &+= 1
-        // After wrap, skip 0 since 0 should only be used for the first command
-        if sequenceNumber == 0 {
-            sequenceNumber = 1
-        }
-        return current
-    }
-
     // MARK: - Command Serialization
 
     /// Wait for exclusive access to send a command.
@@ -328,43 +323,9 @@ public actor ASPClient {
     }
 }
 
-enum ASPConstants {
-    static let functionClose: UInt8 = 1
-    static let functionCommand: UInt8 = 2
-    static let functionGetStatus: UInt8 = 3
-    static let functionOpen: UInt8 = 4
-    static let functionTickle: UInt8 = 5
-    static let functionWrite: UInt8 = 6
-    static let functionWriteContinue: UInt8 = 7
-    static let version: UInt16 = 0x0100
-
-    static func openSessionUserBytes(wssSocket: UInt8, version: UInt16) -> UInt32 {
-        UInt32(functionOpen) << 24 | UInt32(wssSocket) << 16 | UInt32(version)
-    }
-
-    static func commandUserBytes(function: UInt8, sessionID: UInt8, sequence: UInt16) -> UInt32 {
-        UInt32(function) << 24 | UInt32(sessionID) << 16 | UInt32(sequence)
-    }
-
-    static func getStatusUserBytes() -> UInt32 {
-        UInt32(functionGetStatus) << 24
-    }
-
-    static func tickleUserBytes(sessionID: UInt8) -> UInt32 {
-        // Tickle format: function (1) + sessionID (1) + unused (2)
-        UInt32(functionTickle) << 24 | UInt32(sessionID) << 16
-    }
-}
+// MARK: - Write Flow Handling
 
 private extension ASPClient {
-    func buildWritePayload(commandBlock: Data) -> Data {
-        var payload = Data()
-        payload.append(UInt8((commandBlock.count >> 8) & 0xFF))
-        payload.append(UInt8(commandBlock.count & 0xFF))
-        payload.append(commandBlock)
-        return payload
-    }
-
     func handleWriteFlow(
         transactionID: UInt16,
         writeData: Data,
