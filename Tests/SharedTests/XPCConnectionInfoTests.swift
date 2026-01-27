@@ -7,6 +7,7 @@ import Testing
 import Foundation
 @testable import Shared
 
+#if os(macOS)
 @Suite(.serialized) struct XPCConnectionInfoTests {
 
     // MARK: - Initialization Tests
@@ -293,3 +294,4 @@ import Foundation
         #expect(decoded?.connectedAt == date)
     }
 }
+#endif

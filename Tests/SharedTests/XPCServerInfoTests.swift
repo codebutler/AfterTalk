@@ -7,6 +7,7 @@ import Testing
 import Foundation
 @testable import Shared
 
+#if os(macOS)
 @Suite(.serialized) struct XPCServerInfoTests {
 
     // MARK: - Initialization Tests
@@ -449,3 +450,4 @@ import Foundation
         #expect(displayName.contains("10.1.2.3"))
     }
 }
+#endif

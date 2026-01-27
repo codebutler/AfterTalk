@@ -175,7 +175,7 @@ struct AFPErrorMapperTests {
 
     @Test("Result code enum values")
     func resultCodeEnumValues() {
-        #expect(AFPResultCode.noErr.rawValue == 0)
+        #expect(AFPResultCode.noError.rawValue == 0)
         #expect(AFPResultCode.accessDenied.rawValue == -5000)
         #expect(AFPResultCode.objectNotFound.rawValue == -5018)
         #expect(AFPResultCode.userNotAuth.rawValue == -5023)

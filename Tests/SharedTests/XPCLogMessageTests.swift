@@ -7,6 +7,7 @@ import Testing
 import Foundation
 @testable import Shared
 
+#if os(macOS)
 @Suite(.serialized) struct XPCLogMessageTests {
 
     // MARK: - Initialization Tests
@@ -269,3 +270,4 @@ import Foundation
         #expect(message1.timestamp < message2.timestamp)
     }
 }
+#endif

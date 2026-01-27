@@ -84,7 +84,11 @@ public enum KittyGraphics {
 
         // Set raw mode for reading response
         var newTermios = oldTermios
+        #if os(Linux)
+        newTermios.c_lflag &= ~UInt32(ICANON | ECHO)
+        #else
         newTermios.c_lflag &= ~UInt(ICANON | ECHO)
+        #endif
         newTermios.c_cc.4 = 0   // VMIN - minimum chars to read
         newTermios.c_cc.5 = 1   // VTIME - timeout in 0.1s units
         tcsetattr(STDIN_FILENO, TCSANOW, &newTermios)
