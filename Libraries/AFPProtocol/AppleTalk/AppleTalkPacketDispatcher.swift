@@ -243,10 +243,10 @@ public actor AppleTalkPacketDispatcher {
 
         // Check if this is an ATP response we're waiting for
         if let header = atpHeader,
-           (header.control & ATPConstants.controlMask) == ATPConstants.responseControl {
+           ATPPacketBuilder.functionType(from: header.control) == .response {
             let tid = header.transactionID
             let seq = header.bitmapOrSeq
-            let hasEOM = (header.control & ATPConstants.endOfMessageBit) != 0
+            let hasEOM = ATPPacketBuilder.isEndOfMessage(header.control)
             let payloadSize = header.payload.count
 
             logger.trace("  TResp: TID=0x\(String(format: "%04X", tid)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
@@ -254,7 +254,7 @@ public actor AppleTalkPacketDispatcher {
             // Determine if this is a single-packet or multi-packet response
             // Classic Mac quirk: may not set EOM on single-packet responses
             // If payload < 578 bytes (max ATP data), it's definitely single-packet
-            let isSinglePacket = hasEOM || payloadSize < ATPConstants.maxUserData
+            let isSinglePacket = hasEOM || payloadSize < ATPPacketBuilder.maxUserData
 
             if isSinglePacket && seq == 0 && partialResponses[tid] == nil {
                 // Single-packet response - deliver immediately
@@ -319,20 +319,20 @@ public actor AppleTalkPacketDispatcher {
 
         // Check if this is a WriteContinue request we should capture
         if let header = atpHeader,
-           (header.control & ATPConstants.controlMask) == ATPConstants.requestControl {
-            let function = UInt8(header.userBytes >> 24)
-            let reqSessionID = UInt8((header.userBytes >> 16) & 0xFF)
-            let reqSequence = UInt16(header.userBytes & 0xFFFF)
+           ATPPacketBuilder.functionType(from: header.control) == .request {
+            let function = ASPPacketBuilder.functionCode(from: header.userBytes)
+            let reqSessionID = ASPPacketBuilder.sessionID(from: header.userBytes)
+            let reqSequence = ASPPacketBuilder.sequenceNumber(from: header.userBytes)
 
             // Log WriteContinue matching details
-            if function == ASPConstants.functionWriteContinue {
+            if function == ASPPacketBuilder.FunctionCode.writeContinue.rawValue {
                 logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(header.payload.count >= 2 ? (Int(header.payload[0]) << 8 | Int(header.payload[1])) : 0)")
                 logger.debug("    ctrl=0x\(String(format: "%02X", header.control)) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) userBytes=0x\(String(format: "%08X", header.userBytes))")
                 logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(reqSessionID) ourSess=\(sessionID) reqSeq=\(reqSequence) expectedSeq=\(expectedWriteSequence)")
             }
 
             if writeContinueEnabled,
-               function == ASPConstants.functionWriteContinue,
+               function == ASPPacketBuilder.FunctionCode.writeContinue.rawValue,
                reqSessionID == sessionID,
                reqSequence == expectedWriteSequence {
                 // Queue this WriteContinue request
