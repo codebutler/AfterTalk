@@ -58,12 +58,12 @@ public struct TickleHandler: BackgroundPacketHandler {
 
     public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
         guard let atpHeader = packet.atpHeader,
-              (atpHeader.control & ATPConstants.controlMask) == ATPConstants.requestControl else {
+              ATPPacketBuilder.functionType(from: atpHeader.control) == .request else {
             return .ignored
         }
 
-        let function = UInt8(atpHeader.userBytes >> 24)
-        guard function == ASPConstants.functionTickle else {
+        let function = ASPPacketBuilder.functionCode(from: atpHeader.userBytes)
+        guard function == ASPPacketBuilder.FunctionCode.tickle.rawValue else {
             return .ignored
         }
 
@@ -120,12 +120,12 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
 
     public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
         guard let atpHeader = packet.atpHeader,
-              (atpHeader.control & ATPConstants.controlMask) == ATPConstants.requestControl else {
+              ATPPacketBuilder.functionType(from: atpHeader.control) == .request else {
             return .ignored
         }
 
-        let function = UInt8(atpHeader.userBytes >> 24)
-        guard function == ASPConstants.functionClose else {
+        let function = ASPPacketBuilder.functionCode(from: atpHeader.userBytes)
+        guard function == ASPPacketBuilder.FunctionCode.closeSession.rawValue else {
             return .ignored
         }
 
@@ -167,22 +167,13 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
 
 // MARK: - Helper
 
-/// Build an ATP response packet
+/// Build an ATP response packet using ATPPacketBuilder (no code duplication)
 func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, endOfMessage: Bool) -> Data {
-    var control = ATPConstants.responseControl
-    if endOfMessage {
-        control |= ATPConstants.endOfMessageBit
-    }
-
-    var header = Data(capacity: ATPConstants.headerSize + payload.count)
-    header.append(control)
-    header.append(0) // sequence
-    header.append(UInt8((transactionID >> 8) & 0xFF))
-    header.append(UInt8(transactionID & 0xFF))
-    header.append(UInt8((userBytes >> 24) & 0xFF))
-    header.append(UInt8((userBytes >> 16) & 0xFF))
-    header.append(UInt8((userBytes >> 8) & 0xFF))
-    header.append(UInt8(userBytes & 0xFF))
-    header.append(payload)
-    return header
+    return ATPPacketBuilder.responsePacket(
+        transactionID: transactionID,
+        sequenceNumber: 0,
+        userBytes: userBytes,
+        payload: payload,
+        endOfMessage: endOfMessage
+    )
 }
