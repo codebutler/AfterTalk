@@ -302,6 +302,31 @@ struct ATPRequestValidationTests {
             Issue.record("Expected valid packet")
         }
     }
+
+    @Test("Request with payload too large is invalid")
+    func requestPayloadTooLarge() {
+        // Create payload larger than maxUserData (578 bytes)
+        let largePayload = Data(count: 600)
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: 1,
+            userBytes: 0,
+            payload: largePayload,
+            exactlyOnce: true,
+            bitmap: 0xFF
+        )
+
+        if case .valid(let info) = ATPPacketValidator.validate(packet) {
+            let validation = ATPPacketValidator.validateRequest(info)
+            if case .payloadTooLarge(let size, let max) = validation {
+                #expect(size == 600)
+                #expect(max == ATPPacketBuilder.maxUserData)
+            } else {
+                Issue.record("Expected payloadTooLarge, got \(validation)")
+            }
+        } else {
+            Issue.record("Expected valid packet")
+        }
+    }
 }
 
 @Suite("ATP Transaction ID Matching Tests")

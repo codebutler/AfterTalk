@@ -409,6 +409,7 @@ struct ATPHeaderExtractorTests {
         #expect(ATPHeaderExtractor.bitmapOrSequence(from: datagram) != nil)  // Only needs 2 bytes
         #expect(ATPHeaderExtractor.transactionID(from: datagram) == nil)  // Needs 4 bytes
         #expect(ATPHeaderExtractor.userBytes(from: datagram) == nil)  // Needs 8 bytes
+        #expect(ATPHeaderExtractor.payload(from: datagram) == nil)  // Needs full header (8 bytes)
     }
 
     @Test("isATP correctly identifies ATP packets")
