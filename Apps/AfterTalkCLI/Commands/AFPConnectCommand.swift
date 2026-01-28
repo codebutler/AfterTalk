@@ -8,6 +8,7 @@ import Foundation
 import LineNoise
 import Logging
 import AFPProtocol
+import AFPServer
 import Shared
 import AppleTalkCore
 
@@ -403,11 +404,16 @@ struct AFPCommand: AsyncParsableCommand {
                 logger.info("Starting AFP server '\(name)' on \(interfaceName) (\(network).\(localNode))...")
 
                 do {
-                    let server = try await AFPServerCore(
-                        name: name,
+                    // Create server configuration
+                    let config = AFPServerConfig(
+                        serverName: name,
                         interface: interfaceName,
                         localNode: localNode,
-                        network: network,
+                        network: network
+                    )
+
+                    let server = try await AFPServerCore(
+                        config: config,
                         volumes: volumes
                     )
 
