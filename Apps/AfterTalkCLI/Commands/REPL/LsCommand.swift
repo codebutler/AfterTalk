@@ -5,6 +5,7 @@
 
 import ArgumentParser
 import AFPProtocol
+import Utilities
 
 struct Ls: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "ls", abstract: "List directory contents")

@@ -4,6 +4,7 @@
 // Show file/directory size command
 
 import ArgumentParser
+import Utilities
 
 struct Size: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "size", abstract: "Show file/directory size")
