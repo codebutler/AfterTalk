@@ -43,15 +43,15 @@ public enum AppleDouble {
         guard data.count >= 26 else { return nil }
 
         // Read header
-        let magic = data.readUInt32BE(at: 0)
+        let magic = data.readUInt32(at: 0)
         guard magic == Self.magic else { return nil }
 
-        let version = data.readUInt32BE(at: 4)
+        let version = data.readUInt32(at: 4)
         // Accept both version 1 (0x00010000) and version 2 (0x00020000)
         guard version == 0x00010000 || version == 0x00020000 else { return nil }
 
         // Skip filler (16 bytes) at offset 8
-        let numEntries = data.readUInt16BE(at: 24)
+        let numEntries = data.readUInt16(at: 24)
 
         var finderInfo: Data?
         var resourceFork: Data?
@@ -61,9 +61,9 @@ public enum AppleDouble {
         for _ in 0..<numEntries {
             guard offset + 12 <= data.count else { break }
 
-            let entryID = data.readUInt32BE(at: offset)
-            let entryOffset = Int(data.readUInt32BE(at: offset + 4))
-            let entryLength = Int(data.readUInt32BE(at: offset + 8))
+            let entryID = data.readUInt32(at: offset)
+            let entryOffset = Int(data.readUInt32(at: offset + 4))
+            let entryLength = Int(data.readUInt32(at: offset + 8))
 
             guard entryOffset + entryLength <= data.count else { continue }
 
@@ -149,19 +149,4 @@ public enum AppleDouble {
     }
 }
 
-// MARK: - Data Extensions
-
-private extension Data {
-    func readUInt32BE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
-    }
-
-    func readUInt16BE(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
-    }
-}
+// Note: readUInt32(at:) and readUInt16(at:) are now in DataExtensions.swift

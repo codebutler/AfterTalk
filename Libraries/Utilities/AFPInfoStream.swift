@@ -77,10 +77,10 @@ public struct AFPInfoStream: Sendable {
         }
 
         // Parse fields
-        self.fileID = data.readUInt32BE(at: 8)
-        self.backupTime = data.readUInt32BE(at: 12)
+        self.fileID = data.readUInt32(at: 8)
+        self.backupTime = data.readUInt32(at: 12)
         self.finderInfo = data.subdata(in: 16..<48)
-        self.proDOSInfo = data.readUInt16BE(at: 48)
+        self.proDOSInfo = data.readUInt16(at: 48)
     }
 
     // MARK: - Serialization
@@ -114,19 +114,4 @@ public struct AFPInfoStream: Sendable {
     }
 }
 
-// MARK: - Data Extension Helpers
-
-private extension Data {
-    func readUInt32BE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
-    }
-
-    func readUInt16BE(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
-    }
-}
+// Note: readUInt32(at:) and readUInt16(at:) are now in DataExtensions.swift
