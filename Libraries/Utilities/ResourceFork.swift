@@ -3,6 +3,7 @@
 //
 // Parser for Classic Mac resource fork format
 
+import BinaryParsing
 import Foundation
 
 /// Parser for Classic Mac resource fork format
