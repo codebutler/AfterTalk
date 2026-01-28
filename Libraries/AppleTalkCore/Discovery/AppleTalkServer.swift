@@ -1,19 +1,19 @@
-// AppleTalkDiscovery.swift
-// AfterTalkCLI
+// AppleTalkServer.swift
+// AppleTalkCore
 //
 // Data types for AppleTalk server discovery
 
 import Foundation
 
 /// Represents a discovered AppleTalk AFP server
-struct AppleTalkServer {
-    let object: String
-    let type: String
-    let zone: String
-    let address: String?
-    let tcpAddresses: [String]
+public struct AppleTalkServer: Sendable {
+    public let object: String
+    public let type: String
+    public let zone: String
+    public let address: String?
+    public let tcpAddresses: [String]
 
-    init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = []) {
+    public init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = []) {
         self.object = object
         self.type = type
         self.zone = zone
@@ -21,7 +21,7 @@ struct AppleTalkServer {
         self.tcpAddresses = tcpAddresses
     }
 
-    var displayName: String {
+    public var displayName: String {
         let nbpName = [object, type, zone].joined(separator: ":")
 
         var result = nbpName
@@ -41,10 +41,10 @@ struct AppleTalkServer {
 }
 
 /// Errors from AppleTalk discovery
-enum AppleTalkDiscoveryError: LocalizedError {
+public enum AppleTalkDiscoveryError: LocalizedError, Sendable {
     case notAvailable(String)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .notAvailable(let message):
             return message

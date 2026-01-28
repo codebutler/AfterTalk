@@ -7,6 +7,7 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
+import AFPSession
 import Shared
 import Logging
 

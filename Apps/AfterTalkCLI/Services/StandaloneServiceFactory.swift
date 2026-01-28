@@ -6,6 +6,7 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
+import AFPSession
 import Shared
 
 /// ServiceFactory implementation for standalone (direct network) mode

@@ -9,6 +9,7 @@ import LineNoise
 import Logging
 import AFPProtocol
 import AFPServer
+import AFPSession
 import Shared
 import AppleTalkCore
 
