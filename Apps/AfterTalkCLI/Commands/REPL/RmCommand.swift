@@ -4,6 +4,7 @@
 // Delete file command
 
 import ArgumentParser
+import Shared
 
 struct Rm: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "rm", abstract: "Delete file")

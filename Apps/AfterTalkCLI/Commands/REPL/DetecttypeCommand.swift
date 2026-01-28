@@ -4,6 +4,7 @@
 // Detect file type from remote file content
 
 import ArgumentParser
+import Shared
 
 struct Detecttype: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "detecttype", abstract: "Detect file type from content")
