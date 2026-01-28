@@ -80,6 +80,71 @@ struct ASPPacketBuilderTests {
         #expect(payload[1] == 0x34)  // Size low byte
     }
 
+    // MARK: - Inline Payload Tests
+
+    @Test("Inline payload concatenates command and data")
+    func inlinePayloadConcatenates() {
+        let commandBlock = Data([0x01, 0x02, 0x03])
+        let writeData = Data([0x04, 0x05, 0x06, 0x07])
+        let payload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
+
+        #expect(payload.count == 7)
+        #expect(payload == Data([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]))
+    }
+
+    @Test("Inline payload with empty command")
+    func inlinePayloadEmptyCommand() {
+        let commandBlock = Data()
+        let writeData = Data([0x01, 0x02, 0x03])
+        let payload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
+
+        #expect(payload.count == 3)
+        #expect(payload == writeData)
+    }
+
+    @Test("Inline payload with empty data")
+    func inlinePayloadEmptyData() {
+        let commandBlock = Data([0x01, 0x02, 0x03])
+        let writeData = Data()
+        let payload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
+
+        #expect(payload.count == 3)
+        #expect(payload == commandBlock)
+    }
+
+    @Test("Inline payload with both empty")
+    func inlinePayloadBothEmpty() {
+        let commandBlock = Data()
+        let writeData = Data()
+        let payload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
+
+        #expect(payload.count == 0)
+    }
+
+    @Test("Inline payload preserves exact bytes")
+    func inlinePayloadPreservesBytes() {
+        // AFP FPWrite command (simplified)
+        let commandBlock = Data([0x21, 0x00, 0x01, 0x02])  // FPWrite cmd
+        let writeData = Data(repeating: 0xAA, count: 100)
+        let payload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
+
+        #expect(payload.count == 104)
+        #expect(payload[0] == 0x21)  // FPWrite
+        #expect(payload[4] == 0xAA)  // First data byte
+        #expect(payload[103] == 0xAA)  // Last data byte
+    }
+
+    @Test("Inline payload large data")
+    func inlinePayloadLargeData() {
+        let commandBlock = Data([0x21])  // FPWrite
+        let writeData = Data(repeating: 0xFF, count: 10000)
+        let payload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
+
+        #expect(payload.count == 10001)
+        #expect(payload[0] == 0x21)
+        #expect(payload[1] == 0xFF)
+    }
+
     // MARK: - User Bytes Parsing Tests
 
     @Test("Parse function code from user bytes")

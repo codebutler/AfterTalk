@@ -156,10 +156,8 @@ public actor ASPClient {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: seq)
 
-        // Concatenate command and data like DSI does
-        var inlinePayload = Data()
-        inlinePayload.append(commandBlock)
-        inlinePayload.append(writeData)
+        // Use ASPPacketBuilder for inline payload construction (no code duplication)
+        let inlinePayload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
 
         logger.debug("sendCommandWithInlineData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
         logger.debug("  payload (\(inlinePayload.count) bytes): \(inlinePayload.hexString(maxBytes: 40))")
@@ -339,20 +337,28 @@ private extension ASPClient {
             func currentOffset() -> Int { offset }
         }
         let state = WriteState()
+        let dataSize = writeData.count
 
         // Use TaskGroup to concurrently handle WriteContinue requests and wait for final response
         return try await withThrowingTaskGroup(of: ASPWriteResponse?.self) { group in
             // Task 1: Handle WriteContinue requests from the stream
             group.addTask {
                 for await request in writeContinueStream {
-                    let currentOffset = await state.currentOffset()
-                    let available = request.bufferSize
-                    let end = min(writeData.count, currentOffset + available)
-                    let chunk = writeData.subdata(in: currentOffset..<end)
-                    await state.advance(by: chunk.count)
+                    // Use ASPWriteChunkCalculator for pure chunk calculation (no code duplication)
+                    guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
+                        dataSize: dataSize,
+                        currentOffset: await state.currentOffset(),
+                        requestedBufferSize: request.bufferSize
+                    ) else {
+                        // No more data to send
+                        continue
+                    }
+
+                    let chunk = writeData.subdata(in: chunkResult.range)
+                    await state.advance(by: chunkResult.chunkSize)
                     let newOffset = await state.currentOffset()
 
-                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunk.count) bytes (offset now \(newOffset))")
+                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
 
                     // Standard TResp with EOM for single-packet response
                     try await self.atpClient.sendResponse(
