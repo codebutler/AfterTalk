@@ -63,7 +63,7 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 
 ## New XPC Protocols
 
-### AfterTalkDSIProtocol
+### AfterTalkDSIProtocol (I/O - TCP)
 
 ```swift
 @objc public protocol AfterTalkDSIProtocol {
@@ -91,6 +91,117 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 - **1 XPC connection = 1 DDP socket**
 - Helper handles: EtherTalk/BPF, AARP, raw packet I/O
 - Client handles: ATP, ASP, NBP, AFP
+
+### AfterTalkMonitorProtocol (GUI App)
+
+```swift
+@objc public protocol AfterTalkMonitorProtocol {
+    /// Subscribe to log messages. Returns existing log history.
+    func subscribeLogs(reply: @escaping ([XPCLogMessage]?, Error?) -> Void)
+    func unsubscribeLogs(reply: @escaping (Error?) -> Void)
+
+    /// Get active connection info for display
+    func getConnections(reply: @escaping ([XPCConnectionInfo]?, Error?) -> Void)
+}
+
+@objc public protocol AfterTalkMonitorClientProtocol {
+    /// Called when new log message arrives
+    @objc optional func didReceiveLog(_ message: XPCLogMessage)
+
+    /// Called when connection list changes
+    @objc optional func didUpdateConnections(_ connections: [XPCConnectionInfo])
+}
+```
+
+- Separate from I/O protocols
+- GUI app subscribes to logs and connection updates
+- Helper broadcasts to all subscribed monitor clients
+
+### Async XPC Wrapper
+
+Custom wrapper for async/await support (no third-party dependencies):
+
+```swift
+/// Wraps NSXPCConnection with async/await and proper error handling
+public actor XPCConnection<Protocol> {
+    private let connection: NSXPCConnection
+    private var continuations: [UUID: CheckedContinuation<Any, Error>] = [:]
+
+    public init(serviceName: String, interface: NSXPCInterface) {
+        connection = NSXPCConnection(machServiceName: serviceName)
+        connection.remoteObjectInterface = interface
+
+        connection.invalidationHandler = { [weak self] in
+            self?.failAllContinuations(XPCError.connectionInvalidated)
+        }
+        connection.interruptionHandler = { [weak self] in
+            self?.failAllContinuations(XPCError.connectionInterrupted)
+        }
+
+        connection.resume()
+    }
+
+    /// Get proxy and call method with async/await
+    public func call<T>(_ block: @escaping (Protocol, @escaping (T?, Error?) -> Void) -> Void) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                continuation.resume(throwing: error)
+            } as! Protocol
+
+            block(proxy) { result, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let result {
+                    continuation.resume(returning: result)
+                } else {
+                    continuation.resume(throwing: XPCError.unexpectedNil)
+                }
+            }
+        }
+    }
+
+    /// Call method that returns only error (no result)
+    public func callVoid(_ block: @escaping (Protocol, @escaping (Error?) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            let proxy = connection.remoteObjectProxyWithErrorHandler { error in
+                continuation.resume(throwing: error)
+            } as! Protocol
+
+            block(proxy) { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+}
+
+public enum XPCError: Error {
+    case connectionInvalidated
+    case connectionInterrupted
+    case unexpectedNil
+}
+```
+
+Usage:
+
+```swift
+let conn = XPCConnection<AfterTalkDSIProtocol>(
+    serviceName: "com.codebutler.aftertalk.helper",
+    interface: AfterTalkXPC.dsiInterface()
+)
+
+// Async call
+try await conn.callVoid { proxy, reply in
+    proxy.dsiConnect(host: "192.168.1.50", port: 548, reply: reply)
+}
+
+let response = try await conn.call { proxy, reply in
+    proxy.dsiRequest(frame, reply: reply)
+}
+```
 
 ---
 
@@ -311,7 +422,9 @@ Once everything works:
 Libraries/Shared/XPC/
 ├── AfterTalkDSIProtocol.swift      # New DSI protocol
 ├── AfterTalkDDPProtocol.swift      # New DDP protocol
-└── DDPTypes.swift                   # DDPAddress, DDPBindResult, DDPPacket
+├── AfterTalkMonitorProtocol.swift  # Monitor protocol (GUI app)
+├── DDPTypes.swift                   # DDPAddress, DDPBindResult, DDPPacket
+└── XPCConnection.swift              # Async/await wrapper (no dependencies)
 
 Libraries/AFPProtocol/Transport/
 └── XPCDSITransport.swift           # Client-side DSI over XPC
@@ -321,7 +434,8 @@ Libraries/AppleTalk/Transport/
 
 Apps/AfterTalkHelper/
 ├── DSIHandler.swift                # Helper DSI implementation
-└── DDPHandler.swift                # Helper DDP implementation
+├── DDPHandler.swift                # Helper DDP implementation
+└── MonitorHandler.swift            # Helper monitor implementation
 ```
 
 ### Modified Files
@@ -384,12 +498,11 @@ Apps/AfterTalkHelper/ConnectionHandler.swift
 
 ---
 
-## Open Questions
+## Design Decisions
 
-1. **Async XPC**: Use SwiftyXPC for native async/await, or manual continuation wrapping?
-2. **Error types**: Define custom error types for XPC layer, or pass through underlying errors?
-3. **Logging**: How does client-side protocol logging work? Separate XPC call, or just local?
-4. **GUI monitoring**: The old protocol had `AfterTalkMonitorProtocol` for the GUI app. Do we still need connection tracking / log streaming?
+1. **Async XPC**: Implement custom async wrapper using `withCheckedThrowingContinuation`. No third-party dependencies.
+2. **Error types**: Define custom error types for XPC layer, pass through underlying errors where appropriate.
+3. **GUI monitoring**: Keep `AfterTalkMonitorProtocol` as a separate XPC protocol for log streaming and connection tracking.
 
 ---
 
