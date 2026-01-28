@@ -97,9 +97,88 @@ public enum NBPBuilder {
 
         return data
     }
+
+    /// Build an NBP lookup reply packet with the given tuples
+    public static func lookupReplyPacket(id: UInt8, tuples: [NBPTuple]) -> Data {
+        var data = Data()
+        // Function (high nibble) = 3 (LkUp-Reply), count (low nibble) = tuple count
+        let count = UInt8(min(tuples.count, 15))
+        data.append((NBPConstants.lookupReply << 4) | count)
+        data.append(id)
+
+        for (index, tuple) in tuples.prefix(15).enumerated() {
+            // Tuple address
+            data.append(UInt8((tuple.network >> 8) & 0xFF))
+            data.append(UInt8(tuple.network & 0xFF))
+            data.append(tuple.node)
+            data.append(tuple.socket)
+            data.append(UInt8(index)) // enumerator
+
+            // Name strings (Pascal-style: length byte followed by characters)
+            let objectBytes = Array(tuple.object.utf8)
+            data.append(UInt8(objectBytes.count))
+            data.append(contentsOf: objectBytes)
+
+            let typeBytes = Array(tuple.type.utf8)
+            data.append(UInt8(typeBytes.count))
+            data.append(contentsOf: typeBytes)
+
+            let zoneBytes = Array(tuple.zone.utf8)
+            data.append(UInt8(zoneBytes.count))
+            data.append(contentsOf: zoneBytes)
+        }
+
+        return data
+    }
 }
 
 public enum NBPParser {
+    /// Parse an NBP lookup request packet
+    /// Returns the NBP ID and the requested tuple (with wildcards like "=" for object)
+    public static func parseLookupRequest(_ data: Data) -> (id: UInt8, tuple: NBPTuple)? {
+        guard data.count >= 2 else { return nil }
+        let function = data[0] >> 4
+        let count = Int(data[0] & 0x0F)
+
+        // Only process lookup requests (function = 2)
+        guard function == NBPConstants.lookup, count >= 1 else { return nil }
+
+        let id = data[1]
+        var offset = 2
+
+        // Parse the first tuple
+        guard offset + 5 <= data.count else { return nil }
+
+        let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+        let node = data[offset + 2]
+        let socket = data[offset + 3]
+        offset += 5 // Skip enumerator too
+
+        // Parse name strings
+        guard offset < data.count else { return nil }
+        let objectLen = Int(data[offset])
+        offset += 1
+        guard offset + objectLen <= data.count else { return nil }
+        let object = String(decoding: data[offset..<(offset + objectLen)], as: UTF8.self)
+        offset += objectLen
+
+        guard offset < data.count else { return nil }
+        let typeLen = Int(data[offset])
+        offset += 1
+        guard offset + typeLen <= data.count else { return nil }
+        let type = String(decoding: data[offset..<(offset + typeLen)], as: UTF8.self)
+        offset += typeLen
+
+        guard offset < data.count else { return nil }
+        let zoneLen = Int(data[offset])
+        offset += 1
+        guard offset + zoneLen <= data.count else { return nil }
+        let zone = String(decoding: data[offset..<(offset + zoneLen)], as: UTF8.self)
+
+        let tuple = NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone)
+        return (id: id, tuple: tuple)
+    }
+
     public static func parseLookupReply(_ data: Data) -> [NBPTuple] {
         guard data.count >= 2 else { return [] }
         let function = data[0] >> 4

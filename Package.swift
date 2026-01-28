@@ -14,6 +14,21 @@ let package = Package(
             name: "AFPProtocol",
             targets: ["AFPProtocol"]
         ),
+        // AFP Server Library - AFP file server implementation
+        .library(
+            name: "AFPServer",
+            targets: ["AFPServer"]
+        ),
+        // AFP Session Library - High-level session management
+        .library(
+            name: "AFPSession",
+            targets: ["AFPSession"]
+        ),
+        // AppleTalk Core - Transport layer and discovery
+        .library(
+            name: "AppleTalkCore",
+            targets: ["AppleTalkCore"]
+        ),
         // AFP CLI client
         .executable(
             name: "aft",
@@ -104,11 +119,40 @@ let package = Package(
             path: "Libraries/SMBServer"
         ),
 
+        // AFP Server library - AFP file server implementation
+        .target(
+            name: "AFPServer",
+            dependencies: [
+                "AFPProtocol",
+                "AppleTalkCore",
+                "Utilities",
+                "Shared",
+                .product(name: "BinaryParsing", package: "swift-binary-parsing"),
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Libraries/AFPServer"
+        ),
+
+        // AFP Session library - High-level session management for client apps
+        .target(
+            name: "AFPSession",
+            dependencies: [
+                "AFPProtocol",
+                "AppleTalkCore",
+                "Utilities",
+                "Shared",
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Libraries/AFPSession"
+        ),
+
         // CLI client
         .executableTarget(
             name: "AfterTalkCLI",
             dependencies: [
                 "AFPProtocol",
+                "AFPServer",
+                "AFPSession",
                 "AppleTalkCore",
                 "WebDAVServer",
                 "SMBServer",
@@ -151,6 +195,16 @@ let package = Package(
             name: "AFPProtocolTests",
             dependencies: ["AFPProtocol"],
             path: "Tests/AFPProtocolTests"
+        ),
+        .testTarget(
+            name: "AFPServerTests",
+            dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore"],
+            path: "Tests/AFPServerTests"
+        ),
+        .testTarget(
+            name: "AFPSessionTests",
+            dependencies: ["AFPSession", "AFPProtocol", "AppleTalkCore"],
+            path: "Tests/AFPSessionTests"
         ),
     ]
 )

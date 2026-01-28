@@ -88,13 +88,14 @@ struct RandNumAuthTests {
     func differentPasswordsDifferentOutputs() throws {
         let challenge = Data([0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0])
 
+        // Use passwords that differ within first 8 characters (DES key truncation)
         let result1 = try RandNumAuth.encryptChallenge(
             challenge: challenge,
-            password: "password1"
+            password: "testpass"
         )
         let result2 = try RandNumAuth.encryptChallenge(
             challenge: challenge,
-            password: "password2"
+            password: "diffpass"
         )
 
         #expect(result1 != result2)
