@@ -101,18 +101,19 @@ final class CLIState: @unchecked Sendable {
             throw CLIError.noVolumeOpen
         }
 
-        // Handle root
-        if path.string == "/" || path.isEmpty {
-            _currentDirectoryID = 2
-            pathComponents = []
-            return
+        // Handle absolute paths (starting with "/") - navigate from root
+        // For relative paths (including "." which normalizes to empty), resolve against current
+        let resolved: AFPPath
+        if path.isAbsolute {
+            // Absolute path: use components directly from root
+            resolved = path
+        } else {
+            // Relative path: resolve against current location
+            // AFPPath normalizes "." and collapses "a/.." internally,
+            // resolved() handles leading ".." against our current path
+            let currentPath = AFPPath(components: pathComponents)
+            resolved = path.resolved(against: currentPath)
         }
-
-        // Resolve the path against current location
-        // AFPPath normalizes "." and collapses "a/.." internally,
-        // resolved() handles leading ".." against our current path
-        let currentPath = AFPPath(components: pathComponents)
-        let resolved = path.resolved(against: currentPath)
 
         // Navigate from root to build the directory ID
         var dirID: UInt32 = 2
