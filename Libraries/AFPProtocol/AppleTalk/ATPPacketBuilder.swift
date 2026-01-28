@@ -202,7 +202,7 @@ extension ATPPacketBuilder {
 }
 
 /// ATP function types
-public enum ATPFunctionType {
+public enum ATPFunctionType: Sendable {
     case request    // TReq
     case response   // TResp
     case release    // TRel

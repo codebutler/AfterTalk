@@ -156,7 +156,7 @@ public actor AppleTalkPacketDispatcher {
     public func writeContinueStream(sequence: UInt16) -> AsyncStream<WriteContinueRequest> {
         writeContinueEnabled = true
         expectedWriteSequence = sequence
-        let key = makeWriteKey(sessionID: sessionID, sequence: sequence)
+        let key = WriteKeyGenerator.makeKey(sessionID: sessionID, sequence: sequence)
 
         return AsyncStream { continuation in
             self.writeContinueContinuations[key] = continuation
@@ -169,7 +169,7 @@ public actor AppleTalkPacketDispatcher {
     /// Clean up WriteContinue stream when done
     public func endWriteCapture(sequence: UInt16) {
         writeContinueEnabled = false
-        let key = makeWriteKey(sessionID: sessionID, sequence: sequence)
+        let key = WriteKeyGenerator.makeKey(sessionID: sessionID, sequence: sequence)
         if let continuation = writeContinueContinuations.removeValue(forKey: key) {
             continuation.finish()
         }
@@ -177,10 +177,6 @@ public actor AppleTalkPacketDispatcher {
 
     private func cleanupWriteContinuation(key: UInt32) {
         writeContinueContinuations.removeValue(forKey: key)
-    }
-
-    private func makeWriteKey(sessionID: UInt8, sequence: UInt16) -> UInt32 {
-        UInt32(sessionID) << 16 | UInt32(sequence)
     }
 
     // MARK: - Private
@@ -218,7 +214,7 @@ public actor AppleTalkPacketDispatcher {
 
     private func dispatch(_ datagram: AppleTalkDatagram) async {
         // Filter out self-echoed packets (common in broadcast UDP tunnel mode)
-        if localNode != 0 && datagram.sourceNode == localNode {
+        if AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: localNode) {
             return
         }
 
@@ -242,20 +238,29 @@ public actor AppleTalkPacketDispatcher {
         }
 
         // Check if this is an ATP response we're waiting for
-        if let header = atpHeader,
-           ATPPacketBuilder.functionType(from: header.control) == .response {
+        if let header = atpHeader {
             let tid = header.transactionID
             let seq = header.bitmapOrSeq
             let hasEOM = ATPPacketBuilder.isEndOfMessage(header.control)
             let payloadSize = header.payload.count
 
+            // Use ATPResponseRouter for response classification
+            let responseType = ATPResponseRouter.classifyResponse(
+                control: header.control,
+                sequenceNumber: seq,
+                payloadSize: payloadSize,
+                hasAssemblerInProgress: responseAssemblers[tid] != nil
+            )
+
+            // Skip non-response packets (requests, releases)
+            guard responseType != .notResponse else {
+                // Fall through to WriteContinue handling or unhandled packet logging
+                return handleNonResponse(header: header, datagram: datagram)
+            }
+
             logger.trace("  TResp: TID=0x\(String(format: "%04X", tid)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
 
-            // Use ATPResponseAssembler for single-packet detection (no code duplication)
-            // Classic Mac quirk: may not set EOM on single-packet responses
-            let isSinglePacket = ATPResponseAssembler.isSinglePacketResponse(isEOM: hasEOM, payloadSize: payloadSize)
-
-            if isSinglePacket && seq == 0 && responseAssemblers[tid] == nil {
+            if responseType == .singlePacket {
                 // Single-packet response - deliver immediately
                 if let continuation = responseWaiters.removeValue(forKey: tid) {
                     cancelTimeout(for: tid)
@@ -266,7 +271,7 @@ public actor AppleTalkPacketDispatcher {
                 } else {
                     // Cache for early delivery
                     logger.trace("  -> TID not in waiters, caching response")
-                    if earlyResponses.count > 64 {
+                    if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
                         earlyResponses.removeAll()
                     }
                     earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload)
@@ -294,7 +299,7 @@ public actor AppleTalkPacketDispatcher {
                     return
                 } else {
                     // Cache assembled response
-                    if earlyResponses.count > 64 {
+                    if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
                         earlyResponses.removeAll()
                     }
                     earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload)
@@ -305,12 +310,14 @@ public actor AppleTalkPacketDispatcher {
             }
             return
         }
+    }
 
+    /// Handle non-response ATP packets (requests and releases)
+    /// This includes WriteContinue handling and unhandled packet logging
+    private func handleNonResponse(header: ATPHeader, datagram: AppleTalkDatagram) {
         // Check if this is a WriteContinue request we should capture
         // Use WriteContinuePacketMatcher for parsing (no code duplication)
-        if let header = atpHeader,
-           ATPPacketBuilder.functionType(from: header.control) == .request {
-
+        if ATPPacketBuilder.functionType(from: header.control) == .request {
             // Log WriteContinue matching details
             if let parsed = WriteContinuePacketMatcher.parseRequest(userBytes: header.userBytes, payload: header.payload) {
                 logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(parsed.bufferSize)")
@@ -335,7 +342,7 @@ public actor AppleTalkPacketDispatcher {
                     )
 
                     // Yield to the continuation immediately (event-driven, no queue)
-                    let key = makeWriteKey(sessionID: sessionID, sequence: parsed.sequence)
+                    let key = WriteKeyGenerator.makeKey(sessionID: sessionID, sequence: parsed.sequence)
                     if let continuation = writeContinueContinuations[key] {
                         continuation.yield(request)
                         logger.trace("  -> Yielded WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(parsed.bufferSize)")
@@ -348,13 +355,9 @@ public actor AppleTalkPacketDispatcher {
         }
 
         // Log unhandled packets
-        if datagram.protocolType == ATPConstants.protocolType {
-            if let header = atpHeader {
-                let function = UInt8(header.userBytes >> 24)
-                let aspFuncName = DDPHelper.aspFunctionName(function)
-                logger.trace("  ASP: func=\(function)(\(aspFuncName)) - not handled")
-            }
-        }
+        let function = UInt8(header.userBytes >> 24)
+        let aspFuncName = DDPHelper.aspFunctionName(function)
+        logger.trace("  ASP: func=\(function)(\(aspFuncName)) - not handled")
     }
 
     private func parseATPHeader(_ datagram: AppleTalkDatagram) -> ATPHeader? {

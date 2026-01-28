@@ -27,13 +27,9 @@ actor ATPClient {
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        timeoutSeconds: Double = 10.0  // Kept for API compatibility, internally uses retry logic
+        timeoutSeconds: Double = 10.0,  // Kept for API compatibility, internally uses retry policy
+        retryPolicy: ATPRetryPolicy = .default
     ) async throws -> ATPResponse {
-        // Retry with shorter timeouts instead of single long timeout
-        // Use 1s base timeout - Classic Mac should respond quickly to single requests
-        let maxRetries = 3
-        let baseTimeout: Double = 1.0
-
         // Use single transaction ID for all retries (XO semantics ensure idempotency)
         let transactionID = tidGenerator.next()
         let packet = ATPPacketBuilder.requestPacket(
@@ -44,8 +40,13 @@ actor ATPClient {
         )
         let ctrl = packet[0]
 
-        for attempt in 0..<maxRetries {
-            logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(attempt > 0 ? " (retry \(attempt))" : "")")
+        // Use pure retry state for tracking attempts
+        var retryState = ATPRetryState(policy: retryPolicy)
+
+        while case .retry(let timeout, let attempt, let isFinal) = retryState.evaluateRetry() {
+            let retryInfo = attempt > 0 ? " (retry \(attempt))" : ""
+            let finalInfo = isFinal ? " (final attempt)" : ""
+            logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(retryInfo)\(finalInfo)")
             logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
 
             try await dispatcher.sendDDP(
@@ -55,8 +56,6 @@ actor ATPClient {
                 payload: packet
             )
 
-            // Increasing timeouts: 1s, 2s, 3s
-            let timeout = baseTimeout * Double(attempt + 1)
             if let response = await dispatcher.waitForResponse(
                 transactionID: transactionID,
                 timeoutSeconds: timeout
@@ -68,29 +67,10 @@ actor ATPClient {
                 return response
             }
 
-            logger.warning("ATP timeout after \(String(format: "%.1f", timeout))s (attempt \(attempt + 1)/\(maxRetries + 1))")
+            logger.warning("ATP timeout after \(String(format: "%.1f", timeout))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts))")
         }
 
-        // Final attempt with longer timeout
-        logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket) (final attempt)")
-        try await dispatcher.sendDDP(
-            destination: destination,
-            sourceSocket: sourceSocket,
-            protocolType: ATPConstants.protocolType,
-            payload: packet
-        )
-
-        guard let response = await dispatcher.waitForResponse(
-            transactionID: transactionID,
-            timeoutSeconds: 5.0
-        ) else {
-            throw AFPError.protocolError("ATP response timeout after \(maxRetries + 1) attempts")
-        }
-
-        if exactlyOnce {
-            Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
-        }
-        return response
+        throw AFPError.protocolError("ATP response timeout after \(retryPolicy.totalAttempts) attempts")
     }
 
     func sendRequestWithoutWait(
@@ -175,12 +155,7 @@ enum ATPConstants {
     static let protocolType: UInt8 = 0x03
 }
 
-enum AEPConstants {
-    static let protocolType: UInt8 = 0x04  // DDP type for AEP
-    static let echoerSocket: UInt8 = 4     // Well-known Echoer socket
-    static let echoRequest: UInt8 = 1      // AEP function: Echo Request
-    static let echoReply: UInt8 = 2        // AEP function: Echo Reply
-}
+// Note: AEPConstants is now defined in AEPPacketBuilder.swift
 
 struct ATPParsedResponse {
     let sequence: UInt8

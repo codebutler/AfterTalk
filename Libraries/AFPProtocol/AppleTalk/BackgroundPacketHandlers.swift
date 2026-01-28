@@ -13,27 +13,20 @@ public struct AEPHandler: BackgroundPacketHandler {
     public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
         let datagram = packet.datagram
 
-        guard datagram.protocolType == AEPConstants.protocolType,
-              datagram.payload.count >= 1,
-              datagram.payload[0] == AEPConstants.echoRequest else {
+        // Use AEPPacketBuilder for validation (pure logic)
+        let validation = AEPPacketBuilder.validateEchoRequest(datagram)
+        guard case .echoRequest(let echoData) = validation else {
             return .ignored
         }
 
+        // Calculate reply destination (pure logic)
         let serverNode = await dispatcher.serverNode
-        let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
+        let destination = AEPPacketBuilder.replyDestination(for: datagram, localNode: serverNode)
 
-        logger.trace("AEP: Echo Request, responding to node \(destNode):\(datagram.sourceSocket)")
+        logger.trace("AEP: Echo Request, responding to node \(destination.node):\(destination.socket)")
 
-        var reply = Data([AEPConstants.echoReply])
-        if datagram.payload.count > 1 {
-            reply.append(datagram.payload.subdata(in: 1..<datagram.payload.count))
-        }
-
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: destNode,
-            socket: datagram.sourceSocket
-        )
+        // Build the reply packet (pure logic)
+        let reply = AEPPacketBuilder.echoReplyPacket(echoData: echoData)
 
         do {
             try await dispatcher.sendDDP(

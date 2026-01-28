@@ -93,6 +93,19 @@ public enum ASPPacketBuilder {
         return payload
     }
 
+    /// Build inline payload combining command block and write data
+    /// This is similar to DSI Write - command and data concatenated without framing
+    /// - Parameters:
+    ///   - commandBlock: The AFP command data
+    ///   - writeData: The data to write
+    /// - Returns: Combined payload (commandBlock + writeData)
+    public static func inlinePayload(commandBlock: Data, writeData: Data) -> Data {
+        var payload = Data(capacity: commandBlock.count + writeData.count)
+        payload.append(commandBlock)
+        payload.append(writeData)
+        return payload
+    }
+
     // MARK: - User Bytes Parsing
 
     /// Extract function code from user bytes
