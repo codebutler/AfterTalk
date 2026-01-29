@@ -2,8 +2,7 @@
 // AfterTalkCLI
 //
 // ServiceFactory implementation for XPC mode (via AfterTalkHelper daemon)
-// Uses the new low-level XPC protocols (AfterTalkDSIProtocol, AfterTalkDDPProtocol)
-// instead of the old high-level AfterTalkHelperProtocol.
+// Uses low-level XPC protocols (AfterTalkDSIProtocol, AfterTalkDDPProtocol).
 
 #if os(macOS)
 import Foundation
