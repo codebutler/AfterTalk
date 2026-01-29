@@ -2,6 +2,8 @@
 // AfterTalkCLI
 //
 // ServiceFactory implementation for XPC mode (via AfterTalkHelper daemon)
+// Uses the new low-level XPC protocols (AfterTalkDSIProtocol, AfterTalkDDPProtocol)
+// instead of the old high-level AfterTalkHelperProtocol.
 
 #if os(macOS)
 import Foundation
@@ -28,56 +30,76 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
             throw ServiceFactoryError.discoveryNotSupported
         }
 
-        let xpcTransport = XPCNetworkTransport(transport)
-        logger.debug("Discovering servers via XPC with transport \(transport.description)")
-
-        let conn = NSXPCConnection(machServiceName: AfterTalkHelperServiceName, options: .privileged)
-        conn.remoteObjectInterface = NSXPCInterface(with: AfterTalkMonitorProtocol.self)
-
-        // Register types for the reply
-        let monitorInterface = conn.remoteObjectInterface!
-        monitorInterface.setClasses(
-            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorProtocol.discoverServers(transport:timeout:reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
-        monitorInterface.setClasses(
-            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorProtocol.discoverServers(transport:timeout:reply:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-
-        conn.resume()
-        defer { conn.invalidate() }
-
-        guard let proxy = conn.remoteObjectProxy as? AfterTalkMonitorProtocol else {
-            throw AppleTalkDiscoveryError.notAvailable("AfterTalkHelper XPC service unavailable")
+        // For discovery, we use DDP transport via XPC to do NBP lookups
+        let interface: String
+        switch transport {
+        case .tcp:
+            throw ServiceFactoryError.discoveryNotSupported
+        case .etherTalk(let iface):
+            interface = iface
+        case .udp(let bindAddress, let port):
+            interface = "\(bindAddress):\(port)"
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            proxy.discoverServers(transport: xpcTransport, timeout: timeout) { servers, error in
-                if let error = error {
-                    continuation.resume(throwing: AppleTalkDiscoveryError.notAvailable(error))
-                } else {
-                    let result = servers.map { info in
-                        AppleTalkServer(
-                            object: info.name,
-                            type: info.type,
-                            zone: info.nbpZone,
-                            address: info.appleTalkAddress,
-                            tcpAddresses: info.tcpAddresses
-                        )
+        logger.debug("Discovering servers via XPC DDP on \(interface)")
+
+        let io = XPCDDPDatagramIO()
+        try await io.open(interface: interface, promiscuous: true)
+        defer { Task { await io.close() } }
+
+        // Build NBP lookup
+        let localAddress = AppleTalkAddress(network: 0, node: 1, socket: 0x20)
+        let nbpRequest = NBPBuilder.lookupPacket(
+            object: objectName ?? "=",
+            type: "AFPServer",
+            zone: zone ?? "*",
+            id: UInt8.random(in: 1...255),
+            address: localAddress
+        )
+
+        // Collect NBP responses
+        let deadline = Date().addingTimeInterval(timeout)
+        var tuples: [NBPTuple] = []
+        var seen: Set<String> = []
+        var lastLookup = Date.distantPast
+
+        while Date() < deadline {
+            if Date().timeIntervalSince(lastLookup) >= 2.0 {
+                try await io.sendDDP(
+                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                    sourceSocket: 0x20,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: nbpRequest
+                )
+                lastLookup = Date()
+            }
+
+            if let datagram = try await io.readDDP() {
+                guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
+                let replyTuples = NBPParser.parseLookupReply(datagram.payload)
+                for tuple in replyTuples {
+                    let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
+                    if !seen.contains(key) {
+                        seen.insert(key)
+                        tuples.append(tuple)
                     }
-                    continuation.resume(returning: result)
                 }
             }
+        }
+
+        return tuples.map { tuple in
+            AppleTalkServer(
+                object: tuple.object,
+                type: tuple.type,
+                zone: tuple.zone,
+                address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
+                tcpAddresses: []
+            )
         }
     }
 
     func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], Error> {
-        // XPC mode doesn't support continuous watch - would require bidirectional streaming
+        // XPC mode doesn't support continuous watch yet
         AsyncThrowingStream { continuation in
             continuation.finish(throwing: ServiceFactoryError.watchNotSupported)
         }
@@ -88,22 +110,35 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
     ) -> AFPTransport {
-        let xpcTransport = XPCNetworkTransport(transport)
-
         switch transport {
-        case .tcp:
-            // TCP via XPC - no server address needed
-            return XPCTransport(xpcTransport: xpcTransport, serverNet: 0, serverNode: 0, serverSocket: 0)
+        case .tcp(let host, let port):
+            // TCP via XPC: use XPCDSIFrameTransport → DSISession → DSITransport
+            let frameTransport = XPCDSIFrameTransport(host: host, port: port)
+            return DSITransport(frameTransport: frameTransport)
 
-        case .etherTalk, .udp:
+        case .etherTalk(let interface):
+            // AppleTalk via XPC: use XPCDDPDatagramIO → AppleTalkTransport
             guard let serverAddress = serverAddress else {
                 fatalError("AppleTalk transport requires serverAddress")
             }
-            return XPCTransport(
-                xpcTransport: xpcTransport,
-                serverNet: serverAddress.network,
-                serverNode: serverAddress.node,
-                serverSocket: serverAddress.socket
+            return AppleTalkTransport(
+                interface: interface,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { XPCDDPDatagramIO() }
+            )
+
+        case .udp(let bindAddress, let port):
+            // UDP via XPC: same pattern as AppleTalk
+            guard let serverAddress = serverAddress else {
+                fatalError("UDP transport requires serverAddress")
+            }
+            let bindSpec = "\(bindAddress):\(port)"
+            return AppleTalkTransport(
+                interface: bindSpec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { XPCDDPDatagramIO() }
             )
         }
     }

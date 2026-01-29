@@ -194,86 +194,14 @@ final class AfterTalkHelper: NSObject, NSXPCListenerDelegate {
     ) -> Bool {
         logger.info("Helper v\(helperVersion) accepting new XPC connection")
 
-        // Create a per-connection handler
-        let handler = ConnectionHandler()
+        // Create a per-connection handler (handles DSI, DDP, and Monitor)
+        let handler = CombinedHandler()
         let connectionID = String(format: "%08X", ObjectIdentifier(handler).hashValue & 0xFFFFFFFF)
 
-        // Configure the connection with both protocols (AFP and EtherTalk)
-        // We use AfterTalkHelperProtocol which includes all methods
-        let interface = NSXPCInterface(with: AfterTalkHelperProtocol.self)
-        // Register XPCLogMessage for subscribeToLogs return value
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.subscribeToLogs(reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
-        // Register XPCConnectionInfo for getActiveConnections return value
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.getActiveConnections(reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
-        // Register XPCNetworkTransport for unified connect method
-        interface.setClasses(
-            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.connect(transport:serverNet:serverNode:serverSocket:reply:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        // Register XPCNetworkTransport for unified discoverServers method
-        interface.setClasses(
-            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.discoverServers(transport:timeout:reply:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        // Register XPCServerInfo for unified discoverServers return value
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.discoverServers(transport:timeout:reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
-        // Register XPCNetworkTransport for subscribeToServerDiscovery method
-        interface.setClasses(
-            NSSet(array: [XPCNetworkTransport.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.subscribeToServerDiscovery(transport:reply:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        // Register XPCServerInfo for subscribeToServerDiscovery return value
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperProtocol.subscribeToServerDiscovery(transport:reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
+        // Configure with combined protocol (DSI + DDP + Monitor)
+        let interface = AfterTalkCombinedXPC.interface()
         newConnection.exportedInterface = interface
         newConnection.exportedObject = handler
-
-        // Set up client interface for callbacks
-        let clientInterface = NSXPCInterface(with: AfterTalkHelperClientProtocol.self)
-        clientInterface.setClasses(
-            NSSet(array: [XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperClientProtocol.didReceiveLogMessage(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        clientInterface.setClasses(
-            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkHelperClientProtocol.didReceiveConnectionUpdate(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        clientInterface.setClasses(
-            NSSet(array: [NSArray.self, XPCServerInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorClientProtocol.didReceiveServerUpdate(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        newConnection.remoteObjectInterface = clientInterface
 
         newConnection.invalidationHandler = { [weak handler, weak self] in
             handler?.handleConnectionInvalidated()

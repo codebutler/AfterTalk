@@ -12,6 +12,11 @@ public protocol AFPTransport: Sendable {
 public actor DSITransport: AFPTransport {
     private let session: DSISession
 
+    /// Initialize with a DSIFrameTransport (generic - works with any transport)
+    public init(frameTransport: any DSIFrameTransport) {
+        self.session = DSISession(frameTransport: frameTransport)
+    }
+
     public init(host: String, port: UInt16) {
         self.session = DSISession(host: host, port: port)
     }
