@@ -1,5 +1,5 @@
 // AFPServerCore.swift
-// AfterTalkCLI
+// AFPServer
 //
 // Main AFP server orchestrator that coordinates transport, sessions, and volumes.
 
@@ -12,38 +12,31 @@ import AFPProtocol
 public actor AFPServerCore {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpserver")
 
-    public let serverName: String
+    public let config: AFPServerConfig
     private let transport: ASPServer
     private var volumes: [AFPServerVolume] = []
     private var sessionHandlers: [UInt8: AFPSessionHandler] = [:]
 
-    // Server configuration
-    private let machineType = "AfterTalk"
-    private let supportedVersions = ["AFPVersion 2.1", "AFPVersion 2.0"]
-    private let supportedUAMs = ["No User Authent"]  // Guest only for now
-    private let serverFlags: UInt16 = 0x0001  // SupportsCopyFile
-
     private var isRunning = false
 
-    public init(
-        name: String,
-        interface: String,
-        localNode: UInt8,
-        network: UInt16 = 0xFF00,
-        volumes: [AFPServerVolume]
-    ) async throws {
-        self.serverName = name
+    public init(config: AFPServerConfig, volumes: [AFPServerVolume]) async throws {
+        self.config = config
         self.volumes = volumes
 
         // Create ASP server transport (also handles NBP)
         self.transport = try await ASPServer(
-            name: name,
-            interface: interface,
-            localNode: localNode,
-            network: network
+            name: config.serverName,
+            interface: config.interface,
+            localNode: config.localNode,
+            network: config.network
         )
 
-        logger.info("AFPServer '\(name)' initialized on \(network).\(localNode)")
+        logger.info("AFPServer '\(config.serverName)' initialized on \(config.network).\(config.localNode)")
+    }
+
+    /// Add a volume to the server
+    public func addVolume(_ volume: AFPServerVolume) {
+        volumes.append(volume)
     }
 
     /// Start the AFP server
@@ -51,14 +44,14 @@ public actor AFPServerCore {
         guard !isRunning else { return }
         isRunning = true
 
-        logger.info("AFP Server '\(serverName)' starting...")
+        logger.info("AFP Server '\(config.serverName)' starting...")
 
         // Build and set server info
         let serverInfo = buildServerInfo()
         await transport.setServerInfo(serverInfo)
 
         // Register with NBP for Chooser discovery (handled by ASPServer)
-        await transport.registerNBP(object: serverName, type: "AFPServer", zone: "*")
+        await transport.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
 
         // Get session stream (continuation is set up at init time, no race)
         let sessionStream = transport.incomingSessions
@@ -66,13 +59,13 @@ public actor AFPServerCore {
         // Start transport
         try await transport.startListening()
 
-        logger.info("AFP Server '\(serverName)' ready - listening for connections")
+        logger.info("AFP Server '\(config.serverName)' ready - listening for connections")
 
         // Process incoming sessions
         for await session in sessionStream {
             let handler = AFPSessionHandler(
                 session: session,
-                serverName: serverName,
+                serverName: config.serverName,
                 volumes: volumes
             )
             sessionHandlers[session.sessionID] = handler
@@ -122,24 +115,24 @@ public actor AFPServerCore {
         let headerSize = 10
 
         // Server name (Pascal string, MacRoman)
-        let serverNameBytes = serverName.data(using: .macOSRoman) ?? serverName.data(using: .utf8) ?? Data()
+        let serverNameBytes = config.serverName.data(using: .macOSRoman) ?? config.serverName.data(using: .utf8) ?? Data()
         let serverNamePascal = Data([UInt8(min(serverNameBytes.count, 31))]) + serverNameBytes.prefix(31)
 
         // Machine type (Pascal string)
-        let machineTypeBytes = machineType.data(using: .macOSRoman) ?? Data()
+        let machineTypeBytes = config.machineType.data(using: .macOSRoman) ?? Data()
         let machineTypePascal = Data([UInt8(min(machineTypeBytes.count, 31))]) + machineTypeBytes.prefix(31)
 
         // AFP versions (count + Pascal strings)
-        var versionsData = Data([UInt8(supportedVersions.count)])
-        for ver in supportedVersions {
+        var versionsData = Data([UInt8(config.supportedVersions.count)])
+        for ver in config.supportedVersions {
             let verBytes = ver.data(using: .macOSRoman) ?? Data()
             versionsData.append(UInt8(min(verBytes.count, 31)))
             versionsData.append(verBytes.prefix(31))
         }
 
         // UAM list (count + Pascal strings)
-        var uamData = Data([UInt8(supportedUAMs.count)])
-        for uam in supportedUAMs {
+        var uamData = Data([UInt8(config.supportedUAMs.count)])
+        for uam in config.supportedUAMs {
             let uamBytes = uam.data(using: .macOSRoman) ?? Data()
             uamData.append(UInt8(min(uamBytes.count, 31)))
             uamData.append(uamBytes.prefix(31))
@@ -156,7 +149,7 @@ public actor AFPServerCore {
         data.append(contentsOf: versionsOffset.bigEndianBytes)
         data.append(contentsOf: uamOffset.bigEndianBytes)
         data.append(contentsOf: volumeIconOffset.bigEndianBytes)
-        data.append(contentsOf: serverFlags.bigEndianBytes)
+        data.append(contentsOf: config.serverFlags.bigEndianBytes)
 
         // Server name
         data.append(serverNamePascal)

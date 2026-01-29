@@ -1,19 +1,25 @@
 // FileTypeDetector.swift
-// AfterTalkCLI
+// Utilities
 //
 // Detects Mac type/creator codes from file content and extensions
 
 import Foundation
 
 /// Detects Mac type/creator codes from file magic signatures and extensions
-struct FileTypeDetector {
+public struct FileTypeDetector {
     /// A Mac type/creator code pair
-    struct TypeCreator {
-        let type: String       // 4-char type code
-        let creator: String    // 4-char creator code
-        let description: String
+    public struct TypeCreator: Sendable {
+        public let type: String       // 4-char type code
+        public let creator: String    // 4-char creator code
+        public let description: String
 
-        var displayString: String {
+        public init(type: String, creator: String, description: String) {
+            self.type = type
+            self.creator = creator
+            self.description = description
+        }
+
+        public var displayString: String {
             "\(type)/\(creator) (\(description))"
         }
     }
@@ -379,7 +385,7 @@ struct FileTypeDetector {
     ///   - data: File content (at least first 1KB recommended)
     ///   - filename: Optional filename for extension-based fallback
     /// - Returns: Detected type/creator or nil if unknown
-    static func detect(data: Data, filename: String? = nil) -> TypeCreator? {
+    public static func detect(data: Data, filename: String? = nil) -> TypeCreator? {
         // Try magic signature matching first
         for rule in magicRules {
             if rule.matches(data) {
@@ -401,7 +407,7 @@ struct FileTypeDetector {
     /// Detect type/creator from a local file path
     /// - Parameter path: Path to local file
     /// - Returns: Detected type/creator or nil if unknown
-    static func detect(path: String) -> TypeCreator? {
+    public static func detect(path: String) -> TypeCreator? {
         let url = URL(fileURLWithPath: path)
 
         // Read first 1KB for magic detection

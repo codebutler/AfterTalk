@@ -5,6 +5,7 @@
 
 import ArgumentParser
 import Shared
+import Utilities
 
 struct Detecttype: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "detecttype", abstract: "Detect file type from content")

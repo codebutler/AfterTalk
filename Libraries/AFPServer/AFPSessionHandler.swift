@@ -1,5 +1,5 @@
 // AFPSessionHandler.swift
-// AfterTalkCLI
+// AFPServer
 //
 // Handles a single AFP client session, dispatching commands to handlers.
 
@@ -131,12 +131,6 @@ public actor AFPSessionHandler {
     // MARK: - Session Commands
 
     private func handleLogin(_ payload: Data) async -> AFPServerResponse {
-        // FPLogin format:
-        // [0]: CommandCode (0x12)
-        // [1+]: AFP version (Pascal string)
-        // [n+]: UAM name (Pascal string)
-        // [m+]: User name (Pascal string, for some UAMs)
-
         guard payload.count >= 3 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -188,13 +182,6 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPGetSrvrParms response:
-        // [0-3]: Server time (AFP timestamp)
-        // [4]: Volume count
-        // Then for each volume:
-        //   [0]: Flags (bit 0 = has password)
-        //   [1+]: Volume name (Pascal string)
-
         var response = Data()
 
         // Server time (AFP epoch: Jan 1, 2000)
@@ -226,12 +213,6 @@ public actor AFPSessionHandler {
         guard isLoggedIn else {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
-
-        // FPOpenVol format:
-        // [0]: CommandCode (0x18)
-        // [1]: Pad
-        // [2-3]: Bitmap
-        // [4+]: Volume name (Pascal string)
 
         guard payload.count >= 5 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -309,10 +290,6 @@ public actor AFPSessionHandler {
             response.append(contentsOf: info.attributes.bigEndianBytes)
         }
         if bitmap & 0x0002 != 0 {  // Signature
-            // Volume signature:
-            // 1 = flat (MFS - early Macintosh)
-            // 2 = fixed Directory ID (HFS - standard hierarchical)
-            // 3 = variable Directory ID
             response.append(contentsOf: UInt16(2).bigEndianBytes)  // Fixed Directory ID (HFS)
         }
         if bitmap & 0x0004 != 0 {  // Creation date
@@ -359,18 +336,6 @@ public actor AFPSessionHandler {
         guard isLoggedIn else {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
-
-        // FPEnumerate format:
-        // [0]: Command
-        // [1]: Pad
-        // [2-3]: VolumeID
-        // [4-7]: DirectoryID
-        // [8-9]: FileBitmap
-        // [10-11]: DirBitmap
-        // [12-13]: ReqCount
-        // [14-15]: StartIndex
-        // [16-17]: MaxReplySize
-        // [18+]: Pathname
 
         guard payload.count >= 19 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -437,8 +402,6 @@ public actor AFPSessionHandler {
                 let entryData = buildFileDirEntry(item: item, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
 
                 // Calculate entry length including length byte itself and any padding
-                // Entry length = 1 (length byte) + entryData.count + padding (if needed)
-                // The entry must be padded to an even total length
                 let entryWithLengthByte = entryData.count + 1
                 let needsPad = (entryWithLengthByte % 2 != 0)
                 let entryLen = needsPad ? entryWithLengthByte + 1 : entryWithLengthByte
@@ -543,15 +506,6 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPOpenFork format:
-        // [0]: Command (0x1A)
-        // [1]: Flags (0x80 = resource fork)
-        // [2-3]: VolumeID
-        // [4-7]: DirectoryID
-        // [8-9]: Bitmap
-        // [10-11]: AccessMode
-        // [12+]: Pathname
-
         guard payload.count >= 13 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -594,7 +548,6 @@ public actor AFPSessionHandler {
             openForks[forkRef] = OpenFork(volume: volume, handle: handle, isResourceFork: isResourceFork)
 
             // Build response with file parameters in bitmap order
-            // The FPOpenFork response uses the same FILE BITMAP as FPGetFileDirParams
             var response = Data()
             response.append(contentsOf: bitmap.bigEndianBytes)
             response.append(contentsOf: forkRef.bigEndianBytes)
@@ -716,12 +669,6 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPGetForkParms format:
-        // [0]: Command (0x0E)
-        // [1]: Pad
-        // [2-3]: OForkRefNum
-        // [4-5]: Bitmap
-
         guard payload.count >= 6 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -804,13 +751,6 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPSetForkParms format:
-        // [0]: Command (0x1F)
-        // [1]: Pad
-        // [2-3]: OForkRefNum
-        // [4-5]: Bitmap (same as File Bitmap, but only fork length bit allowed)
-        // [6-9]: Fork Length
-
         guard payload.count >= 10 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -855,15 +795,6 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPRead format:
-        // [0]: Command
-        // [1]: Pad
-        // [2-3]: ForkRefNum
-        // [4-7]: Offset
-        // [8-11]: ReqCount
-        // [12]: NewLineMask
-        // [13]: NewLineChar
-
         guard payload.count >= 12 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -872,8 +803,7 @@ public actor AFPSessionHandler {
         let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
         let reqCount = Int32(bigEndian: payload.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Int32.self) })
 
-        // ATP can send kATPMaxPacketsPerTransaction packets × kATPMaxPayloadSize bytes max
-        // Classic Mac OS ATP buffers are sized for LocalTalk limits even on EtherTalk
+        // ATP can send kATPMaxPacketsPerTransaction packets x kATPMaxPayloadSize bytes max
         let maxReadSize: Int32 = Int32(kATPMaxTransactionPayload)
         let actualCount = min(reqCount, maxReadSize)
 
@@ -892,8 +822,6 @@ public actor AFPSessionHandler {
             }
 
             // Check if we hit EOF during this read (read less than requested)
-            // According to AFP spec: "If the server reaches the end of fork...
-            // it returns all data read up to that point along with an EOFErr"
             let forkLength = await fork.handle.getLength()
             let newOffset = offset + Int64(data.count)
             if data.count < Int(actualCount) && newOffset >= forkLength {
@@ -914,13 +842,6 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPWrite format:
-        // [0]: Command
-        // [1]: Flag
-        // [2-3]: ForkRefNum
-        // [4-7]: Offset
-        // [8-11]: ReqCount
-
         guard payload.count >= 12 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -928,9 +849,8 @@ public actor AFPSessionHandler {
         let flag = payload[1]
         let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
         let offset = Int64(Int32(bigEndian: payload.subdata(in: 4..<8).withUnsafeBytes { $0.load(as: Int32.self) }))
-        let reqCount = Int32(bigEndian: payload.subdata(in: 8..<12).withUnsafeBytes { $0.load(as: Int32.self) })
 
-        logger.debug("Write: ref=\(forkRef) offset=\(offset) count=\(reqCount) dataLen=\(writeData?.count ?? 0)")
+        logger.debug("Write: ref=\(forkRef) offset=\(offset) dataLen=\(writeData?.count ?? 0)")
 
         guard let fork = openForks[forkRef] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -970,18 +890,10 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.userNotAuth.rawValue)
         }
 
-        // FPCreateFile format:
-        // [0]: Command
-        // [1]: Flag (0x80 = hard create)
-        // [2-3]: VolumeID
-        // [4-7]: DirectoryID
-        // [8+]: Pathname
-
         guard payload.count >= 9 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let flag = payload[1]
         let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
         let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
                           UInt32(payload[6]) << 8 | UInt32(payload[7])
@@ -1209,27 +1121,12 @@ public actor AFPSessionHandler {
                 entry.append(contentsOf: item.offspringCount.bigEndianBytes)
             }
             if bitmap & 0x0400 != 0 {  // Owner ID (4 bytes)
-                // Use 0 (no owner) for guest access
                 entry.append(contentsOf: UInt32(0).bigEndianBytes)
             }
             if bitmap & 0x0800 != 0 {  // Group ID (4 bytes)
-                // Use 0 (no group) for guest access
                 entry.append(contentsOf: UInt32(0).bigEndianBytes)
             }
             if bitmap & 0x1000 != 0 {  // Access Rights (4 bytes)
-                // Access Rights format (big-endian):
-                // Byte 0: User Access Rights Summary
-                //   - Bit 7: Owner bit (user is owner)
-                //   - Bit 2: Write
-                //   - Bit 1: Read
-                //   - Bit 0: Search
-                // Byte 1: World rights (same bits 0-2)
-                // Byte 2: Group rights (same bits 0-2)
-                // Byte 3: Owner rights (same bits 0-2)
-                //
-                // For guest access with full permissions:
-                // User = 0x87 (owner + write + read + search)
-                // World/Group/Owner = 0x07 (write + read + search)
                 let accessRights: UInt32 = 0x87_07_07_07
                 entry.append(contentsOf: accessRights.bigEndianBytes)
             }
@@ -1246,15 +1143,12 @@ public actor AFPSessionHandler {
         }
 
         // Append names at end and update offsets
-        // CRITICAL: The offset is relative to the position AFTER FileDirFlag (and pad byte if present)
-        // - For FPEnumerate (includePadByte=false): offset relative to position 1
-        // - For FPGetFileDirParams (includePadByte=true): offset relative to position 2
         let baseOffset = includePadByte ? 2 : 1
         let nameBytes = item.name.data(using: .macOSRoman) ?? item.name.data(using: .utf8) ?? Data()
 
         if let offsetPos = longNameOffset {
             let namePosition = entry.count  // Absolute position in entry
-            let relativeOffset = UInt16(namePosition - baseOffset)  // Relative to client's fixedParamsStart
+            let relativeOffset = UInt16(namePosition - baseOffset)
             logger.trace("buildFileDirEntry: longNameOffset pos=\(offsetPos), namePos=\(namePosition), relativeOffset=\(relativeOffset)")
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
@@ -1266,12 +1160,11 @@ public actor AFPSessionHandler {
 
         if let offsetPos = shortNameOffset {
             let namePosition = entry.count  // Absolute position in entry
-            let relativeOffset = UInt16(namePosition - baseOffset)  // Relative to client's fixedParamsStart
+            let relativeOffset = UInt16(namePosition - baseOffset)
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
             // Short name (Pascal string, up to 12 chars - 8.3 format)
-            // For simplicity, use truncated long name
             entry.append(UInt8(min(nameBytes.count, 12)))
             entry.append(nameBytes.prefix(12))
         }
@@ -1283,11 +1176,6 @@ public actor AFPSessionHandler {
     // MARK: - Flush and Sync
 
     private func handleFlush(_ payload: Data) async -> AFPServerResponse {
-        // FPFlush request:
-        // [0]: CommandCode (0x0A)
-        // [1]: Pad
-        // [2-3]: VolumeID
-
         guard payload.count >= 4 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -1303,19 +1191,13 @@ public actor AFPSessionHandler {
     // MARK: - User Info and Server Messages
 
     private func handleGetUserInfo(_ payload: Data) async -> AFPServerResponse {
-        // FPGetUserInfo request:
-        // [0]: CommandCode (0x0E)
-        // [1]: Flags (bit 0 = ThisUser)
-        // [2-5]: UserID (only if ThisUser bit is 0)
-        // [n-n+1]: Bitmap of requested info
-
         guard payload.count >= 4 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let (flags, userID, bitmap): (UInt8, UInt32, UInt16)
+        let (flags, _, bitmap): (UInt8, UInt32, UInt16)
         do {
-            (flags, userID, bitmap) = try payload.withParserSpan { input in
+            (flags, _, bitmap) = try payload.withParserSpan { input in
                 _ = try UInt8(parsing: &input)  // Skip command code
                 let flg = try UInt8(parsing: &input)
                 let thisUser = (flg & 0x01) != 0
@@ -1331,12 +1213,7 @@ public actor AFPSessionHandler {
         }
         let thisUser = (flags & 0x01) != 0
 
-        logger.debug("GetUserInfo: flags=0x\(String(format: "%02X", flags)) thisUser=\(thisUser) userID=\(userID) bitmap=0x\(String(format: "%04X", bitmap))")
-
-        // Response format:
-        // [0-1]: Bitmap
-        // [2-5]: UserID (if bit 0 set)
-        // [6-7]: Primary Group ID (if bit 1 set)
+        logger.debug("GetUserInfo: flags=0x\(String(format: "%02X", flags)) thisUser=\(thisUser) bitmap=0x\(String(format: "%04X", bitmap))")
 
         var response = Data()
         response.append(contentsOf: bitmap.bigEndianBytes)
@@ -1355,23 +1232,11 @@ public actor AFPSessionHandler {
             response.append(contentsOf: guestGroupID.bigEndianBytes)
         }
 
-        // Bit 2: UUID (AFP 3.0+, not supported here)
-        // Bit 3: UUID Group (AFP 3.2+, not supported here)
-
         logger.debug("GetUserInfo response: \(response.count) bytes")
         return .success(response)
     }
 
     private func handleSetFileDirParms(_ payload: Data) async -> AFPServerResponse {
-        // FPSetFileDirParms request:
-        // [0]: CommandCode (0x23)
-        // [1]: Pad
-        // [2-3]: VolumeID
-        // [4-7]: DirectoryID
-        // [8-9]: Bitmap
-        // [10+]: Pathname
-        // [n+]: Parameters based on bitmap
-
         guard payload.count >= 10 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -1394,9 +1259,6 @@ public actor AFPSessionHandler {
         logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directoryID) bitmap=0x\(String(format: "%04X", bitmap)) path='\(path)'")
 
         // For now, just return success without actually setting parameters
-        // A real implementation would parse the bitmap and update FinderInfo, dates, etc.
-        // This is acceptable since we're read-mostly and many parameters are transient
-
         guard openVolumes[volumeID] != nil else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -1406,12 +1268,6 @@ public actor AFPSessionHandler {
     }
 
     private func handleGetServerMessage(_ payload: Data) async -> AFPServerResponse {
-        // FPGetSrvrMsg request:
-        // [0]: CommandCode (0x30)
-        // [1]: Pad
-        // [2-3]: Message type (0 = login, 1 = server)
-        // [4-5]: Message bitmap
-
         guard payload.count >= 6 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -1431,11 +1287,6 @@ public actor AFPSessionHandler {
 
         logger.debug("GetSrvrMsg: type=\(messageType) bitmap=0x\(String(format: "%04X", bitmap))")
 
-        // Response format:
-        // [0-1]: Message type
-        // [2-3]: Bitmap
-        // [4+]: Message (if bitmap bit 0 set) - UTF-8 offset + string
-
         var response = Data()
         response.append(contentsOf: messageType.bigEndianBytes)
         response.append(contentsOf: bitmap.bigEndianBytes)
@@ -1443,7 +1294,6 @@ public actor AFPSessionHandler {
         // If requesting message text (bit 0), return empty message
         if bitmap & 0x0001 != 0 {
             // For AFP 2.x, this is a Pascal string
-            // Return empty string (length 0)
             response.append(0)  // Empty Pascal string
         }
 

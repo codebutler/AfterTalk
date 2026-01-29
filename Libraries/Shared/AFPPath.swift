@@ -1,5 +1,5 @@
 // AFPPath.swift
-// AfterTalkCLI
+// Utilities
 //
 // Represents a normalized AFP file path with proper component handling.
 

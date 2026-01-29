@@ -1,5 +1,5 @@
 // AFPServerTransport.swift
-// AfterTalkCLI
+// AFPServer
 //
 // Protocol definitions for AFP server transports (ASP/EtherTalk and DSI/TCP)
 
@@ -86,7 +86,7 @@ public protocol AFPServerTransport: Sendable {
 }
 
 /// Common AFP result codes used by server responses
-public enum AFPServerResultCode: Int32 {
+public enum AFPServerResultCode: Int32, Sendable {
     case noError = 0
     case accessDenied = -5000
     case authContinue = -5001

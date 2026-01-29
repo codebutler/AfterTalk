@@ -1,11 +1,12 @@
 // REPLHelpers.swift
 // AfterTalkCLI
 //
-// Shared formatting utilities for REPL commands
+// CLI-specific utilities for REPL commands
 
 import Foundation
+import Utilities
 
-// MARK: - Formatting Helpers
+// MARK: - CLI Helpers
 
 enum REPLHelpers {
     /// Check if stdout is connected to an interactive terminal
@@ -39,59 +40,17 @@ enum REPLHelpers {
         return 80
     }
 
+    // MARK: - Formatting (delegated to library)
+
     static func formatSize(_ bytes: Int64) -> String {
-        if bytes < 1024 {
-            return "\(bytes)"
-        } else if bytes < 1024 * 1024 {
-            return String(format: "%.1fK", Double(bytes) / 1024)
-        } else if bytes < 1024 * 1024 * 1024 {
-            return String(format: "%.1fM", Double(bytes) / (1024 * 1024))
-        } else {
-            return String(format: "%.1fG", Double(bytes) / (1024 * 1024 * 1024))
-        }
+        SizeFormatter.format(bytes)
     }
 
     static func formatDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        Utilities.DateFormatter.format(date)
     }
 
     static func formatDateCompact(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        Utilities.DateFormatter.formatCompact(date)
     }
 }
-
-// MARK: - String Extension
-
-extension String {
-    func leftPadding(toLength length: Int, withPad pad: String) -> String {
-        let toPad = length - self.count
-        if toPad <= 0 {
-            return self
-        }
-        return String(repeating: pad, count: toPad) + self
-    }
-
-    /// Sanitize a filename for terminal display by escaping control characters.
-    /// Classic Mac filenames can contain CR (Icon^M), which wreaks havoc on column alignment.
-    func sanitizedForDisplay() -> String {
-        var result = ""
-        for scalar in self.unicodeScalars {
-            let value = scalar.value
-            if value < 0x20 || value == 0x7F {
-                // Control character: show as ^X (e.g., ^M for CR, ^@ for NUL)
-                let letter = value < 0x20 ? Character(UnicodeScalar(value + 0x40)!) : "?"
-                result.append("^")
-                result.append(letter)
-            } else {
-                result.append(Character(scalar))
-            }
-        }
-        return result
-    }
-}
-

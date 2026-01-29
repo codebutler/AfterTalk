@@ -1,5 +1,5 @@
 // AFPServerVolume.swift
-// AfterTalkCLI
+// AFPServer
 //
 // Volume abstraction protocol and local filesystem implementation.
 
@@ -7,7 +7,7 @@ import Foundation
 import Logging
 
 /// Error type for volume operations
-public struct AFPVolumeError: Error {
+public struct AFPVolumeError: Error, Sendable {
     public let resultCode: Int32
     public let message: String
 
@@ -32,6 +32,8 @@ public struct VolumeInfo: Sendable {
     public var freeBytes: UInt64 = 0
     public var totalBytes: UInt64 = 0
     public var blockSize: UInt32 = 4096
+
+    public init() {}
 }
 
 /// File/directory info for enumeration and getFileDirParams
@@ -49,6 +51,8 @@ public struct ServerFileInfo: Sendable {
     public var dataForkLength: Int64 = 0
     public var resourceForkLength: Int64 = 0
     public var offspringCount: UInt16 = 0
+
+    public init() {}
 }
 
 /// Protocol for fork handles
@@ -82,9 +86,9 @@ public protocol AFPServerVolume: Sendable {
 public actor LocalFilesystemVolume: AFPServerVolume {
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
-    public let name: String
+    public nonisolated let name: String
     public nonisolated let volumeID: UInt16
-    public let rootPath: URL
+    public nonisolated let rootPath: URL
     public nonisolated let isReadOnly: Bool
 
     // Node ID tracking

@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import Logging
+import AFPSession
 
 // MARK: - Global Options
 

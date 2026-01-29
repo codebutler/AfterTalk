@@ -1,5 +1,5 @@
 // ASPServer.swift
-// AfterTalkCLI
+// AFPServer
 //
 // ASP (AppleTalk Session Protocol) server transport for EtherTalk connections.
 // Inverts the ASPClient logic to accept incoming connections.
@@ -62,13 +62,13 @@ struct ATPHeader {
 /// Maximum ATP payload size per packet (after 8-byte ATP header)
 /// Classic Mac OS ATP buffers are sized for LocalTalk's 578-byte limit,
 /// even when running over EtherTalk. Larger packets get truncated.
-let kATPMaxPayloadSize = 578
+public let kATPMaxPayloadSize = 578
 
 /// Maximum packets per ATP transaction (bitmap is 8 bits, one per packet)
-let kATPMaxPacketsPerTransaction = 8
+public let kATPMaxPacketsPerTransaction = 8
 
-/// Maximum total payload per ATP transaction (8 packets × 578 bytes)
-let kATPMaxTransactionPayload = kATPMaxPacketsPerTransaction * kATPMaxPayloadSize  // 4624
+/// Maximum total payload per ATP transaction (8 packets x 578 bytes)
+public let kATPMaxTransactionPayload = kATPMaxPacketsPerTransaction * kATPMaxPayloadSize  // 4624
 
 /// Build an ATP response packet with sequence number
 func buildATPResponse(transactionID: UInt16, userBytes: UInt32, payload: Data, sequence: UInt8, endOfMessage: Bool) -> Data {
@@ -623,19 +623,19 @@ public actor ASPServer: AFPServerTransport {
 
     private func handleNBPPacket(_ datagram: AppleTalkDatagram) async {
         // Parse as lookup request
-        guard let request = NBPParser.parseLookupRequest(datagram.payload) else {
+        guard let (nbpID, requestTuple) = NBPParser.parseLookupRequest(datagram.payload) else {
             return
         }
 
-        logger.debug("NBP lookup: object='\(request.object)' type='\(request.type)' zone='\(request.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+        logger.debug("NBP lookup: object='\(requestTuple.object)' type='\(requestTuple.type)' zone='\(requestTuple.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         // Check if any of our registered names match
         var matchingTuples: [NBPTuple] = []
 
         for (regObject, regType, regZone) in registeredNames {
-            if nbpMatches(pattern: request.object, value: regObject) &&
-               nbpMatches(pattern: request.type, value: regType) &&
-               nbpMatches(pattern: request.zone, value: regZone) {
+            if nbpMatches(pattern: requestTuple.object, value: regObject) &&
+               nbpMatches(pattern: requestTuple.type, value: regType) &&
+               nbpMatches(pattern: requestTuple.zone, value: regZone) {
                 let tuple = NBPTuple(
                     network: localAddress.network,
                     node: localAddress.node,
@@ -656,7 +656,7 @@ public actor ASPServer: AFPServerTransport {
                     node: datagram.sourceNode,
                     socket: datagram.sourceSocket
                 ),
-                id: request.id,
+                id: nbpID,
                 tuples: matchingTuples
             )
         }
@@ -1011,7 +1011,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         // Request full ATP capacity for better performance.
         // If writes fail or corrupt data, try reverting to single-packet size:
         // let maxChunkSize = kATPMaxPayloadSize  // 578 bytes (conservative)
-        let maxChunkSize = kATPMaxTransactionPayload  // 4624 bytes (8 packets × 578)
+        let maxChunkSize = kATPMaxTransactionPayload  // 4624 bytes (8 packets x 578)
 
         while collected.count < totalSize {
             let remaining = totalSize - collected.count
@@ -1054,4 +1054,3 @@ actor ASPServerSessionImpl: AFPServerSession {
         return collected
     }
 }
-
