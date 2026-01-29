@@ -1,0 +1,5 @@
+module CImGui {
+    header "CImGui.h"
+    requires cplusplus
+    export *
+}

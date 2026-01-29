@@ -1,0 +1,191 @@
+import CImGui
+
+// MARK: - InputText
+
+/// A single-line text input widget backed by a `Binding<String>`.
+///
+/// Handles String-to-C buffer conversion internally. The buffer is allocated to `bufferSize`
+/// bytes, the current string is copied in, ImGui edits in-place, and the result is written
+/// back to the binding.
+public struct InputText: UIComponent {
+    private let label: String
+    private let text: Binding<String>
+    private var bufferSize: Int
+    private var flags: ImGuiInputTextFlags
+    private var onChange: ((String) -> Void)?
+
+    /// Creates a single-line text input.
+    /// - Parameters:
+    ///   - label: The widget label (also used as ImGui ID).
+    ///   - text: A binding to the string value.
+    ///   - bufferSize: Maximum buffer size in bytes (default 256).
+    ///   - flags: ImGui input text flags.
+    public init(_ label: String, text: Binding<String>, bufferSize: Int = 256, flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+        self.label = label
+        self.text = text
+        self.bufferSize = bufferSize
+        self.flags = flags
+    }
+
+    /// Sets the internal buffer size.
+    public func bufferSize(_ size: Int) -> InputText {
+        var copy = self; copy.bufferSize = size; return copy
+    }
+
+    /// Sets the input text flags.
+    public func flags(_ flags: ImGuiInputTextFlags) -> InputText {
+        var copy = self; copy.flags = flags; return copy
+    }
+
+    /// Called when the text value changes.
+    public func onChange(_ handler: @escaping (String) -> Void) -> InputText {
+        var copy = self; copy.onChange = handler; return copy
+    }
+
+    public func render() {
+        let currentValue = text.value
+        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
+        defer { buffer.deallocate() }
+
+        // Zero the buffer and copy the current string in.
+        buffer.initialize(repeating: 0, count: bufferSize)
+        currentValue.withCString { src in
+            let len = min(strlen(src), bufferSize - 1)
+            buffer.update(from: src, count: len)
+        }
+
+        let changed = ImGui.InputText(label, buffer, bufferSize, flags, nil, nil)
+        if changed {
+            let newValue = String(cString: buffer)
+            text.value = newValue
+            onChange?(newValue)
+        }
+    }
+}
+
+// MARK: - InputTextMultiline
+
+/// A multi-line text input widget backed by a `Binding<String>`.
+public struct InputTextMultiline: UIComponent {
+    private let label: String
+    private let text: Binding<String>
+    private var bufferSize: Int
+    private var size: ImVec2
+    private var flags: ImGuiInputTextFlags
+    private var onChange: ((String) -> Void)?
+
+    /// Creates a multi-line text input.
+    /// - Parameters:
+    ///   - label: The widget label.
+    ///   - text: A binding to the string value.
+    ///   - bufferSize: Maximum buffer size in bytes (default 1024).
+    ///   - size: The widget size (default 0,0 = auto).
+    ///   - flags: ImGui input text flags.
+    public init(_ label: String, text: Binding<String>, bufferSize: Int = 1024, size: ImVec2 = ImVec2(x: 0, y: 0), flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+        self.label = label
+        self.text = text
+        self.bufferSize = bufferSize
+        self.size = size
+        self.flags = flags
+    }
+
+    /// Sets the internal buffer size.
+    public func bufferSize(_ size: Int) -> InputTextMultiline {
+        var copy = self; copy.bufferSize = size; return copy
+    }
+
+    /// Sets the widget size.
+    public func size(_ size: ImVec2) -> InputTextMultiline {
+        var copy = self; copy.size = size; return copy
+    }
+
+    /// Sets the input text flags.
+    public func flags(_ flags: ImGuiInputTextFlags) -> InputTextMultiline {
+        var copy = self; copy.flags = flags; return copy
+    }
+
+    /// Called when the text value changes.
+    public func onChange(_ handler: @escaping (String) -> Void) -> InputTextMultiline {
+        var copy = self; copy.onChange = handler; return copy
+    }
+
+    public func render() {
+        let currentValue = text.value
+        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
+        defer { buffer.deallocate() }
+
+        buffer.initialize(repeating: 0, count: bufferSize)
+        currentValue.withCString { src in
+            let len = min(strlen(src), bufferSize - 1)
+            buffer.update(from: src, count: len)
+        }
+
+        let changed = ImGui.InputTextMultiline(label, buffer, bufferSize, size, flags, nil, nil)
+        if changed {
+            let newValue = String(cString: buffer)
+            text.value = newValue
+            onChange?(newValue)
+        }
+    }
+}
+
+// MARK: - InputTextWithHint
+
+/// A single-line text input with placeholder hint text.
+public struct InputTextWithHint: UIComponent {
+    private let label: String
+    private let hint: String
+    private let text: Binding<String>
+    private var bufferSize: Int
+    private var flags: ImGuiInputTextFlags
+    private var onChange: ((String) -> Void)?
+
+    /// Creates a single-line text input with a hint.
+    /// - Parameters:
+    ///   - label: The widget label.
+    ///   - hint: Placeholder text shown when the input is empty.
+    ///   - text: A binding to the string value.
+    ///   - bufferSize: Maximum buffer size in bytes (default 256).
+    ///   - flags: ImGui input text flags.
+    public init(_ label: String, hint: String, text: Binding<String>, bufferSize: Int = 256, flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+        self.label = label
+        self.hint = hint
+        self.text = text
+        self.bufferSize = bufferSize
+        self.flags = flags
+    }
+
+    /// Sets the internal buffer size.
+    public func bufferSize(_ size: Int) -> InputTextWithHint {
+        var copy = self; copy.bufferSize = size; return copy
+    }
+
+    /// Sets the input text flags.
+    public func flags(_ flags: ImGuiInputTextFlags) -> InputTextWithHint {
+        var copy = self; copy.flags = flags; return copy
+    }
+
+    /// Called when the text value changes.
+    public func onChange(_ handler: @escaping (String) -> Void) -> InputTextWithHint {
+        var copy = self; copy.onChange = handler; return copy
+    }
+
+    public func render() {
+        let currentValue = text.value
+        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
+        defer { buffer.deallocate() }
+
+        buffer.initialize(repeating: 0, count: bufferSize)
+        currentValue.withCString { src in
+            let len = min(strlen(src), bufferSize - 1)
+            buffer.update(from: src, count: len)
+        }
+
+        let changed = ImGui.InputTextWithHint(label, hint, buffer, bufferSize, flags, nil, nil)
+        if changed {
+            let newValue = String(cString: buffer)
+            text.value = newValue
+            onChange?(newValue)
+        }
+    }
+}
