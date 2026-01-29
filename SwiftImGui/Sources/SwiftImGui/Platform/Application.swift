@@ -41,6 +41,16 @@ public final class Application {
 
             ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
 
+            // Update and render additional platform windows (multi-viewport support).
+            let io = ImGui.GetIO()
+            if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable) != 0 {
+                let backupWindow = SDL_GL_GetCurrentWindow()
+                let backupContext = SDL_GL_GetCurrentContext()
+                ImGui.UpdatePlatformWindows()
+                ImGui.RenderPlatformWindowsDefault()
+                SDL_GL_MakeCurrent(backupWindow, backupContext)
+            }
+
             SDL_GL_SwapWindow(window)
         }
 
@@ -99,6 +109,15 @@ public final class Application {
         _ = ImGui.CreateContext(nil)
         let io = ImGui.GetIO()
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable)
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable)
+
+        // When viewports are enabled, tweak WindowRounding so platform windows
+        // look consistent with the main viewport.
+        if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable) != 0 {
+            let style = ImGui.GetStyle()
+            style.pointee.WindowRounding = 0.0
+        }
 
         // Initialize platform/renderer backends
         ImGui_ImplSDL3_InitForOpenGL(window, UnsafeMutableRawPointer(glContext))

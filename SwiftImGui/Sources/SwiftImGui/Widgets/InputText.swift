@@ -13,6 +13,7 @@ public struct InputText: UIComponent {
     private var bufferSize: Int
     private var flags: ImGuiInputTextFlags
     private var onChange: ((String) -> Void)?
+    private var callback: ((InputTextCallbackData) -> Int32)?
 
     /// Creates a single-line text input.
     /// - Parameters:
@@ -42,6 +43,84 @@ public struct InputText: UIComponent {
         var copy = self; copy.onChange = handler; return copy
     }
 
+    /// Sets a raw callback that is invoked by ImGui during text input processing.
+    ///
+    /// The callback receives an `InputTextCallbackData` and returns an `Int32` status code.
+    /// You must also set the appropriate `ImGuiInputTextFlags_Callback*` flags for the
+    /// callback to fire, or use one of the convenience modifiers instead.
+    ///
+    /// - Parameter handler: The callback closure.
+    public func callback(_ handler: @escaping (InputTextCallbackData) -> Int32) -> InputText {
+        var copy = self; copy.callback = handler; return copy
+    }
+
+    /// Adds a character filter callback. Return `true` to accept the character, `false` to reject it.
+    ///
+    /// Automatically adds `ImGuiInputTextFlags_CallbackCharFilter` to the flags.
+    public func onCharFilter(_ filter: @escaping (ImWchar) -> Bool) -> InputText {
+        var copy = self
+        copy.flags |= Int32(ImGuiInputTextFlags_CallbackCharFilter.rawValue)
+        let existingCallback = copy.callback
+        copy.callback = { data in
+            if data.eventFlag == Int32(ImGuiInputTextFlags_CallbackCharFilter.rawValue) {
+                if !filter(data.eventChar) {
+                    data.eventChar = 0
+                    return 1
+                }
+            }
+            return existingCallback?(data) ?? 0
+        }
+        return copy
+    }
+
+    /// Adds a completion callback, invoked when the user presses TAB.
+    ///
+    /// Automatically adds `ImGuiInputTextFlags_CallbackCompletion` to the flags.
+    public func onCompletion(_ handler: @escaping (InputTextCallbackData) -> Void) -> InputText {
+        var copy = self
+        copy.flags |= Int32(ImGuiInputTextFlags_CallbackCompletion.rawValue)
+        let existingCallback = copy.callback
+        copy.callback = { data in
+            if data.eventFlag == Int32(ImGuiInputTextFlags_CallbackCompletion.rawValue) {
+                handler(data)
+            }
+            return existingCallback?(data) ?? 0
+        }
+        return copy
+    }
+
+    /// Adds a history callback, invoked when the user presses Up/Down arrows.
+    ///
+    /// Automatically adds `ImGuiInputTextFlags_CallbackHistory` to the flags.
+    public func onHistory(_ handler: @escaping (InputTextCallbackData) -> Void) -> InputText {
+        var copy = self
+        copy.flags |= Int32(ImGuiInputTextFlags_CallbackHistory.rawValue)
+        let existingCallback = copy.callback
+        copy.callback = { data in
+            if data.eventFlag == Int32(ImGuiInputTextFlags_CallbackHistory.rawValue) {
+                handler(data)
+            }
+            return existingCallback?(data) ?? 0
+        }
+        return copy
+    }
+
+    /// Adds a callback that fires on every frame while the input is active.
+    ///
+    /// Automatically adds `ImGuiInputTextFlags_CallbackAlways` to the flags.
+    public func onAlways(_ handler: @escaping (InputTextCallbackData) -> Void) -> InputText {
+        var copy = self
+        copy.flags |= Int32(ImGuiInputTextFlags_CallbackAlways.rawValue)
+        let existingCallback = copy.callback
+        copy.callback = { data in
+            if data.eventFlag == Int32(ImGuiInputTextFlags_CallbackAlways.rawValue) {
+                handler(data)
+            }
+            return existingCallback?(data) ?? 0
+        }
+        return copy
+    }
+
     public func render() {
         let currentValue = text.value
         let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
@@ -54,7 +133,17 @@ public struct InputText: UIComponent {
             buffer.update(from: src, count: len)
         }
 
-        let changed = ImGui.InputText(label, buffer, bufferSize, flags, nil, nil)
+        let changed: Bool
+        if let callback = callback {
+            let context = InputTextCallbackContext(callback)
+            let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
+            changed = withExtendedLifetime(context) {
+                ImGui.InputText(label, buffer, bufferSize, flags, inputTextTrampoline, userDataPtr)
+            }
+        } else {
+            changed = ImGui.InputText(label, buffer, bufferSize, flags, nil, nil)
+        }
+
         if changed {
             let newValue = String(cString: buffer)
             text.value = newValue
@@ -73,6 +162,7 @@ public struct InputTextMultiline: UIComponent {
     private var size: ImVec2
     private var flags: ImGuiInputTextFlags
     private var onChange: ((String) -> Void)?
+    private var callback: ((InputTextCallbackData) -> Int32)?
 
     /// Creates a multi-line text input.
     /// - Parameters:
@@ -109,6 +199,11 @@ public struct InputTextMultiline: UIComponent {
         var copy = self; copy.onChange = handler; return copy
     }
 
+    /// Sets a raw callback that is invoked by ImGui during text input processing.
+    public func callback(_ handler: @escaping (InputTextCallbackData) -> Int32) -> InputTextMultiline {
+        var copy = self; copy.callback = handler; return copy
+    }
+
     public func render() {
         let currentValue = text.value
         let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
@@ -120,7 +215,17 @@ public struct InputTextMultiline: UIComponent {
             buffer.update(from: src, count: len)
         }
 
-        let changed = ImGui.InputTextMultiline(label, buffer, bufferSize, size, flags, nil, nil)
+        let changed: Bool
+        if let callback = callback {
+            let context = InputTextCallbackContext(callback)
+            let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
+            changed = withExtendedLifetime(context) {
+                ImGui.InputTextMultiline(label, buffer, bufferSize, size, flags, inputTextTrampoline, userDataPtr)
+            }
+        } else {
+            changed = ImGui.InputTextMultiline(label, buffer, bufferSize, size, flags, nil, nil)
+        }
+
         if changed {
             let newValue = String(cString: buffer)
             text.value = newValue
@@ -139,6 +244,7 @@ public struct InputTextWithHint: UIComponent {
     private var bufferSize: Int
     private var flags: ImGuiInputTextFlags
     private var onChange: ((String) -> Void)?
+    private var callback: ((InputTextCallbackData) -> Int32)?
 
     /// Creates a single-line text input with a hint.
     /// - Parameters:
@@ -170,6 +276,11 @@ public struct InputTextWithHint: UIComponent {
         var copy = self; copy.onChange = handler; return copy
     }
 
+    /// Sets a raw callback that is invoked by ImGui during text input processing.
+    public func callback(_ handler: @escaping (InputTextCallbackData) -> Int32) -> InputTextWithHint {
+        var copy = self; copy.callback = handler; return copy
+    }
+
     public func render() {
         let currentValue = text.value
         let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
@@ -181,7 +292,17 @@ public struct InputTextWithHint: UIComponent {
             buffer.update(from: src, count: len)
         }
 
-        let changed = ImGui.InputTextWithHint(label, hint, buffer, bufferSize, flags, nil, nil)
+        let changed: Bool
+        if let callback = callback {
+            let context = InputTextCallbackContext(callback)
+            let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
+            changed = withExtendedLifetime(context) {
+                ImGui.InputTextWithHint(label, hint, buffer, bufferSize, flags, inputTextTrampoline, userDataPtr)
+            }
+        } else {
+            changed = ImGui.InputTextWithHint(label, hint, buffer, bufferSize, flags, nil, nil)
+        }
+
         if changed {
             let newValue = String(cString: buffer)
             text.value = newValue

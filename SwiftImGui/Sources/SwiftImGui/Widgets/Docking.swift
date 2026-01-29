@@ -1,10 +1,8 @@
 import CImGui
 
-// TODO: Docking APIs require IMGUI_HAS_DOCK which is not available in this imgui build.
-// These widgets are stubbed out as no-ops until docking support is enabled.
-
 /// Wraps `ImGui::DockSpace` to create a docking space within a window.
-/// Currently a no-op because docking is not enabled in this imgui build.
+/// When docking is enabled in imgui, this creates an actual dockable region.
+/// With the stub backend, this is a no-op that returns the given ID.
 public struct DockSpace: UIComponent {
     private let id: UInt32
     private var size: ImVec2
@@ -21,7 +19,7 @@ public struct DockSpace: UIComponent {
     }
 
     public func render() {
-        // TODO: Call ImGui.DockSpace(id, size, flags, nil) when docking is available.
+        ImGui.DockSpace(id, size, flags, nil)
     }
 
     /// Sets the dockspace size.
@@ -40,17 +38,30 @@ public struct DockSpace: UIComponent {
 }
 
 /// Wraps `ImGui::DockSpaceOverViewport` to create a dockspace covering the entire viewport.
-/// Currently a no-op because docking is not enabled in this imgui build.
+/// When docking is enabled in imgui, this creates a full-viewport dockable region.
+/// With the stub backend, this is a no-op.
 public struct DockSpaceOverViewport: UIComponent {
-    public init() {}
+    private var flags: Int32
+
+    public init(flags: Int32 = 0) {
+        self.flags = flags
+    }
 
     public func render() {
-        // TODO: Call ImGui.DockSpaceOverViewport() when docking is available.
+        ImGui.DockSpaceOverViewport(0, nil, flags, nil)
+    }
+
+    /// Sets the dockspace flags.
+    public func flags(_ flags: Int32) -> DockSpaceOverViewport {
+        var copy = self
+        copy.flags = flags
+        return copy
     }
 }
 
 /// Calls `ImGui::SetNextWindowDockID` to set the dock ID for the next window.
-/// Currently a no-op because docking is not enabled in this imgui build.
+/// When docking is enabled in imgui, this assigns the next window to a dock node.
+/// With the stub backend, this is a no-op.
 public struct SetNextWindowDockID: UIComponent {
     private let dockId: UInt32
     private var cond: Int32
@@ -61,7 +72,7 @@ public struct SetNextWindowDockID: UIComponent {
     }
 
     public func render() {
-        // TODO: Call ImGui.SetNextWindowDockID(dockId, cond) when docking is available.
+        ImGui.SetNextWindowDockID(dockId, cond)
     }
 
     /// Sets the condition for when the dock ID is applied.
