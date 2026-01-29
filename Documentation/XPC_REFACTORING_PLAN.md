@@ -357,33 +357,50 @@ public actor XPCDDPTransport: DDPTransport {
 }
 ```
 
-### Phase 6: Move ATP/ASP/NBP to Client
+### Phase 6: Refactor ATP/ASP/NBP to use DDPTransport abstraction
 
-Currently, ATP/ASP/NBP logic lives in the helper (via AppleTalkTransport). This needs to move to client libraries.
+ATP/ASP/NBP already live in `Libraries/AFPProtocol/AppleTalk/`. They currently depend on
+`AppleTalkTransport` directly. Refactor them to use a `DDPTransport` protocol so the same
+code works both standalone (direct BPF) and over XPC.
 
 **Files to refactor:**
 
-| Current Location | New Location |
-|------------------|--------------|
-| Helper uses `ATPSession` internally | `Libraries/AppleTalk/ATP/ATPSession.swift` uses `DDPTransport` |
-| Helper uses `ASPSession` internally | `Libraries/AppleTalk/ASP/ASPSession.swift` uses `ATPSession` |
-| Helper does NBP internally | `Libraries/AppleTalk/NBP/NBPClient.swift` uses `DDPTransport` |
+| File | Change |
+|------|--------|
+| `Libraries/AFPProtocol/AppleTalk/ATPClient.swift` | Use `DDPTransport` protocol |
+| `Libraries/AFPProtocol/AppleTalk/ASPClient.swift` | Use `ATPClient` (unchanged) |
+| `Libraries/AFPProtocol/AppleTalk/AppleTalkTransport.swift` | Implement `DDPTransport` for direct mode |
+| `Libraries/AFPProtocol/AppleTalk/AppleTalkPacketDispatcher.swift` | Use `DDPTransport` for recv |
 
 **New protocol stack in client:**
 
 ```
 AFPClient
     │
-    ├── DSI path: XPCDSITransport (for TCP)
+    ├── DSI path: DSISession(transport: XPCDSITransport)
     │
-    └── ASP path: ASPSession
+    └── ASP path: ASPClient
                       │
-                      └── ATPSession
+                      └── ATPClient
                               │
-                              └── XPCDDPTransport (for AppleTalk)
+                              ├── Direct: AppleTalkTransport (BPF)
+                              └── XPC:    XPCDDPTransport
 ```
 
-### Phase 7: Update FSKit Extension
+### Phase 7: Update ServiceFactory / TransportFactory
+
+The `ServiceFactory` protocol already exists at `Libraries/AFPSession/ServiceFactory.swift`
+with `RuntimeMode.standalone` and `RuntimeMode.xpc`. The XPC implementations need updating.
+
+**Files to modify:**
+
+| File | Change |
+|------|--------|
+| `Libraries/AFPSession/TransportFactory.swift` | Create DSI/DDP transports via XPC |
+| `Apps/AfterTalkCLI/Services/XPCServiceFactory.swift` | Use new low-level XPC protocols |
+| `Apps/AfterTalkCLI/Services/StandaloneServiceFactory.swift` | No changes needed |
+
+### Phase 8: Update FSKit Extension
 
 **File:** `Apps/AfterTalkFS/Extension/AFPFileSystem.swift`
 
@@ -402,36 +419,19 @@ let client = AFPClient(session: dsiSession)
 
 // AppleTalk path
 let ddpTransport = XPCDDPTransport(...)
-let atpSession = ATPSession(transport: ddpTransport)
-let aspSession = ASPSession(atp: atpSession)
+let atpSession = ATPClient(transport: ddpTransport)
+let aspSession = ASPClient(atp: atpSession)
 let client = AFPClient(session: aspSession)
 ```
-
-### Phase 8: Update CLI
-
-**File:** `Apps/AfterTalkCLI/Commands/AFPCommand.swift`
-
-CLI already has direct transport implementations. Add XPC mode that uses the new protocols:
-
-```swift
-switch mode {
-case .direct:
-    // Existing: DSISession with TCP, or ASPSession with EtherTalk
-case .xpc:
-    // New: DSISession with XPCDSITransport, or ASPSession with XPCDDPTransport
-}
-```
-
-This validates that the same protocol code works both directly and over XPC.
 
 ### Phase 9: Remove Old XPC Protocol
 
 Once everything works:
 
-1. Delete `AfterTalkHelperProtocol` and related types
-2. Delete old `XPCTransport`
-3. Delete `ConnectionHandler` (replaced by DSIHandler/DDPHandler)
-4. Update helper to only serve new protocols
+1. Delete `Libraries/Shared/XPC/AfterTalkHelperProtocol.swift`
+2. Delete `Libraries/AFPProtocol/XPCTransport.swift`
+3. Delete old `ConnectionHandler` in helper (replaced by DSIHandler/DDPHandler)
+4. Delete `Libraries/Shared/XPC/XPCNetworkTransport.swift`
 
 ---
 
@@ -450,7 +450,7 @@ Libraries/Shared/XPC/
 Libraries/AFPProtocol/Transport/
 └── XPCDSITransport.swift           # Client-side DSI over XPC
 
-Libraries/AppleTalk/Transport/
+Libraries/AppleTalkCore/Transport/
 └── XPCDDPTransport.swift           # Client-side DDP over XPC
 
 Apps/AfterTalkHelper/
@@ -462,12 +462,14 @@ Apps/AfterTalkHelper/
 ### Modified Files
 
 ```
-Apps/AfterTalkHelper/AfterTalkHelper.swift  # New protocol registration
-Apps/AfterTalkFS/Extension/AFPFileSystem.swift  # Use new transports
-Apps/AfterTalkCLI/Commands/AFPCommand.swift  # XPC mode uses new transports
-Libraries/AppleTalk/ATP/ATPSession.swift  # Use DDPTransport protocol
-Libraries/AppleTalk/ASP/ASPSession.swift  # Use ATPSession
-Libraries/AppleTalk/NBP/NBPClient.swift   # Use DDPTransport protocol
+Apps/AfterTalkHelper/AfterTalkHelper.swift       # New protocol registration
+Apps/AfterTalkFS/Extension/AFPFileSystem.swift    # Use new transports
+Apps/AfterTalkCLI/Services/XPCServiceFactory.swift  # Use new low-level protocols
+Libraries/AFPSession/TransportFactory.swift       # Create XPC transports
+Libraries/AFPProtocol/AppleTalk/ATPClient.swift   # Use DDPTransport protocol
+Libraries/AFPProtocol/AppleTalk/ASPClient.swift   # Use ATPClient (verify)
+Libraries/AFPProtocol/AppleTalk/AppleTalkTransport.swift  # Implement DDPTransport
+Libraries/AFPProtocol/AppleTalk/AppleTalkPacketDispatcher.swift  # Use DDPTransport
 ```
 
 ### Deleted Files (Phase 9)
@@ -475,11 +477,9 @@ Libraries/AppleTalk/NBP/NBPClient.swift   # Use DDPTransport protocol
 ```
 Libraries/Shared/XPC/AfterTalkHelperProtocol.swift
 Libraries/Shared/XPC/XPCNetworkTransport.swift
-Libraries/Shared/XPC/XPCServerInfo.swift
-Libraries/Shared/XPC/XPCConnectionInfo.swift
-Libraries/Shared/XPC/XPCLogMessage.swift
+Libraries/Shared/XPC/XPCServerInfo.swift      # Keep if MonitorProtocol still needs it
+Libraries/Shared/XPC/XPCConnectionInfo.swift  # Keep if MonitorProtocol still needs it
 Libraries/AFPProtocol/XPCTransport.swift
-Apps/AfterTalkHelper/ConnectionHandler.swift
 ```
 
 ---
