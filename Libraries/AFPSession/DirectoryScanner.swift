@@ -7,7 +7,6 @@
 import Foundation
 import AFPProtocol
 import Shared
-import Utilities
 
 /// Entry in the file tree for download planning
 public struct FileEntry: Sendable {

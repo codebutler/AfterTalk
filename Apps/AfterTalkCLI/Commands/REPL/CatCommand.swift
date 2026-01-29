@@ -5,7 +5,7 @@
 
 import ArgumentParser
 import Foundation
-import Utilities
+import Shared
 
 struct Cat: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "cat", abstract: "Display file contents")

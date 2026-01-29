@@ -4,6 +4,7 @@
 // Detect file type from remote file content
 
 import ArgumentParser
+import Shared
 import Utilities
 
 struct Detecttype: AsyncParsableCommand {

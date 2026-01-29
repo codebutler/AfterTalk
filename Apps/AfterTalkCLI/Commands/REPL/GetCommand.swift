@@ -6,6 +6,7 @@
 import ArgumentParser
 import Foundation
 import AFPProtocol
+import Shared
 import Utilities
 
 struct Get: AsyncParsableCommand {

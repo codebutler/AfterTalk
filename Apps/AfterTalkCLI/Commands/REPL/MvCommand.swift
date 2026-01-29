@@ -4,7 +4,7 @@
 // Rename file/directory command
 
 import ArgumentParser
-import Utilities
+import Shared
 
 struct Mv: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "mv", abstract: "Rename file or directory")

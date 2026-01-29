@@ -4,7 +4,7 @@
 // Change directory command
 
 import ArgumentParser
-import Utilities
+import Shared
 
 struct Cd: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "cd", abstract: "Change directory")

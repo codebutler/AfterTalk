@@ -4,7 +4,7 @@
 // Create directory command
 
 import ArgumentParser
-import Utilities
+import Shared
 
 struct Mkdir: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "mkdir", abstract: "Create directory")

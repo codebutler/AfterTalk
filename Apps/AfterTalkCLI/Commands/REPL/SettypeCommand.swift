@@ -4,7 +4,7 @@
 // Set file type/creator codes command
 
 import ArgumentParser
-import Utilities
+import Shared
 
 struct Settype: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "settype", abstract: "Set file type/creator codes")

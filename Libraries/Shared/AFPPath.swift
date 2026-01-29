@@ -18,9 +18,15 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Path components (each is a filename, may include leading ".." components)
     public let components: [String]
 
+    /// Whether this path is absolute (started with "/")
+    public let isAbsolute: Bool
+
     /// Initialize from raw user path string
     /// - Parameter rawPath: Path as entered by user (may have trailing slashes)
     public init(_ rawPath: String) {
+        // Check if path is absolute before trimming
+        self.isAbsolute = rawPath.hasPrefix("/")
+
         // Trim leading/trailing slashes
         let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
@@ -34,14 +40,16 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         }
     }
 
-    /// Initialize from components directly (applies normalization)
+    /// Initialize from components directly (applies normalization, treated as relative)
     public init(components: [String]) {
         self.components = Self.normalize(components)
+        self.isAbsolute = false
     }
 
     /// Initialize from pre-normalized components (no normalization applied)
-    private init(normalizedComponents: [String]) {
+    private init(normalizedComponents: [String], isAbsolute: Bool = false) {
         self.components = normalizedComponents
+        self.isAbsolute = isAbsolute
     }
 
     /// Normalize path components by removing "." and collapsing "dir/.." where possible
@@ -85,7 +93,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
 
     /// Parent path (all but last component)
     public var parent: AFPPath {
-        AFPPath(normalizedComponents: Array(components.dropLast()))
+        AFPPath(normalizedComponents: Array(components.dropLast()), isAbsolute: isAbsolute)
     }
 
     /// Number of leading ".." components (parent directory references that need context to resolve)
