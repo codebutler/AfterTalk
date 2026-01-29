@@ -41,7 +41,7 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 │ ├─────────────────────────────────────────────────────────────┤ │
 │ │ DSI Session (framing, request IDs)   OR   ASP/ATP/NBP       │ │
 │ └──────────────────────────┬──────────────────────────────────┘ │
-│                            │ XPC: request() / send()/recv()      │
+│                            │ XPC: send()/recv()                    │
 └────────────────────────────┼────────────────────────────────────┘
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -68,14 +68,15 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 ```swift
 @objc public protocol AfterTalkDSIProtocol {
     func connect(host: String, port: UInt16, reply: @escaping (Error?) -> Void)
-    func request(_ frame: Data, reply: @escaping (Data?, Error?) -> Void)
+    func send(_ frame: Data, reply: @escaping (Error?) -> Void)
+    func recv(reply: @escaping (Data?, Error?) -> Void)
     func disconnect(reply: @escaping (Error?) -> Void)
 }
 ```
 
 - **1 XPC connection = 1 DSI session = 1 TCP connection**
-- Helper handles: TCP connect, DSI framing (16-byte header + payload)
-- Client handles: DSI command types, request IDs, AFP commands
+- Helper handles: TCP connect, DSI framing only (read 16-byte header + payload, deliver complete frame)
+- Client handles: All DSI semantics (tickle, attention, request/response matching, request IDs)
 
 ### AfterTalkDDPProtocol
 
@@ -193,13 +194,19 @@ let conn = XPCConnection<AfterTalkDSIProtocol>(
     interface: AfterTalkXPC.dsiInterface()
 )
 
-// Async call
+// Connect
 try await conn.callVoid { proxy, reply in
     proxy.connect(host: "192.168.1.50", port: 548, reply: reply)
 }
 
+// Send a frame
+try await conn.callVoid { proxy, reply in
+    proxy.send(frame, reply: reply)
+}
+
+// Receive next frame (blocks until available)
 let response = try await conn.call { proxy, reply in
-    proxy.request(frame, reply: reply)
+    proxy.recv(reply: reply)
 }
 ```
 
@@ -230,13 +237,17 @@ actor DSIHandler: AfterTalkDSIProtocol {
 
     func connect(host: String, port: UInt16) async throws {
         // Open TCP connection
-        // No DSI-level handshake - just raw TCP
     }
 
-    func request(_ frame: Data) async throws -> Data {
-        // Write frame to TCP (already includes DSI header)
-        // Read response: 16-byte header, then payload
-        // Return complete response frame
+    func send(_ frame: Data) async throws {
+        // Write complete DSI frame to TCP socket
+    }
+
+    func recv() async throws -> Data {
+        // Read 16-byte DSI header from TCP
+        // Parse totalDataLength from header
+        // Read payload bytes
+        // Return complete frame (header + payload)
     }
 
     func disconnect() async throws {
@@ -245,7 +256,7 @@ actor DSIHandler: AfterTalkDSIProtocol {
 }
 ```
 
-**Key point:** Helper does DSI *framing* only, not DSI *semantics*. It reads/writes complete frames. Client handles DSIOpenSession, command types, request IDs, etc.
+**Key point:** Helper does DSI *framing* only — it reads the header to know how many payload bytes to read, then delivers the complete frame. It does not inspect command types, respond to tickles, or match request IDs. Pure pipe.
 
 ### Phase 3: Implement Helper DDP Handler
 
@@ -299,13 +310,23 @@ public actor XPCDSITransport: DSITransport {
         }
     }
 
-    public func sendRequest(_ frame: DSIFrame) async throws -> DSIFrame {
-        let responseData = try await withCheckedThrowingContinuation { cont in
-            proxy.request(frame.serialize()) { data, error in
-                // ...
+    public func send(_ frame: Data) async throws {
+        try await withCheckedThrowingContinuation { cont in
+            proxy.send(frame) { error in
+                if let error { cont.resume(throwing: error) }
+                else { cont.resume() }
             }
         }
-        return try DSIFrame.parse(responseData)
+    }
+
+    public func recv() async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            proxy.recv { data, error in
+                if let error { cont.resume(throwing: error) }
+                else if let data { cont.resume(returning: data) }
+                else { cont.resume(throwing: XPCError.unexpectedNil) }
+            }
+        }
     }
 }
 ```
