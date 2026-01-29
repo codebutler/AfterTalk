@@ -41,7 +41,7 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 │ ├─────────────────────────────────────────────────────────────┤ │
 │ │ DSI Session (framing, request IDs)   OR   ASP/ATP/NBP       │ │
 │ └──────────────────────────┬──────────────────────────────────┘ │
-│                            │ XPC: dsiRequest() / ddpSend/Recv() │
+│                            │ XPC: request() / send()/recv()      │
 └────────────────────────────┼────────────────────────────────────┘
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -67,9 +67,9 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 
 ```swift
 @objc public protocol AfterTalkDSIProtocol {
-    func dsiConnect(host: String, port: UInt16, reply: @escaping (Error?) -> Void)
-    func dsiRequest(_ frame: Data, reply: @escaping (Data?, Error?) -> Void)
-    func dsiDisconnect(reply: @escaping (Error?) -> Void)
+    func connect(host: String, port: UInt16, reply: @escaping (Error?) -> Void)
+    func request(_ frame: Data, reply: @escaping (Data?, Error?) -> Void)
+    func disconnect(reply: @escaping (Error?) -> Void)
 }
 ```
 
@@ -81,10 +81,10 @@ Refactor the XPC layer from a high-level AFP transport abstraction to a low-leve
 
 ```swift
 @objc public protocol AfterTalkDDPProtocol {
-    func ddpBind(interface: String, socket: UInt8, reply: @escaping (DDPBindResult?, Error?) -> Void)
-    func ddpSend(dest: DDPAddress, ddpType: UInt8, data: Data, reply: @escaping (Error?) -> Void)
-    func ddpRecv(reply: @escaping (DDPPacket?, Error?) -> Void)
-    func ddpUnbind(reply: @escaping (Error?) -> Void)
+    func bind(interface: String, socket: UInt8, reply: @escaping (DDPBindResult?, Error?) -> Void)
+    func send(dest: DDPAddress, ddpType: UInt8, data: Data, reply: @escaping (Error?) -> Void)
+    func recv(reply: @escaping (DDPPacket?, Error?) -> Void)
+    func unbind(reply: @escaping (Error?) -> Void)
 }
 ```
 
@@ -195,11 +195,11 @@ let conn = XPCConnection<AfterTalkDSIProtocol>(
 
 // Async call
 try await conn.callVoid { proxy, reply in
-    proxy.dsiConnect(host: "192.168.1.50", port: 548, reply: reply)
+    proxy.connect(host: "192.168.1.50", port: 548, reply: reply)
 }
 
 let response = try await conn.call { proxy, reply in
-    proxy.dsiRequest(frame, reply: reply)
+    proxy.request(frame, reply: reply)
 }
 ```
 
@@ -228,18 +228,18 @@ let response = try await conn.call { proxy, reply in
 actor DSIHandler: AfterTalkDSIProtocol {
     private var connection: NIOAsyncChannel<ByteBuffer, ByteBuffer>?
 
-    func dsiConnect(host: String, port: UInt16) async throws {
+    func connect(host: String, port: UInt16) async throws {
         // Open TCP connection
         // No DSI-level handshake - just raw TCP
     }
 
-    func dsiRequest(_ frame: Data) async throws -> Data {
+    func request(_ frame: Data) async throws -> Data {
         // Write frame to TCP (already includes DSI header)
         // Read response: 16-byte header, then payload
         // Return complete response frame
     }
 
-    func dsiDisconnect() async throws {
+    func disconnect() async throws {
         // Close TCP connection
     }
 }
@@ -257,25 +257,25 @@ actor DDPHandler: AfterTalkDDPProtocol {
     private var boundSocket: UInt8?
     private var localAddress: (net: UInt16, node: UInt8)?
 
-    func ddpBind(interface: String, socket: UInt8) async throws -> DDPBindResult {
+    func bind(interface: String, socket: UInt8) async throws -> DDPBindResult {
         // Open BPF on interface
         // Run AARP to get our address
         // Allocate socket number
         // Return (network, node, socket)
     }
 
-    func ddpSend(dest: DDPAddress, ddpType: UInt8, data: Data) async throws {
+    func send(dest: DDPAddress, ddpType: UInt8, data: Data) async throws {
         // Build DDP packet
         // Send via EtherTalk
     }
 
-    func ddpRecv() async throws -> DDPPacket {
+    func recv() async throws -> DDPPacket {
         // Read next packet from BPF
         // Filter to our socket
         // Return (source address, ddpType, data)
     }
 
-    func ddpUnbind() async throws {
+    func unbind() async throws {
         // Close BPF
     }
 }
@@ -292,7 +292,7 @@ public actor XPCDSITransport: DSITransport {
 
     public func connect(host: String, port: UInt16) async throws {
         try await withCheckedThrowingContinuation { cont in
-            proxy.dsiConnect(host: host, port: port) { error in
+            proxy.connect(host: host, port: port) { error in
                 if let error { cont.resume(throwing: error) }
                 else { cont.resume() }
             }
@@ -301,7 +301,7 @@ public actor XPCDSITransport: DSITransport {
 
     public func sendRequest(_ frame: DSIFrame) async throws -> DSIFrame {
         let responseData = try await withCheckedThrowingContinuation { cont in
-            proxy.dsiRequest(frame.serialize()) { data, error in
+            proxy.request(frame.serialize()) { data, error in
                 // ...
             }
         }
@@ -323,15 +323,15 @@ public actor XPCDDPTransport: DDPTransport {
     private var localAddress: DDPAddress?
 
     public func bind(interface: String, socket: UInt8) async throws -> DDPAddress {
-        // Call ddpBind, store local address
+        // Call bind, store local address
     }
 
     public func send(to dest: DDPAddress, type: UInt8, data: Data) async throws {
-        // Call ddpSend
+        // Call send
     }
 
     public func receive() async throws -> (source: DDPAddress, type: UInt8, data: Data) {
-        // Call ddpRecv
+        // Call recv
     }
 }
 ```
