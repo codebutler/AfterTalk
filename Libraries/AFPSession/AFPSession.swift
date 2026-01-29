@@ -33,29 +33,48 @@ public actor AFPSession {
 
     // MARK: - Connection Lifecycle
 
-    /// Connect to the AFP server
+    /// Connect to the AFP server (network only, no authentication)
     public func connect() async throws {
         guard !_isConnected else { return }
-
         try await client.connect()
         _isConnected = true
-
         logger.info("Connected to server")
+    }
 
-        // Login if credentials provided
+    /// Login with username and password
+    public func login(username: String, password: String) async throws {
+        guard _isConnected else { throw AFPSessionError.notConnected }
+        try await client.login(username: username, password: password)
+        _isLoggedIn = true
+        if readOnly {
+            await client.setReadOnly(true)
+        }
+        logger.info("Logged in as \(username)")
+    }
+
+    /// Login as guest
+    public func loginGuest() async throws {
+        guard _isConnected else { throw AFPSessionError.notConnected }
+        try await client.loginGuest()
+        _isLoggedIn = true
+        if readOnly {
+            await client.setReadOnly(true)
+        }
+        logger.info("Logged in as guest")
+    }
+
+    /// Convenience: connect, login (using config credentials), and open initial volume
+    public func connectAndLogin() async throws {
+        try await connect()
+
         if let username = config.username, let password = config.password {
-            try await client.login(username: username, password: password)
-            _isLoggedIn = true
-            logger.info("Logged in as \(username)")
+            try await login(username: username, password: password)
         } else {
-            try await client.loginGuest()
-            _isLoggedIn = true
-            logger.info("Logged in as guest")
+            try await loginGuest()
         }
 
-        // Open initial volume if specified
-        if let volumeName = config.initialVolume {
-            try await openVolume(volumeName)
+        if let volume = config.initialVolume {
+            try await openVolume(volume)
         }
     }
 
@@ -80,6 +99,11 @@ public actor AFPSession {
     /// Whether the session is logged in
     public var isLoggedIn: Bool {
         _isLoggedIn
+    }
+
+    /// Whether the session is in read-only mode
+    public var readOnly: Bool {
+        config.readOnly
     }
 
     /// The server name
@@ -140,11 +164,6 @@ public actor AFPSession {
         }
 
         return try await client.getVolumeParams(volume.volumeID)
-    }
-
-    /// The currently active volume name
-    public var currentVolume: String? {
-        currentVolumeName
     }
 
     // MARK: - Navigation
@@ -216,10 +235,8 @@ public actor AFPSession {
     }
 
     /// List contents of the current directory or specified path
-    public func listDirectory(_ path: String? = nil) async throws -> [AFPFileInfo] {
-        guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
-            throw AFPSessionError.noVolumeOpen
-        }
+    public func listDirectory(_ path: String? = nil) async throws -> ListDirectoryResult {
+        let (volume, _) = try requireVolume()
 
         var dirID = currentDirectoryID
 
@@ -233,26 +250,106 @@ public actor AFPSession {
                 dirID = info.nodeID
             } else {
                 // Single file - return just that file's info
-                return [info]
+                return ListDirectoryResult(items: [info], directoryID: currentDirectoryID, isSingleFile: true)
             }
         }
 
-        return try await client.enumerate(volumeID: volume.volumeID, directoryID: dirID)
+        let items = try await client.enumerate(volumeID: volume.volumeID, directoryID: dirID)
+        return ListDirectoryResult(items: items, directoryID: dirID, isSingleFile: false)
     }
 
     // MARK: - File Information
 
     /// Get info about a file or directory
     public func getFileInfo(_ path: String) async throws -> AFPFileInfo {
-        guard let volumeName = currentVolumeName, let volume = openVolumes[volumeName] else {
-            throw AFPSessionError.noVolumeOpen
-        }
+        let (volume, _) = try requireVolume()
 
         return try await client.getFileDirParams(
             volumeID: volume.volumeID,
             directoryID: currentDirectoryID,
             path: path
         )
+    }
+
+    /// Get fork sizes for a file without downloading it
+    public func getFileSizes(_ path: String) async throws -> (dataFork: Int64, resourceFork: Int64) {
+        let info = try await getFileInfo(path)
+        return (dataFork: info.dataForkLength, resourceFork: info.resourceForkLength)
+    }
+
+    /// Read the beginning of a file's data fork (e.g., for type detection)
+    public func readFileHead(_ path: String, length: Int) async throws -> Data {
+        let (volume, _) = try requireVolume()
+
+        let forkRef = try await client.openFork(
+            volumeID: volume.volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: false,
+            accessMode: .readOnly
+        )
+        defer { Task { try? await client.closeFork(forkRef) } }
+
+        return try await client.read(
+            forkRefNum: forkRef,
+            offset: 0,
+            length: Int32(length)
+        )
+    }
+
+    /// Download only the resource fork of a file
+    public func downloadResourceFork(_ path: String) async throws -> Data {
+        let (volume, _) = try requireVolume()
+
+        let info = try await getFileInfo(path)
+        guard info.resourceForkLength > 0 else { return Data() }
+
+        return try await downloadFork(
+            volumeID: volume.volumeID,
+            path: path,
+            resourceFork: true,
+            size: info.resourceForkLength,
+            totalSize: info.resourceForkLength,
+            baseProgress: 0,
+            progress: nil
+        )
+    }
+
+    /// Read a specific byte range from a file's resource fork
+    public func readResourceForkRange(_ path: String, offset: Int32, length: Int32) async throws -> Data {
+        let (volume, _) = try requireVolume()
+
+        let forkRef = try await client.openFork(
+            volumeID: volume.volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: true,
+            accessMode: .readOnly
+        )
+        defer { Task { try? await client.closeFork(forkRef) } }
+
+        return try await client.read(forkRefNum: forkRef, offset: offset, length: length)
+    }
+
+    /// Read multiple byte ranges from a file's resource fork (single open/close)
+    public func readResourceForkRanges(_ path: String, ranges: [(offset: Int32, length: Int32)]) async throws -> [Data] {
+        let (volume, _) = try requireVolume()
+
+        let forkRef = try await client.openFork(
+            volumeID: volume.volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: true,
+            accessMode: .readOnly
+        )
+        defer { Task { try? await client.closeFork(forkRef) } }
+
+        var results: [Data] = []
+        for range in ranges {
+            let data = try await client.read(forkRefNum: forkRef, offset: range.offset, length: range.length)
+            results.append(data)
+        }
+        return results
     }
 
     // MARK: - File Transfer
@@ -437,7 +534,44 @@ public actor AFPSession {
         )
     }
 
+    // MARK: - Public Accessors
+
+    /// Access to the underlying AFP client for advanced operations
+    /// (e.g., Desktop DB queries, icon fetching)
+    public var afpClient: AFPClient {
+        client
+    }
+
+    /// The current volume ID (nil if no volume is open)
+    public var currentVolumeID: UInt16? {
+        guard let name = currentVolumeName else { return nil }
+        return openVolumes[name]?.volumeID
+    }
+
+    /// The current directory ID (2 = volume root)
+    public var directoryID: UInt32 {
+        currentDirectoryID
+    }
+
+    /// The currently active volume name
+    public var volumeName: String? {
+        currentVolumeName
+    }
+
+    /// Current working path as a string
+    public var currentPathString: String {
+        getCurrentPath()
+    }
+
     // MARK: - Private Helpers
+
+    /// Validate that a volume is open and return it
+    private func requireVolume() throws -> (OpenVolume, String) {
+        guard let name = currentVolumeName, let volume = openVolumes[name] else {
+            throw AFPSessionError.noVolumeOpen
+        }
+        return (volume, name)
+    }
 
     private func parsePath(_ path: String) -> [String] {
         path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -567,6 +701,18 @@ public struct AFPSessionConfig: Sendable {
 public struct VolumeListEntry: Sendable {
     public let name: String
     public let hasPassword: Bool
+}
+
+/// Result from listing a directory
+public struct ListDirectoryResult: Sendable {
+    /// The items in the directory (or a single file if isSingleFile is true)
+    public let items: [AFPFileInfo]
+
+    /// The directory ID that was enumerated
+    public let directoryID: UInt32
+
+    /// True if the path resolved to a single file rather than a directory listing
+    public let isSingleFile: Bool
 }
 
 /// Open volume tracking

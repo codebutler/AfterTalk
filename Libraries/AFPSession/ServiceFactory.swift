@@ -47,7 +47,7 @@ public protocol ServiceFactory: Sendable {
 }
 
 /// Runtime mode for determining which ServiceFactory implementation to use
-public enum RuntimeMode: Sendable {
+public enum RuntimeMode: String, CaseIterable, Sendable {
     /// Direct network access (BPF/raw sockets)
     case standalone
 

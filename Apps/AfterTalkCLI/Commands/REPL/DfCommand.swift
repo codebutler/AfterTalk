@@ -13,7 +13,7 @@ struct Df: AsyncParsableCommand {
         let info = try await state.getVolumeStats()
 
         print("Volume Statistics:")
-        print("  Name:          \(state.volumeName)")
+        print("  Name:          \(await state.volumeName)")
         print("  Total:         \(REPLHelpers.formatSize(Int64(info.totalBytes)))")
         print("  Free:          \(REPLHelpers.formatSize(Int64(info.freeBytes)))")
         print("  Used:          \(REPLHelpers.formatSize(Int64(info.totalBytes - info.freeBytes)))")
