@@ -79,7 +79,7 @@ struct WebDAVCommand: AsyncParsableCommand {
                     logger.error("--interface is required for EtherTalk")
                     Self.exit(withError: ExitCode(1))
                 }
-                let address = try AppleTalkAddressParser.parse(afpHost)
+                let address = try AddressParser.parseAddress(afpHost)
                 let networkTransport = NetworkTransport.etherTalk(interface: interfaceName)
                 let transport = factory.createTransport(
                     transport: networkTransport,

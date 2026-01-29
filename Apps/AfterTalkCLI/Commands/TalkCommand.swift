@@ -143,7 +143,7 @@ struct TalkCommand: AsyncParsableCommand {
             let displayAddress: String
 
             // Try to parse as AppleTalk address first (net.node or net.node.socket)
-            if let address = try? AppleTalkAddressParser.parse(target) {
+            if let address = try? AddressParser.parseAddress(target) {
                 parsedAddress = address
                 displayAddress = target
                 try await io.setLocalAddress(network: parsedAddress.network, node: localNode)

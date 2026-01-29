@@ -8,6 +8,7 @@ import AppleTalkCore
 import Foundation
 import Logging
 import AFPProtocol
+import AFPSession
 
 // MARK: - Terminal Helpers
 
@@ -230,8 +231,8 @@ enum ErrorHelpers {
     /// Unrecoverable errors are protocol errors, connection errors, etc. that indicate the AFP
     /// session is likely in a bad state and we should exit.
     static func isRecoverableError(_ error: Error) -> Bool {
-        // CLIError cases are all recoverable (user errors)
-        if error is CLIError {
+        // CLIError and AFPSessionError are recoverable (user errors)
+        if error is CLIError || error is AFPSessionError {
             return true
         }
 

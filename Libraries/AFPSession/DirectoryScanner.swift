@@ -165,9 +165,9 @@ public enum DirectoryScanner {
         try await session.changeDirectory(remotePath)
 
         do {
-            let items = try await session.listDirectory()
+            let result = try await session.listDirectory()
 
-            for item in items {
+            for item in result.items {
                 let localItemName = AFPPath(item.name).localName
                 let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
 

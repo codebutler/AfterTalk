@@ -133,7 +133,7 @@ struct SMBCommand: AsyncParsableCommand {
                     let iface = interface ?? NetworkInterfaces.defaultEthernetInterface()
 
                     // Parse AppleTalk address (net.node.socket format)
-                    let address = try AppleTalkAddressParser.parse(host)
+                    let address = try AddressParser.parseAddress(host)
                     logger.info("Connecting to AFP server at \(address) via EtherTalk on \(iface)")
 
                     let networkTransport = NetworkTransport.etherTalk(interface: iface)

@@ -100,13 +100,13 @@ struct AFPCommand: AsyncParsableCommand {
             switch transportMode {
             case "ethertalk":
                 let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-                let address = try AppleTalkAddressParser.parse(host)
+                let address = try AddressParser.parseAddress(host)
                 networkTransport = .etherTalk(interface: interfaceName)
                 serverAddress = address
                 node = localNode ?? 1
 
             case "udp":
-                let address = try AppleTalkAddressParser.parse(host)
+                let address = try AddressParser.parseAddress(host)
                 networkTransport = .udp(bindAddress: udpBind, port: udpPort)
                 serverAddress = address
                 node = localNode ?? 0xC8
@@ -253,7 +253,7 @@ struct AFPCommand: AsyncParsableCommand {
                 }
 
                 while true {
-                    let prompt = "afp:\(state.currentPath)> "
+                    let prompt = "afp:\(await state.currentPath)> "
                     guard let line = try? ln.getLine(prompt: prompt) else {
                         break
                     }
