@@ -3,6 +3,7 @@
 //
 // HFS Type and Creator code handling for Classic Mac OS file metadata
 
+import BinaryParsing
 import Foundation
 
 /// Represents a 4-character Type or Creator code from Classic Mac OS
@@ -37,10 +38,20 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
 
     public init(data: Data) {
         precondition(data.count >= 4)
-        self.value = UInt32(data[0]) << 24 |
-                     UInt32(data[1]) << 16 |
-                     UInt32(data[2]) << 8 |
-                     UInt32(data[3])
+        // Use BinaryParsing for cleaner big-endian read
+        do {
+            self.value = try data.withParserSpan { input in
+                try UInt32(parsingBigEndian: &input)
+            }
+        } catch {
+            // Should never happen with precondition above
+            self.value = 0
+        }
+    }
+
+    /// Parse a FourCharCode using BinaryParsing
+    public init(parsing input: inout ParserSpan) throws(ParsingError) {
+        self.value = try UInt32(parsingBigEndian: &input)
     }
 
     public var stringValue: String {

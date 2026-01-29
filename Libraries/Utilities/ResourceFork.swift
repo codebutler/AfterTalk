@@ -3,6 +3,7 @@
 //
 // Parser for Classic Mac resource fork format
 
+import BinaryParsing
 import Foundation
 
 /// Parser for Classic Mac resource fork format
@@ -299,22 +300,7 @@ public enum ResourceFork {
     }
 }
 
-// MARK: - Data Extensions for Big-Endian Reading
-
-public extension Data {
-    func readBigEndianUInt32(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
-    }
-
-    func readBigEndianUInt16(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
-    }
-}
+// Note: readBigEndianUInt32(at:) and readBigEndianUInt16(at:) are now in DataExtensions.swift
 
 // MARK: - Streaming Resource Fork Parser
 

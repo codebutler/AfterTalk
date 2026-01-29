@@ -3,6 +3,7 @@
 //
 // AFP_AfpInfo stream structure (60-byte metadata) used by SMB for Mac metadata
 
+import BinaryParsing
 import Foundation
 
 /// 60-byte AFP_AfpInfo stream structure
@@ -71,16 +72,35 @@ public struct AFPInfoStream: Sendable {
     public init?(parsing data: Data) {
         guard data.count >= Self.size else { return nil }
 
-        // Verify magic
-        guard data[0] == 0x41, data[1] == 0x46, data[2] == 0x50, data[3] == 0x00 else {
+        do {
+            let parsed = try data.withParserSpan { input -> (UInt32, UInt32, Data, UInt16)? in
+                // Verify magic "AFP\0"
+                let magic = try Data(parsing: &input, byteCount: 4)
+                guard magic == Data(Self.magic) else { return nil }
+
+                // Skip version (4 bytes)
+                _ = try UInt32(parsingBigEndian: &input)
+
+                // Parse fields
+                let fileID = try UInt32(parsingBigEndian: &input)
+                let backupTime = try UInt32(parsingBigEndian: &input)
+                let finderInfo = try Data(parsing: &input, byteCount: 32)
+                let proDOSInfo = try UInt16(parsingBigEndian: &input)
+
+                return (fileID, backupTime, finderInfo, proDOSInfo)
+            }
+
+            guard let (fileID, backupTime, finderInfo, proDOSInfo) = parsed else {
+                return nil
+            }
+
+            self.fileID = fileID
+            self.backupTime = backupTime
+            self.finderInfo = finderInfo
+            self.proDOSInfo = proDOSInfo
+        } catch {
             return nil
         }
-
-        // Parse fields
-        self.fileID = data.readUInt32BE(at: 8)
-        self.backupTime = data.readUInt32BE(at: 12)
-        self.finderInfo = data.subdata(in: 16..<48)
-        self.proDOSInfo = data.readUInt16BE(at: 48)
     }
 
     // MARK: - Serialization
@@ -114,19 +134,4 @@ public struct AFPInfoStream: Sendable {
     }
 }
 
-// MARK: - Data Extension Helpers
-
-private extension Data {
-    func readUInt32BE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
-    }
-
-    func readUInt16BE(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
-    }
-}
+// Note: readUInt32(at:) and readUInt16(at:) are now in DataExtensions.swift

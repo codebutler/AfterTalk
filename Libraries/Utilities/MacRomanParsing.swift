@@ -1,7 +1,7 @@
 // MacRomanParsing.swift
 // AfterTalkFS
 //
-// BinaryParsing extensions for MacRoman strings and AFP timestamps
+// BinaryParsing extensions for MacRoman strings, AFP timestamps, and protocol parsing
 
 import BinaryParsing
 import Foundation
@@ -64,6 +64,63 @@ extension Date {
         let afpEpoch = Date(timeIntervalSince1970: 946_684_800)
         // Interpret as signed for dates before 2000
         self = afpEpoch.addingTimeInterval(TimeInterval(Int32(bitPattern: timestamp)))
+    }
+}
+
+// MARK: - 24-bit Integer Parsing (for NetBIOS framing)
+
+extension UInt32 {
+    /// Parse a 24-bit big-endian unsigned integer (3 bytes)
+    /// Used by NetBIOS session framing
+    @inlinable
+    public init(parsing24BitBigEndian input: inout ParserSpan) throws(ParsingError) {
+        let byte1 = try UInt8(parsing: &input)
+        let byte2 = try UInt8(parsing: &input)
+        let byte3 = try UInt8(parsing: &input)
+        self = (UInt32(byte1) << 16) | (UInt32(byte2) << 8) | UInt32(byte3)
+    }
+}
+
+// MARK: - Little-Endian Parsing (for SMB protocol)
+
+extension UInt16 {
+    /// Parse a little-endian 16-bit unsigned integer
+    @inlinable
+    public init(parsingLittleEndian input: inout ParserSpan) throws(ParsingError) {
+        let byte1 = try UInt8(parsing: &input)
+        let byte2 = try UInt8(parsing: &input)
+        self = UInt16(byte1) | (UInt16(byte2) << 8)
+    }
+}
+
+extension UInt32 {
+    /// Parse a little-endian 32-bit unsigned integer
+    @inlinable
+    public init(parsingLittleEndian input: inout ParserSpan) throws(ParsingError) {
+        let byte1 = try UInt8(parsing: &input)
+        let byte2 = try UInt8(parsing: &input)
+        let byte3 = try UInt8(parsing: &input)
+        let byte4 = try UInt8(parsing: &input)
+        self = UInt32(byte1) | (UInt32(byte2) << 8) | (UInt32(byte3) << 16) | (UInt32(byte4) << 24)
+    }
+}
+
+extension UInt64 {
+    /// Parse a little-endian 64-bit unsigned integer
+    @inlinable
+    public init(parsingLittleEndian input: inout ParserSpan) throws(ParsingError) {
+        let low = try UInt32(parsingLittleEndian: &input)
+        let high = try UInt32(parsingLittleEndian: &input)
+        self = UInt64(low) | (UInt64(high) << 32)
+    }
+}
+
+extension Int64 {
+    /// Parse a little-endian signed 64-bit integer
+    @inlinable
+    public init(parsingLittleEndian input: inout ParserSpan) throws(ParsingError) {
+        let unsigned = try UInt64(parsingLittleEndian: &input)
+        self = Int64(bitPattern: unsigned)
     }
 }
 
