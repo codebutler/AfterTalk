@@ -11,7 +11,7 @@ public struct Selectable: UIComponent {
     private var action: (() -> Void)?
 
     /// Creates a simple selectable (stateless, fires action on click).
-    public init(_ label: String, flags: ImGuiSelectableFlags = ImGuiSelectableFlags(0), size: ImVec2 = ImVec2(x: 0, y: 0), action: (() -> Void)? = nil) {
+    public init(_ label: String, flags: ImGuiSelectableFlags = ImGuiSelectableFlags(0), size: ImVec2 = ImVec2(0, 0), action: (() -> Void)? = nil) {
         self.label = label
         self.selected = nil
         self.flags = flags
@@ -20,7 +20,7 @@ public struct Selectable: UIComponent {
     }
 
     /// Creates a selectable bound to a Bool value.
-    public init(_ label: String, selected: Binding<Bool>, flags: ImGuiSelectableFlags = ImGuiSelectableFlags(0), size: ImVec2 = ImVec2(x: 0, y: 0), action: (() -> Void)? = nil) {
+    public init(_ label: String, selected: Binding<Bool>, flags: ImGuiSelectableFlags = ImGuiSelectableFlags(0), size: ImVec2 = ImVec2(0, 0), action: (() -> Void)? = nil) {
         self.label = label
         self.selected = selected
         self.flags = flags

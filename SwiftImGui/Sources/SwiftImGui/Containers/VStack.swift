@@ -50,7 +50,7 @@ public struct VStack: UIComponent {
                 if index > 0 {
                     let delta = spacing - defaultSpacing
                     if abs(delta) > 0.01 {
-                        ImGui.Dummy(ImVec2(x: 0, y: delta))
+                        ImGui.Dummy(ImVec2(0, delta))
                     }
                 }
                 component.render()

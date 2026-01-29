@@ -8,7 +8,7 @@ public struct Button: UIComponent {
     private var size: ImVec2
     private var action: (() -> Void)?
 
-    public init(_ label: String, size: ImVec2 = ImVec2(x: 0, y: 0), action: (() -> Void)? = nil) {
+    public init(_ label: String, size: ImVec2 = ImVec2(0, 0), action: (() -> Void)? = nil) {
         self.label = label
         self.size = size
         self.action = action
@@ -143,10 +143,10 @@ public struct ImageButton: UIComponent {
         _ id: String,
         textureID: ImTextureID,
         imageSize: ImVec2,
-        uv0: ImVec2 = ImVec2(x: 0, y: 0),
-        uv1: ImVec2 = ImVec2(x: 1, y: 1),
-        bgColor: ImVec4 = ImVec4(x: 0, y: 0, z: 0, w: 0),
-        tintColor: ImVec4 = ImVec4(x: 1, y: 1, z: 1, w: 1),
+        uv0: ImVec2 = ImVec2(0, 0),
+        uv1: ImVec2 = ImVec2(1, 1),
+        bgColor: ImVec4 = ImVec4(0, 0, 0, 0),
+        tintColor: ImVec4 = ImVec4(1, 1, 1, 1),
         action: (() -> Void)? = nil
     ) {
         self.id = id

@@ -28,7 +28,7 @@ public struct PlotLines: UIComponent {
         overlayText: String? = nil,
         scaleMin: Float = .greatestFiniteMagnitude,
         scaleMax: Float = .greatestFiniteMagnitude,
-        graphSize: ImVec2 = ImVec2(x: 0, y: 0)
+        graphSize: ImVec2 = ImVec2(0, 0)
     ) {
         self.label = label
         self.values = values
@@ -109,7 +109,7 @@ public struct PlotHistogram: UIComponent {
         overlayText: String? = nil,
         scaleMin: Float = .greatestFiniteMagnitude,
         scaleMax: Float = .greatestFiniteMagnitude,
-        graphSize: ImVec2 = ImVec2(x: 0, y: 0)
+        graphSize: ImVec2 = ImVec2(0, 0)
     ) {
         self.label = label
         self.values = values

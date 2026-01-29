@@ -65,7 +65,7 @@ public struct Dummy: UIComponent {
     }
 
     public init(width: Float, height: Float) {
-        self.size = ImVec2(x: width, y: height)
+        self.size = ImVec2(width, height)
     }
 
     public func render() {

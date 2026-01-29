@@ -13,7 +13,7 @@ public struct Table: UIComponent {
         _ strId: String,
         columns: Int32,
         flags: Int32 = 0,
-        outerSize: ImVec2 = ImVec2(x: 0, y: 0),
+        outerSize: ImVec2 = ImVec2(0, 0),
         innerWidth: Float = 0.0,
         @UIBuilder content: () -> [UIComponent]
     ) {

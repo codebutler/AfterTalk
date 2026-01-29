@@ -20,9 +20,9 @@ public struct Child: UIComponent {
 
     public init(
         _ id: String,
-        size: ImVec2 = ImVec2(x: 0, y: 0),
-        childFlags: ImGuiChildFlags = ImGuiChildFlags(rawValue: 0),
-        windowFlags: ImGuiWindowFlags = ImGuiWindowFlags(rawValue: 0),
+        size: ImVec2 = ImVec2(0, 0),
+        childFlags: ImGuiChildFlags = 0,
+        windowFlags: ImGuiWindowFlags = 0,
         @UIBuilder content: () -> [UIComponent]
     ) {
         self.id = id

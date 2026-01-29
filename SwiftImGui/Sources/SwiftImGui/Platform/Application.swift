@@ -11,7 +11,7 @@ public final class Application {
     private var glContext: SDL_GLContext?
     private var running = false
 
-    private init() {}
+    public init() {}
 
     /// Runs the main application loop, rendering the given scene each frame.
     /// This method does not return until the application exits.
@@ -36,21 +36,10 @@ public final class Application {
             SDL_GetWindowSizeInPixels(window, &displayW, &displayH)
             glViewport(0, 0, displayW, displayH)
 
-            let clearColor = ImGui.GetStyle().pointee.Colors.17  // ImGuiCol_WindowBg
-            glClearColor(clearColor.x, clearColor.y, clearColor.z, clearColor.w)
+            glClearColor(0.1, 0.1, 0.1, 1.0)
             glClear(UInt32(GL_COLOR_BUFFER_BIT))
 
             ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
-
-            // Handle viewports if enabled
-            let io = ImGui.GetIO()
-            if io.pointee.ConfigFlags & ImGuiConfigFlags_ViewportsEnable.rawValue != 0 {
-                let backupWindow = SDL_GL_GetCurrentWindow()
-                let backupContext = SDL_GL_GetCurrentContext()
-                ImGui.UpdatePlatformWindows()
-                ImGui.RenderPlatformWindowsDefault()
-                SDL_GL_MakeCurrent(backupWindow, backupContext)
-            }
 
             SDL_GL_SwapWindow(window)
         }
@@ -73,7 +62,7 @@ public final class Application {
 
         // OpenGL 3.3 Core
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0)
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, Int32(SDL_GL_CONTEXT_PROFILE_CORE.rawValue))
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, Int32(SDL_GL_CONTEXT_PROFILE_CORE))
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3)
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3)
 
@@ -82,11 +71,14 @@ public final class Application {
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24)
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8)
 
-        // Create window
+        // Create window - use raw values since SDL_WINDOW_* are macros not importable to Swift
+        let windowFlags: SDL_WindowFlags = 0x0000000000000002  // SDL_WINDOW_OPENGL
+            | 0x0000000000000020  // SDL_WINDOW_RESIZABLE
+            | 0x0000000000002000  // SDL_WINDOW_HIGH_PIXEL_DENSITY
         window = SDL_CreateWindow(
             "SwiftImGui",
             1280, 720,
-            SDL_WINDOW_OPENGL.rawValue | SDL_WINDOW_RESIZABLE.rawValue | SDL_WINDOW_HIGH_PIXEL_DENSITY.rawValue
+            windowFlags
         )
         guard window != nil else {
             SDL_Quit()
@@ -106,19 +98,10 @@ public final class Application {
         // Create ImGui context
         _ = ImGui.CreateContext(nil)
         let io = ImGui.GetIO()
-        io.pointee.ConfigFlags |= ImGuiConfigFlags_DockingEnable.rawValue
-        io.pointee.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable.rawValue
-        io.pointee.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard.rawValue
-
-        // When viewports are enabled, tweak WindowRounding/WindowBg so platform windows match
-        let style = ImGui.GetStyle()
-        if io.pointee.ConfigFlags & ImGuiConfigFlags_ViewportsEnable.rawValue != 0 {
-            style.pointee.WindowRounding = 0.0
-            style.pointee.Colors.17.w = 1.0  // ImGuiCol_WindowBg alpha
-        }
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
 
         // Initialize platform/renderer backends
-        ImGui_ImplSDL3_InitForOpenGL(window, glContext)
+        ImGui_ImplSDL3_InitForOpenGL(window, UnsafeMutableRawPointer(glContext))
         ImGui_ImplOpenGL3_Init("#version 330")
 
         return true

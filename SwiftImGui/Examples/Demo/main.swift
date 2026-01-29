@@ -7,14 +7,12 @@ import CImGui
 final class DemoState {
     @State var showDemoWindow = true
     @State var showAnotherWindow = false
-    @State var clearColor = ImVec4(x: 0.45, y: 0.55, z: 0.60, w: 1.00)
     @State var sliderValue: Float = 0.0
     @State var counter: Int = 0
     @State var inputText = ""
     @State var checkboxValue = false
     @State var comboIndex: Int32 = 0
     @State var dragValue: Float = 0.0
-    @State var colorValue = ImVec4(x: 1.0, y: 0.0, z: 0.0, w: 1.0)
 }
 
 struct DemoScene: Scene {
@@ -22,7 +20,7 @@ struct DemoScene: Scene {
 
     public func render() {
         // Main demo window
-        Window("SwiftImGui Demo", flags: []) {
+        Window("SwiftImGui Demo") {
             Text("Welcome to SwiftImGui!")
             Text("A SwiftUI-like wrapper for Dear ImGui")
 
@@ -42,20 +40,13 @@ struct DemoScene: Scene {
                 Slider("Speed", value: state.$sliderValue, in: 0...1)
 
                 // Checkbox
-                Checkbox("Enable Feature", isOn: state.$checkboxValue)
+                Checkbox("Enable Feature", value: state.$checkboxValue)
 
                 // Text input
                 InputText("Name", text: state.$inputText)
 
                 // Drag
                 DragFloat("Drag Value", value: state.$dragValue, speed: 0.01, min: 0, max: 1)
-            }
-
-            Separator()
-
-            // Color editing
-            CollapsingHeader("Colors") {
-                ColorEdit4("Pick Color", color: state.$colorValue)
             }
 
             Separator()
@@ -75,7 +66,7 @@ struct DemoScene: Scene {
 
             // Tables
             CollapsingHeader("Tables") {
-                Table("demo_table", columns: 3, flags: .Borders) {
+                Table("demo_table", columns: 3, flags: Int32(ImGuiTableFlags_Borders.rawValue)) {
                     TableSetupColumn("Name")
                     TableSetupColumn("Value")
                     TableSetupColumn("Action")
@@ -121,7 +112,7 @@ struct DemoScene: Scene {
             // Menu bar example
             CollapsingHeader("Popups") {
                 Button("Open Popup") {
-                    ImGui.OpenPopup("demo_popup")
+                    ImGui.OpenPopup("demo_popup", 0)
                 }
                 Popup("demo_popup") {
                     Text("This is a popup!")
@@ -136,8 +127,9 @@ struct DemoScene: Scene {
             // Raw escape hatch
             CollapsingHeader("Raw ImGui") {
                 Raw {
-                    ImGui.TextColored(ImVec4(x: 1, y: 1, z: 0, w: 1), "Direct ImGui call!")
-                    ImGui.BulletText("Full API access when needed")
+                    ImGui.Bullet()
+                    ImGui.SameLine(0, -1)
+                    ImGui.TextUnformatted("Full API access when needed", nil)
                 }
             }
 
@@ -145,7 +137,7 @@ struct DemoScene: Scene {
 
             // Modifier example
             Text("Styled Text")
-                .styleColor(.Text, ImVec4(x: 0, y: 1, z: 0, w: 1))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0, 1, 0, 1))
 
             Button("Hover for tooltip") { }
                 .tooltip("This is a tooltip!")
@@ -164,5 +156,7 @@ struct DemoScene: Scene {
 }
 
 // Entry point
-let app = Application()
-app.run(DemoScene())
+MainActor.assumeIsolated {
+    let app = Application()
+    app.run(DemoScene())
+}

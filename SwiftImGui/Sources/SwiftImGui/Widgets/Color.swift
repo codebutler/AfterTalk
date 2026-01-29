@@ -165,7 +165,7 @@ public struct ColorButton: UIComponent {
     private var size: ImVec2
     private var action: (() -> Void)?
 
-    public init(_ descriptionID: String, color: ImVec4, flags: ImGuiColorEditFlags = ImGuiColorEditFlags(0), size: ImVec2 = ImVec2(x: 0, y: 0)) {
+    public init(_ descriptionID: String, color: ImVec4, flags: ImGuiColorEditFlags = ImGuiColorEditFlags(0), size: ImVec2 = ImVec2(0, 0)) {
         self.descriptionID = descriptionID
         self.color = color
         self.flags = flags

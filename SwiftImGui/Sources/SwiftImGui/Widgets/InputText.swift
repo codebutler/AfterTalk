@@ -81,7 +81,7 @@ public struct InputTextMultiline: UIComponent {
     ///   - bufferSize: Maximum buffer size in bytes (default 1024).
     ///   - size: The widget size (default 0,0 = auto).
     ///   - flags: ImGui input text flags.
-    public init(_ label: String, text: Binding<String>, bufferSize: Int = 1024, size: ImVec2 = ImVec2(x: 0, y: 0), flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
+    public init(_ label: String, text: Binding<String>, bufferSize: Int = 1024, size: ImVec2 = ImVec2(0, 0), flags: ImGuiInputTextFlags = ImGuiInputTextFlags(0)) {
         self.label = label
         self.text = text
         self.bufferSize = bufferSize

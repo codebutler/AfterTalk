@@ -27,7 +27,7 @@ public struct Window: UIComponent {
     public init(
         _ name: String,
         open: Binding<Bool>? = nil,
-        flags: ImGuiWindowFlags = ImGuiWindowFlags(rawValue: 0),
+        flags: ImGuiWindowFlags = 0,
         @UIBuilder content: () -> [UIComponent]
     ) {
         self.name = name

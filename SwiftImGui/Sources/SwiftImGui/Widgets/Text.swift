@@ -28,7 +28,9 @@ public struct TextColored: UIComponent {
     }
 
     public func render() {
-        ImGui.TextColored(color, "%s", content)
+        ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), color)
+        ImGui.TextUnformatted(content, nil)
+        ImGui.PopStyleColor()
     }
 }
 
@@ -43,7 +45,10 @@ public struct TextDisabled: UIComponent {
     }
 
     public func render() {
-        ImGui.TextDisabled("%s", content)
+        let disabledColor = ImGui.GetStyle().pointee.Colors.1  // ImGuiCol_TextDisabled
+        ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), disabledColor)
+        ImGui.TextUnformatted(content, nil)
+        ImGui.PopStyleColor()
     }
 }
 
@@ -58,7 +63,9 @@ public struct TextWrapped: UIComponent {
     }
 
     public func render() {
-        ImGui.TextWrapped("%s", content)
+        ImGui.PushTextWrapPos(0)
+        ImGui.TextUnformatted(content, nil)
+        ImGui.PopTextWrapPos()
     }
 }
 
@@ -75,7 +82,14 @@ public struct LabelText: UIComponent {
     }
 
     public func render() {
-        ImGui.LabelText(label, "%s", content)
+        // LabelText is a variadic C function that cannot be called from Swift.
+        // Approximate its layout: value on the left (within item width), label on the right.
+        let w = ImGui.CalcItemWidth()
+        ImGui.PushItemWidth(w)
+        ImGui.TextUnformatted(content, nil)
+        ImGui.PopItemWidth()
+        ImGui.SameLine(0, -1)
+        ImGui.TextUnformatted(label, nil)
     }
 }
 
@@ -90,7 +104,9 @@ public struct BulletText: UIComponent {
     }
 
     public func render() {
-        ImGui.BulletText("%s", content)
+        ImGui.Bullet()
+        ImGui.SameLine(0, -1)
+        ImGui.TextUnformatted(content, nil)
     }
 }
 
@@ -164,7 +180,7 @@ public struct ProgressBar: UIComponent {
     private var size: ImVec2
     private var overlay: String?
 
-    public init(fraction: Float, size: ImVec2 = ImVec2(x: -Float.leastNormalMagnitude, y: 0), overlay: String? = nil) {
+    public init(fraction: Float, size: ImVec2 = ImVec2(-Float.leastNormalMagnitude, 0), overlay: String? = nil) {
         self.fraction = fraction
         self.size = size
         self.overlay = overlay

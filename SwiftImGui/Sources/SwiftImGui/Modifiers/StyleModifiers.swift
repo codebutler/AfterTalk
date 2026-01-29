@@ -79,7 +79,11 @@ extension UIComponent {
     /// Pushes a string ID before rendering and pops it after.
     public func id(_ strId: String) -> ModifiedComponent {
         modifier(
-            before: { ImGui.PushID(strId) },
+            before: {
+                strId.withCString { cStr in
+                    ImGui.PushID(cStr, cStr + strlen(cStr))
+                }
+            },
             after: { ImGui.PopID() }
         )
     }

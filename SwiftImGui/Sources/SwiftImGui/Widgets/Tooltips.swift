@@ -32,7 +32,7 @@ public struct ItemTooltip: UIComponent {
             for component in content {
                 component.render()
             }
-            ImGui.EndItemTooltip()
+            ImGui.EndTooltip()
         }
     }
 }
@@ -46,6 +46,11 @@ public struct SetItemTooltip: UIComponent {
     }
 
     public func render() {
-        ImGui.SetItemTooltip("%s", text)
+        if ImGui.IsItemHovered(0) {
+            if ImGui.BeginTooltip() {
+                ImGui.TextUnformatted(text, nil)
+                ImGui.EndTooltip()
+            }
+        }
     }
 }

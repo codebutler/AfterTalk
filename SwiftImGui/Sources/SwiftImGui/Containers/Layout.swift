@@ -19,8 +19,8 @@ public struct SetNextWindowPos: UIComponent {
 
     public init(
         _ pos: ImVec2,
-        cond: ImGuiCond = ImGuiCond(rawValue: 0),
-        pivot: ImVec2 = ImVec2(x: 0, y: 0)
+        cond: ImGuiCond = 0,
+        pivot: ImVec2 = ImVec2(0, 0)
     ) {
         self.pos = pos
         self.cond = cond
@@ -64,7 +64,7 @@ public struct SetNextWindowSize: UIComponent {
 
     public init(
         _ size: ImVec2,
-        cond: ImGuiCond = ImGuiCond(rawValue: 0)
+        cond: ImGuiCond = 0
     ) {
         self.size = size
         self.cond = cond
@@ -154,7 +154,7 @@ public struct SetNextWindowCollapsed: UIComponent {
 
     public init(
         _ collapsed: Bool,
-        cond: ImGuiCond = ImGuiCond(rawValue: 0)
+        cond: ImGuiCond = 0
     ) {
         self.collapsed = collapsed
         self.cond = cond

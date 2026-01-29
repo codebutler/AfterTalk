@@ -35,8 +35,11 @@ let package = Package(
             publicHeadersPath: "include",
             cxxSettings: [
                 .headerSearchPath("imgui"),
-                .headerSearchPath("backends"),
-                .define("IMGUI_IMPL_OPENGL_LOADER_CUSTOM")
+                .headerSearchPath("backends")
+            ],
+            linkerSettings: [
+                .linkedLibrary("m"),
+                .linkedLibrary("GL")
             ]
         ),
         .target(
