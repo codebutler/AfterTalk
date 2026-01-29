@@ -3,7 +3,9 @@
 //
 // Data Stream Interface (DSI) session management
 // DSI is the transport layer for AFP over TCP/IP (port 548)
-// Cross-platform implementation using SwiftNIO
+//
+// Uses DSIFrameTransport for I/O abstraction - works with both direct
+// NIO (NIODSIFrameTransport) and XPC proxy (XPCDSIFrameTransport).
 //
 // Pure logic (parsing, building, framing) has been extracted to:
 // - DSIPacketBuilder.swift - Packet construction
@@ -15,8 +17,6 @@
 
 import Foundation
 import Logging
-import NIOCore
-import NIOPosix
 #if os(macOS)
 import os.log
 #endif
@@ -31,18 +31,15 @@ private let dsiLog = OSLog(subsystem: "com.codebutler.aftertalk.dsi", category: 
 public actor DSISession: AFPTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.fs.dsi")
 
+    // Frame transport for I/O
+    private let frameTransport: any DSIFrameTransport
+
     // Connection state
-    private var channel: Channel?
     private var isConnected = false
     private var requestID: UInt16 = 0
 
     // Pending request tracking
     private var pendingRequests: [UInt16: CheckedContinuation<DSIResponse, Error>] = [:]
-
-    // Server info
-    private let host: String
-    private let port: UInt16
-    private let unixSocketPath: String?
 
     // Session parameters negotiated during open
     private var serverAttentionQuantum: UInt32 = 1024
@@ -50,17 +47,11 @@ public actor DSISession: AFPTransport {
 
     // Background tasks
     private var tickleTask: Task<Void, Never>?
+    private var recvTask: Task<Void, Never>?
 
     // Request serialization - Mac OS 9 AFP server doesn't handle pipelining well
     private var requestInFlight = false
     private var waitingRequests: [CheckedContinuation<Void, Never>] = []
-
-    // NIO event loop group
-    private let eventLoopGroup: EventLoopGroup
-
-    // Buffer for incoming data
-    private var receiveBuffer = Data()
-    private var receiveHandler: DSIReceiveHandler?
 
     /// Response from a DSI command
     struct DSIResponse: Sendable {
@@ -71,92 +62,46 @@ public actor DSISession: AFPTransport {
 
     // MARK: - Initialization
 
-    public init(host: String, port: UInt16 = 548) {
-        self.host = host
-        self.port = port
-        self.unixSocketPath = nil
-        // Use NIO's shared singleton event loop - works better in sandboxed contexts
-        self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
+    /// Initialize with a DSIFrameTransport (generic - works with any transport)
+    public init(frameTransport: any DSIFrameTransport) {
+        self.frameTransport = frameTransport
     }
 
-    /// Initialize with a Unix domain socket path (for app group proxy communication)
+    /// Initialize with host/port (uses NIODSIFrameTransport for direct TCP)
+    public init(host: String, port: UInt16 = 548) {
+        self.frameTransport = NIODSIFrameTransport(host: host, port: port)
+    }
+
+    /// Initialize with a Unix domain socket path
     init(unixSocketPath: String) {
-        self.host = "unix"
-        self.port = 0
-        self.unixSocketPath = unixSocketPath
-        self.eventLoopGroup = NIOSingletons.posixEventLoopGroup
+        self.frameTransport = NIODSIFrameTransport(unixSocketPath: unixSocketPath)
     }
 
     deinit {
         tickleTask?.cancel()
-        // Don't shutdown the singleton - it's shared
+        recvTask?.cancel()
     }
 
     // MARK: - Connection Lifecycle
 
-    /// Connect to the AFP server and open a DSI session
+    /// Connect to the AFP server
     public func connect() async throws {
         guard !isConnected else {
             throw DSIError.alreadyConnected
         }
 
-        // Debug logging that works in FSKit context
         #if os(macOS)
-        os_log(.error, log: dsiLog, "DSI: Starting connection to %{public}@:%{public}d", self.host, self.port)
+        os_log(.error, log: dsiLog, "DSI: Starting connection via frame transport")
         #endif
-        logger.info("Connecting to \(self.host):\(self.port)")
+        logger.info("Connecting via frame transport")
 
-        // Create receive handler that will forward packets to us
-        let handler = DSIReceiveHandler { [weak self] header, payload in
-            Task {
-                await self?.handleIncomingPacket(header: header, payload: payload)
-            }
-        }
-        self.receiveHandler = handler
+        try await frameTransport.connect()
+        isConnected = true
 
-        // Configure and connect using NIO
-        let bootstrap = ClientBootstrap(group: eventLoopGroup)
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .channelOption(ChannelOptions.connectTimeout, value: .seconds(10))
-            .channelInitializer { channel in
-                channel.pipeline.addHandler(handler)
-            }
+        // Start background recv loop to process incoming frames
+        startRecvLoop()
 
-        do {
-            let channel: Channel
-            if let socketPath = unixSocketPath {
-                // Connect via Unix domain socket
-                #if os(macOS)
-                os_log(.error, log: dsiLog, "DSI: Connecting via Unix socket: %{public}@", socketPath)
-                #endif
-                channel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
-                self.channel = channel
-                isConnected = true
-                logger.info("Unix socket connection established: \(socketPath)")
-            } else {
-                // Connect via TCP
-                channel = try await bootstrap.connect(host: host, port: Int(port)).get()
-                self.channel = channel
-                isConnected = true
-                logger.info("TCP connection established with \(self.host)")
-            }
-        } catch let error as NIOConnectionError {
-            // Extract and log the underlying connection errors for debugging
-            #if os(macOS)
-            os_log(.error, log: dsiLog, "DSI: NIO connection failed to %{public}@:%{public}d", self.host, self.port)
-            os_log(.error, log: dsiLog, "DSI: DNS A error: %{public}@", String(describing: error.dnsAError))
-            os_log(.error, log: dsiLog, "DSI: DNS AAAA error: %{public}@", String(describing: error.dnsAAAAError))
-            os_log(.error, log: dsiLog, "DSI: Connection errors count: %{public}d", error.connectionErrors.count)
-            for (i, failure) in error.connectionErrors.enumerated() {
-                os_log(.error, log: dsiLog, "DSI: Conn[%d] to %{public}@: %{public}@", i, String(describing: failure.target), String(describing: failure.error))
-            }
-            #endif
-            logger.error("NIO connection failed to \(self.host):\(self.port)")
-            throw error
-        } catch {
-            logger.error("Connection failed: \(error)")
-            throw error
-        }
+        logger.info("Connection established")
     }
 
     /// Open the DSI session (call after connect and optionally after getServerStatus)
@@ -179,25 +124,22 @@ public actor DSISession: AFPTransport {
 
     /// Disconnect from the server
     public func disconnect() async {
-        logger.debug("Disconnecting from \(self.host)")
+        logger.debug("Disconnecting")
 
         // Cancel background tasks first
         tickleTask?.cancel()
         tickleTask = nil
+        recvTask?.cancel()
+        recvTask = nil
 
-        // Send close session packet (fire and forget - don't wait for response)
-        // Classic Mac OS servers often close the connection without responding
-        if isConnected, let channel = channel {
+        // Send close session packet (fire and forget)
+        if isConnected {
             let packet = DSIPacketBuilder.closeSessionPacket()
-
-            var buffer = channel.allocator.buffer(capacity: packet.count)
-            buffer.writeBytes(packet)
-            channel.writeAndFlush(buffer, promise: nil)
+            try? await frameTransport.send(packet)
         }
 
         // Close the connection
-        try? await channel?.close()
-        channel = nil
+        await frameTransport.disconnect()
         isConnected = false
 
         // Cancel pending requests
@@ -251,7 +193,7 @@ public actor DSISession: AFPTransport {
 
     /// Send a tickle (keep-alive) - fire and forget, no response expected
     private func sendTickle() async throws {
-        guard isConnected, let channel = channel else {
+        guard isConnected else {
             throw DSIError.notConnected
         }
 
@@ -263,11 +205,8 @@ public actor DSISession: AFPTransport {
         logger.trace("Sending DSI Tickle request \(reqID), 0 bytes")
         debugHexDump("DSI SEND Tickle", packet)
 
-        var buffer = channel.allocator.buffer(capacity: packet.count)
-        buffer.writeBytes(packet)
-
         // Fire and forget - don't wait for response
-        try await channel.writeAndFlush(buffer)
+        try await frameTransport.send(packet)
     }
 
     // MARK: - Request Serialization
@@ -315,7 +254,7 @@ public actor DSISession: AFPTransport {
         payload: Data,
         writeOffset: UInt32 = 0
     ) async throws -> DSIResponse {
-        guard isConnected, let channel = channel else {
+        guard isConnected else {
             throw DSIError.notConnected
         }
 
@@ -338,16 +277,17 @@ public actor DSISession: AFPTransport {
             // Register pending request before sending
             pendingRequests[reqID] = continuation
 
-            var buffer = channel.allocator.buffer(capacity: packet.count)
-            buffer.writeBytes(packet)
-
-            channel.writeAndFlush(buffer).whenFailure { [weak self] error in
-                Task {
-                    await self?.removePendingRequest(reqID)
+            // Send via frame transport
+            Task {
+                do {
+                    try await frameTransport.send(packet)
+                } catch {
+                    if let cont = pendingRequests.removeValue(forKey: reqID) {
+                        cont.resume(throwing: error)
+                    }
                 }
-                continuation.resume(throwing: error)
             }
-            // Response will come through handleIncomingPacket
+            // Response will come through the recv loop
         }
     }
 
@@ -357,23 +297,57 @@ public actor DSISession: AFPTransport {
         return requestID
     }
 
-    private func removePendingRequest(_ id: UInt16) {
-        pendingRequests.removeValue(forKey: id)
+    // MARK: - Receive Loop
+
+    /// Background task that continuously receives frames from the transport
+    /// and dispatches them to the appropriate handler
+    private func startRecvLoop() {
+        recvTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+
+                do {
+                    let frameData = try await self.frameTransport.recv()
+                    await self.handleIncomingFrame(frameData)
+                } catch {
+                    if !Task.isCancelled {
+                        await self.handleConnectionError(error)
+                    }
+                    break
+                }
+            }
+        }
     }
 
-    // MARK: - Incoming Packet Handling
+    /// Process an incoming DSI frame
+    private func handleIncomingFrame(_ frameData: Data) {
+        // Parse the DSI header from the frame
+        guard let header = try? DSIHeader(data: frameData) else {
+            logger.warning("Received invalid DSI frame (\(frameData.count) bytes)")
+            return
+        }
 
-    private func handleIncomingPacket(header: DSIHeader, payload: Data) async {
+        let payloadStart = DSIHeader.size
+        let payload = frameData.count > payloadStart
+            ? Data(frameData[payloadStart...])
+            : Data()
+
         logger.trace("Received DSI \(header.command) response \(header.requestID)")
+        debugHexDump("DSI RECV header", Data(frameData.prefix(DSIHeader.size)))
+        if !payload.isEmpty {
+            debugHexDump("DSI RECV payload", payload)
+        }
 
         switch header.command {
         case .tickle:
-            // Server sent tickle - respond immediately (fire-and-forget, no response expected)
-            do {
-                try await sendTickle()
-                logger.debug("Responded to server tickle")
-            } catch {
-                logger.warning("Failed to respond to server tickle: \(error)")
+            // Server sent tickle - respond immediately
+            Task {
+                do {
+                    try await sendTickle()
+                    logger.debug("Responded to server tickle")
+                } catch {
+                    logger.warning("Failed to respond to server tickle: \(error)")
+                }
             }
 
         case .attention:
@@ -383,7 +357,7 @@ public actor DSISession: AFPTransport {
         case .closeSession:
             // Server closed the session
             logger.info("Server closed DSI session")
-            await handleConnectionError(DSIError.sessionClosed)
+            Task { await handleConnectionError(DSIError.sessionClosed) }
 
         default:
             // Response to our request
@@ -425,8 +399,7 @@ public actor DSISession: AFPTransport {
         }
         pendingRequests.removeAll()
 
-        try? await channel?.close()
-        logger.critical("DSI handleConnectionError: Channel closed")
+        logger.critical("DSI handleConnectionError: Connection closed")
     }
 
     // MARK: - Tickle Timer
@@ -448,59 +421,5 @@ public actor DSISession: AFPTransport {
                 }
             }
         }
-    }
-}
-
-// MARK: - NIO Channel Handler
-
-/// Channel handler for receiving DSI packets
-/// Uses DSIFramer for pure packet extraction logic (no code duplication)
-private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = ByteBuffer
-
-    private var framer = DSIFramer()
-    private let onPacket: @Sendable (DSIHeader, Data) -> Void
-
-    init(onPacket: @escaping @Sendable (DSIHeader, Data) -> Void) {
-        self.onPacket = onPacket
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var byteBuffer = unwrapInboundIn(data)
-        guard let bytes = byteBuffer.readBytes(length: byteBuffer.readableBytes) else {
-            return
-        }
-
-        // Use DSIFramer for packet extraction (pure, tested logic)
-        do {
-            let packets = try framer.feed(Data(bytes))
-            for packet in packets {
-                // Debug logging - reconstruct header bytes for hex dump
-                let headerData = DSIPacketBuilder.header(
-                    flags: packet.header.flags,
-                    command: packet.header.command,
-                    requestID: packet.header.requestID,
-                    errorOrOffset: packet.header.errorCode,
-                    payloadLength: packet.header.totalLength
-                )
-                debugHexDump("DSI RECV header", headerData)
-                if !packet.payload.isEmpty {
-                    debugHexDump("DSI RECV payload", packet.payload)
-                }
-                onPacket(packet.header, packet.payload)
-            }
-        } catch {
-            // Invalid header - framer already cleared buffer
-            // Connection will likely fail on next operation
-        }
-    }
-
-    func channelInactive(context: ChannelHandlerContext) {
-        // Connection closed
-        context.fireChannelInactive()
-    }
-
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        context.close(promise: nil)
     }
 }

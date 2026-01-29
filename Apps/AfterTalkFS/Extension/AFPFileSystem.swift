@@ -8,6 +8,7 @@ import Foundation
 @preconcurrency import FSKit
 import Logging
 import AFPProtocol
+import AppleTalkCore
 import Shared
 
 // MARK: - Extension Entry Point
@@ -126,19 +127,16 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let password = url.password ?? ""
         let isGuest = username.isEmpty || username.lowercased() == "guest"
 
-        let transport: XPCTransport
+        let transport: AFPTransport
         let connectionInfo: AFPConnectionInfo
         let volumeName: String
 
         if url.scheme == "aft+at" {
             // AppleTalk URL: aft+at://user:pass@interface/net.node.socket/volumeName
-            // host = interface name (e.g., vmenet0)
-            // path = /net.node.socket/volumeName or just /net.node.socket
             guard let interface = url.host, !interface.isEmpty else {
                 throw AFPFSError.invalidURL("Missing interface name")
             }
 
-            // Parse path components - first is address (net.node.socket), rest is volume name
             let pathComponents = url.pathComponents.filter { $0 != "/" }
             guard !pathComponents.isEmpty else {
                 throw AFPFSError.invalidURL("Missing AppleTalk address")
@@ -153,19 +151,16 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString). Expected format: net.node.socket (e.g., 65280.226.254)")
             }
 
-            // Volume name is everything after the address
             volumeName = pathComponents.dropFirst().joined(separator: "/")
 
             logger.info("Connecting via AppleTalk: interface=\(interface) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
-            let xpcNetworkTransport = XPCNetworkTransport(.etherTalk(interface: interface))
-            transport = XPCTransport(
-                xpcTransport: xpcNetworkTransport,
-                serverNet: serverNet,
-                serverNode: serverNode,
-                serverSocket: serverSocket,
-                clientHandler: XPCClientHandler(),
-                onInvalidation: { OSLogHandler.xpcConnection = nil }
+            let serverAddress = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
+            transport = AppleTalkTransport(
+                interface: interface,
+                serverSLS: serverAddress,
+                localNode: 1,
+                ioFactory: { XPCDDPDatagramIO() }
             )
             connectionInfo = AFPConnectionInfo(
                 interface: interface,
@@ -179,13 +174,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             )
         } else if url.scheme == "aft+udp" {
             // UDP tunnel URL: aft+udp://user:pass@bindAddr:port/net.node.socket/volumeName
-            // host = bind address (e.g., 0.0.0.0)
-            // port = UDP port (e.g., 1029)
-            // path = /net.node.socket/volumeName
             let bindAddress = url.host ?? "0.0.0.0"
             let bindPort = UInt16(url.port ?? 1029)
 
-            // Parse path components - first is address (net.node.socket), rest is volume name
             let pathComponents = url.pathComponents.filter { $0 != "/" }
             guard !pathComponents.isEmpty else {
                 throw AFPFSError.invalidURL("Missing AppleTalk address")
@@ -200,22 +191,20 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString). Expected format: net.node.socket (e.g., 0.226.251)")
             }
 
-            // Volume name is everything after the address
             volumeName = pathComponents.dropFirst().joined(separator: "/")
 
             logger.info("Connecting via UDP tunnel: bind=\(bindAddress):\(bindPort) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
-            let xpcNetworkTransport = XPCNetworkTransport(.udp(bindAddress: bindAddress, port: bindPort))
-            transport = XPCTransport(
-                xpcTransport: xpcNetworkTransport,
-                serverNet: serverNet,
-                serverNode: serverNode,
-                serverSocket: serverSocket,
-                clientHandler: XPCClientHandler(),
-                onInvalidation: { OSLogHandler.xpcConnection = nil }
+            let bindSpec = "\(bindAddress):\(bindPort)"
+            let serverAddress = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
+            transport = AppleTalkTransport(
+                interface: bindSpec,
+                serverSLS: serverAddress,
+                localNode: 1,
+                ioFactory: { XPCDDPDatagramIO() }
             )
             connectionInfo = AFPConnectionInfo(
-                interface: "\(bindAddress):\(bindPort)",
+                interface: bindSpec,
                 serverNet: serverNet,
                 serverNode: serverNode,
                 serverSocket: serverSocket,
@@ -235,15 +224,8 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
             logger.info("Connecting via TCP: \(host):\(port) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
-            let xpcNetworkTransport = XPCNetworkTransport(.tcp(host: host, port: port))
-            transport = XPCTransport(
-                xpcTransport: xpcNetworkTransport,
-                serverNet: 0,
-                serverNode: 0,
-                serverSocket: 0,
-                clientHandler: XPCClientHandler(),
-                onInvalidation: { OSLogHandler.xpcConnection = nil }
-            )
+            let frameTransport = XPCDSIFrameTransport(host: host, port: port)
+            transport = DSITransport(frameTransport: frameTransport)
             connectionInfo = AFPConnectionInfo(
                 host: host,
                 port: port,
@@ -258,20 +240,16 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
         do {
             try await client.connect()
-            // Enable log forwarding to main app
-            OSLogHandler.xpcConnection = await transport.xpcConnection
         } catch {
-            logger.error("XPC connection failed: \(error.localizedDescription)")
-            throw AFPFSError.invalidURL("XPC connection failed - is AfterTalk helper running? Error: \(error.localizedDescription)")
+            logger.error("Connection failed: \(error.localizedDescription)")
+            throw AFPFSError.invalidURL("Connection failed - is AfterTalk helper running? Error: \(error.localizedDescription)")
         }
 
         // Authenticate
         if isGuest {
             try await client.loginGuest()
-            await transport.setConnectionInfo(username: "guest")
         } else {
             try await client.login(username: username, password: password)
-            await transport.setConnectionInfo(username: username)
         }
 
         // Get available volumes
