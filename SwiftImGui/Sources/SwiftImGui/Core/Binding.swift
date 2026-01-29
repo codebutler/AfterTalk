@@ -34,3 +34,28 @@ public struct Binding<T> {
         return body(&value)
     }
 }
+
+extension Binding where T: RangeReplaceableCollection, T.Index == Int {
+    /// Defers removal of the element at `index` until the start of the next frame.
+    public func deferredRemove(at index: Int) {
+        DeferredActionQueue.shared.enqueue {
+            if index < self.value.count {
+                self.value.remove(at: index)
+            }
+        }
+    }
+
+    /// Defers removal of all elements matching `predicate` until the start of the next frame.
+    public func deferredRemoveAll(where predicate: @escaping (T.Element) -> Bool) {
+        DeferredActionQueue.shared.enqueue {
+            self.value.removeAll(where: predicate)
+        }
+    }
+
+    /// Defers appending `element` until the start of the next frame.
+    public func deferredAppend(_ element: T.Element) {
+        DeferredActionQueue.shared.enqueue {
+            self.value.append(element)
+        }
+    }
+}

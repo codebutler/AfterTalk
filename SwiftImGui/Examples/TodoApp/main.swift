@@ -154,7 +154,7 @@ struct TodoScene: Scene {
             }
 
             SmallButton("Delete") {
-                removeTodo(at: index)
+                state.$todos.deferredRemove(at: index)
             }
                 .styleColor(ImGuiCol(ImGuiCol_Button.rawValue), ImVec4(0.6, 0.2, 0.2, 1.0))
                 .styleColor(ImGuiCol(ImGuiCol_ButtonHovered.rawValue), ImVec4(0.8, 0.3, 0.3, 1.0))
@@ -179,12 +179,8 @@ struct TodoScene: Scene {
         state.newTodoText = ""
     }
 
-    private func removeTodo(at index: Int) {
-        state.todos.remove(at: index)
-    }
-
     private func clearCompleted() {
-        state.todos.removeAll { $0.completed }
+        state.$todos.deferredRemoveAll { $0.completed }
     }
 
     private func markAllComplete() {

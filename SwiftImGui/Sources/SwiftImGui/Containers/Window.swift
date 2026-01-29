@@ -24,6 +24,7 @@ public struct Window: UIComponent {
     var flags: ImGuiWindowFlags
     let content: [UIComponent]
 
+    @discardableResult
     public init(
         _ name: String,
         open: Binding<Bool>? = nil,
@@ -34,6 +35,7 @@ public struct Window: UIComponent {
         self.open = open
         self.flags = flags
         self.content = content()
+        render()
     }
 
     public func render() {

@@ -1,6 +1,42 @@
 // swift-tools-version:5.9
 import PackageDescription
 
+let cimguiCoreSources: [String] = [
+    "imgui/imgui.cpp",
+    "imgui/imgui_demo.cpp",
+    "imgui/imgui_draw.cpp",
+    "imgui/imgui_tables.cpp",
+    "imgui/imgui_widgets.cpp",
+]
+
+#if os(macOS)
+let backendSources: [String] = [
+    "backends/imgui_impl_metal.mm",
+    "backends/imgui_impl_osx.mm",
+    "backends/imgui_impl_metal_bridge.mm",
+]
+let cimguiDeps: [Target.Dependency] = []
+let cimguiLinker: [LinkerSetting] = [
+    .linkedFramework("Metal"),
+    .linkedFramework("MetalKit"),
+    .linkedFramework("AppKit"),
+    .linkedFramework("QuartzCore"),
+    .linkedFramework("GameController"),
+]
+let swiftImGuiDeps: [Target.Dependency] = ["CImGui"]
+#else
+let backendSources: [String] = [
+    "backends/imgui_impl_sdl3.cpp",
+    "backends/imgui_impl_opengl3.cpp",
+]
+let cimguiDeps: [Target.Dependency] = ["CSDL3"]
+let cimguiLinker: [LinkerSetting] = [
+    .linkedLibrary("m"),
+    .linkedLibrary("GL"),
+]
+let swiftImGuiDeps: [Target.Dependency] = ["CImGui", "CSDL3"]
+#endif
+
 let package = Package(
     name: "SwiftImGui",
     platforms: [
@@ -23,30 +59,19 @@ let package = Package(
         ),
         .target(
             name: "CImGui",
-            dependencies: ["CSDL3"],
+            dependencies: cimguiDeps,
             path: "Sources/CImGui",
-            sources: [
-                "imgui/imgui.cpp",
-                "imgui/imgui_demo.cpp",
-                "imgui/imgui_draw.cpp",
-                "imgui/imgui_tables.cpp",
-                "imgui/imgui_widgets.cpp",
-                "backends/imgui_impl_sdl3.cpp",
-                "backends/imgui_impl_opengl3.cpp"
-            ],
+            sources: cimguiCoreSources + backendSources,
             publicHeadersPath: "include",
             cxxSettings: [
                 .headerSearchPath("imgui"),
-                .headerSearchPath("backends")
+                .headerSearchPath("backends"),
             ],
-            linkerSettings: [
-                .linkedLibrary("m"),
-                .linkedLibrary("GL")
-            ]
+            linkerSettings: cimguiLinker
         ),
         .target(
             name: "SwiftImGui",
-            dependencies: ["CImGui", "CSDL3"],
+            dependencies: swiftImGuiDeps,
             swiftSettings: [
                 .interoperabilityMode(.Cxx)
             ]
