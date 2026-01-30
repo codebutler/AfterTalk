@@ -167,7 +167,7 @@ public struct ImageButton: UIComponent {
     }
 
     public func render() {
-        if ImGui.ImageButton(id, textureID, imageSize, uv0, uv1, bgColor, tintColor) {
+        if ImGui.ImageButton(id, ImTextureRef(textureID), imageSize, uv0, uv1, bgColor, tintColor) {
             action?()
         }
     }

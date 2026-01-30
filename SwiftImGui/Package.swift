@@ -46,7 +46,8 @@ let package = Package(
         .library(name: "SwiftImGui", targets: ["SwiftImGui"]),
         .executable(name: "Demo", targets: ["Demo"]),
         .executable(name: "TodoApp", targets: ["TodoApp"]),
-        .executable(name: "NodeEditor", targets: ["NodeEditor"])
+        .executable(name: "NodeEditor", targets: ["NodeEditor"]),
+        .executable(name: "ViewportDemo", targets: ["ViewportDemo"])
     ],
     targets: [
         .systemLibrary(
@@ -96,6 +97,14 @@ let package = Package(
             name: "NodeEditor",
             dependencies: ["SwiftImGui"],
             path: "Examples/NodeEditor",
+            swiftSettings: [
+                .interoperabilityMode(.Cxx)
+            ]
+        ),
+        .executableTarget(
+            name: "ViewportDemo",
+            dependencies: ["SwiftImGui"],
+            path: "Examples/ViewportDemo",
             swiftSettings: [
                 .interoperabilityMode(.Cxx)
             ]

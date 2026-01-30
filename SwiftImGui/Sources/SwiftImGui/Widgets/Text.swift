@@ -2,16 +2,78 @@ import CImGui
 
 // MARK: - Text
 
-/// Displays unformatted text.
+/// Displays unformatted text. Supports concatenation with `+` and
+/// text-specific modifiers (`.foregroundColor`, `.wrapped`) that return
+/// `Text`, allowing composition like:
+///
+///     Text("Hello, ") + Text("world!").foregroundColor(ImVec4(1, 0, 0, 1))
+///
 public struct Text: UIComponent {
-    private let content: String
-
-    public init(_ content: String) {
-        self.content = content
+    struct Segment {
+        let content: String
+        var color: ImVec4?
     }
 
+    private var segments: [Segment]
+    private var isWrapped: Bool
+
+    public init(_ content: String) {
+        self.segments = [Segment(content: content)]
+        self.isWrapped = false
+    }
+
+    private init(segments: [Segment], isWrapped: Bool) {
+        self.segments = segments
+        self.isWrapped = isWrapped
+    }
+
+    // MARK: - Text-specific modifiers (return Text, composable with +)
+
+    /// Sets the text color for all segments in this Text.
+    public func foregroundColor(_ color: ImVec4) -> Text {
+        let colored = segments.map { Segment(content: $0.content, color: color) }
+        return Text(segments: colored, isWrapped: isWrapped)
+    }
+
+    /// Enables word wrapping at the current content region width.
+    public func wrapped() -> Text {
+        var copy = self
+        copy.isWrapped = true
+        return copy
+    }
+
+    // MARK: - Concatenation
+
+    public static func + (lhs: Text, rhs: Text) -> Text {
+        Text(
+            segments: lhs.segments + rhs.segments,
+            isWrapped: lhs.isWrapped || rhs.isWrapped
+        )
+    }
+
+    // MARK: - Render
+
     public func render() {
-        ImGui.TextUnformatted(content, nil)
+        if isWrapped {
+            ImGui.PushTextWrapPos(0)
+        }
+
+        for (i, segment) in segments.enumerated() {
+            if i > 0 {
+                ImGui.SameLine(0, 0)
+            }
+            if let color = segment.color {
+                ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), color)
+                ImGui.TextUnformatted(segment.content, nil)
+                ImGui.PopStyleColor()
+            } else {
+                ImGui.TextUnformatted(segment.content, nil)
+            }
+        }
+
+        if isWrapped {
+            ImGui.PopTextWrapPos()
+        }
     }
 }
 
@@ -98,15 +160,30 @@ public struct LabelText: UIComponent {
 /// Displays a bullet point followed by text.
 public struct BulletText: UIComponent {
     private let content: String
+    private var isWrapped: Bool
 
     public init(_ content: String) {
         self.content = content
+        self.isWrapped = false
+    }
+
+    /// Enables word wrapping for the bullet text.
+    public func wrapped() -> BulletText {
+        var copy = self
+        copy.isWrapped = true
+        return copy
     }
 
     public func render() {
         ImGui.Bullet()
         ImGui.SameLine(0, -1)
+        if isWrapped {
+            ImGui.PushTextWrapPos(0)
+        }
         ImGui.TextUnformatted(content, nil)
+        if isWrapped {
+            ImGui.PopTextWrapPos()
+        }
     }
 }
 

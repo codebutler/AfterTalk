@@ -1,0 +1,230 @@
+#if os(macOS)
+import AppKit
+
+// MARK: - Menu Element Protocol
+
+/// A type that can produce an NSMenuItem for use in a native macOS menu bar.
+public protocol NativeMenuElement {
+    func makeNSMenuItem() -> NSMenuItem
+}
+
+// MARK: - NativeMenu
+
+/// A submenu containing other menu elements, built with a result builder.
+public struct NativeMenu: NativeMenuElement {
+    public let title: String
+    public let children: [NativeMenuElement]
+
+    public init(_ title: String, @NativeMenuBuilder content: () -> [NativeMenuElement]) {
+        self.title = title
+        self.children = content()
+    }
+
+    public func makeNSMenuItem() -> NSMenuItem {
+        let submenu = NSMenu(title: title)
+        for child in children {
+            submenu.addItem(child.makeNSMenuItem())
+        }
+        let item = NSMenuItem()
+        item.submenu = submenu
+        item.title = title
+        return item
+    }
+}
+
+// MARK: - NativeMenuItem
+
+/// A single menu item with an optional keyboard shortcut and action.
+public struct NativeMenuItem: NativeMenuElement {
+    public let title: String
+    public let shortcut: String
+    let isChecked: (() -> Bool)?
+    private let actionProvider: (NativeMenuController) -> (target: AnyObject?, action: Selector)
+
+    /// Creates a menu item with a closure action.
+    public init(_ title: String, shortcut: String = "", action closure: @escaping () -> Void) {
+        self.title = title
+        self.shortcut = shortcut
+        self.isChecked = nil
+        self.actionProvider = { controller in
+            let trampoline = MenuActionTarget(closure)
+            controller.retainTrampoline(trampoline)
+            return (trampoline, #selector(MenuActionTarget.invoke))
+        }
+    }
+
+    /// Creates a toggling menu item that shows a checkmark reflecting `isChecked`.
+    /// The action closure should toggle the underlying state.
+    public init(_ title: String, shortcut: String = "", isChecked: @escaping () -> Bool, action closure: @escaping () -> Void) {
+        self.title = title
+        self.shortcut = shortcut
+        self.isChecked = isChecked
+        self.actionProvider = { controller in
+            let trampoline = MenuActionTarget(closure)
+            controller.retainTrampoline(trampoline)
+            return (trampoline, #selector(MenuActionTarget.invoke))
+        }
+    }
+
+    /// Creates a menu item with a selector action (uses the responder chain).
+    public init(_ title: String, shortcut: String = "", action selector: Selector) {
+        self.title = title
+        self.shortcut = shortcut
+        self.isChecked = nil
+        self.actionProvider = { _ in
+            return (nil, selector)
+        }
+    }
+
+    public func makeNSMenuItem() -> NSMenuItem {
+        fatalError("Use makeNSMenuItem(controller:) instead")
+    }
+
+    func makeNSMenuItem(controller: NativeMenuController) -> NSMenuItem {
+        let (target, action) = actionProvider(controller)
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
+        item.target = target
+        if let isChecked {
+            item.state = isChecked() ? .on : .off
+            controller.trackCheckedItem(item, isChecked: isChecked)
+        }
+        return item
+    }
+}
+
+// MARK: - NativeMenuSeparator
+
+/// A separator line in a menu.
+public struct NativeMenuSeparator: NativeMenuElement {
+    public init() {}
+
+    public func makeNSMenuItem() -> NSMenuItem {
+        .separator()
+    }
+}
+
+// MARK: - NativeMenuBuilder
+
+/// Result builder for composing native menu elements.
+@resultBuilder
+public struct NativeMenuBuilder {
+    public static func buildBlock(_ components: [NativeMenuElement]...) -> [NativeMenuElement] {
+        components.flatMap { $0 }
+    }
+
+    public static func buildExpression(_ element: NativeMenuElement) -> [NativeMenuElement] {
+        [element]
+    }
+
+    public static func buildOptional(_ component: [NativeMenuElement]?) -> [NativeMenuElement] {
+        component ?? []
+    }
+
+    public static func buildEither(first: [NativeMenuElement]) -> [NativeMenuElement] {
+        first
+    }
+
+    public static func buildEither(second: [NativeMenuElement]) -> [NativeMenuElement] {
+        second
+    }
+
+    public static func buildArray(_ components: [[NativeMenuElement]]) -> [NativeMenuElement] {
+        components.flatMap { $0 }
+    }
+}
+
+// MARK: - MenuActionTarget
+
+/// NSObject trampoline that bridges a Swift closure to Cocoa target/action.
+final class MenuActionTarget: NSObject {
+    private let closure: () -> Void
+
+    init(_ closure: @escaping () -> Void) {
+        self.closure = closure
+    }
+
+    @objc func invoke() {
+        closure()
+    }
+}
+
+// MARK: - NativeMenuController
+
+/// Materializes a tree of `NativeMenuElement` values into an `NSMenu` and
+/// retains any closure trampolines for the lifetime of the menu bar.
+public final class NativeMenuController: NSObject, NSMenuDelegate {
+    private var trampolines: [MenuActionTarget] = []
+    private var checkedItems: [(item: NSMenuItem, isChecked: () -> Bool)] = []
+    public let mainMenu: NSMenu
+
+    public init(menus: [NativeMenuElement]) {
+        let bar = NSMenu()
+
+        // Auto-add the application menu (About, Quit)
+        let appMenu = NSMenu()
+        let appName = ProcessInfo.processInfo.processName
+        appMenu.addItem(NSMenuItem(title: "About \(appName)",
+                                   action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                                   keyEquivalent: ""))
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit \(appName)",
+                                   action: #selector(NSApplication.terminate(_:)),
+                                   keyEquivalent: "q"))
+        let appMenuItem = NSMenuItem()
+        appMenuItem.submenu = appMenu
+        bar.addItem(appMenuItem)
+
+        self.mainMenu = bar
+
+        super.init()
+
+        // Materialize user menus
+        for element in menus {
+            if let menu = element as? NativeMenu {
+                let item = materializeMenu(menu)
+                bar.addItem(item)
+            } else {
+                bar.addItem(element.makeNSMenuItem())
+            }
+        }
+    }
+
+    func retainTrampoline(_ trampoline: MenuActionTarget) {
+        trampolines.append(trampoline)
+    }
+
+    func trackCheckedItem(_ item: NSMenuItem, isChecked: @escaping () -> Bool) {
+        checkedItems.append((item, isChecked))
+    }
+
+    // MARK: - NSMenuDelegate
+
+    /// Called when a menu is about to open. Updates checkmarks to reflect current state.
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        for (item, isChecked) in checkedItems {
+            item.state = isChecked() ? .on : .off
+        }
+    }
+
+    // MARK: - Private
+
+    private func materializeMenu(_ menu: NativeMenu) -> NSMenuItem {
+        let submenu = NSMenu(title: menu.title)
+        submenu.delegate = self
+        for child in menu.children {
+            if let item = child as? NativeMenuItem {
+                submenu.addItem(item.makeNSMenuItem(controller: self))
+            } else if let nested = child as? NativeMenu {
+                submenu.addItem(materializeMenu(nested))
+            } else {
+                submenu.addItem(child.makeNSMenuItem())
+            }
+        }
+        let item = NSMenuItem()
+        item.submenu = submenu
+        item.title = menu.title
+        return item
+    }
+}
+
+#endif

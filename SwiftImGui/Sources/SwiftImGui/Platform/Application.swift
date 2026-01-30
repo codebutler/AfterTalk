@@ -8,12 +8,30 @@ import MetalKit
 /// The main application class that owns the NSWindow, Metal device, and ImGui context.
 /// Drives the main render loop via MTKViewDelegate.
 public final class Application {
+    /// When `false`, the main OS window is hidden and only viewport windows
+    /// are shown. Requires `ImGuiConfigFlags_ViewportsEnable`. The render
+    /// loop continues to run via timer even with the main window hidden.
+    public var showsMainWindow = true
+
     public init() {}
+
+    /// Runs the main application loop with native macOS menus.
+    /// This method does not return until the application exits.
+    @MainActor
+    public func run<S: Scene>(_ scene: S, @NativeMenuBuilder menus: () -> [NativeMenuElement]) {
+        let menuController = NativeMenuController(menus: menus())
+        run(scene, menuController: menuController)
+    }
 
     /// Runs the main application loop, rendering the given scene each frame.
     /// This method does not return until the application exits.
     @MainActor
     public func run<S: Scene>(_ scene: S) {
+        run(scene, menuController: nil)
+    }
+
+    @MainActor
+    private func run<S: Scene>(_ scene: S, menuController: NativeMenuController?) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
@@ -24,93 +42,239 @@ public final class Application {
 
         let commandQueue = device.makeCommandQueue()!
 
-        // Create window
-        let windowRect = NSRect(x: 0, y: 0, width: 1280, height: 720)
-        let window = NSWindow(
-            contentRect: windowRect,
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "SwiftImGui"
-        window.center()
-
-        // Create MTKView
-        let mtkView = MTKView(frame: windowRect, device: device)
-        mtkView.clearColor = MTLClearColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1.0)
-        window.contentView = mtkView
-
         // Create ImGui context
         _ = ImGui.CreateContext(nil)
         let io = ImGui.GetIO()
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable)
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable.rawValue)
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
+
+        // Use a stable absolute path for imgui.ini so window positions are
+        // restored regardless of the working directory at launch time.
+        let iniPath = Self.iniFilePath()
+        io.pointee.IniFilename = iniPath
+
+        // When the main window is not shown, force every ImGui window into
+        // its own OS-level viewport.
+        if !showsMainWindow {
+            io.pointee.ConfigViewportsNoAutoMerge = true
+        }
+
+        // Create the main window + MTKView (or a bare NSView when windowless)
+        let window: NSWindow?
+        let hostView: NSView
+        let mtkView: MTKView?
+
+        if showsMainWindow {
+            let windowRect = NSRect(x: 0, y: 0, width: 1280, height: 720)
+            let win = NSWindow(
+                contentRect: windowRect,
+                styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "SwiftImGui"
+            win.center()
+
+            let mtk = MTKView(frame: windowRect, device: device)
+            mtk.clearColor = MTLClearColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1.0)
+            win.contentView = mtk
+
+            window = win
+            hostView = mtk
+            mtkView = mtk
+        } else {
+            // No visible main window. The OSX backend requires the view's
+            // window to be non-nil (it queries minimized/focus state), so
+            // create a 1x1 offscreen window. The tiny size ensures all
+            // ImGui windows fall outside the main viewport bounds and get
+            // their own platform (OS-level) windows rendered by
+            // RenderPlatformWindowsDefault().
+            let screen = NSScreen.main ?? NSScreen.screens[0]
+            let offscreen = NSWindow(
+                contentRect: NSRect(
+                    x: screen.frame.midX,
+                    y: screen.frame.midY,
+                    width: 1,
+                    height: 1
+                ),
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false
+            )
+            offscreen.isReleasedWhenClosed = false
+            let view = NSView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
+            offscreen.contentView = view
+
+            // Briefly order the window so NSWindow.screen is set (the OSX
+            // backend uses bd->Window.screen for viewport window placement).
+            // orderOut immediately hides it again.
+            offscreen.orderBack(nil)
+            offscreen.orderOut(nil)
+
+            hostView = view
+            window = offscreen
+            mtkView = nil
+        }
+
+        // Scale UI for Retina displays. Load the vector font at native pixel
+        // size for crisp text, then set FontScaleDpi so ImGui maps it back to
+        // the correct logical size. ScaleAllSizes adjusts padding/spacing.
+        let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
+        CImGui_LoadDefaultVectorFont(18.0 * dpiScale)
+        let style = ImGui.GetStyle()
+        style.pointee.FontScaleDpi = 1.0 / dpiScale
+        style.pointee.ScaleAllSizes(dpiScale)
+
+        // When viewports are enabled, tweak WindowRounding so platform windows
+        // look consistent with the main viewport.
+        style.pointee.WindowRounding = 0.0
 
         // Initialize backends via C bridge
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(mtkView).toOpaque())
+        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(hostView).toOpaque())
 
-        // Set up delegate for render loop
-        let delegate = MetalViewDelegate(
-            device: device,
-            commandQueue: commandQueue,
-            view: mtkView,
-            scene: scene
-        )
-        mtkView.delegate = delegate
+        // Build a fallback render pass descriptor with the correct pixel format
+        // for windowless mode (Metal backend reads pixel format during NewFrame).
+        let fallbackRPD: MTLRenderPassDescriptor = {
+            let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+            texDesc.usage = .renderTarget
+            let rpd = MTLRenderPassDescriptor()
+            rpd.colorAttachments[0].texture = device.makeTexture(descriptor: texDesc)!
+            rpd.colorAttachments[0].loadAction = .dontCare
+            rpd.colorAttachments[0].storeAction = .dontCare
+            return rpd
+        }()
 
-        // Disable MTKView's internal display link. It stops firing when the
-        // window is fully occluded, and takes ~1.5s to restart when the window
-        // becomes visible again (e.g. Cmd+Tab back). Instead, drive rendering
-        // with our own timer that never stops but skips draws when occluded.
-        // This avoids CAMetalLayer.nextDrawable() blocking the main thread
-        // (1s default timeout) while occluded. The moment the window becomes
-        // visible, the next timer tick (~16ms) renders a frame immediately.
-        mtkView.isPaused = true
-        mtkView.enableSetNeedsDisplay = false
-        let renderTimer = DispatchSource.makeTimerSource(queue: .main)
-        renderTimer.schedule(
-            deadline: .now(),
-            repeating: 1.0 / Double(mtkView.preferredFramesPerSecond),
-            leeway: .milliseconds(1)
-        )
-        renderTimer.setEventHandler { [weak mtkView] in
-            guard let mtkView = mtkView,
-                  mtkView.window?.occlusionState.contains(.visible) == true else {
-                return
-            }
-            mtkView.draw()
+        // Set up delegate for MTKView-driven render loop (windowed mode)
+        let delegate: MetalViewDelegate<S>?
+        if let mtkView = mtkView {
+            let d = MetalViewDelegate(
+                device: device,
+                commandQueue: commandQueue,
+                view: mtkView,
+                scene: scene
+            )
+            mtkView.delegate = d
+            delegate = d
+
+            // Disable MTKView's internal display link so we can drive
+            // rendering with our own timer (see below).
+            mtkView.isPaused = true
+            mtkView.enableSetNeedsDisplay = false
+        } else {
+            delegate = nil
         }
-        renderTimer.resume()
+
+        // Timer-driven render loop. Use NSTimer (via Timer) so it is
+        // naturally integrated with NSApplication's run loop.
+        let hasWindow = showsMainWindow
+        let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak mtkView] _ in
+            if hasWindow {
+                // Windowed: drive through MTKView (which calls the delegate)
+                guard let mtkView = mtkView else { return }
+                if mtkView.window?.occlusionState.contains(.visible) != true {
+                    return
+                }
+                mtkView.draw()
+            } else {
+                // Windowless: run ImGui frame directly, only viewport windows render
+                DeferredActionQueue.shared.flush()
+
+                ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPD).toOpaque())
+                ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
+                ImGui.NewFrame()
+
+                scene.render()
+
+                ImGui.Render()
+
+                ImGui.UpdatePlatformWindows()
+                ImGui.RenderPlatformWindowsDefault()
+            }
+        }
+        RunLoop.current.add(renderTimer, forMode: .common)
 
         // Set up app delegate for quit handling
-        let appDelegate = AppDelegate()
+        let appDelegate = AppDelegate(showsMainWindow: showsMainWindow)
         app.delegate = appDelegate
 
+        // Set native menu bar if provided
+        if let menuController = menuController {
+            app.mainMenu = menuController.mainMenu
+        }
+
         // Show window and run
-        window.makeKeyAndOrderFront(nil)
-        app.activate()
+        if showsMainWindow {
+            window?.makeKeyAndOrderFront(nil)
+            app.activate()
+        } else {
+            // In windowless mode, viewport windows don't exist until the
+            // first render tick. Activate after a short delay so that
+            // AppKit brings the newly-created viewport windows to front.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
         app.run()
 
         // Cleanup
-        renderTimer.cancel()
+        renderTimer.invalidate()
         ImGui_ImplMetal_Bridge_Shutdown()
         ImGui_ImplOSX_Bridge_Shutdown()
         ImGui.DestroyContext(nil)
 
-        // prevent delegate from being deallocated
+        // prevent these from being deallocated during app.run()
         _ = delegate
+        _ = menuController
     }
 
     /// Signals the application to quit after the current frame.
     public static func quit() {
         NSApplication.shared.terminate(nil)
     }
+
+    /// Returns a C string pointer for the imgui.ini path, stable for the
+    /// lifetime of the process. Uses ~/Library/Application Support/SwiftImGui/.
+    private static func iniFilePath() -> UnsafePointer<CChar> {
+        let dir = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first!.appendingPathComponent("SwiftImGui")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("imgui.ini").path
+        // Allocate a permanent C string — never freed, lives for the process.
+        let cStr = UnsafeMutablePointer<CChar>.allocate(capacity: path.utf8.count + 1)
+        path.withCString { src in
+            cStr.initialize(from: src, count: path.utf8.count + 1)
+        }
+        return UnsafePointer(cStr)
+    }
+}
+
+/// NSObject trampoline so Timer can call a closure via target/action.
+private class RenderTimerTarget: NSObject {
+    private let block: () -> Void
+
+    init(_ block: @escaping () -> Void) {
+        self.block = block
+    }
+
+    @objc func tick() {
+        block()
+    }
 }
 
 private class AppDelegate: NSObject, NSApplicationDelegate {
+    var showsMainWindow: Bool
+
+    init(showsMainWindow: Bool = true) {
+        self.showsMainWindow = showsMainWindow
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        return true
+        return showsMainWindow
     }
 }
 
@@ -166,6 +330,13 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
         renderEncoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
+
+        // Update and render additional platform windows (multi-viewport support).
+        let io = ImGui.GetIO()
+        if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable.rawValue) != 0 {
+            ImGui.UpdatePlatformWindows()
+            ImGui.RenderPlatformWindowsDefault()
+        }
     }
 }
 
@@ -218,7 +389,7 @@ public final class Application {
 
             // Update and render additional platform windows (multi-viewport support).
             let io = ImGui.GetIO()
-            if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable) != 0 {
+            if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable.rawValue) != 0 {
                 let backupWindow = SDL_GL_GetCurrentWindow()
                 let backupContext = SDL_GL_GetCurrentContext()
                 ImGui.UpdatePlatformWindows()
@@ -284,12 +455,12 @@ public final class Application {
         _ = ImGui.CreateContext(nil)
         let io = ImGui.GetIO()
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable)
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable.rawValue)
+        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
 
         // When viewports are enabled, tweak WindowRounding so platform windows
         // look consistent with the main viewport.
-        if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable) != 0 {
+        if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable.rawValue) != 0 {
             let style = ImGui.GetStyle()
             style.pointee.WindowRounding = 0.0
         }
