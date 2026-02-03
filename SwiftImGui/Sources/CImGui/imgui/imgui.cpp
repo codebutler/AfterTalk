@@ -1397,7 +1397,7 @@ static void             UpdateSettings();
 static int              UpdateWindowManualResize(ImGuiWindow* window, int* border_hovered, int* border_held, int resize_grip_count, ImU32 resize_grip_col[4], const ImRect& visibility_rect);
 static void             RenderWindowOuterBorders(ImGuiWindow* window);
 static void             RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar_rect, bool title_bar_is_highlight, bool handle_borders_and_resize_grips, int resize_grip_count, const ImU32 resize_grip_col[4], float resize_grip_draw_size);
-static void             RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& title_bar_rect, const char* name, bool* p_open);
+static void             RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& title_bar_rect, const char* name, bool* p_open, bool title_bar_is_highlight);
 static void             RenderDimmedBackgroundBehindWindow(ImGuiWindow* window, ImU32 col);
 static void             RenderDimmedBackgrounds();
 static void             SetLastItemDataForWindow(ImGuiWindow* window, const ImRect& rect);
@@ -1690,6 +1690,7 @@ ImGuiIO::ImGuiIO()
     for (int i = 0; i < IM_COUNTOF(MouseDownDuration); i++) MouseDownDuration[i] = MouseDownDurationPrev[i] = -1.0f;
     for (int i = 0; i < IM_COUNTOF(KeysData); i++) { KeysData[i].DownDuration = KeysData[i].DownDurationPrev = -1.0f; }
     AppAcceptingEvents = true;
+    AppFocused = true;
 }
 
 // Pass in translated ASCII characters for text input.
@@ -2027,7 +2028,7 @@ void ImGuiIO::AddFocusEvent(bool focused)
 
     // Filter duplicate
     const ImGuiInputEvent* latest_event = FindLatestInputEvent(&g, ImGuiInputEventType_Focus);
-    const bool latest_focused = latest_event ? latest_event->AppFocused.Focused : !g.IO.AppFocusLost;
+    const bool latest_focused = latest_event ? latest_event->AppFocused.Focused : g.IO.AppFocused;
     if (latest_focused == focused || (ConfigDebugIgnoreFocusLoss && !focused))
         return;
 
@@ -7393,11 +7394,84 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
     ImGuiContext& g = *GImGui;
     const float border_size = window->WindowBorderSize;
     const ImU32 border_col = GetColorU32(ImGuiCol_Border);
-    if (border_size > 0.0f && (window->Flags & ImGuiWindowFlags_NoBackground) == 0)
-        window->DrawList->AddRect(window->Pos, window->Pos + window->Size, border_col, window->WindowRounding, 0, window->WindowBorderSize);
+    const bool platinum_frame = (border_size > 0.0f && !(window->Flags & ImGuiWindowFlags_NoTitleBar) && !(window->Flags & ImGuiWindowFlags_ChildWindow) && (window->Flags & ImGuiWindowFlags_NoBackground) == 0);
+
+    if (platinum_frame)
+    {
+        // Classic Mac OS Platinum window border (all AddRectFilled for pixel-perfect rendering).
+        // Structure from outside to inside:
+        //   1px BLACK outer border
+        //   1px WHITE highlight (top+left) / #999999 shadow (bottom+right)  [raised 3D]
+        //   2px #CCCCCC frame body (sides + bottom only; titlebar fills this area on top)
+        //   1px #999999 shadow (top+left) / WHITE highlight (bottom+right)  [sunken content frame]
+        //   1px BLACK inner content border
+        const ImVec2 p = window->Pos;
+        const ImVec2 s = window->Size;
+        const float tb = window->TitleBarHeight; // titlebar bottom (relative)
+        const ImU32 blk = border_col;                          // #000000
+        const ImU32 wht = IM_COL32(221, 221, 221, 255);       // #dddddd (Platinum highlight)
+        const ImU32 shd = IM_COL32(119, 119, 119, 255);       // #777777 (Platinum shadow)
+        const ImU32 bdy = IM_COL32(204, 204, 204, 255);       // #cccccc
+
+        // === Layer 1: 1px BLACK outer border ===
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), blk);                     // top
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), blk);         // bottom
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), blk);             // left
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), blk); // right
+
+        // === Layer 2: Raised 3D frame (highlight top+left, shadow bottom+right) ===
+        // Top highlight (full width inside outer border)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + 2), wht);
+        // Left highlight (from below top highlight to above bottom shadow)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 2), ImVec2(p.x + 2, p.y + s.y - 2), wht);
+        // Bottom shadow
+        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), shd);
+        // Right shadow
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + 2), ImVec2(p.x + s.x - 1, p.y + s.y - 2), shd);
+
+        // === Layer 3: 2px #CCCCCC frame body (sides and bottom only) ===
+        // The titlebar occupies the top frame body area, so we only draw body on left, right, bottom.
+        // Left body (2px wide, from below titlebar to above bottom body)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + tb), ImVec2(p.x + 4, p.y + s.y - 4), bdy);
+        // Right body (2px wide)
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 4, p.y + tb), ImVec2(p.x + s.x - 2, p.y + s.y - 4), bdy);
+        // Bottom body (2px tall, full width between left and right body)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + s.y - 4), ImVec2(p.x + s.x - 2, p.y + s.y - 2), bdy);
+
+        // === Layer 4: Sunken content frame (shadow top+left, highlight bottom+right) ===
+        // This creates the recessed look around the content area.
+        // Top shadow (below titlebar) — acts as titlebar bottom separator
+        window->DrawList->AddRectFilled(ImVec2(p.x + 4, p.y + tb - 1), ImVec2(p.x + s.x - 4, p.y + tb), shd);
+        // Left shadow
+        window->DrawList->AddRectFilled(ImVec2(p.x + 4, p.y + tb), ImVec2(p.x + 5, p.y + s.y - 5), shd);
+        // Bottom highlight
+        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 5), ImVec2(p.x + s.x - 4, p.y + s.y - 4), wht);
+        // Right highlight
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 5, p.y + tb), ImVec2(p.x + s.x - 4, p.y + s.y - 5), wht);
+
+        // === Layer 5: 1px BLACK inner content border ===
+        // Top (below titlebar shadow)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + tb), ImVec2(p.x + s.x - 5, p.y + tb + 1), blk);
+        // Left
+        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + tb + 1), ImVec2(p.x + 6, p.y + s.y - 6), blk);
+        // Bottom
+        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 6), ImVec2(p.x + s.x - 5, p.y + s.y - 5), blk);
+        // Right
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 6, p.y + tb + 1), ImVec2(p.x + s.x - 5, p.y + s.y - 6), blk);
+    }
+    else if (border_size > 0.0f && (window->Flags & ImGuiWindowFlags_NoBackground) == 0)
+    {
+        // Simple 1px border for non-Platinum windows
+        const ImVec2 p = window->Pos;
+        const ImVec2 s = window->Size;
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), border_col);
+    }
     else if (border_size > 0.0f)
     {
-        if (window->ChildFlags & ImGuiChildFlags_ResizeX) // Similar code as 'resize_border_mask' computation in UpdateWindowManualResize() but we specifically only always draw explicit child resize border.
+        if (window->ChildFlags & ImGuiChildFlags_ResizeX)
             RenderWindowOuterSingleBorder(window, 1, border_col, border_size);
         if (window->ChildFlags & ImGuiChildFlags_ResizeY)
             RenderWindowOuterSingleBorder(window, 3, border_col, border_size);
@@ -7406,12 +7480,17 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
     {
         const int border_n = (window->ResizeBorderHeld != -1) ? window->ResizeBorderHeld : window->ResizeBorderHovered;
         const ImU32 border_col_resizing = GetColorU32((window->ResizeBorderHeld != -1) ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered);
-        RenderWindowOuterSingleBorder(window, border_n, border_col_resizing, ImMax(2.0f, window->WindowBorderSize)); // Thicker than usual
+        RenderWindowOuterSingleBorder(window, border_n, border_col_resizing, ImMax(2.0f, window->WindowBorderSize));
     }
-    if (g.Style.FrameBorderSize > 0 && !(window->Flags & ImGuiWindowFlags_NoTitleBar) && !window->DockIsActive)
+    // Note: titlebar-to-content separator is now drawn as part of the Platinum frame (Layer 4+5 above).
+    // For non-Platinum windows with FrameBorderSize, draw a simple separator.
+    if (!platinum_frame && g.Style.FrameBorderSize > 0 && !(window->Flags & ImGuiWindowFlags_NoTitleBar) && !window->DockIsActive)
     {
         float y = window->Pos.y + window->TitleBarHeight - 1;
-        window->DrawList->AddLine(ImVec2(window->Pos.x + border_size * 0.5f, y), ImVec2(window->Pos.x + window->Size.x - border_size * 0.5f, y), border_col, g.Style.FrameBorderSize);
+        window->DrawList->AddRectFilled(
+            ImVec2(window->Pos.x + 1, y),
+            ImVec2(window->Pos.x + window->Size.x - 1, y + 1),
+            border_col);
     }
 }
 
@@ -7501,6 +7580,9 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
             if (window->ViewportOwned)
                 title_bar_col |= IM_COL32_A_MASK; // No alpha
             window->DrawList->AddRectFilled(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, window_rounding, ImDrawFlags_RoundCornersTop);
+
+            // Classic Mac OS Platinum: pinstripes and buttons are drawn in RenderWindowTitleBarContents.
+            // The outer border highlight (white at y=1) and content frame border are drawn in RenderWindowOuterBorders.
         }
 
         // Menu bar
@@ -7567,7 +7649,7 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
 
 // When inside a dock node, this is handled in DockNodeCalcTabBarLayout() instead.
 // Render title text, collapse button, close button
-void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& title_bar_rect, const char* name, bool* p_open)
+void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& title_bar_rect, const char* name, bool* p_open, bool title_bar_is_highlight)
 {
     ImGuiContext& g = *GImGui;
     ImGuiStyle& style = g.Style;
@@ -7583,27 +7665,39 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     window->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
 
     // Layout buttons
-    // FIXME: Would be nice to generalize the subtleties expressed here into reusable code.
+    // Close on the left, collapse on the right (Classic Mac OS layout).
+    // Widget box is 12x12 at 1x per Platinum spec, scaled proportionally.
     float pad_l = style.FramePadding.x;
     float pad_r = style.FramePadding.x;
-    float button_sz = g.FontSize;
+    const float tb_height = title_bar_rect.GetHeight();
+    const float tb_scale = tb_height / 19.0f;
+    float button_sz = ImMax(12.0f, IM_ROUND(12.0f * tb_scale));
+    // Center buttons in the content area below the 2px Platinum top border.
+    const float button_content_top = title_bar_rect.Min.y + 2.0f;
+    const float button_y = IM_ROUND(button_content_top + (title_bar_rect.Max.y - button_content_top - button_sz) * 0.5f) - 1.0f;
     ImVec2 close_button_pos;
     ImVec2 collapse_button_pos;
     if (has_close_button)
     {
-        close_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_r += button_sz + style.ItemInnerSpacing.x;
-    }
-    if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Right)
-    {
-        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_r += button_sz + style.ItemInnerSpacing.x;
+        close_button_pos = ImVec2(title_bar_rect.Min.x + pad_l - 2.0f, button_y);
+        pad_l += button_sz + 2.0f;
     }
     if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Left)
     {
-        collapse_button_pos = ImVec2(title_bar_rect.Min.x + pad_l, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_l += button_sz + style.ItemInnerSpacing.x;
+        // When menu button is configured left, place collapse on the right instead
+        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz + 1.0f, button_y);
+        pad_r += button_sz + 2.0f;
     }
+    if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Right)
+    {
+        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz + 1.0f, button_y);
+        pad_r += button_sz + 2.0f;
+    }
+
+    // Temporarily override g.FontSize so CloseButton/CollapseButton use the
+    // stripe-matched size for their bounding boxes.
+    const float font_size_backup = g.FontSize;
+    g.FontSize = button_sz;
 
     // Collapse button (submitting first so it gets priority when choosing a navigation init fallback)
     if (has_collapse_button)
@@ -7620,8 +7714,52 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
         g.CurrentItemFlags = backup_item_flags;
     }
 
+    g.FontSize = font_size_backup;
+
     window->DC.NavLayerCurrent = ImGuiNavLayer_Main;
     g.CurrentItemFlags = item_flags_backup;
+
+    // Classic Mac OS Platinum pinstripes on active title bars.
+    // Per the Platinum spec (Section 8), the pattern is a 3-line repeating triplet:
+    //   #EEEEEE (light), #CCCCCC (base fill, already background), #AAAAAA (dark)
+    // repeated 5 times, with a #777777 bottom shadow line.
+    // Drawn here (not in RenderWindowDecorations) so we can clip to button boundaries.
+    {
+        if (title_bar_is_highlight)
+        {
+            const ImU32 col_light  = IM_COL32(238, 238, 238, 255);     // #EEEEEE
+            const ImU32 col_dark   = IM_COL32(170, 170, 170, 255);     // #AAAAAA
+            const ImU32 col_shadow = IM_COL32(119, 119, 119, 255);     // #777777
+            const int num_triplets = 5;
+            const float triplet_h = ImMax(3.0f, IM_ROUND(3.0f * tb_scale));
+            const float total_height = num_triplets * triplet_h;
+            // Anchor stripes to the content top (below the 2px frame border).
+            const float content_top = title_bar_rect.Min.y + 2.0f;
+            const float y_start = content_top;
+            const float stripe_x_min = title_bar_rect.Min.x + pad_l;
+            const float stripe_x_max = title_bar_rect.Max.x - pad_r;
+            for (int i = 0; i < num_triplets; i++)
+            {
+                float y = y_start + i * triplet_h;
+                // Light line (1px at top of triplet)
+                window->DrawList->AddRectFilled(
+                    ImVec2(stripe_x_min, y),
+                    ImVec2(stripe_x_max, y + 1.0f),
+                    col_light);
+                // Base fill gap is already #CCCCCC from titlebar background
+                // Dark line (1px at bottom of triplet)
+                window->DrawList->AddRectFilled(
+                    ImVec2(stripe_x_min, y + triplet_h - 1.0f),
+                    ImVec2(stripe_x_max, y + triplet_h),
+                    col_dark);
+            }
+            // Bottom shadow line
+            window->DrawList->AddRectFilled(
+                ImVec2(stripe_x_min, y_start + total_height),
+                ImVec2(stripe_x_max, y_start + total_height + 1.0f),
+                col_shadow);
+        }
+    }
 
     // Title bar text (with: horizontal alignment, avoiding collapse/close button, optional "unsaved document" marker)
     // FIXME: Refactor text alignment facilities along with RenderText helpers, this is WAY too much messy code..
@@ -7657,7 +7795,50 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     }
     //if (g.IO.KeyShift) window->DrawList->AddRect(layout_r.Min, layout_r.Max, IM_COL32(255, 128, 0, 255)); // [DEBUG]
     //if (g.IO.KeyCtrl) window->DrawList->AddRect(clip_r.Min, clip_r.Max, IM_COL32(255, 128, 0, 255)); // [DEBUG]
-    RenderTextClipped(layout_r.Min, layout_r.Max, name, NULL, &text_size, style.WindowTitleAlign, &clip_r);
+
+    // Classic Mac OS Platinum: draw opaque background pill behind centered title text
+    // to mask the pinstripes underneath. Spans full titlebar height (inside the
+    // highlight/separator lines) so no stripes leak through.
+    {
+        if (title_bar_is_highlight)
+        {
+            const float tb_scale = title_bar_rect.GetHeight() / 19.0f;
+            float text_x = layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x;
+            const float pad = IM_ROUND(8.0f * tb_scale);
+            ImU32 bg_col = GetColorU32(ImGuiCol_TitleBgActive) | IM_COL32_A_MASK;
+            window->DrawList->AddRectFilled(
+                ImVec2(text_x - pad, title_bar_rect.Min.y + 2.0f),
+                ImVec2(text_x + text_size.x + pad, title_bar_rect.Max.y - 1.0f),
+                bg_col);
+        }
+    }
+
+    // Classic Mac OS Platinum: embossed title text
+    // Active: shadow at +1,+1 in #EEEEEE, then main text in #000000
+    // Inactive: single pass in #777777, no shadow
+    {
+        float text_x = layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x;
+        float text_y = layout_r.Min.y + (layout_r.GetHeight() - text_size.y) * style.WindowTitleAlign.y;
+        ImVec2 text_pos(text_x, text_y);
+
+        // Clip to the clip rect
+        window->DrawList->PushClipRect(clip_r.Min, clip_r.Max, true);
+
+        if (title_bar_is_highlight)
+        {
+            // Shadow pass (light, offset +1,+1)
+            window->DrawList->AddText(ImVec2(text_pos.x + 1.0f, text_pos.y + 1.0f), IM_COL32(238, 238, 238, 255), name);
+            // Main text pass (black)
+            window->DrawList->AddText(text_pos, IM_COL32(0, 0, 0, 255), name);
+        }
+        else
+        {
+            // Inactive: gray text, no shadow
+            window->DrawList->AddText(text_pos, IM_COL32(119, 119, 119, 255), name);
+        }
+
+        window->DrawList->PopClipRect();
+    }
 }
 
 void ImGui::UpdateWindowParentAndRootLinks(ImGuiWindow* window, ImGuiWindowFlags flags, ImGuiWindow* parent_window)
@@ -8034,7 +8215,17 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Lock menu offset so size calculation can use it as menu-bar windows need a minimum size.
         window->DC.MenuBarOffset.x = ImMax(ImMax(window->WindowPadding.x, style.ItemSpacing.x), g.NextWindowData.MenuBarOffsetMinVal.x);
         window->DC.MenuBarOffset.y = g.NextWindowData.MenuBarOffsetMinVal.y;
-        window->TitleBarHeight = (flags & ImGuiWindowFlags_NoTitleBar) ? 0.0f : g.FontSize + g.Style.FramePadding.y * 2.0f;
+        // Platinum titlebar: match Mac OS 9 proportions (19px titlebar with 12px font).
+        // Scale proportionally for larger fonts; non-Platinum windows use standard padding.
+        {
+            const bool is_platinum = (window->WindowBorderSize > 0.0f && !(flags & ImGuiWindowFlags_ChildWindow));
+            if (flags & ImGuiWindowFlags_NoTitleBar)
+                window->TitleBarHeight = 0.0f;
+            else if (is_platinum)
+                window->TitleBarHeight = 19.0f;
+            else
+                window->TitleBarHeight = g.FontSize + g.Style.FramePadding.y * 2.0f;
+        }
         window->MenuBarHeight = (flags & ImGuiWindowFlags_MenuBar) ? window->DC.MenuBarOffset.y + g.FontSize + g.Style.FramePadding.y * 2.0f : 0.0f;
         window->FontRefSize = g.FontSize; // Lock this to discourage calling window->CalcFontSize() outside of current window.
 
@@ -8076,10 +8267,14 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Outer Decoration Sizes
         // (we need to clear ScrollbarSize immediately as CalcWindowAutoFitSize() needs it and can be called from other locations).
         const ImVec2 scrollbar_sizes_from_last_frame = window->ScrollbarSizes;
-        window->DecoOuterSizeX1 = 0.0f;
-        window->DecoOuterSizeX2 = 0.0f;
+        // Classic Mac OS Platinum frame: 6px border on sides/bottom
+        // (1px outer black + 1px highlight/shadow + 2px body + 1px shadow/highlight + 1px inner black)
+        const bool platinum_frame = (window->WindowBorderSize > 0.0f && !(flags & ImGuiWindowFlags_NoTitleBar) && !(flags & ImGuiWindowFlags_ChildWindow));
+        const float frame_border = platinum_frame ? 6.0f : 0.0f;
+        window->DecoOuterSizeX1 = frame_border;
+        window->DecoOuterSizeX2 = frame_border;
         window->DecoOuterSizeY1 = window->TitleBarHeight + window->MenuBarHeight;
-        window->DecoOuterSizeY2 = 0.0f;
+        window->DecoOuterSizeY2 = frame_border;
         window->ScrollbarSizes = ImVec2(0.0f, 0.0f);
 
         // Calculate auto-fit size, handle automatic resize
@@ -8392,6 +8587,10 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         window->DrawList->PushTexture(g.Font->OwnerAtlas->TexRef);
         PushClipRect(host_rect.Min, host_rect.Max, false);
 
+        // Compute title bar highlight state (used by both RenderWindowDecorations and RenderWindowTitleBarContents)
+        const ImGuiWindow* window_to_highlight = g.NavWindowingTarget ? g.NavWindowingTarget : g.NavWindow;
+        const bool title_bar_is_highlight = g.IO.AppFocused && (want_focus || (window_to_highlight && (window->RootWindowForTitleBarHighlight == window_to_highlight->RootWindowForTitleBarHighlight || (window->DockNode && window->DockNode == window_to_highlight->DockNode))));
+
         // Child windows can render their decoration (bg color, border, scrollbars, etc.) within their parent to save a draw call (since 1.71)
         // When using overlapping child windows, this will break the assumption that child z-order is mapped to submission order.
         // FIXME: User code may rely on explicit sorting of overlapping child window and would need to disable this somehow. Please get in contact if you are affected (github #4493)
@@ -8413,8 +8612,6 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
                 window->DrawList = parent_window->DrawList;
 
             // Handle title bar, scrollbar, resize grips and resize borders
-            const ImGuiWindow* window_to_highlight = g.NavWindowingTarget ? g.NavWindowingTarget : g.NavWindow;
-            const bool title_bar_is_highlight = want_focus || (window_to_highlight && (window->RootWindowForTitleBarHighlight == window_to_highlight->RootWindowForTitleBarHighlight || (window->DockNode && window->DockNode == window_to_highlight->DockNode)));
             RenderWindowDecorations(window, title_bar_rect, title_bar_is_highlight, handle_borders_and_resize_grips, resize_grip_count, resize_grip_col, resize_grip_draw_size);
 
             if (render_decorations_in_parent)
@@ -8534,7 +8731,13 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
 
         // Title bar
         if (!(flags & ImGuiWindowFlags_NoTitleBar) && !window->DockIsActive)
-            RenderWindowTitleBarContents(window, ImRect(title_bar_rect.Min.x + window->WindowBorderSize, title_bar_rect.Min.y, title_bar_rect.Max.x - window->WindowBorderSize, title_bar_rect.Max.y), name, p_open);
+        {
+            // Platinum frame: inset titlebar content by 2px on left/right (outer black + white border).
+            // No vertical inset — FramePadding.y keeps buttons/stripes below the top border.
+            const bool platinum = (window->WindowBorderSize > 0.0f && !(flags & ImGuiWindowFlags_ChildWindow));
+            const float tb_inset = platinum ? 2.0f : window->WindowBorderSize;
+            RenderWindowTitleBarContents(window, ImRect(title_bar_rect.Min.x + tb_inset, title_bar_rect.Min.y, title_bar_rect.Max.x - tb_inset, title_bar_rect.Max.y), name, p_open, title_bar_is_highlight);
+        }
         else if (!(flags & ImGuiWindowFlags_NoTitleBar) && window->DockIsActive)
             LogText("%.*s\n", (int)(FindRenderedTextEnd(window->Name) - window->Name), window->Name);
 
@@ -11096,6 +11299,7 @@ void ImGui::UpdateInputEvents(bool trickle_fast_inputs)
             // to multi-viewports backends to queue AddFocusEvent(false) + AddFocusEvent(true) in same frame.
             const bool focus_lost = !e->AppFocused.Focused;
             io.AppFocusLost = focus_lost;
+            io.AppFocused = !focus_lost;
         }
         else
         {

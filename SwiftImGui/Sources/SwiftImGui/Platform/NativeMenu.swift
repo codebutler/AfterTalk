@@ -167,6 +167,18 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
                                    action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
                                    keyEquivalent: ""))
         appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Hide \(appName)",
+                                   action: #selector(NSApplication.hide(_:)),
+                                   keyEquivalent: "h"))
+        let hideOthersItem = NSMenuItem(title: "Hide Others",
+                                        action: #selector(NSApplication.hideOtherApplications(_:)),
+                                        keyEquivalent: "h")
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthersItem)
+        appMenu.addItem(NSMenuItem(title: "Show All",
+                                   action: #selector(NSApplication.unhideAllApplications(_:)),
+                                   keyEquivalent: ""))
+        appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Quit \(appName)",
                                    action: #selector(NSApplication.terminate(_:)),
                                    keyEquivalent: "q"))

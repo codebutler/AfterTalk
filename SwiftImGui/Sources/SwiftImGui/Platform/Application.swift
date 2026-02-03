@@ -46,8 +46,9 @@ public final class Application {
         _ = ImGui.CreateContext(nil)
         let io = ImGui.GetIO()
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable.rawValue)
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
+        io.pointee.ConfigWindowsMoveFromTitleBarOnly = true
+        // Viewport windows are borderless — ImGui draws its own title bar.
 
         // Use a stable absolute path for imgui.ini so window positions are
         // restored regardless of the working directory at launch time.
@@ -121,14 +122,36 @@ public final class Application {
         // size for crisp text, then set FontScaleDpi so ImGui maps it back to
         // the correct logical size. ScaleAllSizes adjusts padding/spacing.
         let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
-        CImGui_LoadDefaultVectorFont(18.0 * dpiScale)
+        // Load embedded Charcoal font (Classic Mac OS Platinum).
+        CImGui_LoadCharcoalFont(16.0 * dpiScale)
         let style = ImGui.GetStyle()
         style.pointee.FontScaleDpi = 1.0 / dpiScale
         style.pointee.ScaleAllSizes(dpiScale)
 
-        // When viewports are enabled, tweak WindowRounding so platform windows
-        // look consistent with the main viewport.
+        // Classic Mac OS Platinum appearance
         style.pointee.WindowRounding = 0.0
+        style.pointee.WindowBorderSize = 1.0 // Triggers Platinum frame rendering in imgui.cpp
+        style.pointee.WindowTitleAlign = ImVec2(0.5, 0.5) // Centered title
+        // Platinum frame: buttons align with inner frame edge (x=4 from window edge)
+        // titlebar_inset(2) + FramePadding.x = 4, so FramePadding.x = 2
+        style.pointee.FramePadding.x = 2.0
+        // Vertical frame padding for general widgets (Platinum titlebar height is computed
+        // independently in imgui.cpp based on Mac OS 9 proportions).
+        style.pointee.FramePadding.y = 3.0 * dpiScale
+        // Content padding inside the 6px Platinum frame border
+        style.pointee.WindowPadding = ImVec2(2.0 * dpiScale, 2.0 * dpiScale)
+
+        // Platinum gray palette
+        withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in
+            colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
+                colors[Int(ImGuiCol_TitleBg.rawValue)]          = ImVec4(0.87, 0.87, 0.87, 1.0) // Inactive: same as window bg
+                colors[Int(ImGuiCol_TitleBgActive.rawValue)]     = ImVec4(0.80, 0.80, 0.80, 1.0) // Active: Platinum gray
+                colors[Int(ImGuiCol_TitleBgCollapsed.rawValue)]  = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_WindowBg.rawValue)]          = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_Border.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
+                colors[Int(ImGuiCol_Text.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 1.0)
+            }
+        }
 
         // Initialize backends via C bridge
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
@@ -455,7 +478,6 @@ public final class Application {
         _ = ImGui.CreateContext(nil)
         let io = ImGui.GetIO()
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_DockingEnable.rawValue)
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
 
         // When viewports are enabled, tweak WindowRounding so platform windows

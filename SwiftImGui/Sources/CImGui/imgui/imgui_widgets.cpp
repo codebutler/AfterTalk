@@ -911,17 +911,67 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
     if (is_clipped)
         return pressed;
 
-    // Render
-    ImU32 bg_col = GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
-    if (hovered)
-        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col);
-    RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
-    const ImU32 cross_col = GetColorU32(ImGuiCol_Text);
-    const ImVec2 cross_center = bb.GetCenter() - ImVec2(0.5f, 0.5f);
-    const float cross_extent = g.FontSize * 0.5f * 0.7071f - 1.0f;
-    const float cross_thickness = 1.0f; // FIXME-DPI
-    window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, +cross_extent), cross_center + ImVec2(-cross_extent, -cross_extent), cross_col, cross_thickness);
-    window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, -cross_extent), cross_center + ImVec2(-cross_extent, +cross_extent), cross_col, cross_thickness);
+    // Render — Classic Mac OS Platinum close box
+    {
+        RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
+
+        const float inset = 2.0f;
+        ImVec2 box_min = ImVec2(bb.Min.x + inset, bb.Min.y + inset);
+        ImVec2 box_max = ImVec2(bb.Max.x - inset - 1, bb.Max.y - inset - 1);
+        const bool depressed = (held && hovered);
+
+        // Layer 1: Outer shadow/highlight frame (1px)
+        const ImU32 col_shadow = IM_COL32(136, 136, 136, 255);
+        const ImU32 col_white  = IM_COL32(255, 255, 255, 255);
+        ImU32 tl = depressed ? col_white : col_shadow;
+        ImU32 br = depressed ? col_shadow : col_white;
+        window->DrawList->AddRectFilled(ImVec2(box_min.x, box_min.y), ImVec2(box_max.x + 1, box_min.y + 1), tl);
+        window->DrawList->AddRectFilled(ImVec2(box_min.x, box_min.y + 1), ImVec2(box_min.x + 1, box_max.y + 1), tl);
+        window->DrawList->AddRectFilled(ImVec2(box_min.x, box_max.y + 1), ImVec2(box_max.x + 2, box_max.y + 2), br);
+        window->DrawList->AddRectFilled(ImVec2(box_max.x + 1, box_min.y), ImVec2(box_max.x + 2, box_max.y + 1), br);
+
+        // Layer 2: Inner dark border (1px, #222222)
+        const ImU32 col_border = IM_COL32(34, 34, 34, 255);
+        ImVec2 brd_min(box_min.x + 1, box_min.y + 1);
+        ImVec2 brd_max(box_max.x, box_max.y);
+        window->DrawList->AddRectFilled(ImVec2(brd_min.x, brd_min.y), ImVec2(brd_max.x + 1, brd_min.y + 1), col_border);
+        window->DrawList->AddRectFilled(ImVec2(brd_min.x, brd_min.y + 1), ImVec2(brd_min.x + 1, brd_max.y + 1), col_border);
+        window->DrawList->AddRectFilled(ImVec2(brd_min.x, brd_max.y), ImVec2(brd_max.x + 1, brd_max.y + 1), col_border);
+        window->DrawList->AddRectFilled(ImVec2(brd_max.x, brd_min.y + 1), ImVec2(brd_max.x + 1, brd_max.y), col_border);
+
+        // Layer 3: Fill area
+        ImVec2 fill_min(brd_min.x + 1, brd_min.y + 1);
+        ImVec2 fill_max(brd_max.x - 1, brd_max.y - 1);
+        int iw = (int)(fill_max.x - fill_min.x + 1);
+        int ih = (int)(fill_max.y - fill_min.y + 1);
+
+        if (!depressed)
+        {
+            // Raised: diagonal gradient (#999999 top-left → #ffffff bottom-right)
+            int max_diag = iw + ih - 2;
+            for (int dy = 0; dy < ih; dy++)
+                for (int dx = 0; dx < iw; dx++)
+                {
+                    int val = (max_diag > 0) ? (153 + ((dx + dy) * 102 + max_diag / 2) / max_diag) : 204;
+                    if (val > 255) val = 255;
+                    window->DrawList->AddRectFilled(
+                        ImVec2(fill_min.x + dx, fill_min.y + dy),
+                        ImVec2(fill_min.x + dx + 1, fill_min.y + dy + 1),
+                        IM_COL32(val, val, val, 255));
+                }
+            // Shadow on bottom + right inner edges
+            window->DrawList->AddRectFilled(ImVec2(fill_min.x, fill_max.y), ImVec2(fill_max.x + 1, fill_max.y + 1), col_shadow);
+            window->DrawList->AddRectFilled(ImVec2(fill_max.x, fill_min.y), ImVec2(fill_max.x + 1, fill_max.y), col_shadow);
+        }
+        else
+        {
+            // Depressed: flat dark fill with shadow on top+left
+            const ImU32 col_flat = IM_COL32(170, 170, 170, 255);
+            window->DrawList->AddRectFilled(fill_min, ImVec2(fill_max.x + 1, fill_max.y + 1), col_flat);
+            window->DrawList->AddRectFilled(ImVec2(fill_min.x, fill_min.y), ImVec2(fill_max.x + 1, fill_min.y + 1), col_shadow);
+            window->DrawList->AddRectFilled(ImVec2(fill_min.x, fill_min.y), ImVec2(fill_min.x + 1, fill_max.y + 1), col_shadow);
+        }
+    }
 
     return pressed;
 }
@@ -939,18 +989,73 @@ bool ImGui::CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_no
     if (is_clipped)
         return pressed;
 
-    // Render
-    //bool is_dock_menu = (window->DockNodeAsHost && !window->Collapsed);
-    ImU32 bg_col = GetColorU32((held && hovered) ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
-    ImU32 text_col = GetColorU32(ImGuiCol_Text);
-    if (hovered || held)
-        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col);
-    RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
+    // Render — Classic Mac OS Platinum collapse box (same as close box + windowshade stripes)
+    {
+        RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
 
-    if (dock_node)
-        RenderArrowDockMenu(window->DrawList, bb.Min, g.FontSize, text_col);
-    else
-        RenderArrow(window->DrawList, bb.Min, text_col, window->Collapsed ? ImGuiDir_Right : ImGuiDir_Down, 1.0f);
+        const float inset = 2.0f;
+        ImVec2 box_min = ImVec2(bb.Min.x + inset, bb.Min.y + inset);
+        ImVec2 box_max = ImVec2(bb.Max.x - inset - 1, bb.Max.y - inset - 1);
+        const bool depressed = (held && hovered);
+
+        const ImU32 col_shadow = IM_COL32(136, 136, 136, 255);
+        const ImU32 col_white  = IM_COL32(255, 255, 255, 255);
+        ImU32 tl = depressed ? col_white : col_shadow;
+        ImU32 br = depressed ? col_shadow : col_white;
+        window->DrawList->AddRectFilled(ImVec2(box_min.x, box_min.y), ImVec2(box_max.x + 1, box_min.y + 1), tl);
+        window->DrawList->AddRectFilled(ImVec2(box_min.x, box_min.y + 1), ImVec2(box_min.x + 1, box_max.y + 1), tl);
+        window->DrawList->AddRectFilled(ImVec2(box_min.x, box_max.y + 1), ImVec2(box_max.x + 2, box_max.y + 2), br);
+        window->DrawList->AddRectFilled(ImVec2(box_max.x + 1, box_min.y), ImVec2(box_max.x + 2, box_max.y + 1), br);
+
+        const ImU32 col_border = IM_COL32(34, 34, 34, 255);
+        ImVec2 brd_min(box_min.x + 1, box_min.y + 1);
+        ImVec2 brd_max(box_max.x, box_max.y);
+        window->DrawList->AddRectFilled(ImVec2(brd_min.x, brd_min.y), ImVec2(brd_max.x + 1, brd_min.y + 1), col_border);
+        window->DrawList->AddRectFilled(ImVec2(brd_min.x, brd_min.y + 1), ImVec2(brd_min.x + 1, brd_max.y + 1), col_border);
+        window->DrawList->AddRectFilled(ImVec2(brd_min.x, brd_max.y), ImVec2(brd_max.x + 1, brd_max.y + 1), col_border);
+        window->DrawList->AddRectFilled(ImVec2(brd_max.x, brd_min.y + 1), ImVec2(brd_max.x + 1, brd_max.y), col_border);
+
+        ImVec2 fill_min(brd_min.x + 1, brd_min.y + 1);
+        ImVec2 fill_max(brd_max.x - 1, brd_max.y - 1);
+        int iw = (int)(fill_max.x - fill_min.x + 1);
+        int ih = (int)(fill_max.y - fill_min.y + 1);
+
+        if (!depressed)
+        {
+            int max_diag = iw + ih - 2;
+            for (int dy = 0; dy < ih; dy++)
+                for (int dx = 0; dx < iw; dx++)
+                {
+                    int val = (max_diag > 0) ? (153 + ((dx + dy) * 102 + max_diag / 2) / max_diag) : 204;
+                    if (val > 255) val = 255;
+                    window->DrawList->AddRectFilled(
+                        ImVec2(fill_min.x + dx, fill_min.y + dy),
+                        ImVec2(fill_min.x + dx + 1, fill_min.y + dy + 1),
+                        IM_COL32(val, val, val, 255));
+                }
+            window->DrawList->AddRectFilled(ImVec2(fill_min.x, fill_max.y), ImVec2(fill_max.x + 1, fill_max.y + 1), col_shadow);
+            window->DrawList->AddRectFilled(ImVec2(fill_max.x, fill_min.y), ImVec2(fill_max.x + 1, fill_max.y), col_shadow);
+        }
+        else
+        {
+            const ImU32 col_flat = IM_COL32(170, 170, 170, 255);
+            window->DrawList->AddRectFilled(fill_min, ImVec2(fill_max.x + 1, fill_max.y + 1), col_flat);
+            window->DrawList->AddRectFilled(ImVec2(fill_min.x, fill_min.y), ImVec2(fill_max.x + 1, fill_min.y + 1), col_shadow);
+            window->DrawList->AddRectFilled(ImVec2(fill_min.x, fill_min.y), ImVec2(fill_min.x + 1, fill_max.y + 1), col_shadow);
+        }
+
+        // Horizontal stripes (windowshade icon)
+        {
+            int stripe1 = (ih * 3 + 4) / 9;
+            int stripe2 = (ih * 5 + 4) / 9;
+            window->DrawList->AddRectFilled(
+                ImVec2(brd_min.x, fill_min.y + stripe1),
+                ImVec2(brd_max.x + 1, fill_min.y + stripe1 + 1), col_border);
+            window->DrawList->AddRectFilled(
+                ImVec2(brd_min.x, fill_min.y + stripe2),
+                ImVec2(brd_max.x + 1, fill_min.y + stripe2 + 1), col_border);
+        }
+    }
 
     // Switch to moving the window after mouse is moved beyond the initial drag threshold
     if (IsItemActive() && IsMouseDragging(0))

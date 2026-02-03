@@ -145,6 +145,8 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
     NSRect _imeRect;
 }
 
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+
 #pragma mark - Public
 
 - (void)setImePosX:(float)posX imePosY:(float)posY
@@ -449,7 +451,7 @@ bool ImGui_ImplOSX_Init(NSView* view)
     io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;           // We can honor GetMouseCursor() values (optional)
     //io.BackendFlags |= ImGuiBackendFlags_HasSetMousePos;          // We can honor io.WantSetMousePos requests (optional, rarely used)
     io.BackendFlags |= ImGuiBackendFlags_PlatformHasViewports;      // We can create multi-viewports on the Platform side (optional)
-    //io.BackendFlags |= ImGuiBackendFlags_HasMouseHoveredViewport; // We can call io.AddMouseViewportEvent() with correct data (optional)
+    io.BackendFlags |= ImGuiBackendFlags_HasMouseHoveredViewport;  // We call io.AddMouseViewportEvent() in the mouse move handler
 
     bd->Observer = [ImGuiObserver new];
     bd->Window = view.window ?: NSApp.orderedWindows.firstObject;
@@ -753,6 +755,30 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
         }
         io.AddMouseSourceEvent(GetMouseSource(event));
         io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
+
+        // Report which viewport the mouse is hovering, respecting OS z-order.
+        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        {
+            ImGuiID hovered_id = 0;
+            NSPoint screenPos = NSEvent.mouseLocation;
+            NSInteger winNum = [NSWindow windowNumberAtPoint:screenPos belowWindowWithWindowNumber:0];
+            if (winNum > 0)
+            {
+                ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+                for (int i = 0; i < platform_io.Viewports.Size; i++)
+                {
+                    ImGuiViewport* vp = platform_io.Viewports[i];
+                    NSWindow* vpWin = (__bridge NSWindow*)(vp->PlatformHandleRaw);
+                    if (vpWin && [vpWin windowNumber] == winNum)
+                    {
+                        hovered_id = vp->ID;
+                        break;
+                    }
+                }
+            }
+            io.AddMouseViewportEvent(hovered_id);
+        }
+
         return io.WantCaptureMouse;
     }
 
@@ -868,12 +894,65 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
     eventMask |= NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged;
     eventMask |= NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged;
     eventMask |= NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
+    __block NSWindow* dragWindow = nil;
+    __block NSPoint dragStartMouseScreen = NSZeroPoint;
+    __block NSPoint dragStartWindowOrigin = NSZeroPoint;
+
     bd->Monitor = [NSEvent addLocalMonitorForEventsMatchingMask:eventMask
                                                         handler:^NSEvent* _Nullable(NSEvent* event)
     {
+        // Ctrl+Cmd+click+drag moves the window.
+        // Consume mouseDown/mouseUp so ImGui doesn't start its own drag,
+        // but let mouseDragged through so ImGui tracks the mouse position.
+        if (event.type == NSEventTypeLeftMouseDown
+            && (event.modifierFlags & NSEventModifierFlagControl)
+            && (event.modifierFlags & NSEventModifierFlagCommand)
+            && event.window != nil)
+        {
+            dragWindow = event.window;
+            dragStartMouseScreen = NSEvent.mouseLocation;
+            dragStartWindowOrigin = dragWindow.frame.origin;
+            // Activate app and window immediately (the event is consumed so
+            // AppKit won't do its normal activation processing).
+            [NSApp activateIgnoringOtherApps:YES];
+            [dragWindow makeKeyAndOrderFront:nil];
+            return nil; // consume — prevents ImGui from starting its own drag
+        }
+
+        if (dragWindow)
+        {
+            if (event.type == NSEventTypeLeftMouseDragged)
+            {
+                NSPoint mouse = NSEvent.mouseLocation;
+                NSPoint origin = dragStartWindowOrigin;
+                origin.x += mouse.x - dragStartMouseScreen.x;
+                origin.y += mouse.y - dragStartMouseScreen.y;
+                [dragWindow setFrameOrigin:origin];
+                // Tell ImGui the platform moved this window so it updates
+                // its internal viewport position via GetWindowPos.
+                ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+                for (int i = 0; i < platform_io.Viewports.Size; i++)
+                {
+                    ImGuiViewport* vp = platform_io.Viewports[i];
+                    if (vp->PlatformHandleRaw == (__bridge void*)dragWindow)
+                    {
+                        vp->PlatformRequestMove = true;
+                        break;
+                    }
+                }
+                // Fall through to ImGui for mouse position tracking
+            }
+            if (event.type == NSEventTypeLeftMouseUp)
+            {
+                dragWindow = nil;
+                return nil; // consume — no matching mouseDown was sent to ImGui
+            }
+        }
+
         ImGui_ImplOSX_HandleEvent(event, view);
         return event;
     }];
+
 }
 
 //--------------------------------------------------------------------------------------------------------
@@ -1162,7 +1241,6 @@ static void ImGui_ImplOSX_ShutdownMultiViewportSupport()
         [NSEvent removeMonitor:bd->Monitor];
         bd->Monitor = nullptr;
     }
-
     ImGuiViewport* main_viewport = ImGui::GetMainViewport();
     ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)main_viewport->PlatformUserData;
     IM_DELETE(vd);
