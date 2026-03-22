@@ -104,6 +104,12 @@ public enum ATPResponseRouter {
             return .singlePacket
         }
 
+        // Classic Mac OS may omit EOM on responses with no payload (e.g. ASP OpenSession).
+        // A seq=0, empty-payload response with no assembler in progress is always complete.
+        if sequenceNumber == 0 && payloadSize == 0 && !hasAssemblerInProgress {
+            return .singlePacket
+        }
+
         // Otherwise it's a multi-packet response
         return .multiPacket
     }
