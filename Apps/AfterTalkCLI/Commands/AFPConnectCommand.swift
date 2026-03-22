@@ -81,6 +81,9 @@ struct AFPCommand: AsyncParsableCommand {
             if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "udp" {
                 throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
             }
+            if transport?.lowercased() == "ethertalk" && interface == nil {
+                throw ValidationError("--interface is required when using --transport ethertalk.")
+            }
         }
 
         func run() async throws {
