@@ -16,29 +16,27 @@ public struct Child: UIComponent {
     var size: ImVec2
     var childFlags: ImGuiChildFlags
     var windowFlags: ImGuiWindowFlags
-    let content: [UIComponent]
+    let content: () -> Void
 
     public init(
         _ id: String,
         size: ImVec2 = ImVec2(0, 0),
         childFlags: ImGuiChildFlags = 0,
         windowFlags: ImGuiWindowFlags = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.id = id
         self.size = size
         self.childFlags = childFlags
         self.windowFlags = windowFlags
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         let visible = ImGui.BeginChild(id, size, childFlags, windowFlags)
 
         if visible {
-            for component in content {
-                component.render()
-            }
+            content()
         }
 
         ImGui.EndChild()

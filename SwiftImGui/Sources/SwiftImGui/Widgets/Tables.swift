@@ -7,7 +7,7 @@ public struct Table: UIComponent {
     private var flags: Int32
     private var outerSize: ImVec2
     private var innerWidth: Float
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ strId: String,
@@ -15,21 +15,19 @@ public struct Table: UIComponent {
         flags: Int32 = 0,
         outerSize: ImVec2 = ImVec2(0, 0),
         innerWidth: Float = 0.0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.columns = columns
         self.flags = flags
         self.outerSize = outerSize
         self.innerWidth = innerWidth
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginTable(strId, columns, flags, outerSize, innerWidth) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndTable()
         }
     }

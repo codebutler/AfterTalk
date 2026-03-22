@@ -15,14 +15,12 @@ extension UIComponent {
     }
 
     /// Shows a rich tooltip built from content when the previous item is hovered.
-    public func tooltip(@UIBuilder content: @escaping () -> [UIComponent]) -> ModifiedComponent {
+    public func tooltip(@UIBuilder content: @escaping () -> Void) -> ModifiedComponent {
         modifier(
             after: {
                 if ImGui.IsItemHovered() {
                     ImGui.BeginTooltip()
-                    for component in content() {
-                        component.render()
-                    }
+                    content()
                     ImGui.EndTooltip()
                 }
             }
@@ -30,13 +28,11 @@ extension UIComponent {
     }
 
     /// Shows a right-click context menu on the previous item.
-    public func contextMenu(@UIBuilder content: @escaping () -> [UIComponent]) -> ModifiedComponent {
+    public func contextMenu(@UIBuilder content: @escaping () -> Void) -> ModifiedComponent {
         modifier(
             after: {
                 if ImGui.BeginPopupContextItem() {
-                    for component in content() {
-                        component.render()
-                    }
+                    content()
                     ImGui.EndPopup()
                 }
             }
@@ -70,6 +66,18 @@ extension UIComponent {
         modifier(
             after: {
                 if ImGui.IsItemClicked(button) {
+                    handler()
+                }
+            }
+        )
+    }
+
+    /// Calls the handler when the previous item is double-clicked.
+    /// Uses `IsItemHovered` so it respects window occlusion automatically.
+    public func onDoubleClicked(_ button: ImGuiMouseButton = 0, _ handler: @escaping () -> Void) -> ModifiedComponent {
+        modifier(
+            after: {
+                if ImGui.IsItemHovered(0) && ImGui.IsMouseDoubleClicked(button) {
                     handler()
                 }
             }

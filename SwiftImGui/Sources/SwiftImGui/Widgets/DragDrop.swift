@@ -4,21 +4,19 @@ import CImGui
 /// Place after an item to make it draggable.
 public struct DragDropSource: UIComponent {
     private var flags: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         flags: Int32 = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.flags = flags
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginDragDropSource(flags) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndDragDropSource()
         }
     }
@@ -34,17 +32,15 @@ public struct DragDropSource: UIComponent {
 /// Wraps `BeginDragDropTarget`/`EndDragDropTarget` to create a drop target.
 /// Place after an item to make it accept drops.
 public struct DragDropTarget: UIComponent {
-    private let content: [UIComponent]
+    private let content: () -> Void
 
-    public init(@UIBuilder content: () -> [UIComponent]) {
-        self.content = content()
+    public init(@UIBuilder content: @escaping () -> Void) {
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginDragDropTarget() {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndDragDropTarget()
         }
     }

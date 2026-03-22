@@ -56,6 +56,133 @@ public struct Spacing: UIComponent {
     }
 }
 
+/// Sets the cursor X position for the next widget.
+public struct SetCursorPosX: UIComponent {
+    private let x: Float
+
+    public init(_ x: Float) {
+        self.x = x
+    }
+
+    public func render() {
+        ImGui.SetCursorPosX(x)
+    }
+}
+
+/// Sets the cursor Y position for the next widget.
+public struct SetCursorPosY: UIComponent {
+    private let y: Float
+
+    public init(_ y: Float) {
+        self.y = y
+    }
+
+    public func render() {
+        ImGui.SetCursorPosY(y)
+    }
+}
+
+/// Offsets the cursor Y position by a delta from its current position.
+public struct CursorOffsetY: UIComponent {
+    private let dy: Float
+
+    public init(_ dy: Float) {
+        self.dy = dy
+    }
+
+    public func render() {
+        ImGui.SetCursorPosY(ImGui.GetCursorPosY() + dy)
+    }
+}
+
+/// Sets the cursor position (both X and Y) for the next widget.
+public struct SetCursorPos: UIComponent {
+    private let pos: ImVec2
+
+    public init(_ pos: ImVec2) {
+        self.pos = pos
+    }
+
+    public init(x: Float, y: Float) {
+        self.pos = ImVec2(x, y)
+    }
+
+    public func render() {
+        ImGui.SetCursorPos(pos)
+    }
+}
+
+/// Provides the available content region size to a builder closure.
+///
+/// ```swift
+/// ContentRegion { avail in
+///     Child("##content", size: ImVec2(avail.x, avail.y)) { ... }
+/// }
+/// ```
+public struct ContentRegion: UIComponent {
+    private let content: (ImVec2) -> Void
+
+    public init(@UIBuilder content: @escaping (ImVec2) -> Void) {
+        self.content = content
+    }
+
+    public func render() {
+        let avail = ImGui.GetContentRegionAvail()
+        content(avail)
+    }
+}
+
+/// Focuses a named window, bringing it to front.
+public struct SetWindowFocus: UIComponent {
+    private let name: String
+
+    public init(_ name: String) {
+        self.name = name
+    }
+
+    public func render() {
+        ImGui.SetWindowFocus(name)
+    }
+
+    /// Convenience for use inside action closures (non-builder context).
+    public static func now(_ name: String) {
+        ImGui.SetWindowFocus(name)
+    }
+}
+
+/// Calls a handler when the current window is focused.
+public struct OnWindowFocused: UIComponent {
+    private let flags: ImGuiFocusedFlags
+    private let handler: () -> Void
+
+    public init(_ flags: ImGuiFocusedFlags = ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue),
+                handler: @escaping () -> Void) {
+        self.flags = flags
+        self.handler = handler
+    }
+
+    public func render() {
+        if ImGui.IsWindowFocused(flags) {
+            handler()
+        }
+    }
+}
+
+/// Calls a handler each frame with the current window position and size.
+public struct OnWindowGeometry: UIComponent {
+    private let handler: (ImVec2, ImVec2) -> Void
+
+    public init(handler: @escaping (ImVec2, ImVec2) -> Void) {
+        self.handler = handler
+    }
+
+    public func render() {
+        let pos = ImGui.GetWindowPos()
+        let size = ImGui.GetWindowSize()
+        handler(pos, size)
+    }
+}
+
 /// Calls `ImGui::Dummy` to add an invisible item of a given size for layout purposes.
 public struct Dummy: UIComponent {
     private let size: ImVec2
@@ -102,21 +229,19 @@ public struct Unindent: UIComponent {
 /// Wraps `BeginDisabled`/`EndDisabled` to disable a group of widgets.
 public struct BeginDisabled: UIComponent {
     private var disabled: Bool
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ disabled: Bool = true,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.disabled = disabled
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         ImGui.BeginDisabled(disabled)
-        for component in content {
-            component.render()
-        }
+        content()
         ImGui.EndDisabled()
     }
 
@@ -131,21 +256,19 @@ public struct BeginDisabled: UIComponent {
 /// Wraps `PushItemWidth`/`PopItemWidth` to set the width of input widgets for contained children.
 public struct PushItemWidth: UIComponent {
     private let width: Float
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ width: Float,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.width = width
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         ImGui.PushItemWidth(width)
-        for component in content {
-            component.render()
-        }
+        content()
         ImGui.PopItemWidth()
     }
 }

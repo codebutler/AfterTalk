@@ -24,7 +24,7 @@ import CImGui
 /// ```
 public struct VStack: UIComponent {
     var spacing: Float?
-    let content: [UIComponent]
+    let content: () -> Void
 
     /// Creates a vertical layout container.
     /// - Parameters:
@@ -33,33 +33,16 @@ public struct VStack: UIComponent {
     ///   - content: The child components to lay out vertically.
     public init(
         spacing: Float? = nil,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.spacing = spacing
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         ImGui.BeginGroup()
 
-        if let spacing {
-            let style = ImGui.GetStyle().pointee
-            let defaultSpacing = style.ItemSpacing.y
-
-            for (index, component) in content.enumerated() {
-                if index > 0 {
-                    let delta = spacing - defaultSpacing
-                    if abs(delta) > 0.01 {
-                        ImGui.Dummy(ImVec2(0, delta))
-                    }
-                }
-                component.render()
-            }
-        } else {
-            for component in content {
-                component.render()
-            }
-        }
+        content()
 
         ImGui.EndGroup()
     }

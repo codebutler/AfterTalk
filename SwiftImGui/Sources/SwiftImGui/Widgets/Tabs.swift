@@ -4,23 +4,21 @@ import CImGui
 public struct TabBar: UIComponent {
     private let strId: String
     private var flags: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ strId: String,
         flags: Int32 = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.flags = flags
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginTabBar(strId, flags) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndTabBar()
         }
     }
@@ -38,18 +36,18 @@ public struct TabItem: UIComponent {
     private let label: String
     private var open: Binding<Bool>?
     private var flags: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ label: String,
         open: Binding<Bool>? = nil,
         flags: Int32 = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.label = label
         self.open = open
         self.flags = flags
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
@@ -62,9 +60,7 @@ public struct TabItem: UIComponent {
             isOpen = ImGui.BeginTabItem(label, nil, flags)
         }
         if isOpen {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndTabItem()
         }
     }

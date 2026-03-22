@@ -6,17 +6,10 @@ import CImGui
 public struct TreeNode: UIComponent {
     private let label: String
     private var flags: ImGuiTreeNodeFlags
-    private let children: [UIComponent]
+    private let children: () -> Void
 
     /// Creates a tree node with children built using the UI builder.
-    public init(_ label: String, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), @UIBuilder children: () -> [UIComponent]) {
-        self.label = label
-        self.flags = flags
-        self.children = children()
-    }
-
-    /// Creates a tree node with an explicit children array.
-    public init(_ label: String, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), children: [UIComponent]) {
+    public init(_ label: String, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), @UIBuilder children: @escaping () -> Void) {
         self.label = label
         self.flags = flags
         self.children = children
@@ -28,9 +21,7 @@ public struct TreeNode: UIComponent {
 
     public func render() {
         if ImGui.TreeNodeEx(label, flags) {
-            for child in children {
-                child.render()
-            }
+            children()
             ImGui.TreePop()
         }
     }
@@ -44,18 +35,18 @@ public struct CollapsingHeader: UIComponent {
     private let label: String
     private var flags: ImGuiTreeNodeFlags
     private var visible: Binding<Bool>?
-    private let children: [UIComponent]
+    private let children: () -> Void
 
     /// Creates a collapsing header with children.
     /// - Parameters:
     ///   - label: The header label text.
     ///   - flags: Tree node flags.
     ///   - children: Child components shown when the header is open.
-    public init(_ label: String, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), @UIBuilder children: () -> [UIComponent]) {
+    public init(_ label: String, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), @UIBuilder children: @escaping () -> Void) {
         self.label = label
         self.flags = flags
         self.visible = nil
-        self.children = children()
+        self.children = children
     }
 
     /// Creates a collapsing header with a close button.
@@ -64,11 +55,11 @@ public struct CollapsingHeader: UIComponent {
     ///   - visible: A binding that controls visibility. When the close button is pressed, this is set to false.
     ///   - flags: Tree node flags.
     ///   - children: Child components shown when the header is open.
-    public init(_ label: String, visible: Binding<Bool>, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), @UIBuilder children: () -> [UIComponent]) {
+    public init(_ label: String, visible: Binding<Bool>, flags: ImGuiTreeNodeFlags = ImGuiTreeNodeFlags(0), @UIBuilder children: @escaping () -> Void) {
         self.label = label
         self.flags = flags
         self.visible = visible
-        self.children = children()
+        self.children = children
     }
 
     public func flags(_ flags: ImGuiTreeNodeFlags) -> CollapsingHeader {
@@ -86,9 +77,7 @@ public struct CollapsingHeader: UIComponent {
         }
 
         if isOpen {
-            for child in children {
-                child.render()
-            }
+            children()
         }
     }
 }

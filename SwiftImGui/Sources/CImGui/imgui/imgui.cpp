@@ -1209,6 +1209,10 @@ IMPLEMENTING SUPPORT for ImGuiBackendFlags_RendererHasTextures:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "../include/platinum_cdef.h"
+
+// Forward declaration for Platinum window active check (defined later in this file)
+extern "C" bool PlatinumIsWindowActive(void);
 
 // System includes
 #include <stdio.h>      // vsnprintf, sscanf, printf
@@ -1402,6 +1406,9 @@ static void             RenderDimmedBackgroundBehindWindow(ImGuiWindow* window, 
 static void             RenderDimmedBackgrounds();
 static void             SetLastItemDataForWindow(ImGuiWindow* window, const ImRect& rect);
 static void             SetLastItemDataForChildWindowItem(ImGuiWindow* window, const ImRect& rect);
+
+// Platinum helpers (defined later in this file, used by RenderFrame and friends)
+extern "C" bool PlatinumIsWindowActive(void);
 
 // Viewports
 const ImGuiID           IMGUI_VIEWPORT_DEFAULT_ID = 0x11111111; // Using an arbitrary constant instead of e.g. ImHashStr("ViewportDefault", 0); so it's easier to spot in the debugger. The exact value doesn't matter.
@@ -4008,6 +4015,19 @@ void ImGui::RenderFrame(ImVec2 p_min, ImVec2 p_max, ImU32 fill_col, bool borders
 {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
+
+    // Platinum sunken inset frame (CDEF 17 — edit text, list box)
+    if (borders && g.Style.FrameBorderSize > 0.0f)
+    {
+        bool is_focused = (g.NavId == g.LastItemData.ID) ||
+                          (g.ActiveId == g.LastItemData.ID);
+        platinum_draw_edit_text_frame(window->DrawList,
+            (int)p_min.x, (int)p_min.y, (int)p_max.x, (int)p_max.y,
+            PlatinumIsWindowActive(), is_focused);
+        return;
+    }
+
+    // Default rendering (original code below)
     window->DrawList->AddRectFilled(p_min, p_max, fill_col, rounding);
     const float border_size = g.Style.FrameBorderSize;
     if (borders && border_size > 0.0f)
@@ -4041,6 +4061,9 @@ void ImGui::RenderColorComponentMarker(const ImRect& bb, ImU32 col, float roundi
 void ImGui::RenderNavCursor(const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFlags flags)
 {
     ImGuiContext& g = *GImGui;
+    // Platinum: never draw ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
+    if (g.Style.FrameBorderSize > 0.0f)
+        return;
     if (id != g.NavId)
         return;
     if (!g.NavCursorVisible && !(flags & ImGuiNavRenderCursorFlags_AlwaysDraw))
@@ -7389,75 +7412,322 @@ static void RenderWindowOuterSingleBorder(ImGuiWindow* window, int border_n, ImU
     window->DrawList->PathStroke(border_col, ImDrawFlags_None, border_size);
 }
 
+// ===========================================================================
+// Mac OS 9 Platinum Theme - Window Decoration Rendering
+// Direct port from render_platinum_window.py (WDEF 64 reverse engineering)
+// ===========================================================================
+
+// Check if a window is focused — used by CDEF widget renderers
+// Returns true if the window's viewport has platform focus
+extern "C" bool PlatinumIsWindowActive(void)
+{
+    ImGuiContext& g = *GImGui;
+    if (!g.IO.AppFocused) return false;
+    ImGuiWindow* window = g.CurrentWindow;
+    if (!window) return true;
+    // Check viewport focus
+    ImGuiViewportP* vp = window->Viewport;
+    if (vp && (vp->Flags & ImGuiViewportFlags_IsFocused))
+        return true;
+    // Check NavWindow root match
+    if (g.NavWindow && window->RootWindowForTitleBarHighlight == g.NavWindow->RootWindowForTitleBarHighlight)
+        return true;
+    return false;
+}
+
+// Platinum color constants (from WDEF 64 data section)
+static const ImU32 PLATINUM_BLACK = IM_COL32(0x00, 0x00, 0x00, 0xFF);
+static const ImU32 PLATINUM_WHITE = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+// Window frame colors — ALWAYS state 0 (grayscale).
+// Per wdef64_document.py line 455-458: "Always state 0 — Platinum theme does not
+// tint window chrome with accent colors. The state 8 entries exist in the 68k data
+// table but the PPC Appearance Manager never activates them for WDEFs."
+//
+// These are palette indices from state 0:
+//   Role 0 (frame) = palette[7] = #CCCCCC
+//   Role 3 (highlight) = palette[10] = #FFFFFF
+//   Role 4 (shadow) = palette[4] = #999999
+//   Role 7 (stripe light) = palette[10] = #FFFFFF
+//   Role 8 (stripe dark) = palette[2] = #777777
+static const ImU32 PLATINUM_FRAME_FILL   = IM_COL32(0xCC, 0xCC, 0xCC, 0xFF);
+static const ImU32 PLATINUM_HIGHLIGHT    = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+static const ImU32 PLATINUM_SHADOW       = IM_COL32(0x99, 0x99, 0x99, 0xFF);
+static const ImU32 PLATINUM_STRIPE_LIGHT = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+static const ImU32 PLATINUM_STRIPE_DARK  = IM_COL32(0x77, 0x77, 0x77, 0xFF);
+
+// Exported scheme color storage (read by CDEF renderers)
+extern "C" uint8_t platinum_scheme_c0[3] = {0xCC, 0xCC, 0xCC};
+extern "C" uint8_t platinum_scheme_c1[3] = {0xEE, 0xEE, 0xEE};
+extern "C" uint8_t platinum_scheme_c2[3] = {0xAA, 0xAA, 0xAA};
+extern "C" uint8_t platinum_scheme_c3[3] = {0x77, 0x77, 0x77};
+extern "C" uint8_t platinum_scheme_c4[3] = {0x55, 0x55, 0x55};
+
+// Set the Platinum window chrome color scheme.
+// c0-c4: the 5 scheme colors as (r,g,b) bytes.
+extern "C" void PlatinumSetColorScheme(
+    uint8_t c0r, uint8_t c0g, uint8_t c0b,
+    uint8_t c1r, uint8_t c1g, uint8_t c1b,
+    uint8_t c2r, uint8_t c2g, uint8_t c2b,
+    uint8_t c3r, uint8_t c3g, uint8_t c3b,
+    uint8_t c4r, uint8_t c4g, uint8_t c4b)
+{
+    // Store raw RGB for CDEF access
+    platinum_scheme_c0[0] = c0r; platinum_scheme_c0[1] = c0g; platinum_scheme_c0[2] = c0b;
+    platinum_scheme_c1[0] = c1r; platinum_scheme_c1[1] = c1g; platinum_scheme_c1[2] = c1b;
+    platinum_scheme_c2[0] = c2r; platinum_scheme_c2[1] = c2g; platinum_scheme_c2[2] = c2b;
+    platinum_scheme_c3[0] = c3r; platinum_scheme_c3[1] = c3g; platinum_scheme_c3[2] = c3b;
+    platinum_scheme_c4[0] = c4r; platinum_scheme_c4[1] = c4g; platinum_scheme_c4[2] = c4b;
+
+    // Window frame/titlebar colors are NOT tinted — always state 0 grayscale.
+    // Only accent controls (scrollbar thumb, progress bar, slider) use scheme colors.
+    // Window bg stays at Platinum gray (#DDDDDD content, #CCCCCC frame).
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.Colors[ImGuiCol_WindowBg]         = ImVec4(0.87f, 0.87f, 0.87f, 1.0f); // #DDDDDD
+    style.Colors[ImGuiCol_TitleBg]          = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_TitleBgActive]    = ImVec4(0.80f, 0.80f, 0.80f, 1.0f); // #CCCCCC
+    style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    // Selection colors from c4
+    float s4r = c4r/255.0f, s4g = c4g/255.0f, s4b = c4b/255.0f;
+    float s3r = c3r/255.0f, s3g = c3g/255.0f, s3b = c3b/255.0f;
+    style.Colors[ImGuiCol_Header]        = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(s3r, s3g, s3b, 1.0f);
+    style.Colors[ImGuiCol_HeaderActive]  = ImVec4(s4r, s4g, s4b, 1.0f);
+}
+extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b) {
+    *r = platinum_scheme_c4[0];
+    *g = platinum_scheme_c4[1];
+    *b = platinum_scheme_c4[2];
+}
+static const ImU32 PLATINUM_TEXT_SHADOW = IM_COL32(0xEE, 0xEE, 0xEE, 0xFF);      // Emboss shadow
+static const ImU32 PLATINUM_INACTIVE_GRAY = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);    // Inactive window fill
+static const ImU32 PLATINUM_INACTIVE_DARK = IM_COL32(0x99, 0x99, 0x99, 0xFF);    // Inactive text/shadows
+static const ImU32 PLATINUM_TERMINATOR = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);       // Grow box ridge terminator
+
+// Constants for Platinum frame geometry (from WDEF 64 disassembly)
+static const float PLATINUM_TITLEBAR_HEIGHT = 19.0f;
+static const int PLATINUM_STRIPE_COUNT = 6;
+static const float PLATINUM_WIDGET_SIZE = 13.0f;
+
 static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
 {
     ImGuiContext& g = *GImGui;
     const float border_size = window->WindowBorderSize;
     const ImU32 border_col = GetColorU32(ImGuiCol_Border);
     const bool platinum_frame = (border_size > 0.0f && !(window->Flags & ImGuiWindowFlags_NoTitleBar) && !(window->Flags & ImGuiWindowFlags_ChildWindow) && (window->Flags & ImGuiWindowFlags_NoBackground) == 0);
+    // Platinum frame active state: match the title bar highlight logic.
+    // Use viewport focus (IsFocused) so clicking child widgets doesn't
+    // cause the frame to redraw as inactive.
+    bool is_active = (window->RootWindowForTitleBarHighlight == g.NavWindow);
+    if (!is_active && g.IO.AppFocused)
+    {
+        // Check if NavWindow is inside the same root window
+        if (g.NavWindow && window->RootWindowForTitleBarHighlight == g.NavWindow->RootWindowForTitleBarHighlight)
+            is_active = true;
+        // Check viewport platform focus
+        ImGuiViewportP* vp = window->Viewport;
+        if (vp && (vp->Flags & ImGuiViewportFlags_IsFocused))
+            is_active = true;
+    }
 
     if (platinum_frame)
     {
-        // Classic Mac OS Platinum window border (all AddRectFilled for pixel-perfect rendering).
-        // Structure from outside to inside:
-        //   1px BLACK outer border
-        //   1px WHITE highlight (top+left) / #999999 shadow (bottom+right)  [raised 3D]
-        //   2px #CCCCCC frame body (sides + bottom only; titlebar fills this area on top)
-        //   1px #999999 shadow (top+left) / WHITE highlight (bottom+right)  [sunken content frame]
-        //   1px BLACK inner content border
+        // ===========================================================================
+        // Mac OS 9 Platinum Window Frame - WDEF 64 Drawing Sequence
+        // Ported from render_platinum_window.py draw_frame() function
+        //
+        // Drawing sequence from WDEF 64 sub_0828 (wDraw handler):
+        //   Phase 1: Frame — sub_0d74: FrameRect outer border, FillRect areas
+        //   Phase 2: Titlebar background — sub_0ef2: fill + border lines
+        //   Phase 3: Bevel structure — asymmetric highlight/shadow
+        //
+        // Bevel Structure (ASYMMETRIC per WDEF 64):
+        //   Left/top (highlight): 1px outer frame
+        //   Right/bottom (shadow): 2px (black + gray)
+        //
+        // For COLLAPSED windows (windowshade):
+        //   - Height = TitleBarHeight (19px)
+        //   - Only outer black border is drawn (no content area)
+        //   - Per Python: if collapsed, draw_frame() is NOT called
+        // ===========================================================================
         const ImVec2 p = window->Pos;
         const ImVec2 s = window->Size;
-        const float tb = window->TitleBarHeight; // titlebar bottom (relative)
-        const ImU32 blk = border_col;                          // #000000
-        const ImU32 wht = IM_COL32(221, 221, 221, 255);       // #dddddd (Platinum highlight)
-        const ImU32 shd = IM_COL32(119, 119, 119, 255);       // #777777 (Platinum shadow)
-        const ImU32 bdy = IM_COL32(204, 204, 204, 255);       // #cccccc
+        const float ct = window->TitleBarHeight; // content top (titlebar height = 19)
+        const bool is_collapsed = window->Collapsed;
 
-        // === Layer 1: 1px BLACK outer border ===
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), blk);                     // top
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), blk);         // bottom
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), blk);             // left
-        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), blk); // right
+        if (!is_active)
+        {
+            // Inactive window: fill with INACTIVE_GRAY, frame with black
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
+            // Outer black frame
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), PLATINUM_BLACK);
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK);
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), PLATINUM_BLACK);
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), PLATINUM_BLACK);
+            // Content gets white fill with simple bevel
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + s.x - 1, p.y + ct + 1), PLATINUM_INACTIVE_GRAY);
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + 2, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + ct), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
+            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + ct + 1), ImVec2(p.x + s.x - 2, p.y + s.y - 2), PLATINUM_WHITE);
+            return;
+        }
 
-        // === Layer 2: Raised 3D frame (highlight top+left, shadow bottom+right) ===
-        // Top highlight (full width inside outer border)
-        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + 2), wht);
-        // Left highlight (from below top highlight to above bottom shadow)
-        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 2), ImVec2(p.x + 2, p.y + s.y - 2), wht);
-        // Bottom shadow
-        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), shd);
-        // Right shadow
-        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + 2), ImVec2(p.x + s.x - 1, p.y + s.y - 2), shd);
+        // === Step 1: Fill titlebar with frame color (Phase 2 from Python) ===
+        // Python: draw.rectangle([1, 1, wdef_width - 2, tb_y2], fill=frame_color)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + ct), PLATINUM_FRAME_FILL);
 
-        // === Layer 3: 2px #CCCCCC frame body (sides and bottom only) ===
-        // The titlebar occupies the top frame body area, so we only draw body on left, right, bottom.
-        // Left body (2px wide, from below titlebar to above bottom body)
-        window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + tb), ImVec2(p.x + 4, p.y + s.y - 4), bdy);
-        // Right body (2px wide)
-        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 4, p.y + tb), ImVec2(p.x + s.x - 2, p.y + s.y - 4), bdy);
-        // Bottom body (2px tall, full width between left and right body)
-        window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + s.y - 4), ImVec2(p.x + s.x - 2, p.y + s.y - 2), bdy);
+        // === Content area drawing (Steps 2-12) - SKIP for collapsed windows ===
+        // Per Python: if collapsed, draw_frame() is NOT called, only outer border
+        if (!is_collapsed)
+        {
+            // === Step 2: Fill frame structure area with frame color (role 0 = #CCCCCC) ===
+            // Python: draw.rectangle([1, ct, width - 2, height - 2], fill=frame_color)
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_FRAME_FILL);
 
-        // === Layer 4: Sunken content frame (shadow top+left, highlight bottom+right) ===
-        // This creates the recessed look around the content area.
-        // Top shadow (below titlebar) — acts as titlebar bottom separator
-        window->DrawList->AddRectFilled(ImVec2(p.x + 4, p.y + tb - 1), ImVec2(p.x + s.x - 4, p.y + tb), shd);
-        // Left shadow
-        window->DrawList->AddRectFilled(ImVec2(p.x + 4, p.y + tb), ImVec2(p.x + 5, p.y + s.y - 5), shd);
-        // Bottom highlight
-        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 5), ImVec2(p.x + s.x - 4, p.y + s.y - 4), wht);
-        // Right highlight
-        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 5, p.y + tb), ImVec2(p.x + s.x - 4, p.y + s.y - 5), wht);
+            // === Step 3: Outer bevel - LEFT side highlight (role 3 = white) ===
+            // x=1 from y=ct to y=H-4 (stops before bottom shadow region)
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + 2, p.y + s.y - 3), PLATINUM_HIGHLIGHT);
 
-        // === Layer 5: 1px BLACK inner content border ===
-        // Top (below titlebar shadow)
-        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + tb), ImVec2(p.x + s.x - 5, p.y + tb + 1), blk);
-        // Left
-        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + tb + 1), ImVec2(p.x + 6, p.y + s.y - 6), blk);
-        // Bottom
-        window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 6), ImVec2(p.x + s.x - 5, p.y + s.y - 5), blk);
-        // Right
-        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 6, p.y + tb + 1), ImVec2(p.x + s.x - 5, p.y + s.y - 6), blk);
+            // === Step 4: Outer bevel - RIGHT side shadow (ASYMMETRIC) ===
+            // x=W-2: second black line (asymmetric shadow)
+            // x=W-3: shadow gray (role 4 = #999999)
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + ct), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_BLACK);
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 3, p.y + ct), ImVec2(p.x + s.x - 2, p.y + s.y - 1), PLATINUM_SHADOW);
+
+            // === Step 5: Outer bevel - BOTTOM side shadow (ASYMMETRIC) ===
+            // y=H-2: second black line
+            // y=H-3: shadow gray from x=2 to x=W-3
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_BLACK);
+            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + s.y - 3), ImVec2(p.x + s.x - 2, p.y + s.y - 2), PLATINUM_SHADOW);
+
+            // === Step 6: Inner bevel - LEFT side shadow (role 5 = #999999) ===
+            // x=4 from y=ct+1 to y=H-7
+            window->DrawList->AddRectFilled(ImVec2(p.x + 4, p.y + ct + 1), ImVec2(p.x + 5, p.y + s.y - 6), PLATINUM_SHADOW);
+
+            // === Step 7: Inner bevel - TOP side below titlebar ===
+            // y=ct+1 (20) from x=4 to x=W-7
+            window->DrawList->AddRectFilled(ImVec2(p.x + 4, p.y + ct + 1), ImVec2(p.x + s.x - 6, p.y + ct + 2), PLATINUM_SHADOW);
+
+            // === Step 8: Inner bevel - RIGHT side highlight (role 6 = white) ===
+            // x=W-6 from y=ct+2 to y=H-6
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 6, p.y + ct + 2), ImVec2(p.x + s.x - 5, p.y + s.y - 5), PLATINUM_HIGHLIGHT);
+
+            // === Step 9: Inner bevel - BOTTOM side highlight ===
+            // y=H-6 from x=5 to x=W-6
+            window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 6), ImVec2(p.x + s.x - 5, p.y + s.y - 5), PLATINUM_HIGHLIGHT);
+
+            // === Step 10: Content border (inner black frame) ===
+            window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + ct + 2), ImVec2(p.x + s.x - 6, p.y + ct + 3), PLATINUM_BLACK); // top
+            window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + ct + 3), ImVec2(p.x + 6, p.y + s.y - 7), PLATINUM_BLACK);      // left
+            window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 7), ImVec2(p.x + s.x - 6, p.y + s.y - 6), PLATINUM_BLACK); // bottom
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 7, p.y + ct + 3), ImVec2(p.x + s.x - 6, p.y + s.y - 7), PLATINUM_BLACK); // right
+
+            // === Step 11: Content fill (white) ===
+            window->DrawList->AddRectFilled(ImVec2(p.x + 6, p.y + ct + 3), ImVec2(p.x + s.x - 7, p.y + s.y - 7), PLATINUM_WHITE);
+
+            // === Step 12: Grow Box (resize grip) at bottom-right corner ===
+            // Only draw if window is resizable
+            if (!(window->Flags & ImGuiWindowFlags_NoResize))
+        {
+            // Grow Box Geometry from Appearance Manager (render_platinum_window.py):
+            //   sep_x = W - 22 (vertical separator)
+            //   sep_y = H - 22 (horizontal separator)
+            //   cb_left = 5, cb_right = W - 7, cb_bottom = H - 7
+            const float sep_x = p.x + s.x - 22;
+            const float sep_y = p.y + s.y - 22;
+            const float cb_left = p.x + 5;
+            const float cb_right = p.x + s.x - 7;
+            const float cb_bottom = p.y + s.y - 7;
+            const float ix1 = sep_x + 1;  // first interior column
+            const float iy1 = sep_y + 1;  // first interior row
+            const float ix2 = cb_right;   // last interior column
+            const float iy2 = cb_bottom;  // last interior row
+            const float fill_right = p.x + s.x - 4;
+            const float fill_bottom = p.y + s.y - 4;
+            const float inner_bevel_x = p.x + s.x - 6;
+            const float inner_bevel_y = p.y + s.y - 6;
+
+            // Step 12a: Fill the grow box corner area with frame color
+            // This overwrites the inner bevel highlight in the corner
+            window->DrawList->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(fill_right + 1, fill_bottom + 1), PLATINUM_FRAME_FILL);
+
+            // Step 12b: Black separator lines
+            // Horizontal separator: y=sep_y from x=cb_left to x=cb_right
+            window->DrawList->AddRectFilled(ImVec2(cb_left, sep_y), ImVec2(cb_right + 1, sep_y + 1), PLATINUM_BLACK);
+            // Vertical separator: x=sep_x from y=sep_y to y=cb_bottom
+            window->DrawList->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(sep_x + 1, cb_bottom + 1), PLATINUM_BLACK);
+
+            // Step 12c: Grow box interior highlight
+            // White highlight column at the left edge of the interior
+            window->DrawList->AddRectFilled(ImVec2(ix1, iy1), ImVec2(ix1 + 1, iy2 + 1), PLATINUM_HIGHLIGHT);
+            // White highlight row at the top edge of the interior
+            window->DrawList->AddRectFilled(ImVec2(ix1, iy1), ImVec2(ix2 + 1, iy1 + 1), PLATINUM_HIGHLIGHT);
+
+            // Step 12d: Restore inner bevel highlights in scroll track areas
+            // The fill in 12a overwrote the inner bevel highlights - restore them
+            window->DrawList->AddRectFilled(ImVec2(inner_bevel_x, sep_y), ImVec2(inner_bevel_x + 1, iy1 + 1), PLATINUM_HIGHLIGHT);
+            window->DrawList->AddRectFilled(ImVec2(sep_x, inner_bevel_y), ImVec2(ix1 + 1, inner_bevel_y + 1), PLATINUM_HIGHLIGHT);
+
+            // Step 12e: Diagonal ridge lines (3 pairs)
+            // Lines run from upper-right to lower-left (dx=-1, dy=+1)
+            const float ox = ix1 + 1;  // first CC fill column
+            const float oy = iy1 + 1;  // first CC fill row
+
+            for (int i = 0; i < 3; i++)
+            {
+                // White diagonal: 6 pixels from (ox+7+2i, oy+2+2i) going down-left
+                float hx_start = ox + 7 + i * 2;
+                float hy_start = oy + 2 + i * 2;
+                for (int step = 0; step < 6; step++)
+                {
+                    window->DrawList->AddRectFilled(
+                        ImVec2(hx_start - step, hy_start + step),
+                        ImVec2(hx_start - step + 1, hy_start + step + 1),
+                        PLATINUM_HIGHLIGHT);
+                }
+
+                // Extra white pixel to the right of the diagonal start
+                window->DrawList->AddRectFilled(
+                    ImVec2(hx_start + 1, hy_start),
+                    ImVec2(hx_start + 2, hy_start + 1),
+                    PLATINUM_HIGHLIGHT);
+
+                // Shadow diagonal: 6 pixels from (ox+8+2i, oy+3+2i) going down-left
+                float sx_start = ox + 8 + i * 2;
+                float sy_start = oy + 3 + i * 2;
+                for (int step = 0; step < 6; step++)
+                {
+                    window->DrawList->AddRectFilled(
+                        ImVec2(sx_start - step, sy_start + step),
+                        ImVec2(sx_start - step + 1, sy_start + step + 1),
+                        PLATINUM_STRIPE_DARK);
+                }
+
+                // Terminator pixel (#AAAAAA) one below the end of the white diagonal
+                window->DrawList->AddRectFilled(
+                    ImVec2(ox + 2 + i * 2, oy + 8 + i * 2),
+                    ImVec2(ox + 3 + i * 2, oy + 9 + i * 2),
+                    PLATINUM_TERMINATOR);
+            }
+        }
+        } // End of if (!is_collapsed)
+
+        // === Outer black frame (Phase 6: Final FrameRect) ===
+        // For collapsed windows: no bottom border, left/right extend full height
+        // (titlebar content fills to bottom edge, only side borders frame it)
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), PLATINUM_BLACK);           // top
+        if (!is_collapsed)
+        {
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK); // bottom
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), PLATINUM_BLACK);     // left
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), PLATINUM_BLACK); // right
+        }
+        else
+        {
+            // Collapsed: left/right borders extend full height (no bottom border row)
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y), PLATINUM_BLACK);         // left to bottom
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK); // right to bottom
+        }
     }
     else if (border_size > 0.0f && (window->Flags & ImGuiWindowFlags_NoBackground) == 0)
     {
@@ -7649,6 +7919,7 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
 
 // When inside a dock node, this is handled in DockNodeCalcTabBarLayout() instead.
 // Render title text, collapse button, close button
+// Ported from render_platinum_window.py - WDEF 64 sub_118c/sub_146e/sub_0f8c
 void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& title_bar_rect, const char* name, bool* p_open, bool title_bar_is_highlight)
 {
     ImGuiContext& g = *GImGui;
@@ -7658,51 +7929,54 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     const bool has_close_button = (p_open != NULL);
     const bool has_collapse_button = !(flags & ImGuiWindowFlags_NoCollapse) && (style.WindowMenuButtonPosition != ImGuiDir_None);
 
-    // Close & Collapse button are on the Menu NavLayer and don't default focus (unless there's nothing else on that layer)
-    // FIXME-NAV: Might want (or not?) to set the equivalent of ImGuiButtonFlags_NoNavFocus so that mouse clicks on standard title bar items don't necessarily set nav/keyboard ref?
+    // Close & Collapse button are on the Menu NavLayer and don't default focus
     const ImGuiItemFlags item_flags_backup = g.CurrentItemFlags;
     g.CurrentItemFlags |= ImGuiItemFlags_NoNavDefaultFocus;
     window->DC.NavLayerCurrent = ImGuiNavLayer_Menu;
 
-    // Layout buttons
-    // Close on the left, collapse on the right (Classic Mac OS layout).
-    // Widget box is 12x12 at 1x per Platinum spec, scaled proportionally.
+    // ===========================================================================
+    // Widget positioning - per WDEF 64 sub_1d48/sub_1db4/sub_1e2a
+    // Widget box is 13x13 at 1x (WDEF 64 PixMap bounds)
+    // Vertical centering: v_top = 4 (matching reference screenshot)
+    // Close box: left=4, Collapse box: right edge - 18
+    // ===========================================================================
+    const float tb_height = title_bar_rect.GetHeight();
+    const float tb_scale = tb_height / PLATINUM_TITLEBAR_HEIGHT;
+    const float button_sz = ImMax(PLATINUM_WIDGET_SIZE, IM_ROUND(PLATINUM_WIDGET_SIZE * tb_scale));
+
+    // Widget vertical position (WDEF 64: v_top = 4 per reference)
+    const float v_top = IM_ROUND(4.0f * tb_scale);
+    const float button_y = title_bar_rect.Min.y + v_top;
+
+    // Horizontal positions per WDEF 64 sub_1d48/sub_1db4
     float pad_l = style.FramePadding.x;
     float pad_r = style.FramePadding.x;
-    const float tb_height = title_bar_rect.GetHeight();
-    const float tb_scale = tb_height / 19.0f;
-    float button_sz = ImMax(12.0f, IM_ROUND(12.0f * tb_scale));
-    // Center buttons in the content area below the 2px Platinum top border.
-    const float button_content_top = title_bar_rect.Min.y + 2.0f;
-    const float button_y = IM_ROUND(button_content_top + (title_bar_rect.Max.y - button_content_top - button_sz) * 0.5f) - 1.0f;
     ImVec2 close_button_pos;
     ImVec2 collapse_button_pos;
+
+    // Close box at left edge (sub_1d48: left = titlebar.left + 4)
     if (has_close_button)
     {
-        close_button_pos = ImVec2(title_bar_rect.Min.x + pad_l - 2.0f, button_y);
-        pad_l += button_sz + 2.0f;
-    }
-    if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Left)
-    {
-        // When menu button is configured left, place collapse on the right instead
-        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz + 1.0f, button_y);
-        pad_r += button_sz + 2.0f;
-    }
-    if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Right)
-    {
-        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz + 1.0f, button_y);
-        pad_r += button_sz + 2.0f;
+        close_button_pos = ImVec2(title_bar_rect.Min.x + IM_ROUND(4.0f * tb_scale), button_y);
+        pad_l = IM_ROUND(4.0f * tb_scale) + button_sz + IM_ROUND(4.0f * tb_scale); // close.right + 4
     }
 
-    // Temporarily override g.FontSize so CloseButton/CollapseButton use the
-    // stripe-matched size for their bounding boxes.
+    // Collapse box at right edge (sub_1db4: left = titlebar.right - 18)
+    if (has_collapse_button)
+    {
+        const float collapse_left = title_bar_rect.Max.x - IM_ROUND(18.0f * tb_scale);
+        collapse_button_pos = ImVec2(collapse_left, button_y);
+        pad_r = title_bar_rect.Max.x - collapse_left + IM_ROUND(4.0f * tb_scale);
+    }
+
+    // Override font size for button hit boxes
     const float font_size_backup = g.FontSize;
     g.FontSize = button_sz;
 
-    // Collapse button (submitting first so it gets priority when choosing a navigation init fallback)
+    // Collapse button first for nav priority
     if (has_collapse_button)
         if (CollapseButton(window->GetID("#COLLAPSE"), collapse_button_pos, NULL))
-            window->WantCollapseToggle = true; // Defer actual collapsing to next frame as we are too far in the Begin() function
+            window->WantCollapseToggle = true;
 
     // Close button
     if (has_close_button)
@@ -7715,73 +7989,136 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     }
 
     g.FontSize = font_size_backup;
-
     window->DC.NavLayerCurrent = ImGuiNavLayer_Main;
     g.CurrentItemFlags = item_flags_backup;
 
-    // Classic Mac OS Platinum pinstripes on active title bars.
-    // Per the Platinum spec (Section 8), the pattern is a 3-line repeating triplet:
-    //   #EEEEEE (light), #CCCCCC (base fill, already background), #AAAAAA (dark)
-    // repeated 5 times, with a #777777 bottom shadow line.
-    // Drawn here (not in RenderWindowDecorations) so we can clip to button boundaries.
+    // ===========================================================================
+    // Titlebar bevel + stripes - WDEF 64 sub_0f8c
+    // Per Python draw_titlebar_stripes: bevel is drawn FIRST, then stripes
+    //
+    // Use window->Size.x for coordinates to match RenderWindowOuterBorders
+    // (title_bar_rect.Max.x uses SizeFull.x which may differ)
+    // ===========================================================================
+
+    // Outer bevel for titlebar (sub_0f8c @ 0x0ffa-0x1078)
+    // Per Python: x1=1, x2=wdef_width-2, y1=0, y2=tb_y2=18
+    if (title_bar_is_highlight)
     {
-        if (title_bar_is_highlight)
+        // Use window->Size.x for consistency with RenderWindowOuterBorders
+        const float x1 = window->Pos.x + 1.0f;
+        const float x2 = window->Pos.x + window->Size.x - 2.0f;  // Python: wdef_width - 2
+        const float y1 = window->Pos.y;
+        const float y2 = window->Pos.y + window->TitleBarHeight;  // Exclusive end, so y goes to TitleBarHeight-1
+
+        // Top highlight line (y=1 from x=1 to x=x2-2)
+        // Python: draw.line([(x1, y1 + 1), (x2 - 2, y1 + 1)], fill=highlight)
+        window->DrawList->AddRectFilled(
+            ImVec2(x1, y1 + 1.0f),
+            ImVec2(x2 - 1.0f, y1 + 2.0f),
+            PLATINUM_HIGHLIGHT);
+
+        // Left highlight column
+        // Python: draw.line([(x1, y1 + 1), (x1, y2)], fill=highlight)
+        window->DrawList->AddRectFilled(
+            ImVec2(x1, y1 + 1.0f),
+            ImVec2(x1 + 1.0f, y2),
+            PLATINUM_HIGHLIGHT);
+
+        // Right edge frame (black at x2)
+        // Python: draw.line([(x2, y1 + 1), (x2, y2)], fill=BLACK)
+        window->DrawList->AddRectFilled(
+            ImVec2(x2, y1 + 1.0f),
+            ImVec2(x2 + 1.0f, y2),
+            PLATINUM_BLACK);
+
+        // Shadow column (x=x2-1)
+        // Python: draw.line([(x2 - 1, y1 + 2), (x2 - 1, y2)], fill=shadow)
+        window->DrawList->AddRectFilled(
+            ImVec2(x2 - 1.0f, y1 + 2.0f),
+            ImVec2(x2, y2),
+            PLATINUM_SHADOW);
+    }
+
+    // Titlebar stripes - WDEF 64 sub_1364
+    // Drawn AFTER bevel per Python draw_titlebar_stripes order
+    //
+    // Per WDEF 64 disassembly sub_1364 @ 0x13a8-0x1414:
+    //   Role 7 (stripe light) = white
+    //   Role 8 (stripe dark)  = #777777
+    //
+    // Stripe bounds from sub_1cc2/sub_1d08:
+    //   stripe_left  = close_rect.right + 4
+    //   stripe_right = rightmost_widget.left - 6
+    //
+    // 6 stripe pairs, each 2 rows (y=4 to y=15 in 19px titlebar)
+    // Light line: full width from sx1 to sx2
+    // Dark line: offset +1 on both ends for 3D step effect
+    if (title_bar_is_highlight)
+    {
+        // Stripe X bounds calculated directly from button positions
+        // Left: close button right edge + 4 (per sub_1cc2)
+        const float stripe_x_min = has_close_button
+            ? (close_button_pos.x + button_sz + IM_ROUND(4.0f * tb_scale))
+            : (title_bar_rect.Min.x + style.FramePadding.x);
+        // Right: collapse button left edge - 6 (per sub_1d08, adjusted to match reference)
+        const float stripe_x_max = has_collapse_button
+            ? (collapse_button_pos.x - IM_ROUND(6.0f * tb_scale))
+            : (title_bar_rect.Max.x - style.FramePadding.x);
+
+        // Stripe Y start (sub_1364 loop: stripes begin at y=4)
+        const float stripe_y_start = title_bar_rect.Min.y + IM_ROUND(4.0f * tb_scale);
+
+        // Draw 6 stripe pairs
+        for (int i = 0; i < PLATINUM_STRIPE_COUNT; i++)
         {
-            const ImU32 col_light  = IM_COL32(238, 238, 238, 255);     // #EEEEEE
-            const ImU32 col_dark   = IM_COL32(170, 170, 170, 255);     // #AAAAAA
-            const ImU32 col_shadow = IM_COL32(119, 119, 119, 255);     // #777777
-            const int num_triplets = 5;
-            const float triplet_h = ImMax(3.0f, IM_ROUND(3.0f * tb_scale));
-            const float total_height = num_triplets * triplet_h;
-            // Anchor stripes to the content top (below the 2px frame border).
-            const float content_top = title_bar_rect.Min.y + 2.0f;
-            const float y_start = content_top;
-            const float stripe_x_min = title_bar_rect.Min.x + pad_l;
-            const float stripe_x_max = title_bar_rect.Max.x - pad_r;
-            for (int i = 0; i < num_triplets; i++)
-            {
-                float y = y_start + i * triplet_h;
-                // Light line (1px at top of triplet)
-                window->DrawList->AddRectFilled(
-                    ImVec2(stripe_x_min, y),
-                    ImVec2(stripe_x_max, y + 1.0f),
-                    col_light);
-                // Base fill gap is already #CCCCCC from titlebar background
-                // Dark line (1px at bottom of triplet)
-                window->DrawList->AddRectFilled(
-                    ImVec2(stripe_x_min, y + triplet_h - 1.0f),
-                    ImVec2(stripe_x_max, y + triplet_h),
-                    col_dark);
-            }
-            // Bottom shadow line
+            const float y_light = stripe_y_start + i * IM_ROUND(2.0f * tb_scale);
+            const float y_dark = y_light + IM_ROUND(1.0f * tb_scale);
+
+            // Stop if we'd exceed titlebar bounds
+            if (y_dark > title_bar_rect.Max.y - IM_ROUND(3.0f * tb_scale))
+                break;
+
+            // Light line (sub_1364 @ 0x13b2-0x13c0)
             window->DrawList->AddRectFilled(
-                ImVec2(stripe_x_min, y_start + total_height),
-                ImVec2(stripe_x_max, y_start + total_height + 1.0f),
-                col_shadow);
+                ImVec2(stripe_x_min, y_light),
+                ImVec2(stripe_x_max, y_light + 1.0f),
+                PLATINUM_STRIPE_LIGHT);
+
+            // Dark line with +1 offset for 3D ridge effect (sub_1364 @ 0x142a-0x143e)
+            window->DrawList->AddRectFilled(
+                ImVec2(stripe_x_min + 1.0f, y_dark),
+                ImVec2(stripe_x_max + 1.0f, y_dark + 1.0f),
+                PLATINUM_STRIPE_DARK);
         }
     }
 
-    // Title bar text (with: horizontal alignment, avoiding collapse/close button, optional "unsaved document" marker)
-    // FIXME: Refactor text alignment facilities along with RenderText helpers, this is WAY too much messy code..
+    // ===========================================================================
+    // Title text - WDEF 64 sub_118c/sub_146e
+    // Text centered based on FULL window width (verified from reference)
+    // Background pill masks stripes behind text
+    // Embossed: shadow at +1,+1 in TEXT_SHADOW (#EEEEEE), main in black
+    // ===========================================================================
     const float marker_size_x = (flags & ImGuiWindowFlags_UnsavedDocument) ? button_sz * 0.80f : 0.0f;
     const ImVec2 text_size = CalcTextSize(name, NULL, true) + ImVec2(marker_size_x, 0.0f);
 
-    // As a nice touch we try to ensure that centered title text doesn't get affected by visibility of Close/Collapse button,
-    // while uncentered title text will still reach edges correctly.
-    if (pad_l > style.FramePadding.x)
-        pad_l += g.Style.ItemInnerSpacing.x;
-    if (pad_r > style.FramePadding.x)
-        pad_r += g.Style.ItemInnerSpacing.x;
+    // Center text in window (per WDEF 64 analysis)
+    float text_pad_l = pad_l;
+    float text_pad_r = pad_r;
+    if (text_pad_l > style.FramePadding.x)
+        text_pad_l += g.Style.ItemInnerSpacing.x;
+    if (text_pad_r > style.FramePadding.x)
+        text_pad_r += g.Style.ItemInnerSpacing.x;
     if (style.WindowTitleAlign.x > 0.0f && style.WindowTitleAlign.x < 1.0f)
     {
-        float centerness = ImSaturate(1.0f - ImFabs(style.WindowTitleAlign.x - 0.5f) * 2.0f); // 0.0f on either edges, 1.0f on center
-        float pad_extend = ImMin(ImMax(pad_l, pad_r), title_bar_rect.GetWidth() - pad_l - pad_r - text_size.x);
-        pad_l = ImMax(pad_l, pad_extend * centerness);
-        pad_r = ImMax(pad_r, pad_extend * centerness);
+        float centerness = ImSaturate(1.0f - ImFabs(style.WindowTitleAlign.x - 0.5f) * 2.0f);
+        float pad_extend = ImMin(ImMax(text_pad_l, text_pad_r), title_bar_rect.GetWidth() - text_pad_l - text_pad_r - text_size.x);
+        text_pad_l = ImMax(text_pad_l, pad_extend * centerness);
+        text_pad_r = ImMax(text_pad_r, pad_extend * centerness);
     }
 
-    ImRect layout_r(title_bar_rect.Min.x + pad_l, title_bar_rect.Min.y, title_bar_rect.Max.x - pad_r, title_bar_rect.Max.y);
+    ImRect layout_r(title_bar_rect.Min.x + text_pad_l, title_bar_rect.Min.y, title_bar_rect.Max.x - text_pad_r, title_bar_rect.Max.y);
     ImRect clip_r(layout_r.Min.x, layout_r.Min.y, ImMin(layout_r.Max.x + g.Style.ItemInnerSpacing.x, title_bar_rect.Max.x), layout_r.Max.y);
+
     if (flags & ImGuiWindowFlags_UnsavedDocument)
     {
         ImVec2 marker_pos;
@@ -7793,52 +8130,43 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
             clip_r.Max.x = ImMin(clip_r.Max.x, marker_pos.x - (int)(marker_size_x * 0.5f));
         }
     }
-    //if (g.IO.KeyShift) window->DrawList->AddRect(layout_r.Min, layout_r.Max, IM_COL32(255, 128, 0, 255)); // [DEBUG]
-    //if (g.IO.KeyCtrl) window->DrawList->AddRect(clip_r.Min, clip_r.Max, IM_COL32(255, 128, 0, 255)); // [DEBUG]
 
-    // Classic Mac OS Platinum: draw opaque background pill behind centered title text
-    // to mask the pinstripes underneath. Spans full titlebar height (inside the
-    // highlight/separator lines) so no stripes leak through.
+    // Background pill behind title text (masks stripes)
+    float text_x = layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x;
+    if (title_bar_is_highlight)
     {
-        if (title_bar_is_highlight)
-        {
-            const float tb_scale = title_bar_rect.GetHeight() / 19.0f;
-            float text_x = layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x;
-            const float pad = IM_ROUND(8.0f * tb_scale);
-            ImU32 bg_col = GetColorU32(ImGuiCol_TitleBgActive) | IM_COL32_A_MASK;
-            window->DrawList->AddRectFilled(
-                ImVec2(text_x - pad, title_bar_rect.Min.y + 2.0f),
-                ImVec2(text_x + text_size.x + pad, title_bar_rect.Max.y - 1.0f),
-                bg_col);
-        }
+        const float text_pad = IM_ROUND(4.0f * tb_scale);
+        ImU32 bg_col = GetColorU32(ImGuiCol_TitleBgActive) | IM_COL32_A_MASK;
+        window->DrawList->AddRectFilled(
+            ImVec2(text_x - text_pad, title_bar_rect.Min.y + 3.0f),
+            ImVec2(text_x + text_size.x + text_pad, title_bar_rect.Max.y - 3.0f),
+            bg_col);
     }
 
-    // Classic Mac OS Platinum: embossed title text
-    // Active: shadow at +1,+1 in #EEEEEE, then main text in #000000
-    // Inactive: single pass in #777777, no shadow
+    // Title text rendering — use FindRenderedTextEnd to strip ### ID suffix
+    const char* name_end = FindRenderedTextEnd(name);
+    float text_y = layout_r.Min.y + (layout_r.GetHeight() - text_size.y) * style.WindowTitleAlign.y;
+    ImVec2 text_pos(text_x, text_y);
+
+    window->DrawList->PushClipRect(clip_r.Min, clip_r.Max, true);
+
+    if (title_bar_is_highlight)
     {
-        float text_x = layout_r.Min.x + (layout_r.GetWidth() - text_size.x) * style.WindowTitleAlign.x;
-        float text_y = layout_r.Min.y + (layout_r.GetHeight() - text_size.y) * style.WindowTitleAlign.y;
-        ImVec2 text_pos(text_x, text_y);
-
-        // Clip to the clip rect
-        window->DrawList->PushClipRect(clip_r.Min, clip_r.Max, true);
-
-        if (title_bar_is_highlight)
-        {
-            // Shadow pass (light, offset +1,+1)
-            window->DrawList->AddText(ImVec2(text_pos.x + 1.0f, text_pos.y + 1.0f), IM_COL32(238, 238, 238, 255), name);
-            // Main text pass (black)
-            window->DrawList->AddText(text_pos, IM_COL32(0, 0, 0, 255), name);
-        }
-        else
-        {
-            // Inactive: gray text, no shadow
-            window->DrawList->AddText(text_pos, IM_COL32(119, 119, 119, 255), name);
-        }
-
-        window->DrawList->PopClipRect();
+        // Embossed shadow at +1,+1 (TEXT_SHADOW color)
+        window->DrawList->AddText(NULL, 0.0f, ImVec2(text_pos.x + 1.0f, text_pos.y + 1.0f), PLATINUM_TEXT_SHADOW, name, name_end);
+        // Main text (black)
+        window->DrawList->AddText(NULL, 0.0f, text_pos, PLATINUM_BLACK, name, name_end);
     }
+    else
+    {
+        // Inactive: embossed shadow + gray text (INACTIVE_DARK)
+        // Python: draw.text((tx + 1, ty + 1), title, fill=TEXT_SHADOW, font=font)
+        //         draw.text((tx, ty), title, fill=INACTIVE_DARK, font=font)
+        window->DrawList->AddText(NULL, 0.0f, ImVec2(text_pos.x + 1.0f, text_pos.y + 1.0f), PLATINUM_TEXT_SHADOW, name, name_end);
+        window->DrawList->AddText(NULL, 0.0f, text_pos, PLATINUM_INACTIVE_DARK, name, name_end);
+    }
+
+    window->DrawList->PopClipRect();
 }
 
 void ImGui::UpdateWindowParentAndRootLinks(ImGuiWindow* window, ImGuiWindowFlags flags, ImGuiWindow* parent_window)
@@ -8589,7 +8917,17 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
 
         // Compute title bar highlight state (used by both RenderWindowDecorations and RenderWindowTitleBarContents)
         const ImGuiWindow* window_to_highlight = g.NavWindowingTarget ? g.NavWindowingTarget : g.NavWindow;
-        const bool title_bar_is_highlight = g.IO.AppFocused && (want_focus || (window_to_highlight && (window->RootWindowForTitleBarHighlight == window_to_highlight->RootWindowForTitleBarHighlight || (window->DockNode && window->DockNode == window_to_highlight->DockNode))));
+        bool title_bar_is_highlight = g.IO.AppFocused && (want_focus || (window_to_highlight && (window->RootWindowForTitleBarHighlight == window_to_highlight->RootWindowForTitleBarHighlight || (window->DockNode && window->DockNode == window_to_highlight->DockNode))));
+        // Platinum fix: in multi-viewport mode, use the viewport's platform focus
+        // state rather than ImGui's NavWindow tracking. This prevents the title bar
+        // from going inactive when clicking child widgets (InputText, Selectable,
+        // BeginChild scroll regions) within the same OS window.
+        if (!title_bar_is_highlight && g.IO.AppFocused && !(flags & ImGuiWindowFlags_ChildWindow))
+        {
+            ImGuiViewportP* vp = window->Viewport;
+            if (vp && (vp->Flags & ImGuiViewportFlags_IsFocused))
+                title_bar_is_highlight = true;
+        }
 
         // Child windows can render their decoration (bg color, border, scrollbars, etc.) within their parent to save a draw call (since 1.71)
         // When using overlapping child windows, this will break the assumption that child z-order is mapped to submission order.
@@ -11127,8 +11465,9 @@ void ImGui::UpdateMouseWheel()
         if (!(window->Flags & ImGuiWindowFlags_NoScrollWithMouse) && !(window->Flags & ImGuiWindowFlags_NoMouseInputs))
         {
             bool do_scroll[2] = { wheel.x != 0.0f && window->ScrollMax.x != 0.0f, wheel.y != 0.0f && window->ScrollMax.y != 0.0f };
-            if (do_scroll[ImGuiAxis_X] && do_scroll[ImGuiAxis_Y])
-                do_scroll[(g.WheelingAxisAvg.x > g.WheelingAxisAvg.y) ? ImGuiAxis_Y : ImGuiAxis_X] = false;
+            // Allow simultaneous X+Y scrolling (e.g. two-finger trackpad diagonal scroll)
+            // Original ImGui behavior disables one axis when both are active, but this
+            // prevents natural two-finger scrolling on macOS trackpads.
             if (do_scroll[ImGuiAxis_X])
             {
                 LockWheelingWindow(window, wheel.x);

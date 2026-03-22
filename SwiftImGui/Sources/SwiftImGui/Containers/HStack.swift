@@ -23,7 +23,7 @@ import CImGui
 /// ```
 public struct HStack: UIComponent {
     var spacing: Float
-    let content: [UIComponent]
+    let content: () -> Void
 
     /// Creates a horizontal layout container.
     /// - Parameters:
@@ -32,19 +32,14 @@ public struct HStack: UIComponent {
     ///   - content: The child components to lay out horizontally.
     public init(
         spacing: Float = -1,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.spacing = spacing
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
-        for (index, component) in content.enumerated() {
-            if index > 0 {
-                ImGui.SameLine(0, spacing)
-            }
-            component.render()
-        }
+        content()
     }
 
     // MARK: - Modifiers

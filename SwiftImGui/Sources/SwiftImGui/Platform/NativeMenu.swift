@@ -39,13 +39,15 @@ public struct NativeMenuItem: NativeMenuElement {
     public let title: String
     public let shortcut: String
     let isChecked: (() -> Bool)?
+    let isEnabled: (() -> Bool)?
     private let actionProvider: (NativeMenuController) -> (target: AnyObject?, action: Selector)
 
     /// Creates a menu item with a closure action.
-    public init(_ title: String, shortcut: String = "", action closure: @escaping () -> Void) {
+    public init(_ title: String, shortcut: String = "", isEnabled: (() -> Bool)? = nil, action closure: @escaping () -> Void) {
         self.title = title
         self.shortcut = shortcut
         self.isChecked = nil
+        self.isEnabled = isEnabled
         self.actionProvider = { controller in
             let trampoline = MenuActionTarget(closure)
             controller.retainTrampoline(trampoline)
@@ -55,10 +57,11 @@ public struct NativeMenuItem: NativeMenuElement {
 
     /// Creates a toggling menu item that shows a checkmark reflecting `isChecked`.
     /// The action closure should toggle the underlying state.
-    public init(_ title: String, shortcut: String = "", isChecked: @escaping () -> Bool, action closure: @escaping () -> Void) {
+    public init(_ title: String, shortcut: String = "", isEnabled: (() -> Bool)? = nil, isChecked: @escaping () -> Bool, action closure: @escaping () -> Void) {
         self.title = title
         self.shortcut = shortcut
         self.isChecked = isChecked
+        self.isEnabled = isEnabled
         self.actionProvider = { controller in
             let trampoline = MenuActionTarget(closure)
             controller.retainTrampoline(trampoline)
@@ -71,6 +74,7 @@ public struct NativeMenuItem: NativeMenuElement {
         self.title = title
         self.shortcut = shortcut
         self.isChecked = nil
+        self.isEnabled = nil
         self.actionProvider = { _ in
             return (nil, selector)
         }
@@ -87,6 +91,10 @@ public struct NativeMenuItem: NativeMenuElement {
         if let isChecked {
             item.state = isChecked() ? .on : .off
             controller.trackCheckedItem(item, isChecked: isChecked)
+        }
+        if let isEnabled {
+            item.isEnabled = isEnabled()
+            controller.trackEnabledItem(item, isEnabled: isEnabled)
         }
         return item
     }
@@ -155,6 +163,7 @@ final class MenuActionTarget: NSObject {
 public final class NativeMenuController: NSObject, NSMenuDelegate {
     private var trampolines: [MenuActionTarget] = []
     private var checkedItems: [(item: NSMenuItem, isChecked: () -> Bool)] = []
+    private var enabledItems: [(item: NSMenuItem, isEnabled: () -> Bool)] = []
     public let mainMenu: NSMenu
 
     public init(menus: [NativeMenuElement]) {
@@ -209,12 +218,19 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
         checkedItems.append((item, isChecked))
     }
 
+    func trackEnabledItem(_ item: NSMenuItem, isEnabled: @escaping () -> Bool) {
+        enabledItems.append((item, isEnabled))
+    }
+
     // MARK: - NSMenuDelegate
 
-    /// Called when a menu is about to open. Updates checkmarks to reflect current state.
+    /// Called when a menu is about to open. Updates checkmarks and enabled state.
     public func menuNeedsUpdate(_ menu: NSMenu) {
         for (item, isChecked) in checkedItems {
             item.state = isChecked() ? .on : .off
+        }
+        for (item, isEnabled) in enabledItems {
+            item.isEnabled = isEnabled()
         }
     }
 
@@ -223,6 +239,7 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
     private func materializeMenu(_ menu: NativeMenu) -> NSMenuItem {
         let submenu = NSMenu(title: menu.title)
         submenu.delegate = self
+        submenu.autoenablesItems = false
         for child in menu.children {
             if let item = child as? NativeMenuItem {
                 submenu.addItem(item.makeNSMenuItem(controller: self))

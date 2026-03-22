@@ -13,20 +13,18 @@ import CImGui
 /// }
 /// ```
 public struct Group: UIComponent {
-    let content: [UIComponent]
+    let content: () -> Void
 
     public init(
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         ImGui.BeginGroup()
 
-        for component in content {
-            component.render()
-        }
+        content()
 
         ImGui.EndGroup()
     }

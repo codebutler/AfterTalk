@@ -17,21 +17,28 @@ public final class Application {
 
     /// Runs the main application loop with native macOS menus.
     /// This method does not return until the application exits.
+    /// - Parameter onConfigure: Called after ImGui context and base font are
+    ///   set up but before the render loop starts. Receives the DPI scale so
+    ///   callers can load additional fonts at the correct pixel size.
     @MainActor
-    public func run<S: Scene>(_ scene: S, @NativeMenuBuilder menus: () -> [NativeMenuElement]) {
+    public func run<S: Scene>(
+        _ scene: S,
+        onConfigure: ((Float) -> Void)? = nil,
+        @NativeMenuBuilder menus: () -> [NativeMenuElement]
+    ) {
         let menuController = NativeMenuController(menus: menus())
-        run(scene, menuController: menuController)
+        run(scene, menuController: menuController, onConfigure: onConfigure)
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
     /// This method does not return until the application exits.
     @MainActor
-    public func run<S: Scene>(_ scene: S) {
-        run(scene, menuController: nil)
+    public func run<S: Scene>(_ scene: S, onConfigure: ((Float) -> Void)? = nil) {
+        run(scene, menuController: nil, onConfigure: onConfigure)
     }
 
     @MainActor
-    private func run<S: Scene>(_ scene: S, menuController: NativeMenuController?) {
+    private func run<S: Scene>(_ scene: S, menuController: NativeMenuController?, onConfigure: ((Float) -> Void)?) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
@@ -118,12 +125,10 @@ public final class Application {
             mtkView = nil
         }
 
-        // Scale UI for Retina displays. Load the vector font at native pixel
-        // size for crisp text, then set FontScaleDpi so ImGui maps it back to
-        // the correct logical size. ScaleAllSizes adjusts padding/spacing.
+        // Scale UI for Retina displays. Load fonts at native pixel size for
+        // crisp text, then set FontScaleDpi so ImGui maps back to logical size.
+        // ScaleAllSizes adjusts padding/spacing.
         let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
-        // Load embedded Charcoal font (Classic Mac OS Platinum).
-        CImGui_LoadCharcoalFont(16.0 * dpiScale)
         let style = ImGui.GetStyle()
         style.pointee.FontScaleDpi = 1.0 / dpiScale
         style.pointee.ScaleAllSizes(dpiScale)
@@ -131,6 +136,7 @@ public final class Application {
         // Classic Mac OS Platinum appearance
         style.pointee.WindowRounding = 0.0
         style.pointee.WindowBorderSize = 1.0 // Triggers Platinum frame rendering in imgui.cpp
+        style.pointee.FrameBorderSize = 1.0 // Triggers Platinum control rendering in imgui_widgets.cpp
         style.pointee.WindowTitleAlign = ImVec2(0.5, 0.5) // Centered title
         // Platinum frame: buttons align with inner frame edge (x=4 from window edge)
         // titlebar_inset(2) + FramePadding.x = 4, so FramePadding.x = 2
@@ -140,22 +146,53 @@ public final class Application {
         style.pointee.FramePadding.y = 3.0 * dpiScale
         // Content padding inside the 6px Platinum frame border
         style.pointee.WindowPadding = ImVec2(2.0 * dpiScale, 2.0 * dpiScale)
+        // Mac OS 9 scrollbar is 16px wide
+        style.pointee.ScrollbarSize = 16.0
 
-        // Platinum gray palette
+        // Platinum base colors (scheme-independent)
         withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in
             colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
-                colors[Int(ImGuiCol_TitleBg.rawValue)]          = ImVec4(0.87, 0.87, 0.87, 1.0) // Inactive: same as window bg
-                colors[Int(ImGuiCol_TitleBgActive.rawValue)]     = ImVec4(0.80, 0.80, 0.80, 1.0) // Active: Platinum gray
-                colors[Int(ImGuiCol_TitleBgCollapsed.rawValue)]  = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_WindowBg.rawValue)]          = ImVec4(0.87, 0.87, 0.87, 1.0)
                 colors[Int(ImGuiCol_Border.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
                 colors[Int(ImGuiCol_Text.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 1.0)
+                // Hide ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
+                colors[Int(ImGuiCol_NavCursor.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 0.0)
+                // Ensure no bright/red colors flash through from ImGui defaults
+                colors[Int(ImGuiCol_FrameBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
+                colors[Int(ImGuiCol_FrameBgHovered.rawValue)]    = ImVec4(0.93, 0.93, 0.93, 1.0)
+                colors[Int(ImGuiCol_FrameBgActive.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_Button.rawValue)]            = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_ButtonHovered.rawValue)]     = ImVec4(0.80, 0.80, 0.80, 1.0)
+                colors[Int(ImGuiCol_ButtonActive.rawValue)]      = ImVec4(0.60, 0.60, 0.60, 1.0)
+                colors[Int(ImGuiCol_ScrollbarBg.rawValue)]       = ImVec4(0.93, 0.93, 0.93, 1.0)
+                colors[Int(ImGuiCol_ScrollbarGrab.rawValue)]     = ImVec4(0.73, 0.73, 0.73, 1.0)
+                colors[Int(ImGuiCol_ScrollbarGrabHovered.rawValue)] = ImVec4(0.67, 0.67, 0.67, 1.0)
+                colors[Int(ImGuiCol_ScrollbarGrabActive.rawValue)]  = ImVec4(0.60, 0.60, 0.60, 1.0)
+                colors[Int(ImGuiCol_CheckMark.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 1.0)
+                colors[Int(ImGuiCol_SliderGrab.rawValue)]        = ImVec4(0.60, 0.60, 0.60, 1.0)
+                colors[Int(ImGuiCol_SliderGrabActive.rawValue)]  = ImVec4(0.40, 0.40, 0.40, 1.0)
+                colors[Int(ImGuiCol_Separator.rawValue)]         = ImVec4(0.73, 0.73, 0.73, 1.0)
+                colors[Int(ImGuiCol_DragDropTarget.rawValue)]    = ImVec4(0.0, 0.0, 0.6, 0.5)
             }
         }
 
+        // Apply default color scheme (Lavender)
+        // c0=(0x99,0x99,0xCC), c1=(0xBB,0xBB,0xEE), c2=(0x77,0x77,0xAA), c3=(0x55,0x55,0x88), c4=(0x33,0x33,0x66)
+        PlatinumSetColorScheme(
+            0x99, 0x99, 0xCC,  // c0
+            0xBB, 0xBB, 0xEE,  // c1
+            0x77, 0x77, 0xAA,  // c2
+            0x55, 0x55, 0x88,  // c3
+            0x33, 0x33, 0x66   // c4
+        )
+
         // Initialize backends via C bridge
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
+        ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
         ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(hostView).toOpaque())
+
+        // Let callers load additional fonts or configure ImGui.
+        // Called after backend init so atlas builds (e.g. threshold) work.
+        onConfigure?(dpiScale)
 
         // Build a fallback render pass descriptor with the correct pixel format
         // for windowless mode (Metal backend reads pixel format during NewFrame).

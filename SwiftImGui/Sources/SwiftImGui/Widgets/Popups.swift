@@ -4,23 +4,21 @@ import CImGui
 public struct Popup: UIComponent {
     private let strId: String
     private var flags: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ strId: String,
         flags: Int32 = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.flags = flags
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginPopup(strId, flags) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndPopup()
         }
     }
@@ -38,18 +36,18 @@ public struct PopupModal: UIComponent {
     private let name: String
     private var open: Binding<Bool>?
     private var flags: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ name: String,
         open: Binding<Bool>? = nil,
         flags: Int32 = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
         self.flags = flags
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
@@ -62,9 +60,7 @@ public struct PopupModal: UIComponent {
             isOpen = ImGui.BeginPopupModal(name, nil, flags)
         }
         if isOpen {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndPopup()
         }
     }
@@ -81,23 +77,21 @@ public struct PopupModal: UIComponent {
 public struct PopupContextItem: UIComponent {
     private var strId: String?
     private var mouseButton: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ strId: String? = nil,
         mouseButton: Int32 = 1,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.mouseButton = mouseButton
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginPopupContextItem(strId, mouseButton) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndPopup()
         }
     }
@@ -114,23 +108,21 @@ public struct PopupContextItem: UIComponent {
 public struct PopupContextWindow: UIComponent {
     private var strId: String?
     private var mouseButton: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ strId: String? = nil,
         mouseButton: Int32 = 1,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.mouseButton = mouseButton
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginPopupContextWindow(strId, mouseButton) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndPopup()
         }
     }
@@ -147,23 +139,21 @@ public struct PopupContextWindow: UIComponent {
 public struct PopupContextVoid: UIComponent {
     private var strId: String?
     private var mouseButton: Int32
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ strId: String? = nil,
         mouseButton: Int32 = 1,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.mouseButton = mouseButton
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginPopupContextVoid(strId, mouseButton) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndPopup()
         }
     }
@@ -204,6 +194,11 @@ public struct OpenPopup: UIComponent {
         }
     }
 
+    /// Convenience for use inside action closures (non-builder context).
+    public static func now(_ strId: String, flags: Int32 = 0) {
+        ImGui.OpenPopup(strId, flags)
+    }
+
     /// Sets the popup flags.
     public func flags(_ flags: Int32) -> OpenPopup {
         var copy = self
@@ -240,5 +235,38 @@ public struct CloseCurrentPopup: UIComponent {
 
     public func render() {
         ImGui.CloseCurrentPopup()
+    }
+
+    /// Convenience for use inside action closures (non-builder context).
+    public static func now() {
+        ImGui.CloseCurrentPopup()
+    }
+}
+
+/// Opens a popup when a trigger binding becomes true, then resets the binding.
+/// Optionally runs a setup closure (e.g. to reset error state) when triggered.
+///
+/// ```swift
+/// OpenPopupTrigger("Delete", trigger: session.$showDeleteDialog) {
+///     session.operationError = ""
+/// }
+/// ```
+public struct OpenPopupTrigger: UIComponent {
+    private let strId: String
+    private let trigger: Binding<Bool>
+    private let onTrigger: (() -> Void)?
+
+    public init(_ strId: String, trigger: Binding<Bool>, onTrigger: (() -> Void)? = nil) {
+        self.strId = strId
+        self.trigger = trigger
+        self.onTrigger = onTrigger
+    }
+
+    public func render() {
+        if trigger.value {
+            ImGui.OpenPopup(strId, 0)
+            trigger.value = false
+            onTrigger?()
+        }
     }
 }

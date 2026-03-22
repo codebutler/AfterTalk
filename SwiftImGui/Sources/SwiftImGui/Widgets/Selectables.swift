@@ -86,14 +86,12 @@ public struct Combo: UIComponent {
     ///   - previewValue: The string shown when the combo is closed.
     ///   - flags: Combo flags.
     ///   - content: Child components rendered inside the combo popup.
-    public init(_ label: String, previewValue: String, flags: ImGuiComboFlags = ImGuiComboFlags(0), @UIBuilder content: () -> [UIComponent]) {
+    public init(_ label: String, previewValue: String, flags: ImGuiComboFlags = ImGuiComboFlags(0), @UIBuilder content: @escaping () -> Void) {
         self.label = label
-        let children = content()
+        let children = content
         self.renderBlock = {
             if ImGui.BeginCombo(label, previewValue, flags) {
-                for child in children {
-                    child.render()
-                }
+                children()
                 ImGui.EndCombo()
             }
         }

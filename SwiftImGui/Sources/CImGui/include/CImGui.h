@@ -2,6 +2,7 @@
 #define CIMGUI_H
 
 #include "imgui.h"
+#include <stdint.h>
 
 #if __APPLE__
   #include "imgui_impl_metal_bridge.h"
@@ -24,12 +25,44 @@ inline ImFont* CImGui_LoadFontFromFile(const char* path, float sizePixels) {
     return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, sizePixels);
 }
 
-#include "charcoal_font_data.h"
+// Set the Platinum window chrome color scheme at runtime.
+// Pass the 5 scheme colors (c0 through c4) as RGB bytes.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetColorScheme(
+    uint8_t c0r, uint8_t c0g, uint8_t c0b,
+    uint8_t c1r, uint8_t c1g, uint8_t c1b,
+    uint8_t c2r, uint8_t c2g, uint8_t c2b,
+    uint8_t c3r, uint8_t c3g, uint8_t c3b,
+    uint8_t c4r, uint8_t c4g, uint8_t c4b);
 
-// Load the embedded Charcoal font (Classic Mac OS Platinum) at the given pixel size.
-inline ImFont* CImGui_LoadCharcoalFont(float sizePixels) {
-    return ImGui::GetIO().Fonts->AddFontFromMemoryCompressedBase85TTF(Charcoal_compressed_data_base85, sizePixels);
+// Check if the current ImGui window is focused (per-viewport)
+// Used by CDEF renderers to draw inactive state for unfocused windows
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumIsWindowActive(void);
+
+// Current Platinum scheme colors (set by PlatinumSetColorScheme)
+// Accessible from CDEF renderers for accent-colored controls
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern uint8_t platinum_scheme_c0[3]; // base
+extern uint8_t platinum_scheme_c1[3]; // highlight
+extern uint8_t platinum_scheme_c2[3]; // shadow
+extern uint8_t platinum_scheme_c3[3]; // dark
+extern uint8_t platinum_scheme_c4[3]; // darkest
+#ifdef __cplusplus
 }
+#endif
 
+// Get the current Platinum highlight/accent color (scheme c4).
+// Wraps the mutable global for safe access from Swift concurrency.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
 
 #endif /* CIMGUI_H */

@@ -22,20 +22,19 @@ public struct Window: UIComponent {
     let name: String
     var open: Binding<Bool>?
     var flags: ImGuiWindowFlags
-    let content: [UIComponent]
+    let content: () -> Void
 
     @discardableResult
     public init(
         _ name: String,
         open: Binding<Bool>? = nil,
         flags: ImGuiWindowFlags = 0,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
         self.flags = flags
-        self.content = content()
-        render()
+        self.content = content
     }
 
     public func render() {
@@ -49,9 +48,7 @@ public struct Window: UIComponent {
         }
 
         if visible {
-            for component in content {
-                component.render()
-            }
+            content()
         }
 
         ImGui.End()

@@ -36,14 +36,12 @@ public struct ListBox: UIComponent {
     ///   - label: The widget label.
     ///   - size: The widget size (default 0,0 = auto).
     ///   - content: Child components rendered inside the list box.
-    public init(_ label: String, size: ImVec2 = ImVec2(0, 0), @UIBuilder content: () -> [UIComponent]) {
+    public init(_ label: String, size: ImVec2 = ImVec2(0, 0), @UIBuilder content: @escaping () -> Void) {
         self.label = label
-        let children = content()
+        let children = content
         self.renderBlock = {
             if ImGui.BeginListBox(label, size) {
-                for child in children {
-                    child.render()
-                }
+                children()
                 ImGui.EndListBox()
             }
         }

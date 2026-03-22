@@ -799,6 +799,35 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
         if (event.phase == NSEventPhaseCancelled)
             return false;
 
+        // Update mouse position and viewport so ImGui routes the scroll
+        // to the correct window.  Without this, scroll events that arrive
+        // before a mouseMoved in the target viewport would be dispatched
+        // to the previously-hovered viewport.
+        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        {
+            NSPoint mousePoint = NSEvent.mouseLocation;
+            mousePoint.y = CGDisplayPixelsHigh(kCGDirectMainDisplay) - mousePoint.y;
+            io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
+
+            ImGuiID hovered_id = 0;
+            NSInteger winNum = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0];
+            if (winNum > 0)
+            {
+                ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+                for (int i = 0; i < platform_io.Viewports.Size; i++)
+                {
+                    ImGuiViewport* vp = platform_io.Viewports[i];
+                    NSWindow* vpWin = (__bridge NSWindow*)(vp->PlatformHandleRaw);
+                    if (vpWin && [vpWin windowNumber] == winNum)
+                    {
+                        hovered_id = vp->ID;
+                        break;
+                    }
+                }
+            }
+            io.AddMouseViewportEvent(hovered_id);
+        }
+
         double wheel_dx = 0.0;
         double wheel_dy = 0.0;
 
@@ -1015,6 +1044,7 @@ static void ImGui_ImplOSX_CreateWindow(ImGuiViewport* viewport)
 
     window.title = @"Untitled";
     window.opaque = YES;
+    window.hasShadow = YES;
 
     KeyEventResponder* view = [[KeyEventResponder alloc] initWithFrame:rect];
     if (floor(NSAppKitVersionNumber) > NSAppKitVersionNumber10_6 && ceil(NSAppKitVersionNumber) < NSAppKitVersionNumber10_15)

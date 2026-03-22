@@ -2,17 +2,15 @@ import CImGui
 
 /// Wraps `BeginMenuBar`/`EndMenuBar` to create a menu bar within a window.
 public struct MenuBar: UIComponent {
-    private let content: [UIComponent]
+    private let content: () -> Void
 
-    public init(@UIBuilder content: () -> [UIComponent]) {
-        self.content = content()
+    public init(@UIBuilder content: @escaping () -> Void) {
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginMenuBar() {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndMenuBar()
         }
     }
@@ -20,17 +18,15 @@ public struct MenuBar: UIComponent {
 
 /// Wraps `BeginMainMenuBar`/`EndMainMenuBar` to create the application-level main menu bar.
 public struct MainMenuBar: UIComponent {
-    private let content: [UIComponent]
+    private let content: () -> Void
 
-    public init(@UIBuilder content: () -> [UIComponent]) {
-        self.content = content()
+    public init(@UIBuilder content: @escaping () -> Void) {
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginMainMenuBar() {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndMainMenuBar()
         }
     }
@@ -40,23 +36,21 @@ public struct MainMenuBar: UIComponent {
 public struct Menu: UIComponent {
     private let label: String
     private var enabled: Bool
-    private let content: [UIComponent]
+    private let content: () -> Void
 
     public init(
         _ label: String,
         enabled: Bool = true,
-        @UIBuilder content: () -> [UIComponent]
+        @UIBuilder content: @escaping () -> Void
     ) {
         self.label = label
         self.enabled = enabled
-        self.content = content()
+        self.content = content
     }
 
     public func render() {
         if ImGui.BeginMenu(label, enabled) {
-            for component in content {
-                component.render()
-            }
+            content()
             ImGui.EndMenu()
         }
     }

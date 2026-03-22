@@ -31,6 +31,39 @@ void ImGui_ImplMetal_Bridge_RenderDrawData(ImDrawData* drawData, void* commandBu
                                    (__bridge id<MTLRenderCommandEncoder>)commandEncoder);
 }
 
+static id<MTLDevice> g_MetalDevice = nil;
+
+void ImGui_ImplMetal_Bridge_SetDevice(void* device) {
+    g_MetalDevice = (__bridge id<MTLDevice>)device;
+}
+
+ImTextureID ImGui_ImplMetal_Bridge_CreateTextureRGBA(const void* pixels, int width, int height) {
+    if (!g_MetalDevice) return ImTextureID_Invalid;
+
+    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:width
+                                                                                  height:height
+                                                                               mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+
+    id<MTLTexture> texture = [g_MetalDevice newTextureWithDescriptor:desc];
+    if (!texture) return ImTextureID_Invalid;
+
+    [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+               mipmapLevel:0
+                 withBytes:pixels
+               bytesPerRow:width * 4];
+
+    // Retain so ARC doesn't release when we cast to integer
+    return (ImTextureID)(intptr_t)CFBridgingRetain(texture);
+}
+
+void ImGui_ImplMetal_Bridge_DestroyTexture(ImTextureID texID) {
+    if (texID == ImTextureID_Invalid) return;
+    CFBridgingRelease((void*)(intptr_t)texID);
+}
+
 void ImGui_ImplOSX_Bridge_Init(void* view) {
     ImGui_ImplOSX_Init((__bridge NSView*)view);
 }

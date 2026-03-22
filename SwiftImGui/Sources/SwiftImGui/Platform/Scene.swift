@@ -3,17 +3,15 @@ import CImGui
 /// A scene that renders a collection of UIComponent children as the main application content.
 /// Typically used as the body of an `App` conforming type.
 public struct ComponentScene: Scene {
-    private let content: () -> [UIComponent]
+    private let content: () -> Void
 
     /// Creates a scene from a UIBuilder closure.
-    public init(@UIBuilder content: @escaping () -> [UIComponent]) {
+    public init(@UIBuilder content: @escaping () -> Void) {
         self.content = content
     }
 
     public func render() {
-        for component in content() {
-            component.render()
-        }
+        content()
     }
 }
 
@@ -21,10 +19,10 @@ public struct ComponentScene: Scene {
 /// Uses ``ImGui.GetMainViewport()`` to cover the entire main viewport with a
 /// borderless, immovable host window that contains a ``DockSpace``.
 public struct DockSpaceScene: Scene {
-    private let content: () -> [UIComponent]
+    private let content: () -> Void
 
     /// Creates a dockspace scene from a UIBuilder closure.
-    public init(@UIBuilder content: @escaping () -> [UIComponent]) {
+    public init(@UIBuilder content: @escaping () -> Void) {
         self.content = content
     }
 
@@ -63,9 +61,7 @@ public struct DockSpaceScene: Scene {
         ImGui.DockSpace(dockspaceID, ImVec2(0, 0), 0, nil)
 
         // Render child content (windows that will dock into the dockspace).
-        for component in content() {
-            component.render()
-        }
+        content()
 
         ImGui.End()
     }

@@ -129,6 +129,38 @@ public struct ArrowButton: UIComponent {
 // MARK: - ImageButton
 
 /// A button displaying an image (texture).
+/// Displays a texture image.
+public struct Image: UIComponent {
+    private let textureID: ImTextureID
+    private let size: ImVec2
+    private var uv0: ImVec2
+    private var uv1: ImVec2
+    private var tintColor: ImVec4
+    private var borderColor: ImVec4
+
+    public init(
+        textureID: ImTextureID,
+        size: ImVec2,
+        uv0: ImVec2 = ImVec2(0, 0),
+        uv1: ImVec2 = ImVec2(1, 1),
+        tintColor: ImVec4 = ImVec4(1, 1, 1, 1),
+        borderColor: ImVec4 = ImVec4(0, 0, 0, 0)
+    ) {
+        self.textureID = textureID
+        self.size = size
+        self.uv0 = uv0
+        self.uv1 = uv1
+        self.tintColor = tintColor
+        self.borderColor = borderColor
+    }
+
+    public func render() {
+        ImGui.Image(ImTextureRef(textureID), size, uv0, uv1, tintColor, borderColor)
+    }
+}
+
+// MARK: - ImageButton
+
 public struct ImageButton: UIComponent {
     private let id: String
     private let textureID: ImTextureID
