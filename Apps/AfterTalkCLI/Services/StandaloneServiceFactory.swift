@@ -78,7 +78,8 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                 type: tuple.type,
                 zone: tuple.zone,
                 address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
-                tcpAddresses: []
+                tcpAddresses: [],
+                interface: interface
             )
         }
     }
@@ -179,7 +180,8 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                                             type: info.tuple.type,
                                             zone: info.tuple.zone,
                                             address: "\(info.tuple.network).\(info.tuple.node).\(info.tuple.socket)",
-                                            tcpAddresses: []
+                                            tcpAddresses: [],
+                                            interface: interface
                                         )
                                     }
                                     continuation.yield(serverList)

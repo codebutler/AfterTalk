@@ -12,13 +12,15 @@ struct AppleTalkServer {
     let zone: String
     let address: String?
     let tcpAddresses: [String]
+    let interface: String?
 
-    init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = []) {
+    init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = [], interface: String? = nil) {
         self.object = object
         self.type = type
         self.zone = zone
         self.address = address
         self.tcpAddresses = tcpAddresses
+        self.interface = interface
     }
 
     var displayName: String {
@@ -34,6 +36,11 @@ struct AppleTalkServer {
         // TCP/IP addresses
         if !tcpAddresses.isEmpty {
             result += " " + tcpAddresses.joined(separator: " ")
+        }
+
+        // Network interface
+        if let interface {
+            result += " (\(interface))"
         }
 
         return result
