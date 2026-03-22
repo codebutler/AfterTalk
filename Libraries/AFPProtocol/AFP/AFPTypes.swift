@@ -377,6 +377,22 @@ public struct AFPFileInfo: Sendable {
 
     public var name: String = ""
 
+    /// Whether this is a system folder that should be hidden at the volume root.
+    /// Classic Mac OS creates these with hardcoded English names (not localized)
+    /// and the Finder hides them by dirID, not by invisible flag.
+    /// See Inside Macintosh: Macintosh Toolbox Essentials, line 45707.
+    public var isSystemFolder: Bool {
+        guard isDirectory, parentDirectoryID == 2 else { return false }
+        switch name {
+        case "Desktop Folder", "Trash", "Temporary Items",
+             "TheFindByContentFolder", "TheVolumeSettingsFolder",
+             "Network Trash Folder":
+            return true
+        default:
+            return false
+        }
+    }
+
     // Directory-specific
     public var offspringCount: UInt16 = 0
 

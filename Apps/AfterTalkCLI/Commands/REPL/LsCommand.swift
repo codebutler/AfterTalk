@@ -32,7 +32,8 @@ struct Ls: AsyncParsableCommand {
         } else {
             visibleItems = items.filter { item in
                 !item.attributes.contains(.invisible) &&
-                !(item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+                !(item.finderInfo?.finderFlags.contains(.isInvisible) ?? false) &&
+                !item.isSystemFolder
             }
         }
 
@@ -58,7 +59,8 @@ struct Ls: AsyncParsableCommand {
             var formattedItems: [FormattedItem] = sorted.map { item in
                 let icon = IconDisplay.getFallbackIcon(for: item)
                 let isInvisible = item.attributes.contains(.invisible) ||
-                    (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+                    (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
+                    item.isSystemFolder
                 // Sanitize filename for display (escapes control chars like CR in "Icon^M")
                 let suffix = item.isDirectory ? "/" : ""
                 let sanitizedName = (item.name + suffix).sanitizedForDisplay()
@@ -184,7 +186,8 @@ struct Ls: AsyncParsableCommand {
 
             // Check if file is invisible (only relevant when showAll=true)
             let isInvisible = item.attributes.contains(.invisible) ||
-                (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+                (item.finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
+                item.isSystemFolder
 
             // Sanitize filename for display (escapes control chars)
             let sanitizedName = item.name.sanitizedForDisplay()

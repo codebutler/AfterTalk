@@ -23,6 +23,12 @@ public enum KittyGraphics {
             return cached
         }
 
+        // Must be connected to a TTY — piped/non-interactive sessions can't display graphics
+        guard isatty(STDOUT_FILENO) != 0 else {
+            _supportedCache = false
+            return false
+        }
+
         // First, check environment variables for fast detection
         if isSupportedByEnvironment() {
             _supportedCache = true

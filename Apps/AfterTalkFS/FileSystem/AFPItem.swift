@@ -202,8 +202,8 @@ final class AFPItem: FSItem {
         // Links
         attrs.linkCount = 1
 
-        // BSD flags (none set for AFP items)
-        attrs.flags = 0
+        // BSD flags — set UF_HIDDEN for invisible items so macOS Finder hides them
+        attrs.flags = isInvisible ? UInt32(UF_HIDDEN) : 0
 
         // Node ID - use proper FSKit identifiers for root directory
         if nodeID == 2 {
@@ -238,10 +238,24 @@ final class AFPItem: FSItem {
         return finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
     }
 
-    /// Whether this item is invisible (Finder flag)
+    /// Whether this item is invisible (Finder flag or system folder)
     var isInvisible: Bool {
         return fileAttributes.contains(.invisible) ||
-               (finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+               (finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
+               isSystemFolder
+    }
+
+    /// Whether this is a system folder hidden by the Finder (not by invisible flag)
+    var isSystemFolder: Bool {
+        guard isDirectory, parentDirectoryID == 2 else { return false }
+        switch name {
+        case "Desktop Folder", "Trash", "Temporary Items",
+             "TheFindByContentFolder", "TheVolumeSettingsFolder",
+             "Network Trash Folder":
+            return true
+        default:
+            return false
+        }
     }
 
     /// Whether this item is an alias

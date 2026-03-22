@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "AfterTalk",
     platforms: [
-        .macOS(.v13),
+        .macOS(.v14),
     ],
     products: [
         // AFP Protocol Library - can be used standalone
@@ -26,6 +26,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
         .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
         .package(url: "https://github.com/apple/swift-binary-parsing.git", branch: "main"),
+        .package(path: "SwiftImGui"),
     ],
     targets: [
         // Shared AFP Protocol definitions
@@ -119,6 +120,27 @@ let package = Package(
                 .product(name: "Logging", package: "swift-log"),
             ],
             path: "Apps/AfterTalkCLI"
+        ),
+
+        // GUI client (macOS only, ImGui-based)
+        .executableTarget(
+            name: "AfterTalkGUI",
+            dependencies: [
+                "AFPProtocol",
+                "AppleTalkCore",
+                "Utilities",
+                "Shared",
+                .product(name: "SwiftImGui", package: "SwiftImGui"),
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Apps/AfterTalkGUI",
+            resources: [
+                .copy("Resources/Icons"),
+                .copy("Resources/Fonts"),
+            ],
+            swiftSettings: [
+                .interoperabilityMode(.Cxx),
+            ]
         ),
 
         // Tests - organized by library

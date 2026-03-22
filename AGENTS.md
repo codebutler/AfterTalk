@@ -462,4 +462,113 @@ The UDP tunnel driver uses a hybrid architecture:
 
 ---
 
+## SwiftImGui Declarative UI Framework
+
+### Architecture
+- SwiftImGui wraps Dear ImGui with a SwiftUI-inspired declarative API
+- `Screen` protocol (like SwiftUI's `View`) — implement `@UIBuilder var body: Void`
+- `@UIBuilder` is closure-based: `buildExpression` renders components immediately when the closure is evaluated
+- Container components (`Window`, `Child`, `PopupModal`) store `() -> Void` closures, evaluate them at render time between Begin/End — this is what makes modifiers work correctly
+- Pre-modifiers (`.styleColor`) work because the builder renders the FINAL `ModifiedComponent`, not the unwrapped base
+- `.render()` is only called on top-level `Screen` instances in main.swift — never on individual components
+
+### Coding Rules for App Code
+- **NEVER** use `Raw {}` unless doing DrawList pixel rendering (the only valid exception)
+- **NEVER** use `ImGui.` API calls directly — always use the declarative component wrapper
+- **NEVER** use `imgui_` helper functions — use `TextDisabled`, `TextWrapped` components
+- **NEVER** call `.render()` on a UIComponent — if you think you need it, you're in the wrong context
+- **NEVER** make a component a free function to avoid `.render()` — always use a struct conforming to UIComponent
+- All screens and dialogs should conform to `Screen` protocol
+- For hit testing, use `TapArea` — it handles window occlusion automatically via InvisibleButton
+- For popup triggers, use `OpenPopupTrigger(name, trigger: $binding)`
+
+### How Components Render (IMPORTANT)
+- Components render **only** inside `@UIBuilder` closures — `buildExpression` calls `.render()` automatically
+- If your code is imperative, **make it a `@UIBuilder` function**: `@UIBuilder func foo() -> Void { }`
+- If a `@UIBuilder` context doesn't exist, **create one** — don't add `.render()`
+- Top-level `Screen` instances in main.swift are the ONLY place `.render()` is called directly
+- New components are structs conforming to `UIComponent` — never free functions
+
+### Common Mistakes (DO NOT REPEAT)
+```swift
+// WRONG: calling .render() on a component
+Button("OK") { ... }.render()
+
+// WRONG: using Raw {} for code that has declarative equivalents
+Raw { ImGui.Spacing(); ImGui.Separator() }
+
+// WRONG: using ImGui API directly
+ImGui.TextUnformatted("hello", nil)
+
+// WRONG: making a component a free function
+func Icon(...) { IconRenderer.drawIcon(...) }
+
+// CORRECT: component inside @UIBuilder body
+@UIBuilder var body: Void {
+    Button("OK") { ... }
+    Spacing()
+    Separator()
+    Text("hello")
+    Icon(for: item, size: 32, cache: cache)  // struct UIComponent
+}
+
+// CORRECT: imperative method becomes @UIBuilder
+@UIBuilder func renderControls() -> Void {
+    HStack(spacing: 8) {
+        Text("Label:")
+        InputText("##field", text: $value)
+    }
+}
+```
+
+### Input Handling
+- `TapArea` handles occlusion automatically — never use `IsMouseClicked` for custom hit testing
+- `IsItemHovered + IsMouseDoubleClicked` after Selectable/Button is safe (item-scoped)
+- Use `.onDoubleClicked {}` modifier for double-click on widgets
+- Keyboard shortcuts must be gated on `IsWindowFocused(RootAndChildWindows)`
+- Scroll wheel viewport fix: `imgui_impl_osx.mm` updates mouse position/viewport in scroll handler
+
+### Component Quick Reference
+
+| ImGui API | SwiftImGui Component |
+|-----------|---------------------|
+| `ImGui.Begin/End` | `Window(name, open:, flags:) { }` |
+| `ImGui.BeginChild/EndChild` | `Child(id, size:, childFlags:) { }` |
+| `ImGui.BeginPopupModal/EndPopup` | `PopupModal(name, flags:) { }` |
+| `ImGui.Button` | `Button(label, size:) { action }` |
+| `ImGui.TextUnformatted` | `Text(string)` |
+| `ImGui.TextWrapped` | `TextWrapped(string)` |
+| `ImGui.TextDisabled` | `TextDisabled(string)` |
+| `ImGui.InputText` | `InputText(id, text: $binding)` |
+| `ImGui.Separator` | `Separator()` |
+| `ImGui.Spacing` | `Spacing()` |
+| `ImGui.SameLine` | `SameLine(offsetFromStartX:, spacing:)` |
+| `ImGui.Dummy` | `Dummy(size:)` |
+| `ImGui.SetCursorPosX/Y` | `SetCursorPosX(x)` / `SetCursorPosY(y)` |
+| `ImGui.SetCursorPos` | `SetCursorPos(pos)` |
+| `ImGui.SetNextWindowSize` | `SetNextWindowSize(size).condition(cond)` |
+| `ImGui.SetNextItemWidth` | `SetNextItemWidth(width)` |
+| `ImGui.BeginDisabled/EndDisabled` | `BeginDisabled(cond) { }` |
+| `ImGui.BeginGroup/EndGroup` | `Group { }` |
+| `ImGui.Image` | `Image(textureID:, size:)` |
+| `ImGui.ProgressBar` | `ProgressBar(fraction:, size:)` |
+| `ImGui.RadioButton` | `RadioButtonInt(label, value: $binding, buttonValue:)` |
+| `ImGui.Checkbox` | `Checkbox(label, value: $binding)` |
+| `ImGui.OpenPopup` | `OpenPopupTrigger(name, trigger: $binding)` |
+| `ImGui.CloseCurrentPopup` | `CloseCurrentPopup()` |
+| `ImGui.GetContentRegionAvail` | `ContentRegion { avail in }` |
+| `ImGui.SetWindowFocus` | `SetWindowFocus(name)` |
+| `ImGui.PushStyleColor/Pop` | `.styleColor(idx, color)` modifier |
+| `ImGui.PushStyleVar/Pop` | `.styleVar(idx, val)` modifier |
+| Custom hit testing | `TapArea(id, size:) { }.onTap { }.onDoubleTap { }` |
+| `ImGui.HStack` | `HStack(spacing:) { }` |
+| `ImGui.Combo` | `Combo(id, currentItem: $binding, items:)` |
+
+### Platform Fixes (Hard-Won Knowledge)
+- **Window shadows**: Viewport windows need `window.hasShadow = YES` in `imgui_impl_osx.mm` (borderless NSWindows don't get shadows by default)
+- **Scroll wheel routing**: `imgui_impl_osx.mm` scroll handler must update mouse position and viewport before dispatching wheel events, or scrolls go to wrong viewport
+- **Get Info windows**: Use `NoResize` flag to prevent Platinum WDEF grow box/scroll gutters on dialog windows
+
+---
+
 In every new session, start with "🫡" so I know you read these instructions.

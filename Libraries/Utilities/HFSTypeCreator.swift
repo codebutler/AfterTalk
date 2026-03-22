@@ -184,13 +184,56 @@ public struct FinderInfo: Sendable {
     /// Reserved/window folder (2 bytes) for files, view type (2 bytes) for directories
     public var reservedFolder: UInt16
 
+    /// Directory view mode (frView) — only meaningful for directories.
+    /// Lower 3 bits: 0 = icon, 1 = small icon, 2+ = list variants (by name, date, size, kind)
+    public var dirViewMode: UInt16 {
+        get { reservedFolder & 0x07 }
+        set { reservedFolder = (reservedFolder & ~0x07) | (newValue & 0x07) }
+    }
+
     // Extended Finder Info (additional 16 bytes)
+    // For files (FXInfo): iconID, reserved, scriptCode, extendedFlags, commentID, homeDirectoryID
+    // For directories (DXInfo): scrollPosition, openChain, scriptCode, extendedFlags, commentID, putAwayID
     public var iconID: Int16
     public var reserved: [UInt8]  // 6 bytes
     public var scriptCode: Int8
     public var extendedFlags: Int8
     public var commentID: Int16
     public var homeDirectoryID: Int32
+
+    /// Scroll position within the Finder window (frScroll) — only meaningful for directories.
+    /// Stored in bytes 16-19 (iconID + reserved[0..1] when viewed as FXInfo).
+    public var scrollPosition: (v: Int16, h: Int16) {
+        get {
+            let v = iconID
+            let h = Int16(bitPattern: UInt16(reserved[0]) << 8 | UInt16(reserved[1]))
+            return (v: v, h: h)
+        }
+        set {
+            iconID = newValue.v
+            let hBytes = UInt16(bitPattern: newValue.h).bigEndianBytes
+            reserved[0] = hBytes[0]
+            reserved[1] = hBytes[1]
+        }
+    }
+
+    /// Directory ID chain of open folders (frOpenChain) — only meaningful for directories.
+    /// Stored in bytes 20-23 (reserved[2..5] when viewed as FXInfo).
+    public var openChain: Int32 {
+        get {
+            Int32(bitPattern:
+                UInt32(reserved[2]) << 24 | UInt32(reserved[3]) << 16 |
+                UInt32(reserved[4]) << 8  | UInt32(reserved[5])
+            )
+        }
+        set {
+            let bytes = UInt32(bitPattern: newValue).bigEndianBytes
+            reserved[2] = bytes[0]
+            reserved[3] = bytes[1]
+            reserved[4] = bytes[2]
+            reserved[5] = bytes[3]
+        }
+    }
 
     public init(isDirectory: Bool = false) {
         self.isDirectory = isDirectory
