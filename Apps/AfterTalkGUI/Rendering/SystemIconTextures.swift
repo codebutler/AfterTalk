@@ -1,0 +1,273 @@
+// SystemIconTextures.swift
+// AfterTalkGUI
+//
+// Loads system icon PNGs from the resource bundle as Metal textures
+
+import AppKit
+import CImGui
+import AFPProtocol
+import Utilities
+
+/// Pre-loaded system icon textures, created once at startup from bundled PNGs
+@MainActor
+final class SystemIconTextures {
+    static let shared = SystemIconTextures()
+
+    // 32x32 icons
+    private(set) var folder32: ImTextureID = ImTextureID_Invalid
+    private(set) var document32: ImTextureID = ImTextureID_Invalid
+    private(set) var application32: ImTextureID = ImTextureID_Invalid
+    private(set) var deskAccessory32: ImTextureID = ImTextureID_Invalid
+    private(set) var suitcase32: ImTextureID = ImTextureID_Invalid
+    private(set) var extension32: ImTextureID = ImTextureID_Invalid
+    private(set) var openFolder32: ImTextureID = ImTextureID_Invalid
+    private(set) var stop32: ImTextureID = ImTextureID_Invalid
+    private(set) var appleShare32: ImTextureID = ImTextureID_Invalid
+
+    // 16x16 icons
+    private(set) var folder16: ImTextureID = ImTextureID_Invalid
+    private(set) var document16: ImTextureID = ImTextureID_Invalid
+    private(set) var application16: ImTextureID = ImTextureID_Invalid
+    private(set) var deskAccessory16: ImTextureID = ImTextureID_Invalid
+    private(set) var suitcase16: ImTextureID = ImTextureID_Invalid
+    private(set) var extension16: ImTextureID = ImTextureID_Invalid
+    private(set) var openFolder16: ImTextureID = ImTextureID_Invalid
+    private(set) var appleShare16: ImTextureID = ImTextureID_Invalid
+
+    private var loaded = false
+
+    /// RGBA pixel data stored during loading for hit testing
+    private var rgbaStore: [String: (rgba: [UInt8], width: Int, height: Int)] = [:]
+
+    /// Call after Metal device is initialized (after Application() is created)
+    func loadAll() {
+        guard !loaded else { return }
+        loaded = true
+
+        folder32 = loadIcon("folder_32")
+        document32 = loadIcon("document_32")
+        application32 = loadIcon("application_32")
+        deskAccessory32 = loadIcon("deskAccessory_32")
+        suitcase32 = loadIcon("suitcase_32")
+        extension32 = loadIcon("extension_32")
+        stop32 = loadIcon("stop_32")
+        appleShare32 = loadIcon("appleShare_32")
+
+        // Open folder: load the normal folder and apply the ttOpen silhouette transform
+        if let (rgba, w, h) = loadIconRGBA("folder_32") {
+            var transformed = Self.applyTransform(rgba, width: w, height: h, transform: .open)
+            openFolder32 = transformed.withUnsafeMutableBufferPointer { ptr in
+                ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+            }
+        }
+
+        folder16 = loadIcon("folder_16")
+        document16 = loadIcon("document_16")
+        application16 = loadIcon("application_16")
+        deskAccessory16 = loadIcon("deskAccessory_16")
+        suitcase16 = loadIcon("suitcase_16")
+        extension16 = loadIcon("extension_16")
+        appleShare16 = loadIcon("appleShare_16")
+
+        // Open folder 16: apply ttOpen silhouette transform
+        if let (rgba, w, h) = loadIconRGBA("folder_16") {
+            var transformed = Self.applyTransform(rgba, width: w, height: h, transform: .open)
+            openFolder16 = transformed.withUnsafeMutableBufferPointer { ptr in
+                ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+            }
+        }
+    }
+
+    /// Get the appropriate fallback icon for a file info entry
+    func textureFor(item: AFPFileInfo, large: Bool, transform: IconTransform = []) -> ImTextureID {
+        if item.isDirectory {
+            if transform.contains(.open) {
+                return large ? openFolder32 : openFolder16
+            }
+            return large ? folder32 : folder16
+        }
+
+        if let fi = item.finderInfo {
+            let typeStr = fi.fileType.stringValue
+            switch typeStr {
+            case "APPL":
+                return large ? application32 : application16
+            case "INIT":
+                return large ? extension32 : extension16
+            case "cdev", "DFIL":
+                return large ? deskAccessory32 : deskAccessory16
+            case "FFIL", "sfil":
+                return large ? suitcase32 : suitcase16
+            default:
+                break
+            }
+        }
+
+        return large ? document32 : document16
+    }
+
+    // MARK: - PNG Loading
+
+    /// Load a PNG from the Icons resource bundle and create a Metal texture
+    private func loadIcon(_ name: String) -> ImTextureID {
+        guard let (rgba, w, h) = loadIconRGBA(name) else { return ImTextureID_Invalid }
+        rgbaStore[name] = (rgba, w, h)
+        return rgba.withUnsafeBufferPointer { ptr in
+            ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+        }
+    }
+
+    /// Get RGBA pixel data for a system icon (for hit testing)
+    func getRGBA(for item: AFPFileInfo, large: Bool) -> (rgba: [UInt8], width: Int, height: Int)? {
+        let name = systemIconName(for: item, large: large)
+        return rgbaStore[name]
+    }
+
+    private func systemIconName(for item: AFPFileInfo, large: Bool) -> String {
+        let suffix = large ? "32" : "16"
+        if item.isDirectory { return "folder_\(suffix)" }
+        if let fi = item.finderInfo {
+            switch fi.fileType.stringValue {
+            case "APPL": return "application_\(suffix)"
+            case "INIT": return "extension_\(suffix)"
+            case "cdev", "DFIL": return "deskAccessory_\(suffix)"
+            case "FFIL", "sfil": return "suitcase_\(suffix)"
+            default: break
+            }
+        }
+        return "document_\(suffix)"
+    }
+
+    /// Load a PNG from the Icons resource bundle as RGBA pixel data
+    private func loadIconRGBA(_ name: String) -> (rgba: [UInt8], width: Int, height: Int)? {
+        guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
+              let image = NSImage(contentsOf: url),
+              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+
+        guard let context = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (rgba, width, height)
+    }
+
+    // MARK: - Icon Transforms (per ICON_TRANSFORM_SPEC.md)
+
+    /// Apply icon transforms per the Icon Utilities spec.
+    /// Base transforms (open/disabled) are applied first, then selected on top.
+    /// Note: selected is typically handled via ImGui tint, so this is mainly
+    /// for open/disabled pixel transforms.
+    static func applyTransform(_ rgba: [UInt8], width: Int, height: Int, transform: IconTransform) -> [UInt8] {
+        guard !transform.isEmpty else { return rgba }
+        var result = rgba
+
+        if transform.contains(.open) {
+            // ttOpen: silhouette with fixed CLUT -20233 colors (do NOT vary with theme)
+            let dark:  (r: UInt8, g: UInt8, b: UInt8) = (0x33, 0x33, 0x99)  // CLUT index 4
+            let light: (r: UInt8, g: UInt8, b: UInt8) = (0xCC, 0xCC, 0xFF)  // CLUT index 1
+            result = applySilhouetteTransform(result, width: width, height: height,
+                                              dark: dark, light: light)
+        } else if transform.contains(.disabled) {
+            // ttDisabled: silhouette with gray checkerboard + black outline
+            let dark:  (r: UInt8, g: UInt8, b: UInt8) = (0x88, 0x88, 0x88)
+            let light: (r: UInt8, g: UInt8, b: UInt8) = (0xCC, 0xCC, 0xCC)
+            result = applySilhouetteTransform(result, width: width, height: height,
+                                              dark: dark, light: light)
+        }
+
+        if transform.contains(.selected) {
+            result = applySelectedTransform(result, width: width, height: height)
+        }
+
+        return result
+    }
+
+    /// ttOpen/ttDisabled silhouette: replace icon pixels with mask shape filled
+    /// with checkerboard dither of dark/light colors + 1px black outline on edges.
+    private static func applySilhouetteTransform(
+        _ rgba: [UInt8], width: Int, height: Int,
+        dark: (r: UInt8, g: UInt8, b: UInt8),
+        light: (r: UInt8, g: UInt8, b: UInt8)
+    ) -> [UInt8] {
+        var result = rgba
+
+        // Step 1: fill mask shape with checkerboard dither
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                guard result[i + 3] > 0 else { continue }
+                if (x + y) % 2 == 0 {
+                    result[i]     = dark.r
+                    result[i + 1] = dark.g
+                    result[i + 2] = dark.b
+                } else {
+                    result[i]     = light.r
+                    result[i + 1] = light.g
+                    result[i + 2] = light.b
+                }
+                result[i + 3] = 255
+            }
+        }
+
+        // Step 2: 1px black outline — visible pixels adjacent to transparent
+        // Build edge mask first, then apply (avoids order-dependent overwrite)
+        var isEdge = [Bool](repeating: false, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                guard result[i + 3] > 0 else { continue }
+                let neighbors: [(Int, Int)] = [(x-1, y), (x+1, y), (x, y-1), (x, y+1)]
+                for (nx, ny) in neighbors {
+                    if nx < 0 || nx >= width || ny < 0 || ny >= height {
+                        isEdge[y * width + x] = true
+                        break
+                    }
+                    let ni = (ny * width + nx) * 4
+                    if result[ni + 3] == 0 {
+                        isEdge[y * width + x] = true
+                        break
+                    }
+                }
+            }
+        }
+        for y in 0..<height {
+            for x in 0..<width {
+                guard isEdge[y * width + x] else { continue }
+                let i = (y * width + x) * 4
+                result[i]     = 0  // R
+                result[i + 1] = 0  // G
+                result[i + 2] = 0  // B
+            }
+        }
+
+        return result
+    }
+
+    /// ttSelected: darken all visible pixels by multiplying each channel by 0.45.
+    private static func applySelectedTransform(_ rgba: [UInt8], width: Int, height: Int) -> [UInt8] {
+        var result = rgba
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                guard result[i + 3] > 0 else { continue }
+                result[i]     = UInt8(Float(result[i])     * 0.45)
+                result[i + 1] = UInt8(Float(result[i + 1]) * 0.45)
+                result[i + 2] = UInt8(Float(result[i + 2]) * 0.45)
+            }
+        }
+        return result
+    }
+}
