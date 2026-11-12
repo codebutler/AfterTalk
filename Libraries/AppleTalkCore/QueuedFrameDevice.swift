@@ -94,8 +94,7 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
         }
         return try await withTaskCancellationHandler {
             try await withUnsafeThrowingContinuation { (continuation: UnsafeContinuation<Bool, any Error>) in
-                enum Outcome { case parked, ready, closed, cancelled }
-                let outcome: Outcome = lock.withLock {
+                let outcome: FrameWaitOutcome = lock.withLock {
                     if closed { return .closed }
                     if !queue.isEmpty { return .ready }
                     if cancelledBeforePark.remove(id) != nil { return .cancelled }
@@ -132,6 +131,11 @@ public final class QueuedFrameDevice: RawFrameDevice, @unchecked Sendable {
         waiter.continuation.resume(with: result)
     }
 }
+
+/// How a frame wait ended when it tried to park. Declared at file scope:
+/// Swift 6.2.1 on macOS crashes in IR generation (`hashValue` of a local
+/// enum) when this enum is local to the continuation closure.
+private enum FrameWaitOutcome { case parked, ready, closed, cancelled }
 
 /// The device's lock. WASI has no threads, so there it is a no-op.
 final class FrameDeviceLock: @unchecked Sendable {
