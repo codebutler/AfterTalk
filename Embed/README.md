@@ -60,8 +60,10 @@ same time, to different servers or several to one.
   different MAC claiming the address, an ATP retry or a session timeout
   makes it suspect, and the next send verifies it with an AARP Request.
   Only an answer to that request moves the address to another MAC; if none
-  comes, the old mapping is kept. A reply to a packet just received goes to
-  the MAC that packet came from (gleaning, ch. 3).
+  comes, the old mapping is kept. Data packets are gleaned only when sent
+  to this node (never broadcast), and only fill an empty entry. The node's
+  NBP LkUp-Reply and AEP echo reply go to the MAC the request came from,
+  as that one reply only; it neither reads nor writes the table.
 - None of this is authentication: AppleTalk has none, and a station that
   forges a peer's full address and socket is indistinguishable from it.
 

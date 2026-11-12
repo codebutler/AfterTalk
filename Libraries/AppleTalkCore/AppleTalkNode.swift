@@ -269,7 +269,14 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// Send from `socket`. A datagram for this node goes straight to the
     /// destination socket (DDP intranode delivery); everything else, and
     /// every broadcast, goes on the wire.
-    func send(from socket: UInt8, to destination: AppleTalkAddress, protocolType: UInt8, payload: Data) async throws {
+    ///
+    /// `replyingTo` is the hardware address the datagram being answered
+    /// came from: this one reply goes there directly (the requester proved
+    /// it with that frame), without consulting or changing the table.
+    func send(
+        from socket: UInt8, to destination: AppleTalkAddress, protocolType: UInt8, payload: Data,
+        replyingTo hardwareAddress: [UInt8]? = nil
+    ) async throws {
         let local: AppleTalkAddress = try lock.withLock {
             guard !isClosed, let currentAddress else { throw AppleTalkNodeError.closed }
             return currentAddress
@@ -282,7 +289,14 @@ public final class AppleTalkNode: @unchecked Sendable {
             ), fromWire: false)
             return
         }
-        try await service.sendDDP(destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload)
+        if let hardwareAddress {
+            try await service.sendDDP(
+                destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload,
+                replyingTo: hardwareAddress
+            )
+        } else {
+            try await service.sendDDP(destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload)
+        }
     }
 
     // MARK: - Routing
@@ -355,7 +369,10 @@ public final class AppleTalkNode: @unchecked Sendable {
             let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matches)
             let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
             do {
-                try await send(from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply)
+                try await send(
+                    from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply,
+                    replyingTo: datagram.linkSource
+                )
             } catch {
                 logger.debug("NBP reply failed: \(error)")
             }
@@ -373,7 +390,7 @@ public final class AppleTalkNode: @unchecked Sendable {
         guard reply.first == 1 else { return }  // echo request
         reply[0] = 2  // echo reply
         let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
-        try? await send(from: Self.echoerSocket, to: requester, protocolType: Self.protocolAEP, payload: reply)
+        try? await send(from: Self.echoerSocket, to: requester, protocolType: Self.protocolAEP, payload: reply, replyingTo: datagram.linkSource)
     }
 
     /// Registered names matching an NBP lookup (`=` any object or type, `*`

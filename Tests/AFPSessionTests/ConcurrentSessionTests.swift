@@ -318,6 +318,44 @@ struct ConcurrentSessionTests {
         #expect(await !dispatcher.isFromServerSessionSocket(from(0, 0, 251)))
     }
 
+    @Test("Forged frames claiming the client's address don't move the session's traffic")
+    func forgedSourceFramesDoNotRedirectASession() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let c = try #require(cNode.address)
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        let toD = LossProbe()  // reused as a thread-safe counter of ATP frames at D
+        lan.add(mac: macD) { frame in
+            if frame.count > 34, frame[17...21].elementsEqual([0x08, 0x00, 0x07, 0x80, 0x9B]), frame[22 + 12] == 3 { toD.record(.timedOut) }
+        }
+        func frame(to dst: [UInt8], ddpTo: (UInt16, UInt8, UInt8), type: UInt8, payload: [UInt8]) -> Data {
+            let length = 13 + payload.count
+            let ddp: [UInt8] = [UInt8(length >> 8), UInt8(length & 0xFF), 0, 0,
+                                UInt8(ddpTo.0 >> 8), UInt8(ddpTo.0 & 0xFF), UInt8(c.network >> 8), UInt8(c.network & 0xFF),
+                                ddpTo.1, c.node, ddpTo.2, client.socket.number, type] + payload
+            let llc: [UInt8] = [0xAA, 0xAA, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9B]
+            let size = llc.count + ddp.count
+            return Data(dst + macD + [UInt8(size >> 8), UInt8(size & 0xFF)] + llc + ddp)
+        }
+        // A broadcast NBP lookup and a unicast GetStatus, both "from" C.
+        let lookup: [UInt8] = [0x21, 0x33, UInt8(c.network >> 8), UInt8(c.network & 0xFF), c.node, client.socket.number, 0,
+                               1, 0x3D, 9] + Array("AFPServer".utf8) + [1, 0x2A]
+        lan.forward(frame(to: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF], ddpTo: (0, 0xFF, 2), type: 2, payload: lookup), from: macD)
+        lan.forward(frame(to: alphaMac, ddpTo: (alpha.address.network, alpha.address.node, 250), type: 3,
+                          payload: [0x40, 0x01, 0x12, 0x34, 3, 0, 0, 0]), from: macD)
+        try await Task.sleep(for: .milliseconds(100))
+        // The session's traffic still reaches C (an ATP response for a GetStatus D
+        // forged is a direct consequence of D's own frame; it is sent by the table).
+        #expect(try await client.session.download("A").dataFork == big)
+        #expect(toD.losses.isEmpty, "\(toD.losses.count) ATP datagrams for C reached D's MAC")
+        await client.close()
+        await alpha.stop()
+    }
+
     @Test("A forged CloseSess sent to the server for a client's session is ignored")
     func forgedCloseSessToServerIsIgnored() async throws {
         let lan = ClosureSwitch()

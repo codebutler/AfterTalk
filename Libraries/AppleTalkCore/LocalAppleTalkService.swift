@@ -239,7 +239,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                     destinationNode: ddp.destination.node,
                     destinationSocket: ddp.destination.socket,
                     protocolType: ddp.protocolType,
-                    payload: ddp.payload
+                    payload: ddp.payload,
+                    linkSource: frame.count >= 12 ? Array(frame[frame.startIndex + 6..<frame.startIndex + 12]) : nil
                 ))
             } else if let message = AARPHelper.parse(parsed.payload), let device {
                 handleAARP(message, device: device)
@@ -250,34 +251,29 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// AARP addresses whose resolution we asked for and are awaiting.
     private var outstandingResolutions: [AppleTalkAddress: Int] = [:]
 
-    /// The MAC each recent data packet for us came from, by sender address:
-    /// a reply to that packet goes back to the MAC that sent it (gleaning,
-    /// Inside AppleTalk ch. 2 and 3: "the stack itself responds to the
-    /// packet from which the information was gleaned"), whatever the table
-    /// says. Kept `replyWindow`; never written to the table by itself.
-    private var recentSenders: [AppleTalkAddress: (mac: MacAddress, at: ContinuousClock.Instant)] = [:]
-    static let replyWindow: Duration = .seconds(2)
-    private static let recentSendersCapacity = 256
-
     /// Pseudo AARP function for a mapping gleaned from a data packet.
     static let gleanedFromData: UInt16 = 0x100
 
-    /// Update the address mapping table from one AARP packet or gleaned
-    /// data packet (Inside AppleTalk ch. 2), conservatively, since anyone
-    /// can send AARP:
-    /// - nothing that claims our own node (any network: see
-    ///   `AppleTalkNodeRouting.accepts`), comes from our MAC, or from a
-    ///   group address;
-    /// - a Probe's address is tentative: never learned, and never displaces
-    ///   a mapping. A probe from another MAC for a mapped address marks it
-    ///   suspect (ch. 2's second aging method, without deleting it): the
-    ///   next send verifies it with an AARP Request, and the owner answers;
-    /// - a Response to a request of ours may set or move the mapping;
-    /// - otherwise a Response, a Request or a data packet fills an empty
-    ///   entry or confirms it from the same MAC; from a different MAC it
-    ///   only marks the entry suspect. One frame cannot rebind a peer.
+    /// Update the address mapping table (AMT) from one AARP packet or one
+    /// gleaned data packet, by Inside AppleTalk ch. 2:
+    /// - Probe: "AARP should not glean an address mapping from an AARP
+    ///   Probe packet": never creates or changes an entry. A probe from
+    ///   another MAC for a mapped address makes the entry suspect (the
+    ///   second aging method: a probe means the entry "should be considered
+    ///   suspect"), without displacing it.
+    /// - Response to an AARP Request of ours: sets the entry ("extracting
+    ///   mappings from AARP Response packets").
+    /// - Request, unsolicited Response: gleaned ("AARP can glean information
+    ///   from every AARP Request"), but only to fill an empty entry or
+    ///   confirm it from the same MAC (the first aging method's timer
+    ///   reset). A different MAC only makes the entry suspect: the next send
+    ///   verifies with an AARP Request, and keeps the entry if unanswered.
+    /// - Data packet: only fills an empty entry or confirms it; a different
+    ///   MAC changes nothing (see `glean`).
+    /// Never for this node (any network), our MAC, or a group address.
     func learn(_ function: UInt16, address: AppleTalkAddress, mac: MacAddress) {
         if let localAddress, address.node == localAddress.node { return }
+        if address.node == 0 || address.node == 0xFF { return }
         if mac == sourceMac || mac.bytes.first.map({ $0 & 0x01 != 0 }) ?? true { return }
         let existing = aarpCache.entry(for: address)
         switch function {
@@ -285,37 +281,53 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             if let existing, existing.mac != mac { aarpCache.markSuspect(address) }
         case 2 where outstandingResolutions[address] != nil:
             aarpCache.confirm(address, mac: mac)
-        case 1, 2, Self.gleanedFromData:
+        case 1, 2:
             if existing == nil || existing?.mac == mac {
                 aarpCache.confirm(address, mac: mac)
             } else {
                 aarpCache.markSuspect(address)
             }
+        case Self.gleanedFromData:
+            if existing == nil || existing?.mac == mac { aarpCache.confirm(address, mac: mac) }
         default:
             return
         }
     }
 
-    /// Glean the sender of a data packet addressed to us (or broadcast).
+    /// Glean the sender of a data packet sent to this node (Inside
+    /// AppleTalk ch. 3: optional). Never from a broadcast or multicast
+    /// frame, our own node or MAC; it only fills or confirms (`learn`).
     private func glean(_ ddp: DDPDatagram, frame: Data) {
-        guard frame.count >= 14, let localAddress,
-              ddp.destination.node == localAddress.node || ddp.destination.node == 0xFF,
-              ddp.source.node != 0, ddp.source.node != 0xFF else { return }
+        guard frame.count >= 14, let localAddress, ddp.destination.node == localAddress.node,
+              frame[frame.startIndex] & 0x01 == 0 else { return }
         let mac = MacAddress(bytes: Array(frame[frame.startIndex + 6..<frame.startIndex + 12]))
-        let address = AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0)
-        learn(Self.gleanedFromData, address: address, mac: mac)
-        guard address.node != localAddress.node, mac != sourceMac, mac.bytes[0] & 0x01 == 0 else { return }
-        let now = ContinuousClock.now
-        if recentSenders.count >= Self.recentSendersCapacity {
-            recentSenders = recentSenders.filter { now - $0.value.at < Self.replyWindow }
-            if recentSenders.count >= Self.recentSendersCapacity { recentSenders.removeAll() }
+        learn(Self.gleanedFromData, address: AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0), mac: mac)
+    }
+
+    /// Send one datagram to an explicit hardware address: the direct reply
+    /// to a datagram that arrived from `hardwareAddress`. The table is not
+    /// consulted or changed. A group address falls back to the table.
+    public func sendDDP(
+        destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data,
+        replyingTo hardwareAddress: [UInt8]
+    ) async throws {
+        guard hardwareAddress.count == 6, hardwareAddress[0] & 0x01 == 0, let device, let sourceMac else {
+            try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
+            return
         }
-        recentSenders[address] = (mac, now)
+        let sourceAddress = AppleTalkAddress(network: localAddress?.network ?? 0, node: localAddress?.node ?? 0, socket: sourceSocket)
+        let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
+        try device.writeFrame(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: hardwareAddress), source: sourceMac, payload: ddp))
     }
 
     /// Whether the mapping for `address` is trusted without verification.
     func isTrusted(_ address: AppleTalkAddress) -> Bool {
         aarpCache.isTrusted(AppleTalkAddress(network: address.network, node: address.node, socket: 0))
+    }
+
+    /// The table's current mapping for `address`, trusted or not.
+    func mapping(for address: AppleTalkAddress) -> [UInt8]? {
+        aarpCache.mac(for: AppleTalkAddress(network: address.network, node: address.node, socket: 0))?.bytes
     }
 
     public func deliveryFailed(to address: AppleTalkAddress) async {
@@ -327,7 +339,6 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     public func invalidateMapping(for address: AppleTalkAddress) {
         let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
         aarpCache.markSuspect(key)
-        recentSenders[key] = nil
     }
 
     private func beginResolution(_ key: AppleTalkAddress) {
@@ -375,10 +386,6 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         // AARP cache is keyed by (network, node) only - socket is not part of MAC resolution
         let cacheKey = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
         let now = ContinuousClock.now
-        // A reply to a packet just received goes where that packet came from.
-        if let sender = recentSenders[cacheKey], now - sender.at < Self.replyWindow {
-            return sender.mac
-        }
         if aarpCache.isTrusted(cacheKey, now: now) {
             return aarpCache.mac(for: cacheKey)!
         }

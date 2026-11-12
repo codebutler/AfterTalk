@@ -17,6 +17,11 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
     public let destinationSocket: UInt8
     public let protocolType: UInt8
     public let payload: Data
+    /// The hardware address the frame carrying this datagram came from,
+    /// when it came off a link. Only for the reply to this datagram itself
+    /// (`AppleTalkNode` answers an NBP lookup or an echo request at the MAC
+    /// that asked); never an address mapping.
+    public let linkSource: [UInt8]?
 
     public init(
         sourceNet: UInt16,
@@ -26,7 +31,8 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
         destinationNode: UInt8,
         destinationSocket: UInt8,
         protocolType: UInt8,
-        payload: Data
+        payload: Data,
+        linkSource: [UInt8]? = nil
     ) {
         self.sourceNet = sourceNet
         self.sourceNode = sourceNode
@@ -36,6 +42,7 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
         self.destinationSocket = destinationSocket
         self.protocolType = protocolType
         self.payload = payload
+        self.linkSource = linkSource
     }
 
     public required convenience init?(coder: NSCoder) {
@@ -83,6 +90,11 @@ public final class AppleTalkDatagram: @unchecked Sendable {
     public let destinationSocket: UInt8
     public let protocolType: UInt8
     public let payload: Data
+    /// The hardware address the frame carrying this datagram came from,
+    /// when it came off a link. Only for the reply to this datagram itself
+    /// (`AppleTalkNode` answers an NBP lookup or an echo request at the MAC
+    /// that asked); never an address mapping.
+    public let linkSource: [UInt8]?
 
     public init(
         sourceNet: UInt16,
@@ -92,7 +104,8 @@ public final class AppleTalkDatagram: @unchecked Sendable {
         destinationNode: UInt8,
         destinationSocket: UInt8,
         protocolType: UInt8,
-        payload: Data
+        payload: Data,
+        linkSource: [UInt8]? = nil
     ) {
         self.sourceNet = sourceNet
         self.sourceNode = sourceNode
@@ -102,6 +115,7 @@ public final class AppleTalkDatagram: @unchecked Sendable {
         self.destinationSocket = destinationSocket
         self.protocolType = protocolType
         self.payload = payload
+        self.linkSource = linkSource
     }
 }
 #endif

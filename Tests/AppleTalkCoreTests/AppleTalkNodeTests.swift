@@ -35,6 +35,11 @@ final class NodeTestSwitch: @unchecked Sendable {
         forward(frame, from: [0x02, 0, 0, 0, 0, 0xFE])
     }
 
+    /// A whole frame sent from the port with MAC `source`.
+    func inject(frameFrom source: [UInt8], frame: Data) {
+        forward(frame, from: source)
+    }
+
     /// A DDP frame from `source`'s MAC to `destination`'s.
     func inject(frameFrom source: [UInt8], to destination: [UInt8], ddp: Data) {
         forward(EtherTalkFramer.buildAppleTalkFrame(
@@ -396,7 +401,7 @@ struct AppleTalkNodeTests {
         _ = try d.readFrames()
 
         // Past the reply window, so the table (not the last sender) decides.
-        try await Task.sleep(for: LocalAppleTalkService.replyWindow + .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(50))
         async let got3 = a.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([3]))
         #expect(try await got3?.payload == Data([3]))
@@ -426,13 +431,13 @@ struct AppleTalkNodeTests {
         lan.inject(frameFrom: Self.macA1, to: [0x02, 0, 0, 0, 0, 1], ddp: ddp)
         #expect(try await read(sls)?.payload == Data([1]))
         for _ in 0..<10 { lan.inject(probe(aAddress, from: Self.macD)) }
-        try await Task.sleep(for: LocalAppleTalkService.replyWindow + .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(50))
         _ = try silent.readFrames()
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([2]))
         #expect(datagrams(try silent.readFrames()).map(\.payload) == [Data([2])])
     }
 
-    @Test func replyGoesToTheFrameSourceAndARestartedMacIsFollowed() async throws {
+    @Test func restartedMacIsFollowedThroughAARP() async throws {
         let lan = NodeTestSwitch()
         let server = lan.node(1)
         defer { server.close() }
@@ -445,17 +450,18 @@ struct AppleTalkNodeTests {
         #expect(try await read(sls)?.payload == Data([1]))
         await a1.close()
 
-        // A restarts with a new MAC on the same node, without probing first
-        // (worst case). Its request is answered at the MAC it came from.
+        // A restarts with a new MAC on the same node without probing first
+        // (worst case), but announces itself (AARP Response). That makes the
+        // old mapping suspect; S verifies with an AARP Request and follows
+        // the answer. Its data packets alone would not move the mapping.
         let a2 = try await mac(lan, Self.macA2, node: node)
         try await a2.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([2]))
         #expect(try await read(sls)?.payload == Data([2]))
         async let got3 = a2.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([3]))
         #expect(try await got3?.payload == Data([3]))
-        // And later, unprompted: the table verified the conflicting MAC and
-        // follows the answer.
-        try await Task.sleep(for: LocalAppleTalkService.replyWindow + .milliseconds(100))
+        // And later, unprompted.
+        try await Task.sleep(for: .milliseconds(50))
         async let got4 = a2.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([4]))
         #expect(try await got4?.payload == Data([4]))
@@ -477,10 +483,84 @@ struct AppleTalkNodeTests {
         // takes it; S has not heard from it since.
         for _ in 0..<10 { lan.inject(probe(aAddress, from: Self.macA2)) }
         let a2 = try await mac(lan, Self.macA2, node: node)
-        try await Task.sleep(for: LocalAppleTalkService.replyWindow + .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(50))
         async let got2 = a2.readDDP(until: .now + .seconds(2))  // a Mac answers AARP while it listens
         try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([2]))
         #expect(try await got2?.payload == Data([2]))
+    }
+
+    /// An NBP LkUp claiming `source`, broadcast (or unicast to `to`) from `mac`.
+    private func forgedLookup(from mac: [UInt8], claiming source: AppleTalkAddress, to: [UInt8]? = nil, nodeMac: [UInt8] = [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF], destinationNode: UInt8 = 0xFF) -> Data {
+        let lookup = NBPBuilder.lookupPacket(object: "=", type: "AFPServer", zone: "*", id: 0x77, address: source)
+        let ddp = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 0, node: destinationNode, socket: 2), source: source,
+            protocolType: 2, payload: lookup
+        )
+        return EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: to ?? nodeMac), source: MacAddress(bytes: mac), payload: ddp)
+    }
+
+    @Test func forgedFramesDoNotMoveAPeersTraffic() async throws {
+        let lan = NodeTestSwitch()
+        let server = lan.node(1)
+        defer { server.close() }
+        let sls = try await server.openSocket(250)
+        try sls.registerNBPName(object: "S", type: "AFPServer", zone: "*")
+        let serverAddress = try #require(server.address)
+        let node: UInt8 = serverAddress.node == 1 ? 2 : 1
+        let aAddress = AppleTalkAddress(network: 0xFF00, node: node, socket: 0xFD)
+        let a = try await mac(lan, Self.macA1, node: node)
+        let d = lan.port(Self.macD)
+        try await a.sendDDP(destination: sls.address, sourceSocket: 0xFD, protocolType: 3, payload: Data([1]))
+        #expect(try await read(sls)?.payload == Data([1]))
+
+        // Broadcast and unicast frames from D claiming A's address.
+        let forgedSource = AppleTalkAddress(network: 0xFF00, node: node, socket: 2)
+        lan.inject(frameFrom: Self.macD, frame: forgedLookup(from: Self.macD, claiming: forgedSource))
+        lan.inject(frameFrom: Self.macD, frame: forgedLookup(from: Self.macD, claiming: forgedSource, to: [0x02, 0, 0, 0, 0, 1], destinationNode: serverAddress.node))
+        let unicast = DDPHelper.buildLongHeader(destination: sls.address, source: aAddress, protocolType: 3, payload: Data([9]))
+        lan.inject(frameFrom: Self.macD, to: [0x02, 0, 0, 0, 0, 1], ddp: unicast)
+        #expect(try await read(sls)?.payload == Data([9]))
+        try await Task.sleep(for: .milliseconds(100))
+
+        // The lookups were answered at D's MAC (a direct reply to D's frames).
+        let atD = datagrams(try d.readFrames())
+        #expect(atD.allSatisfy { $0.protocolType == 2 })
+        #expect(atD.count == 2)
+        // Everything else for A still goes to A, and the table still says A.
+        // (A also heard D's broadcast lookup: read past it.)
+        async let got: AppleTalkDatagram? = {
+            let end = ContinuousClock.now + .seconds(2)
+            while let next = try await a.readDDP(until: end) {
+                if next.protocolType == 3 { return next }
+            }
+            return nil
+        }()
+        try await sls.sendDDP(destination: aAddress, sourceSocket: 0, protocolType: 3, payload: Data([3]))
+        #expect(try await got?.payload == Data([3]))
+        #expect(datagrams(try d.readFrames()).isEmpty, "A's traffic went to D")
+        #expect(await server.service.mapping(for: aAddress) == Self.macA1)
+    }
+
+    @Test func directReplyReachesARequesterTheTableDoesNotKnow() async throws {
+        let lan = NodeTestSwitch()
+        let server = lan.node(1)
+        defer { server.close() }
+        let sls = try await server.openSocket(250)
+        try sls.registerNBPName(object: "S", type: "AFPServer", zone: "*")
+        let serverAddress = try #require(server.address)
+        let requester = AppleTalkAddress(network: 0xFF00, node: serverAddress.node == 1 ? 2 : 1, socket: 0xFD)
+        let silent = lan.port(Self.macA1)  // never answers AARP
+        let started = ContinuousClock.now
+        lan.inject(frameFrom: Self.macA1, frame: forgedLookup(from: Self.macA1, claiming: requester))
+        var replies: [DDPDatagram] = []
+        while replies.isEmpty, ContinuousClock.now - started < .seconds(2) {
+            replies = datagrams(try silent.readFrames())
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(replies.count == 1)
+        #expect(replies.first?.destination.socket == 0xFD)
+        #expect(ContinuousClock.now - started < .milliseconds(900), "the reply waited for AARP")
+        #expect(await server.service.mapping(for: requester) == nil, "a direct reply wrote the table")
     }
 
     @Test func nodeDefendsItsOwnAddressAgainstAProbe() async throws {
