@@ -26,6 +26,9 @@ final class AARPCache {
         var mac: MacAddress
         var confirmed: ContinuousClock.Instant
         var suspect = false
+        /// Learned from an answer to an AARP Request of our own (not from a
+        /// gleaned packet or someone else's broadcast).
+        var answered = false
         /// When a verification last went unanswered (don't retry at once).
         var failedVerification: ContinuousClock.Instant?
     }
@@ -62,7 +65,21 @@ final class AARPCache {
            let oldest = entries.min(by: { $0.value.confirmed < $1.value.confirmed })?.key {
             entries[oldest] = nil
         }
-        entries[address] = Entry(mac: mac, confirmed: now)
+        // Confirming the same MAC keeps how the entry was learned.
+        let answered = entries[address].map { $0.mac == mac && $0.answered } ?? false
+        entries[address] = Entry(mac: mac, confirmed: now, answered: answered)
+    }
+
+    /// Set `address` → `mac` from an answer to our own AARP Request.
+    func confirmAnswered(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        confirm(address, mac: mac, now: now)
+        entries[address]?.answered = true
+    }
+
+    /// Trusted, and learned from an answer to our own request.
+    func isTrustedAnswer(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let entry = entries[address] else { return false }
+        return entry.answered && isTrusted(address, now: now)
     }
 
     func update(_ address: AppleTalkAddress, mac: MacAddress) {

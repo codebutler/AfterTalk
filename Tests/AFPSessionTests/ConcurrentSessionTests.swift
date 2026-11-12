@@ -12,7 +12,7 @@ import Testing
 @testable import AFPServer
 @testable import AFPProtocol
 import AFPSession
-import AppleTalkCore
+@testable import AppleTalkCore
 import AfterTalkEmbedKit
 import Shared
 
@@ -137,6 +137,7 @@ final class FrameLog: @unchecked Sendable {
     private var value: [UInt8]?
     var last: [UInt8]? { lock.withLock { value } }
     func set(_ bytes: [UInt8]) { lock.withLock { value = bytes } }
+    func clear() { lock.withLock { value = nil } }
 }
 
 /// An EtherTalk frame (802.3 + SNAP + long DDP header) as any station may
@@ -436,9 +437,10 @@ struct ConcurrentSessionTests {
             }
         }
         let atpAtD = LossProbe()
+        let lastAtD = FrameLog()
         lan.add(mac: macD) { frame in
             let bytes = [UInt8](frame)
-            if bytes.count > 34, bytes[34] == 3 { atpAtD.record(.timedOut) }
+            if bytes.count > 34, bytes[34] == 3 { atpAtD.record(.timedOut); lastAtD.set(Array(bytes[35...])) }
         }
         #expect(try await client.session.download("A").dataFork == big)
         let command = try #require(sniffed.last)
@@ -462,7 +464,9 @@ struct ConcurrentSessionTests {
         lan.forward(forgedFrame(src: macD, dst: alphaMac, from: (c.network, c.node, 0x80), to: toSSS, type: 3,
                                 payload: [0x60, 0x01, 0x33, 0x33, 4, 0x80, 0x01, 0x00]), from: macD)
         try await Task.sleep(for: .milliseconds(1500))
-        #expect(atpAtD.losses.isEmpty, "D got \(atpAtD.losses.count) ATP datagram(s) after its OpenSess")
+        // D gets exactly the refusal of its own OpenSess (aspServerBusy, -1071).
+        #expect(atpAtD.losses.count == 1, "D got \(atpAtD.losses.count) ATP datagram(s) after its OpenSess")
+        #expect(lastAtD.last.map { Array($0[2...7]) } == [0x33, 0x33, 0, 0, 0xFB, 0xD1])
         #expect(await alpha.core.sessions().count == 1)
 
         // C's session is unaffected.
@@ -472,12 +476,136 @@ struct ConcurrentSessionTests {
         await alpha.stop()
     }
 
+    /// A station that answers AARP Requests for `address` with `mac`, as a
+    /// forger would (or a Mac would for its own address).
+    static func answerAARP(on lan: ClosureSwitch, for address: AppleTalkAddress, as mac: [UInt8], while active: FrameLog? = nil) {
+        lan.tap { frame in
+            if let active, active.last == nil { return }
+            let bytes = [UInt8](frame)
+            // AARP (SNAP 00 00 00 80 F3) Request (function 1) for `address`.
+            guard bytes.count >= 50, bytes[17...21].elementsEqual([0, 0, 0, 0x80, 0xF3]), bytes[28] == 0, bytes[29] == 1,
+                  bytes[47] == UInt8(address.network >> 8), bytes[48] == UInt8(address.network & 0xFF),
+                  bytes[49] == address.node else { return }
+            let requesterMac = Array(bytes[30..<36])
+            let requesterProto = Array(bytes[36..<40])
+            let reply = AARPHelper.buildResponse(
+                sourceMac: MacAddress(bytes: mac), sourceProto: [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node],
+                targetMac: MacAddress(bytes: requesterMac), targetProto: requesterProto
+            )
+            let out = EtherTalkFramer.buildAARPFrame(destination: MacAddress(bytes: requesterMac), source: MacAddress(bytes: mac), payload: reply)
+            Task { lan.forward(out, from: mac) }
+        }
+    }
+
+    static func openSessFrame(from mac: [UInt8], claiming address: AppleTalkAddress, to server: AppleTalkAddress, tid: UInt16) -> Data {
+        forgedFrame(src: mac, dst: [0x02, 0, 0, 0, 1, 1], from: (address.network, address.node, 0x80),
+                    to: (server.network, server.node, server.socket), type: 3,
+                    payload: [0x60, 0x01, UInt8(tid >> 8), UInt8(tid & 0xFF), 4, 0x80, 0x01, 0x00])
+    }
+
+    @Test("Binding verification fails closed: no answer, conflicting answers, or a forger against a trusted entry are refused")
+    func bindingVerificationFailsClosed() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let atD = LossProbe(), lastAtD = FrameLog()
+        lan.add(mac: macD) { frame in
+            let bytes = [UInt8](frame)
+            if bytes.count > 34, bytes[34] == 3 { atD.record(.timedOut); lastAtD.set(Array(bytes[35...])) }
+        }
+        let refusal: [UInt8] = [0, 0, 0xFB, 0xD1]
+        let a = alpha.address
+
+        // 1. Nobody answers AARP for the claimed (unused) address: refused.
+        let unused = AppleTalkAddress(network: a.network, node: 200, socket: 0)
+        lan.forward(Self.openSessFrame(from: macD, claiming: unused, to: a, tid: 0x1001), from: macD)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(lastAtD.last.map { Array($0[4...7]) } == refusal)
+
+        // 2. C is genuine and answers for itself; D answers for C's address
+        // too, with its own MAC: conflicting answers, refused.
+        let client = try await NodeClient.open(on: cNode, to: a)
+        let c = try #require(cNode.address)
+        await alpha.node.invalidateMapping(for: c)  // no trusted shortcut: ask
+        let forging = FrameLog()
+        forging.set([1])
+        Self.answerAARP(on: lan, for: c, as: macD, while: forging)
+        lan.forward(Self.openSessFrame(from: macD, claiming: c, to: a, tid: 0x1002), from: macD)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(lastAtD.last.map { Array($0[2...7]) } == [0x10, 0x02] + refusal)
+        #expect(await alpha.core.sessions().count == 1)
+
+        // 3. C goes silent; its mapping was verified (an answer to Alpha's own
+        // request). D alone answers for C's address: refused, entry unchanged.
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        forging.clear()
+        #expect(await alpha.node.service.verifyBinding(c, expected: macC))
+        await client.close()
+        cNode.close()
+        forging.set([1])
+        lan.forward(Self.openSessFrame(from: macD, claiming: c, to: a, tid: 0x1003), from: macD)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(lastAtD.last.map { Array($0[2...7]) } == [0x10, 0x03] + refusal)
+        #expect(await alpha.node.service.mapping(for: c) == macC)
+        #expect(await alpha.core.sessions().isEmpty)
+        await alpha.stop()
+    }
+
+    @Test("The client takes the OpenSess reply only from the hardware address it sent the request to")
+    func clientIgnoresForgedOpenSessReply() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("alpha".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let a = alpha.address
+        // D sees C's OpenSess and answers first, posing as Alpha.
+        lan.tap { frame in
+            let bytes = [UInt8](frame)
+            guard bytes.count >= 43, Array(bytes[6..<12]) == macC, bytes[34] == 3, bytes[35] & 0xC0 == 0x40, bytes[39] == 4 else { return }
+            let reply: [UInt8] = [0x90, 0x00, bytes[37], bytes[38], 0x99, 0x77, 0, 0]
+            let out = forgedFrame(src: macD, dst: macC, from: (a.network, a.node, a.socket),
+                                  to: (UInt16(bytes[28]) << 8 | UInt16(bytes[29]), bytes[31], bytes[33]), type: 3, payload: reply)
+            lan.forward(out, from: macD)
+        }
+        let client = try await NodeClient.open(on: cNode, to: a)
+        #expect(try await client.session.download("A").dataFork == Data("alpha".utf8))
+        await client.close()
+        await alpha.stop()
+    }
+
+    @Test("A multi-packet response keeps only the packets from the bound hardware address")
+    func multiPacketResponseFromBoundLinkOnly() async throws {
+        let io = ScriptedDatagramIO()
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130)
+        await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        await dispatcher.bindServerLink(.hardware([2, 0, 0, 0, 0, 5]))
+        await dispatcher.start()
+        defer { Task { await dispatcher.stop() } }
+        func packet(seq: UInt8, eom: Bool, byte: UInt8, link: [UInt8]) -> AppleTalkDatagram {
+            AppleTalkDatagram(sourceNet: 0xFF00, sourceNode: 5, sourceSocket: 250, destinationNet: 0xFF00, destinationNode: 9,
+                              destinationSocket: 130, protocolType: 3,
+                              payload: Data([eom ? 0x90 : 0x80, seq, 0, 9, 0, 0, 0, 0] + [UInt8](repeating: byte, count: 578)),
+                              linkSource: link)
+        }
+        let good: [UInt8] = [2, 0, 0, 0, 0, 5], bad: [UInt8] = [0xB2, 0, 0, 0, 0, 0xDD]
+        io.deliver(packet(seq: 0, eom: false, byte: 1, link: good))
+        io.deliver(packet(seq: 1, eom: true, byte: 0xEE, link: bad))
+        io.deliver(packet(seq: 1, eom: true, byte: 2, link: good))
+        let response = await dispatcher.waitForResponse(transactionID: 9, timeoutSeconds: 1)
+        #expect(response?.payload == Data([UInt8](repeating: 1, count: 578) + [UInt8](repeating: 2, count: 578)))
+        #expect(await dispatcher.foreignServerLinkDrops == 1)
+    }
+
     @Test("The client drops responses claiming its server's node from another hardware address")
     func clientBindsServerHardwareAddress() async throws {
         let io = ScriptedDatagramIO()
         let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130)
         await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
-        await dispatcher.bindServerLink([2, 0, 0, 0, 0, 5])
+        await dispatcher.bindServerLink(.hardware([2, 0, 0, 0, 0, 5]))
         await dispatcher.start()
         defer { Task { await dispatcher.stop() } }
         func response(tid: UInt16, link: [UInt8]) -> AppleTalkDatagram {

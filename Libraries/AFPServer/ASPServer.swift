@@ -191,6 +191,10 @@ public actor ASPServer: AFPServerTransport {
     /// OpenSess requests refused because the requester's protocol address
     /// answers AARP from another hardware address.
     public private(set) var refusedOpenSessions = 0
+    /// OpenSess requests dropped by the verification rate limits.
+    public private(set) var verificationsDropped = 0
+    private var verifyingLinks: Set<[UInt8]> = []
+    static let maxConcurrentVerifications = 8
 
     // Server info for GetStatus
     private var serverInfoPayload: Data = Data()
@@ -564,11 +568,20 @@ public actor ASPServer: AFPServerTransport {
         // from the hardware address this OpenSess came from; the session is
         // then bound to that hardware address. Verified off the read loop.
         if let link = datagram.linkSource, let verifier = io as? AppleTalkLinkVerifying {
-            guard openSessionsVerifying.insert(cacheKey).inserted else { return }  // a retransmission
+            guard !openSessionsVerifying.contains(cacheKey) else { return }  // a retransmission
+            // Bounded: one verification per hardware address at a time and
+            // a few in all; the rest are dropped (the workstation retries
+            // its OpenSess).
+            guard openSessionsVerifying.count < Self.maxConcurrentVerifications, !verifyingLinks.contains(link) else {
+                verificationsDropped += 1
+                return
+            }
+            openSessionsVerifying.insert(cacheKey)
+            verifyingLinks.insert(link)
             let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
             Task {
-                let answered = await verifier.verifiedHardwareAddress(for: requester)
-                await self.openVerifiedSession(header: header, from: datagram, cacheKey: cacheKey, verified: answered == link)
+                let verified = await verifier.verifyBinding(requester, expected: link)
+                await self.openVerifiedSession(header: header, from: datagram, cacheKey: cacheKey, verified: verified)
             }
             return
         }
@@ -577,10 +590,13 @@ public actor ASPServer: AFPServerTransport {
 
     private func openVerifiedSession(header: ATPHeader, from datagram: AppleTalkDatagram, cacheKey: OpenSessionCacheKey, verified: Bool) async {
         openSessionsVerifying.remove(cacheKey)
+        if let link = datagram.linkSource { verifyingLinks.remove(link) }
         let wssSocket = UInt8((header.userBytes >> 16) & 0xFF)
         guard verified else {
             refusedOpenSessions += 1
-            logger.warning("OpenSess from \(datagram.sourceNet).\(datagram.sourceNode) refused: that address answers AARP from another hardware address")
+            logger.warning("OpenSess from \(datagram.sourceNet).\(datagram.sourceNode) refused: its address is not verified as that hardware address's")
+            // aspServerBusy: the server cannot accept the session.
+            await sendOpenSessionError(transactionID: header.transactionID, to: datagram, errorCode: -1071)
             return
         }
         guard acceptingSessions, isRunning else { return }

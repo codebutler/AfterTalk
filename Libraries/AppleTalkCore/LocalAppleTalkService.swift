@@ -280,7 +280,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         case 3:
             if let existing, existing.mac != mac { aarpCache.markSuspect(address) }
         case 2 where outstandingResolutions[address] != nil:
-            aarpCache.confirm(address, mac: mac)
+            aarpCache.confirmAnswered(address, mac: mac)
         case 1, 2:
             if existing == nil || existing?.mac == mac {
                 aarpCache.confirm(address, mac: mac)
@@ -341,21 +341,71 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         aarpCache.markSuspect(key)
     }
 
-    /// Verify `address`'s mapping now: an AARP Request is sent and its
-    /// answer awaited (the entry is suspect meanwhile, so only an answer
-    /// counts). Returns the hardware address the table then holds: the
-    /// answer's, or, if nobody answered within `wait`, the entry as it was
-    /// (nil if there is none). Used to check who opens a session.
-    public func verifyMapping(for address: AppleTalkAddress, wait: Duration = .seconds(1)) async -> [UInt8]? {
+    /// AARP Responses collected for bindings being verified, by address.
+    private var verifications: [AppleTalkAddress: [MacAddress]] = [:]
+
+    /// The window a binding verification waits, in full: every answer in it
+    /// counts, so a conflicting second answer is seen.
+    public static let verificationWindow: Duration = .milliseconds(300)
+
+    /// Whether `address` provably belongs to `expected` (a datagram claimed
+    /// it): fails closed.
+    /// - A trusted entry learned from an answer to our own request decides
+    ///   at once: same MAC verified, another refused.
+    /// - Otherwise an AARP Request goes out and EVERY Response for the
+    ///   address in the window is collected: verified only if at least one
+    ///   came and all name `expected`. None: refused. Conflicting: refused,
+    ///   and the entry is marked suspect.
+    /// It never overwrites a trusted mapping: Responses it gathers are not
+    /// answers to a resolution, so they only fill an empty entry or confirm
+    /// the same MAC (`learn`).
+    public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8], window: Duration = verificationWindow) async -> Bool {
         let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
-        guard let device, let sourceMac else { return aarpCache.mac(for: key)?.bytes }
-        aarpCache.markSuspect(key)
-        beginResolution(key)
-        defer { endResolution(key) }
-        try? sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
-        if let mac = try? await awaitAARP(for: key, until: .now + wait) { return mac.bytes }
-        aarpCache.verificationFailed(key)
-        return aarpCache.mac(for: key)?.bytes
+        let expectedMac = MacAddress(bytes: expected)
+        guard let device, let sourceMac, expected.count == 6, expected[0] & 0x01 == 0 else { return false }
+        if aarpCache.isTrustedAnswer(key) {
+            return aarpCache.mac(for: key) == expectedMac
+        }
+        if let entry = aarpCache.entry(for: key), entry.answered, !entry.suspect, entry.mac != expectedMac {
+            return false
+        }
+        let alreadyVerifying = verifications[key] != nil
+        if !alreadyVerifying { verifications[key] = [] }
+        do {
+            try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+        } catch {
+            if !alreadyVerifying { verifications[key] = nil }
+            return false
+        }
+        try? await Task.sleep(for: window)
+        let answers = verifications[key] ?? []
+        if !alreadyVerifying { verifications[key] = nil }
+        guard !answers.isEmpty else { return false }
+        guard answers.allSatisfy({ $0 == expectedMac }) else {
+            aarpCache.markSuspect(key)
+            return false
+        }
+        if let entry = aarpCache.entry(for: key), entry.answered, entry.mac != expectedMac { return false }
+        // Every answer to our request agreed: an empty entry is filled, the
+        // same MAC confirmed, as an answered mapping. Nothing else changes.
+        if aarpCache.entry(for: key).map({ $0.mac == expectedMac }) ?? true {
+            aarpCache.confirmAnswered(key, mac: expectedMac)
+        }
+        return true
+    }
+
+    /// Where a datagram to `address` goes: this node, a hardware address
+    /// (through the table, resolving with AARP like any send), or nowhere
+    /// known.
+    public func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget {
+        if let localAddress, address.node == localAddress.node,
+           address.network == localAddress.network || address.network == 0 {
+            return .local
+        }
+        guard let device, let sourceMac else { return .unresolved }
+        guard let mac = try? await resolveMac(for: address, sourceMac: sourceMac, device: device),
+              mac != EtherTalkConstants.broadcastMac else { return .unresolved }
+        return .hardware(mac.bytes)
     }
 
     private func beginResolution(_ key: AppleTalkAddress) {
@@ -434,6 +484,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let network = UInt16(message.sourceProto[1]) << 8 | UInt16(message.sourceProto[2])
         let node = message.sourceProto[3]
         let address = AppleTalkAddress(network: network, node: node, socket: 0)
+        if message.function == 2, verifications[address] != nil {
+            verifications[address]?.append(message.sourceMac)
+        }
         learn(message.function, address: address, mac: message.sourceMac)
 
         guard let localAddress, let sourceMac else { return }

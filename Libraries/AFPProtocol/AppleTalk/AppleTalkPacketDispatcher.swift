@@ -119,15 +119,31 @@ public actor AppleTalkPacketDispatcher {
         sessionID = id
     }
 
-    /// The server's hardware address, bound at OpenSess (`.some(nil)`:
-    /// intranode, or a link without hardware addresses; `nil`: unbound).
-    public private(set) var serverLink: [UInt8]?? = nil
+    /// Where datagrams to the server go (nil: unbound, every datagram
+    /// counts). Once bound, a datagram claiming the server's node is
+    /// accepted only from there.
+    public private(set) var serverLink: AppleTalkLinkTarget?
     /// Datagrams dropped for claiming the server's node from another
     /// hardware address.
     public private(set) var foreignServerLinkDrops = 0
 
-    public func bindServerLink(_ link: [UInt8]?) {
-        serverLink = .some(link)
+    /// Bind to the hardware address requests to the server are sent to.
+    /// Responses cached before the binding are discarded.
+    public func bindServerLink(_ target: AppleTalkLinkTarget) {
+        serverLink = target
+        earlyResponses.removeAll()
+        responseAssemblers.removeAll()
+    }
+
+    /// Whether a datagram claiming the server's node came from where the
+    /// server is bound.
+    private func isFromBoundServerLink(_ datagram: AppleTalkDatagram) -> Bool {
+        switch serverLink {
+        case nil: return true
+        case .local: return datagram.linkSource == nil
+        case .hardware(let mac): return datagram.linkSource == mac
+        case .unresolved: return false
+        }
     }
 
     public func onPeerClose(_ handler: @escaping @Sendable () -> Void) {
@@ -300,7 +316,7 @@ public actor AppleTalkPacketDispatcher {
         // datagram claiming the server's node from any other hardware
         // address is dropped: it neither answers a request nor keeps the
         // session alive.
-        if case .some(let bound) = serverLink, isFromServerNode(datagram), datagram.linkSource != bound {
+        if isFromServerNode(datagram), !isFromBoundServerLink(datagram) {
             foreignServerLinkDrops += 1
             logger.warning("Dropped a datagram claiming the server's node from another hardware address")
             return

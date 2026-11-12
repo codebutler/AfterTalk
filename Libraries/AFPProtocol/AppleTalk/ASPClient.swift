@@ -97,9 +97,6 @@ public actor ASPClient {
         // accept session requests only from the server that owns the session.
         await dispatcher.setSessionID(parsed.sessionID)
         await dispatcher.setServerSessionSocket(serverSSS!)
-        // The session is bound to the hardware address the OpenSess reply
-        // came from; the server's node speaking from any other is dropped.
-        await dispatcher.bindServerLink(response.linkSource)
 
         // Start tickle timer to keep session alive
         startTickleTimer()

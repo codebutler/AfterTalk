@@ -98,6 +98,12 @@ public actor AppleTalkTransport: AFPTransport {
         }
         self.io = io
         await dispatcher.setServer(serverSLS)
+        // Everything from the server (GetStatus and OpenSess replies, every
+        // packet of the session) is accepted only from the hardware address
+        // our requests go to, resolved through the table / AARP now.
+        if let verifier = io as? AppleTalkLinkVerifying {
+            await dispatcher.bindServerLink(await verifier.linkTarget(for: serverSLS))
+        }
 
         // Register background handlers for AEP, Tickle, and CloseSession
         await dispatcher.registerBackgroundHandler(AEPHandler())

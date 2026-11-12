@@ -78,10 +78,20 @@ public protocol AppleTalkDirectReplying: Sendable {
     ) async throws
 }
 
-/// An IO that can check, through AARP, which hardware address a protocol
-/// address answers from.
+/// Where datagrams to an address go on the link.
+public enum AppleTalkLinkTarget: Sendable, Equatable {
+    /// This node (intranode delivery: no hardware address).
+    case local
+    case hardware([UInt8])
+    /// Not resolvable now.
+    case unresolved
+}
+
+/// An IO that can tie protocol addresses to hardware addresses: verify a
+/// claimed binding (fails closed) and say where a send to an address goes.
 public protocol AppleTalkLinkVerifying: Sendable {
-    func verifiedHardwareAddress(for address: AppleTalkAddress) async -> [UInt8]?
+    func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget
 }
 
 /// A socket whose names the node's NBP process advertises.
@@ -628,8 +638,14 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
         await node?.invalidateMapping(for: address)
     }
 
-    public func verifiedHardwareAddress(for address: AppleTalkAddress) async -> [UInt8]? {
-        await node?.service.verifyMapping(for: address)
+    public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.verifyBinding(address, expected: expected)
+    }
+
+    public func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget {
+        guard let node else { return .unresolved }
+        return await node.service.linkTarget(for: address)
     }
 
     public func registerNBPName(object: String, type: String, zone: String) throws {
