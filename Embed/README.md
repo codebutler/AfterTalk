@@ -140,6 +140,7 @@ returned from `forkOpen`:
 | 0x4A | forkGetLength | u32 handle | u64 length |
 | 0x4B | forkSetLength | u32 handle, u64 length | — |
 | 0x4C | forkClose | u32 handle | — |
+| 0x4D | volumeSetInfo | u16 volume, u32 dir ID, str path, u16 bitmap, u16 attributes, u32 created, u32 modified, 32 bytes Finder info | — |
 
 File info: u32 node ID, u32 parent ID, u8 flags (bit 0 directory), u16
 attributes, u32 created, u32 modified (AFP time: seconds from 2000-01-01
@@ -147,6 +148,12 @@ UTC), 32 bytes Finder info, u64 data fork length, u64 resource fork length,
 u16 offspring count, str name. Node 2 is the volume root; its parent is 1.
 Paths are `/`-separated and relative to the directory ID. Reply with an AFP
 result code (e.g. `-5018`) as the status to fail a call.
+
+`volumeSetInfo` carries FPSetFileParms, FPSetDirParms and FPSetFileDirParms
+(a Finder copying a file in sets its type, creator and flags this way). Its
+bitmap says which fields mean anything: bit 0 attributes, 2 creation date, 3
+modification date, 5 Finder info; the others are zero. A host that keeps no
+Finder info may answer it with success and keep nothing.
 
 The module refuses writes to read-only volumes and to forks opened without
 write access before asking the host, so a host may implement a read-only

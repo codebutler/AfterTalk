@@ -115,6 +115,19 @@ public struct HostVolume: AFPServerVolume {
         return HostFork(handle: try reply.u32(), canWrite: canWrite, host: host)
     }
 
+    public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+        _ = try await call(.volumeSetInfo) {
+            $0.u32(directoryID)
+            $0.string(path)
+            $0.u16(params.bitmap)
+            $0.u16(params.attributes)
+            $0.u32(params.creationDate)
+            $0.u32(params.modificationDate)
+            $0.bytes(Array(params.finderInfo.prefix(32)) + [UInt8](repeating: 0, count: max(0, 32 - params.finderInfo.count)))
+        }
+    }
+
     /// File info: u32 node ID, u32 parent ID, u8 flags (bit 0: directory),
     /// u16 attributes, u32 creation date, u32 modification date, 32 bytes
     /// Finder info, u64 data fork length, u64 resource fork length, u16

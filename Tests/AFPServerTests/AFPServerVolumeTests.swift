@@ -405,3 +405,29 @@ struct LocalFilesystemVolumeTests {
         #expect(items[0].name == "visible.txt")
     }
 }
+
+@Suite("Settable File/Dir Parameter Tests")
+struct SettableFileDirParamsTests {
+    @Test("Parses the parameters the bitmap names, in bitmap order")
+    func testParsesInBitmapOrder() throws {
+        var parameters = Data([0x00, 0x01])                       // attributes
+        parameters.append(contentsOf: [0x12, 0x34, 0x56, 0x78])   // modification date
+        var finderInfo = Data("FNDRERIK".utf8)
+        finderInfo.append(contentsOf: [0x40, 0x00])
+        finderInfo.append(Data(count: 22))
+        parameters.append(finderInfo)
+        let bitmap = SettableFileDirParams.attributesBit | SettableFileDirParams.modificationDateBit | SettableFileDirParams.finderInfoBit
+        let params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
+        #expect(params.attributes == 1)
+        #expect(params.modificationDate == 0x1234_5678)
+        #expect(params.creationDate == 0)
+        #expect(params.finderInfo == finderInfo)
+    }
+
+    @Test("Refuses parameters shorter than the bitmap says")
+    func testRefusesShortParameters() {
+        #expect(throws: AFPVolumeError.self) {
+            _ = try SettableFileDirParams(bitmap: SettableFileDirParams.finderInfoBit, parameters: Data(count: 10))
+        }
+    }
+}

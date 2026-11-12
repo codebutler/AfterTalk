@@ -77,6 +77,48 @@ public protocol ForkHandle: Sendable {
 }
 
 /// Protocol for AFP volume backends
+/// The parameters FPSetFileParms, FPSetDirParms and FPSetFileDirParms carry
+/// that a volume can keep: each is set only when its `bitmap` bit is.
+public struct SettableFileDirParams: Sendable, Equatable {
+    /// The request's bitmap (AFP file and directory bitmaps share these bits:
+    /// 0 attributes, 2 creation date, 3 modification date, 4 backup date,
+    /// 5 Finder info).
+    public var bitmap: UInt16 = 0
+    public var attributes: UInt16 = 0
+    public var creationDate: UInt32 = 0
+    public var modificationDate: UInt32 = 0
+    public var backupDate: UInt32 = 0
+    public var finderInfo: Data = Data(count: 32)
+
+    public static let attributesBit: UInt16 = 1 << 0
+    public static let creationDateBit: UInt16 = 1 << 2
+    public static let modificationDateBit: UInt16 = 1 << 3
+    public static let backupDateBit: UInt16 = 1 << 4
+    public static let finderInfoBit: UInt16 = 1 << 5
+
+    public init() {}
+
+    /// Parses the parameters that follow the pathname, in bitmap order.
+    /// Parameters past Finder info (ProDOS info, access rights) are left
+    /// unread: no volume keeps them.
+    public init(bitmap: UInt16, parameters: Data) throws {
+        self.bitmap = bitmap
+        var at = parameters.startIndex
+        func take(_ n: Int) throws -> Data {
+            guard parameters.endIndex - at >= n else { throw AFPVolumeError(.paramErr, "short parameters") }
+            defer { at += n }
+            return parameters.subdata(in: at..<(at + n))
+        }
+        func u16() throws -> UInt16 { let d = try take(2); return UInt16(d[d.startIndex]) << 8 | UInt16(d[d.startIndex + 1]) }
+        func u32() throws -> UInt32 { let d = try take(4); return d.reduce(0) { $0 << 8 | UInt32($1) } }
+        if bitmap & Self.attributesBit != 0 { attributes = try u16() }
+        if bitmap & Self.creationDateBit != 0 { creationDate = try u32() }
+        if bitmap & Self.modificationDateBit != 0 { modificationDate = try u32() }
+        if bitmap & Self.backupDateBit != 0 { backupDate = try u32() }
+        if bitmap & Self.finderInfoBit != 0 { finderInfo = try take(32) }
+    }
+}
+
 public protocol AFPServerVolume: Sendable {
     var name: String { get }
     var volumeID: UInt16 { get }
@@ -90,6 +132,16 @@ public protocol AFPServerVolume: Sendable {
     func delete(directoryID: UInt32, path: String) async throws
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle
+    /// Keeps what FPSetFileParms / FPSetDirParms / FPSetFileDirParms set.
+    func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws
+}
+
+extension AFPServerVolume {
+    /// Volumes that keep no Finder info accept the call and keep nothing,
+    /// which is what every volume did before the call existed.
+    public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+    }
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
