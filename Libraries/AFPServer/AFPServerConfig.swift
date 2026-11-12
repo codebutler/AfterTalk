@@ -47,6 +47,14 @@ public struct AFPServerConfig: Sendable {
     /// ASP session maintenance (tickles, the session timeout).
     public var sessionTiming: ASPServerTiming
 
+    /// Per-volume access, by volume ID. A volume not listed: guests
+    /// allowed, read/write as the volume says, no volume password.
+    public var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+
+    public func access(for volumeID: UInt16) -> AFPVolumeAccess {
+        volumeAccess[volumeID] ?? AFPVolumeAccess()
+    }
+
     public init(
         serverName: String,
         interface: String,
@@ -84,6 +92,22 @@ public struct AFPServerConfig: Sendable {
             case nil: false
             }
         }
+    }
+}
+
+/// Who may open a volume, and how.
+public struct AFPVolumeAccess: Sendable, Equatable {
+    /// Guests may open the volume.
+    public var guestAllowed: Bool
+    /// Guests may open it, but not change it.
+    public var guestReadOnly: Bool
+    /// The volume password (FPOpenVol; at most 8 bytes, compared exactly).
+    public var password: [UInt8]?
+
+    public init(guestAllowed: Bool = true, guestReadOnly: Bool = false, password: [UInt8]? = nil) {
+        self.guestAllowed = guestAllowed
+        self.guestReadOnly = guestReadOnly
+        self.password = password.map { Array($0.prefix(8)) }
     }
 }
 

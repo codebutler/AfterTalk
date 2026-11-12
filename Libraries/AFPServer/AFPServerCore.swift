@@ -58,6 +58,19 @@ final class AFPServerSharedState: @unchecked Sendable {
     private let lock = ServerLock()
     private var message = ""
     private var goingDown = false
+    private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
+    let loginThrottle = AFPLoginThrottle()
+
+    /// The server's in-memory Desktop database for a volume (one per volume
+    /// for as long as the server runs, shared by every session).
+    func fallbackDesktop(for volumeID: UInt16) -> InMemoryDesktopDatabase {
+        lock.withLock {
+            if let existing = desktops[volumeID] { return existing }
+            let database = InMemoryDesktopDatabase()
+            desktops[volumeID] = database
+            return database
+        }
+    }
 
     var serverMessage: String {
         get { lock.withLock { message } }

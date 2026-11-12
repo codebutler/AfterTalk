@@ -134,6 +134,13 @@ public protocol AFPServerVolume: Sendable {
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle
     /// Keeps what FPSetFileParms / FPSetDirParms / FPSetFileDirParms set.
     func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws
+    /// FPMoveAndRename: move the object at (`directoryID`, `path`) into the
+    /// directory `destinationID`, named `newName` (nil: keep its name).
+    /// Volumes that cannot move throw `callNotSupported`.
+    func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws
+    /// The volume's own Desktop database storage; nil uses the server's
+    /// in-memory one.
+    var desktopDatabase: (any AFPDesktopDatabase)? { get }
 }
 
 extension AFPServerVolume {
@@ -142,6 +149,12 @@ extension AFPServerVolume {
     public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
     }
+
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        throw AFPVolumeError(.callNotSupported, "this volume cannot move objects")
+    }
+
+    public var desktopDatabase: (any AFPDesktopDatabase)? { nil }
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
@@ -371,6 +384,44 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
+    }
+
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+        let relativePath = resolvePath(directoryID: directoryID, path: path)
+        guard !relativePath.isEmpty, FileManager.default.fileExists(atPath: rootPath.appendingPathComponent(relativePath).path) else {
+            throw AFPVolumeError.objectNotFound
+        }
+        guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.objectNotFound }
+        let name = newName ?? (relativePath as NSString).lastPathComponent
+        let newPath = destinationDir.isEmpty ? name : destinationDir + "/" + name
+        // A directory cannot move into itself or one of its descendants.
+        if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
+            throw AFPVolumeError(.cantMove)
+        }
+        if newPath == relativePath { return }
+        let source = rootPath.appendingPathComponent(relativePath)
+        let destination = rootPath.appendingPathComponent(newPath)
+        if FileManager.default.fileExists(atPath: destination.path) { throw AFPVolumeError.objectExists }
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch {
+            throw AFPVolumeError(.miscErr, "Failed to move: \(error)")
+        }
+        // The resource fork (AppleDouble) travels with its file.
+        let sourceFork = source.deletingLastPathComponent().appendingPathComponent("._" + source.lastPathComponent)
+        if FileManager.default.fileExists(atPath: sourceFork.path) {
+            try? FileManager.default.moveItem(
+                at: sourceFork, to: destination.deletingLastPathComponent().appendingPathComponent("._" + name)
+            )
+        }
+        // Node IDs follow the object and everything under it.
+        for (path, nodeID) in pathToNodeID where path == relativePath || path.hasPrefix(relativePath + "/") {
+            let moved = newPath + path.dropFirst(relativePath.count)
+            pathToNodeID.removeValue(forKey: path)
+            pathToNodeID[moved] = nodeID
+            nodeIDToPath[nodeID] = moved
+        }
     }
 
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {

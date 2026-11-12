@@ -16,25 +16,25 @@ import Utilities
 
 /// Handles a single AFP session (one connected client)
 public actor AFPSessionHandler {
-    private let logger = Logger(label: "com.codebutler.aftertalk.session")
+    let logger = Logger(label: "com.codebutler.aftertalk.session")
 
-    private let session: any AFPServerSession
-    private let id: UInt32
-    private let config: AFPServerConfig
+    let session: any AFPServerSession
+    let id: UInt32
+    let config: AFPServerConfig
     private var serverName: String { config.serverName }
-    private let volumes: [AFPServerVolume]
-    private let shared: AFPServerSharedState
-    private let connectedSince = Date()
-    private var cleanedUp = false
+    let volumes: [AFPServerVolume]
+    let shared: AFPServerSharedState
+    let connectedSince = Date()
+    var cleanedUp = false
 
     // Session state
-    private var isLoggedIn = false
-    private var isGuest = false
-    private var username: String?
-    private var negotiatedVersion: String = "AFPVersion 2.1"
-    private var openVolumes: [UInt16: AFPServerVolume] = [:]
-    private var openForks: [UInt16: OpenFork] = [:]
-    private var nextForkRef: UInt16 = 1
+    var isLoggedIn = false
+    var isGuest = false
+    var username: String?
+    var negotiatedVersion: String = "AFPVersion 2.1"
+    var openVolumes: [UInt16: AFPServerVolume] = [:]
+    var openForks: [UInt16: OpenFork] = [:]
+    var nextForkRef: UInt16 = 1
 
     struct OpenFork {
         let volume: AFPServerVolume
@@ -42,7 +42,27 @@ public actor AFPSessionHandler {
         let isResourceFork: Bool
         /// Opened with write access (AFP access mode bit 1).
         let canWrite: Bool
+        /// Where the file is, for FPGetForkParms.
+        var directoryID: UInt32 = 2
+        var path: String = ""
     }
+
+    /// A Randnum login waiting for its FPLoginCont.
+    struct PendingLogin {
+        let id: UInt16
+        /// Nil for an unknown user: it fails at FPLoginCont like a wrong password.
+        let user: AFPServerUser?
+        let uam: AFPServerUAM
+        var challenge: [UInt8]
+        let version: String
+    }
+    var pendingLogin: PendingLogin?
+    var loginFailures = 0
+    var loginThrottle: AFPLoginThrottle { shared.loginThrottle }
+    var nextLoginID: UInt16 = 1
+    var userID: UInt32 = 0
+    /// Open Desktop databases: DTRefNum → volume ID.
+    var desktopRefs: [UInt16: UInt16] = [:]
 
     /// AFP access mode bit 1: the fork is opened for writing.
     static let writeAccess: UInt16 = 0x0002
@@ -118,9 +138,26 @@ public actor AFPSessionHandler {
 
         logger.debug("AFP command 0x\(code.hex(2)) (\(afpCommandName(code))) payload=\(command.payload.count) bytes")
 
+        // Nothing but login runs before the session is authenticated.
+        guard isLoggedIn || Self.preLoginCommands.contains(code) else {
+            return .error(AFPServerResultCode.userNotAuth.rawValue)
+        }
+        return await dispatch(code, command)
+    }
+
+    /// Every AFP call this server implements, by command code.
+    static let implementedCommands: Set<UInt8> = [
+        0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26,
+        0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0xC0,
+    ]
+
+    private func dispatch(_ code: UInt8, _ command: AFPIncomingCommand) async -> AFPServerResponse {
         switch code {
         case 0x12:  // FPLogin
             return await handleLogin(command.payload)
+        case 0x13:  // FPLoginCont
+            return await handleLoginCont(command.payload)
         case 0x14:  // FPLogout
             return await handleLogout()
         case 0x10:  // FPGetSrvrParms
@@ -151,6 +188,8 @@ public actor AFPSessionHandler {
             return await handleRename(command.payload)
         case 0x11:  // FPGetVolParms
             return await handleGetVolParams(command.payload)
+        case 0x20:  // FPSetVolParms
+            return await handleSetVolParms(command.payload)
         case 0x0A:  // FPFlush
             return await handleFlush(command.payload)
         case 0x0B:  // FPFlushFork
@@ -159,12 +198,42 @@ public actor AFPSessionHandler {
             return await handleGetForkParms(command.payload)
         case 0x25:  // FPGetUserInfo (37)
             return await handleGetUserInfo(command.payload)
+        case 0x15:  // FPMapID
+            return await handleMapID(command.payload)
+        case 0x16:  // FPMapName
+            return await handleMapName(command.payload)
         case 0x23, 0x1D, 0x1E:  // FPSetFileDirParms, FPSetDirParms, FPSetFileParms
             return await handleSetFileDirParms(command.payload)
         case 0x26:  // FPGetSrvrMsg (38)
             return await handleGetServerMessage(command.payload)
         case 0x1F:  // FPSetForkParms
             return await handleSetForkParms(command.payload)
+        case 0x17:  // FPMoveAndRename
+            return await handleMoveAndRename(command.payload)
+        case 0x05:  // FPCopyFile
+            return await handleCopyFile(command.payload)
+        case 0x30:  // FPOpenDT
+            return await handleOpenDT(command.payload)
+        case 0x31:  // FPCloseDT
+            return await handleCloseDT(command.payload)
+        case 0x33:  // FPGetIcon
+            return await handleGetIcon(command.payload)
+        case 0x34:  // FPGetIconInfo
+            return await handleGetIconInfo(command.payload)
+        case 0xC0:  // FPAddIcon (an ASP Write)
+            return await handleAddIcon(command.payload, writeData: command.writeData)
+        case 0x35:  // FPAddAPPL
+            return await handleAddAPPL(command.payload)
+        case 0x36:  // FPRemoveAPPL
+            return await handleRemoveAPPL(command.payload)
+        case 0x37:  // FPGetAPPL
+            return await handleGetAPPL(command.payload)
+        case 0x38:  // FPAddComment
+            return await handleAddComment(command.payload)
+        case 0x39:  // FPRemoveComment
+            return await handleRemoveComment(command.payload)
+        case 0x3A:  // FPGetComment
+            return await handleGetComment(command.payload)
         default:
             logger.warning("Unsupported AFP command: 0x\(code.hex(2))")
             return .error(AFPServerResultCode.callNotSupported.rawValue)
@@ -173,49 +242,10 @@ public actor AFPSessionHandler {
 
     // MARK: - Session Commands
 
-    private func handleLogin(_ payload: Data) async -> AFPServerResponse {
-        guard payload.count >= 3 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        do {
-            let (afpVersion, uamName) = try payload.withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // Skip command code
-                let version = try String(parsingMacRomanPascal: &input)
-                let uam = try String(parsingMacRomanPascal: &input)
-                return (version, uam)
-            }
-
-            logger.debug("Login: version='\(afpVersion)' UAM='\(uamName)'")
-
-            // Validate version
-            let supportedVersions = ["AFPVersion 2.0", "AFPVersion 2.1", "AFP2.0", "AFP2.1"]
-            guard supportedVersions.contains(afpVersion) else {
-                logger.warning("Unsupported AFP version: \(afpVersion)")
-                return .error(AFPServerResultCode.badVersNum.rawValue)
-            }
-
-            // Validate UAM
-            if uamName == "No User Authent" {
-                // Guest login
-                isLoggedIn = true
-                username = "guest"
-                negotiatedVersion = afpVersion
-                logger.info("Guest login successful")
-                return .success()
-            } else {
-                // We only support guest for now
-                logger.warning("Unsupported UAM: \(uamName)")
-                return .error(AFPServerResultCode.badUAM.rawValue)
-            }
-        } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-    }
-
     private func handleLogout() async -> AFPServerResponse {
         logger.info("Logout")
         isLoggedIn = false
+        isGuest = false
         username = nil
         return .success()
     }
@@ -239,7 +269,8 @@ public actor AFPSessionHandler {
 
         // Volume list
         for volume in listed {
-            let flags: UInt8 = 0x00  // No password
+            // Bit 7: HasPassword.
+            let flags: UInt8 = config.access(for: volume.volumeID).password == nil ? 0x00 : 0x80
             response.append(flags)
 
             // Volume name (Pascal string, MacRoman)
@@ -263,19 +294,27 @@ public actor AFPSessionHandler {
         }
 
         do {
-            let (bitmap, volumeName) = try payload.withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // Command
-                _ = try UInt8(parsing: &input)  // Pad
-                let bmp = try UInt16(parsingBigEndian: &input)
-                let name = try String(parsingMacRomanPascal: &input)
-                return (bmp, name)
-            }
+            var reader = AFPRequestReader(payload, at: 2)
+            let bitmap = try reader.u16()
+            let volumeName = try reader.string()
+            reader.alignEven()
+            // The volume password: 8 bytes, null-padded, when sent.
+            let password = reader.remaining >= 8 ? try reader.take(8) : nil
 
             logger.debug("OpenVol: '\(volumeName)' bitmap=0x\(bitmap.hex(4))")
 
             // Find volume
             guard let volume = volumes.first(where: { $0.name == volumeName }) else {
                 return .error(AFPServerResultCode.objectNotFound.rawValue)
+            }
+            let access = config.access(for: volume.volumeID)
+            if isGuest && !access.guestAllowed {
+                return .error(AFPServerResultCode.accessDenied.rawValue)
+            }
+            if let required = access.password {
+                guard let password, Self.constantTimeEqual(Self.paddedPassword(required), password) else {
+                    return .error(AFPServerResultCode.accessDenied.rawValue)
+                }
             }
 
             // Track as open
@@ -295,6 +334,7 @@ public actor AFPSessionHandler {
 
         let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
         openVolumes.removeValue(forKey: volumeID)
+        desktopRefs = desktopRefs.filter { $0.value != volumeID }
 
         logger.debug("CloseVol: \(volumeID)")
         return .success()
@@ -330,8 +370,12 @@ public actor AFPSessionHandler {
         let info = await volume.getVolumeInfo()
 
         // Return parameters in bitmap order
-        if bitmap & 0x0001 != 0 {  // Attributes
-            response.append(contentsOf: info.attributes.bigEndianBytes)
+        let access = config.access(for: volume.volumeID)
+        if bitmap & 0x0001 != 0 {  // Attributes: bit 0 ReadOnly, bit 1 HasVolumePassword
+            var attributes = info.attributes & ~0x0003
+            if isReadOnly(volume) || info.attributes & 0x0001 != 0 { attributes |= 0x0001 }
+            if access.password != nil { attributes |= 0x0002 }
+            response.append(contentsOf: attributes.bigEndianBytes)
         }
         if bitmap & 0x0002 != 0 {  // Signature
             response.append(contentsOf: UInt16(2).bigEndianBytes)  // Fixed Directory ID (HFS)
@@ -348,11 +392,12 @@ public actor AFPSessionHandler {
         if bitmap & 0x0020 != 0 {  // Volume ID
             response.append(contentsOf: volume.volumeID.bigEndianBytes)
         }
+        let sizes = Self.volumeSizes(free: info.freeBytes, total: info.totalBytes)
         if bitmap & 0x0040 != 0 {  // Bytes free
-            response.append(contentsOf: UInt32(min(info.freeBytes, UInt64(UInt32.max))).bigEndianBytes)
+            response.append(contentsOf: sizes.free.bigEndianBytes)
         }
         if bitmap & 0x0080 != 0 {  // Bytes total
-            response.append(contentsOf: UInt32(min(info.totalBytes, UInt64(UInt32.max))).bigEndianBytes)
+            response.append(contentsOf: sizes.total.bigEndianBytes)
         }
         if bitmap & 0x0100 != 0 {  // Name
             // Name is at variable offset - store offset to where name will be
@@ -385,7 +430,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let parsed: (volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, reqCount: UInt16, startIndex: UInt16, path: String)?
+        let parsed: (volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, reqCount: UInt16, startIndex: UInt16, maxReply: UInt16, path: String)?
         do {
             parsed = try payload.withParserSpan { input in
                 _ = try UInt8(parsing: &input)  // Command
@@ -396,10 +441,10 @@ public actor AFPSessionHandler {
                 let dirBitmap = try UInt16(parsingBigEndian: &input)
                 let reqCount = try UInt16(parsingBigEndian: &input)
                 let startIndex = try UInt16(parsingBigEndian: &input)
-                _ = try UInt16(parsingBigEndian: &input)  // MaxReplySize
+                let maxReply = try UInt16(parsingBigEndian: &input)
                 _ = try UInt8(parsing: &input)  // pathType
                 let path = try String(parsingMacRomanPascal: &input)
-                return (volumeID, directoryID, fileBitmap, dirBitmap, reqCount, startIndex, path)
+                return (volumeID, directoryID, fileBitmap, dirBitmap, reqCount, startIndex, maxReply, path)
             }
         } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -434,14 +479,13 @@ public actor AFPSessionHandler {
                 return .error(AFPServerResultCode.objectNotFound.rawValue)
             }
 
-            let returnItems = Array(items[startIdx..<endIdx])
+            let returnItems = startIdx < endIdx ? Array(items[startIdx..<endIdx]) : []
 
-            // Build response
-            var response = Data()
-            response.append(contentsOf: fileBitmap.bigEndianBytes)
-            response.append(contentsOf: dirBitmap.bigEndianBytes)
-            response.append(contentsOf: UInt16(returnItems.count).bigEndianBytes)
-
+            // The reply holds whole structures only, up to MaxReplySize
+            // (header included) and the ASP quantum.
+            let limit = min(Int(p.maxReply == 0 ? UInt16.max : p.maxReply), kATPMaxTransactionPayload)
+            var entries = Data()
+            var count: UInt16 = 0
             for item in returnItems {
                 let entryData = buildFileDirEntry(item: item, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
 
@@ -449,25 +493,34 @@ public actor AFPSessionHandler {
                 let entryWithLengthByte = entryData.count + 1
                 let needsPad = (entryWithLengthByte % 2 != 0)
                 let entryLen = needsPad ? entryWithLengthByte + 1 : entryWithLengthByte
+                guard entryLen <= 255, 6 + entries.count + entryLen <= limit else { break }
 
-                logger.trace("Enumerate entry: dataCount=\(entryData.count) entryLen=\(entryLen) needsPad=\(needsPad)")
-
-                response.append(UInt8(min(entryLen, 255)))
-                response.append(entryData)
-
-                // Pad to even boundary - ALWAYS add pad if entry needs it
+                entries.append(UInt8(entryLen))
+                entries.append(entryData)
                 if needsPad {
-                    response.append(0)
+                    entries.append(0)
                 }
+                count += 1
+            }
+            if count == 0 && !returnItems.isEmpty {
+                // MaxReplySize cannot hold a single structure.
+                return .error(AFPServerResultCode.paramErr.rawValue)
             }
 
-            logger.debug("Enumerate response: \(returnItems.count) items, \(response.count) bytes")
+            // Build response
+            var response = Data()
+            response.append(contentsOf: fileBitmap.bigEndianBytes)
+            response.append(contentsOf: dirBitmap.bigEndianBytes)
+            response.append(contentsOf: count.bigEndianBytes)
+            response.append(entries)
+
+            logger.debug("Enumerate response: \(count) items, \(response.count) bytes")
             logger.trace("Enumerate hex: \(response.hex(separator: " "))")
             return .success(response)
 
         } catch {
             logger.error("Enumerate FAILED: \(error)")
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 
@@ -580,7 +633,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
         let wantsWrite = accessMode & Self.writeAccess != 0
-        if wantsWrite && volume.isReadOnly {
+        if wantsWrite && isReadOnly(volume) {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
@@ -594,7 +647,8 @@ public actor AFPSessionHandler {
 
             let forkRef = allocateForkRef()
             openForks[forkRef] = OpenFork(
-                volume: volume, handle: handle, isResourceFork: isResourceFork, canWrite: wantsWrite
+                volume: volume, handle: handle, isResourceFork: isResourceFork, canWrite: wantsWrite,
+                directoryID: directoryID, path: path
             )
 
             // Build response with file parameters in bitmap order
@@ -733,63 +787,16 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        // Build response with requested parameters
-        var response = Data()
-        response.append(contentsOf: bitmap.bigEndianBytes)
-
-        // Get current fork length
+        // The other fork's length cannot be asked of an open fork.
+        if bitmap & (fork.isResourceFork ? 0x0200 : 0x0400) != 0 {
+            return .error(AFPServerResultCode.bitmapErr.rawValue)
+        }
+        guard bitmap & ~Self.fileBitmapBits == 0 else { return .error(AFPServerResultCode.bitmapErr.rawValue) }
+        var item = (try? await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)) ?? ServerFileInfo()
         let forkLength = await fork.handle.getLength()
-
-        // File parameters in bitmap order (same as FPGetFileDirParms file bitmap)
-        if bitmap & 0x0001 != 0 {  // Attributes
-            response.append(contentsOf: UInt16(0).bigEndianBytes)
-        }
-        if bitmap & 0x0002 != 0 {  // Parent DirID
-            response.append(contentsOf: UInt32(2).bigEndianBytes)  // Root as default
-        }
-        if bitmap & 0x0004 != 0 {  // Creation date
-            response.append(contentsOf: UInt32(0).bigEndianBytes)
-        }
-        if bitmap & 0x0008 != 0 {  // Modification date
-            response.append(contentsOf: UInt32(0).bigEndianBytes)
-        }
-        if bitmap & 0x0010 != 0 {  // Backup date
-            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)
-        }
-        if bitmap & 0x0020 != 0 {  // FinderInfo (32 bytes)
-            response.append(Data(count: 32))
-        }
-        if bitmap & 0x0040 != 0 {  // Long name offset - not supported here
-            response.append(contentsOf: UInt16(0).bigEndianBytes)
-        }
-        if bitmap & 0x0080 != 0 {  // Short name offset - not supported here
-            response.append(contentsOf: UInt16(0).bigEndianBytes)
-        }
-        if bitmap & 0x0100 != 0 {  // NodeID
-            response.append(contentsOf: UInt32(0).bigEndianBytes)
-        }
-
-        // Fork lengths - return the appropriate one based on which fork is open
-        if bitmap & 0x0200 != 0 {  // Data fork length
-            if !fork.isResourceFork {
-                let len = UInt32(clamping: forkLength)
-                logger.debug("GetForkParms: returning data fork length=\(forkLength) as \(len)")
-                response.append(contentsOf: len.bigEndianBytes)
-            } else {
-                // Can't get data fork length when resource fork is open
-                return .error(AFPServerResultCode.bitmapErr.rawValue)
-            }
-        }
-        if bitmap & 0x0400 != 0 {  // Resource fork length
-            if fork.isResourceFork {
-                let len = UInt32(clamping: forkLength)
-                logger.debug("GetForkParms: returning resource fork length=\(forkLength) as \(len)")
-                response.append(contentsOf: len.bigEndianBytes)
-            } else {
-                // Can't get resource fork length when data fork is open
-                return .error(AFPServerResultCode.bitmapErr.rawValue)
-            }
-        }
+        if fork.isResourceFork { item.resourceForkLength = forkLength } else { item.dataForkLength = forkLength }
+        var response = Data(bitmap.bigEndianBytes)
+        response.append(fileParameters(item: item, bitmap: bitmap))
 
         let responseHex = response.hex(separator: " ")
         logger.trace("GetForkParms response: \(responseHex)")
@@ -972,7 +979,7 @@ public actor AFPSessionHandler {
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        guard !volume.isReadOnly else {
+        guard !isReadOnly(volume) else {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
@@ -1016,7 +1023,7 @@ public actor AFPSessionHandler {
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        guard !volume.isReadOnly else {
+        guard !isReadOnly(volume) else {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
@@ -1065,7 +1072,7 @@ public actor AFPSessionHandler {
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        guard !volume.isReadOnly else {
+        guard !isReadOnly(volume) else {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
@@ -1112,7 +1119,7 @@ public actor AFPSessionHandler {
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        guard !volume.isReadOnly else {
+        guard !isReadOnly(volume) else {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
@@ -1130,14 +1137,14 @@ public actor AFPSessionHandler {
 
     // MARK: - Helpers
 
-    private func allocateForkRef() -> UInt16 {
+    func allocateForkRef() -> UInt16 {
         let ref = nextForkRef
         nextForkRef &+= 1
         if nextForkRef == 0 { nextForkRef = 1 }
         return ref
     }
 
-    private func buildFileDirEntry(item: ServerFileInfo, fileBitmap: UInt16, dirBitmap: UInt16, includePadByte: Bool = false) -> Data {
+    func buildFileDirEntry(item: ServerFileInfo, fileBitmap: UInt16, dirBitmap: UInt16, includePadByte: Bool = false) -> Data {
         var entry = Data()
 
         // First byte indicates if it's a directory (FileDirFlag)
@@ -1276,52 +1283,6 @@ public actor AFPSessionHandler {
 
     // MARK: - User Info and Server Messages
 
-    private func handleGetUserInfo(_ payload: Data) async -> AFPServerResponse {
-        guard payload.count >= 4 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let (flags, _, bitmap): (UInt8, UInt32, UInt16)
-        do {
-            (flags, _, bitmap) = try payload.withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // Skip command code
-                let flg = try UInt8(parsing: &input)
-                let thisUser = (flg & 0x01) != 0
-                var uid: UInt32 = 0
-                if !thisUser {
-                    uid = try UInt32(parsingBigEndian: &input)
-                }
-                let bmp = try UInt16(parsingBigEndian: &input)
-                return (flg, uid, bmp)
-            }
-        } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        let thisUser = (flags & 0x01) != 0
-
-        logger.debug("GetUserInfo: flags=0x\(flags.hex(2)) thisUser=\(thisUser) bitmap=0x\(bitmap.hex(4))")
-
-        var response = Data()
-        response.append(contentsOf: bitmap.bigEndianBytes)
-
-        // Bit 0: User ID
-        if bitmap & 0x0001 != 0 {
-            // For guest, use 0xFFFFFFFF (nobody)
-            let guestID: UInt32 = 0xFFFFFFFF
-            response.append(contentsOf: guestID.bigEndianBytes)
-        }
-
-        // Bit 1: Primary Group ID
-        if bitmap & 0x0002 != 0 {
-            // For guest, use 0xFFFFFFFF (nogroup)
-            let guestGroupID: UInt32 = 0xFFFFFFFF
-            response.append(contentsOf: guestGroupID.bigEndianBytes)
-        }
-
-        logger.debug("GetUserInfo response: \(response.count) bytes")
-        return .success(response)
-    }
-
     /// FPSetFileDirParms, FPSetDirParms and FPSetFileParms share a layout:
     /// command, pad, volume ID, directory ID, bitmap, path type, pathname,
     /// a pad byte when needed to make the parameters start at an even
@@ -1349,7 +1310,7 @@ public actor AFPSessionHandler {
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        guard !volume.isReadOnly else {
+        guard !isReadOnly(volume) else {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
         do {
@@ -1363,40 +1324,6 @@ public actor AFPSessionHandler {
             logger.warning("SetFileDirParms failed: \(error)")
             return .error(AFPServerResultCode.miscErr.rawValue)
         }
-    }
-
-    private func handleGetServerMessage(_ payload: Data) async -> AFPServerResponse {
-        guard payload.count >= 6 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let (messageType, bitmap): (UInt16, UInt16)
-        do {
-            (messageType, bitmap) = try payload.withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // Skip command code
-                _ = try UInt8(parsing: &input)  // Skip pad
-                let mtype = try UInt16(parsingBigEndian: &input)
-                let bmp = try UInt16(parsingBigEndian: &input)
-                return (mtype, bmp)
-            }
-        } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        logger.debug("GetSrvrMsg: type=\(messageType) bitmap=0x\(bitmap.hex(4))")
-
-        var response = Data()
-        response.append(contentsOf: messageType.bigEndianBytes)
-        response.append(contentsOf: bitmap.bigEndianBytes)
-
-        // If requesting message text (bit 0), return empty message
-        if bitmap & 0x0001 != 0 {
-            // For AFP 2.x, this is a Pascal string
-            response.append(0)  // Empty Pascal string
-        }
-
-        logger.debug("GetSrvrMsg response: \(response.count) bytes")
-        return .success(response)
     }
 
     private func afpCommandName(_ code: UInt8) -> String {
