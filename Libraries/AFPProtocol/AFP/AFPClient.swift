@@ -310,7 +310,7 @@ public actor AFPClient {
 
         // Skip the 2-byte ID and extract the 8-byte challenge
         let challenge = Data(challengeData[2..<10])
-        logger.debug("Got Randnum challenge: \(challenge.map { String(format: "%02x", $0) }.joined())")
+        logger.debug("Got Randnum challenge: \(challenge.hex(uppercase: false))")
 
         // Stage 2: Encrypt challenge with password and send back
         let encryptedResponse = try RandNumAuth.encryptChallenge(
@@ -357,7 +357,7 @@ public actor AFPClient {
 
         let contID = UInt16(challengeData[0]) << 8 | UInt16(challengeData[1])
         let serverChallenge = Data(challengeData[2..<10])
-        logger.debug("Got 2-Way server challenge: \(serverChallenge.map { String(format: "%02x", $0) }.joined())")
+        logger.debug("Got 2-Way server challenge: \(serverChallenge.hex(uppercase: false))")
 
         // Stage 2: Encrypt server's challenge + send our challenge
         // 2-Way Randnum uses shifted key (each byte << 1) per AFP 2.1 spec

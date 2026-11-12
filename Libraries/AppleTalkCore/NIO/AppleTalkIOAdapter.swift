@@ -7,6 +7,7 @@
 import Foundation
 import NIOConcurrencyHelpers
 import Logging
+import Utilities
 
 /// Adapter that provides AppleTalkDatagramIO interface over AppleTalkIOChannel
 public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable {
@@ -34,7 +35,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
 
         // Get our MAC address
         let sourceMac = try PlatformFactory.macAddress(for: interface)
-        logger.debug("Source MAC: \(sourceMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
+        logger.debug("Source MAC: \(sourceMac.hex(separator: ":"))")
 
         // Create the channel
         let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)

@@ -8,6 +8,7 @@ import Foundation
 import NIOCore
 import NIOConcurrencyHelpers
 import Logging
+import Utilities
 
 /// Parsed DDP datagram for consumers
 public struct DDPMessage: Sendable {
@@ -187,14 +188,14 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
         // Parse the frame
         guard let parsed = EtherTalkFramer.parse(frame) else {
-            logger.warning("EtherTalkFramer.parse failed for frame: \(frame.prefix(30).map { String(format: "%02X", $0) }.joined(separator: " "))")
+            logger.warning("EtherTalkFramer.parse failed for frame: \(frame.prefix(30).hex(separator: " "))")
             return nil
         }
 
         if parsed.isAppleTalk {
             // Parse DDP
             guard let ddp = DDPHelper.parse(parsed.payload) else {
-                logger.warning("DDPHelper.parse failed, payload=\(parsed.payload.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))")
+                logger.warning("DDPHelper.parse failed, payload=\(parsed.payload.prefix(20).hex(separator: " "))")
                 return nil
             }
 
@@ -213,7 +214,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
             )
         } else {
             // Handle AARP
-            logger.trace("AARP packet received from \(frameMac.map { String(format: "%02X", $0) }.joined(separator: ":"))")
+            logger.trace("AARP packet received from \(frameMac.hex(separator: ":"))")
             handleAARP(parsed.payload, sourceMac: frameMac)
             return nil
         }
@@ -240,8 +241,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         let targetNode = targetProto.count >= 4 ? targetProto[3] : 0
 
         // Log raw bytes at trace level
-        let srcBytes = sourceProto.map { String(format: "%02X", $0) }.joined(separator: " ")
-        let tgtBytes = targetProto.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let srcBytes = sourceProto.hex(separator: " ")
+        let tgtBytes = targetProto.hex(separator: " ")
         logger.trace("AARP func=\(function) srcProto=[\(srcBytes)] tgtProto=[\(tgtBytes)] -> from \(network).\(node) asking for \(targetNet).\(targetNode), our addr=\(localAddress?.network ?? 0).\(localAddress?.node ?? 0)")
 
         switch function {

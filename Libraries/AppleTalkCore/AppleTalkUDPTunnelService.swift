@@ -6,6 +6,7 @@ import Darwin
 #elseif os(Linux)
 import Glibc
 #endif
+import Utilities
 
 public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
     private let logger = Logger(label: "com.codebutler.aftertalk.udp")
@@ -202,7 +203,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("RX: \(bytesRead) bytes from \(addrStr):\(endpoint.port)")
-        logger.trace("RX: \(packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " "))")
+        logger.trace("RX: \(packet.prefix(32).hex(separator: " ", uppercase: false))")
         return try handlePacket(packet, from: endpoint)
     }
 
@@ -337,7 +338,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
 
         guard let ddp = DDPHelper.parse(ddpPayload, lapType: lapType) else {
-            let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
+            let ddpHex = ddpPayload.prefix(16).hex(separator: " ", uppercase: false)
             logger.trace("DDP PARSE FAILED: \(ddpHex)")
             return nil
         }
@@ -430,7 +431,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
-        logger.trace("TX: \(packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " "))")
+        logger.trace("TX: \(packet.prefix(32).hex(separator: " ", uppercase: false))")
     }
 
     private func parseBindSpec(_ spec: String, defaultPort: UInt16) -> (String, UInt16) {
