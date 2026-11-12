@@ -89,7 +89,9 @@ try {
           const tuples = names.flatMap((n, i) => [0xff, 0x00, 0x99, 0xfa, i, ...pstr(n), ...pstr("AFPServer"), ...pstr("*")]);
           const nbp = [0x30 | names.length, nbpId, ...tuples];
           const len = 13 + nbp.length;
-          const ddp = [(len >> 8) & 3, len & 0xff, 0, 0, net >> 8, net & 0xff, 0xff, 0x00, node, 0x99, socket, 0x02, 0x02, ...nbp];
+          // From a node C did not acquire (C drops anything claiming its own node).
+          const from = node === 0x99 ? 0x98 : 0x99;
+          const ddp = [(len >> 8) & 3, len & 0xff, 0, 0, net >> 8, net & 0xff, 0xff, 0x00, node, from, socket, 0x02, 0x02, ...nbp];
           return Buffer.from([...C.mac, ...fakeMac, (8 + ddp.length) >> 8, (8 + ddp.length) & 0xff, 0xaa, 0xaa, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9b, ...ddp]);
         };
         C.inFrames.push(reply((id + 1) & 0xff || 1, ["Spoof"]));
@@ -242,7 +244,8 @@ try {
   // no router. The fake Mac answers AARP for itself.
   await step("Chooser-shaped =:AFPServer@* from a fake Mac → unicast LkUp-Reply", async () => {
     const macMac = Buffer.from([0xb2, 0x00, 0x00, 0x00, 0x00, 0x99]);
-    const net = 0xff00, node = 1, socket = 0xfd;
+    // A node number S did not acquire (the fake Mac does not probe).
+    const net = 0xff00, node = server.node === 1 ? 2 : 1, socket = 0xfd;
     const snap = (dst, proto, payload) =>
       Buffer.from([...dst, ...macMac, (8 + payload.length) >> 8, (8 + payload.length) & 0xff, 0xaa, 0xaa, 0x03, ...proto, ...payload]);
     const DDP = [0x08, 0x00, 0x07, 0x80, 0x9b], AARP = [0x00, 0x00, 0x00, 0x80, 0xf3];

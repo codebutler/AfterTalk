@@ -136,15 +136,17 @@ try {
     return list.map((x) => `${x.handle}:${x.name}`).join(", ");
   });
 
-  // D, a fake classic Mac on net 0xFF00 node 1, answers AARP for itself.
+  // D, a fake classic Mac on net 0xFF00, answers AARP for itself. It does
+  // not probe, so it takes a node number no station acquired.
   const macD = Buffer.from([0xb2, 0, 0, 0, 0, 0x0d]);
-  const netD = 0xff00, nodeD = 1, socketD = 0xfd;
+  const taken = new Set(Object.values(servers).map((a) => a.node));
+  const netD = 0xff00, nodeD = [1, 2, 3, 4].find((n) => !taken.has(n)), socketD = 0xfd;
   const snap = (dst, proto, payload) =>
     Buffer.from([...dst, ...macD, (8 + payload.length) >> 8, (8 + payload.length) & 0xff, 0xaa, 0xaa, 0x03, ...proto, ...payload]);
   const DDP = [0x08, 0x00, 0x07, 0x80, 0x9b], AARP = [0x00, 0x00, 0x00, 0x80, 0xf3];
-  const ddpFrame = (dstMac, dstNet, dstNode, dstSocket, type, payload) => {
+  const ddpFrame = (dstMac, dstNet, dstNode, dstSocket, type, payload, src = { net: netD, node: nodeD, socket: socketD }) => {
     const len = 13 + payload.length;
-    return snap(dstMac, DDP, [(len >> 8) & 3, len & 0xff, 0, 0, dstNet >> 8, dstNet & 0xff, netD >> 8, netD & 0xff, dstNode, nodeD, dstSocket, socketD, type, ...payload]);
+    return snap(dstMac, DDP, [(len >> 8) & 3, len & 0xff, 0, 0, dstNet >> 8, dstNet & 0xff, src.net >> 8, src.net & 0xff, dstNode, src.node, dstSocket, src.socket, type, ...payload]);
   };
   const deliverTo = (mac, frame) => stations.find((s) => s.mac.equals(Buffer.from(mac))).inFrames.push(frame);
   const fakeMac = {
@@ -183,12 +185,17 @@ try {
       const atp = [0x40, 0x01, 0x10, id, 0x01, id, 0x00, 0x00];  // TReq, CloseSess, session id
       C.inFrames.push(ddpFrame(C.mac, servers.gamma.network, servers.gamma.node, wss, 0x03, atp));
       A.inFrames.push(ddpFrame(A.mac, servers.alpha.network, servers.alpha.node, at.Alpha.socket, 0x03, atp));
+      // Claiming to come from C's own node (its server's socket), on
+      // network 0 and on C's network: the node drops both from the wire.
+      for (const net of [0, servers.gamma.network]) {
+        C.inFrames.push(ddpFrame(C.mac, servers.gamma.network, servers.gamma.node, wss, 0x03, atp, { net, node: servers.gamma.node, socket: 250 }));
+      }
     }
     await pumpUntil(new Promise((r) => setTimeout(r, 300)), "forged");
     assert.deepEqual(C.lost, [], "a forged CloseSess ended a session");
     const r = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after forgery"), "read after forgery");
     assert.equal(text.decode(r.rest()), "alpha\r");
-    return `510 forged CloseSess to socket ${wss} and to Alpha's SLS ignored; the session still reads`;
+    return `1020 forged CloseSess (from D, and claiming C's own node on net 0 and its own net) to socket ${wss} and to Alpha's SLS ignored; the session still reads`;
   });
 
   await step("C disconnects one Alpha session: Beta, the other Alpha session and C's server are unaffected", async () => {
