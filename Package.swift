@@ -3,6 +3,10 @@
 
 import PackageDescription
 
+/// Every platform but WASI. swift-nio (NIOPosix needs Dispatch and sockets)
+/// is not built for wasm; the files that use it are `#if !os(WASI)`.
+let nonWASI: [Platform] = [.macOS, .linux, .iOS, .tvOS, .watchOS, .visionOS, .windows, .android, .openbsd]
+
 let package = Package(
     name: "AfterTalk",
     platforms: [
@@ -40,7 +44,8 @@ let package = Package(
         .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
         .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
         .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
-        .package(url: "https://github.com/apple/swift-binary-parsing.git", branch: "main"),
+        // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
+        .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
     ],
     targets: [
         // Shared AFP Protocol definitions
@@ -61,8 +66,8 @@ let package = Package(
                 "AppleTalkCore",
                 .product(name: "BinaryParsing", package: "swift-binary-parsing"),
                 .product(name: "Logging", package: "swift-log"),
-                .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+                .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             ],
             path: "Libraries/AFPProtocol"
         ),
@@ -72,8 +77,8 @@ let package = Package(
             dependencies: [
                 "Utilities",
                 .product(name: "Logging", package: "swift-log"),
-                .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+                .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             ],
             path: "Libraries/AppleTalkCore"
         ),
@@ -144,6 +149,38 @@ let package = Package(
                 .product(name: "Logging", package: "swift-log"),
             ],
             path: "Libraries/AFPSession"
+        ),
+
+        // The embedder ABI's station, records and host-backed volume. Plain
+        // Swift, built on every platform so it type-checks natively.
+        .target(
+            name: "AfterTalkEmbedKit",
+            dependencies: [
+                "AppleTalkCore",
+                "AFPProtocol",
+                "AFPServer",
+                "AFPSession",
+                "Utilities",
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Embed/AfterTalkEmbedKit"
+        ),
+
+        // The wasm reactor module (imports, exports, executor). Off WASI it
+        // builds to an empty executable.
+        .executableTarget(
+            name: "AfterTalkEmbed",
+            dependencies: [
+                "AfterTalkEmbedKit",
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Embed/AfterTalkEmbed",
+            swiftSettings: [
+                .enableExperimentalFeature("Extern"),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xclang-linker", "-mexec-model=reactor"], .when(platforms: [.wasi])),
+            ]
         ),
 
         // CLI client
