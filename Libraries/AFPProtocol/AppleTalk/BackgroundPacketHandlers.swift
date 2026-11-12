@@ -70,10 +70,12 @@ public struct TickleHandler: BackgroundPacketHandler {
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
 
-        // Only respond to tickles for our session (or session 0 before established)
-        guard reqSessionID == currentSession || currentSession == 0 else {
-            logger.trace("-> Ignoring Tickle (wrong session, ours=\(currentSession))")
-            return .ignored
+        // Only respond to tickles for our session, from its server session
+        // socket: anyone else's is consumed and ignored.
+        guard currentSession != 0, reqSessionID == currentSession,
+              await dispatcher.isFromServerSessionSocket(packet.datagram) else {
+            logger.trace("-> Ignoring Tickle (not our session's server, ours=\(currentSession))")
+            return .consumed
         }
 
         let datagram = packet.datagram
@@ -130,6 +132,15 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
         // Use ASPPacketBuilder for session ID extraction (no code duplication)
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let datagram = packet.datagram
+        // CloseSess counts only for our session and only from its server
+        // session socket: the session ID is one guessable byte, so anyone
+        // else's is dropped without a reply.
+        let currentSession = await dispatcher.sessionID
+        guard currentSession != 0, reqSessionID == currentSession,
+              await dispatcher.isFromServerSessionSocket(datagram) else {
+            logger.debug("-> Ignoring CloseSession for session \(reqSessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+            return .consumed
+        }
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
         let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
@@ -159,6 +170,10 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
         } catch {
             logger.warning("CloseSession: Failed to send response: \(error)")
         }
+
+        // The server closed our session (ASP: the workstation closes it at
+        // once and tells its client).
+        await dispatcher.peerClosedSession()
 
         return .consumed
     }
