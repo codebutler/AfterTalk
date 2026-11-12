@@ -23,6 +23,10 @@ final class AARPCache {
     func update(_ address: AppleTalkAddress, mac: MacAddress) {
         entries[address] = mac
     }
+
+    func remove(_ address: AppleTalkAddress) {
+        entries[address] = nil
+    }
 }
 
 enum EtherTalkConstants {
@@ -47,6 +51,9 @@ public enum NBPConstants {
     public static let lookup: UInt8 = 0x02
     public static let lookupReply: UInt8 = 0x03
     public static let nisSocket: UInt8 = 2
+    /// NBP object, type and zone fields are at most 32 bytes; longer ones
+    /// are truncated when built (a length byte cannot exceed 255 anyway).
+    public static let maxNameLength = 32
 }
 
 public struct NBPTuple: Sendable {
@@ -88,15 +95,15 @@ public enum NBPBuilder {
         data.append(0) // enumerator
 
         // Name strings (Pascal-style: length byte followed by characters)
-        let objectBytes = Array(object.utf8)
+        let objectBytes = Array(object.utf8.prefix(NBPConstants.maxNameLength))
         data.append(UInt8(objectBytes.count))
         data.append(contentsOf: objectBytes)
 
-        let typeBytes = Array(type.utf8)
+        let typeBytes = Array(type.utf8.prefix(NBPConstants.maxNameLength))
         data.append(UInt8(typeBytes.count))
         data.append(contentsOf: typeBytes)
 
-        let zoneBytes = Array(zone.utf8)
+        let zoneBytes = Array(zone.utf8.prefix(NBPConstants.maxNameLength))
         data.append(UInt8(zoneBytes.count))
         data.append(contentsOf: zoneBytes)
 
@@ -120,15 +127,15 @@ public enum NBPBuilder {
             data.append(UInt8(index)) // enumerator
 
             // Name strings (Pascal-style: length byte followed by characters)
-            let objectBytes = Array(tuple.object.utf8)
+            let objectBytes = Array(tuple.object.utf8.prefix(NBPConstants.maxNameLength))
             data.append(UInt8(objectBytes.count))
             data.append(contentsOf: objectBytes)
 
-            let typeBytes = Array(tuple.type.utf8)
+            let typeBytes = Array(tuple.type.utf8.prefix(NBPConstants.maxNameLength))
             data.append(UInt8(typeBytes.count))
             data.append(contentsOf: typeBytes)
 
-            let zoneBytes = Array(tuple.zone.utf8)
+            let zoneBytes = Array(tuple.zone.utf8.prefix(NBPConstants.maxNameLength))
             data.append(UInt8(zoneBytes.count))
             data.append(contentsOf: zoneBytes)
         }

@@ -299,7 +299,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let network = UInt16(message.sourceProto[1]) << 8 | UInt16(message.sourceProto[2])
         let node = message.sourceProto[3]
         let address = AppleTalkAddress(network: network, node: node, socket: 0)
-        aarpCache.update(address, mac: message.sourceMac)
+        if message.function == 3 {
+            // A Probe's sender address is only tentative: never learn it
+            // (Inside AppleTalk ch. 2), and treat a mapping we hold for that
+            // address as suspect, so the next send asks again. Learning it
+            // let a station probing a node number already in use redirect
+            // that node's traffic to itself.
+            aarpCache.remove(address)
+        } else {
+            aarpCache.update(address, mac: message.sourceMac)
+        }
 
         guard let localAddress, let sourceMac else { return }
         if message.function == 1 || message.function == 3 {
