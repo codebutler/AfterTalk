@@ -126,7 +126,7 @@ public enum AFPBinaryEncoder {
     // MARK: - FourCharCode
 
     /// Encode a FourCharCode (4-byte type/creator code)
-    public static func encodeFourCharCode(_ code: FourCharCode) -> Data {
+    public static func encodeFourCharCode(_ code: Utilities.FourCharCode) -> Data {
         return code.data
     }
 

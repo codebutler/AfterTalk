@@ -10,7 +10,7 @@ import Foundation
 // MARK: - DDP Address
 
 /// AppleTalk address for XPC serialization (network, node, socket)
-@objc public class XPCDDPAddress: NSObject, NSSecureCoding {
+@objc public final class XPCDDPAddress: NSObject, NSSecureCoding, Sendable {
     public static var supportsSecureCoding: Bool { true }
 
     @objc public let network: UInt16
@@ -45,7 +45,7 @@ import Foundation
 // MARK: - DDP Bind Result
 
 /// Result from binding to a DDP socket, containing the assigned local address
-@objc public class XPCDDPBindResult: NSObject, NSSecureCoding {
+@objc public final class XPCDDPBindResult: NSObject, NSSecureCoding, Sendable {
     public static var supportsSecureCoding: Bool { true }
 
     /// Local AppleTalk network number (acquired via AARP)
@@ -85,7 +85,7 @@ import Foundation
 // MARK: - DDP Packet
 
 /// A received DDP packet for XPC serialization
-@objc public class XPCDDPPacket: NSObject, NSSecureCoding {
+@objc public final class XPCDDPPacket: NSObject, NSSecureCoding, Sendable {
     public static var supportsSecureCoding: Bool { true }
 
     /// Source AppleTalk network number

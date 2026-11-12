@@ -57,8 +57,10 @@ struct AFPDateConverterTests {
         let negativeSeconds: UInt32 = UInt32(bitPattern: Int32(-31536000))  // ~-1 year
         let date = AFPDateConverter.fromAFPTimestamp(negativeSeconds)
 
-        // Should be around 1999
-        let calendar = Calendar(identifier: .gregorian)
+        // 1999-01-01 00:00 UTC. AFP times are UTC, so read the year in UTC:
+        // in a zone west of UTC this instant is still 1998.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
         let year = calendar.component(.year, from: date)
         #expect(year == 1999)
     }

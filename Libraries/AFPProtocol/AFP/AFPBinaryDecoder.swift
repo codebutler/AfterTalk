@@ -185,11 +185,11 @@ public enum AFPBinaryDecoder {
     /// Icon info from FPGetIconInfo
     public struct IconInfo: Sendable {
         public let iconTag: UInt32
-        public let fileType: FourCharCode
+        public let fileType: Utilities.FourCharCode
         public let iconType: UInt8
         public let iconSize: UInt16
 
-        public init(iconTag: UInt32, fileType: FourCharCode, iconType: UInt8, iconSize: UInt16) {
+        public init(iconTag: UInt32, fileType: Utilities.FourCharCode, iconType: UInt8, iconSize: UInt16) {
             self.iconTag = iconTag
             self.fileType = fileType
             self.iconType = iconType
