@@ -3,7 +3,11 @@
 //
 // Protocol definitions for AFP server transports (ASP/EtherTalk and DSI/TCP)
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 
 /// An incoming AFP command from a client

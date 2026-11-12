@@ -3,7 +3,11 @@
 //
 // Error types for DSI protocol
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// DSI protocol errors
 public enum DSIError: Error, LocalizedError, Equatable {

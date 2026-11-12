@@ -4,9 +4,9 @@
 // NSSecureCoding types for DDP protocol data passed over XPC.
 // These wrap AppleTalk address and packet information for XPC serialization.
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 // MARK: - DDP Address
 
 /// AppleTalk address for XPC serialization (network, node, socket)

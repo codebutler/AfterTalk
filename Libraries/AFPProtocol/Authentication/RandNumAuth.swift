@@ -7,7 +7,11 @@
 // This module uses PasswordKeyPreparer and DESEncryptor for the actual
 // cryptographic operations - no code duplication.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 #if canImport(Security)
 import Security
@@ -74,14 +78,9 @@ enum RandNumAuth {
             #if canImport(Security)
             _ = SecRandomCopyBytes(kSecRandomDefault, 8, &bytes)
             #else
-            // Linux fallback: read from /dev/urandom
-            if let urandom = FileHandle(forReadingAtPath: "/dev/urandom") {
-                let data = urandom.readData(ofLength: 8)
-                if data.count == 8 {
-                    bytes = Array(data)
-                }
-                urandom.closeFile()
-            }
+            // Linux and WASI: the stdlib's CSPRNG (getrandom / WASI random_get)
+            var rng = SystemRandomNumberGenerator()
+            for i in bytes.indices { bytes[i] = rng.next() }
             #endif
             self.clientChallenge = Data(bytes)
         }

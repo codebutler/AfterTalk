@@ -4,7 +4,11 @@
 // AFP_AfpInfo stream structure (60-byte metadata) used by SMB for Mac metadata
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// 60-byte AFP_AfpInfo stream structure
 /// Used by macOS Finder to read/write FinderInfo metadata via SMB alternate data streams

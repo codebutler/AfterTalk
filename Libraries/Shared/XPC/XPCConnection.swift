@@ -5,9 +5,9 @@
 // Provides type-safe proxy access with automatic error handling
 // and continuation management. No third-party dependencies.
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 /// Errors from the XPC connection wrapper
 public enum XPCError: Error, LocalizedError {
     /// The XPC connection was invalidated (process crashed or was killed)

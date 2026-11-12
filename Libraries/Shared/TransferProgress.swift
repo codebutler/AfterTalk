@@ -4,7 +4,11 @@
 // Protocol and types for tracking file transfer progress.
 // Can be implemented by CLI (terminal progress bar), GUI (progress view), etc.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Progress update for file transfers
 public struct TransferProgressUpdate: Sendable {
@@ -88,7 +92,12 @@ public enum TransferPhase: Sendable {
         case .transferring: return "Transferring"
         case .metadata: return "Writing metadata"
         case .complete: return "Complete"
-        case .failed(let error): return "Failed: \(error.localizedDescription)"
+        case .failed(let error):
+            #if os(WASI) // FoundationEssentials has no localizedDescription
+            return "Failed: \(error)"
+            #else
+            return "Failed: \(error.localizedDescription)"
+            #endif
         }
     }
 }

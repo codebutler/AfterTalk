@@ -8,9 +8,9 @@
 //
 // 1 XPC connection = 1 DDP socket binding
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 /// XPC protocol for low-level DDP packet I/O operations
 /// The helper manages the EtherTalk interface and delivers raw DDP packets.
 /// The client handles ATP, ASP, NBP, and all higher-level protocols.

@@ -4,7 +4,11 @@
 // Core data types and structures for the AFP protocol
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 // MARK: - AFP Version

@@ -4,7 +4,11 @@
 // Pure functions for calculating ASP write data chunks
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Pure functions for calculating write data chunks during ASP Write flow
 public enum ASPWriteChunkCalculator {

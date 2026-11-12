@@ -3,14 +3,21 @@
 //
 // Factory for creating AFP transports based on configuration.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AFPProtocol
 import AppleTalkCore
 import Shared
 import Utilities
 import Logging
 
+#if !os(WASI)
 /// Factory for creating AFP sessions and related services
+/// (host transports: NIO DSI, raw Ethernet, UDP tunnel). A wasm embedder
+/// builds `AppleTalkTransport` over an injected `LocalAppleTalkService`.
 public struct TransportFactory {
     private static let logger = Logger(label: "com.codebutler.aftertalk.transportfactory")
 
@@ -103,6 +110,8 @@ public struct TransportFactory {
         return AFPSession(config: config, transport: transport)
     }
 }
+
+#endif // !os(WASI)
 
 /// Errors from transport factory operations
 public enum TransportFactoryError: Error, LocalizedError {

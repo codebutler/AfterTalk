@@ -15,7 +15,11 @@
 // - DSICommand.swift - Command codes
 // - DSIError.swift - Error types
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Logging
 #if os(macOS)
 import os.log
@@ -67,6 +71,7 @@ public actor DSISession: AFPTransport {
         self.frameTransport = frameTransport
     }
 
+    #if !os(WASI)
     /// Initialize with host/port (uses NIODSIFrameTransport for direct TCP)
     public init(host: String, port: UInt16 = 548) {
         self.frameTransport = NIODSIFrameTransport(host: host, port: port)
@@ -76,6 +81,7 @@ public actor DSISession: AFPTransport {
     init(unixSocketPath: String) {
         self.frameTransport = NIODSIFrameTransport(unixSocketPath: unixSocketPath)
     }
+    #endif
 
     deinit {
         tickleTask?.cancel()

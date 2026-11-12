@@ -3,7 +3,11 @@
 //
 // Path utilities for Classic Mac file handling, including AppleDouble detection
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Utilities for handling Classic Mac file paths and AppleDouble sidecar files
 public enum ClassicMacPath {
@@ -91,7 +95,7 @@ public struct ParsedClassicPath: Sendable {
         self.rawPath = path
 
         // Normalize path - strip leading/trailing slashes
-        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalized = String(path.drop(while: { $0 == "/" }).reversed().drop(while: { $0 == "/" }).reversed())
         self.components = normalized.isEmpty ? [] : normalized.split(separator: "/").map(String.init)
 
         let lastComponent = components.last ?? ""

@@ -3,9 +3,9 @@
 //
 // Model for active AFP connection details, passed over XPC
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 /// Connection details passed over XPC from helper to UI clients
 @objc public class XPCConnectionInfo: NSObject, NSSecureCoding {
     public static var supportsSecureCoding: Bool { true }

@@ -5,7 +5,11 @@
 // Implementations can provide different strategies for server discovery
 // and transport creation (e.g., direct network access vs XPC).
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import AFPProtocol
 import Shared

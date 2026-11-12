@@ -7,9 +7,9 @@
 //
 // 1 XPC connection = 1 DSI session = 1 TCP connection
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 /// XPC protocol for low-level DSI I/O operations
 /// The helper manages the TCP connection and delivers complete DSI frames
 /// (16-byte header + payload). The client handles all protocol semantics.

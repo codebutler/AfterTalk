@@ -1,3 +1,4 @@
+#if !os(WASI)
 // AppleTalkIOChannel.swift
 // AppleTalkCore
 //
@@ -430,3 +431,4 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         ]
     }
 }
+#endif // !os(WASI)

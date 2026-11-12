@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public struct AppleTalkAddress: Hashable, Sendable {
     public let network: UInt16

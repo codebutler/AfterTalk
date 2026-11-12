@@ -1,3 +1,4 @@
+#if !os(WASI)
 // AppleTalkIOAdapter.swift
 // AppleTalkCore
 //
@@ -143,3 +144,4 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, @unchecked Sendable 
         }
     }
 }
+#endif // !os(WASI)

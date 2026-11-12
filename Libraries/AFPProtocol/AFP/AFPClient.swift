@@ -5,7 +5,11 @@
 // Designed for connecting to System 7/8/9 Personal File Sharing
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 import Logging
 import AppleTalkCore
@@ -46,6 +50,7 @@ public actor AFPClient {
 
     // MARK: - Initialization
 
+    #if !os(WASI)
     public init(host: String, port: UInt16 = 548) {
         self.transport = DSITransport(host: host, port: port)
         self.transportKind = .dsi
@@ -56,6 +61,7 @@ public actor AFPClient {
         self.transport = DSITransport(unixSocketPath: unixSocketPath)
         self.transportKind = .dsi
     }
+    #endif
 
     public init(appleTalkInterface: String, serverSLS: AppleTalkAddress, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
         self.transport = AppleTalkTransport(interface: appleTalkInterface, serverSLS: serverSLS, localNode: localNode, ioFactory: ioFactory)

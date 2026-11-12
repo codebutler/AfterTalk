@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import Logging
 
@@ -532,3 +533,4 @@ private func platformClose(_ fd: Int32) -> Int32 {
     return Glibc.close(fd)
     #endif
 }
+#endif // !os(WASI)

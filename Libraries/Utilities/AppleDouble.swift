@@ -4,7 +4,11 @@
 // AppleDouble format (._filename) for resource forks and FinderInfo
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// AppleDouble file format parser and builder
 /// Used by macOS to store resource forks and extended attributes on non-HFS filesystems

@@ -6,7 +6,11 @@
 // https://github.com/fuzziqersoftware/resource_dasm
 // Copyright (c) 2023 Martin Michelsen
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Decompressor for Classic Mac compressed resources
 public enum ResourceDecompression {

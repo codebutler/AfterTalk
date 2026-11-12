@@ -1,4 +1,9 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
+import Utilities
 
 struct MacAddress: Equatable {
     let bytes: [UInt8]

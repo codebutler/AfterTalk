@@ -1,3 +1,4 @@
+#if !os(WASI)
 // RawFrameSource.swift
 // AppleTalkCore
 //
@@ -157,3 +158,4 @@ public final class RawFrameSourceDelegate: NIOAsyncSequenceProducerDelegate, Sen
         // Consumer disconnected
     }
 }
+#endif // !os(WASI)

@@ -3,7 +3,11 @@
 //
 // Types for representing discovered AppleTalk servers.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Represents a discovered AppleTalk server
 public struct DiscoveredServer: Sendable, Identifiable, Hashable {
@@ -77,7 +81,11 @@ public enum DiscoveryError: Error, LocalizedError {
         case .interfaceNotFound(let name):
             return "Network interface not found: \(name)"
         case .networkError(let error):
+            #if os(WASI) // FoundationEssentials has no localizedDescription
+            return "Network error: \(error)"
+            #else
             return "Network error: \(error.localizedDescription)"
+            #endif
         }
     }
 }

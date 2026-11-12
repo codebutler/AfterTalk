@@ -5,7 +5,11 @@
 // These functions are network-independent and fully testable
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Pure functions for validating ATP packets
 public enum ATPPacketValidator {

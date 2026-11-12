@@ -3,7 +3,11 @@
 //
 // Detects Mac type/creator codes from file content and extensions
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Detects Mac type/creator codes from file magic signatures and extensions
 public struct FileTypeDetector {
@@ -395,7 +399,14 @@ public struct FileTypeDetector {
 
         // Fall back to extension-based detection
         if let filename = filename {
-            let ext = (filename as NSString).pathExtension.lowercased()
+            // NSString.pathExtension without Foundation: the text after the
+            // last ".", unless that dot leads the name or ends it.
+            let ext: String
+            if let dot = filename.lastIndex(of: "."), dot != filename.startIndex, filename.index(after: dot) != filename.endIndex {
+                ext = filename[filename.index(after: dot)...].lowercased()
+            } else {
+                ext = ""
+            }
             if let result = extensionMap[ext] {
                 return result
             }
@@ -404,6 +415,7 @@ public struct FileTypeDetector {
         return nil
     }
 
+    #if !os(WASI)
     /// Detect type/creator from a local file path
     /// - Parameter path: Path to local file
     /// - Returns: Detected type/creator or nil if unknown
@@ -422,4 +434,5 @@ public struct FileTypeDetector {
         let data = handle.readData(ofLength: 1024)
         return detect(data: data, filename: url.lastPathComponent)
     }
+    #endif
 }
