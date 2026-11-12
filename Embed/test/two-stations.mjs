@@ -282,10 +282,11 @@ try {
     return `reply to ${reply.subarray(0, 6).toString("hex")} node ${dstNode} socket 0x${dstSocket.toString(16)}: ${object}`;
   });
 
-  // A frame wait that ended early leaves its cancelled one-second deadline
-  // timer queued until it would have fired (a no-op job), so settle past it.
+  // A wait that ended early leaves its cancelled deadline timer queued until
+  // it would have fired (a no-op job): a frame wait's one second, a
+  // WriteContinue's two-second retry. Settle past them.
   await step("S idle: at_poll schedules no near-term wake-up", async () => {
-    await pumpUntil(new Promise((r) => setTimeout(r, 1500)), "settle");
+    await pumpUntil(new Promise((r) => setTimeout(r, 2500)), "settle");
     S.turn();
     // -1 = nothing scheduled; otherwise only a long protocol timer may remain.
     assert.ok(S.wait === -1 || S.wait > 1000, `S at_poll() = ${S.wait}`);

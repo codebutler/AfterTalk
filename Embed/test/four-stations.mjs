@@ -268,7 +268,9 @@ try {
   });
 
   await step("C idle with its server and two idle sessions: at_poll is sleepable", async () => {
-    await pumpUntil(new Promise((r) => setTimeout(r, 1500)), "settle");
+    // Settle past cancelled deadline timers (a frame wait's 1 s, a
+    // WriteContinue retry's 2 s), which stay queued as no-op jobs.
+    await pumpUntil(new Promise((r) => setTimeout(r, 2500)), "settle");
     const before = C.zeroPolls;
     const polls = [];
     for (let i = 0; i < 5; i++) { C.turn(); polls.push(C.wait); await new Promise((r) => setTimeout(r, 20)); }
