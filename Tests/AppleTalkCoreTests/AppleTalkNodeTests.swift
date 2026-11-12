@@ -70,6 +70,12 @@ struct AppleTalkNodeTests {
         #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0x1234, node: 7, socket: 130), from: peer), at: local))
         // Anything from the wire claiming our node, on any network (0 is
         // "this network"; the node knows no other): echo or impersonation.
+        // No sender is node 0 (unknown) or 255 (broadcast).
+        for node: UInt8 in [0, 0xFF] {
+            #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 7, socket: 130), from: .init(network: 0, node: node, socket: 9)), at: local))
+        }
+        #expect(NBPNameMatcher.fitted(String(repeating: "é", count: 20)) == String(repeating: "é", count: 16))
+        #expect(NBPNameMatcher.fitted("Short") == "Short")
         for network: UInt16 in [0xFF00, 0, 0xFF01, 0x1234] {
             let claimsUs = AppleTalkAddress(network: network, node: 7, socket: 250)
             #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 0xFF, socket: 2), from: claimsUs), at: local))

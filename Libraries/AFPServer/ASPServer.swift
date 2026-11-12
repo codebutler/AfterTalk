@@ -191,7 +191,9 @@ public actor ASPServer: AFPServerTransport {
         // them: they are addressed to socket 2, not to us).
         if let registrar = io as? AppleTalkNameRegistering {
             do {
-                try registrar.registerNBPName(object: object, type: type, zone: zone)
+                try registrar.registerNBPName(
+                    object: NBPNameMatcher.fitted(object), type: NBPNameMatcher.fitted(type), zone: NBPNameMatcher.fitted(zone)
+                )
             } catch {
                 logger.error("NBP registration of \(object):\(type)@\(zone) failed: \(error)")
             }
@@ -893,8 +895,9 @@ actor ASPServerSessionImpl: AFPServerSession {
     /// from there. The node, not the socket: ASP fixes that workstation
     /// requests go to the SSS, not which socket they leave from (only the
     /// WSS, where server requests go, is named at OpenSess).
+    /// Node and network 0 ("unknown": short DDP headers) match.
     nonisolated func isFromWorkstation(_ datagram: AppleTalkDatagram) -> Bool {
-        datagram.sourceNode == clientAddress.node
+        (datagram.sourceNode == 0 || clientAddress.node == 0 || datagram.sourceNode == clientAddress.node)
             && (clientAddress.network == 0 || datagram.sourceNet == 0 || datagram.sourceNet == clientAddress.network)
     }
 

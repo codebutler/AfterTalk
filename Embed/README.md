@@ -175,7 +175,9 @@ listed (state 2) and every request on it fails with `-7` until
 `clientDisconnect` releases it; requests still pending on a handle when it is
 lost or released also complete with `-7`. Discovery keeps at most 64
 entities, ignores replies whose NBP id is not its lookup's, and runs at most
-600 s; NBP names are 1–32 bytes, server names 1–31.
+600 s. As in the first release, names are not refused: an NBP type or a
+server name is advertised truncated to NBP's 32 bytes (whole characters),
+and the server status block carries at most 31.
 
 The client ops are still provisional: see "Not yet" below.
 

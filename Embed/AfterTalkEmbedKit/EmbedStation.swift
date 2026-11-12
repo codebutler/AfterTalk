@@ -307,11 +307,17 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     /// NBP lookup `=:<type>@*` through the node: this station's own names,
     /// then every reply carrying this lookup's NBP id, until `timeoutMs`.
     private func discover(type: String, timeoutMs: UInt32, into output: inout RecordWriter) async throws {
-        guard !type.utf8.isEmpty, type.utf8.count <= NBPConstants.maxNameLength else {
-            throw EmbedFailure(status: .malformed, message: "the NBP type is 1 to 32 bytes")
-        }
+        // As before: a type longer than NBP's 32 bytes is truncated, and an
+        // empty one matches nothing.
+        let type = NBPNameMatcher.fitted(type)
         let timeout = Duration.milliseconds(Int64(min(timeoutMs, Self.maxDiscoveryMs)))
-        let found = try await node.lookup(type: type, timeout: timeout, limit: Self.maxDiscovered)
+        let found: [NBPTuple]
+        if type.isEmpty {
+            try await Task.sleep(for: timeout)
+            found = []
+        } else {
+            found = try await node.lookup(type: type, timeout: timeout, limit: Self.maxDiscovered)
+        }
         output.u16(UInt16(clamping: found.count))
         for tuple in found.prefix(Int(UInt16.max)) {
             output.string(tuple.object)
@@ -326,21 +332,17 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     // MARK: - Server
 
     private func startServer(_ input: inout RecordReader, into output: inout RecordWriter) async throws {
+        // Accepted as before; names are truncated downstream (NBP 32 bytes,
+        // the AFP status block 31).
         let name = try input.string()
-        guard !name.utf8.isEmpty, name.utf8.count <= 31 else {
-            throw EmbedFailure(status: .malformed, message: "the server name is 1 to 31 bytes")
-        }
         let count = Int(try input.u16())
         var volumes: [any AFPServerVolume] = []
-        var seen = Set<UInt16>()
         for _ in 0..<count {
             let volumeID = try input.u16()
             let flags = try input.u8()
-            let volumeName = try input.string()
-            guard !volumeName.utf8.isEmpty, volumeName.utf8.count <= 27, seen.insert(volumeID).inserted else {
-                throw EmbedFailure(status: .malformed, message: "volume names are 1 to 27 bytes and IDs unique")
-            }
-            volumes.append(HostVolume(name: volumeName, volumeID: volumeID, isReadOnly: flags & 0x01 != 0, host: self))
+            volumes.append(HostVolume(
+                name: try input.string(), volumeID: volumeID, isReadOnly: flags & 0x01 != 0, host: self
+            ))
         }
         try lock.withLock {
             guard case .stopped = server, !closed else {
@@ -372,11 +374,14 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // Advertise before answering, so a lookup made right after
             // serverStart finds the server (the core registers the same name
             // again as it starts listening; that is a no-op).
-            do {
-                try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
-            } catch {
-                socket.closeNow()
-                throw error
+            let advertised = NBPNameMatcher.fitted(name)
+            if !advertised.isEmpty {
+                do {
+                    try socket.registerNBPName(object: advertised, type: "AFPServer", zone: "*")
+                } catch {
+                    socket.closeNow()
+                    throw error
+                }
             }
             let task = Task { try await core.start() }
             let stillWanted: Bool = lock.withLock {

@@ -311,6 +311,11 @@ struct ConcurrentSessionTests {
         #expect(await !dispatcher.isFromServerSessionSocket(from(0xFF00, 5, 251)))
         #expect(await dispatcher.isFromServerNode(from(0, 5, 3)))
         #expect(await !dispatcher.isFromServerNode(from(0x1234, 5, 250)))
+        // Node 0: a short-header transport's unknown sender matches (the
+        // node drops source node 0 from its wire; see AppleTalkNodeTests).
+        #expect(await dispatcher.isFromServerNode(from(0, 0, 250)))
+        #expect(await dispatcher.isFromServerSessionSocket(from(0, 0, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0, 0, 251)))
     }
 
     @Test("A forged CloseSess sent to the server for a client's session is ignored")

@@ -98,15 +98,20 @@ public actor AppleTalkPacketDispatcher {
 
     /// From the server's node (any of its sockets: the SLS answers
     /// GetStatus/OpenSess/Tickle, the SSS answers commands).
+    ///
+    /// Node 0 and network 0 mean "unknown" and match: a transport that only
+    /// sees short DDP headers (LocalTalk-style) has no source node. On an
+    /// AppleTalkNode socket such datagrams never arrive from the wire.
     public func isFromServerNode(_ datagram: AppleTalkDatagram) -> Bool {
-        datagram.sourceNode == serverNode
+        (datagram.sourceNode == 0 || datagram.sourceNode == serverNode)
             && (serverNetwork == 0 || datagram.sourceNet == 0 || datagram.sourceNet == serverNetwork)
     }
 
-    /// From the server session socket of our open session.
+    /// From the server session socket of our open session (node and
+    /// network 0 match, as in `isFromServerNode`).
     public func isFromServerSessionSocket(_ datagram: AppleTalkDatagram) -> Bool {
         guard let sss = serverSessionSocket else { return false }
-        return datagram.sourceNode == sss.node && datagram.sourceSocket == sss.socket
+        return (datagram.sourceNode == 0 || datagram.sourceNode == sss.node) && datagram.sourceSocket == sss.socket
             && (sss.network == 0 || datagram.sourceNet == 0 || datagram.sourceNet == sss.network)
     }
 

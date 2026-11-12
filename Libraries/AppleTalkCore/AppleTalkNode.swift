@@ -444,8 +444,12 @@ public enum AppleTalkNodeRouting {
     /// the cable is ours. Datagrams from our own node arrive only through
     /// intranode delivery, never from the wire: one that claims to is our
     /// echo or an impersonation, and is dropped.
+    ///
+    /// Source node 0 (unknown) and 255 (broadcast) are never a sender on
+    /// EtherTalk: dropped too, so a forged datagram cannot use "unknown" to
+    /// pass the session checks above that treat 0 as a wildcard.
     public static func accepts(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
-        if datagram.sourceNode == local.node { return false }
+        if datagram.sourceNode == local.node || datagram.sourceNode == 0 || datagram.sourceNode == 0xFF { return false }
         guard datagram.destinationNode == local.node || datagram.destinationNode == 0xFF else { return false }
         return datagram.destinationNet == local.network || datagram.destinationNet == 0
     }
@@ -469,6 +473,20 @@ public enum AppleTalkNodeRouting {
 public enum NBPNameMatcher {
     public static func matches(_ pattern: String, _ value: String) -> Bool {
         pattern == "=" || pattern == "*" || pattern.lowercased() == value.lowercased()
+    }
+
+    /// The longest prefix of whole characters that fits an NBP name field
+    /// (32 bytes as UTF-8).
+    public static func fitted(_ value: String, maxBytes: Int = NBPConstants.maxNameLength) -> String {
+        var result = ""
+        var bytes = 0
+        for character in value {
+            let size = character.utf8.count
+            guard bytes + size <= maxBytes else { break }
+            result.append(character)
+            bytes += size
+        }
+        return result
     }
 }
 
