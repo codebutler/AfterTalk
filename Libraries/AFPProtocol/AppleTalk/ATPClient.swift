@@ -1,5 +1,9 @@
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 import Utilities
@@ -47,7 +51,7 @@ actor ATPClient {
             let retryInfo = attempt > 0 ? " (retry \(attempt))" : ""
             let finalInfo = isFinal ? " (final attempt)" : ""
             logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(retryInfo)\(finalInfo)")
-            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+            logger.trace("  ATP: ctrl=0x\(ctrl.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
 
             try await dispatcher.sendDDP(
                 destination: destination,
@@ -67,7 +71,7 @@ actor ATPClient {
                 return response
             }
 
-            logger.warning("ATP timeout after \(String(format: "%.1f", timeout))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts))")
+            logger.warning("ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts))")
         }
 
         throw AFPError.protocolError("ATP response timeout after \(retryPolicy.totalAttempts) attempts")
@@ -81,7 +85,7 @@ actor ATPClient {
     ) async throws -> UInt16 {
         let transactionID = tidGenerator.next()
         let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce)
-        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(ctrl.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
         logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 20))")
 
         let packet = ATPPacketBuilder.requestPacket(
@@ -103,22 +107,48 @@ actor ATPClient {
         return transactionID
     }
 
+    /// Send `payload` as a transaction response, split into packets of at
+    /// most `ATPPacketBuilder.maxUserData` bytes with ascending sequence
+    /// numbers and EOM on the last. An empty payload is one empty packet.
+    func sendResponsePackets(
+        destination: AppleTalkAddress,
+        transactionID: UInt16,
+        userBytes: UInt32,
+        payload: Data
+    ) async throws {
+        let size = ATPPacketBuilder.maxUserData
+        let count = max(1, (payload.count + size - 1) / size)
+        for sequence in 0..<count {
+            let start = payload.startIndex + sequence * size
+            let end = min(payload.endIndex, start + size)
+            try await sendResponse(
+                destination: destination,
+                transactionID: transactionID,
+                userBytes: userBytes,
+                payload: payload.subdata(in: start..<end),
+                sequenceNumber: UInt8(sequence),
+                endOfMessage: sequence == count - 1
+            )
+        }
+    }
+
     func sendResponse(
         destination: AppleTalkAddress,
         transactionID: UInt16,
         userBytes: UInt32,
         payload: Data,
+        sequenceNumber: UInt8 = 0,
         endOfMessage: Bool = true
     ) async throws {
         // Use ATPPacketBuilder for response construction (no code duplication)
         let control = ATPPacketBuilder.responseControlByte(endOfMessage: endOfMessage)
-        let header = ATPPacketBuilder.header(control: control, bitmapOrSeq: 0, transactionID: transactionID, userBytes: userBytes)
+        let header = ATPPacketBuilder.header(control: control, bitmapOrSeq: sequenceNumber, transactionID: transactionID, userBytes: userBytes)
         var packet = Data()
         packet.append(header)
         packet.append(payload)
 
         // Detailed logging for debugging WriteContinue response
-        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(control.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
         logger.debug("  ATP header: \(header.hexString())")
         logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 40))")
 
@@ -139,7 +169,7 @@ actor ATPClient {
     func sendTRel(destination: AppleTalkAddress, transactionID: UInt16) async throws {
         // Use ATPPacketBuilder for release packet construction (no code duplication)
         let packet = ATPPacketBuilder.releasePacket(transactionID: transactionID)
-        logger.trace("TX: TRel TID=0x\(String(format: "%04X", transactionID)) to \(destination.node):\(destination.socket)")
+        logger.trace("TX: TRel TID=0x\(transactionID.hex(4)) to \(destination.node):\(destination.socket)")
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,

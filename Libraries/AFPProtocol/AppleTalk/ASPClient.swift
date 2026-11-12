@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 import Utilities
@@ -48,8 +52,8 @@ public actor ASPClient {
         // Use ASPResponseParser for response parsing (no code duplication)
         let parsed = ASPResponseParser.parseOpenSessionResponse(response.userBytes)
 
-        logger.trace("openSession RESPONSE raw userBytes: 0x\(String(format: "%08X", response.userBytes))")
-        logger.trace("  Parsed: SSS=\(parsed.sss) (0x\(String(format: "%02X", parsed.sss))), sessionID=\(parsed.sessionID) (0x\(String(format: "%02X", parsed.sessionID))), error=\(parsed.error)")
+        logger.trace("openSession RESPONSE raw userBytes: 0x\(response.userBytes.hex(8))")
+        logger.trace("  Parsed: SSS=\(parsed.sss) (0x\(parsed.sss.hex(2))), sessionID=\(parsed.sessionID) (0x\(parsed.sessionID.hex(2))), error=\(parsed.error)")
 
         if !parsed.isSuccess {
             throw AFPError.protocolError("ASP OpenSess failed: \(parsed.error)")
@@ -131,12 +135,12 @@ public actor ASPClient {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: seq)
         let afpCmdCode = commandBlock.first ?? 0
-        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(String(format: "%02X", afpCmdCode))")
-        logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPPacketBuilder.FunctionCode.command.rawValue), sess=\(sessionID), seq=\(seq))")
+        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(afpCmdCode.hex(2))")
+        logger.trace("  ATP userBytes=0x\(userBytes.hex(8)) (func=\(ASPPacketBuilder.FunctionCode.command.rawValue), sess=\(sessionID), seq=\(seq))")
         logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.hexString(maxBytes: 20))")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
-        logger.debug("command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
+        logger.debug("command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -163,7 +167,7 @@ public actor ASPClient {
         logger.debug("  payload (\(inlinePayload.count) bytes): \(inlinePayload.hexString(maxBytes: 40))")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true)
-        logger.debug("inline command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
+        logger.debug("inline command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -202,7 +206,7 @@ public actor ASPClient {
             exactlyOnce: true
         )
 
-        logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
+        logger.debug("  Waiting for response on TID=0x\(transactionID.hex(4))")
 
         // Handle WriteContinue responses via stream (event-driven)
         return try await handleWriteFlow(
@@ -246,7 +250,7 @@ public actor ASPClient {
             exactlyOnce: true
         )
 
-        logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
+        logger.debug("  Waiting for response on TID=0x\(transactionID.hex(4))")
 
         return try await handleWriteFlow(
             transactionID: transactionID,
@@ -345,10 +349,15 @@ private extension ASPClient {
             group.addTask {
                 for await request in writeContinueStream {
                     // Use ASPWriteChunkCalculator for pure chunk calculation (no code duplication)
+                    // WriteContinueReply data rides in ATP response packets of
+                    // at most 578 bytes each (Inside AppleTalk 11-34), and only
+                    // as many packets as the request's bitmap asks for.
+                    let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
+                    let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
                     guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
                         dataSize: dataSize,
                         currentOffset: await state.currentOffset(),
-                        requestedBufferSize: request.bufferSize
+                        requestedBufferSize: replyLimit
                     ) else {
                         // No more data to send
                         continue
@@ -358,15 +367,13 @@ private extension ASPClient {
                     await state.advance(by: chunkResult.chunkSize)
                     let newOffset = await state.currentOffset()
 
-                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
+                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(request.transactionID.hex(4)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
 
-                    // Standard TResp with EOM for single-packet response
-                    try await self.atpClient.sendResponse(
+                    try await self.atpClient.sendResponsePackets(
                         destination: request.destination,
                         transactionID: request.transactionID,
                         userBytes: 0,
-                        payload: chunk,
-                        endOfMessage: true
+                        payload: chunk
                     )
                 }
                 // Stream ended without getting final response
@@ -378,7 +385,7 @@ private extension ASPClient {
                 guard let response = await self.dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 4.0) else {
                     return nil
                 }
-                self.logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
+                self.logger.debug("Write: Got final response resultCode=0x\(response.userBytes.hex(8))")
                 // Send TRel to release the XO transaction
                 try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
                 return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
