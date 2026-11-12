@@ -874,7 +874,7 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     // WriteContinue tracking: the response packets of each WriteContinue
     // transaction, by ATP sequence number, until all are in.
-    private struct WriteContinueResponse {
+    struct WriteContinueResponse {
         let wanted: UInt8
         var packets: [UInt8: Data] = [:]
         var endOfMessage: UInt8?
