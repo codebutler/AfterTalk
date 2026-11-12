@@ -1,12 +1,15 @@
 // EmbedStation.swift
 // AfterTalkEmbedKit
 //
-// One AppleTalk station on an embedder's LAN: a port (QueuedFrameDevice) and
-// the request/response channel the embedder drives it with.
+// One AppleTalk station on an embedder's LAN: one port, one node address,
+// and every role at once on its own DDP sockets: the node's NBP and echo
+// services (2, 4), an AFP server (its listening socket, normally 250), any
+// number of NBP lookups (NBP ids on socket 2) and any number of AFP client
+// sessions (one dynamic socket each).
 //
-// Threading: an embedder calls in from one thread, and every task runs on the
-// executor the embedder pumps (`at_poll`). The station is not locked; it is
-// `@unchecked Sendable` for that reason.
+// Threading: in the wasm module every task runs on the executor the embedder
+// pumps (`at_poll`); natively tasks run on a thread pool, so shared state is
+// behind `lock`.
 
 #if os(WASI)
 import FoundationEssentials
@@ -25,7 +28,7 @@ import Logging
 public struct EmbedHost: Sendable {
     /// A frame the station transmits onto the LAN.
     public var sendFrame: @Sendable ([UInt8]) -> Void
-    /// An event record (`EmbedOp.responseReady`).
+    /// An event record (`EmbedOp.responseReady`, `EmbedOp.sessionLost`).
     public var event: @Sendable ([UInt8]) -> Void
     /// A volume call record, answered through `EmbedStation.volumeReply`.
     public var volumeCall: @Sendable ([UInt8]) -> Void
@@ -48,35 +51,80 @@ struct EmbedFailure: Error {
 }
 
 public final class EmbedStation: VolumeCalling, @unchecked Sendable {
-    /// The link is a single queue of frames, so one role owns it at a time.
-    private enum Role {
-        case idle
-        case busy
-        case server(AFPServerCore, Task<Void, any Error>)
-        case client(AFPSession)
+    public struct Options: Sendable {
+        /// ASP tickle interval and session maintenance timeout.
+        public var sessionTiming = ASPSessionTiming.standard
+        /// Client sessions held at once (each holds one dynamic socket).
+        public var maxSessions = 32
+        public var node = AppleTalkNode.Limits()
+        public init() {}
     }
+
+    /// The most entities one discovery keeps: replies are network input, and
+    /// anyone on the LAN can send them.
+    public static let maxDiscovered = 64
+    /// The longest discovery a host may ask for.
+    public static let maxDiscoveryMs: UInt32 = 600_000
+    /// The AFP server's listening socket when it is free.
+    public static let serverSocket: UInt8 = 250
 
     private static let logger = Logger(label: "com.codebutler.aftertalk.embed")
 
     public let mac: [UInt8]
+    public let options: Options
     private let device: QueuedFrameDevice
+    public let node: AppleTalkNode
     private let host: EmbedHost
-    private var role = Role.idle
+    private let lock = EmbedLock()
 
+    private enum ServerState {
+        case stopped
+        case starting
+        case running(AFPServerCore, Task<Void, any Error>)
+    }
+
+    private var server = ServerState.stopped
+    private var sessions: [UInt32: ClientSession] = [:]
+    private var nextHandle: UInt32 = 0
     private var nextRequestID: UInt32 = 0
     private var responses: [UInt32: [UInt8]] = [:]
     private var nextCallID: UInt32 = 0
     private var calls: [UInt32: CheckedContinuation<RecordReader, any Error>] = [:]
+    private var closed = false
 
-    public init(mac: [UInt8], host: EmbedHost) {
+    public init(mac: [UInt8], host: EmbedHost, options: Options = Options()) {
         self.mac = mac
         self.host = host
-        self.device = QueuedFrameDevice { frame in host.sendFrame(Array(frame)) }
+        self.options = options
+        let device = QueuedFrameDevice { frame in host.sendFrame(Array(frame)) }
+        self.device = device
+        self.node = AppleTalkNode(device: device, mac: mac, limits: options.node)
     }
 
-    /// Close the port; anything reading from it fails.
+    /// Close the station: the server stops, every session ends (no event:
+    /// the host closed it), pending volume calls fail, the port closes.
     public func close() {
+        let (open, running, pendingCalls): ([ClientSession], ServerState, [CheckedContinuation<RecordReader, any Error>]) = lock.withLock {
+            closed = true
+            defer {
+                sessions.removeAll()
+                server = .stopped
+                calls.removeAll()
+            }
+            return (Array(sessions.values), server, Array(calls.values))
+        }
+        for session in open { session.end(failing: "the station closed") }
+        if case .running(let core, let task) = running {
+            task.cancel()
+            Task { await core.stop() }
+        }
+        for call in pendingCalls { call.resume(throwing: EmbedFailure(status: .badState, message: "the station closed")) }
+        node.close()
         device.close()
+        for session in open {
+            let transport = session.transport
+            Task { await transport?.close() }
+        }
     }
 
     // MARK: - Host entry points
@@ -91,33 +139,36 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     public func request(_ bytes: [UInt8]) -> Int32 {
         guard let record = EmbedRecord(decoding: bytes) else { return EmbedStatus.malformed.rawValue }
         guard let op = EmbedOp(rawValue: record.op) else { return EmbedStatus.unknownOp.rawValue }
-        nextRequestID = nextRequestID == UInt32(Int32.max) ? 1 : nextRequestID + 1
-        let id = nextRequestID
+        let id: UInt32 = lock.withLock {
+            nextRequestID = nextRequestID >= UInt32(Int32.max) ? 1 : nextRequestID + 1
+            return nextRequestID
+        }
         Task {
-            var status = EmbedStatus.ok.rawValue
-            var payload: [UInt8] = []
-            do {
-                payload = try await perform(op, RecordReader(record.payload))
-            } catch {
-                (status, payload) = Self.failure(error)
-                Self.logger.debug("request \(id) op \(op) failed: \(status) \(error)")
+            let (status, payload) = await run(op, RecordReader(record.payload), id: id)
+            if status != EmbedStatus.ok.rawValue {
+                Self.logger.debug("request \(id) op \(op) failed: \(status) \(String(decoding: payload, as: UTF8.self))")
             }
-            responses[id] = EmbedRecord(id: id, op: op, status: status, payload: payload).encoded()
-            host.event(EmbedRecord(id: id, op: .responseReady, status: status).encoded())
+            let isClosed: Bool = lock.withLock {
+                if !closed { responses[id] = EmbedRecord(id: id, op: op, status: status, payload: payload).encoded() }
+                return closed
+            }
+            if !isClosed { host.event(EmbedRecord(id: id, op: .responseReady, status: status).encoded()) }
         }
         return Int32(id)
     }
 
     /// The response to request `id`, once; nil until it is ready.
     public func takeResponse(_ id: UInt32) -> [UInt8]? {
-        responses.removeValue(forKey: id)
+        lock.withLock { responses.removeValue(forKey: id) }
     }
 
     /// The host's answer to a volume call. Returns 0, or a negative
     /// `EmbedStatus` when the record is unreadable or answers no call.
     public func volumeReply(_ bytes: [UInt8]) -> Int32 {
         guard let record = EmbedRecord(decoding: bytes) else { return EmbedStatus.malformed.rawValue }
-        guard let continuation = calls.removeValue(forKey: record.id) else { return EmbedStatus.badState.rawValue }
+        guard let continuation = lock.withLock({ calls.removeValue(forKey: record.id) }) else {
+            return EmbedStatus.badState.rawValue
+        }
         if record.status == 0 {
             continuation.resume(returning: RecordReader(record.payload))
         } else {
@@ -128,18 +179,47 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     }
 
     public func callVolume(_ op: EmbedOp, _ payload: [UInt8]) async throws -> RecordReader {
-        nextCallID = nextCallID == UInt32.max ? 1 : nextCallID + 1
-        let id = nextCallID
-        return try await withCheckedThrowingContinuation { continuation in
-            calls[id] = continuation
+        try await withCheckedThrowingContinuation { continuation in
+            let id: UInt32? = lock.withLock {
+                guard !closed else { return nil }
+                nextCallID = nextCallID == UInt32.max ? 1 : nextCallID + 1
+                calls[nextCallID] = continuation
+                return nextCallID
+            }
+            guard let id else {
+                continuation.resume(throwing: EmbedFailure(status: .badState, message: "the station closed"))
+                return
+            }
             host.volumeCall(EmbedRecord(id: id, op: op, payload: payload).encoded())
         }
     }
 
     // MARK: - Operations
 
-    private func perform(_ op: EmbedOp, _ input: RecordReader) async throws -> [UInt8] {
+    private func run(_ op: EmbedOp, _ input: RecordReader, id: UInt32) async -> (Int32, [UInt8]) {
         var input = input
+        do {
+            switch op {
+            case .discover, .serverStart, .serverStop, .clientConnect, .clientSessions, .clientServerInfo:
+                return (EmbedStatus.ok.rawValue, try await performStationOp(op, &input))
+            case .clientLoginGuest, .clientVolumes, .clientOpenVolume, .clientList, .clientRead, .clientWrite,
+                 .clientRename, .clientDelete, .clientOpenFork, .clientWriteFork, .clientCloseFork:
+                let handle = try input.u32()
+                let session = try clientSession(handle)
+                let rest = input
+                return await session.perform(id: id) { afp in try await Self.performClientOp(op, rest, on: afp) }
+            case .clientDisconnect:
+                try await disconnect(try input.u32())
+                return (EmbedStatus.ok.rawValue, [])
+            default:
+                throw EmbedFailure(status: .unknownOp, message: "op \(op) is not a request")
+            }
+        } catch {
+            return Self.failure(error)
+        }
+    }
+
+    private func performStationOp(_ op: EmbedOp, _ input: inout RecordReader) async throws -> [UInt8] {
         var output = RecordWriter()
         switch op {
         case .discover:
@@ -151,12 +231,30 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         case .serverStop:
             try await stopServer()
         case .clientConnect:
-            let address = AppleTalkAddress(network: try input.u16(), node: try input.u8(), socket: try input.u8())
-            try await connectClient(to: address, into: &output)
+            try await connect(to: try Self.address(&input), into: &output)
+        case .clientSessions:
+            listSessions(into: &output)
+        case .clientServerInfo:
+            let info = try await serverInfo(at: try Self.address(&input))
+            Self.write(info, into: &output)
+        default:
+            throw EmbedFailure(status: .unknownOp, message: "op \(op) is not a request")
+        }
+        return output.buffer
+    }
+
+    private static func address(_ input: inout RecordReader) throws -> AppleTalkAddress {
+        AppleTalkAddress(network: try input.u16(), node: try input.u8(), socket: try input.u8())
+    }
+
+    private static func performClientOp(_ op: EmbedOp, _ input: RecordReader, on session: AFPSession) async throws -> [UInt8] {
+        var input = input
+        var output = RecordWriter()
+        switch op {
         case .clientLoginGuest:
-            try await clientSession().loginGuest()
+            try await session.loginGuest()
         case .clientVolumes:
-            let volumes = try await clientSession().listVolumes()
+            let volumes = try await session.listVolumes()
             let count = UInt16(clamping: volumes.count)
             output.u16(count)
             for volume in volumes.prefix(Int(count)) {
@@ -164,10 +262,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 output.string(volume.name)
             }
         case .clientOpenVolume:
-            try await clientSession().openVolume(try input.string())
+            try await session.openVolume(try input.string())
         case .clientList:
             let path = try input.string()
-            let listing = try await clientSession().listDirectory(path.isEmpty ? nil : path)
+            let listing = try await session.listDirectory(path.isEmpty ? nil : path)
             let count = UInt16(clamping: listing.items.count)
             output.u16(count)
             for item in listing.items.prefix(Int(count)) {
@@ -177,89 +275,45 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 output.string(item.name)
             }
         case .clientRead:
-            output.bytes(try await clientSession().download(try input.string()).dataFork)
+            output.bytes(try await session.download(try input.string()).dataFork)
         case .clientWrite:
             let path = try input.string()
-            try await clientSession().upload(Data(input.rest()), to: path)
+            try await session.upload(Data(input.rest()), to: path)
         case .clientRename:
             let path = try input.string()
-            try await clientSession().rename(from: path, to: try input.string())
+            try await session.rename(from: path, to: try input.string())
         case .clientDelete:
-            try await clientSession().delete(try input.string())
+            try await session.delete(try input.string())
         case .clientOpenFork:
             let path = try input.string()
             let resourceFork = try input.bool()
             let mode = ForkAccessMode(rawValue: try input.u16())
-            output.u16(try await clientSession().openFork(path, resourceFork: resourceFork, accessMode: mode))
+            output.u16(try await session.openFork(path, resourceFork: resourceFork, accessMode: mode))
         case .clientWriteFork:
             let fork = try input.u16()
             let offset = Int32(bitPattern: try input.u32())
-            let end = try await clientSession().writeFork(fork, offset: offset, data: Data(input.rest()))
+            let end = try await session.writeFork(fork, offset: offset, data: Data(input.rest()))
             output.u32(UInt32(bitPattern: end))
         case .clientCloseFork:
-            try await clientSession().closeFork(try input.u16())
-        case .clientDisconnect:
-            guard case .client(let session) = role else { throw EmbedFailure(status: .badState, message: "no client session") }
-            role = .idle
-            await session.disconnect()
+            try await session.closeFork(try input.u16())
         default:
-            throw EmbedFailure(status: .unknownOp, message: "op \(op) is not a request")
+            throw EmbedFailure(status: .unknownOp, message: "op \(op) is not a client op")
         }
         return output.buffer
     }
 
-    private func claimLink(for role: Role) throws {
-        guard case .idle = self.role else {
-            throw EmbedFailure(status: .badState, message: "the link is in use by another role")
-        }
-        self.role = role
-    }
+    // MARK: - Discovery
 
-    /// The most entities one discovery keeps: replies are network input, and
-    /// anyone on the LAN can send them.
-    public static let maxDiscovered = 64
-
-    /// NBP lookup `=:<type>@*` every second until `timeoutMs`. Only replies
-    /// carrying this lookup's NBP id count, and at most `maxDiscovered`
-    /// distinct entities are kept.
+    /// NBP lookup `=:<type>@*` through the node: this station's own names,
+    /// then every reply carrying this lookup's NBP id, until `timeoutMs`.
     private func discover(type: String, timeoutMs: UInt32, into output: inout RecordWriter) async throws {
-        try claimLink(for: .busy)
-        let io = LocalAppleTalkService(device: device, mac: mac)
-        defer {
-            role = .idle
-            Task { await io.close() }
+        guard !type.utf8.isEmpty, type.utf8.count <= NBPConstants.maxNameLength else {
+            throw EmbedFailure(status: .malformed, message: "the NBP type is 1 to 32 bytes")
         }
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "embed", io: io)
-        try await io.setLocalAddress(network: address.network, node: address.node)
-        let socket: UInt8 = 0xFD
-        let lookupID = UInt8.random(in: 1...255)
-        let lookup = NBPBuilder.lookupPacket(
-            object: "=", type: type, zone: "*", id: lookupID,
-            address: AppleTalkAddress(network: address.network, node: address.node, socket: socket)
-        )
-        let end = ContinuousClock.now + .milliseconds(Int64(timeoutMs))
-        var found: [String: NBPTuple] = [:]
-        while ContinuousClock.now < end {
-            try await io.sendDDP(
-                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                sourceSocket: socket, protocolType: DDPConstants.protocolNBP, payload: lookup
-            )
-            let next = min(end, ContinuousClock.now + .seconds(1))
-            while let datagram = try await io.readDDP(until: next) {
-                // An NBP packet: function/count, then the NBP id.
-                guard datagram.protocolType == DDPConstants.protocolNBP,
-                      datagram.payload.count >= 2,
-                      datagram.payload[datagram.payload.startIndex + 1] == lookupID else { continue }
-                for tuple in NBPParser.parseLookupReply(datagram.payload) {
-                    let key = "\(tuple.object):\(tuple.type)@\(tuple.zone)"
-                    if found[key] != nil || found.count < Self.maxDiscovered {
-                        found[key] = tuple
-                    }
-                }
-            }
-        }
+        let timeout = Duration.milliseconds(Int64(min(timeoutMs, Self.maxDiscoveryMs)))
+        let found = try await node.lookup(type: type, timeout: timeout, limit: Self.maxDiscovered)
         output.u16(UInt16(clamping: found.count))
-        for tuple in found.values.sorted(by: { $0.object < $1.object }) {
+        for tuple in found.prefix(Int(UInt16.max)) {
             output.string(tuple.object)
             output.string(tuple.type)
             output.string(tuple.zone)
@@ -269,80 +323,211 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         }
     }
 
+    // MARK: - Server
+
     private func startServer(_ input: inout RecordReader, into output: inout RecordWriter) async throws {
         let name = try input.string()
+        guard !name.utf8.isEmpty, name.utf8.count <= 31 else {
+            throw EmbedFailure(status: .malformed, message: "the server name is 1 to 31 bytes")
+        }
         let count = Int(try input.u16())
         var volumes: [any AFPServerVolume] = []
+        var seen = Set<UInt16>()
         for _ in 0..<count {
             let volumeID = try input.u16()
             let flags = try input.u8()
-            volumes.append(HostVolume(
-                name: try input.string(), volumeID: volumeID, isReadOnly: flags & 0x01 != 0, host: self
-            ))
+            let volumeName = try input.string()
+            guard !volumeName.utf8.isEmpty, volumeName.utf8.count <= 27, seen.insert(volumeID).inserted else {
+                throw EmbedFailure(status: .malformed, message: "volume names are 1 to 27 bytes and IDs unique")
+            }
+            volumes.append(HostVolume(name: volumeName, volumeID: volumeID, isReadOnly: flags & 0x01 != 0, host: self))
         }
-        try claimLink(for: .busy)
+        try lock.withLock {
+            guard case .stopped = server, !closed else {
+                throw EmbedFailure(status: .badState, message: "the server is already running")
+            }
+            server = .starting
+        }
         do {
-            let io = LocalAppleTalkService(device: device, mac: mac)
-            let address = try await AppleTalkAddressAcquirer.acquire(interface: "embed", io: io)
+            let address = try await node.start()
+            // The usual SLS; any free dynamic socket if a session holds it
+            // (NBP advertises whichever it is).
+            let socket: AppleTalkSocket
+            do {
+                socket = try await node.openSocket(Self.serverSocket, capacity: 256)
+            } catch AppleTalkNodeError.socketInUse {
+                socket = try await node.openSocket(nil, capacity: 256)
+            }
             let config = AFPServerConfig(
                 serverName: name, interface: "embed", localNode: address.node, network: address.network,
                 supportedUAMs: ["No User Authent"]
             )
-            let core = try await AFPServerCore(config: config, volumes: volumes, ioFactory: { io })
+            let core: AFPServerCore
+            do {
+                core = try await AFPServerCore(config: config, volumes: volumes, ioFactory: { socket })
+            } catch {
+                socket.closeNow()
+                throw error
+            }
+            // Advertise before answering, so a lookup made right after
+            // serverStart finds the server (the core registers the same name
+            // again as it starts listening; that is a no-op).
+            do {
+                try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
+            } catch {
+                socket.closeNow()
+                throw error
+            }
             let task = Task { try await core.start() }
-            role = .server(core, task)
+            let stillWanted: Bool = lock.withLock {
+                guard !closed, case .starting = server else { return false }
+                server = .running(core, task)
+                return true
+            }
+            guard stillWanted else {
+                task.cancel()
+                await core.stop()
+                throw EmbedFailure(status: .badState, message: "the station closed")
+            }
             output.u16(address.network)
             output.u8(address.node)
         } catch {
-            role = .idle
+            lock.withLock { if case .starting = server { server = .stopped } }
             throw error
         }
     }
 
     private func stopServer() async throws {
-        guard case .server(let core, let task) = role else {
-            throw EmbedFailure(status: .badState, message: "no server running")
+        let running: (AFPServerCore, Task<Void, any Error>) = try lock.withLock {
+            guard case .running(let core, let task) = server else {
+                throw EmbedFailure(status: .badState, message: "no server running")
+            }
+            server = .stopped
+            return (core, task)
         }
-        role = .idle
-        await core.stop()
-        task.cancel()
+        await running.0.stop()
+        running.1.cancel()
     }
 
-    private func connectClient(to address: AppleTalkAddress, into output: inout RecordWriter) async throws {
-        try claimLink(for: .busy)
+    // MARK: - Client sessions
+
+    private func clientSession(_ handle: UInt32) throws -> ClientSession {
+        try lock.withLock {
+            guard let session = sessions[handle] else {
+                throw EmbedFailure(status: .noSession, message: "no session \(handle)")
+            }
+            return session
+        }
+    }
+
+    private func connect(to server: AppleTalkAddress, into output: inout RecordWriter) async throws {
+        let session: ClientSession = try lock.withLock {
+            guard !closed else { throw EmbedFailure(status: .badState, message: "the station closed") }
+            guard sessions.count < options.maxSessions else {
+                throw EmbedFailure(status: .badState, message: "too many sessions (\(options.maxSessions))")
+            }
+            repeat {
+                nextHandle = nextHandle == UInt32(Int32.max) ? 1 : nextHandle + 1
+            } while sessions[nextHandle] != nil
+            let session = ClientSession(handle: nextHandle, server: server)
+            sessions[nextHandle] = session
+            return session
+        }
         do {
-            let device = self.device, mac = self.mac
-            let transport = AppleTalkTransport(
-                interface: "embed", serverSLS: address,
-                ioFactory: { LocalAppleTalkService(device: device, mac: mac) }
-            )
+            let socket = try await node.openSocket()
+            let transport = AppleTalkTransport(serverSLS: server, socket: socket, timing: options.sessionTiming)
+            session.attach(transport: transport, socket: socket)
+            let handle = session.handle
+            await transport.onSessionLoss { [weak self] loss in self?.sessionLost(handle, loss) }
             try await transport.connect()
             let info = try AFPServerInfo(data: try await transport.getServerStatus())
-            let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "embed")), transport: transport)
-            try await session.connect()
-            role = .client(session)
-            output.string(info.serverName)
-            output.string(info.machineType)
-            output.u8(UInt8(min(info.afpVersions.count, 255)))
-            info.afpVersions.prefix(255).forEach { output.string($0) }
-            output.u8(UInt8(min(info.uamList.count, 255)))
-            info.uamList.prefix(255).forEach { output.string($0) }
+            let afp = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "embed")), transport: transport)
+            try await afp.connect()
+            guard session.open(afp, serverName: info.serverName) else {
+                throw EmbedFailure(status: .sessionLost, message: "the session ended while it opened")
+            }
+            output.u32(handle)
+            Self.write(info, into: &output)
         } catch {
-            role = .idle
+            lock.withLock { if sessions[session.handle] === session { sessions[session.handle] = nil } }
+            session.end(failing: "connect failed")
+            await session.transport?.close()
+            session.socket?.closeNow()
             throw error
         }
     }
 
-    private func clientSession() throws -> AFPSession {
-        guard case .client(let session) = role else {
-            throw EmbedFailure(status: .badState, message: "no client session")
+    /// Release a handle (also a lost one). The session is closed with the
+    /// server if it is still open; pending requests fail.
+    private func disconnect(_ handle: UInt32) async throws {
+        let session: ClientSession = try lock.withLock {
+            guard let session = sessions.removeValue(forKey: handle) else {
+                throw EmbedFailure(status: .noSession, message: "no session \(handle)")
+            }
+            return session
         }
-        return session
+        let afp = session.end(failing: "the session was disconnected")
+        if let afp { await afp.disconnect() }
+        await session.transport?.close()
+        session.socket?.closeNow()
+    }
+
+    private func sessionLost(_ handle: UInt32, _ loss: ASPSessionLoss) {
+        guard let session = lock.withLock({ closed ? nil : sessions[handle] }) else { return }
+        guard session.markLost() else { return }
+        let reason: EmbedSessionLoss = loss == .closedByServer ? .closedByServer : .timedOut
+        Self.logger.info("session \(handle) lost: \(loss)")
+        var payload = RecordWriter()
+        payload.u32(handle)
+        payload.u8(reason.rawValue)
+        host.event(EmbedRecord(op: .sessionLost, status: EmbedStatus.sessionLost.rawValue, payload: payload.buffer).encoded())
+        session.failPending(message: "the session was lost")
+        Task {
+            await session.transport?.close()
+            session.socket?.closeNow()
+        }
+    }
+
+    private func listSessions(into output: inout RecordWriter) {
+        let all = lock.withLock { sessions.values.sorted { $0.handle < $1.handle } }
+        output.u16(UInt16(clamping: all.count))
+        for session in all.prefix(Int(UInt16.max)) {
+            let snapshot = session.snapshot
+            output.u32(session.handle)
+            output.u8(snapshot.state.rawValue)
+            output.u16(session.server.network)
+            output.u8(session.server.node)
+            output.u8(session.server.socket)
+            output.string(snapshot.name)
+        }
+    }
+
+    /// FPGetSrvrInfo on a socket of its own, without a session.
+    private func serverInfo(at server: AppleTalkAddress) async throws -> AFPServerInfo {
+        let socket = try await node.openSocket()
+        let transport = AppleTalkTransport(serverSLS: server, socket: socket, timing: options.sessionTiming)
+        defer {
+            Task {
+                await transport.close()
+                socket.closeNow()
+            }
+        }
+        try await transport.connect()
+        return try AFPServerInfo(data: try await transport.getServerStatus())
+    }
+
+    private static func write(_ info: AFPServerInfo, into output: inout RecordWriter) {
+        output.string(info.serverName)
+        output.string(info.machineType)
+        output.u8(UInt8(min(info.afpVersions.count, 255)))
+        info.afpVersions.prefix(255).forEach { output.string($0) }
+        output.u8(UInt8(min(info.uamList.count, 255)))
+        info.uamList.prefix(255).forEach { output.string($0) }
     }
 
     /// Status and payload for a failed request: AFP result codes pass
     /// through; anything else is `EmbedStatus.failed` with its description.
-    private static func failure(_ error: any Error) -> (Int32, [UInt8]) {
+    static func failure(_ error: any Error) -> (Int32, [UInt8]) {
         switch error {
         case let failure as EmbedFailure:
             return (failure.status.rawValue, Array(failure.message.utf8))
@@ -352,8 +537,158 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             return (volumeError.resultCode, Array(volumeError.message.utf8))
         case is RecordError:
             return (EmbedStatus.malformed.rawValue, Array("malformed request".utf8))
+        case let nodeError as AppleTalkNodeError:
+            let status: EmbedStatus = nodeError == .invalidName ? .malformed : .badState
+            return (status.rawValue, Array(nodeError.description.utf8))
         default:
             return (EmbedStatus.failed.rawValue, Array("\(error)".utf8))
         }
     }
+}
+
+/// One client session: its socket, transport, AFP session and the requests
+/// waiting on it. Requests run one at a time in arrival order; each can be
+/// failed early (session lost or released) while its work unwinds.
+final class ClientSession: @unchecked Sendable {
+    struct Snapshot {
+        var state: EmbedSessionState
+        var name: String
+    }
+
+    let handle: UInt32
+    let server: AppleTalkAddress
+    private let lock = EmbedLock()
+    private var state = EmbedSessionState.connecting
+    private var name = ""
+    private var afp: AFPSession?
+    private(set) var transport: AppleTalkTransport?
+    private(set) var socket: AppleTalkSocket?
+    private var pending: [UInt32: PendingRequest] = [:]
+    private var tail: Task<Void, Never>?
+    private var ended: String?
+
+    init(handle: UInt32, server: AppleTalkAddress) {
+        self.handle = handle
+        self.server = server
+    }
+
+    var snapshot: Snapshot { lock.withLock { Snapshot(state: state, name: name) } }
+
+    func attach(transport: AppleTalkTransport, socket: AppleTalkSocket) {
+        lock.withLock {
+            self.transport = transport
+            self.socket = socket
+        }
+    }
+
+    /// Connected; false if the session was lost or released meanwhile.
+    func open(_ afp: AFPSession, serverName: String) -> Bool {
+        lock.withLock {
+            guard state == .connecting, ended == nil else { return false }
+            self.afp = afp
+            name = serverName
+            state = .open
+            return true
+        }
+    }
+
+    /// Lost once: true the first time.
+    func markLost() -> Bool {
+        lock.withLock {
+            guard state != .lost, ended == nil else { return false }
+            state = .lost
+            return true
+        }
+    }
+
+    func failPending(message: String) {
+        let waiting: [PendingRequest] = lock.withLock {
+            defer { pending.removeAll() }
+            return Array(pending.values)
+        }
+        for request in waiting {
+            request.resolve((EmbedStatus.sessionLost.rawValue, Array(message.utf8)))
+        }
+    }
+
+    /// Released by the host or the station: fail what waits. Returns the AFP
+    /// session if it was open (and not lost), for an orderly logout.
+    @discardableResult
+    func end(failing message: String) -> AFPSession? {
+        let (open, waiting): (AFPSession?, [PendingRequest]) = lock.withLock {
+            let wasOpen = state == .open && ended == nil
+            ended = message
+            defer { pending.removeAll() }
+            return (wasOpen ? afp : nil, Array(pending.values))
+        }
+        for request in waiting {
+            request.resolve((EmbedStatus.sessionLost.rawValue, Array(message.utf8)))
+        }
+        return open
+    }
+
+    func perform(id: UInt32, _ body: @escaping @Sendable (AFPSession) async throws -> [UInt8]) async -> (Int32, [UInt8]) {
+        await withCheckedContinuation { (continuation: CheckedContinuation<(Int32, [UInt8]), Never>) in
+            let request = PendingRequest(continuation)
+            let refusal: (Int32, String)? = lock.withLock {
+                if ended != nil { return (EmbedStatus.noSession.rawValue, "the session was released") }
+                switch state {
+                case .lost: return (EmbedStatus.sessionLost.rawValue, "the session was lost")
+                case .connecting: return (EmbedStatus.badState.rawValue, "the session is still connecting")
+                case .open: break
+                }
+                guard let afp else { return (EmbedStatus.badState.rawValue, "no session") }
+                pending[id] = request
+                let previous = tail
+                tail = Task { [weak self] in
+                    await previous?.value
+                    guard !request.isResolved else { return }
+                    let result: (Int32, [UInt8])
+                    do {
+                        result = (EmbedStatus.ok.rawValue, try await body(afp))
+                    } catch {
+                        result = EmbedStation.failure(error)
+                    }
+                    self?.lock.withLock { _ = self?.pending.removeValue(forKey: id) }
+                    request.resolve(result)
+                }
+                return nil
+            }
+            if let refusal { request.resolve((refusal.0, Array(refusal.1.utf8))) }
+        }
+    }
+}
+
+/// A request's continuation, resumed exactly once.
+final class PendingRequest: @unchecked Sendable {
+    private let lock = EmbedLock()
+    private var continuation: CheckedContinuation<(Int32, [UInt8]), Never>?
+
+    init(_ continuation: CheckedContinuation<(Int32, [UInt8]), Never>) {
+        self.continuation = continuation
+    }
+
+    var isResolved: Bool { lock.withLock { continuation == nil } }
+
+    func resolve(_ result: (Int32, [UInt8])) {
+        let waiting: CheckedContinuation<(Int32, [UInt8]), Never>? = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(returning: result)
+    }
+}
+
+/// The station's lock. WASI has no threads, so there it is a no-op.
+final class EmbedLock: @unchecked Sendable {
+    #if os(WASI)
+    func withLock<T>(_ body: () throws -> T) rethrows -> T { try body() }
+    #else
+    private let lock = NSLock()
+    func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+    #endif
 }

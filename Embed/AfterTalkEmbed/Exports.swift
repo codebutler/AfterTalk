@@ -24,7 +24,8 @@ func host_send_frame(_ ptr: UnsafeRawPointer?, _ len: Int32)
 @_extern(wasm, module: "aftertalk", name: "host_log")
 func host_log(_ level: Int32, _ ptr: UnsafeRawPointer?, _ len: Int32)
 
-/// One event record (`responseReady`).
+/// One event record: `responseReady` (op 0x80) or `sessionLost` (op 0x81).
+/// A host switches on the op.
 @_extern(wasm, module: "aftertalk", name: "host_event")
 func host_event(_ ptr: UnsafeRawPointer?, _ len: Int32)
 

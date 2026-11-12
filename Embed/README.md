@@ -10,7 +10,47 @@ one Ethernet port and a storage backend; it becomes a station on that LAN.
   AFP volume. Plain Swift, built on every platform.
 - `test/two-stations.mjs` — two instances on one simulated segment under Node
   (`node:wasi`): server, client, a Chooser-shaped lookup, hostile-LAN cases.
-- `build.sh` — build, `wasm-opt -Oz`, report sizes, run the proof.
+- `test/four-stations.mjs` — four stations, one of them a server and a client
+  of several servers at once; session loss; forged session packets.
+- `test/harness.mjs` — what both proofs share (records, volume, station, switch).
+- `build.sh` — build, `wasm-opt -Oz`, report sizes, run both proofs.
+
+## One station, every role at once
+
+A station is one AppleTalk node, as a Mac is: one MAC, one node address
+(acquired once, on first use), and DDP sockets multiplexed underneath:
+
+| Socket | Owner |
+|---|---|
+| 2 (NIS) | the node's NBP: answers lookups for the names registered on it, sends this station's lookups and collects their replies by NBP id |
+| 4 | the node's AEP echoer |
+| 250, or a free dynamic one if a session holds 250 | the AFP server's listening socket (SLS; the server also uses it as each session's SSS) |
+| one dynamic socket (128–254) per client session | that session's workstation socket (WSS) and ATP requester |
+
+One task reads the port and hands each datagram to the socket it is
+addressed to; a datagram for an unbound socket, another node or our own echo
+is dropped and counted. Each socket has a bounded queue that drops its
+oldest datagram when full (64 per session socket, 256 for the server, 512 for
+NBP/AEP), so a slow or dead consumer never grows memory or stalls the others.
+The port itself still holds the newest 512 frames.
+
+The server, any number of discoveries and up to 32 client sessions run at the
+same time, to different servers or several to one.
+
+- **Discovery lists this station's own server.** NBP checks the node's names
+  table before asking the network (Inside AppleTalk, ch. 7), so a station
+  running a server finds itself, with its own address.
+- **A session to this station's own server works.** DDP delivers a datagram
+  addressed to its own node straight to the destination socket (intranode
+  delivery) without the wire. Broadcasts are not looped back.
+- **ASP session maintenance per session:** each session tickles its server
+  every 30 s and is lost after 2 minutes without a packet from it, or at once
+  when the server sends CloseSess (a server stopping sends one to every
+  session's WSS).
+- Session requests (CloseSess, Tickle) are honoured only from the server
+  session socket learned at OpenSess, and ATP responses only from the
+  server's node; a server honours a session's commands, Tickle and CloseSess
+  only from the node that opened it.
 
 ## Building
 
@@ -57,7 +97,7 @@ and freed by the embedder with `at_free`.
 |---|---|---|
 | `host_send_frame` | `(ptr: i32, len: i32)` | Transmit one Ethernet frame (802.3 + SNAP; AppleTalk multicast is `09:00:07:ff:ff:ff`). |
 | `host_log` | `(level: i32, ptr: i32, len: i32)` | One UTF-8 log line. 0 trace, 1 debug, 2 info, 3 warning, 4 error. |
-| `host_event` | `(ptr: i32, len: i32)` | One event record: `responseReady` (op 0x80), id = the request's, status = the response's. |
+| `host_event` | `(ptr: i32, len: i32)` | One event record; switch on its op. `responseReady` (op 0x80): id = the request's, status = the response's. `sessionLost` (op 0x81): see Events. |
 | `host_volume_call` | `(ptr: i32, len: i32)` | One volume call record; answer with `at_volume_reply`. |
 
 WASI preview 1 is also imported; at run time only `clock_time_get`,
@@ -92,8 +132,10 @@ Every request, response, event, volume call and volume reply is one record:
 Little-endian integers. `str` is a u16 byte count and UTF-8. File data is raw
 bytes, never re-encoded. Failure statuses are AFP result codes (`-5000`
 access denied, `-5018` object not found, `-5031` volume locked, …) or:
-`-1` malformed, `-2` unknown op, `-3` bad state (no server, link busy, no
-session), `-4` failed (payload: a UTF-8 message), `-5` timed out.
+`-1` malformed, `-2` unknown op, `-3` bad state (server already running or
+not running, too many sessions, no free socket), `-4` failed (payload: a
+UTF-8 message), `-5` timed out, `-6` no session (unknown or released
+handle), `-7` session lost.
 
 Requests (the response has the same op):
 
@@ -102,24 +144,56 @@ Requests (the response has the same op):
 | 0x01 | discover | u32 timeout ms, str type | u16 n, n × (str object, str type, str zone, u16 net, u8 node, u8 socket) |
 | 0x10 | serverStart | str name, u16 n, n × (u16 volume ID, u8 flags (bit 0 read-only), str name) | u16 net, u8 node |
 | 0x11 | serverStop | — | — |
-| 0x20 | clientConnect | u16 net, u8 node, u8 socket | str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
-| 0x21 | clientLoginGuest | — | — |
-| 0x22 | clientVolumes | — | u16 n, n × (u8 flags (bit 0 password), str name) |
-| 0x23 | clientOpenVolume | str name | — |
-| 0x24 | clientList | str path | u16 n, n × (u8 flags (bit 0 dir), u64 data len, u64 rsrc len, str name) |
-| 0x25 | clientRead | str path | data fork bytes |
-| 0x26 | clientWrite | str path, bytes | — |
-| 0x27 | clientRename | str path, str new name | — |
-| 0x28 | clientDelete | str path | — |
-| 0x29 | clientDisconnect | — | — |
-| 0x2A | clientOpenFork | str path, u8 rsrc, u16 AFP access mode | u16 fork ref |
-| 0x2B | clientWriteFork | u16 fork ref, u32 offset, bytes | u32 end offset |
-| 0x2C | clientCloseFork | u16 fork ref | — |
+| 0x20 | clientConnect | u16 net, u8 node, u8 socket | u32 handle, str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
+| 0x21 | clientLoginGuest | u32 handle | — |
+| 0x22 | clientVolumes | u32 handle | u16 n, n × (u8 flags (bit 0 password), str name) |
+| 0x23 | clientOpenVolume | u32 handle, str name | — |
+| 0x24 | clientList | u32 handle, str path | u16 n, n × (u8 flags (bit 0 dir), u64 data len, u64 rsrc len, str name) |
+| 0x25 | clientRead | u32 handle, str path | data fork bytes |
+| 0x26 | clientWrite | u32 handle, str path, bytes | — |
+| 0x27 | clientRename | u32 handle, str path, str new name | — |
+| 0x28 | clientDelete | u32 handle, str path | — |
+| 0x29 | clientDisconnect | u32 handle | — |
+| 0x2A | clientOpenFork | u32 handle, str path, u8 rsrc, u16 AFP access mode | u16 fork ref |
+| 0x2B | clientWriteFork | u32 handle, u16 fork ref, u32 offset, bytes | u32 end offset |
+| 0x2C | clientCloseFork | u32 handle, u16 fork ref | — |
+| 0x2D | clientSessions | — | u16 n, n × (u32 handle, u8 state (0 connecting, 1 open, 2 lost), u16 net, u8 node, u8 socket, str server name) |
+| 0x2E | clientServerInfo | u16 net, u8 node, u8 socket | str name, str machine, u8 n + n str versions, u8 n + n str UAMs (FPGetSrvrInfo, no session) |
 
-The client ops are provisional. One role owns the link at a time: a station
-runs the server, or a client session, or a discovery, not two at once.
-Discovery keeps at most 64 entities and ignores replies whose NBP id is not
-its lookup's.
+`clientConnect` returns a session handle (a u32, never 0); every other client
+op starts with one. Requests on one handle run one at a time in the order
+they were made; requests on different handles run concurrently. An unknown
+or released handle fails with `-6`. When a session is lost, its handle stays
+listed (state 2) and every request on it fails with `-7` until
+`clientDisconnect` releases it; requests still pending on a handle when it is
+lost or released also complete with `-7`. Discovery keeps at most 64
+entities, ignores replies whose NBP id is not its lookup's, and runs at most
+600 s; NBP names are 1–32 bytes, server names 1–31.
+
+The client ops are still provisional: see "Not yet" below.
+
+### Events
+
+| Op | Name | Record |
+|---|---|---|
+| 0x80 | responseReady | id = the request's, status = the response's, no payload |
+| 0x81 | sessionLost | id 0, status `-7`, payload u32 handle, u8 reason (1 the server closed it: CloseSess; 2 nothing heard for the 2-minute session timeout) |
+
+A session the host closes with `clientDisconnect` (or `at_open` replacing the
+station) raises no event.
+
+### Not yet
+
+What a host browsing several servers' volumes still lacks:
+
+- Logins other than guest (user name and password UAMs) over the ABI.
+- A volume's file/directory info and ranged reads (`clientRead` reads a
+  whole data fork; there is no read-fork op with offset and length).
+- Server attention (AFP "shutting down in N minutes", server messages) is not
+  surfaced; a server going away is seen only as CloseSess or the 2-minute
+  timeout.
+- The 2-minute timeout is fixed in the module (natively it is configurable
+  and tested short).
 
 Volume calls (module → host; the reply carries the same id and op). Volume
 calls start with u16 volume ID; fork calls with the u32 fork handle the host
