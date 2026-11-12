@@ -180,6 +180,12 @@ public actor AppleTalkPacketDispatcher {
         )
     }
 
+    /// Nothing answered a transaction sent to `destination`: let the IO
+    /// verify its address mapping before the retry.
+    public func deliveryFailed(to destination: AppleTalkAddress) async {
+        await (io as? any AppleTalkDeliveryFeedback)?.deliveryFailed(to: destination)
+    }
+
     /// Wait for ATP response matching transaction ID
     public func waitForResponse(transactionID: UInt16, timeoutSeconds: Double) async -> ATPResponse? {
         if let response = earlyResponses.removeValue(forKey: transactionID) {

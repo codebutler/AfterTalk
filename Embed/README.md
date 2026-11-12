@@ -53,9 +53,15 @@ same time, to different servers or several to one.
   only from the node that opened it. Network 0 counts as the peer's network.
 - A datagram from the wire that claims this station's node, on any network,
   is dropped: the station's own datagrams reach its sockets only by
-  intranode delivery. AARP never learns from Probes (they age the entry
-  out), never maps this station's node, and replaces a peer's mapping only
-  with the answer to a request of ours.
+  intranode delivery.
+- AARP (Inside AppleTalk ch. 2): a Probe never creates, updates or displaces
+  a mapping; this station defends its own node against one. A mapping is
+  trusted for 5 minutes after it was last confirmed; a probe, a frame from a
+  different MAC claiming the address, an ATP retry or a session timeout
+  makes it suspect, and the next send verifies it with an AARP Request.
+  Only an answer to that request moves the address to another MAC; if none
+  comes, the old mapping is kept. A reply to a packet just received goes to
+  the MAC that packet came from (gleaning, ch. 3).
 - None of this is authentication: AppleTalk has none, and a station that
   forges a peer's full address and socket is indistinguishable from it.
 

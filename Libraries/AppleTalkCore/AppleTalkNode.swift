@@ -62,6 +62,12 @@ public protocol AppleTalkBoundSocketIO: AppleTalkDatagramIO {
     var boundAddress: AppleTalkAddress { get }
 }
 
+/// An IO that wants to hear when nothing answered a datagram sent to an
+/// address, so its address mapping is verified before the next send.
+public protocol AppleTalkDeliveryFeedback: Sendable {
+    func deliveryFailed(to address: AppleTalkAddress) async
+}
+
 /// A socket whose names the node's NBP process advertises.
 public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
@@ -250,6 +256,12 @@ public final class AppleTalkNode: @unchecked Sendable {
         running.forEach { $0.cancel() }
         open.forEach { $0.queue.close() }
         servicesQueue.close()
+    }
+
+    /// The mapping for `address` is suspect (a delivery failed, a session
+    /// timed out): verify it before the next send.
+    public func invalidateMapping(for address: AppleTalkAddress) async {
+        await service.invalidateMapping(for: address)
     }
 
     // MARK: - Sending
@@ -510,7 +522,7 @@ final class LookupCollector {
 /// One bound DDP socket on a node: reads return only datagrams addressed to
 /// it; sends leave from it. `close()` releases the number; later reads and
 /// sends throw `AppleTalkIOError.deviceClosed`.
-public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, @unchecked Sendable {
+public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback, @unchecked Sendable {
     public let address: AppleTalkAddress
     let queue: DatagramQueue
     private weak var node: AppleTalkNode?
@@ -562,6 +574,10 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
         let yieldNow = paceLock.withLock { pacer.count() }
         if yieldNow { await Task.yield() }
         return datagram
+    }
+
+    public func deliveryFailed(to address: AppleTalkAddress) async {
+        await node?.invalidateMapping(for: address)
     }
 
     public func registerNBPName(object: String, type: String, zone: String) throws {

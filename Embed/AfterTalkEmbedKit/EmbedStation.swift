@@ -487,7 +487,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         payload.u8(reason.rawValue)
         host.event(EmbedRecord(op: .sessionLost, status: EmbedStatus.sessionLost.rawValue, payload: payload.buffer).encoded())
         session.failPending(message: "the session was lost")
+        let node = self.node, server = session.server
         Task {
+            // Silence: the server's hardware address may be stale.
+            if loss == .timedOut { await node.invalidateMapping(for: server) }
             await session.transport?.close()
             session.socket?.closeNow()
         }

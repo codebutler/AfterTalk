@@ -13,15 +13,69 @@ struct MacAddress: Equatable {
     }
 }
 
+/// The address mapping table (AMT), with Inside AppleTalk ch. 2's aging.
+///
+/// An entry is trusted while it is fresh: confirmed (by an AARP Request or
+/// Response, or a gleaned data packet, from the same MAC) within `maxAge`,
+/// and not marked suspect. A suspect or stale entry is still used, but the
+/// next send verifies it with an AARP Request first; only an answer to that
+/// request may move the address to another MAC. Nothing a third station
+/// broadcasts can rebind a live mapping by itself.
 final class AARPCache {
-    private var entries: [AppleTalkAddress: MacAddress] = [:]
+    struct Entry {
+        var mac: MacAddress
+        var confirmed: ContinuousClock.Instant
+        var suspect = false
+        /// When a verification last went unanswered (don't retry at once).
+        var failedVerification: ContinuousClock.Instant?
+    }
+
+    /// AARP aging, method 1: an entry not confirmed for this long is
+    /// verified before it is trusted again.
+    static let maxAge: Duration = .seconds(300)
+    /// After an unanswered verification the entry is used as is for this
+    /// long before asking again.
+    static let verifyBackoff: Duration = .seconds(10)
+    /// Entries kept; past it the least recently confirmed is dropped.
+    static let capacity = 1024
+
+    private var entries: [AppleTalkAddress: Entry] = [:]
+
+    var count: Int { entries.count }
 
     func mac(for address: AppleTalkAddress) -> MacAddress? {
+        entries[address]?.mac
+    }
+
+    func entry(for address: AppleTalkAddress) -> Entry? {
         entries[address]
     }
 
+    func isTrusted(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let entry = entries[address] else { return false }
+        return !entry.suspect && now - entry.confirmed < Self.maxAge
+    }
+
+    /// Set or confirm `address` → `mac`, trusted from now.
+    func confirm(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        if entries[address] == nil, entries.count >= Self.capacity,
+           let oldest = entries.min(by: { $0.value.confirmed < $1.value.confirmed })?.key {
+            entries[oldest] = nil
+        }
+        entries[address] = Entry(mac: mac, confirmed: now)
+    }
+
     func update(_ address: AppleTalkAddress, mac: MacAddress) {
-        entries[address] = mac
+        confirm(address, mac: mac)
+    }
+
+    /// Keep the mapping but verify it before trusting it again.
+    func markSuspect(_ address: AppleTalkAddress) {
+        entries[address]?.suspect = true
+    }
+
+    func verificationFailed(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {
+        entries[address]?.failedVerification = now
     }
 
     func remove(_ address: AppleTalkAddress) {
