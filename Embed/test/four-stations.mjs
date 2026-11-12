@@ -1,0 +1,289 @@
+// Four stations on one Ethernet segment, every role at once on one station.
+//
+//   A  AFP server "Alpha" (volumes "Shared" and read-only "Locked"); later
+//      also a client of C's server.
+//   B  AFP server "Beta" (one volume).
+//   C  AFP server "Gamma" AND a client holding sessions to Alpha (two),
+//      Beta and Gamma itself, with requests in flight on several at once.
+//   D  a fake classic Mac (no module): a Chooser lookup, and forged
+//      CloseSess packets against C's session with Alpha.
+//
+//   node Embed/test/four-stations.mjs AfterTalkEmbed.wasm
+//
+// Exit code 0 when every step passed. AT_LOG=0..4 sets the module log level.
+
+import assert from "node:assert/strict";
+import {
+  OP, STATUS, utf8, text, Writer, Reader, MemoryVolume, VolumeHost, Station, stations, taps,
+  pumpUntil, step, steps, ok, say,
+} from "./harness.mjs";
+
+const big = Uint8Array.from({ length: 10_000 }, (_, i) => (i * 7) & 0xff);
+const alphaShared = new MemoryVolume(1, "Shared", { "Read Me": utf8.encode("alpha\r"), "Big File": big });
+const alphaLocked = new MemoryVolume(2, "Locked", { "Notes": utf8.encode("read-only") });
+const betaDisk = new MemoryVolume(1, "Beta Disk", { "Beta.txt": utf8.encode("beta\r") });
+const gammaDisk = new MemoryVolume(1, "Gamma Disk", { "Gamma.txt": utf8.encode("gamma\r") });
+const A = new Station("A", [0x02, 0, 0, 0, 0, 0x0a], new VolumeHost(alphaShared, alphaLocked));
+const B = new Station("B", [0x02, 0, 0, 0, 0, 0x0b], new VolumeHost(betaDisk));
+const C = new Station("C", [0x02, 0, 0, 0, 0, 0x0c], new VolumeHost(gammaDisk));
+stations.push(A, B, C);
+
+const H = (handle) => new Writer().u32(handle);
+const pstr = (s) => [s.length, ...utf8.encode(s)];
+const parseEntities = (r) => Array.from({ length: r.u16() }, () => ({ object: r.str(), type: r.str(), zone: r.str(), network: r.u16(), node: r.u8(), socket: r.u8() }));
+const req = (station, op, payload = new Uint8Array(), label = "request") => pumpUntil(station.request(op, payload), label);
+const all = (promises, label) => pumpUntil(Promise.all(promises), label);
+
+async function connect(station, server) {
+  const r = ok(await req(station, OP.clientConnect, new Writer().u16(server.network).u8(server.node).u8(server.socket).done(), "connect"), "connect");
+  return { handle: r.u32(), name: r.str() };
+}
+async function mount(station, server, volume) {
+  const session = await connect(station, server);
+  ok(await req(station, OP.clientLoginGuest, H(session.handle).done(), "login"), "login");
+  ok(await req(station, OP.clientOpenVolume, H(session.handle).str(volume).done(), "open volume"), "open volume");
+  return session.handle;
+}
+async function serverStart(station, name, volumes) {
+  const w = new Writer().str(name).u16(volumes.length);
+  for (const [id, flags, volume] of volumes) w.u16(id).u8(flags).str(volume);
+  const r = ok(await req(station, OP.serverStart, w.done(), "serverStart"), "serverStart");
+  return { network: r.u16(), node: r.u8() };
+}
+
+let failed = false;
+try {
+  const servers = {};
+  await step("A, B and C start their servers (Alpha, Beta, Gamma)", async () => {
+    servers.alpha = await serverStart(A, "Alpha", [[1, 0, "Shared"], [2, 1, "Locked"]]);
+    servers.beta = await serverStart(B, "Beta", [[1, 0, "Beta Disk"]]);
+    servers.gamma = await serverStart(C, "Gamma", [[1, 0, "Gamma Disk"]]);
+    return Object.entries(servers).map(([n, a]) => `${n} ${a.network}.${a.node}`).join(", ");
+  });
+
+  const at = {};
+  await step("C discovers Alpha, Beta and itself (Gamma) while its server runs", async () => {
+    const r = ok(await req(C, OP.discover, new Writer().u32(1500).str("AFPServer").done(), "discover"), "discover");
+    const found = parseEntities(r);
+    assert.deepEqual(found.map((e) => e.object), ["Alpha", "Beta", "Gamma"]);
+    for (const e of found) at[e.object] = e;
+    assert.equal(at.Gamma.node, servers.gamma.node, "C's own entry carries its own node");
+    return found.map((e) => `${e.object}@${e.network}.${e.node}.${e.socket}`).join(", ");
+  });
+
+  const h = {};
+  await step("C connects to Alpha and Beta concurrently (guest), opens a volume on each", async () => {
+    const [alpha, beta] = await all([mount(C, at.Alpha, "Shared"), mount(C, at.Beta, "Beta Disk")], "concurrent mounts");
+    h.alpha = alpha; h.beta = beta;
+    assert.notEqual(alpha, beta);
+    return `handles alpha=${alpha} beta=${beta}`;
+  });
+
+  // D sniffs C's session socket with Alpha from the traffic below.
+  const sniffed = new Set();
+  const sniffer = {
+    promiscuous: true, mac: Buffer.alloc(6),
+    onFrame(f) {
+      if (f.subarray(17, 22).toString("hex") !== "080007809b" || !f.subarray(6, 12).equals(C.mac) || !f.subarray(0, 6).equals(A.mac)) return;
+      const ddp = f.subarray(22);
+      if (ddp[12] === 3 && ddp[10] === at.Alpha.socket) sniffed.add(ddp[11]);
+    },
+  };
+
+  let aOnGamma;
+  await step("Interleaved: C reads/writes/lists on Alpha and Beta while A mounts Gamma and reads/writes there", async () => {
+    taps.push(sniffer);
+    aOnGamma = await mount(A, at.Gamma, "Gamma Disk");
+    const upload = Uint8Array.from({ length: 6000 }, (_, i) => (i * 3) & 0xff);
+    const inFlight = [];
+    const track = (label, promise) => { inFlight.push(label); return promise.then((r) => ({ label, r })); };
+    // Every request is issued before the pump runs: all are in flight together.
+    const results = await all([
+      track("C read Alpha Big File", C.request(OP.clientRead, H(h.alpha).str("Big File").done())),
+      track("C write Beta Up.bin", C.request(OP.clientWrite, H(h.beta).str("Up.bin").bytes(upload).done())),
+      track("C list Alpha", C.request(OP.clientList, H(h.alpha).str("").done())),
+      track("C read Beta Beta.txt", C.request(OP.clientRead, H(h.beta).str("Beta.txt").done())),
+      track("A write Gamma From A", A.request(OP.clientWrite, H(aOnGamma).str("From A").bytes(utf8.encode("hello gamma")).done())),
+      track("A read Gamma Gamma.txt", A.request(OP.clientRead, H(aOnGamma).str("Gamma.txt").done())),
+      track("C read Alpha Read Me", C.request(OP.clientRead, H(h.alpha).str("Read Me").done())),
+    ], "interleaved");
+    taps.pop();
+    for (const { label, r } of results) ok(r, label);
+    const by = Object.fromEntries(results.map(({ label, r }) => [label, new Reader(r.payload)]));
+    assert.deepEqual(Buffer.from(by["C read Alpha Big File"].rest()), Buffer.from(big));
+    assert.deepEqual(Buffer.from(by["C read Beta Beta.txt"].rest()), Buffer.from(utf8.encode("beta\r")));
+    assert.deepEqual(Buffer.from(by["A read Gamma Gamma.txt"].rest()), Buffer.from(utf8.encode("gamma\r")));
+    assert.deepEqual(Buffer.from(betaDisk.find("Up.bin").data), Buffer.from(upload));
+    assert.equal(text.decode(gammaDisk.find("From A").data), "hello gamma");
+    return `${inFlight.length} requests in flight at once on 3 sessions (2 stations)`;
+  });
+
+  await step("Two sessions from C to Alpha and one to C's own server (loopback), reads on all at once", async () => {
+    h.alpha2 = await mount(C, at.Alpha, "Shared");
+    h.self = await mount(C, at.Gamma, "Gamma Disk");
+    const [r1, r2, r3] = await all([
+      C.request(OP.clientRead, H(h.alpha).str("Big File").done()),
+      C.request(OP.clientRead, H(h.alpha2).str("Big File").done()),
+      C.request(OP.clientRead, H(h.self).str("Gamma.txt").done()),
+    ], "three reads");
+    assert.deepEqual(Buffer.from(ok(r1, "alpha 1").rest()), Buffer.from(big));
+    assert.deepEqual(Buffer.from(ok(r2, "alpha 2").rest()), Buffer.from(big));
+    assert.equal(text.decode(ok(r3, "self").rest()), "gamma\r");
+    const s = ok(await req(C, OP.clientSessions, new Uint8Array(), "sessions"), "sessions");
+    const list = Array.from({ length: s.u16() }, () => ({ handle: s.u32(), state: s.u8(), net: s.u16(), node: s.u8(), socket: s.u8(), name: s.str() }));
+    assert.deepEqual(list.map((x) => x.name), ["Alpha", "Beta", "Alpha", "Gamma"]);
+    assert.ok(list.every((x) => x.state === 1));
+    return list.map((x) => `${x.handle}:${x.name}`).join(", ");
+  });
+
+  // D, a fake classic Mac on net 0xFF00 node 1, answers AARP for itself.
+  const macD = Buffer.from([0xb2, 0, 0, 0, 0, 0x0d]);
+  const netD = 0xff00, nodeD = 1, socketD = 0xfd;
+  const snap = (dst, proto, payload) =>
+    Buffer.from([...dst, ...macD, (8 + payload.length) >> 8, (8 + payload.length) & 0xff, 0xaa, 0xaa, 0x03, ...proto, ...payload]);
+  const DDP = [0x08, 0x00, 0x07, 0x80, 0x9b], AARP = [0x00, 0x00, 0x00, 0x80, 0xf3];
+  const ddpFrame = (dstMac, dstNet, dstNode, dstSocket, type, payload) => {
+    const len = 13 + payload.length;
+    return snap(dstMac, DDP, [(len >> 8) & 3, len & 0xff, 0, 0, dstNet >> 8, dstNet & 0xff, netD >> 8, netD & 0xff, dstNode, nodeD, dstSocket, socketD, type, ...payload]);
+  };
+  const deliverTo = (mac, frame) => stations.find((s) => s.mac.equals(Buffer.from(mac))).inFrames.push(frame);
+  const fakeMac = {
+    mac: macD, replies: [],
+    onFrame(f) {
+      const proto = f.subarray(17, 22).toString("hex");
+      if (proto === "00000080f3" && ((f[28] << 8) | f[29]) === 1 && ((f[47] << 8) | f[48]) === netD && f[49] === nodeD) {
+        const resp = [0x00, 0x01, 0x80, 0x9b, 6, 4, 0x00, 0x02, ...macD, 0, netD >> 8, netD & 0xff, nodeD, ...f.subarray(30, 36), ...f.subarray(36, 40)];
+        deliverTo(f.subarray(6, 12), snap(f.subarray(6, 12), AARP, resp));
+      }
+      if (proto === "080007809b" && f.subarray(0, 6).equals(macD) && f[22 + 12] === 0x02) this.replies.push(f);
+    },
+  };
+  taps.push(fakeMac);
+
+  await step("D's Chooser lookup =:AFPServer@* gets replies from Alpha, Beta and Gamma", async () => {
+    const nbp = [0x21, 0x42, netD >> 8, netD & 0xff, nodeD, socketD, 0x00, ...pstr("="), ...pstr("AFPServer"), ...pstr("*")];
+    const frame = ddpFrame([0x09, 0x00, 0x07, 0xff, 0xff, 0xff], 0, 0xff, 0x02, 0x02, nbp);
+    for (const s of stations) s.inFrames.push(frame);
+    await pumpUntil(new Promise((resolve) => { const t = setInterval(() => fakeMac.replies.length >= 3 && (clearInterval(t), resolve()), 5); }), "chooser", 5000);
+    const names = fakeMac.replies.map((f) => {
+      const nbpReply = f.subarray(22 + 13);
+      assert.equal(nbpReply[0] >> 4, 3);
+      assert.equal(nbpReply[1], 0x42, "same NBP id");
+      assert.equal(f[22 + 10], socketD, "to the requester's socket");
+      return text.decode(nbpReply.subarray(8, 8 + nbpReply[7]));
+    }).sort();
+    assert.deepEqual(names, ["Alpha", "Beta", "Gamma"]);
+    return `unicast replies: ${names.join(", ")}`;
+  });
+
+  await step("D forges CloseSess (every session ID) to C's Alpha session socket and to Alpha: the session survives", async () => {
+    assert.equal(sniffed.size, 1, `sniffed sockets ${[...sniffed]}`);
+    const wss = [...sniffed][0];
+    for (let id = 1; id <= 255; id++) {
+      const atp = [0x40, 0x01, 0x10, id, 0x01, id, 0x00, 0x00];  // TReq, CloseSess, session id
+      C.inFrames.push(ddpFrame(C.mac, servers.gamma.network, servers.gamma.node, wss, 0x03, atp));
+      A.inFrames.push(ddpFrame(A.mac, servers.alpha.network, servers.alpha.node, at.Alpha.socket, 0x03, atp));
+    }
+    await pumpUntil(new Promise((r) => setTimeout(r, 300)), "forged");
+    assert.deepEqual(C.lost, [], "a forged CloseSess ended a session");
+    const r = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after forgery"), "read after forgery");
+    assert.equal(text.decode(r.rest()), "alpha\r");
+    return `510 forged CloseSess to socket ${wss} and to Alpha's SLS ignored; the session still reads`;
+  });
+
+  await step("C disconnects one Alpha session: Beta, the other Alpha session and C's server are unaffected", async () => {
+    ok(await req(C, OP.clientDisconnect, H(h.alpha).done(), "disconnect alpha"), "disconnect alpha");
+    const [b, a2, g] = await all([
+      C.request(OP.clientRead, H(h.beta).str("Beta.txt").done()),
+      C.request(OP.clientRead, H(h.alpha2).str("Read Me").done()),
+      A.request(OP.clientRead, H(aOnGamma).str("Gamma.txt").done()),
+    ], "after disconnect");
+    ok(b, "beta"); ok(a2, "alpha 2"); ok(g, "A on Gamma");
+    const stale = await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "stale");
+    assert.equal(stale.status, STATUS.noSession);
+    assert.deepEqual(C.lost, []);
+    return `released handle ${h.alpha} → status ${stale.status}`;
+  });
+
+  await step("B stops its server mid-request: C's Beta handle alone gets sessionLost; its pending read fails", async () => {
+    B.holdVolume = true;  // B's disk stalls: C's read waits on the server
+    const pending = C.request(OP.clientRead, H(h.beta).str("Beta.txt").done());
+    await pumpUntil(new Promise((r) => setTimeout(r, 200)), "read pending");
+    assert.ok(B.volumeCalls.length > 0, "the read never reached B's disk");
+    const [stop, read] = await all([B.request(OP.serverStop), pending], "stop mid-request");
+    B.holdVolume = false;
+    B.volumeCalls.length = 0;
+    ok(stop, "serverStop");
+    assert.equal(read.status, STATUS.sessionLost, `pending read status ${read.status}`);
+    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "settle");
+    assert.equal(C.lost.length, 1);
+    assert.equal(C.lost[0].handle, h.beta);
+    assert.equal(C.lost[0].reason, 1, "closed by server");
+    assert.equal(C.lost[0].status, STATUS.sessionLost);
+    const again = await req(C, OP.clientList, H(h.beta).str("").done(), "lost handle");
+    assert.equal(again.status, STATUS.sessionLost);
+    const fine = await all([
+      C.request(OP.clientRead, H(h.alpha2).str("Read Me").done()),
+      C.request(OP.clientRead, H(h.self).str("Gamma.txt").done()),
+      A.request(OP.clientRead, H(aOnGamma).str("Gamma.txt").done()),
+    ], "others after loss");
+    fine.forEach((r, i) => ok(r, `other session ${i}`));
+    return `event: handle ${C.lost[0].handle} reason ${C.lost[0].reason}; pending read ${read.status}; other sessions fine`;
+  });
+
+  await step("Repeated discovery while sessions are busy", async () => {
+    const results = await all([
+      C.request(OP.discover, new Writer().u32(800).str("AFPServer").done()),
+      C.request(OP.clientRead, H(h.alpha2).str("Big File").done()),
+      A.request(OP.discover, new Writer().u32(800).str("AFPServer").done()),
+    ], "discover + read");
+    const fromC = parseEntities(ok(results[0], "C discover")).map((e) => e.object);
+    assert.deepEqual(Buffer.from(ok(results[1], "read").rest()), Buffer.from(big));
+    const fromA = parseEntities(ok(results[2], "A discover")).map((e) => e.object);
+    const second = parseEntities(ok(await req(C, OP.discover, new Writer().u32(600).str("AFPServer").done(), "again"), "again")).map((e) => e.object);
+    assert.deepEqual(fromC, ["Alpha", "Gamma"]);
+    assert.deepEqual(fromA, ["Alpha", "Gamma"]);
+    assert.deepEqual(second, ["Alpha", "Gamma"]);
+    return `C: ${fromC.join(", ")}; A: ${fromA.join(", ")}; again: ${second.join(", ")}`;
+  });
+
+  await step("Stale and malformed handles return defined statuses", async () => {
+    ok(await req(C, OP.clientDisconnect, H(h.beta).done(), "release lost"), "release lost");
+    const codes = [];
+    for (const [op, payload] of [
+      [OP.clientRead, H(h.beta).str("x").done()],
+      [OP.clientList, H(0x7fffffff).str("").done()],
+      [OP.clientDisconnect, H(h.beta).done()],
+      [OP.clientLoginGuest, new Uint8Array([1, 2])],
+    ]) codes.push((await req(C, op, payload, "stale")).status);
+    assert.deepEqual(codes, [STATUS.noSession, STATUS.noSession, STATUS.noSession, STATUS.malformed]);
+    return `statuses ${codes.join(", ")}`;
+  });
+
+  await step("C idle with its server and two idle sessions: at_poll is sleepable", async () => {
+    await pumpUntil(new Promise((r) => setTimeout(r, 1500)), "settle");
+    const before = C.zeroPolls;
+    const polls = [];
+    for (let i = 0; i < 5; i++) { C.turn(); polls.push(C.wait); await new Promise((r) => setTimeout(r, 20)); }
+    assert.equal(C.zeroPolls, before, "at_poll returned 0 while idle");
+    assert.ok(polls.every((w) => w === -1 || w > 1000), `C at_poll() = ${polls}`);
+    return `C at_poll() = ${polls.join(", ")} ms`;
+  });
+
+  await step("C reopens (closing server and sessions); its old server is gone from the LAN", async () => {
+    C.reopen();
+    const r = ok(await req(A, OP.discover, new Writer().u32(800).str("AFPServer").done(), "after reopen"), "after reopen");
+    const names = parseEntities(r).map((e) => e.object);
+    assert.deepEqual(names, ["Alpha"]);
+    const lost = await req(A, OP.clientRead, H(aOnGamma).str("Gamma.txt").done(), "read from gone Gamma");
+    assert.notEqual(lost.status, 0, "a read from a closed station succeeded");
+    return `A sees ${names.join(", ")}; A's read from the vanished Gamma: status ${lost.status}`;
+  });
+
+  for (const s of stations) say(`poll: ${s.pollStats()}`);
+  say(`frames: ${stations.map((s) => `${s.name} in ${s.framesIn} out ${s.framesOut}`).join(", ")}`);
+} catch {
+  failed = true;
+}
+say(`RESULT ${steps.filter(([, s]) => s === "PASS").length}/${steps.length} steps passed${failed ? " (stopped at the first failure)" : ""}`);
+process.exit(failed ? 1 : 0);

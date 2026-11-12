@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build AfterTalkEmbed.wasm, shrink it, and run the two-station proof.
+# Build AfterTalkEmbed.wasm, shrink it, and run the two- and four-station proofs.
 #
 #   Embed/build.sh [out-dir]
 #
@@ -28,3 +28,4 @@ fi
 
 node Embed/test/sizes.mjs "$out/AfterTalkEmbed.raw.wasm" "$out/AfterTalkEmbed.wasm"
 node Embed/test/two-stations.mjs "$out/AfterTalkEmbed.wasm"
+node Embed/test/four-stations.mjs "$out/AfterTalkEmbed.wasm"
