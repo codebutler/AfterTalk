@@ -203,7 +203,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AFPSessionTests",
-            dependencies: ["AFPSession", "AFPProtocol", "AppleTalkCore"],
+            dependencies: ["AFPSession", "AFPProtocol", "AFPServer", "AppleTalkCore", "Shared"],
             path: "Tests/AFPSessionTests"
         ),
     ]

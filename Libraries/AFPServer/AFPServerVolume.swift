@@ -3,8 +3,13 @@
 //
 // Volume abstraction protocol and local filesystem implementation.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Logging
+import Utilities
 
 /// Error type for volume operations
 public struct AFPVolumeError: Error, Sendable {
@@ -13,6 +18,13 @@ public struct AFPVolumeError: Error, Sendable {
 
     public init(_ code: AFPServerResultCode, _ message: String = "") {
         self.resultCode = code.rawValue
+        self.message = message
+    }
+
+    /// An error carrying a raw AFP result code (a backend that reports codes
+    /// rather than `AFPServerResultCode` cases).
+    public init(resultCode: Int32, message: String = "") {
+        self.resultCode = resultCode
         self.message = message
     }
 
@@ -80,6 +92,7 @@ public protocol AFPServerVolume: Sendable {
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle
 }
 
+#if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
 // MARK: - Local Filesystem Volume
 
 /// Local filesystem volume implementation
@@ -317,7 +330,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
-        logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(String(format: "%04X", accessMode)) calculated readOnly=\(readOnly)")
+        logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(accessMode.hex(4)) calculated readOnly=\(readOnly)")
 
         if resourceFork {
             // Resource fork - use AppleDouble ._filename
@@ -488,3 +501,4 @@ actor LocalForkHandle: ForkHandle {
         return fileHandle!
     }
 }
+#endif // !os(WASI)

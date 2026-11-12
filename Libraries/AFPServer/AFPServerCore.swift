@@ -3,10 +3,15 @@
 //
 // Main AFP server orchestrator that coordinates transport, sessions, and volumes.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 import AFPProtocol
+import Utilities
 
 /// Main AFP server actor
 public actor AFPServerCore {
@@ -19,7 +24,13 @@ public actor AFPServerCore {
 
     private var isRunning = false
 
-    public init(config: AFPServerConfig, volumes: [AFPServerVolume]) async throws {
+    /// - Parameter ioFactory: the link the server runs on. Nil opens
+    ///   `config.interface` with the platform's raw Ethernet device (NIO).
+    public init(
+        config: AFPServerConfig,
+        volumes: [AFPServerVolume],
+        ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)? = nil
+    ) async throws {
         self.config = config
         self.volumes = volumes
 
@@ -28,7 +39,8 @@ public actor AFPServerCore {
             name: config.serverName,
             interface: config.interface,
             localNode: config.localNode,
-            network: config.network
+            network: config.network,
+            ioFactory: ioFactory
         )
 
         logger.info("AFPServer '\(config.serverName)' initialized on \(config.network).\(config.localNode)")
@@ -115,17 +127,17 @@ public actor AFPServerCore {
         let headerSize = 10
 
         // Server name (Pascal string, MacRoman)
-        let serverNameBytes = config.serverName.data(using: .macOSRoman) ?? config.serverName.data(using: .utf8) ?? Data()
+        let serverNameBytes = MacRomanCodec.encode(config.serverName) ?? config.serverName.data(using: .utf8) ?? Data()
         let serverNamePascal = Data([UInt8(min(serverNameBytes.count, 31))]) + serverNameBytes.prefix(31)
 
         // Machine type (Pascal string)
-        let machineTypeBytes = config.machineType.data(using: .macOSRoman) ?? Data()
+        let machineTypeBytes = MacRomanCodec.encode(config.machineType) ?? Data()
         let machineTypePascal = Data([UInt8(min(machineTypeBytes.count, 31))]) + machineTypeBytes.prefix(31)
 
         // AFP versions (count + Pascal strings)
         var versionsData = Data([UInt8(config.supportedVersions.count)])
         for ver in config.supportedVersions {
-            let verBytes = ver.data(using: .macOSRoman) ?? Data()
+            let verBytes = MacRomanCodec.encode(ver) ?? Data()
             versionsData.append(UInt8(min(verBytes.count, 31)))
             versionsData.append(verBytes.prefix(31))
         }
@@ -133,7 +145,7 @@ public actor AFPServerCore {
         // UAM list (count + Pascal strings)
         var uamData = Data([UInt8(config.supportedUAMs.count)])
         for uam in config.supportedUAMs {
-            let uamBytes = uam.data(using: .macOSRoman) ?? Data()
+            let uamBytes = MacRomanCodec.encode(uam) ?? Data()
             uamData.append(UInt8(min(uamBytes.count, 31)))
             uamData.append(uamBytes.prefix(31))
         }
