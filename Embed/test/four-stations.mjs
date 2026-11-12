@@ -138,7 +138,8 @@ try {
 
   // D, a fake classic Mac on net 0xFF00, answers AARP for itself. It does
   // not probe, so it takes a node number no station acquired.
-  const macD = Buffer.from([0xb2, 0, 0, 0, 0, 0x0d]);
+  // D's MAC changes when it "restarts" below; everything reads it here.
+  let macD = Buffer.from([0xb2, 0, 0, 0, 0, 0x0d]);
   const taken = new Set(Object.values(servers).map((a) => a.node));
   const netD = 0xff00, nodeD = [1, 2, 3, 4].find((n) => !taken.has(n)), socketD = 0xfd;
   const snap = (dst, proto, payload) =>
@@ -150,14 +151,17 @@ try {
   };
   const deliverTo = (mac, frame) => stations.find((s) => s.mac.equals(Buffer.from(mac))).inFrames.push(frame);
   const fakeMac = {
-    mac: macD, replies: [],
+    get mac() { return macD; }, replies: [], seen: [],
     onFrame(f) {
       const proto = f.subarray(17, 22).toString("hex");
       if (proto === "00000080f3" && ((f[28] << 8) | f[29]) === 1 && ((f[47] << 8) | f[48]) === netD && f[49] === nodeD) {
         const resp = [0x00, 0x01, 0x80, 0x9b, 6, 4, 0x00, 0x02, ...macD, 0, netD >> 8, netD & 0xff, nodeD, ...f.subarray(30, 36), ...f.subarray(36, 40)];
         deliverTo(f.subarray(6, 12), snap(f.subarray(6, 12), AARP, resp));
       }
-      if (proto === "080007809b" && f.subarray(0, 6).equals(macD) && f[22 + 12] === 0x02) this.replies.push(f);
+      if (proto === "080007809b" && f.subarray(0, 6).equals(macD)) {
+        this.seen.push(f);
+        if (f[22 + 12] === 0x02) this.replies.push(f);
+      }
     },
   };
   taps.push(fakeMac);
@@ -196,6 +200,51 @@ try {
     const r = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after forgery"), "read after forgery");
     assert.equal(text.decode(r.rest()), "alpha\r");
     return `1020 forged CloseSess (from D, and claiming C's own node on net 0 and its own net) to socket ${wss} and to Alpha's SLS ignored; the session still reads`;
+  });
+
+  // A newcomer that boots from the same disk state as a Mac already on the
+  // LAN AARP-probes that Mac's node number before settling elsewhere. Here
+  // C (in session with Alpha) is that Mac, and D the newcomer.
+  const probeFrame = (net, node) => snap([0x09, 0x00, 0x07, 0xff, 0xff, 0xff], AARP,
+    [0x00, 0x01, 0x80, 0x9b, 6, 4, 0x00, 0x03, ...macD, 0, net >> 8, net & 0xff, node, 0, 0, 0, 0, 0, 0, 0, net >> 8, net & 0xff, node]);
+  await step("D probes C's node number mid-session, then settles elsewhere: Alpha's replies and C's lookups still reach C", async () => {
+    A.holdVolume = true;  // keep a read from C in flight on Alpha
+    const read = C.request(OP.clientRead, H(h.alpha2).str("Big File").done());
+    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "read in flight");
+    fakeMac.seen.length = 0;
+    const defended = [];
+    const defense = { mac: macD, onFrame(f) {
+      if (f.subarray(17, 22).toString("hex") === "00000080f3" && ((f[28] << 8) | f[29]) === 2 && f[39] === servers.gamma.node) defended.push(f);
+    } };
+    taps.push(defense);
+    for (let i = 0; i < 10; i++) for (const s of stations) s.inFrames.push(probeFrame(servers.gamma.network, servers.gamma.node));
+    await pumpUntil(new Promise((r) => setTimeout(r, 200)), "probes");
+    taps.pop();
+    A.holdVolume = false;
+    const r = await pumpUntil(read, "read after probes");
+    assert.deepEqual(Buffer.from(ok(r, "in-flight read").rest()), Buffer.from(big));
+    const found = parseEntities(ok(await req(C, OP.discover, new Writer().u32(600).str("AFPServer").done(), "lookup after probes"), "lookup after probes")).map((e) => e.object);
+    assert.ok(found.includes("Alpha") && found.includes("Gamma"), `C's lookup found ${found}`);
+    const misdelivered = fakeMac.seen.filter((f) => f[22 + 8] === servers.gamma.node);
+    assert.equal(misdelivered.length, 0, `${misdelivered.length} datagrams for C went to D's MAC`);
+    assert.ok(defended.length > 0, "C did not defend its address");
+    return `10 probes for ${servers.gamma.network}.${servers.gamma.node} from D: C defended (${defended.length} responses), its in-flight 10 KB read and its lookup (${found.join(", ")}) completed, 0 datagrams for C at D's MAC`;
+  });
+
+  await step("D restarts with a new MAC on the same node: Alpha follows the change", async () => {
+    const lookupFrom = (id) => ddpFrame([0x09, 0x00, 0x07, 0xff, 0xff, 0xff], 0, 0xff, 0x02, 0x02,
+      [0x21, id, netD >> 8, netD & 0xff, nodeD, socketD, 0x00, ...pstr("Alpha"), ...pstr("AFPServer"), ...pstr("*")]);
+    fakeMac.replies.length = 0;
+    A.inFrames.push(lookupFrom(0x51));
+    await pumpUntil(new Promise((resolve) => { const t = setInterval(() => fakeMac.replies.length && (clearInterval(t), resolve()), 5); }), "lookup 1", 5000);
+    const oldMac = Buffer.from(macD);
+    macD = Buffer.from([0xb2, 0, 0, 0, 0, 0x2d]);  // new hardware, same node
+    for (let i = 0; i < 10; i++) A.inFrames.push(probeFrame(netD, nodeD));
+    fakeMac.replies.length = 0;
+    A.inFrames.push(lookupFrom(0x52));
+    await pumpUntil(new Promise((resolve) => { const t = setInterval(() => fakeMac.replies.length && (clearInterval(t), resolve()), 5); }), "lookup 2", 5000);
+    assert.ok(fakeMac.replies[0].subarray(0, 6).equals(macD), "reply went to the old MAC");
+    return `Alpha's LkUp-Reply went to ${oldMac.toString("hex")}, then after the restart to ${macD.toString("hex")}`;
   });
 
   await step("C disconnects one Alpha session: Beta, the other Alpha session and C's server are unaffected", async () => {
