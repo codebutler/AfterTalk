@@ -11,6 +11,9 @@ import Utilities
 public struct ATPResponse: Sendable {
     public let userBytes: UInt32
     public let payload: Data
+    /// The hardware address the response's (first) packet came from, when
+    /// the link has one.
+    public var linkSource: [UInt8]? = nil
 }
 
 actor ATPClient {

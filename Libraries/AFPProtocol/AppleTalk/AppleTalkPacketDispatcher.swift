@@ -119,6 +119,17 @@ public actor AppleTalkPacketDispatcher {
         sessionID = id
     }
 
+    /// The server's hardware address, bound at OpenSess (`.some(nil)`:
+    /// intranode, or a link without hardware addresses; `nil`: unbound).
+    public private(set) var serverLink: [UInt8]?? = nil
+    /// Datagrams dropped for claiming the server's node from another
+    /// hardware address.
+    public private(set) var foreignServerLinkDrops = 0
+
+    public func bindServerLink(_ link: [UInt8]?) {
+        serverLink = .some(link)
+    }
+
     public func onPeerClose(_ handler: @escaping @Sendable () -> Void) {
         peerCloseHandler = handler
     }
@@ -285,6 +296,16 @@ public actor AppleTalkPacketDispatcher {
             return
         }
 
+        // Once the session is bound to the server's hardware address, a
+        // datagram claiming the server's node from any other hardware
+        // address is dropped: it neither answers a request nor keeps the
+        // session alive.
+        if case .some(let bound) = serverLink, isFromServerNode(datagram), datagram.linkSource != bound {
+            foreignServerLinkDrops += 1
+            logger.warning("Dropped a datagram claiming the server's node from another hardware address")
+            return
+        }
+
         // Only the server's own datagrams keep the session alive; a third
         // station cannot extend it.
         if isFromServerNode(datagram) {
@@ -344,7 +365,7 @@ public actor AppleTalkPacketDispatcher {
                 if let continuation = responseWaiters.removeValue(forKey: tid) {
                     cancelTimeout(for: tid)
                     logger.trace("  -> Single-packet response, delivering")
-                    let response = ATPResponse(userBytes: header.userBytes, payload: header.payload)
+                    let response = ATPResponse(userBytes: header.userBytes, payload: header.payload, linkSource: datagram.linkSource)
                     continuation.resume(returning: response)
                     return
                 } else {
@@ -353,7 +374,7 @@ public actor AppleTalkPacketDispatcher {
                     if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
                         earlyResponses.removeAll()
                     }
-                    earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload)
+                    earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload, linkSource: datagram.linkSource)
                     return
                 }
             }
@@ -373,7 +394,7 @@ public actor AppleTalkPacketDispatcher {
 
                 if let continuation = responseWaiters.removeValue(forKey: tid) {
                     cancelTimeout(for: tid)
-                    let response = ATPResponse(userBytes: userBytes, payload: assembledPayload)
+                    let response = ATPResponse(userBytes: userBytes, payload: assembledPayload, linkSource: datagram.linkSource)
                     continuation.resume(returning: response)
                     return
                 } else {
@@ -381,7 +402,7 @@ public actor AppleTalkPacketDispatcher {
                     if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
                         earlyResponses.removeAll()
                     }
-                    earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload)
+                    earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload, linkSource: datagram.linkSource)
                     return
                 }
             } else {

@@ -341,6 +341,23 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         aarpCache.markSuspect(key)
     }
 
+    /// Verify `address`'s mapping now: an AARP Request is sent and its
+    /// answer awaited (the entry is suspect meanwhile, so only an answer
+    /// counts). Returns the hardware address the table then holds: the
+    /// answer's, or, if nobody answered within `wait`, the entry as it was
+    /// (nil if there is none). Used to check who opens a session.
+    public func verifyMapping(for address: AppleTalkAddress, wait: Duration = .seconds(1)) async -> [UInt8]? {
+        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        guard let device, let sourceMac else { return aarpCache.mac(for: key)?.bytes }
+        aarpCache.markSuspect(key)
+        beginResolution(key)
+        defer { endResolution(key) }
+        try? sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+        if let mac = try? await awaitAARP(for: key, until: .now + wait) { return mac.bytes }
+        aarpCache.verificationFailed(key)
+        return aarpCache.mac(for: key)?.bytes
+    }
+
     private func beginResolution(_ key: AppleTalkAddress) {
         outstandingResolutions[key, default: 0] += 1
     }

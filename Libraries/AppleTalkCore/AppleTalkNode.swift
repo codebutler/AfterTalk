@@ -78,6 +78,12 @@ public protocol AppleTalkDirectReplying: Sendable {
     ) async throws
 }
 
+/// An IO that can check, through AARP, which hardware address a protocol
+/// address answers from.
+public protocol AppleTalkLinkVerifying: Sendable {
+    func verifiedHardwareAddress(for address: AppleTalkAddress) async -> [UInt8]?
+}
+
 /// A socket whose names the node's NBP process advertises.
 public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
@@ -550,7 +556,7 @@ final class LookupCollector {
 /// it; sends leave from it. `close()` releases the number; later reads and
 /// sends throw `AppleTalkIOError.deviceClosed`.
 public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback,
-    AppleTalkDirectReplying, @unchecked Sendable {
+    AppleTalkDirectReplying, AppleTalkLinkVerifying, @unchecked Sendable {
     public let address: AppleTalkAddress
     let queue: DatagramQueue
     private weak var node: AppleTalkNode?
@@ -620,6 +626,10 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
 
     public func deliveryFailed(to address: AppleTalkAddress) async {
         await node?.invalidateMapping(for: address)
+    }
+
+    public func verifiedHardwareAddress(for address: AppleTalkAddress) async -> [UInt8]? {
+        await node?.service.verifyMapping(for: address)
     }
 
     public func registerNBPName(object: String, type: String, zone: String) throws {

@@ -131,6 +131,51 @@ struct NullDatagramIO: AppleTalkDatagramIO {
     func readDDP() async throws -> AppleTalkDatagram? { nil }
 }
 
+/// Thread-safe "last value" box for frames a tap saw.
+final class FrameLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: [UInt8]?
+    var last: [UInt8]? { lock.withLock { value } }
+    func set(_ bytes: [UInt8]) { lock.withLock { value = bytes } }
+}
+
+/// An EtherTalk frame (802.3 + SNAP + long DDP header) as any station may
+/// forge it: any source MAC, any DDP source address.
+func forgedFrame(
+    src: [UInt8], dst: [UInt8], from: (UInt16, UInt8, UInt8), to: (UInt16, UInt8, UInt8), type: UInt8, payload: [UInt8]
+) -> Data {
+    let length = 13 + payload.count
+    let ddp: [UInt8] = [UInt8(length >> 8), UInt8(length & 0xFF), 0, 0,
+                        UInt8(to.0 >> 8), UInt8(to.0 & 0xFF), UInt8(from.0 >> 8), UInt8(from.0 & 0xFF),
+                        to.1, from.1, to.2, from.2, type] + payload
+    let llc: [UInt8] = [0xAA, 0xAA, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9B]
+    let size = llc.count + ddp.count
+    return Data(dst + src + [UInt8(size >> 8), UInt8(size & 0xFF)] + llc + ddp)
+}
+
+/// An IO whose reads return the datagrams a test delivers.
+final class ScriptedDatagramIO: AppleTalkDatagramIO, @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [AppleTalkDatagram] = []
+    private(set) var sent: [(AppleTalkAddress, Data)] = []
+    func deliver(_ datagram: AppleTalkDatagram) { lock.withLock { queue.append(datagram) } }
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func close() async {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+        lock.withLock { sent.append((destination, payload)) }
+    }
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
+        for payload in payloads { try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload) }
+    }
+    func readDDP() async throws -> AppleTalkDatagram? {
+        while true {
+            if let next: AppleTalkDatagram = lock.withLock({ queue.isEmpty ? nil : queue.removeFirst() }) { return next }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
+
 /// Runs `body` with a named deadline, so a hang names the step that parked
 /// (and what the nodes looked like) instead of tripping the suite's limit.
 struct StepDeadlineExceeded: Error, CustomStringConvertible {
@@ -368,6 +413,83 @@ struct ConcurrentSessionTests {
         #expect(dsReply.losses.count == 1, "the GetStatus reply goes to the MAC the request came from")
         await client.close()
         await alpha.stop()
+    }
+
+    @Test("Session traffic is bound to the workstation's hardware address: forged commands, replays and OpenSess from another MAC get nothing")
+    func sessionsAreBoundToTheirHardwareAddress() async throws {
+        let lan = ClosureSwitch()
+        let big = self.big
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let c = try #require(cNode.address)
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        // C's last ASP command as it went on the wire (its ATP part).
+        let sniffed = FrameLog()
+        lan.tap { frame in
+            let bytes = [UInt8](frame)
+            if bytes.count > 43, Array(bytes[6..<12]) == macC, bytes[34] == 3, bytes[35] & 0xC0 == 0x40, bytes[39] == 2 {
+                sniffed.set(Array(bytes[35...]))
+            }
+        }
+        let atpAtD = LossProbe()
+        lan.add(mac: macD) { frame in
+            let bytes = [UInt8](frame)
+            if bytes.count > 34, bytes[34] == 3 { atpAtD.record(.timedOut) }
+        }
+        #expect(try await client.session.download("A").dataFork == big)
+        let command = try #require(sniffed.last)
+        let sessionID = command[5]
+        let fromC = (c.network, c.node, client.socket.number)
+        let toSSS = (alpha.address.network, alpha.address.node, alpha.address.socket)
+
+        // 1. A forged command naming C's session, from D's MAC.
+        let forgedCommand: [UInt8] = [0x60, 0xFF, 0x77, 0x01, 2, sessionID, 0x7F, 0x00, 0x10]
+        lan.forward(forgedFrame(src: macD, dst: alphaMac, from: fromC, to: toSSS, type: 3, payload: forgedCommand), from: macD)
+        // 2. A replay of C's own last command (same TID: an XO retransmission).
+        lan.forward(forgedFrame(src: macD, dst: alphaMac, from: fromC, to: toSSS, type: 3, payload: command), from: macD)
+        // 3. A forged tickle for C's session.
+        lan.forward(forgedFrame(src: macD, dst: alphaMac, from: fromC, to: toSSS, type: 3,
+                                payload: [0x40, 0x01, 0x22, 0x22, 5, sessionID, 0, 0]), from: macD)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(atpAtD.losses.isEmpty, "D got \(atpAtD.losses.count) ATP datagram(s)")
+
+        // 4. A forged OpenSess claiming C's address from D's MAC: C answers
+        // the server's AARP Request from its own MAC, so it is refused.
+        lan.forward(forgedFrame(src: macD, dst: alphaMac, from: (c.network, c.node, 0x80), to: toSSS, type: 3,
+                                payload: [0x60, 0x01, 0x33, 0x33, 4, 0x80, 0x01, 0x00]), from: macD)
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(atpAtD.losses.isEmpty, "D got \(atpAtD.losses.count) ATP datagram(s) after its OpenSess")
+        #expect(await alpha.core.sessions().count == 1)
+
+        // C's session is unaffected.
+        #expect(try await client.session.download("A").dataFork == big)
+        #expect(client.probe.losses.isEmpty)
+        await client.close()
+        await alpha.stop()
+    }
+
+    @Test("The client drops responses claiming its server's node from another hardware address")
+    func clientBindsServerHardwareAddress() async throws {
+        let io = ScriptedDatagramIO()
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130)
+        await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        await dispatcher.bindServerLink([2, 0, 0, 0, 0, 5])
+        await dispatcher.start()
+        defer { Task { await dispatcher.stop() } }
+        func response(tid: UInt16, link: [UInt8]) -> AppleTalkDatagram {
+            AppleTalkDatagram(sourceNet: 0xFF00, sourceNode: 5, sourceSocket: 250, destinationNet: 0xFF00, destinationNode: 9,
+                              destinationSocket: 130, protocolType: 3,
+                              payload: Data([0x90, 0, UInt8(tid >> 8), UInt8(tid & 0xFF), 0, 0, 0, 0, 0xAB]), linkSource: link)
+        }
+        io.deliver(response(tid: 7, link: [0xB2, 0, 0, 0, 0, 0xDD]))
+        #expect(await dispatcher.waitForResponse(transactionID: 7, timeoutSeconds: 0.3) == nil)
+        #expect(await dispatcher.foreignServerLinkDrops == 1)
+        io.deliver(response(tid: 8, link: [2, 0, 0, 0, 0, 5]))
+        #expect(await dispatcher.waitForResponse(transactionID: 8, timeoutSeconds: 1)?.payload == Data([0xAB]))
     }
 
     @Test("A forged CloseSess sent to the server for a client's session is ignored")
