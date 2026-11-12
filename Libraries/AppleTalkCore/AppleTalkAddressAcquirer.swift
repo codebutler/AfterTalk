@@ -1,12 +1,25 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public enum AppleTalkAddressAcquirer {
     public static func acquire(interface: String, io: AppleTalkDatagramIO) async throws -> AppleTalkAddress {
         guard let frameIO = io as? AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)
         }
-        let spec = AppleTalkInterfaceSpec.parse(interface)
-        let sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+        let sourceMac: MacAddress
+        if let provider = io as? AppleTalkHardwareAddressProviding {
+            sourceMac = try MacAddress(bytes: await provider.hardwareAddress())
+        } else {
+            #if os(WASI)
+            throw AppleTalkIOError.hardwareAddressUnavailable
+            #else
+            let spec = AppleTalkInterfaceSpec.parse(interface)
+            sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+            #endif
+        }
         let network: UInt16 = 0xFF00
         for _ in 0..<10 {
             let node = randomNodeID()
@@ -29,7 +42,7 @@ public enum AppleTalkAddressAcquirer {
                 return AppleTalkAddress(network: network, node: node, socket: 0)
             }
         }
-        throw NSError(domain: "AppleTalkCore", code: 10, userInfo: [NSLocalizedDescriptionKey: "Unable to acquire AppleTalk node ID via AARP."])
+        throw AppleTalkIOError.addressAcquisitionFailed
     }
 
     private static func waitForAARPConflict(
@@ -38,9 +51,9 @@ public enum AppleTalkAddressAcquirer {
         protocolAddress: [UInt8],
         timeoutSeconds: Double
     ) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
-            if let frame = try await frameIO.readFrame() {
+        let deadline = ContinuousClock.now + .milliseconds(Int(timeoutSeconds * 1000))
+        while ContinuousClock.now < deadline {
+            if let frame = try await frameIO.readFrame(until: deadline) {
                 if let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {
                     if message.sourceMac == localMac {
@@ -51,7 +64,8 @@ public enum AppleTalkAddressAcquirer {
                     }
                 }
             }
-            // No sleep needed - BPF 1ms timeout provides natural pacing
+            // No sleep: a BPF read times out after 1 ms, and a queued
+            // device parks until a frame or the deadline.
         }
         return false
     }
