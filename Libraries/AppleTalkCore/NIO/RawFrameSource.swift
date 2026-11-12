@@ -1,3 +1,4 @@
+#if !os(WASI)
 // RawFrameSource.swift
 // AppleTalkCore
 //
@@ -8,6 +9,7 @@ import Foundation
 import Dispatch
 import NIOCore
 import Logging
+import Utilities
 
 /// A raw Ethernet frame source using kqueue via DispatchSource for true event-driven I/O.
 /// This eliminates actor hops - frames flow directly from the device to consumers.
@@ -116,10 +118,10 @@ public final class RawFrameSource: @unchecked Sendable {
                 frameCount += 1
                 // Log raw frame info: dest MAC, src MAC, ethertype/length
                 if frame.count >= 14 {
-                    let destMac = frame[0..<6].map { String(format: "%02X", $0) }.joined(separator: ":")
-                    let srcMac = frame[6..<12].map { String(format: "%02X", $0) }.joined(separator: ":")
+                    let destMac = frame[0..<6].hex(separator: ":")
+                    let srcMac = frame[6..<12].hex(separator: ":")
                     let typeLen = UInt16(frame[12]) << 8 | UInt16(frame[13])
-                    logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(String(format: "%04X", typeLen))")
+                    logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(typeLen.hex(4))")
                 }
                 if let source = frameSource {
                     _ = source.yield(frame)
@@ -156,3 +158,4 @@ public final class RawFrameSourceDelegate: NIOAsyncSequenceProducerDelegate, Sen
         // Consumer disconnected
     }
 }
+#endif // !os(WASI)

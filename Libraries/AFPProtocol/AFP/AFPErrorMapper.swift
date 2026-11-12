@@ -4,7 +4,12 @@
 // Pure error mapping functions for AFP protocol
 // Maps AFP error codes to descriptions and POSIX errno values
 
+#if os(WASI)
+import FoundationEssentials
+import WASILibc  // errno constants
+#else
 import Foundation
+#endif
 
 /// AFP error mapping utilities
 public enum AFPErrorMapper {
@@ -217,7 +222,11 @@ public enum AFPErrorMapper {
             return EMFILE
 
         case -5027:  // Server going down
+            #if os(WASI)
+            return ECONNABORTED  // WASI has no ESHUTDOWN
+            #else
             return ESHUTDOWN
+            #endif
 
         case -5028:  // Cannot delete
             return EPERM
@@ -234,6 +243,8 @@ public enum AFPErrorMapper {
         case -5063:  // Extended attribute not found
             #if os(macOS)
             return 93  // ENOATTR on macOS
+            #elseif os(WASI)
+            return ENOENT  // WASI has no ENODATA/ENOATTR
             #else
             return ENODATA
             #endif

@@ -3,7 +3,11 @@
 //
 // Constants used across the AFP protocol implementation
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// AFP Protocol Constants
 public enum AFPConstants {

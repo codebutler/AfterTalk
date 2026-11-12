@@ -1,3 +1,4 @@
+#if !os(WASI)
 // NIODSIFrameTransport.swift
 // AFPProtocol
 //
@@ -215,3 +216,4 @@ private final class NIODSIFrameHandler: ChannelInboundHandler, @unchecked Sendab
         context.close(promise: nil)
     }
 }
+#endif // !os(WASI)

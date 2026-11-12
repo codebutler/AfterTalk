@@ -6,9 +6,9 @@
 // This is the updated monitor protocol that replaces the discovery
 // methods (discovery is now done via DDP protocol).
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 /// XPC protocol for monitoring helper operations
 @objc public protocol AfterTalkNewMonitorProtocol {
     /// Subscribe to receive log messages from the helper

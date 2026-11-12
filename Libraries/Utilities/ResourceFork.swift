@@ -4,7 +4,11 @@
 // Parser for Classic Mac resource fork format
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Parser for Classic Mac resource fork format
 ///
@@ -104,7 +108,7 @@ public enum ResourceFork {
                         let nameLength = Int(data[nameStart])
                         if nameStart + 1 + nameLength <= data.count {
                             let nameData = data.subdata(in: (nameStart + 1)..<(nameStart + 1 + nameLength))
-                            resourceName = String(data: nameData, encoding: .macOSRoman)
+                            resourceName = MacRomanCodec.decode(nameData)
                         }
                     }
                 }
@@ -493,7 +497,7 @@ public actor StreamingResourceFork {
                         let nameLength = Int(mapData[nameStart])
                         if nameStart + 1 + nameLength <= mapData.count {
                             let nameData = mapData.subdata(in: (nameStart + 1)..<(nameStart + 1 + nameLength))
-                            resourceName = String(data: nameData, encoding: .macOSRoman)
+                            resourceName = MacRomanCodec.decode(nameData)
                         }
                     }
                 }

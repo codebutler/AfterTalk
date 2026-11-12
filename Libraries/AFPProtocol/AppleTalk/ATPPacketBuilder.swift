@@ -4,7 +4,11 @@
 // Pure functions for building ATP (AppleTalk Transaction Protocol) packets
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 /// Pure functions for building ATP packets

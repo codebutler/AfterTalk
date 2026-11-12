@@ -4,7 +4,11 @@
 // DES encryption for AFP Randnum authentication
 // Provides a clean interface over platform-specific implementations
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 #if canImport(CommonCrypto)
 import CommonCrypto

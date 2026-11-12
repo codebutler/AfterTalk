@@ -4,7 +4,11 @@
 // Pure functions for validating incoming ASP requests
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Pure functions for validating and parsing ASP requests
 public enum ASPRequestValidator {

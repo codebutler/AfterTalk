@@ -3,7 +3,11 @@
 //
 // Data types for AppleTalk server discovery
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Represents a discovered AppleTalk AFP server
 public struct AppleTalkServer: Sendable {

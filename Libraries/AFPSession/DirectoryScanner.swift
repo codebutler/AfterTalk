@@ -4,7 +4,11 @@
 // Reusable directory tree scanner for AFP file transfers.
 // Scans remote directory hierarchies to build file lists for download.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AFPProtocol
 import Shared
 
@@ -169,7 +173,7 @@ public enum DirectoryScanner {
 
             for item in result.items {
                 let localItemName = AFPPath(item.name).localName
-                let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
+                let localItemPath = localPath.hasSuffix("/") ? localPath + localItemName : localPath + "/" + localItemName
 
                 if item.isDirectory {
                     do {

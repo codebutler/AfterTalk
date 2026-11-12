@@ -4,7 +4,11 @@
 // Pure functions for assembling multi-packet ATP responses
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Assembles multi-packet ATP responses into a single payload
 public struct ATPResponseAssembler: Sendable {

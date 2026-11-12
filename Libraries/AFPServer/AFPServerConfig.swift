@@ -3,7 +3,11 @@
 //
 // Configuration types for the AFP server.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 
 /// Configuration for an AFP server

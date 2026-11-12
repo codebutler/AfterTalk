@@ -4,7 +4,11 @@
 // Data extensions for binary reading at specific offsets
 // These are useful for random-access binary reading patterns
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 // MARK: - Data Extensions for Binary Reading
 
@@ -71,7 +75,7 @@ public extension Data {
 
     /// Hex string representation for debugging
     var hexDescription: String {
-        return map { String(format: "%02x", $0) }.joined(separator: " ")
+        return map { $0.hex(2, uppercase: false) }.joined(separator: " ")
     }
 
     /// Returns a hex string representation for logging, optionally limited to first N bytes.
@@ -89,7 +93,7 @@ public extension Data {
             bytes = self
             truncated = false
         }
-        let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let hex = bytes.hex(separator: " ")
         return truncated ? "\(hex)..." : hex
     }
 }

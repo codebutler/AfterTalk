@@ -4,7 +4,12 @@
 // AFP protocol error codes and error handling
 
 import AppleTalkCore
+#if os(WASI)
+import FoundationEssentials
+import WASILibc  // errno constants
+#else
 import Foundation
+#endif
 
 /// AFP protocol errors
 public enum AFPError: Error, LocalizedError {
@@ -30,7 +35,11 @@ public enum AFPError: Error, LocalizedError {
         case .notConnected:
             return "Not connected to AFP server"
         case .connectionFailed(let error):
+            #if os(WASI) // FoundationEssentials has no localizedDescription
+            return "Connection failed: \(error)"
+            #else
             return "Connection failed: \(error.localizedDescription)"
+            #endif
         case .protocolError(let message):
             return "Protocol error: \(message)"
         case .unsupportedVersion(let version):
@@ -229,7 +238,11 @@ extension AFPError {
         case .tooManyFilesOpen: return EMFILE
         case .userNotAuth: return EPERM
         case .callNotSupported: return ENOTSUP
+        #if os(WASI)
+        case .objectTypeErr: return EIO
+        #else
         case .objectTypeErr: return PlatformFactory.objectTypeErrno
+        #endif
         case .eofErr: return 0  // EOF is not an error
         default: return EIO
         }

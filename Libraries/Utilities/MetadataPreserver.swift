@@ -5,7 +5,11 @@
 // Note: FinderInfo is a macOS concept and these APIs are macOS-only
 
 #if os(macOS)
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Darwin
 
 public enum MetadataPreserver {
@@ -32,7 +36,11 @@ public enum MetadataPreserver {
     }
 }
 #else
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 // Stub for Linux - FinderInfo is macOS-specific
 public enum MetadataPreserver {

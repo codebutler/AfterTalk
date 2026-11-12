@@ -4,7 +4,11 @@
 // High-level AFP session management for client applications.
 // Provides a clean API for connecting to AFP servers and managing files.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AFPProtocol
 import AppleTalkCore
 import Shared
@@ -474,6 +478,30 @@ public actor AFPSession {
         progress?.complete()
     }
 
+    // MARK: - Fork Access
+
+    /// Open a fork of a file in the current directory with an explicit AFP
+    /// access mode. Returns the fork reference for `writeFork`/`closeFork`.
+    public func openFork(_ path: String, resourceFork: Bool = false, accessMode: ForkAccessMode) async throws -> UInt16 {
+        let (volume, _) = try requireVolume()
+        return try await client.openFork(
+            volumeID: volume.volumeID,
+            directoryID: currentDirectoryID,
+            path: path,
+            resourceFork: resourceFork,
+            accessMode: accessMode
+        )
+    }
+
+    /// Write to an open fork. Returns the offset after the written bytes.
+    public func writeFork(_ forkRefNum: UInt16, offset: Int32, data: Data) async throws -> Int32 {
+        try await client.write(forkRefNum: forkRefNum, offset: offset, data: data)
+    }
+
+    public func closeFork(_ forkRefNum: UInt16) async throws {
+        try await client.closeFork(forkRefNum)
+    }
+
     // MARK: - File Operations
 
     /// Delete a file or directory
@@ -574,9 +602,7 @@ public actor AFPSession {
     }
 
     private func parsePath(_ path: String) -> [String] {
-        path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
+        path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
     }
 
     private func downloadFork(

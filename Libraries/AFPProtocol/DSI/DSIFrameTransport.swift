@@ -6,7 +6,11 @@
 // regardless of whether the underlying transport is direct TCP (NIO)
 // or proxied via XPC to the helper daemon.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Protocol for DSI frame-level I/O transport
 /// Implementations handle TCP connection management and DSI framing.

@@ -3,7 +3,11 @@
 //
 // Binary data writing helpers for building AFP/DSI protocol packets
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// A helper struct for building binary data with big-endian byte order
 struct DataWriter {
@@ -80,7 +84,7 @@ struct DataWriter {
 
     /// Write a Pascal-style string (length byte followed by string data)
     mutating func writePascalString(_ string: String, encoding: String.Encoding = .utf8) {
-        let stringData = string.data(using: encoding) ?? Data()
+        let stringData = (encoding == .macOSRoman ? MacRomanCodec.encode(string) : string.data(using: encoding)) ?? Data()
         let length = min(stringData.count, 255)
         writeUInt8(UInt8(length))
         data.append(stringData.prefix(length))

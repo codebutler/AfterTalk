@@ -5,7 +5,11 @@
 // AFP uses seconds since 2000-01-01 00:00:00 UTC
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// AFP date conversion utilities
 public enum AFPDateConverter {

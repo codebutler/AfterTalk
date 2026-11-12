@@ -4,7 +4,11 @@
 // Pure structs and functions for ATP retry/timeout configuration
 // These are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Configuration for ATP transaction retry behavior
 ///
@@ -90,7 +94,7 @@ public struct ATPRetryPolicy: Sendable, Equatable {
             return baseTimeout * Double(attempt + 1)
         case .exponential:
             // 1s, 2s, 4s for attempts 0, 1, 2
-            return baseTimeout * pow(2.0, Double(attempt))
+            return baseTimeout * Double(sign: .plus, exponent: attempt, significand: 1)  // 2^attempt
         case .constant:
             return baseTimeout
         }

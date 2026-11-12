@@ -1,6 +1,11 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
+import Utilities
 
 /// Parsed incoming packet with optional ATP header
 public struct IncomingPacket: Sendable {
@@ -24,6 +29,8 @@ public struct WriteContinueRequest: Sendable {
     public let transactionID: UInt16
     public let bufferSize: Int
     public let destination: AppleTalkAddress
+    /// The ATP request bitmap: which response packets the server will accept.
+    public let bitmap: UInt8
 }
 
 /// Central packet dispatcher that owns the read loop and dispatches to handlers
@@ -227,7 +234,7 @@ public actor AppleTalkPacketDispatcher {
 
         if let header = atpHeader {
             let ctrlType = DDPHelper.atpControlName(header.control)
-            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", header.control))(\(ctrlType)) TID=0x\(String(format: "%04X", header.transactionID)) ub=0x\(String(format: "%08X", header.userBytes))")
+            logger.trace("  ATP: ctrl=0x\(header.control.hex(2))(\(ctrlType)) TID=0x\(header.transactionID.hex(4)) ub=0x\(header.userBytes.hex(8))")
         }
 
         // Try background handlers first
@@ -258,7 +265,7 @@ public actor AppleTalkPacketDispatcher {
                 return handleNonResponse(header: header, datagram: datagram)
             }
 
-            logger.trace("  TResp: TID=0x\(String(format: "%04X", tid)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
+            logger.trace("  TResp: TID=0x\(tid.hex(4)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
 
             if responseType == .singlePacket {
                 // Single-packet response - deliver immediately
@@ -320,8 +327,8 @@ public actor AppleTalkPacketDispatcher {
         if ATPPacketBuilder.functionType(from: header.control) == .request {
             // Log WriteContinue matching details
             if let parsed = WriteContinuePacketMatcher.parseRequest(userBytes: header.userBytes, payload: header.payload) {
-                logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(parsed.bufferSize)")
-                logger.debug("    ctrl=0x\(String(format: "%02X", header.control)) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) userBytes=0x\(String(format: "%08X", header.userBytes))")
+                logger.debug("  WriteContinue RX: from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) TID=0x\(header.transactionID.hex(4)) bufSize=\(parsed.bufferSize)")
+                logger.debug("    ctrl=0x\(header.control.hex(2)) bitmap=0x\(header.bitmapOrSeq.hex(2)) userBytes=0x\(header.userBytes.hex(8))")
                 logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(parsed.sessionID) ourSess=\(sessionID) reqSeq=\(parsed.sequence) expectedSeq=\(expectedWriteSequence)")
 
                 if writeContinueEnabled,
@@ -338,14 +345,15 @@ public actor AppleTalkPacketDispatcher {
                     let request = WriteContinueRequest(
                         transactionID: header.transactionID,
                         bufferSize: parsed.bufferSize,
-                        destination: destination
+                        destination: destination,
+                        bitmap: header.bitmapOrSeq
                     )
 
                     // Yield to the continuation immediately (event-driven, no queue)
                     let key = WriteKeyGenerator.makeKey(sessionID: sessionID, sequence: parsed.sequence)
                     if let continuation = writeContinueContinuations[key] {
                         continuation.yield(request)
-                        logger.trace("  -> Yielded WriteContinue TID=0x\(String(format: "%04X", header.transactionID)) bufSize=\(parsed.bufferSize)")
+                        logger.trace("  -> Yielded WriteContinue TID=0x\(header.transactionID.hex(4)) bufSize=\(parsed.bufferSize)")
                     } else {
                         logger.warning("  -> WriteContinue arrived but no listener for key \(key)")
                     }

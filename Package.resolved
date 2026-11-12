@@ -1,5 +1,5 @@
 {
-  "originHash" : "6afa331ed50b46b5f7a865b29991c8b5f313d06e4ddd01e6560531f88173bfb3",
+  "originHash" : "c5cc76e22f557518cbc25b3c8f873426a40327ec7f7c9511d3a437eba4557948",
   "pins" : [
     {
       "identity" : "linenoise-swift",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-binary-parsing.git",
       "state" : {
-        "branch" : "main",
-        "revision" : "223d08d5e8886c4e844dfc9d9a168b466cbc0cb6"
+        "revision" : "8f0f56a795e36eff6d532b01e8e94f640e3443dd",
+        "version" : "0.0.4"
       }
     },
     {
@@ -78,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax.git",
       "state" : {
-        "revision" : "4799286537280063c85a32f09884cfbca301b1a1",
-        "version" : "602.0.0"
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
       }
     },
     {

@@ -3,7 +3,11 @@
 //
 // Represents a normalized AFP file path with proper component handling.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Represents a normalized AFP file path for user input.
 ///
@@ -28,7 +32,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         self.isAbsolute = rawPath.hasPrefix("/")
 
         // Trim leading/trailing slashes
-        let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let trimmed = String(rawPath.drop { $0 == "/" }.reversed().drop { $0 == "/" }.reversed())
 
         if trimmed.isEmpty {
             self.components = []
@@ -88,7 +92,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Convert to local filesystem name (Mac uses "/" in names, macOS uses ":")
     /// This swaps "/" and ":" for use in local file paths
     public var localName: String {
-        string.replacingOccurrences(of: "/", with: ":")
+        string.replacing("/", with: ":")
     }
 
     /// Parent path (all but last component)

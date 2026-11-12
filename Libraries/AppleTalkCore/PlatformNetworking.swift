@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Errors that can occur during platform-specific networking operations.
 public enum PlatformNetworkingError: Error, CustomStringConvertible {

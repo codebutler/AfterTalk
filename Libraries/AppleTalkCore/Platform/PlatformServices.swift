@@ -1,3 +1,4 @@
+#if !os(WASI)
 // PlatformServices.swift
 // AppleTalkCore
 //
@@ -35,3 +36,4 @@ public protocol PlatformServices {
     /// Disable terminal echo and canonical mode for raw input.
     static func disableTerminalEcho(_ settings: inout termios)
 }
+#endif // !os(WASI)

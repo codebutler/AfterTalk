@@ -3,7 +3,11 @@
 //
 // Common formatting utilities for sizes, dates, and strings
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 // MARK: - Size Formatting
 
@@ -13,11 +17,11 @@ public enum SizeFormatter {
         if bytes < 1024 {
             return "\(bytes)"
         } else if bytes < 1024 * 1024 {
-            return String(format: "%.1fK", Double(bytes) / 1024)
+            return "\((Double(bytes) / 1024).fixed(1))K"
         } else if bytes < 1024 * 1024 * 1024 {
-            return String(format: "%.1fM", Double(bytes) / (1024 * 1024))
+            return "\((Double(bytes) / (1024 * 1024)).fixed(1))M"
         } else {
-            return String(format: "%.1fG", Double(bytes) / (1024 * 1024 * 1024))
+            return "\((Double(bytes) / (1024 * 1024 * 1024)).fixed(1))G"
         }
     }
 
@@ -26,28 +30,29 @@ public enum SizeFormatter {
         if bytes < 1024 {
             return "\(bytes) bytes"
         } else if bytes < 1024 * 1024 {
-            return String(format: "%.1f KB", Double(bytes) / 1024)
+            return "\((Double(bytes) / 1024).fixed(1)) KB"
         } else if bytes < 1024 * 1024 * 1024 {
-            return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
+            return "\((Double(bytes) / (1024 * 1024)).fixed(1)) MB"
         } else {
-            return String(format: "%.1f GB", Double(bytes) / (1024 * 1024 * 1024))
+            return "\((Double(bytes) / (1024 * 1024 * 1024)).fixed(1)) GB"
         }
     }
 
     /// Format transfer speed (bytes per second)
     public static func formatSpeed(_ bytesPerSecond: Double) -> String {
         if bytesPerSecond < 1024 {
-            return String(format: "%.0f B/s", bytesPerSecond)
+            return "\(bytesPerSecond.fixed(0)) B/s"
         } else if bytesPerSecond < 1024 * 1024 {
-            return String(format: "%.1f KB/s", bytesPerSecond / 1024)
+            return "\((bytesPerSecond / 1024).fixed(1)) KB/s"
         } else {
-            return String(format: "%.1f MB/s", bytesPerSecond / (1024 * 1024))
+            return "\((bytesPerSecond / (1024 * 1024)).fixed(1)) MB/s"
         }
     }
 }
 
 // MARK: - Date Formatting
 
+#if !os(WASI) // Foundation.DateFormatter needs ICU (FoundationInternationalization)
 public enum DateFormatter {
     private static let mediumFormatter: Foundation.DateFormatter = {
         let formatter = Foundation.DateFormatter()
@@ -83,6 +88,7 @@ public enum DateFormatter {
         isoFormatter.string(from: date)
     }
 }
+#endif // !os(WASI)
 
 // MARK: - Time Interval Formatting
 
@@ -90,9 +96,9 @@ public enum DurationFormatter {
     /// Format a time interval as human-readable duration
     public static func format(_ interval: TimeInterval) -> String {
         if interval < 1 {
-            return String(format: "%.0f ms", interval * 1000)
+            return "\((interval * 1000).fixed(0)) ms"
         } else if interval < 60 {
-            return String(format: "%.1f sec", interval)
+            return "\(interval.fixed(1)) sec"
         } else if interval < 3600 {
             let minutes = Int(interval) / 60
             let seconds = Int(interval) % 60
@@ -107,7 +113,7 @@ public enum DurationFormatter {
     /// Format remaining time (for progress indicators)
     public static func formatRemaining(_ interval: TimeInterval) -> String {
         if interval < 60 {
-            return String(format: "%.0fs remaining", interval)
+            return "\(interval.fixed(0))s remaining"
         } else if interval < 3600 {
             let minutes = Int(interval / 60)
             return "\(minutes)m remaining"

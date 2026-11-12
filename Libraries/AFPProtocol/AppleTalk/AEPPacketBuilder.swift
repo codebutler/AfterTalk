@@ -4,7 +4,11 @@
 // Pure functions for AEP (AppleTalk Echo Protocol) packet building and parsing
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 
 /// Constants for AEP (AppleTalk Echo Protocol)

@@ -1,0 +1,153 @@
+# AfterTalkEmbed: AppleTalk and AFP as a WebAssembly module
+
+`AfterTalkEmbed.wasm` is AfterTalk's AppleTalk stack, AFP server and AFP client
+built for `wasm32-unknown-wasip1` as a WASI **reactor**. An embedder gives it
+one Ethernet port and a storage backend; it becomes a station on that LAN.
+
+- `AfterTalkEmbed/` — the module: imports, exports, and the executor the
+  embedder drives (`Reactor.swift`).
+- `AfterTalkEmbedKit/` — the station, the record format and the host-backed
+  AFP volume. Plain Swift, built on every platform.
+- `test/two-stations.mjs` — two instances on one simulated segment under Node
+  (`node:wasi`): server, client, a Chooser-shaped lookup, hostile-LAN cases.
+- `build.sh` — build, `wasm-opt -Oz`, report sizes, run the proof.
+
+## Building
+
+Needs the swift.org Swift 6.4.2 toolchain (Xcode's cannot link wasm), the
+`swift-6.4.2-RELEASE_wasm` SDK, Node 22+ and binaryen's `wasm-opt`:
+
+    swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
+      --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
+    Embed/build.sh            # → .build-wasm/dist/AfterTalkEmbed.wasm
+
+On WASI the libraries import `FoundationEssentials`, never `Foundation`, so
+ICU is not linked. SMB, WebDAV, the CLI, NIO and the raw-socket devices are
+not built for wasm.
+
+## Driving the module
+
+1. Instantiate with WASI preview 1 and the `aftertalk` imports below, then
+   call `_initialize`.
+2. `at_open(macPtr, logLevel)` with the station's 6-byte MAC. Pick a locally
+   administered unicast address that no other station uses.
+3. Loop: hand in frames (`at_receive_frame`), requests (`at_request`) and
+   volume replies (`at_volume_reply`), then call `at_poll()`. It returns the
+   milliseconds until the next timer, `0` if work remains, or `-1` if nothing
+   is scheduled until the next input. Call it again after that long, or as
+   soon as there is input.
+4. After each `at_poll`, take the responses its `host_event` calls announced
+   (`at_take_response`) and answer its `host_volume_call`s.
+
+The port holds the newest 512 frames while nothing reads it (an idle
+station, or a burst bigger than one `at_poll` drains); older ones are
+dropped, as a NIC's receive ring would.
+
+**Never call into the module from inside an import.** Queue whatever arrives
+during an import and hand it in after the import returns. Volume calls may be
+answered on any later turn: the server simply waits.
+
+Memory passed in is the caller's: allocate with `at_alloc`, free with
+`at_free`. Records returned by `at_take_response` are allocated by the module
+and freed by the embedder with `at_free`.
+
+### Imports (`aftertalk` module)
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `host_send_frame` | `(ptr: i32, len: i32)` | Transmit one Ethernet frame (802.3 + SNAP; AppleTalk multicast is `09:00:07:ff:ff:ff`). |
+| `host_log` | `(level: i32, ptr: i32, len: i32)` | One UTF-8 log line. 0 trace, 1 debug, 2 info, 3 warning, 4 error. |
+| `host_event` | `(ptr: i32, len: i32)` | One event record: `responseReady` (op 0x80), id = the request's, status = the response's. |
+| `host_volume_call` | `(ptr: i32, len: i32)` | One volume call record; answer with `at_volume_reply`. |
+
+WASI preview 1 is also imported; at run time only `clock_time_get`,
+`random_get` and `environ_sizes_get` are called.
+
+### Exports
+
+| Export | Signature | Meaning |
+|---|---|---|
+| `_initialize` | `()` | WASI reactor initialisation. |
+| `memory` | | Linear memory. |
+| `at_alloc` / `at_free` | `(size: i32) → ptr` / `(ptr)` | Module heap. |
+| `at_open` | `(macPtr: i32, logLevel: i32) → i32` | Open the station (0). Opening again replaces it. |
+| `at_receive_frame` | `(ptr: i32, len: i32)` | One frame from the LAN. |
+| `at_poll` | `() → i32` | Run ready work; ms to next timer, 0, or -1. |
+| `at_request` | `(ptr: i32, len: i32) → i32` | Start a request; its id (> 0) or a negative status. |
+| `at_take_response` | `(id: i32) → ptr` | The response record (first 4 bytes: its length), or 0. |
+| `at_volume_reply` | `(ptr: i32, len: i32) → i32` | Answer a volume call; 0 or a negative status. |
+
+### Records
+
+Every request, response, event, volume call and volume reply is one record:
+
+    offset size field
+         0    4 length   whole record, header included
+         4    4 id       request id / volume call id (0 in a request)
+         8    2 op
+        10    2 flags    0
+        12    4 status   0 ok; < 0 failure
+        16    … payload
+
+Little-endian integers. `str` is a u16 byte count and UTF-8. File data is raw
+bytes, never re-encoded. Failure statuses are AFP result codes (`-5000`
+access denied, `-5018` object not found, `-5031` volume locked, …) or:
+`-1` malformed, `-2` unknown op, `-3` bad state (no server, link busy, no
+session), `-4` failed (payload: a UTF-8 message), `-5` timed out.
+
+Requests (the response has the same op):
+
+| Op | Name | Request payload | Response payload |
+|---|---|---|---|
+| 0x01 | discover | u32 timeout ms, str type | u16 n, n × (str object, str type, str zone, u16 net, u8 node, u8 socket) |
+| 0x10 | serverStart | str name, u16 n, n × (u16 volume ID, u8 flags (bit 0 read-only), str name) | u16 net, u8 node |
+| 0x11 | serverStop | — | — |
+| 0x20 | clientConnect | u16 net, u8 node, u8 socket | str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
+| 0x21 | clientLoginGuest | — | — |
+| 0x22 | clientVolumes | — | u16 n, n × (u8 flags (bit 0 password), str name) |
+| 0x23 | clientOpenVolume | str name | — |
+| 0x24 | clientList | str path | u16 n, n × (u8 flags (bit 0 dir), u64 data len, u64 rsrc len, str name) |
+| 0x25 | clientRead | str path | data fork bytes |
+| 0x26 | clientWrite | str path, bytes | — |
+| 0x27 | clientRename | str path, str new name | — |
+| 0x28 | clientDelete | str path | — |
+| 0x29 | clientDisconnect | — | — |
+| 0x2A | clientOpenFork | str path, u8 rsrc, u16 AFP access mode | u16 fork ref |
+| 0x2B | clientWriteFork | u16 fork ref, u32 offset, bytes | u32 end offset |
+| 0x2C | clientCloseFork | u16 fork ref | — |
+
+The client ops are provisional. One role owns the link at a time: a station
+runs the server, or a client session, or a discovery, not two at once.
+Discovery keeps at most 64 entities and ignores replies whose NBP id is not
+its lookup's.
+
+Volume calls (module → host; the reply carries the same id and op). Volume
+calls start with u16 volume ID; fork calls with the u32 fork handle the host
+returned from `forkOpen`:
+
+| Op | Name | Call payload | Reply payload |
+|---|---|---|---|
+| 0x40 | volumeInfo | u16 volume | u16 attrs, u32 created, u32 modified, u64 free, u64 total, u32 block size |
+| 0x41 | volumeEnumerate | u16 volume, u32 dir ID, str path | u16 n, n × file info |
+| 0x42 | volumeGetInfo | u16 volume, u32 dir ID, str path | file info |
+| 0x43 | volumeCreateFile | u16 volume, u32 dir ID, str name | — |
+| 0x44 | volumeCreateDirectory | u16 volume, u32 dir ID, str name | u32 node ID |
+| 0x45 | volumeDelete | u16 volume, u32 dir ID, str path | — |
+| 0x46 | volumeRename | u16 volume, u32 dir ID, str old path, str new name | — |
+| 0x47 | forkOpen | u16 volume, u32 dir ID, str path, u8 rsrc, u16 access mode | u32 handle |
+| 0x48 | forkRead | u32 handle, u64 offset, u32 length | bytes (fewer at end of fork) |
+| 0x49 | forkWrite | u32 handle, u64 offset, bytes | u64 end offset |
+| 0x4A | forkGetLength | u32 handle | u64 length |
+| 0x4B | forkSetLength | u32 handle, u64 length | — |
+| 0x4C | forkClose | u32 handle | — |
+
+File info: u32 node ID, u32 parent ID, u8 flags (bit 0 directory), u16
+attributes, u32 created, u32 modified (AFP time: seconds from 2000-01-01
+UTC), 32 bytes Finder info, u64 data fork length, u64 resource fork length,
+u16 offspring count, str name. Node 2 is the volume root; its parent is 1.
+Paths are `/`-separated and relative to the directory ID. Reply with an AFP
+result code (e.g. `-5018`) as the status to fail a call.
+
+The module refuses writes to read-only volumes and to forks opened without
+write access before asking the host, so a host may implement a read-only
+volume without its own checks.

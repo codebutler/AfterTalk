@@ -4,9 +4,14 @@
 // ASP (AppleTalk Session Protocol) server transport for EtherTalk connections.
 // Inverts the ASPClient logic to accept incoming connections.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
+import Utilities
 
 // MARK: - Error Types
 
@@ -154,8 +159,12 @@ public actor ASPServer: AFPServerTransport {
         if let factory = ioFactory {
             self.io = try factory()
         } else {
+            #if os(WASI)
+            throw AppleTalkIOError.rawDevicesUnavailable
+            #else
             // Use new NIO-based I/O for better performance
             self.io = AppleTalkIOAdapter()
+            #endif
         }
 
         try await io.open(interface: interface, promiscuous: true)
@@ -276,7 +285,7 @@ public actor ASPServer: AFPServerTransport {
                 openSessionCache.removeValue(forKey: cacheKey)
                 logger.trace("ATP TRel for tid=\(header.transactionID)")
             } else {
-                logger.debug("Unknown ATP control: 0x\(String(format: "%02X", header.control)) tid=\(header.transactionID)")
+                logger.debug("Unknown ATP control: 0x\(header.control.hex(2)) tid=\(header.transactionID)")
             }
             return
         }
@@ -341,7 +350,7 @@ public actor ASPServer: AFPServerTransport {
         let wssSocket = UInt8((header.userBytes >> 16) & 0xFF)
         let version = UInt16(header.userBytes & 0xFFFF)
 
-        logger.debug("OpenSession request: userBytes=0x\(String(format: "%08X", header.userBytes)) WSS=\(wssSocket) version=0x\(String(format: "%04X", version)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+        logger.debug("OpenSession request: userBytes=0x\(header.userBytes.hex(8)) WSS=\(wssSocket) version=0x\(version.hex(4)) tid=\(header.transactionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         // Clean up expired cache entries
         cleanupOpenSessionCache()
@@ -412,7 +421,7 @@ public actor ASPServer: AFPServerTransport {
             timestamp: Date()
         )
 
-        logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) userBytes=0x\(String(format: "%08X", responseUserBytes)) tid=\(header.transactionID) -> \(destination.network).\(destination.node):\(destination.socket)")
+        logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) userBytes=0x\(responseUserBytes.hex(8)) tid=\(header.transactionID) -> \(destination.network).\(destination.node):\(destination.socket)")
 
         let response = buildATPResponse(
             transactionID: header.transactionID,
@@ -422,7 +431,7 @@ public actor ASPServer: AFPServerTransport {
             endOfMessage: true
         )
 
-        let responseHex = response.map { String(format: "%02X", $0) }.joined(separator: " ")
+        let responseHex = response.hex(separator: " ")
         logger.debug("OpenSession ATP response: \(responseHex)")
 
         do {
@@ -469,7 +478,7 @@ public actor ASPServer: AFPServerTransport {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
         let sequence = UInt16(header.userBytes & 0xFFFF)
 
-        logger.debug("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) bitmap=0x\(String(format: "%02X", header.bitmapOrSeq)) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+        logger.debug("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) bitmap=0x\(header.bitmapOrSeq.hex(2)) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         guard let session = sessions[sessionID] else {
             logger.warning("Command for unknown session \(sessionID), active sessions: \(Array(sessions.keys))")

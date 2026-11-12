@@ -4,7 +4,11 @@
 // Pure functions for preparing passwords as DES keys
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 /// Pure functions for preparing passwords as DES keys for AFP authentication
@@ -27,7 +31,7 @@ public enum PasswordKeyPreparer {
     public static func prepareKey(_ password: String, shiftLeft: Bool = false) -> Data {
         // Convert to MacRoman (Classic Mac OS encoding)
         var keyBytes: [UInt8]
-        if let macRoman = password.data(using: .macOSRoman) {
+        if let macRoman = MacRomanCodec.encode(password) {
             keyBytes = Array(macRoman.prefix(8))
         } else {
             // Fallback to UTF-8 if MacRoman conversion fails

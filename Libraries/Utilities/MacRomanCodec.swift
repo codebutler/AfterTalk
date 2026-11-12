@@ -3,7 +3,11 @@
 //
 // MacRoman (Mac OS Roman) character encoding support for Classic Mac OS filenames
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Codec for converting between MacRoman encoding and Unicode/UTF-8
 /// MacRoman was the standard text encoding for Classic Mac OS (System 1-9)
@@ -12,8 +16,22 @@ public enum MacRomanCodec {
     // MARK: - Encoding
 
     /// Convert a Unicode string to MacRoman data
+    ///
+    /// Table-driven on every platform: swift-foundation's `.macOSRoman`
+    /// outside Darwin maps high bytes wrongly (é → 0xBC instead of 0x8E,
+    /// measured on the Swift 6.4.2 WASI SDK).
     public static func encode(_ string: String) -> Data? {
-        return string.data(using: .macOSRoman)
+        var result = Data()
+        for scalar in string.unicodeScalars {
+            if scalar.value < 0x80 {
+                result.append(UInt8(scalar.value))
+            } else if let byte = unicodeToMacRoman[scalar.value] {
+                result.append(byte)
+            } else {
+                return nil
+            }
+        }
+        return result
     }
 
     /// Convert a Unicode string to MacRoman, replacing unencodable characters
@@ -37,7 +55,13 @@ public enum MacRomanCodec {
 
     /// Convert MacRoman data to a Unicode string
     public static func decode(_ data: Data) -> String? {
-        return String(data: data, encoding: .macOSRoman)
+        var scalars = String.UnicodeScalarView()
+        for byte in data {
+            let value = byte < 0x80 ? UInt32(byte) : macRomanHighBytes[Int(byte) - 0x80]
+            guard let scalar = Unicode.Scalar(value) else { return nil }
+            scalars.append(scalar)
+        }
+        return String(scalars)
     }
 
     /// Convert MacRoman bytes to a Unicode string

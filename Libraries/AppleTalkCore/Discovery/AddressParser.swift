@@ -3,7 +3,11 @@
 //
 // Parsing utilities for AppleTalk addresses and NBP tuples.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Parses AppleTalk addresses and NBP tuples
 public enum AddressParser {
@@ -11,8 +15,7 @@ public enum AddressParser {
     /// Accepts: "net.node.socket" or "net:node:socket"
     /// Example: "65280.1.250" or "65280:1:250"
     public static func parseAddress(_ text: String) throws -> AppleTalkAddress {
-        let separators = CharacterSet(charactersIn: ".:")
-        let parts = text.components(separatedBy: separators).filter { !$0.isEmpty }
+        let parts = text.split(whereSeparator: { $0 == "." || $0 == ":" }).map(String.init)
 
         guard parts.count == 3,
               let net = UInt16(parts[0]),
@@ -35,8 +38,7 @@ public enum AddressParser {
     /// Parse an AppleTalk address without socket (uses default socket 0)
     /// Accepts: "net.node" or "net:node"
     public static func parseAddressWithoutSocket(_ text: String) throws -> (network: UInt16, node: UInt8) {
-        let separators = CharacterSet(charactersIn: ".:")
-        let parts = text.components(separatedBy: separators).filter { !$0.isEmpty }
+        let parts = text.split(whereSeparator: { $0 == "." || $0 == ":" }).map(String.init)
 
         guard parts.count >= 2,
               let net = UInt16(parts[0]),

@@ -1,0 +1,254 @@
+// Records.swift
+// AfterTalkEmbedKit
+//
+// The embedder ABI's wire format: every request, response, event and volume
+// call is one record, a 16-byte header and an op-specific payload.
+//
+//     offset  size  field
+//          0     4  length   whole record in bytes, header included
+//          4     4  id       request id, volume call id (0 in requests: the
+//                             module assigns one)
+//          8     2  op       EmbedOp
+//         10     2  flags    0
+//         12     4  status   0 = ok; negative = failure (EmbedStatus, or an
+//                             AFP result code such as -5018)
+//         16     …  payload
+//
+// All integers are little-endian. Strings are a u16 byte count and UTF-8.
+// File data is raw bytes, never re-encoded.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+/// Operation codes. Requests come from the host through `at_request`;
+/// events go to the host through `host_event`; volume calls go to the host
+/// through `host_volume_call` and are answered through `at_volume_reply`.
+public enum EmbedOp: UInt16, Sendable {
+    // Requests (host → module), answered by a response with the same op.
+    /// NBP lookup. In: u32 timeout ms, str type ("AFPServer"). Out: u16
+    /// count, then per entity: str object, str type, str zone, u16 network,
+    /// u8 node, u8 socket.
+    case discover = 0x0001
+    /// Start the AFP server. In: str server name, u16 volume count, then per
+    /// volume: u16 volume ID, u8 flags (bit 0: read-only), str name. Out: u16
+    /// network, u8 node of the server.
+    case serverStart = 0x0010
+    /// Stop the AFP server. No payload either way.
+    case serverStop = 0x0011
+
+    // Client requests (provisional: shapes may change with the client phase).
+    /// Connect to a server and read its status (FPGetSrvrInfo). In: u16
+    /// network, u8 node, u8 socket. Out: str server name, str machine type,
+    /// u8 count + strs AFP versions, u8 count + strs UAMs.
+    case clientConnect = 0x0020
+    /// Log in as guest ("No User Authent"). No payload.
+    case clientLoginGuest = 0x0021
+    /// Out: u16 count, then per volume: u8 flags (bit 0: has password), str name.
+    case clientVolumes = 0x0022
+    /// In: str volume name.
+    case clientOpenVolume = 0x0023
+    /// List a directory of the open volume. In: str path ("" = root). Out:
+    /// u16 count, then per entry: u8 flags (bit 0: directory), u64 data fork
+    /// length, u64 resource fork length, str name.
+    case clientList = 0x0024
+    /// Read a file's data fork. In: str path. Out: the bytes.
+    case clientRead = 0x0025
+    /// Create a file and write its data fork. In: str path, then the bytes.
+    case clientWrite = 0x0026
+    /// In: str path, str new name.
+    case clientRename = 0x0027
+    /// In: str path.
+    case clientDelete = 0x0028
+    /// Close the session. No payload.
+    case clientDisconnect = 0x0029
+    /// Open a fork with an explicit AFP access mode. In: str path, u8
+    /// resource fork (0/1), u16 access mode (bit 0 read, bit 1 write). Out:
+    /// u16 fork reference.
+    case clientOpenFork = 0x002A
+    /// In: u16 fork reference, u32 offset, then the bytes. Out: u32 offset
+    /// after them.
+    case clientWriteFork = 0x002B
+    /// In: u16 fork reference.
+    case clientCloseFork = 0x002C
+
+    // Volume calls (module → host). Every one starts with u16 volume ID, or
+    // u32 fork handle for the fork calls.
+    /// Out: u16 attributes, u32 creation date, u32 modification date, u64
+    /// free bytes, u64 total bytes, u32 block size.
+    case volumeInfo = 0x0040
+    /// In: u16 volume, u32 directory ID, str path. Out: u16 count, then
+    /// that many file infos.
+    case volumeEnumerate = 0x0041
+    /// In: u16 volume, u32 directory ID, str path. Out: one file info.
+    case volumeGetInfo = 0x0042
+    /// In: u16 volume, u32 directory ID, str name.
+    case volumeCreateFile = 0x0043
+    /// In: u16 volume, u32 directory ID, str name. Out: u32 node ID.
+    case volumeCreateDirectory = 0x0044
+    /// In: u16 volume, u32 directory ID, str path.
+    case volumeDelete = 0x0045
+    /// In: u16 volume, u32 directory ID, str old path, str new name.
+    case volumeRename = 0x0046
+    /// In: u16 volume, u32 directory ID, str path, u8 resource fork (0/1),
+    /// u16 AFP access mode. Out: u32 fork handle (the host's choice).
+    case forkOpen = 0x0047
+    /// In: u32 handle, u64 offset, u32 length. Out: the bytes (fewer at EOF).
+    case forkRead = 0x0048
+    /// In: u32 handle, u64 offset, then the bytes. Out: u64 end offset.
+    case forkWrite = 0x0049
+    /// In: u32 handle. Out: u64 length.
+    case forkGetLength = 0x004A
+    /// In: u32 handle, u64 length.
+    case forkSetLength = 0x004B
+    /// In: u32 handle.
+    case forkClose = 0x004C
+
+    // Events (module → host).
+    /// The response to request `id` is ready for `at_take_response`; the
+    /// event's status is the response's.
+    case responseReady = 0x0080
+}
+
+/// Failure statuses that are not AFP result codes.
+public enum EmbedStatus: Int32, Sendable {
+    case ok = 0
+    /// The record is shorter than its header or its payload is malformed.
+    case malformed = -1
+    /// Unknown op.
+    case unknownOp = -2
+    /// The op does not apply now (no station, server already running, the
+    /// link busy with another role, no client session).
+    case badState = -3
+    /// The operation failed for a reason other than an AFP result code; the
+    /// payload is a UTF-8 message.
+    case failed = -4
+    /// Nothing answered in time.
+    case timedOut = -5
+}
+
+/// One record: header fields and payload.
+public struct EmbedRecord: Sendable, Equatable {
+    public static let headerSize = 16
+
+    public var id: UInt32
+    public var op: UInt16
+    public var status: Int32
+    public var payload: [UInt8]
+
+    public init(id: UInt32 = 0, op: UInt16, status: Int32 = 0, payload: [UInt8] = []) {
+        self.id = id
+        self.op = op
+        self.status = status
+        self.payload = payload
+    }
+
+    public init(id: UInt32 = 0, op: EmbedOp, status: Int32 = 0, payload: [UInt8] = []) {
+        self.init(id: id, op: op.rawValue, status: status, payload: payload)
+    }
+
+    /// Decode a record; nil if it is shorter than its header or its length
+    /// field disagrees with `bytes`.
+    public init?(decoding bytes: some Collection<UInt8>) {
+        let bytes = Array(bytes)
+        guard bytes.count >= Self.headerSize else { return nil }
+        var reader = RecordReader(bytes)
+        guard let length = try? reader.u32(), Int(exactly: length) == bytes.count,
+              let id = try? reader.u32(), let op = try? reader.u16(),
+              (try? reader.u16()) != nil, let status = try? reader.i32() else { return nil }
+        self.init(id: id, op: op, status: status, payload: Array(bytes[Self.headerSize...]))
+    }
+
+    public func encoded() -> [UInt8] {
+        var writer = RecordWriter()
+        // A record never exceeds a wasm32 address space; refuse rather than
+        // write a length that disagrees with the bytes.
+        writer.u32(UInt32(exactly: Self.headerSize + payload.count) ?? UInt32.max)
+        writer.u32(id)
+        writer.u16(op)
+        writer.u16(0)
+        writer.i32(status)
+        writer.bytes(payload)
+        return writer.buffer
+    }
+}
+
+/// Appends little-endian fields.
+public struct RecordWriter: Sendable {
+    public private(set) var buffer: [UInt8] = []
+
+    public init() {}
+
+    public mutating func u8(_ value: UInt8) { buffer.append(value) }
+    public mutating func u16(_ value: UInt16) { append(value) }
+    public mutating func u32(_ value: UInt32) { append(value) }
+    public mutating func u64(_ value: UInt64) { append(value) }
+    public mutating func i32(_ value: Int32) { append(UInt32(bitPattern: value)) }
+    public mutating func bool(_ value: Bool) { buffer.append(value ? 1 : 0) }
+
+    /// A u16 byte count, then the UTF-8 bytes (truncated to 65535).
+    public mutating func string(_ value: String) {
+        let utf8 = Array(value.utf8.prefix(Int(UInt16.max)))
+        u16(UInt16(utf8.count))
+        buffer.append(contentsOf: utf8)
+    }
+
+    /// Raw bytes with no count: the rest of the payload.
+    public mutating func bytes(_ value: some Sequence<UInt8>) {
+        buffer.append(contentsOf: value)
+    }
+
+    private mutating func append<T: FixedWidthInteger>(_ value: T) {
+        withUnsafeBytes(of: value.littleEndian) { buffer.append(contentsOf: $0) }
+    }
+}
+
+/// Reads little-endian fields; every read throws `RecordError.truncated`
+/// past the end.
+public struct RecordReader: Sendable {
+    private let bytes: [UInt8]
+    public private(set) var offset = 0
+
+    public init(_ bytes: [UInt8]) {
+        self.bytes = bytes
+    }
+
+    public var remaining: Int { bytes.count - offset }
+
+    public mutating func u8() throws -> UInt8 { try read(UInt8.self) }
+    public mutating func u16() throws -> UInt16 { try read(UInt16.self) }
+    public mutating func u32() throws -> UInt32 { try read(UInt32.self) }
+    public mutating func u64() throws -> UInt64 { try read(UInt64.self) }
+    public mutating func i32() throws -> Int32 { Int32(bitPattern: try read(UInt32.self)) }
+    public mutating func bool() throws -> Bool { try u8() != 0 }
+
+    public mutating func string() throws -> String {
+        let count = Int(try u16())
+        guard remaining >= count else { throw RecordError.truncated }
+        defer { offset += count }
+        return String(decoding: bytes[offset..<offset + count], as: UTF8.self)
+    }
+
+    /// The rest of the payload.
+    public mutating func rest() -> [UInt8] {
+        defer { offset = bytes.count }
+        return Array(bytes[offset...])
+    }
+
+    private mutating func read<T: FixedWidthInteger>(_: T.Type) throws -> T {
+        let size = MemoryLayout<T>.size
+        guard remaining >= size else { throw RecordError.truncated }
+        var value: T = 0
+        for index in 0..<size {
+            value |= T(bytes[offset + index]) << (8 * index)
+        }
+        offset += size
+        return value
+    }
+}
+
+public enum RecordError: Error, Sendable {
+    case truncated
+}

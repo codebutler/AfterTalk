@@ -4,7 +4,11 @@
 // Pure functions for building ASP (AppleTalk Session Protocol) packets
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Pure functions for building ASP packets and user bytes
 public enum ASPPacketBuilder {

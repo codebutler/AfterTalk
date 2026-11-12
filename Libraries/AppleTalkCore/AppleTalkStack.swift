@@ -1,4 +1,9 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
+import Utilities
 
 struct MacAddress: Equatable {
     let bytes: [UInt8]
@@ -503,7 +508,7 @@ public enum DDPHelper {
 public extension Data {
     /// Hex dump of data for logging
     var hexDump: String {
-        self.map { String(format: "%02X", $0) }.joined(separator: " ")
+        self.hex(separator: " ")
     }
 }
 

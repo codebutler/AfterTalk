@@ -4,7 +4,11 @@
 // Unified transport enum for all network transports (TCP, EtherTalk, UDP tunnel)
 // Used by CLI, helper daemon, and XPC protocol
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Network transport types for AFP connections
 public enum NetworkTransport: Sendable, Equatable, Hashable, Codable {
