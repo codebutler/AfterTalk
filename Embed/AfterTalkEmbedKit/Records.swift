@@ -105,6 +105,12 @@ public enum EmbedOp: UInt16, Sendable {
     case forkSetLength = 0x004B
     /// In: u32 handle.
     case forkClose = 0x004C
+    /// FPSetFileParms / FPSetDirParms / FPSetFileDirParms. In: u16 volume,
+    /// u32 directory ID, str path, u16 bitmap (bit 0 attributes, 2 creation
+    /// date, 3 modification date, 5 Finder info), u16 attributes, u32
+    /// creation date, u32 modification date, 32 bytes Finder info (each
+    /// meaningful only when its bit is set).
+    case volumeSetInfo = 0x004D
 
     // Events (module → host).
     /// The response to request `id` is ready for `at_take_response`; the

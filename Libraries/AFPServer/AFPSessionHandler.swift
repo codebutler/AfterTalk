@@ -127,7 +127,7 @@ public actor AFPSessionHandler {
             return await handleGetForkParms(command.payload)
         case 0x25:  // FPGetUserInfo (37)
             return await handleGetUserInfo(command.payload)
-        case 0x23:  // FPSetFileDirParms
+        case 0x23, 0x1D, 0x1E:  // FPSetFileDirParms, FPSetDirParms, FPSetFileParms
             return await handleSetFileDirParms(command.payload)
         case 0x26:  // FPGetSrvrMsg (38)
             return await handleGetServerMessage(command.payload)
@@ -1290,38 +1290,47 @@ public actor AFPSessionHandler {
         return .success(response)
     }
 
+    /// FPSetFileDirParms, FPSetDirParms and FPSetFileParms share a layout:
+    /// command, pad, volume ID, directory ID, bitmap, path type, pathname,
+    /// a pad byte when needed to make the parameters start at an even
+    /// offset, then the parameters in bitmap order.
     private func handleSetFileDirParms(_ payload: Data) async -> AFPServerResponse {
-        guard payload.count >= 10 else {
+        guard payload.count >= 12 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
-                          UInt32(payload[6]) << 8 | UInt32(payload[7])
-        let bitmap = UInt16(payload[8]) << 8 | UInt16(payload[9])
-
-        let path: String
-        do {
-            path = try Data(payload.suffix(from: 10)).withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // path type
-                return try String(parsingMacRomanPascal: &input)
-            }
-        } catch {
-            path = ""
+        let bytes = [UInt8](payload)
+        let volumeID = UInt16(bytes[2]) << 8 | UInt16(bytes[3])
+        let directoryID = UInt32(bytes[4]) << 24 | UInt32(bytes[5]) << 16 |
+                          UInt32(bytes[6]) << 8 | UInt32(bytes[7])
+        let bitmap = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
+        let nameLength = Int(bytes[11])
+        guard bytes.count >= 12 + nameLength else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
         }
+        let path = MacRomanCodec.decode(Data(bytes[12..<(12 + nameLength)])) ?? ""
+        var paramsStart = 12 + nameLength
+        if paramsStart % 2 != 0 { paramsStart += 1 }
+        let parameters = paramsStart < bytes.count ? Data(bytes[paramsStart...]) : Data()
 
         logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directoryID) bitmap=0x\(bitmap.hex(4)) path='\(path)'")
 
-        // For now, just return success without actually setting parameters
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
         guard !volume.isReadOnly else {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
-
-        logger.debug("SetFileDirParms: acknowledged (not persisted)")
-        return .success()
+        do {
+            let params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
+            try await volume.setFileDirParams(directoryID: directoryID, path: path, params: params)
+            return .success()
+        } catch let error as AFPVolumeError {
+            logger.warning("SetFileDirParms failed: \(error)")
+            return .error(error.resultCode)
+        } catch {
+            logger.warning("SetFileDirParms failed: \(error)")
+            return .error(AFPServerResultCode.miscErr.rawValue)
+        }
     }
 
     private func handleGetServerMessage(_ payload: Data) async -> AFPServerResponse {
@@ -1381,6 +1390,8 @@ public actor AFPSessionHandler {
         case 0x21: return "Write"
         case 0x22: return "GetFileDirParms"
         case 0x23: return "SetFileDirParms"
+        case 0x1D: return "SetDirParms"
+        case 0x1E: return "SetFileParms"
         case 0x25: return "GetUserInfo"
         case 0x26: return "GetSrvrMsg"
         default: return "Unknown"

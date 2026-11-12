@@ -589,7 +589,12 @@ public actor ASPServer: AFPServerTransport {
     private func handleWriteContinueResponse(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         // Find the session that's waiting for this response
         for (_, session) in sessions {
-            if await session.handleWriteContinueResponse(transactionID: header.transactionID, payload: header.payload) {
+            if await session.handleWriteContinueResponse(
+                transactionID: header.transactionID,
+                sequence: header.bitmapOrSeq,
+                endOfMessage: header.control & ATPConstants.endOfMessageBit != 0,
+                payload: header.payload
+            ) {
                 return
             }
         }
@@ -750,11 +755,22 @@ public actor ASPServer: AFPServerTransport {
         logger.trace("ASP response sent (\(packetCount) packet(s))")
     }
 
+    /// The ATP bitmap asking for enough response packets to carry `bytes`.
+    static func packetBitmap(forBytes bytes: Int) -> UInt8 {
+        let packets = min(kATPMaxPacketsPerTransaction, max(1, (bytes + kATPMaxPayloadSize - 1) / kATPMaxPayloadSize))
+        return UInt8((1 << packets) - 1)
+    }
+
+    /// Sends a WriteContinue request. `transactionID` reuses an earlier one
+    /// (a retransmission of an exactly-once request); `bitmap` names the
+    /// response packets wanted (the ones still missing on a retry).
     func sendWriteContinue(
         to destination: AppleTalkAddress,
         sessionID: UInt8,
         sequence: UInt16,
-        bufferSize: Int
+        bufferSize: Int,
+        transactionID existing: UInt16? = nil,
+        bitmap: UInt8? = nil
     ) async throws -> UInt16 {
         let userBytes = UInt32(ASPConstants.functionWriteContinue) << 24 |
                         UInt32(sessionID) << 16 |
@@ -765,11 +781,11 @@ public actor ASPServer: AFPServerTransport {
         payload.append(UInt8((bufferSize >> 8) & 0xFF))
         payload.append(UInt8(bufferSize & 0xFF))
 
-        let transactionID = UInt16.random(in: 1...65535)
+        let transactionID = existing ?? UInt16.random(in: 1...65535)
 
         var packet = Data()
         packet.append(ATPConstants.requestControl(exactlyOnce: true))
-        packet.append(ATPConstants.bitmapSingle)
+        packet.append(bitmap ?? Self.packetBitmap(forBytes: bufferSize))
         packet.append(UInt8((transactionID >> 8) & 0xFF))
         packet.append(UInt8(transactionID & 0xFF))
         packet.append(UInt8((userBytes >> 24) & 0xFF))
@@ -781,6 +797,17 @@ public actor ASPServer: AFPServerTransport {
         try await sendDDP(to: destination, payload: packet)
 
         return transactionID
+    }
+
+    /// ATP TRel: tells the responder of an exactly-once transaction that
+    /// its response arrived, so it can drop it instead of holding it until
+    /// its release timer (30 seconds on a classic Mac) runs out.
+    func sendRelease(to destination: AppleTalkAddress, transactionID: UInt16) async throws {
+        var packet = Data([ATPConstants.releaseControl, 0])
+        packet.append(UInt8((transactionID >> 8) & 0xFF))
+        packet.append(UInt8(transactionID & 0xFF))
+        packet.append(contentsOf: [0, 0, 0, 0])
+        try await sendDDP(to: destination, payload: packet)
     }
 
     // MARK: - Helpers
@@ -845,8 +872,41 @@ actor ASPServerSessionImpl: AFPServerSession {
     private var pendingCommands: [PendingCommand] = []
     private var commandContinuation: CheckedContinuation<PendingCommand?, Never>?
 
-    // WriteContinue tracking
-    private var writeContinueWaiters: [UInt16: CheckedContinuation<Data, Error>] = [:]
+    // WriteContinue tracking: the response packets of each WriteContinue
+    // transaction, by ATP sequence number, until all are in.
+    struct WriteContinueResponse {
+        let wanted: UInt8
+        var packets: [UInt8: Data] = [:]
+        var endOfMessage: UInt8?
+        var waiter: CheckedContinuation<Void, Never>?
+
+        /// Sequence numbers 0…last all present, where last is the packet
+        /// marked end-of-message, or the last packet asked for.
+        var isComplete: Bool {
+            let last = endOfMessage ?? UInt8(7 - wanted.leadingZeroBitCount)
+            return (0...last).allSatisfy { packets[$0] != nil }
+        }
+
+        /// The packets asked for and not yet received.
+        var missing: UInt8 {
+            var bits: UInt8 = 0
+            for seq in 0..<UInt8(8) where wanted & (1 << seq) != 0 && packets[seq] == nil {
+                if let end = endOfMessage, seq > end { continue }
+                bits |= 1 << seq
+            }
+            return bits
+        }
+
+        var data: Data {
+            let last = endOfMessage ?? UInt8(7 - wanted.leadingZeroBitCount)
+            return (0...last).reduce(into: Data()) { $0.append(packets[$1] ?? Data()) }
+        }
+    }
+    private var writeContinues: [UInt16: WriteContinueResponse] = [:]
+    /// How long one WriteContinue request waits before it is sent again, and
+    /// how many times it is sent.
+    private static let writeContinueRetryNanoseconds: UInt64 = 2_000_000_000
+    private static let writeContinueAttempts = 8
 
     struct PendingCommand {
         let transactionID: UInt16
@@ -946,21 +1006,10 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     public func requestWriteData(bufferSize: Int) async throws -> Data {
         // This is called if we need more data beyond what WriteContinue already provided
-        guard let server = server, let transaction = currentTransaction else {
+        guard let transaction = currentTransaction else {
             throw ASPServerError.noTransaction
         }
-
-        let tid = try await server.sendWriteContinue(
-            to: transaction.source,
-            sessionID: sessionID,
-            sequence: 0,
-            bufferSize: bufferSize
-        )
-
-        // Wait for response
-        return try await withCheckedThrowingContinuation { continuation in
-            writeContinueWaiters[tid] = continuation
-        }
+        return await collectWriteData(source: transaction.source, sequence: 0, totalSize: bufferSize)
     }
 
     public func sendAttention(_ flags: UInt16) async throws {
@@ -997,12 +1046,41 @@ actor ASPServerSessionImpl: AFPServerSession {
         }
     }
 
-    func handleWriteContinueResponse(transactionID: UInt16, payload: Data) -> Bool {
-        if let continuation = writeContinueWaiters.removeValue(forKey: transactionID) {
-            continuation.resume(returning: payload)
-            return true
+    func handleWriteContinueResponse(transactionID: UInt16, sequence: UInt8, endOfMessage: Bool, payload: Data) -> Bool {
+        guard var response = writeContinues[transactionID] else { return false }
+        guard sequence < 8 else { return true }
+        response.packets[sequence] = payload
+        if endOfMessage { response.endOfMessage = sequence }
+        if response.isComplete, let waiter = response.waiter {
+            response.waiter = nil
+            writeContinues[transactionID] = response
+            waiter.resume()
+        } else {
+            writeContinues[transactionID] = response
         }
-        return false
+        return true
+    }
+
+    /// Waits until the transaction's response is complete or `nanoseconds`
+    /// pass; true when complete.
+    private func waitForWriteContinue(_ tid: UInt16, nanoseconds: UInt64) async -> Bool {
+        if writeContinues[tid]?.isComplete ?? true { return true }
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            await self?.wakeWriteContinue(tid)
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writeContinues[tid]?.waiter = continuation
+        }
+        timeout.cancel()
+        return writeContinues[tid]?.isComplete ?? false
+    }
+
+    private func wakeWriteContinue(_ tid: UInt16) {
+        if let waiter = writeContinues[tid]?.waiter {
+            writeContinues[tid]?.waiter = nil
+            waiter.resume()
+        }
     }
 
     func markClosed() {
@@ -1013,53 +1091,46 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     // MARK: - Write Data Collection
 
+    /// Collects the data of one FPWrite: ONE WriteContinue transaction for
+    /// up to an ATP transaction's worth of bytes (eight packets), its
+    /// response gathered packet by packet and released with TRel. A write
+    /// larger than that comes back as fewer bytes written; the client sends
+    /// the rest in a further FPWrite, as ASP intends. (Asking for a second
+    /// WriteContinue on the same Write is never answered by a classic Mac.)
     private func collectWriteData(source: AppleTalkAddress, sequence: UInt16, totalSize: Int) async -> Data {
-        guard let server = server else { return Data() }
+        guard let server = server, totalSize > 0 else { return Data() }
+        let size = min(totalSize, kATPMaxTransactionPayload)
+        let wanted = ASPServer.packetBitmap(forBytes: size)
+        let tid = UInt16.random(in: 1...65535)
+        writeContinues[tid] = WriteContinueResponse(wanted: wanted)
+        defer { writeContinues[tid] = nil }
 
-        var collected = Data()
-        // Request full ATP capacity for better performance.
-        // If writes fail or corrupt data, try reverting to single-packet size:
-        // let maxChunkSize = kATPMaxPayloadSize  // 578 bytes (conservative)
-        let maxChunkSize = kATPMaxTransactionPayload  // 4624 bytes (8 packets x 578)
-
-        while collected.count < totalSize {
-            let remaining = totalSize - collected.count
-            let chunkSize = min(remaining, maxChunkSize)
-
+        var complete = false
+        for attempt in 0..<Self.writeContinueAttempts {
+            let missing = writeContinues[tid]?.missing ?? 0
             do {
-                let tid = try await server.sendWriteContinue(
+                _ = try await server.sendWriteContinue(
                     to: source,
                     sessionID: sessionID,
                     sequence: sequence,
-                    bufferSize: chunkSize
+                    bufferSize: size,
+                    transactionID: tid,
+                    bitmap: attempt == 0 || missing == 0 ? wanted : missing
                 )
-
-                // Wait for response with timeout
-                let timeoutTask = Task {
-                    try await Task.sleep(nanoseconds: 30_000_000_000)
-                    if let cont = writeContinueWaiters.removeValue(forKey: tid) {
-                        cont.resume(throwing: ASPServerError.timeout)
-                    }
-                }
-
-                let chunk = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-                    writeContinueWaiters[tid] = continuation
-                }
-
-                // Cancel timeout since we got a response
-                timeoutTask.cancel()
-
-                collected.append(chunk)
-
-                if chunk.isEmpty {
-                    break  // Client sent no more data
-                }
             } catch {
                 logger.error("WriteContinue failed: \(error)")
                 break
             }
+            if await waitForWriteContinue(tid, nanoseconds: Self.writeContinueRetryNanoseconds) {
+                complete = true
+                break
+            }
         }
-
-        return collected
+        guard complete, let response = writeContinues[tid] else {
+            logger.error("WriteContinue tid=\(tid): no complete response")
+            return Data()
+        }
+        try? await server.sendRelease(to: source, transactionID: tid)
+        return response.data.prefix(totalSize)
     }
 }
