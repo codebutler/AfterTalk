@@ -124,6 +124,26 @@ struct NullDatagramIO: AppleTalkDatagramIO {
     func readDDP() async throws -> AppleTalkDatagram? { nil }
 }
 
+/// Runs `body` with a named deadline, so a hang names the step that parked
+/// (and what the nodes looked like) instead of tripping the suite's limit.
+struct StepDeadlineExceeded: Error, CustomStringConvertible {
+    let description: String
+}
+
+func step<T: Sendable>(
+    _ label: String, within limit: Duration = .seconds(20), nodes: [AppleTalkNode] = [],
+    _ body: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T?.self) { group in
+        group.addTask { try await body() }
+        group.addTask { try await Task.sleep(for: limit); return nil }
+        defer { group.cancelAll() }
+        if let first = try await group.next(), let value = first { return value }
+        let state = nodes.map { "\($0.address.map { "\($0.network).\($0.node)" } ?? "-") sockets \($0.boundSockets) \($0.statistics)" }
+        throw StepDeadlineExceeded(description: "step '\(label)' still running after \(limit); nodes: \(state.joined(separator: "; "))")
+    }
+}
+
 /// An ATP request carrying an ASP function and session ID, as a third
 /// station would forge it.
 func forgedASPRequest(function: UInt8, sessionID: UInt8, tid: UInt16) -> Data {
@@ -137,54 +157,70 @@ struct ConcurrentSessionTests {
     @Test("Server + lookups + four sessions (two to one server, one to itself) at once")
     func concurrentRoles() async throws {
         let lan = ClosureSwitch()
-        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big])
-        let beta = try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("beta".utf8)])
+        let big = self.big
+        let alpha = try await step("start Alpha") { try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big]) }
+        let beta = try await step("start Beta") { try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("beta".utf8)]) }
         let cNode = lan.node(3)
-        let gamma = try await NodeServer.start(cNode, name: "Gamma", files: ["G": Data("gamma".utf8)])
+        let gamma = try await step("start Gamma") { try await NodeServer.start(cNode, name: "Gamma", files: ["G": Data("gamma".utf8)]) }
         defer { [alpha, beta, gamma].forEach { $0.node.close() } }
+        let nodes = [alpha.node, beta.node, cNode]
 
-        let found = try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(500), interval: .milliseconds(100))
+        let found = try await step("lookup", nodes: nodes) {
+            try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(500), interval: .milliseconds(100))
+        }
         #expect(found.map(\.object) == ["Alpha", "Beta", "Gamma"])
 
-        async let a1 = NodeClient.open(on: cNode, to: alpha.address)
-        async let a2 = NodeClient.open(on: cNode, to: alpha.address)
-        async let b1 = NodeClient.open(on: cNode, to: beta.address)
-        async let g1 = NodeClient.open(on: cNode, to: gamma.address)
-        let (alpha1, alpha2, beta1, gamma1) = try await (a1, a2, b1, g1)
+        let (alpha1, alpha2, beta1, gamma1) = try await step("open four sessions", nodes: nodes) {
+            async let a1 = NodeClient.open(on: cNode, to: alpha.address)
+            async let a2 = NodeClient.open(on: cNode, to: alpha.address)
+            async let b1 = NodeClient.open(on: cNode, to: beta.address)
+            async let g1 = NodeClient.open(on: cNode, to: gamma.address)
+            return try await (a1, a2, b1, g1)
+        }
         #expect(Set([alpha1.socket.number, alpha2.socket.number, beta1.socket.number, gamma1.socket.number]).count == 4)
 
         // Requests in flight on every session at once, several rounds.
         for round in 0..<3 {
-            async let readA1 = alpha1.session.download("A")
-            async let writeA2: Void = alpha2.session.upload(Data("round \(round)".utf8), to: "from-a2-\(round)")
-            async let readB = beta1.session.download("B")
-            async let readG = gamma1.session.download("G")
-            async let listA2 = alpha1.session.listDirectory()
-            let (fileA, _, fileB, fileG, listing) = try await (readA1, writeA2, readB, readG, listA2)
-            #expect(fileA.dataFork == big)
-            #expect(fileB.dataFork == Data("beta".utf8))
-            #expect(fileG.dataFork == Data("gamma".utf8))
-            #expect(listing.items.contains { $0.name == "A" })
+            let (fileA, fileB, fileG, listing) = try await step("round \(round)", nodes: nodes) {
+                async let readA1 = alpha1.session.download("A")
+                async let writeA2: Void = alpha2.session.upload(Data("round \(round)".utf8), to: "from-a2-\(round)")
+                async let readB = beta1.session.download("B")
+                async let readG = gamma1.session.download("G")
+                async let listA2 = alpha1.session.listDirectory()
+                let (fileA, _, fileB, fileG, listing) = try await (readA1, writeA2, readB, readG, listA2)
+                return (fileA.dataFork, fileB.dataFork, fileG.dataFork, listing.items.map(\.name))
+            }
+            #expect(fileA == big)
+            #expect(fileB == Data("beta".utf8))
+            #expect(fileG == Data("gamma".utf8))
+            #expect(listing.contains("A"))
         }
         #expect(await alpha.volume.contents(of: "from-a2-2") == Data("round 2".utf8))
 
         // Lookups while sessions are busy.
-        async let busy = alpha1.session.download("A")
-        let again = try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(300), interval: .milliseconds(100))
-        #expect(again.count == 3)
-        #expect(try await busy.dataFork == big)
+        let (again, busy) = try await step("lookup while busy", nodes: nodes) {
+            async let busy = alpha1.session.download("A")
+            let again = try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(300), interval: .milliseconds(100))
+            return (again.count, try await busy.dataFork)
+        }
+        #expect(again == 3)
+        #expect(busy == big)
 
         // Closing one session to Alpha leaves the other, Beta and Gamma alone.
-        await alpha1.close()
-        #expect(try await alpha2.session.download("A").dataFork == big)
-        #expect(try await beta1.session.download("B").dataFork == Data("beta".utf8))
-        #expect(try await gamma1.session.download("G").dataFork == Data("gamma".utf8))
+        try await step("close alpha1", nodes: nodes) { await alpha1.close() }
+        let after = try await step("reads after close", nodes: nodes) {
+            [try await alpha2.session.download("A").dataFork, try await beta1.session.download("B").dataFork,
+             try await gamma1.session.download("G").dataFork]
+        }
+        #expect(after == [big, Data("beta".utf8), Data("gamma".utf8)])
         #expect([alpha2, beta1, gamma1].allSatisfy { $0.probe.losses.isEmpty })
 
-        await alpha2.close()
-        await beta1.close()
-        await gamma1.close()
-        await alpha.stop(); await beta.stop(); await gamma.stop()
+        try await step("teardown", nodes: nodes) {
+            await alpha2.close()
+            await beta1.close()
+            await gamma1.close()
+            await alpha.stop(); await beta.stop(); await gamma.stop()
+        }
     }
 
     @Test("A server stopping closes its sessions (CloseSess); others are unaffected")
