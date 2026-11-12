@@ -72,6 +72,9 @@ actor ATPClient {
             }
 
             logger.warning("ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts))")
+            // The responder may have a new hardware address (a restarted
+            // Mac on the same node): verify the mapping before retrying.
+            await dispatcher.deliveryFailed(to: destination)
         }
 
         throw AFPError.protocolError("ATP response timeout after \(retryPolicy.totalAttempts) attempts")

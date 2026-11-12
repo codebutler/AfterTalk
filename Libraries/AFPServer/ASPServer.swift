@@ -187,6 +187,17 @@ public actor ASPServer: AFPServerTransport {
     /// Register a name for NBP advertisement
     public func registerNBP(object: String, type: String = "AFPServer", zone: String = "*") {
         registeredNames.append((object: object, type: type, zone: zone))
+        // On a node socket the node's NBP process answers lookups (and sees
+        // them: they are addressed to socket 2, not to us).
+        if let registrar = io as? AppleTalkNameRegistering {
+            do {
+                try registrar.registerNBPName(
+                    object: NBPNameMatcher.fitted(object), type: NBPNameMatcher.fitted(type), zone: NBPNameMatcher.fitted(zone)
+                )
+            } catch {
+                logger.error("NBP registration of \(object):\(type)@\(zone) failed: \(error)")
+            }
+        }
         logger.info("Registered NBP name: \(object):\(type)@\(zone)")
     }
 
@@ -205,8 +216,11 @@ public actor ASPServer: AFPServerTransport {
         readTask?.cancel()
         readTask = nil
 
-        // Close all sessions
-        for (_, session) in sessions {
+        // Close all sessions, telling each workstation (ASP: a server-side
+        // close sends CloseSess to the WSS). Best effort, one try: a lost
+        // CloseSess leaves the workstation to its session timer.
+        for (sessionID, session) in sessions {
+            await sendCloseSession(sessionID: sessionID, to: session.workstationSocket)
             await session.close()
         }
         sessions.removeAll()
@@ -232,6 +246,12 @@ public actor ASPServer: AFPServerTransport {
             } catch {
                 if !Task.isCancelled {
                     logger.error("Read error: \(error)")
+                }
+                // A closed IO fails every read: stop instead of spinning.
+                if let ioError = error as? AppleTalkIOError, ioError == .deviceClosed || ioError == .deviceNotOpen {
+                    isRunning = false
+                    sessionContinuation.finish()
+                    return
                 }
             }
         }
@@ -480,8 +500,8 @@ public actor ASPServer: AFPServerTransport {
 
         logger.debug("ASP command received: func=\(function) session=\(sessionID) seq=\(sequence) tid=\(header.transactionID) bitmap=0x\(header.bitmapOrSeq.hex(2)) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
-        guard let session = sessions[sessionID] else {
-            logger.warning("Command for unknown session \(sessionID), active sessions: \(Array(sessions.keys))")
+        guard let session = sessions[sessionID], session.isFromWorkstation(datagram) else {
+            logger.warning("Command for unknown session \(sessionID) (or not from its workstation), active sessions: \(Array(sessions.keys))")
             // Send aspSessClosed error (-1077) so client knows to reconnect
             let destination = AppleTalkAddress(
                 network: datagram.sourceNet,
@@ -537,6 +557,12 @@ public actor ASPServer: AFPServerTransport {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
 
         logger.trace("Tickle from session \(sessionID)")
+        // The workstation tickles the SLS. Answer only for a session that
+        // the sender opened (or a tickle before one is known to us).
+        if let session = sessions[sessionID], !session.isFromWorkstation(datagram) {
+            logger.debug("Tickle for session \(sessionID) not from its workstation: ignored")
+            return
+        }
 
         // Echo back the userBytes
         let destination = AppleTalkAddress(
@@ -560,6 +586,11 @@ public actor ASPServer: AFPServerTransport {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
 
         logger.debug("CloseSession for session \(sessionID)")
+        // Only the workstation that opened the session may close it.
+        if let session = sessions[sessionID], !session.isFromWorkstation(datagram) {
+            logger.warning("CloseSession for session \(sessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket), not its workstation: ignored")
+            return
+        }
 
         // Send response first
         let destination = AppleTalkAddress(
@@ -588,7 +619,7 @@ public actor ASPServer: AFPServerTransport {
 
     private func handleWriteContinueResponse(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         // Find the session that's waiting for this response
-        for (_, session) in sessions {
+        for (_, session) in sessions where session.isFromWorkstation(datagram) {
             if await session.handleWriteContinueResponse(
                 transactionID: header.transactionID,
                 sequence: header.bitmapOrSeq,
@@ -799,6 +830,26 @@ public actor ASPServer: AFPServerTransport {
         return transactionID
     }
 
+    /// CloseSess request (ATP ALO) from the server to a workstation.
+    private func sendCloseSession(sessionID: UInt8, to workstation: AppleTalkAddress) async {
+        let userBytes = UInt32(ASPConstants.functionClose) << 24 | UInt32(sessionID) << 16
+        let transactionID = UInt16.random(in: 1...65535)
+        var packet = Data()
+        packet.append(ATPConstants.requestControl(exactlyOnce: false))
+        packet.append(ATPConstants.bitmapSingle)
+        packet.append(UInt8((transactionID >> 8) & 0xFF))
+        packet.append(UInt8(transactionID & 0xFF))
+        packet.append(UInt8((userBytes >> 24) & 0xFF))
+        packet.append(UInt8((userBytes >> 16) & 0xFF))
+        packet.append(UInt8((userBytes >> 8) & 0xFF))
+        packet.append(UInt8(userBytes & 0xFF))
+        do {
+            try await sendDDP(to: workstation, payload: packet)
+        } catch {
+            logger.debug("CloseSess to session \(sessionID) failed: \(error)")
+        }
+    }
+
     /// ATP TRel: tells the responder of an exactly-once transaction that
     /// its response arrived, so it can drop it instead of holding it until
     /// its release timer (30 seconds on a classic Mac) runs out.
@@ -863,8 +914,21 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     public nonisolated let sessionID: UInt8
     public nonisolated var clientDescription: String { "\(clientAddress.network).\(clientAddress.node):\(clientAddress.socket)" }
+    /// The workstation session socket (WSS) the session was opened from.
+    nonisolated var workstationSocket: AppleTalkAddress { clientAddress }
 
-    private let clientAddress: AppleTalkAddress
+    /// Whether a datagram comes from the node that opened this session.
+    /// Session IDs are one byte, so a request naming one is honoured only
+    /// from there. The node, not the socket: ASP fixes that workstation
+    /// requests go to the SSS, not which socket they leave from (only the
+    /// WSS, where server requests go, is named at OpenSess).
+    /// Node and network 0 ("unknown": short DDP headers) match.
+    nonisolated func isFromWorkstation(_ datagram: AppleTalkDatagram) -> Bool {
+        (datagram.sourceNode == 0 || clientAddress.node == 0 || datagram.sourceNode == clientAddress.node)
+            && (clientAddress.network == 0 || datagram.sourceNet == 0 || datagram.sourceNet == clientAddress.network)
+    }
+
+    private nonisolated let clientAddress: AppleTalkAddress
     private weak var server: ASPServer?
     private var isClosed = false
 

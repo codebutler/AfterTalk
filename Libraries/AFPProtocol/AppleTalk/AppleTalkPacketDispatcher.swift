@@ -59,6 +59,12 @@ public actor AppleTalkPacketDispatcher {
     private var isRunning = false
     private var readTask: Task<Void, Never>?
 
+    /// When a datagram last arrived from the server's node (ASP session
+    /// maintenance: any packet on the session restarts the timer).
+    public private(set) var lastHeardFromServer = ContinuousClock.now
+    /// Called once when the server closes our session (CloseSess to the WSS).
+    private var peerCloseHandler: (@Sendable () -> Void)?
+
     public init(io: AppleTalkDatagramIO, sourceSocket: UInt8) {
         self.io = io
         self.sourceSocket = sourceSocket
@@ -72,8 +78,56 @@ public actor AppleTalkPacketDispatcher {
         serverNode = node
     }
 
+    /// The server's network, when known (0 matches any).
+    public private(set) var serverNetwork: UInt16 = 0
+    /// The server session socket (SSS) learned at OpenSess. Session-scoped
+    /// requests (CloseSess, Tickle, Attention, WriteContinue) are accepted
+    /// only from it: their session ID is one guessable byte.
+    public private(set) var serverSessionSocket: AppleTalkAddress?
+
+    public func setServer(_ address: AppleTalkAddress) {
+        serverNode = address.node
+        serverNetwork = address.network
+    }
+
+    public func setServerSessionSocket(_ address: AppleTalkAddress) {
+        serverSessionSocket = address
+        serverNode = address.node
+        serverNetwork = address.network
+    }
+
+    /// From the server's node (any of its sockets: the SLS answers
+    /// GetStatus/OpenSess/Tickle, the SSS answers commands).
+    ///
+    /// Node 0 and network 0 mean "unknown" and match: a transport that only
+    /// sees short DDP headers (LocalTalk-style) has no source node. On an
+    /// AppleTalkNode socket such datagrams never arrive from the wire.
+    public func isFromServerNode(_ datagram: AppleTalkDatagram) -> Bool {
+        (datagram.sourceNode == 0 || datagram.sourceNode == serverNode)
+            && (serverNetwork == 0 || datagram.sourceNet == 0 || datagram.sourceNet == serverNetwork)
+    }
+
+    /// From the server session socket of our open session (node and
+    /// network 0 match, as in `isFromServerNode`).
+    public func isFromServerSessionSocket(_ datagram: AppleTalkDatagram) -> Bool {
+        guard let sss = serverSessionSocket else { return false }
+        return (datagram.sourceNode == 0 || datagram.sourceNode == sss.node) && datagram.sourceSocket == sss.socket
+            && (sss.network == 0 || datagram.sourceNet == 0 || datagram.sourceNet == sss.network)
+    }
+
     public func setSessionID(_ id: UInt8) {
         sessionID = id
+    }
+
+    public func onPeerClose(_ handler: @escaping @Sendable () -> Void) {
+        peerCloseHandler = handler
+    }
+
+    /// The server sent CloseSess for our session.
+    public func peerClosedSession() {
+        let handler = peerCloseHandler
+        peerCloseHandler = nil
+        handler?()
     }
 
     public func registerBackgroundHandler(_ handler: any BackgroundPacketHandler) {
@@ -124,6 +178,12 @@ public actor AppleTalkPacketDispatcher {
             protocolType: protocolType,
             payload: payload
         )
+    }
+
+    /// Nothing answered a transaction sent to `destination`: let the IO
+    /// verify its address mapping before the retry.
+    public func deliveryFailed(to destination: AppleTalkAddress) async {
+        await (io as? any AppleTalkDeliveryFeedback)?.deliveryFailed(to: destination)
     }
 
     /// Wait for ATP response matching transaction ID
@@ -225,6 +285,12 @@ public actor AppleTalkPacketDispatcher {
             return
         }
 
+        // Only the server's own datagrams keep the session alive; a third
+        // station cannot extend it.
+        if isFromServerNode(datagram) {
+            lastHeardFromServer = .now
+        }
+
         let atpHeader = parseATPHeader(datagram)
         let packet = IncomingPacket(datagram: datagram, atpHeader: atpHeader)
 
@@ -244,8 +310,14 @@ public actor AppleTalkPacketDispatcher {
             }
         }
 
-        // Check if this is an ATP response we're waiting for
+        // Check if this is an ATP response we're waiting for. Our
+        // transactions all go to the server's node, so a response from any
+        // other node is not ours, whatever its TID.
         if let header = atpHeader {
+            if ATPPacketBuilder.functionType(from: header.control) == .response, !isFromServerNode(datagram) {
+                logger.debug("  ATP response from a node that is not our server: ignored")
+                return
+            }
             let tid = header.transactionID
             let seq = header.bitmapOrSeq
             let hasEOM = ATPPacketBuilder.isEndOfMessage(header.control)
@@ -332,6 +404,10 @@ public actor AppleTalkPacketDispatcher {
                 logger.trace("    enabled=\(writeContinueEnabled) reqSess=\(parsed.sessionID) ourSess=\(sessionID) reqSeq=\(parsed.sequence) expectedSeq=\(expectedWriteSequence)")
 
                 if writeContinueEnabled,
+                   // The server's node, not a socket: ASP fixes where a
+                   // WriteContinue goes (the WSS), not which socket it
+                   // leaves from, and a too-strict check would hang writes.
+                   isFromServerNode(datagram),
                    parsed.sessionID == sessionID,
                    parsed.sequence == expectedWriteSequence {
                     // Queue this WriteContinue request

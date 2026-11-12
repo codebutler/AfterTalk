@@ -39,40 +39,59 @@ public enum EmbedOp: UInt16, Sendable {
     /// Stop the AFP server. No payload either way.
     case serverStop = 0x0011
 
-    // Client requests (provisional: shapes may change with the client phase).
-    /// Connect to a server and read its status (FPGetSrvrInfo). In: u16
-    /// network, u8 node, u8 socket. Out: str server name, str machine type,
-    /// u8 count + strs AFP versions, u8 count + strs UAMs.
+    // Client requests. A station holds any number of client sessions at
+    // once (to different servers, or several to one); each is named by the
+    // u32 session handle `clientConnect` returns. Every other client op's
+    // payload starts with that handle. An unknown or released handle fails
+    // with `EmbedStatus.noSession`; a handle whose session was lost fails
+    // with `EmbedStatus.sessionLost` until `clientDisconnect` releases it.
+    // Requests on one handle run one at a time, in the order they were made;
+    // requests on different handles run concurrently.
+    /// Open a session: FPGetSrvrInfo, then ASP OpenSession. In: u16 network,
+    /// u8 node, u8 socket (the server's SLS, from `discover`). Out: u32
+    /// handle, str server name, str machine type, u8 count + strs AFP
+    /// versions, u8 count + strs UAMs.
     case clientConnect = 0x0020
-    /// Log in as guest ("No User Authent"). No payload.
+    /// Log in as guest ("No User Authent"). In: u32 handle.
     case clientLoginGuest = 0x0021
-    /// Out: u16 count, then per volume: u8 flags (bit 0: has password), str name.
+    /// In: u32 handle. Out: u16 count, then per volume: u8 flags (bit 0: has
+    /// password), str name.
     case clientVolumes = 0x0022
-    /// In: str volume name.
+    /// In: u32 handle, str volume name.
     case clientOpenVolume = 0x0023
-    /// List a directory of the open volume. In: str path ("" = root). Out:
-    /// u16 count, then per entry: u8 flags (bit 0: directory), u64 data fork
-    /// length, u64 resource fork length, str name.
+    /// List a directory of the open volume. In: u32 handle, str path ("" =
+    /// root). Out: u16 count, then per entry: u8 flags (bit 0: directory),
+    /// u64 data fork length, u64 resource fork length, str name.
     case clientList = 0x0024
-    /// Read a file's data fork. In: str path. Out: the bytes.
+    /// Read a file's data fork. In: u32 handle, str path. Out: the bytes.
     case clientRead = 0x0025
-    /// Create a file and write its data fork. In: str path, then the bytes.
+    /// Create a file and write its data fork. In: u32 handle, str path, then
+    /// the bytes.
     case clientWrite = 0x0026
-    /// In: str path, str new name.
+    /// In: u32 handle, str path, str new name.
     case clientRename = 0x0027
-    /// In: str path.
+    /// In: u32 handle, str path.
     case clientDelete = 0x0028
-    /// Close the session. No payload.
+    /// Close the session and release the handle (also a lost one). In: u32
+    /// handle. Requests still pending on it fail with `sessionLost`.
     case clientDisconnect = 0x0029
-    /// Open a fork with an explicit AFP access mode. In: str path, u8
-    /// resource fork (0/1), u16 access mode (bit 0 read, bit 1 write). Out:
-    /// u16 fork reference.
+    /// Open a fork with an explicit AFP access mode. In: u32 handle, str
+    /// path, u8 resource fork (0/1), u16 access mode (bit 0 read, bit 1
+    /// write). Out: u16 fork reference.
     case clientOpenFork = 0x002A
-    /// In: u16 fork reference, u32 offset, then the bytes. Out: u32 offset
-    /// after them.
+    /// In: u32 handle, u16 fork reference, u32 offset, then the bytes. Out:
+    /// u32 offset after them.
     case clientWriteFork = 0x002B
-    /// In: u16 fork reference.
+    /// In: u32 handle, u16 fork reference.
     case clientCloseFork = 0x002C
+    /// The station's client sessions. No payload. Out: u16 count, then per
+    /// session: u32 handle, u8 state (`EmbedSessionState`), u16 network, u8
+    /// node, u8 socket (the server's SLS), str server name ("" until known).
+    case clientSessions = 0x002D
+    /// FPGetSrvrInfo without opening a session. In: u16 network, u8 node, u8
+    /// socket. Out: str server name, str machine type, u8 count + strs AFP
+    /// versions, u8 count + strs UAMs.
+    case clientServerInfo = 0x002E
 
     // Volume calls (module → host). Every one starts with u16 volume ID, or
     // u32 fork handle for the fork calls.
@@ -116,6 +135,27 @@ public enum EmbedOp: UInt16, Sendable {
     /// The response to request `id` is ready for `at_take_response`; the
     /// event's status is the response's.
     case responseReady = 0x0080
+    /// A client session ended without `clientDisconnect`. id 0, status
+    /// `EmbedStatus.sessionLost`; payload: u32 handle, u8 reason
+    /// (`EmbedSessionLoss`). The handle stays allocated (state lost) until
+    /// the host releases it with `clientDisconnect`.
+    case sessionLost = 0x0081
+}
+
+/// A client session's state in `clientSessions`.
+public enum EmbedSessionState: UInt8, Sendable {
+    case connecting = 0
+    case open = 1
+    case lost = 2
+}
+
+/// Why a session was lost (`sessionLost` event).
+public enum EmbedSessionLoss: UInt8, Sendable {
+    /// The server closed it (ASP CloseSess: server stopped or shut down).
+    case closedByServer = 1
+    /// Nothing arrived from the server for the ASP session maintenance
+    /// timeout (2 minutes): the server or the network went away.
+    case timedOut = 2
 }
 
 /// Failure statuses that are not AFP result codes.
@@ -125,14 +165,18 @@ public enum EmbedStatus: Int32, Sendable {
     case malformed = -1
     /// Unknown op.
     case unknownOp = -2
-    /// The op does not apply now (no station, server already running, the
-    /// link busy with another role, no client session).
+    /// The op does not apply now (no station, server already running or
+    /// not running, too many sessions, no free socket).
     case badState = -3
     /// The operation failed for a reason other than an AFP result code; the
     /// payload is a UTF-8 message.
     case failed = -4
     /// Nothing answered in time.
     case timedOut = -5
+    /// The session handle is unknown or was released.
+    case noSession = -6
+    /// The handle's session was lost (or closed while the request waited).
+    case sessionLost = -7
 }
 
 /// One record: header fields and payload.

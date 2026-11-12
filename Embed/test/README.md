@@ -1,4 +1,4 @@
-# Two-station proof
+# Two- and four-station proofs
 
 `two-stations.mjs` instantiates `AfterTalkEmbed.wasm` twice under Node's WASI
 and joins the two instances with a small Ethernet switch:
@@ -13,10 +13,20 @@ and joins the two instances with a small Ethernet switch:
   20 000-frame flood while idle and a 600-lookup burst while serving; the
   server restarts and a reopened C finds it again.
 
-It asserts the module's exact import and export lists first. Run it through
-`Embed/build.sh`, or directly:
+`four-stations.mjs` puts every role on one station: A ("Alpha") and B
+("Beta") serve; C serves "Gamma" and at the same time holds sessions to
+Alpha (two), Beta and itself, with requests in flight on several at once
+while A mounts Gamma; D, a fake classic Mac, makes a Chooser lookup and
+forges CloseSess against C's session. B stops mid-request (its disk held), C
+sees `sessionLost` for that handle only; repeated discovery, stale handles,
+an idle `at_poll`, and C reopening are checked too. Each station reports its
+`at_poll` count, the longest call and how often it returned 0.
+
+Both assert the module's exact import and export lists first
+(`harness.mjs`). Run them through `Embed/build.sh`, or directly:
 
     node Embed/test/two-stations.mjs AfterTalkEmbed.wasm   # AT_LOG=0..4
+    node Embed/test/four-stations.mjs AfterTalkEmbed.wasm
 
 The script never calls into a module from inside one of its imports, and
 answers volume calls on a later turn, as an asynchronous host would.

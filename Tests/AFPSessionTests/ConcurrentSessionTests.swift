@@ -1,0 +1,517 @@
+// ConcurrentSessionTests.swift
+// AFPSessionTests
+//
+// Several AFP roles on one AppleTalk node at once, over the in-process LAN:
+// a server, NBP lookups and client sessions to several servers (two to one
+// of them, one to the node's own server), with requests in flight on all of
+// them. Then session loss (server close, silence) and spoofed session
+// requests from a third station. Finally the embed station's handle ABI.
+
+import Foundation
+import Testing
+@testable import AFPServer
+@testable import AFPProtocol
+import AFPSession
+import AppleTalkCore
+import AfterTalkEmbedKit
+import Shared
+
+/// A switch whose ports are closures, so a raw node and an embed station
+/// can share a segment.
+final class ClosureSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
+
+    func add(mac: [UInt8], deliver: @escaping @Sendable (Data) -> Void) {
+        lock.withLock { ports.append((mac, deliver)) }
+    }
+
+    func forward(_ frame: Data, from source: [UInt8]) {
+        guard frame.count >= 14 else { return }
+        let destination = Array(frame.prefix(6))
+        let multicast = destination[0] & 0x01 != 0
+        let targets = lock.withLock { ports.filter { $0.mac != source && (multicast || $0.mac == destination) } }
+        for port in targets { port.deliver(frame) }
+    }
+
+    func node(_ last: UInt8) -> AppleTalkNode {
+        let mac: [UInt8] = [0x02, 0, 0, 0, 1, last]
+        let device = QueuedFrameDevice { [weak self] frame in self?.forward(frame, from: mac) }
+        add(mac: mac) { device.deliver($0) }
+        return AppleTalkNode(device: device, mac: mac)
+    }
+}
+
+/// An AFP server on its node's socket 250.
+struct NodeServer {
+    let node: AppleTalkNode
+    let core: AFPServerCore
+    let task: Task<Void, any Error>
+    let volume: MemoryVolume
+    let address: AppleTalkAddress
+
+    static func start(_ node: AppleTalkNode, name: String, files: [String: Data]) async throws -> NodeServer {
+        let local = try await node.start()
+        let socket = try await node.openSocket(250, capacity: 256)
+        let volume = MemoryVolume(name: "Shared", volumeID: 1, files: files)
+        let config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network)
+        let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
+        try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
+        let task = Task { try await core.start() }
+        return NodeServer(node: node, core: core, task: task, volume: volume, address: socket.address)
+    }
+
+    func stop() async {
+        await core.stop()
+        task.cancel()
+    }
+}
+
+/// Records the loss reported for a session.
+final class LossProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reported: [ASPSessionLoss] = []
+    var losses: [ASPSessionLoss] { lock.withLock { reported } }
+    func record(_ loss: ASPSessionLoss) { lock.withLock { reported.append(loss) } }
+
+    func wait(within limit: Duration) async -> ASPSessionLoss? {
+        let end = ContinuousClock.now + limit
+        while ContinuousClock.now < end {
+            if let first = losses.first { return first }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return losses.first
+    }
+}
+
+struct NodeClient {
+    let session: AFPSession
+    let transport: AppleTalkTransport
+    let socket: AppleTalkSocket
+    let probe = LossProbe()
+
+    static func open(
+        on node: AppleTalkNode, to server: AppleTalkAddress, timing: ASPSessionTiming = .standard
+    ) async throws -> NodeClient {
+        let socket = try await node.openSocket()
+        let transport = AppleTalkTransport(serverSLS: server, socket: socket, timing: timing)
+        let client = NodeClient(
+            session: AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport),
+            transport: transport, socket: socket
+        )
+        let probe = client.probe
+        await transport.onSessionLoss { probe.record($0) }
+        try await client.session.connect()
+        try await client.session.loginGuest()
+        try await client.session.openVolume("Shared")
+        return client
+    }
+
+    func close() async {
+        await session.disconnect()
+        await transport.close()
+        socket.closeNow()
+    }
+}
+
+/// An IO that never delivers anything.
+struct NullDatagramIO: AppleTalkDatagramIO {
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func close() async {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? { nil }
+}
+
+/// Runs `body` with a named deadline, so a hang names the step that parked
+/// (and what the nodes looked like) instead of tripping the suite's limit.
+struct StepDeadlineExceeded: Error, CustomStringConvertible {
+    let description: String
+}
+
+func step<T: Sendable>(
+    _ label: String, within limit: Duration = .seconds(20), nodes: [AppleTalkNode] = [],
+    _ body: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T?.self) { group in
+        group.addTask { try await body() }
+        group.addTask { try await Task.sleep(for: limit); return nil }
+        defer { group.cancelAll() }
+        if let first = try await group.next(), let value = first { return value }
+        let state = nodes.map { "\($0.address.map { "\($0.network).\($0.node)" } ?? "-") sockets \($0.boundSockets) \($0.statistics)" }
+        throw StepDeadlineExceeded(description: "step '\(label)' still running after \(limit); nodes: \(state.joined(separator: "; "))")
+    }
+}
+
+/// An ATP request carrying an ASP function and session ID, as a third
+/// station would forge it.
+func forgedASPRequest(function: UInt8, sessionID: UInt8, tid: UInt16) -> Data {
+    Data([0x40, 0x01, UInt8(tid >> 8), UInt8(tid & 0xFF), function, sessionID, 0, 0])
+}
+
+@Suite("Concurrent roles on one node", .timeLimit(.minutes(1)))
+struct ConcurrentSessionTests {
+    let big = Data((0..<9000).map { UInt8(($0 * 7) & 0xFF) })
+
+    @Test("Server + lookups + four sessions (two to one server, one to itself) at once")
+    func concurrentRoles() async throws {
+        let lan = ClosureSwitch()
+        let big = self.big
+        let alpha = try await step("start Alpha") { try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big]) }
+        let beta = try await step("start Beta") { try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("beta".utf8)]) }
+        let cNode = lan.node(3)
+        let gamma = try await step("start Gamma") { try await NodeServer.start(cNode, name: "Gamma", files: ["G": Data("gamma".utf8)]) }
+        defer { [alpha, beta, gamma].forEach { $0.node.close() } }
+        let nodes = [alpha.node, beta.node, cNode]
+
+        let found = try await step("lookup", nodes: nodes) {
+            try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(500), interval: .milliseconds(100))
+        }
+        #expect(found.map(\.object) == ["Alpha", "Beta", "Gamma"])
+
+        let (alpha1, alpha2, beta1, gamma1) = try await step("open four sessions", nodes: nodes) {
+            async let a1 = NodeClient.open(on: cNode, to: alpha.address)
+            async let a2 = NodeClient.open(on: cNode, to: alpha.address)
+            async let b1 = NodeClient.open(on: cNode, to: beta.address)
+            async let g1 = NodeClient.open(on: cNode, to: gamma.address)
+            return try await (a1, a2, b1, g1)
+        }
+        #expect(Set([alpha1.socket.number, alpha2.socket.number, beta1.socket.number, gamma1.socket.number]).count == 4)
+
+        // Requests in flight on every session at once, several rounds.
+        for round in 0..<3 {
+            let (fileA, fileB, fileG, listing) = try await step("round \(round)", nodes: nodes) {
+                async let readA1 = alpha1.session.download("A")
+                async let writeA2: Void = alpha2.session.upload(Data("round \(round)".utf8), to: "from-a2-\(round)")
+                async let readB = beta1.session.download("B")
+                async let readG = gamma1.session.download("G")
+                async let listA2 = alpha1.session.listDirectory()
+                let (fileA, _, fileB, fileG, listing) = try await (readA1, writeA2, readB, readG, listA2)
+                return (fileA.dataFork, fileB.dataFork, fileG.dataFork, listing.items.map(\.name))
+            }
+            #expect(fileA == big)
+            #expect(fileB == Data("beta".utf8))
+            #expect(fileG == Data("gamma".utf8))
+            #expect(listing.contains("A"))
+        }
+        #expect(await alpha.volume.contents(of: "from-a2-2") == Data("round 2".utf8))
+
+        // Lookups while sessions are busy.
+        let (again, busy) = try await step("lookup while busy", nodes: nodes) {
+            async let busy = alpha1.session.download("A")
+            let again = try await cNode.lookup(type: "AFPServer", timeout: .milliseconds(300), interval: .milliseconds(100))
+            return (again.count, try await busy.dataFork)
+        }
+        #expect(again == 3)
+        #expect(busy == big)
+
+        // Closing one session to Alpha leaves the other, Beta and Gamma alone.
+        try await step("close alpha1", nodes: nodes) { await alpha1.close() }
+        let after = try await step("reads after close", nodes: nodes) {
+            [try await alpha2.session.download("A").dataFork, try await beta1.session.download("B").dataFork,
+             try await gamma1.session.download("G").dataFork]
+        }
+        #expect(after == [big, Data("beta".utf8), Data("gamma".utf8)])
+        #expect([alpha2, beta1, gamma1].allSatisfy { $0.probe.losses.isEmpty })
+
+        try await step("teardown", nodes: nodes) {
+            await alpha2.close()
+            await beta1.close()
+            await gamma1.close()
+            await alpha.stop(); await beta.stop(); await gamma.stop()
+        }
+    }
+
+    @Test("A server stopping closes its sessions (CloseSess); others are unaffected")
+    func serverCloseIsSessionLoss() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let beta = try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("b".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, beta.node, cNode].forEach { $0.close() } }
+        let toAlpha = try await NodeClient.open(on: cNode, to: alpha.address)
+        let toBeta = try await NodeClient.open(on: cNode, to: beta.address)
+
+        await beta.stop()
+        #expect(await toBeta.probe.wait(within: .seconds(2)) == .closedByServer)
+        #expect(toAlpha.probe.losses.isEmpty)
+        #expect(try await toAlpha.session.download("A").dataFork == Data("a".utf8))
+        await toAlpha.close()
+        await toBeta.transport.close()
+        await alpha.stop()
+    }
+
+    @Test("Silence past the maintenance timeout loses the session; forged tickles from a third station don't extend it")
+    func silenceTimesOut() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3)
+        let dNode = lan.node(4)
+        defer { [cNode, dNode].forEach { $0.close() } }
+        let timing = ASPSessionTiming(tickleInterval: .milliseconds(100), maintenanceTimeout: .milliseconds(500))
+        let client = try await NodeClient.open(on: cNode, to: alpha.address, timing: timing)
+        // Tickles keep an idle session with a live server open.
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(client.probe.losses.isEmpty)
+
+        // The server's node vanishes. A third station keeps sending tickles
+        // for every session ID to the client's session socket.
+        alpha.node.close()
+        let forger = try await dNode.openSocket()
+        let spam = Task {
+            var tid: UInt16 = 1
+            while !Task.isCancelled {
+                for id in UInt8(1)...255 {
+                    try? await forger.sendDDP(destination: client.socket.address, sourceSocket: 0, protocolType: 3,
+                                              payload: forgedASPRequest(function: 5, sessionID: id, tid: tid))
+                    tid &+= 1
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        defer { spam.cancel() }
+        #expect(await client.probe.wait(within: .seconds(3)) == .timedOut)
+        await client.transport.close()
+    }
+
+    @Test("A forged CloseSess from a third station leaves the session open")
+    func forgedCloseSessIsIgnored() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3), dNode = lan.node(4)
+        defer { [alpha.node, cNode, dNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let forger = try await dNode.openSocket()
+        for id in UInt8(1)...255 {
+            try await forger.sendDDP(destination: client.socket.address, sourceSocket: 0, protocolType: 3,
+                                     payload: forgedASPRequest(function: 1, sessionID: id, tid: UInt16(id)))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.probe.losses.isEmpty)
+        #expect(try await client.session.download("A").dataFork == Data("a".utf8))
+        // The genuine one still works.
+        await alpha.stop()
+        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        await client.transport.close()
+    }
+
+    @Test("Session sender checks: network 0 equals the learned network; other networks, nodes and sockets don't")
+    func senderAddressRule() async {
+        let dispatcher = AppleTalkPacketDispatcher(io: NullDatagramIO(), sourceSocket: 130)
+        await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        func from(_ network: UInt16, _ node: UInt8, _ socket: UInt8) -> AppleTalkDatagram {
+            AppleTalkDatagram(sourceNet: network, sourceNode: node, sourceSocket: socket, destinationNet: 0xFF00,
+                              destinationNode: 9, destinationSocket: 130, protocolType: 3, payload: Data())
+        }
+        #expect(await dispatcher.isFromServerSessionSocket(from(0xFF00, 5, 250)))
+        #expect(await dispatcher.isFromServerSessionSocket(from(0, 5, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0x1234, 5, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0xFF00, 6, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0xFF00, 5, 251)))
+        #expect(await dispatcher.isFromServerNode(from(0, 5, 3)))
+        #expect(await !dispatcher.isFromServerNode(from(0x1234, 5, 250)))
+        // Node 0: a short-header transport's unknown sender matches (the
+        // node drops source node 0 from its wire; see AppleTalkNodeTests).
+        #expect(await dispatcher.isFromServerNode(from(0, 0, 250)))
+        #expect(await dispatcher.isFromServerSessionSocket(from(0, 0, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0, 0, 251)))
+    }
+
+    @Test("Forged frames claiming the client's address don't move the session's traffic")
+    func forgedSourceFramesDoNotRedirectASession() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": big])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let c = try #require(cNode.address)
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        let toD = LossProbe()  // reused as a thread-safe counter of ATP frames at D
+        lan.add(mac: macD) { frame in
+            if frame.count > 34, frame[17...21].elementsEqual([0x08, 0x00, 0x07, 0x80, 0x9B]), frame[22 + 12] == 3 { toD.record(.timedOut) }
+        }
+        func frame(to dst: [UInt8], ddpTo: (UInt16, UInt8, UInt8), type: UInt8, payload: [UInt8]) -> Data {
+            let length = 13 + payload.count
+            let ddp: [UInt8] = [UInt8(length >> 8), UInt8(length & 0xFF), 0, 0,
+                                UInt8(ddpTo.0 >> 8), UInt8(ddpTo.0 & 0xFF), UInt8(c.network >> 8), UInt8(c.network & 0xFF),
+                                ddpTo.1, c.node, ddpTo.2, client.socket.number, type] + payload
+            let llc: [UInt8] = [0xAA, 0xAA, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9B]
+            let size = llc.count + ddp.count
+            return Data(dst + macD + [UInt8(size >> 8), UInt8(size & 0xFF)] + llc + ddp)
+        }
+        // A broadcast NBP lookup and a unicast GetStatus, both "from" C.
+        let lookup: [UInt8] = [0x21, 0x33, UInt8(c.network >> 8), UInt8(c.network & 0xFF), c.node, client.socket.number, 0,
+                               1, 0x3D, 9] + Array("AFPServer".utf8) + [1, 0x2A]
+        lan.forward(frame(to: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF], ddpTo: (0, 0xFF, 2), type: 2, payload: lookup), from: macD)
+        lan.forward(frame(to: alphaMac, ddpTo: (alpha.address.network, alpha.address.node, 250), type: 3,
+                          payload: [0x40, 0x01, 0x12, 0x34, 3, 0, 0, 0]), from: macD)
+        try await Task.sleep(for: .milliseconds(100))
+        // The session's traffic still reaches C (an ATP response for a GetStatus D
+        // forged is a direct consequence of D's own frame; it is sent by the table).
+        #expect(try await client.session.download("A").dataFork == big)
+        #expect(toD.losses.isEmpty, "\(toD.losses.count) ATP datagrams for C reached D's MAC")
+        await client.close()
+        await alpha.stop()
+    }
+
+    @Test("A forged CloseSess sent to the server for a client's session is ignored")
+    func forgedCloseSessToServerIsIgnored() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3), dNode = lan.node(4)
+        defer { [alpha.node, cNode, dNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let forger = try await dNode.openSocket()
+        for id in UInt8(1)...255 {
+            try await forger.sendDDP(destination: alpha.address, sourceSocket: 0, protocolType: 3,
+                                     payload: forgedASPRequest(function: 1, sessionID: id, tid: UInt16(id)))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await client.session.download("A").dataFork == Data("a".utf8))
+        await client.close()
+        await alpha.stop()
+    }
+}
+
+// MARK: - The embed station's session handles
+
+/// Drives an EmbedStation from the test like a host: frames through the
+/// switch, requests by record, responses taken on their event.
+final class StationDriver: @unchecked Sendable {
+    let station: EmbedStation
+    private let lock = NSLock()
+    private var events: [EmbedRecord] = []
+
+    init(lan: ClosureSwitch, last: UInt8, options: EmbedStation.Options = .init()) {
+        let mac: [UInt8] = [0x02, 0, 0, 0, 2, last]
+        let box = StationBox()
+        station = EmbedStation(mac: mac, host: EmbedHost(
+            sendFrame: { lan.forward(Data($0), from: mac) },
+            event: { [box] bytes in box.driver?.record(bytes) },
+            volumeCall: { _ in }
+        ), options: options)
+        box.driver = self
+        let station = self.station
+        lan.add(mac: mac) { station.receiveFrame(Array($0)) }
+    }
+
+    private func record(_ bytes: [UInt8]) {
+        guard let event = EmbedRecord(decoding: bytes) else { return }
+        lock.withLock { events.append(event) }
+    }
+
+    var lossEvents: [EmbedRecord] { lock.withLock { events.filter { $0.op == EmbedOp.sessionLost.rawValue } } }
+
+    func call(_ op: EmbedOp, _ fill: (inout RecordWriter) -> Void = { _ in }) async throws -> EmbedRecord {
+        var writer = RecordWriter()
+        fill(&writer)
+        let id = station.request(EmbedRecord(op: op, payload: writer.buffer).encoded())
+        #expect(id > 0)
+        let end = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < end {
+            if let bytes = station.takeResponse(UInt32(id)) { return try #require(EmbedRecord(decoding: bytes)) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw EmbedTestError.noResponse
+    }
+}
+
+final class StationBox: @unchecked Sendable {
+    weak var driver: StationDriver?
+}
+
+enum EmbedTestError: Error { case noResponse }
+
+@Suite("Embed station session handles", .timeLimit(.minutes(1)))
+struct EmbedSessionHandleTests {
+    @Test func handlesLossAndStaleHandles() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("alpha".utf8)])
+        let beta = try await NodeServer.start(lan.node(2), name: "Beta", files: ["B": Data("beta".utf8)])
+        defer { alpha.node.close(); beta.node.close() }
+        let c = StationDriver(lan: lan, last: 3)
+        defer { c.station.close() }
+
+        func connect(_ server: AppleTalkAddress) async throws -> UInt32 {
+            let r = try await c.call(.clientConnect) { $0.u16(server.network); $0.u8(server.node); $0.u8(server.socket) }
+            #expect(r.status == 0)
+            var reader = RecordReader(r.payload)
+            return try reader.u32()
+        }
+        let hA = try await connect(alpha.address)
+        let hB = try await connect(beta.address)
+        #expect(hA != hB)
+        for handle in [hA, hB] {
+            #expect(try await c.call(.clientLoginGuest) { $0.u32(handle) }.status == 0)
+            #expect(try await c.call(.clientOpenVolume) { $0.u32(handle); $0.string("Shared") }.status == 0)
+        }
+        // Concurrent reads on both handles.
+        async let readA = c.call(.clientRead) { $0.u32(hA); $0.string("A") }
+        async let readB = c.call(.clientRead) { $0.u32(hB); $0.string("B") }
+        let (ra, rb) = try await (readA, readB)
+        #expect(ra.payload == Array("alpha".utf8))
+        #expect(rb.payload == Array("beta".utf8))
+
+        // Listing.
+        let listing = try await c.call(.clientSessions)
+        var reader = RecordReader(listing.payload)
+        #expect(try reader.u16() == 2)
+        #expect(try reader.u32() == hA)
+        #expect(try reader.u8() == EmbedSessionState.open.rawValue)
+        _ = try reader.u16(); _ = try reader.u8(); _ = try reader.u8()
+        #expect(try reader.string() == "Alpha")
+
+        // Unknown handle: a defined status, never a trap.
+        #expect(try await c.call(.clientRead) { $0.u32(0xDEAD); $0.string("A") }.status == EmbedStatus.noSession.rawValue)
+        #expect(try await c.call(.clientRead) { _ in }.status == EmbedStatus.malformed.rawValue)
+
+        // Beta stops: one loss event naming hB; hA is unaffected.
+        await beta.stop()
+        let end = ContinuousClock.now + .seconds(3)
+        while c.lossEvents.isEmpty, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        let loss = try #require(c.lossEvents.first)
+        var lossReader = RecordReader(loss.payload)
+        #expect(try lossReader.u32() == hB)
+        #expect(try lossReader.u8() == EmbedSessionLoss.closedByServer.rawValue)
+        #expect(loss.status == EmbedStatus.sessionLost.rawValue)
+        #expect(try await c.call(.clientRead) { $0.u32(hB); $0.string("B") }.status == EmbedStatus.sessionLost.rawValue)
+        #expect(try await c.call(.clientRead) { $0.u32(hA); $0.string("A") }.payload == Array("alpha".utf8))
+
+        // Releasing the lost handle; it is then unknown.
+        #expect(try await c.call(.clientDisconnect) { $0.u32(hB) }.status == 0)
+        #expect(try await c.call(.clientRead) { $0.u32(hB); $0.string("B") }.status == EmbedStatus.noSession.rawValue)
+        #expect(try await c.call(.clientDisconnect) { $0.u32(hB) }.status == EmbedStatus.noSession.rawValue)
+        #expect(try await c.call(.clientDisconnect) { $0.u32(hA) }.status == 0)
+        #expect(c.lossEvents.count == 1)
+        await alpha.stop()
+    }
+
+    @Test func serverAndClientOnOneStation() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("alpha".utf8)])
+        defer { alpha.node.close() }
+        let c = StationDriver(lan: lan, last: 3)
+        defer { c.station.close() }
+        let start = try await c.call(.serverStart) { $0.string("Gamma"); $0.u16(0) }
+        #expect(start.status == 0)
+        let found = try await c.call(.discover) { $0.u32(500); $0.string("AFPServer") }
+        var reader = RecordReader(found.payload)
+        let count = try reader.u16()
+        var names: [String] = []
+        for _ in 0..<count {
+            names.append(try reader.string()); _ = try reader.string(); _ = try reader.string()
+            _ = try reader.u16(); _ = try reader.u8(); _ = try reader.u8()
+        }
+        #expect(names == ["Alpha", "Gamma"])
+        let connected = try await c.call(.clientConnect) { $0.u16(alpha.address.network); $0.u8(alpha.address.node); $0.u8(alpha.address.socket) }
+        #expect(connected.status == 0)
+        #expect(try await c.call(.serverStop).status == 0)
+        #expect(c.lossEvents.isEmpty)
+        let info = try await c.call(.clientServerInfo) { $0.u16(alpha.address.network); $0.u8(alpha.address.node); $0.u8(alpha.address.socket) }
+        var infoReader = RecordReader(info.payload)
+        #expect(try infoReader.string() == "Alpha")
+        await alpha.stop()
+    }
+}

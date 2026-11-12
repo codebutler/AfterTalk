@@ -17,6 +17,29 @@ struct ASPWriteResponse {
     let payload: Data
 }
 
+/// ASP session maintenance (Inside AppleTalk ch. 11): each end tickles the
+/// other every `tickleInterval`, and an end that hears nothing on the session
+/// for `maintenanceTimeout` considers it dead.
+public struct ASPSessionTiming: Sendable {
+    public var tickleInterval: Duration
+    public var maintenanceTimeout: Duration
+
+    public init(tickleInterval: Duration = .seconds(30), maintenanceTimeout: Duration = .seconds(120)) {
+        self.tickleInterval = tickleInterval
+        self.maintenanceTimeout = maintenanceTimeout
+    }
+
+    public static let standard = ASPSessionTiming()
+}
+
+/// Why an open ASP session ended without the client closing it.
+public enum ASPSessionLoss: Sendable, Equatable {
+    /// The server sent CloseSess.
+    case closedByServer
+    /// Nothing arrived from the server for the maintenance timeout.
+    case timedOut
+}
+
 public actor ASPClient {
     private let logger = Logger(label: "com.codebutler.aftertalk.asp")
     private let dispatcher: AppleTalkPacketDispatcher
@@ -34,7 +57,14 @@ public actor ASPClient {
     // Tickle timer to keep session alive (ASP spec: every 30 seconds)
     private var tickleTask: Task<Void, Never>?
 
-    public init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
+    private let timing: ASPSessionTiming
+    private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
+
+    public init(
+        dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8,
+        timing: ASPSessionTiming = .standard
+    ) {
+        self.timing = timing
         self.dispatcher = dispatcher
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
@@ -63,8 +93,10 @@ public actor ASPClient {
         serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
         sequenceCounter.reset()
 
-        // Tell dispatcher our session ID so background handlers filter correctly
+        // Tell dispatcher our session ID and the SSS so background handlers
+        // accept session requests only from the server that owns the session.
         await dispatcher.setSessionID(parsed.sessionID)
+        await dispatcher.setServerSessionSocket(serverSSS!)
 
         // Start tickle timer to keep session alive
         startTickleTimer()
@@ -86,14 +118,20 @@ public actor ASPClient {
     /// Start the tickle timer to keep the ASP session alive.
     /// Per ASP spec: tickle every 30 seconds, session times out after 2 minutes without any packets.
     private func startTickleTimer() {
+        let timing = self.timing
         tickleTask = Task { [weak self] in
-            // Send tickle every 30 seconds to keep session alive
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)  // 30 seconds
-
+                try? await Task.sleep(for: timing.tickleInterval)
                 if Task.isCancelled { break }
                 guard let self else { break }
-
+                // Session maintenance: checked on the tickle beat rather than
+                // with a timer restarted per packet.
+                let silent = ContinuousClock.now - (await self.dispatcher.lastHeardFromServer)
+                if silent > timing.maintenanceTimeout {
+                    self.logger.warning("ASP session timed out: nothing from the server for \(silent)")
+                    await self.reportLoss(.timedOut)
+                    break
+                }
                 do {
                     try await self.sendTickle()
                     self.logger.debug("Sent ASP tickle")
@@ -104,10 +142,31 @@ public actor ASPClient {
         }
     }
 
+    /// Called once when the session ends without the client closing it.
+    public func onLoss(_ handler: @escaping @Sendable (ASPSessionLoss) -> Void) {
+        lossHandler = handler
+    }
+
+    func reportLoss(_ loss: ASPSessionLoss) {
+        tickleTask?.cancel()
+        tickleTask = nil
+        let handler = lossHandler
+        lossHandler = nil
+        handler?(loss)
+    }
+
+    /// Stop tickling without telling the server (the session is gone).
+    func abandon() {
+        tickleTask?.cancel()
+        tickleTask = nil
+        lossHandler = nil
+    }
+
     func closeSession() async throws {
         // Stop tickle timer
         tickleTask?.cancel()
         tickleTask = nil
+        lossHandler = nil
 
         guard let serverSSS else { return }
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
