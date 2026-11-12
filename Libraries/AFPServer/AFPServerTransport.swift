@@ -68,6 +68,17 @@ public protocol AFPServerSession: Sendable {
 
     /// Close this session
     func close() async
+
+    /// The workstation's session socket, when the transport has one.
+    var workstationAddress: AppleTalkAddress? { get }
+
+    /// Why the session ended (meaningful once `receiveCommand` has thrown).
+    func closeReason() async -> AFPServerSessionEndReason
+}
+
+extension AFPServerSession {
+    public var workstationAddress: AppleTalkAddress? { nil }
+    public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
 }
 
 /// Protocol for AFP server transports (ASP/EtherTalk or DSI/TCP)

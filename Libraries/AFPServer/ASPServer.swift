@@ -49,6 +49,7 @@ enum ASPConstants {
     static let functionTickle: UInt8 = 5
     static let functionWrite: UInt8 = 6
     static let functionWriteContinue: UInt8 = 7
+    static let functionAttention: UInt8 = 8
     static let version: UInt16 = 0x0100
 }
 
@@ -110,6 +111,46 @@ struct OpenSessionCacheEntry {
     let timestamp: Date
 }
 
+/// ASP session maintenance at the server end (Inside AppleTalk 11-34): the
+/// server tickles each session's workstation socket every `tickleInterval`
+/// and closes a session it has heard nothing on for `maintenanceTimeout`.
+public struct ASPServerTiming: Sendable, Equatable {
+    public var tickleInterval: Duration
+    public var maintenanceTimeout: Duration
+
+    public init(tickleInterval: Duration = .seconds(30), maintenanceTimeout: Duration = .seconds(120)) {
+        self.tickleInterval = tickleInterval
+        self.maintenanceTimeout = maintenanceTimeout
+    }
+
+    public static let standard = ASPServerTiming()
+}
+
+/// Why a server session ended.
+public enum AFPServerSessionEndReason: UInt8, Sendable, Equatable {
+    /// The workstation sent CloseSess (normally after FPLogout).
+    case clientClosed = 1
+    /// Nothing heard from the workstation for the session maintenance timeout.
+    case timedOut = 2
+    /// The server stopped (a CloseSess was sent to the workstation).
+    case serverStopped = 3
+}
+
+/// One answered exactly-once transaction, kept until its TRel (or its
+/// release timer) so a retransmitted request is answered with the same
+/// response instead of being executed again (Inside AppleTalk ch. 9).
+struct XOResponse {
+    var packets: [Data]
+    let stored: ContinuousClock.Instant
+}
+
+struct XOKey: Hashable {
+    let network: UInt16
+    let node: UInt8
+    let socket: UInt8
+    let transactionID: UInt16
+}
+
 /// ASP server for AppleTalk (EtherTalk) connections
 public actor ASPServer: AFPServerTransport {
     private let logger = Logger(label: "com.codebutler.aftertalk.aspserver")
@@ -117,17 +158,31 @@ public actor ASPServer: AFPServerTransport {
     public let serverName: String
     private let io: AppleTalkDatagramIO
     private let localAddress: AppleTalkAddress
-    private let slsSocket: UInt8 = 250  // Server Listening Socket (AFP uses 250)
+    /// The socket the server listens on (and answers from): the I/O's own
+    /// socket when it is a bound node socket, otherwise 250.
+    private let slsSocket: UInt8
+    public let timing: ASPServerTiming
 
     // Session management
     private var sessions: [UInt8: ASPServerSessionImpl] = [:]
+    private var lastHeard: [UInt8: ContinuousClock.Instant] = [:]
     private var nextSessionID: UInt8 = 2  // Start at 2 - Mac OS seems to expect this
+    private var acceptingSessions = true
 
     // ATP transaction deduplication for OpenSession
-    // Key: (sourceNetwork, sourceNode, transactionID)
-    // Value: (responseUserBytes, sessionID, timestamp)
     private var openSessionCache: [OpenSessionCacheKey: OpenSessionCacheEntry] = [:]
     private let cacheExpirySeconds: TimeInterval = 15  // Keep entries for 15 seconds
+
+    /// Exactly-once responses awaiting their TRel, and transactions still
+    /// being executed (a retransmission of one is dropped).
+    private var xoResponses: [XOKey: XOResponse] = [:]
+    private var xoInProgress: Set<XOKey> = []
+    /// A classic Mac's ATP release timer is 30 s; kept a little longer.
+    static let xoHoldSeconds: Int64 = 40
+    static let xoMaxEntries = 256
+
+    /// Attention requests awaiting their AttentionReply, by transaction ID.
+    private var attentionWaiters: [UInt16: CheckedContinuation<Bool, Never>] = [:]
 
     // Server info for GetStatus
     private var serverInfoPayload: Data = Data()
@@ -141,38 +196,45 @@ public actor ASPServer: AFPServerTransport {
 
     private var isRunning = false
     private var readTask: Task<Void, Never>?
+    private var maintenanceTask: Task<Void, Never>?
 
     public init(
         name: String,
         interface: String,
         localNode: UInt8,
         network: UInt16 = 0xFF00,
+        timing: ASPServerTiming = .standard,
         ioFactory: (() throws -> AppleTalkDatagramIO)? = nil
     ) async throws {
         self.serverName = name
+        self.timing = timing
 
         // Create session stream and continuation together - no race condition
         let (stream, continuation) = AsyncStream.makeStream(of: (any AFPServerSession).self)
         self.sessionStream = stream
         self.sessionContinuation = continuation
 
+        let io: AppleTalkDatagramIO
         if let factory = ioFactory {
-            self.io = try factory()
+            io = try factory()
         } else {
             #if os(WASI)
             throw AppleTalkIOError.rawDevicesUnavailable
             #else
             // Use new NIO-based I/O for better performance
-            self.io = AppleTalkIOAdapter()
+            io = AppleTalkIOAdapter()
             #endif
         }
+        self.io = io
 
         try await io.open(interface: interface, promiscuous: true)
         try await io.setLocalAddress(network: network, node: localNode)
 
-        self.localAddress = AppleTalkAddress(network: network, node: localNode, socket: slsSocket)
+        let socket = (io as? any AppleTalkBoundSocketIO)?.boundAddress.socket ?? 250
+        self.slsSocket = socket
+        self.localAddress = AppleTalkAddress(network: network, node: localNode, socket: socket)
 
-        logger.info("ASPServer initialized on \(network).\(localNode):\(slsSocket)")
+        logger.info("ASPServer initialized on \(network).\(localNode):\(socket)")
     }
 
     public nonisolated var incomingSessions: AsyncStream<any AFPServerSession> {
@@ -207,23 +269,36 @@ public actor ASPServer: AFPServerTransport {
 
         // Start our packet handler loop
         readTask = Task { await self.runServerLoop() }
+        maintenanceTask = Task { await self.runMaintenance() }
 
         logger.info("ASPServer started listening on \(localAddress.network).\(localAddress.node):\(localAddress.socket)")
     }
 
+    /// Close every session (CloseSess to each workstation, best effort, one
+    /// try: a lost CloseSess leaves the workstation to its session timer)
+    /// and accept no new ones. The listening socket stays open, so the
+    /// sessions' last responses still go out; `stopListening` closes it.
+    public func closeAllSessions(reason: AFPServerSessionEndReason = .serverStopped) async {
+        acceptingSessions = false
+        let open = sessions.sorted { $0.key < $1.key }
+        sessions.removeAll()
+        lastHeard.removeAll()
+        for (sessionID, session) in open {
+            await sendCloseSession(sessionID: sessionID, to: session.workstationSocket)
+            await session.markClosed(reason)
+        }
+    }
+
     public func stopListening() async {
+        acceptingSessions = false
+        if !sessions.isEmpty { await closeAllSessions() }
         isRunning = false
         readTask?.cancel()
         readTask = nil
-
-        // Close all sessions, telling each workstation (ASP: a server-side
-        // close sends CloseSess to the WSS). Best effort, one try: a lost
-        // CloseSess leaves the workstation to its session timer.
-        for (sessionID, session) in sessions {
-            await sendCloseSession(sessionID: sessionID, to: session.workstationSocket)
-            await session.close()
-        }
-        sessions.removeAll()
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
+        for (_, waiter) in attentionWaiters { waiter.resume(returning: false) }
+        attentionWaiters.removeAll()
 
         await io.close()
 
@@ -257,6 +332,43 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
+    /// Session maintenance: tickle every workstation, expire silent sessions.
+    private func runMaintenance() async {
+        let timing = self.timing
+        while !Task.isCancelled {
+            try? await Task.sleep(for: timing.tickleInterval)
+            if Task.isCancelled { return }
+            await maintainSessions()
+        }
+    }
+
+    func maintainSessions() async {
+        let now = ContinuousClock.now
+        pruneXOResponses(now: now)
+        for (sessionID, session) in sessions.sorted(by: { $0.key < $1.key }) {
+            let heard = lastHeard[sessionID] ?? now
+            if now - heard > timing.maintenanceTimeout {
+                logger.info("Session \(sessionID): nothing heard for \(now - heard), closing")
+                sessions.removeValue(forKey: sessionID)
+                lastHeard.removeValue(forKey: sessionID)
+                await session.markClosed(.timedOut)
+                continue
+            }
+            await sendTickle(sessionID: sessionID, to: session.workstationSocket)
+        }
+    }
+
+    /// Any datagram on a session restarts its maintenance timer.
+    private func heard(_ sessionID: UInt8) {
+        if sessions[sessionID] != nil { lastHeard[sessionID] = .now }
+    }
+
+    private func heardFrom(_ datagram: AppleTalkDatagram) {
+        for (id, session) in sessions where session.isFromWorkstation(datagram) {
+            lastHeard[id] = .now
+        }
+    }
+
     private func handleDatagram(_ datagram: AppleTalkDatagram) async {
         // Handle NBP packets (DDP type 2) - for Chooser discovery
         if datagram.protocolType == DDPConstants.protocolNBP {
@@ -274,8 +386,7 @@ public actor ASPServer: AFPServerTransport {
         logger.trace("Datagram: type=\(datagram.protocolType) to socket=\(datagram.destinationSocket) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
         // Only handle ATP packets to our SLS socket
-        guard datagram.protocolType == ATPConstants.protocolType,
-              datagram.destinationSocket == slsSocket || isSessionSocket(datagram.destinationSocket) else {
+        guard datagram.protocolType == ATPConstants.protocolType, datagram.destinationSocket == slsSocket else {
             if datagram.protocolType == ATPConstants.protocolType {
                 logger.debug("ATP packet to wrong socket: dest=\(datagram.destinationSocket), expected=\(slsSocket)")
             }
@@ -291,18 +402,25 @@ public actor ASPServer: AFPServerTransport {
 
         // Check if it's a request
         guard controlType == ATPConstants.requestControl else {
-            // Check if it's a response for a pending WriteContinue
             if controlType == ATPConstants.responseControl {
+                heardFrom(datagram)
+                if let waiter = attentionWaiters.removeValue(forKey: header.transactionID) {
+                    waiter.resume(returning: true)
+                    return
+                }
                 await handleWriteContinueResponse(header: header, from: datagram)
             } else if controlType == ATPConstants.releaseControl {
-                // Remove cache entry for this transaction (TRel means client got the response)
-                let cacheKey = OpenSessionCacheKey(
-                    sourceNetwork: datagram.sourceNet,
-                    sourceNode: datagram.sourceNode,
-                    sourceSocket: datagram.sourceSocket,
+                heardFrom(datagram)
+                // TRel: the requester has the response; drop what was kept for it.
+                let key = XOKey(
+                    network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket,
                     transactionID: header.transactionID
                 )
-                openSessionCache.removeValue(forKey: cacheKey)
+                xoResponses.removeValue(forKey: key)
+                openSessionCache.removeValue(forKey: OpenSessionCacheKey(
+                    sourceNetwork: datagram.sourceNet, sourceNode: datagram.sourceNode,
+                    sourceSocket: datagram.sourceSocket, transactionID: header.transactionID
+                ))
                 logger.trace("ATP TRel for tid=\(header.transactionID)")
             } else {
                 logger.debug("Unknown ATP control: 0x\(header.control.hex(2)) tid=\(header.transactionID)")
@@ -333,22 +451,31 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
-    private func isSessionSocket(_ socket: UInt8) -> Bool {
-        // For simplicity, we use SLS for all sessions
-        // In a more complete implementation, each session could have its own socket
-        return socket == slsSocket
+    // MARK: - Replies
+
+    /// Send the response to `request` back to its sender, directly to the
+    /// hardware address the request came from (the response to THAT request
+    /// only; nothing is cached or learned).
+    private func reply(to request: AppleTalkDatagram, packets: [Data]) async throws {
+        let destination = AppleTalkAddress(network: request.sourceNet, node: request.sourceNode, socket: request.sourceSocket)
+        try await reply(to: destination, linkSource: request.linkSource, packets: packets)
+    }
+
+    private func reply(to destination: AppleTalkAddress, linkSource: [UInt8]?, packets: [Data]) async throws {
+        if let direct = io as? AppleTalkDirectReplying {
+            try await direct.sendDDPReplies(
+                destination: destination, protocolType: ATPConstants.protocolType, payloads: packets,
+                replyingTo: linkSource
+            )
+        } else {
+            try await sendDDPBatch(to: destination, payloads: packets)
+        }
     }
 
     // MARK: - Request Handlers
 
     private func handleGetStatusRequest(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         logger.debug("GetStatus request from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
-
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
 
         // Build response with server info
         let response = buildATPResponse(
@@ -360,7 +487,7 @@ public actor ASPServer: AFPServerTransport {
         )
 
         do {
-            try await sendDDP(to: destination, payload: response)
+            try await reply(to: datagram, packets: [response])
         } catch {
             logger.error("Failed to send GetStatus response: \(error)")
         }
@@ -383,12 +510,6 @@ public actor ASPServer: AFPServerTransport {
             transactionID: header.transactionID
         )
 
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
         if let cached = openSessionCache[cacheKey] {
             // Retransmission - send the same response without allocating a new session
             logger.debug("OpenSession retransmission detected (tid=\(header.transactionID)), resending cached response for session \(cached.sessionID)")
@@ -401,7 +522,13 @@ public actor ASPServer: AFPServerTransport {
                 endOfMessage: true
             )
 
-            try? await sendDDP(to: destination, payload: response)
+            try? await reply(to: datagram, packets: [response])
+            return
+        }
+
+        guard acceptingSessions else {
+            // aspServerBusy: the server is going away.
+            await sendOpenSessionError(transactionID: header.transactionID, to: datagram, errorCode: -1071)
             return
         }
 
@@ -430,6 +557,7 @@ public actor ASPServer: AFPServerTransport {
             server: self
         )
         sessions[sessionID] = session
+        lastHeard[sessionID] = .now
 
         // Send OpenSession response: SSS (byte 0), SessionID (byte 1), Error (bytes 2-3)
         let responseUserBytes: UInt32 = UInt32(slsSocket) << 24 | UInt32(sessionID) << 16 | 0
@@ -441,7 +569,7 @@ public actor ASPServer: AFPServerTransport {
             timestamp: Date()
         )
 
-        logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) userBytes=0x\(responseUserBytes.hex(8)) tid=\(header.transactionID) -> \(destination.network).\(destination.node):\(destination.socket)")
+        logger.debug("OpenSession response: SSS=\(slsSocket) sessionID=\(sessionID) tid=\(header.transactionID) -> \(clientAddress.network).\(clientAddress.node)")
 
         let response = buildATPResponse(
             transactionID: header.transactionID,
@@ -451,11 +579,8 @@ public actor ASPServer: AFPServerTransport {
             endOfMessage: true
         )
 
-        let responseHex = response.hex(separator: " ")
-        logger.debug("OpenSession ATP response: \(responseHex)")
-
         do {
-            try await sendDDP(to: destination, payload: response)
+            try await reply(to: datagram, packets: [response])
             logger.info("Session \(sessionID) opened for client \(clientAddress.node):\(clientAddress.socket)")
 
             // Yield the session
@@ -463,6 +588,7 @@ public actor ASPServer: AFPServerTransport {
         } catch {
             logger.error("Failed to send OpenSession response: \(error)")
             sessions.removeValue(forKey: sessionID)
+            lastHeard.removeValue(forKey: sessionID)
             openSessionCache.removeValue(forKey: cacheKey)
         }
     }
@@ -476,12 +602,6 @@ public actor ASPServer: AFPServerTransport {
 
     private func sendOpenSessionError(transactionID: UInt16, to datagram: AppleTalkDatagram, errorCode: Int16) async {
         let responseUserBytes: UInt32 = UInt32(UInt16(bitPattern: errorCode))
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
         let response = buildATPResponse(
             transactionID: transactionID,
             userBytes: responseUserBytes,
@@ -489,8 +609,7 @@ public actor ASPServer: AFPServerTransport {
             sequence: 0,
             endOfMessage: true
         )
-
-        try? await sendDDP(to: destination, payload: response)
+        try? await reply(to: datagram, packets: [response])
     }
 
     private func handleCommand(header: ATPHeader, from datagram: AppleTalkDatagram) async {
@@ -503,11 +622,6 @@ public actor ASPServer: AFPServerTransport {
         guard let session = sessions[sessionID], session.isFromWorkstation(datagram) else {
             logger.warning("Command for unknown session \(sessionID) (or not from its workstation), active sessions: \(Array(sessions.keys))")
             // Send aspSessClosed error (-1077) so client knows to reconnect
-            let destination = AppleTalkAddress(
-                network: datagram.sourceNet,
-                node: datagram.sourceNode,
-                socket: datagram.sourceSocket
-            )
             let errorResponse = buildATPResponse(
                 transactionID: header.transactionID,
                 userBytes: UInt32(bitPattern: -1077),  // aspSessClosed
@@ -515,9 +629,30 @@ public actor ASPServer: AFPServerTransport {
                 sequence: 0,
                 endOfMessage: true
             )
-            try? await sendDDP(to: destination, payload: errorResponse)
+            try? await reply(to: datagram, packets: [errorResponse])
             return
         }
+        heard(sessionID)
+
+        // An exactly-once request seen before: resend the kept response (the
+        // packets the request's bitmap still asks for), or, while it is
+        // still being executed, wait for it to finish.
+        let key = XOKey(
+            network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket,
+            transactionID: header.transactionID
+        )
+        if let kept = xoResponses[key] {
+            let wanted = header.bitmapOrSeq
+            let resend = kept.packets.enumerated().filter { wanted & (1 << UInt8(min($0.offset, 7))) != 0 }.map(\.element)
+            logger.debug("Retransmitted request tid=\(header.transactionID): resending \(resend.count) packet(s)")
+            try? await reply(to: datagram, packets: resend.isEmpty ? kept.packets : resend)
+            return
+        }
+        if xoInProgress.contains(key) {
+            logger.debug("Retransmitted request tid=\(header.transactionID) still in progress: dropped")
+            return
+        }
+        if header.control & ATPConstants.exactlyOnceBit != 0 { xoInProgress.insert(key) }
 
         // Determine if this is a Write command (function 6) vs Command (function 2)
         let isWrite = (function == ASPConstants.functionWrite)
@@ -549,7 +684,9 @@ public actor ASPServer: AFPServerTransport {
             sequence: sequence,
             payload: commandPayload,
             isWrite: isWrite,
-            source: source
+            source: source,
+            linkSource: datagram.linkSource,
+            exactlyOnce: header.control & ATPConstants.exactlyOnceBit != 0
         )
     }
 
@@ -559,18 +696,15 @@ public actor ASPServer: AFPServerTransport {
         logger.trace("Tickle from session \(sessionID)")
         // The workstation tickles the SLS. Answer only for a session that
         // the sender opened (or a tickle before one is known to us).
-        if let session = sessions[sessionID], !session.isFromWorkstation(datagram) {
-            logger.debug("Tickle for session \(sessionID) not from its workstation: ignored")
-            return
+        if let session = sessions[sessionID] {
+            guard session.isFromWorkstation(datagram) else {
+                logger.debug("Tickle for session \(sessionID) not from its workstation: ignored")
+                return
+            }
+            heard(sessionID)
         }
 
         // Echo back the userBytes
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
         let response = buildATPResponse(
             transactionID: header.transactionID,
             userBytes: header.userBytes,
@@ -579,7 +713,7 @@ public actor ASPServer: AFPServerTransport {
             endOfMessage: true
         )
 
-        try? await sendDDP(to: destination, payload: response)
+        try? await reply(to: datagram, packets: [response])
     }
 
     private func handleCloseSession(header: ATPHeader, from datagram: AppleTalkDatagram) async {
@@ -592,13 +726,6 @@ public actor ASPServer: AFPServerTransport {
             return
         }
 
-        // Send response first
-        let destination = AppleTalkAddress(
-            network: datagram.sourceNet,
-            node: datagram.sourceNode,
-            socket: datagram.sourceSocket
-        )
-
         let response = buildATPResponse(
             transactionID: header.transactionID,
             userBytes: 0,
@@ -607,11 +734,12 @@ public actor ASPServer: AFPServerTransport {
             endOfMessage: true
         )
 
-        try? await sendDDP(to: destination, payload: response)
+        try? await reply(to: datagram, packets: [response])
 
         // Remove session
+        lastHeard.removeValue(forKey: sessionID)
         if let session = sessions.removeValue(forKey: sessionID) {
-            await session.markClosed()
+            await session.markClosed(.clientClosed)
         }
     }
 
@@ -735,55 +863,63 @@ public actor ASPServer: AFPServerTransport {
 
     // MARK: - Session Support Methods (called by ASPServerSessionImpl)
 
+    /// Send a command's response (to the request's sender, by direct
+    /// reply) and keep it for retransmissions of an exactly-once request
+    /// until its TRel arrives.
     func sendResponse(
         to destination: AppleTalkAddress,
+        linkSource: [UInt8]?,
         transactionID: UInt16,
+        exactlyOnce: Bool,
         errorCode: Int32,
         payload: Data
     ) async throws {
         logger.debug("Sending ASP response: tid=\(transactionID) error=\(errorCode) payloadLen=\(payload.count) to \(destination.network).\(destination.node):\(destination.socket)")
-        let userBytes = UInt32(bitPattern: errorCode)
+        let key = XOKey(network: destination.network, node: destination.node, socket: destination.socket, transactionID: transactionID)
+        xoInProgress.remove(key)
+        let packets = Self.responsePackets(transactionID: transactionID, errorCode: errorCode, payload: payload)
+        if exactlyOnce {
+            if xoResponses.count >= Self.xoMaxEntries { pruneXOResponses(now: .now, force: true) }
+            xoResponses[key] = XOResponse(packets: packets, stored: .now)
+        }
+        try await reply(to: destination, linkSource: linkSource, packets: packets)
+        logger.trace("ASP response sent (\(packets.count) packet(s))")
+    }
 
-        // Split large payloads across multiple ATP packets (max 578 bytes each)
+    /// The ATP response packets carrying one ASP command reply (at most
+    /// eight of 578 bytes); a larger reply becomes a miscErr reply.
+    static func responsePackets(transactionID: UInt16, errorCode: Int32, payload: Data) -> [Data] {
         let packetCount = max(1, (payload.count + kATPMaxPayloadSize - 1) / kATPMaxPayloadSize)
-
-        if packetCount > kATPMaxPacketsPerTransaction {
-            logger.error("Response too large for ATP: \(payload.count) bytes (max is \(kATPMaxTransactionPayload))")
-            // Send error response instead
-            let errorResponse = buildATPResponse(
-                transactionID: transactionID,
-                userBytes: UInt32(bitPattern: Int32(-5014)),  // miscErr
-                payload: Data(),
-                sequence: 0,
-                endOfMessage: true
-            )
-            try await sendDDP(to: destination, payload: errorResponse)
-            return
+        guard packetCount <= kATPMaxPacketsPerTransaction else {
+            return [buildATPResponse(
+                transactionID: transactionID, userBytes: UInt32(bitPattern: Int32(-5014)), payload: Data(),
+                sequence: 0, endOfMessage: true
+            )]
         }
-
-        logger.trace("Sending \(packetCount) ATP packet(s) for \(payload.count) bytes")
-
-        // Build all ATP packets first, then send in a single batch to avoid actor contention
-        var atpPackets: [Data] = []
-        for seq in 0..<packetCount {
-            let start = seq * kATPMaxPayloadSize
-            let end = min(start + kATPMaxPayloadSize, payload.count)
-            let chunk = payload.subdata(in: start..<end)
-            let isLast = (seq == packetCount - 1)
-
-            let response = buildATPResponse(
-                transactionID: transactionID,
-                userBytes: userBytes,
-                payload: chunk,
-                sequence: UInt8(seq),
-                endOfMessage: isLast
+        let userBytes = UInt32(bitPattern: errorCode)
+        return (0..<packetCount).map { seq in
+            let start = payload.startIndex + seq * kATPMaxPayloadSize
+            let end = min(start + kATPMaxPayloadSize, payload.endIndex)
+            return buildATPResponse(
+                transactionID: transactionID, userBytes: userBytes, payload: payload.subdata(in: start..<end),
+                sequence: UInt8(seq), endOfMessage: seq == packetCount - 1
             )
-            atpPackets.append(response)
         }
+    }
 
-        // Send all packets in a single actor call to avoid contention with readDDP
-        try await sendDDPBatch(to: destination, payloads: atpPackets)
-        logger.trace("ASP response sent (\(packetCount) packet(s))")
+    private func pruneXOResponses(now: ContinuousClock.Instant, force: Bool = false) {
+        let hold = Duration.seconds(Self.xoHoldSeconds)
+        xoResponses = xoResponses.filter { now - $0.value.stored < hold }
+        if force, xoResponses.count >= Self.xoMaxEntries {
+            // Keep the newest half.
+            let keep = xoResponses.sorted { $0.value.stored > $1.value.stored }.prefix(Self.xoMaxEntries / 2)
+            xoResponses = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+    }
+
+    /// A session's command ended without a response (the session closed).
+    func forgetTransaction(source: AppleTalkAddress, transactionID: UInt16) {
+        xoInProgress.remove(XOKey(network: source.network, node: source.node, socket: source.socket, transactionID: transactionID))
     }
 
     /// The ATP bitmap asking for enough response packets to carry `bytes`.
@@ -813,10 +949,19 @@ public actor ASPServer: AFPServerTransport {
         payload.append(UInt8(bufferSize & 0xFF))
 
         let transactionID = existing ?? UInt16.random(in: 1...65535)
+        let packet = Self.requestPacket(
+            transactionID: transactionID, userBytes: userBytes, exactlyOnce: true,
+            bitmap: bitmap ?? Self.packetBitmap(forBytes: bufferSize), payload: payload
+        )
+        try await sendDDP(to: destination, payload: packet)
 
+        return transactionID
+    }
+
+    static func requestPacket(transactionID: UInt16, userBytes: UInt32, exactlyOnce: Bool, bitmap: UInt8, payload: Data = Data()) -> Data {
         var packet = Data()
-        packet.append(ATPConstants.requestControl(exactlyOnce: true))
-        packet.append(bitmap ?? Self.packetBitmap(forBytes: bufferSize))
+        packet.append(ATPConstants.requestControl(exactlyOnce: exactlyOnce))
+        packet.append(bitmap)
         packet.append(UInt8((transactionID >> 8) & 0xFF))
         packet.append(UInt8(transactionID & 0xFF))
         packet.append(UInt8((userBytes >> 24) & 0xFF))
@@ -824,31 +969,78 @@ public actor ASPServer: AFPServerTransport {
         packet.append(UInt8((userBytes >> 8) & 0xFF))
         packet.append(UInt8(userBytes & 0xFF))
         packet.append(payload)
-
-        try await sendDDP(to: destination, payload: packet)
-
-        return transactionID
+        return packet
     }
 
     /// CloseSess request (ATP ALO) from the server to a workstation.
     private func sendCloseSession(sessionID: UInt8, to workstation: AppleTalkAddress) async {
         let userBytes = UInt32(ASPConstants.functionClose) << 24 | UInt32(sessionID) << 16
-        let transactionID = UInt16.random(in: 1...65535)
-        var packet = Data()
-        packet.append(ATPConstants.requestControl(exactlyOnce: false))
-        packet.append(ATPConstants.bitmapSingle)
-        packet.append(UInt8((transactionID >> 8) & 0xFF))
-        packet.append(UInt8(transactionID & 0xFF))
-        packet.append(UInt8((userBytes >> 24) & 0xFF))
-        packet.append(UInt8((userBytes >> 16) & 0xFF))
-        packet.append(UInt8((userBytes >> 8) & 0xFF))
-        packet.append(UInt8(userBytes & 0xFF))
+        let packet = Self.requestPacket(
+            transactionID: UInt16.random(in: 1...65535), userBytes: userBytes, exactlyOnce: false,
+            bitmap: ATPConstants.bitmapSingle
+        )
         do {
             try await sendDDP(to: workstation, payload: packet)
         } catch {
             logger.debug("CloseSess to session \(sessionID) failed: \(error)")
         }
     }
+
+    /// Tickle (ATP ALO) from the server to a workstation's WSS. Not waited
+    /// for: any packet the workstation sends restarts the session timer.
+    private func sendTickle(sessionID: UInt8, to workstation: AppleTalkAddress) async {
+        let userBytes = UInt32(ASPConstants.functionTickle) << 24 | UInt32(sessionID) << 16
+        let packet = Self.requestPacket(
+            transactionID: UInt16.random(in: 1...65535), userBytes: userBytes, exactlyOnce: false,
+            bitmap: ATPConstants.bitmapSingle
+        )
+        do {
+            try await sendDDP(to: workstation, payload: packet)
+        } catch {
+            logger.debug("Tickle to session \(sessionID) failed: \(error)")
+        }
+    }
+
+    /// SPAttention (Inside AppleTalk 11-36): an ATP ALO request with
+    /// function Attention, the session ID and the 2-byte attention code, to
+    /// the session's WSS; the workstation acknowledges with AttentionReply.
+    /// Sent up to `attempts` times, `interval` apart; true once acknowledged.
+    public func sendAttention(
+        sessionID: UInt8, code: UInt16, attempts: Int = 4, interval: Duration = .seconds(1)
+    ) async -> Bool {
+        guard code != 0, let session = sessions[sessionID] else { return false }
+        let userBytes = UInt32(ASPConstants.functionAttention) << 24 | UInt32(sessionID) << 16 | UInt32(code)
+        let transactionID = UInt16.random(in: 1...65535)
+        let packet = Self.requestPacket(
+            transactionID: transactionID, userBytes: userBytes, exactlyOnce: false, bitmap: ATPConstants.bitmapSingle
+        )
+        for _ in 0..<max(1, attempts) {
+            guard sessions[sessionID] != nil, isRunning else { return false }
+            do {
+                try await sendDDP(to: session.workstationSocket, payload: packet)
+            } catch {
+                logger.debug("Attention to session \(sessionID) failed: \(error)")
+                return false
+            }
+            let timeout = Task { [weak self] in
+                try? await Task.sleep(for: interval)
+                await self?.attentionTimedOut(transactionID)
+            }
+            let acknowledged = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                attentionWaiters[transactionID] = continuation
+            }
+            timeout.cancel()
+            if acknowledged { return true }
+        }
+        return false
+    }
+
+    private func attentionTimedOut(_ transactionID: UInt16) {
+        attentionWaiters.removeValue(forKey: transactionID)?.resume(returning: false)
+    }
+
+    /// The open sessions' IDs.
+    public var sessionIDs: [UInt8] { sessions.keys.sorted() }
 
     /// ATP TRel: tells the responder of an exactly-once transaction that
     /// its response arrived, so it can drop it instead of holding it until
@@ -898,11 +1090,12 @@ public actor ASPServer: AFPServerTransport {
 
     private func parseATPHeader(_ data: Data) -> ATPHeader? {
         guard data.count >= ATPConstants.headerSize else { return nil }
-        let control = data[0]
-        let bitmapOrSeq = data[1]
-        let tid = UInt16(data[2]) << 8 | UInt16(data[3])
-        let userBytes = UInt32(data[4]) << 24 | UInt32(data[5]) << 16 | UInt32(data[6]) << 8 | UInt32(data[7])
-        let payload = data.subdata(in: 8..<data.count)
+        let base = data.startIndex
+        let control = data[base]
+        let bitmapOrSeq = data[base + 1]
+        let tid = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
+        let userBytes = UInt32(data[base + 4]) << 24 | UInt32(data[base + 5]) << 16 | UInt32(data[base + 6]) << 8 | UInt32(data[base + 7])
+        let payload = data.subdata(in: (base + 8)..<data.endIndex)
         return ATPHeader(control: control, bitmapOrSeq: bitmapOrSeq, transactionID: tid, userBytes: userBytes, payload: payload)
     }
 }
@@ -928,9 +1121,14 @@ actor ASPServerSessionImpl: AFPServerSession {
             && (clientAddress.network == 0 || datagram.sourceNet == 0 || datagram.sourceNet == clientAddress.network)
     }
 
-    private nonisolated let clientAddress: AppleTalkAddress
+    nonisolated let clientAddress: AppleTalkAddress
+    public nonisolated var workstationAddress: AppleTalkAddress? { clientAddress }
     private weak var server: ASPServer?
     private var isClosed = false
+    /// Why the session ended, once it has.
+    private(set) var endReason: AFPServerSessionEndReason?
+
+    public func closeReason() async -> AFPServerSessionEndReason { endReason ?? .clientClosed }
 
     // Pending commands queue
     private var pendingCommands: [PendingCommand] = []
@@ -978,6 +1176,8 @@ actor ASPServerSessionImpl: AFPServerSession {
         let payload: Data
         let isWrite: Bool
         let source: AppleTalkAddress
+        let linkSource: [UInt8]?
+        let exactlyOnce: Bool
     }
 
     init(sessionID: UInt8, clientAddress: AppleTalkAddress, server: ASPServer) {
@@ -1017,7 +1217,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         var writeData: Data? = nil
 
         // If this is an FPWrite command (0x21), we need to handle WriteContinue
-        if cmd.isWrite || commandCode == 0x21 {
+        if cmd.isWrite || commandCode == 0x21 || commandCode == 0xC0 {
             // FPWrite payload structure:
             // [0]: Command code (0x21)
             // [1]: Flag
@@ -1025,10 +1225,7 @@ actor ASPServerSessionImpl: AFPServerSession {
             // [4-7]: Offset
             // [8-11]: ReqCount (number of bytes to write)
 
-            if afpPayload.count >= 12 {
-                let reqCount = Int(afpPayload[8]) << 24 | Int(afpPayload[9]) << 16 |
-                               Int(afpPayload[10]) << 8 | Int(afpPayload[11])
-
+            if let reqCount = Self.writeDataLength(afpPayload) {
                 if reqCount > 0 {
                     // Collect write data via WriteContinue
                     writeData = await collectWriteData(
@@ -1041,7 +1238,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         }
 
         // Store transaction info for response
-        currentTransaction = (cmd.transactionID, cmd.source)
+        currentTransaction = cmd
 
         return AFPIncomingCommand(
             commandCode: commandCode,
@@ -1050,8 +1247,26 @@ actor ASPServerSessionImpl: AFPServerSession {
         )
     }
 
+    /// The data an ASP Write carries, by AFP command: FPWrite's ReqCount
+    /// (bytes 8-11), FPAddIcon's BitmapSize (bytes 18-19). Nil when the
+    /// command block is too short to say.
+    static func writeDataLength(_ payload: Data) -> Int? {
+        let bytes = [UInt8](payload)
+        switch bytes.first {
+        case 0x21:
+            guard bytes.count >= 12 else { return nil }
+            let count = Int32(bitPattern: UInt32(bytes[8]) << 24 | UInt32(bytes[9]) << 16 | UInt32(bytes[10]) << 8 | UInt32(bytes[11]))
+            return Int(max(0, count))
+        case 0xC0:
+            guard bytes.count >= 20 else { return nil }
+            return Int(UInt16(bytes[18]) << 8 | UInt16(bytes[19]))
+        default:
+            return nil
+        }
+    }
+
     // Store current transaction for sendResponse
-    private var currentTransaction: (transactionID: UInt16, source: AppleTalkAddress)?
+    private var currentTransaction: PendingCommand?
 
     public func sendResponse(_ response: AFPServerResponse) async throws {
         guard let server = server, let transaction = currentTransaction else {
@@ -1060,7 +1275,9 @@ actor ASPServerSessionImpl: AFPServerSession {
 
         try await server.sendResponse(
             to: transaction.source,
+            linkSource: transaction.linkSource,
             transactionID: transaction.transactionID,
+            exactlyOnce: transaction.exactlyOnce,
             errorCode: response.errorCode,
             payload: response.payload
         )
@@ -1077,12 +1294,11 @@ actor ASPServerSessionImpl: AFPServerSession {
     }
 
     public func sendAttention(_ flags: UInt16) async throws {
-        // Attention mechanism for server notifications
-        // Not implemented in basic version
+        _ = await server?.sendAttention(sessionID: sessionID, code: flags)
     }
 
     public func close() async {
-        markClosed()
+        markClosed(.serverStopped)
     }
 
     // MARK: - Internal Methods
@@ -1092,14 +1308,19 @@ actor ASPServerSessionImpl: AFPServerSession {
         sequence: UInt16,
         payload: Data,
         isWrite: Bool,
-        source: AppleTalkAddress
+        source: AppleTalkAddress,
+        linkSource: [UInt8]? = nil,
+        exactlyOnce: Bool = true
     ) {
+        guard !isClosed else { return }
         let cmd = PendingCommand(
             transactionID: transactionID,
             sequence: sequence,
             payload: payload,
             isWrite: isWrite,
-            source: source
+            source: source,
+            linkSource: linkSource,
+            exactlyOnce: exactlyOnce
         )
 
         if let continuation = commandContinuation {
@@ -1147,10 +1368,19 @@ actor ASPServerSessionImpl: AFPServerSession {
         }
     }
 
-    func markClosed() {
+    func markClosed(_ reason: AFPServerSessionEndReason = .clientClosed) {
+        if endReason == nil { endReason = reason }
         isClosed = true
         commandContinuation?.resume(returning: nil)
         commandContinuation = nil
+        // Queued commands will never be answered.
+        for pending in pendingCommands {
+            let server = self.server
+            Task { await server?.forgetTransaction(source: pending.source, transactionID: pending.transactionID) }
+        }
+        pendingCommands.removeAll()
+        // A write waiting for its data stops waiting.
+        for tid in Array(writeContinues.keys) { wakeWriteContinue(tid) }
     }
 
     // MARK: - Write Data Collection
@@ -1170,7 +1400,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         defer { writeContinues[tid] = nil }
 
         var complete = false
-        for attempt in 0..<Self.writeContinueAttempts {
+        for attempt in 0..<Self.writeContinueAttempts where !isClosed {
             let missing = writeContinues[tid]?.missing ?? 0
             do {
                 _ = try await server.sendWriteContinue(

@@ -13,6 +13,95 @@ import Logging
 import AFPProtocol
 import Utilities
 
+/// A server session as the host sees it (`AFPServerCore.sessions()`).
+public struct AFPServerSessionInfo: Sendable, Equatable {
+    /// The server's own ID for the session: never reused while it runs.
+    public var id: UInt32
+    /// The ASP session ID (one byte, reused).
+    public var aspSessionID: UInt8
+    /// The workstation session socket.
+    public var client: AppleTalkAddress?
+    /// The user logged in, "" before login.
+    public var userName: String
+    public var isLoggedIn: Bool
+    public var isGuest: Bool
+    public var openForks: Int
+    /// Names of the volumes the session has open.
+    public var openVolumes: [String]
+    public var connectedSince: Date
+
+    public init(
+        id: UInt32, aspSessionID: UInt8, client: AppleTalkAddress?, userName: String = "", isLoggedIn: Bool = false,
+        isGuest: Bool = false, openForks: Int = 0, openVolumes: [String] = [], connectedSince: Date
+    ) {
+        self.id = id
+        self.aspSessionID = aspSessionID
+        self.client = client
+        self.userName = userName
+        self.isLoggedIn = isLoggedIn
+        self.isGuest = isGuest
+        self.openForks = openForks
+        self.openVolumes = openVolumes
+        self.connectedSince = connectedSince
+    }
+}
+
+/// A server session starting or ending.
+public enum AFPServerSessionEvent: Sendable, Equatable {
+    case opened(AFPServerSessionInfo)
+    case closed(id: UInt32, reason: AFPServerSessionEndReason)
+}
+
+/// Server-wide state the session handlers read: the server message and
+/// whether the server is going down.
+final class AFPServerSharedState: @unchecked Sendable {
+    private let lock = ServerLock()
+    private var message = ""
+    private var goingDown = false
+
+    var serverMessage: String {
+        get { lock.withLock { message } }
+        set { lock.withLock { message = newValue } }
+    }
+
+    var isGoingDown: Bool {
+        get { lock.withLock { goingDown } }
+        set { lock.withLock { goingDown = newValue } }
+    }
+}
+
+/// A lock; WASI has no threads, so there it is a no-op.
+final class ServerLock: @unchecked Sendable {
+    #if os(WASI)
+    func withLock<T>(_ body: () throws -> T) rethrows -> T { try body() }
+    #else
+    private let lock = NSLock()
+    func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+    #endif
+}
+
+/// AFP attention codes (AFP 2.1, "New AFPUserBytes definitions"): the top
+/// four bits say what, the low twelve carry minutes (0-4094; 4095 cancels).
+public enum AFPAttention {
+    public static let shutDown: UInt16 = 0x8000
+    public static let serverCrash: UInt16 = 0x4000
+    public static let serverMessage: UInt16 = 0x2000
+    public static let disconnect: UInt16 = 0x1000
+    public static let maxMinutes: UInt16 = 4094
+    public static let cancel: UInt16 = 0x0FFF
+
+    /// "Shutting down in N minutes": whole minutes, rounded up, clamped.
+    public static func shutdown(in grace: Duration, withMessage: Bool) -> UInt16 {
+        let seconds = max(0, grace.components.seconds)
+        let minutes = UInt16(clamping: min(Int64(maxMinutes), (seconds + 59) / 60))
+        return shutDown | (withMessage ? serverMessage : 0) | minutes
+    }
+}
+
 /// Main AFP server actor
 public actor AFPServerCore {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpserver")
@@ -20,9 +109,21 @@ public actor AFPServerCore {
     public let config: AFPServerConfig
     private let transport: ASPServer
     private var volumes: [AFPServerVolume] = []
-    private var sessionHandlers: [UInt8: AFPSessionHandler] = [:]
+
+    private struct Running {
+        let handler: AFPSessionHandler
+        let task: Task<Void, Never>
+    }
+    private var sessionHandlers: [UInt32: Running] = [:]
+    private var nextSessionID: UInt32 = 0
+    private var observer: (@Sendable (AFPServerSessionEvent) -> Void)?
+    private let shared = AFPServerSharedState()
 
     private var isRunning = false
+    private var stopping = false
+    private var stopped = false
+    private var graceWaiter: CheckedContinuation<Void, Never>?
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// - Parameter ioFactory: the link the server runs on. Nil opens
     ///   `config.interface` with the platform's raw Ethernet device (NIO).
@@ -40,6 +141,7 @@ public actor AFPServerCore {
             interface: config.interface,
             localNode: config.localNode,
             network: config.network,
+            timing: config.sessionTiming,
             ioFactory: ioFactory
         )
 
@@ -51,9 +153,48 @@ public actor AFPServerCore {
         volumes.append(volume)
     }
 
+    /// Called for every session opened (ASP OpenSess) and closed. Set it
+    /// before `start()`.
+    public func setSessionObserver(_ observer: (@Sendable (AFPServerSessionEvent) -> Void)?) {
+        self.observer = observer
+    }
+
+    /// The open sessions, in the order they opened.
+    public func sessions() async -> [AFPServerSessionInfo] {
+        var result: [AFPServerSessionInfo] = []
+        for (_, running) in sessionHandlers.sorted(by: { $0.key < $1.key }) {
+            result.append(await running.handler.snapshot())
+        }
+        return result
+    }
+
+    /// The server message clients read with FPGetSrvrMsg.
+    public var serverMessage: String { shared.serverMessage }
+
+    /// Set the server message and tell every logged-in client one is
+    /// available (attention code: Server Message). An empty message clears
+    /// it and sends nothing. Returns how many sessions acknowledged.
+    @discardableResult
+    public func sendServerMessage(_ message: String) async -> Int {
+        shared.serverMessage = message
+        guard !message.isEmpty else { return 0 }
+        return await sendAttentionToAll(AFPAttention.serverMessage)
+    }
+
+    private func sendAttentionToAll(_ code: UInt16) async -> Int {
+        let ids = await transport.sessionIDs
+        let transport = self.transport
+        return await withTaskGroup(of: Bool.self) { group in
+            for id in ids { group.addTask { await transport.sendAttention(sessionID: id, code: code) } }
+            var acknowledged = 0
+            for await ok in group where ok { acknowledged += 1 }
+            return acknowledged
+        }
+    }
+
     /// Start the AFP server
     public func start() async throws {
-        guard !isRunning else { return }
+        guard !isRunning, !stopping else { return }
         isRunning = true
 
         logger.info("AFP Server '\(config.serverName)' starting...")
@@ -75,40 +216,92 @@ public actor AFPServerCore {
 
         // Process incoming sessions
         for await session in sessionStream {
+            nextSessionID = nextSessionID == UInt32.max ? 1 : nextSessionID + 1
+            let id = nextSessionID
             let handler = AFPSessionHandler(
-                session: session,
-                serverName: config.serverName,
-                volumes: volumes
+                session: session, id: id, config: config, volumes: volumes, shared: shared
             )
-            sessionHandlers[session.sessionID] = handler
-
-            // Start handling this session
-            Task {
+            let opened = await handler.snapshot()
+            let task = Task {
                 await handler.run()
-                self.removeSession(session.sessionID)
+                let reason = await session.closeReason()
+                await self.sessionEnded(id, reason: reason)
             }
+            sessionHandlers[id] = Running(handler: handler, task: task)
+            observer?(.opened(opened))
         }
     }
 
-    /// Stop the server
-    public func stop() async {
-        isRunning = false
-        await transport.stopListening()
-
-        for (_, handler) in sessionHandlers {
-            await handler.close()
+    /// Stop the server. With a grace period, every session is first told
+    /// the server is shutting down in that many minutes (rounded up; with
+    /// `message`, also that a server message is available, which FPGetSrvrMsg
+    /// returns), and the server keeps serving until it ends. Then every
+    /// session is closed (CloseSess), each closes its open forks in order,
+    /// and only then does the server stop. A second call during the grace
+    /// period ends it at once; every call returns once the server stopped.
+    public func stop(grace: Duration = .zero, message: String? = nil) async {
+        if stopped { return }
+        if stopping {
+            graceWaiter?.resume()
+            graceWaiter = nil
+            await withCheckedContinuation { stopWaiters.append($0) }
+            return
         }
-        sessionHandlers.removeAll()
+        stopping = true
+        shared.isGoingDown = true
 
+        if grace > .zero, isRunning {
+            if let message, !message.isEmpty { shared.serverMessage = message }
+            let code = AFPAttention.shutdown(in: grace, withMessage: !(message ?? "").isEmpty)
+            let acknowledged = await sendAttentionToAll(code)
+            logger.info("Shutdown in \(grace): \(acknowledged) session(s) acknowledged the attention")
+            let sleeper = Task { [weak self] in
+                try? await Task.sleep(for: grace)
+                await self?.endGrace()
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if stopped { continuation.resume() } else { graceWaiter = continuation }
+            }
+            sleeper.cancel()
+        }
+
+        // Sessions close their forks (each in order, after any command in
+        // progress), then the transport goes.
+        await transport.closeAllSessions(reason: .serverStopped)
+        for (_, running) in sessionHandlers.sorted(by: { $0.key < $1.key }) {
+            await running.task.value
+        }
+        await transport.stopListening()
+        isRunning = false
+        stopped = true
+        for waiter in stopWaiters { waiter.resume() }
+        stopWaiters.removeAll()
         logger.info("AFPServer stopped")
     }
 
-    private func removeSession(_ sessionID: UInt8) {
-        sessionHandlers.removeValue(forKey: sessionID)
-        logger.debug("Session \(sessionID) removed")
+    private func endGrace() {
+        graceWaiter?.resume()
+        graceWaiter = nil
+    }
+
+    private func sessionEnded(_ id: UInt32, reason: AFPServerSessionEndReason) {
+        sessionHandlers.removeValue(forKey: id)
+        logger.debug("Session \(id) removed (\(reason))")
+        observer?(.closed(id: id, reason: reason))
+    }
+
+    /// Run session maintenance now (tickles, expiry) instead of on the timer.
+    func maintainSessionsNow() async {
+        await transport.maintainSessions()
     }
 
     // MARK: - Server Info Building
+
+    /// The Flags word: what the configuration asks for, less what this
+    /// server cannot do (it never supports FPChangePassword).
+    var advertisedFlags: UInt16 {
+        config.serverFlags & ~AFPServerFlags.supportsChangePassword
+    }
 
     /// Build the server info payload for GetStatus response
     /// Format matches AFPServerInfo parsing in AFPTypes.swift
@@ -143,8 +336,9 @@ public actor AFPServerCore {
         }
 
         // UAM list (count + Pascal strings)
-        var uamData = Data([UInt8(config.supportedUAMs.count)])
-        for uam in config.supportedUAMs {
+        let uams = config.advertisedUAMs
+        var uamData = Data([UInt8(uams.count)])
+        for uam in uams {
             let uamBytes = MacRomanCodec.encode(uam) ?? Data()
             uamData.append(UInt8(min(uamBytes.count, 31)))
             uamData.append(uamBytes.prefix(31))
@@ -161,7 +355,7 @@ public actor AFPServerCore {
         data.append(contentsOf: versionsOffset.bigEndianBytes)
         data.append(contentsOf: uamOffset.bigEndianBytes)
         data.append(contentsOf: volumeIconOffset.bigEndianBytes)
-        data.append(contentsOf: config.serverFlags.bigEndianBytes)
+        data.append(contentsOf: advertisedFlags.bigEndianBytes)
 
         // Server name
         data.append(serverNamePascal)

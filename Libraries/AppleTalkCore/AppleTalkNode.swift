@@ -68,6 +68,16 @@ public protocol AppleTalkDeliveryFeedback: Sendable {
     func deliveryFailed(to address: AppleTalkAddress) async
 }
 
+/// An IO that can send the reply to one received datagram straight to the
+/// hardware address that datagram came from (its `linkSource`), without
+/// consulting or changing the address mapping table. Only for the reply to
+/// THAT request: the requester proved its hardware address with that frame.
+public protocol AppleTalkDirectReplying: Sendable {
+    func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws
+}
+
 /// A socket whose names the node's NBP process advertises.
 public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
@@ -539,7 +549,8 @@ final class LookupCollector {
 /// One bound DDP socket on a node: reads return only datagrams addressed to
 /// it; sends leave from it. `close()` releases the number; later reads and
 /// sends throw `AppleTalkIOError.deviceClosed`.
-public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback, @unchecked Sendable {
+public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback,
+    AppleTalkDirectReplying, @unchecked Sendable {
     public let address: AppleTalkAddress
     let queue: DatagramQueue
     private weak var node: AppleTalkNode?
@@ -581,6 +592,20 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
     public func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
         for payload in payloads {
             try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
+        }
+    }
+
+    /// Replies to one received datagram: each goes to `hardwareAddress`
+    /// directly when it is known (nil: through the table, like `sendDDP`).
+    public func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws {
+        for payload in payloads {
+            guard !queue.isClosed, let node else { throw AppleTalkIOError.deviceClosed }
+            try await node.send(
+                from: address.socket, to: destination, protocolType: protocolType, payload: payload,
+                replyingTo: hardwareAddress
+            )
         }
     }
 

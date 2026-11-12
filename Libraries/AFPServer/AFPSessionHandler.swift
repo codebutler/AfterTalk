@@ -19,11 +19,17 @@ public actor AFPSessionHandler {
     private let logger = Logger(label: "com.codebutler.aftertalk.session")
 
     private let session: any AFPServerSession
-    private let serverName: String
+    private let id: UInt32
+    private let config: AFPServerConfig
+    private var serverName: String { config.serverName }
     private let volumes: [AFPServerVolume]
+    private let shared: AFPServerSharedState
+    private let connectedSince = Date()
+    private var cleanedUp = false
 
     // Session state
     private var isLoggedIn = false
+    private var isGuest = false
     private var username: String?
     private var negotiatedVersion: String = "AFPVersion 2.1"
     private var openVolumes: [UInt16: AFPServerVolume] = [:]
@@ -41,10 +47,31 @@ public actor AFPSessionHandler {
     /// AFP access mode bit 1: the fork is opened for writing.
     static let writeAccess: UInt16 = 0x0002
 
-    public init(session: any AFPServerSession, serverName: String, volumes: [AFPServerVolume]) {
+    init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, volumes: [AFPServerVolume], shared: AFPServerSharedState) {
         self.session = session
-        self.serverName = serverName
+        self.id = id
+        self.config = config
         self.volumes = volumes
+        self.shared = shared
+    }
+
+    /// A session handler outside a running server (tests, a single session).
+    public init(session: any AFPServerSession, serverName: String, volumes: [AFPServerVolume]) {
+        self.init(
+            session: session, id: 0, config: AFPServerConfig(serverName: serverName, interface: "", localNode: 0),
+            volumes: volumes, shared: AFPServerSharedState()
+        )
+    }
+
+    /// What the host sees of this session.
+    func snapshot() -> AFPServerSessionInfo {
+        AFPServerSessionInfo(
+            id: id, aspSessionID: session.sessionID, client: session.workstationAddress,
+            userName: isLoggedIn ? (username ?? "") : "", isLoggedIn: isLoggedIn, isGuest: isLoggedIn && isGuest,
+            openForks: openForks.count,
+            openVolumes: openVolumes.sorted { $0.key < $1.key }.map(\.value.name),
+            connectedSince: connectedSince
+        )
     }
 
     /// Main session loop
@@ -65,18 +92,23 @@ public actor AFPSessionHandler {
         await cleanup()
     }
 
+    /// Close the session; `run()` then closes its forks and returns.
     public func close() async {
         await session.close()
-        await cleanup()
     }
 
+    /// Close every open fork exactly once, in fork reference order, each
+    /// after the previous one's close completed. The forks are taken out of
+    /// the table first, so nothing can close them again.
     private func cleanup() async {
-        // Close all open forks
-        for (_, fork) in openForks {
-            try? await fork.handle.close()
-        }
+        guard !cleanedUp else { return }
+        cleanedUp = true
+        let forks = openForks.sorted { $0.key < $1.key }
         openForks.removeAll()
         openVolumes.removeAll()
+        for (_, fork) in forks {
+            try? await fork.handle.close()
+        }
     }
 
     // MARK: - Command Dispatch

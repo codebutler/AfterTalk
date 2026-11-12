@@ -21,6 +21,12 @@ import Shared
 final class ClosureSwitch: @unchecked Sendable {
     private let lock = NSLock()
     private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
+    private var taps: [@Sendable (Data) -> Void] = []
+
+    /// Sees every frame, whatever its destination.
+    func tap(_ observe: @escaping @Sendable (Data) -> Void) {
+        lock.withLock { taps.append(observe) }
+    }
 
     func add(mac: [UInt8], deliver: @escaping @Sendable (Data) -> Void) {
         lock.withLock { ports.append((mac, deliver)) }
@@ -30,7 +36,8 @@ final class ClosureSwitch: @unchecked Sendable {
         guard frame.count >= 14 else { return }
         let destination = Array(frame.prefix(6))
         let multicast = destination[0] & 0x01 != 0
-        let targets = lock.withLock { ports.filter { $0.mac != source && (multicast || $0.mac == destination) } }
+        let (targets, observers) = lock.withLock { (ports.filter { $0.mac != source && (multicast || $0.mac == destination) }, taps) }
+        for observe in observers { observe(frame) }
         for port in targets { port.deliver(frame) }
     }
 
@@ -329,8 +336,14 @@ struct ConcurrentSessionTests {
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
         let toD = LossProbe()  // reused as a thread-safe counter of ATP frames at D
+        let dsReply = LossProbe()  // the reply to D's own GetStatus
         lan.add(mac: macD) { frame in
-            if frame.count > 34, frame[17...21].elementsEqual([0x08, 0x00, 0x07, 0x80, 0x9B]), frame[22 + 12] == 3 { toD.record(.timedOut) }
+            // ATP for C at D's MAC, other than the reply to D's own forged
+            // GetStatus (tid 0x1234): a reply goes to the MAC its request
+            // came from, as NBP and AEP replies do.
+            if frame.count > 38, frame[17...21].elementsEqual([0x08, 0x00, 0x07, 0x80, 0x9B]), frame[22 + 12] == 3 {
+                if frame[37] == 0x12 && frame[38] == 0x34 { dsReply.record(.timedOut) } else { toD.record(.timedOut) }
+            }
         }
         func frame(to dst: [UInt8], ddpTo: (UInt16, UInt8, UInt8), type: UInt8, payload: [UInt8]) -> Data {
             let length = 13 + payload.count
@@ -348,10 +361,11 @@ struct ConcurrentSessionTests {
         lan.forward(frame(to: alphaMac, ddpTo: (alpha.address.network, alpha.address.node, 250), type: 3,
                           payload: [0x40, 0x01, 0x12, 0x34, 3, 0, 0, 0]), from: macD)
         try await Task.sleep(for: .milliseconds(100))
-        // The session's traffic still reaches C (an ATP response for a GetStatus D
-        // forged is a direct consequence of D's own frame; it is sent by the table).
+        // The session's traffic still reaches C; the response to the GetStatus D
+        // forged goes back to D's MAC (the frame it came from), never C's.
         #expect(try await client.session.download("A").dataFork == big)
         #expect(toD.losses.isEmpty, "\(toD.losses.count) ATP datagrams for C reached D's MAC")
+        #expect(dsReply.losses.count == 1, "the GetStatus reply goes to the MAC the request came from")
         await client.close()
         await alpha.stop()
     }

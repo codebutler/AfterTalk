@@ -286,8 +286,16 @@ try {
     const pending = C.request(OP.clientRead, H(h.beta).str("Beta.txt").done());
     await pumpUntil(new Promise((r) => setTimeout(r, 200)), "read pending");
     assert.ok(B.volumeCalls.length > 0, "the read never reached B's disk");
-    const [stop, read] = await all([B.request(OP.serverStop), pending], "stop mid-request");
+    // The stop sends CloseSess at once (C's read fails), then waits for
+    // the session's outstanding volume call: serverStop completes only once
+    // the host answers it.
+    let stopped = false;
+    const stopping = B.request(OP.serverStop).then((r) => { stopped = true; return r; });
+    const read = await pumpUntil(pending, "pending read fails at the stop");
+    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "stop waits for the held call");
+    assert.equal(stopped, false, "serverStop completed with a volume call unanswered");
     B.holdVolume = false;
+    const stop = await pumpUntil(stopping, "serverStop after the held call is answered");
     B.volumeCalls.length = 0;
     ok(stop, "serverStop");
     assert.equal(read.status, STATUS.sessionLost, `pending read status ${read.status}`);
