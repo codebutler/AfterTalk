@@ -50,7 +50,14 @@ same time, to different servers or several to one.
 - Session requests (CloseSess, Tickle) are honoured only from the server
   session socket learned at OpenSess, and ATP responses only from the
   server's node; a server honours a session's commands, Tickle and CloseSess
-  only from the node that opened it.
+  only from the node that opened it. Network 0 counts as the peer's network.
+- A datagram from the wire that claims this station's node, on any network,
+  is dropped: the station's own datagrams reach its sockets only by
+  intranode delivery. AARP never learns from Probes (they age the entry
+  out), never maps this station's node, and replaces a peer's mapping only
+  with the answer to a request of ours.
+- None of this is authentication: AppleTalk has none, and a station that
+  forges a peer's full address and socket is indistinguishable from it.
 
 ## Building
 

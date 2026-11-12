@@ -246,6 +246,47 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
     }
 
+    /// AARP addresses whose resolution we asked for and are awaiting.
+    private var outstandingResolutions: [AppleTalkAddress: Int] = [:]
+
+    /// Update the address mapping table from one AARP packet (Inside
+    /// AppleTalk ch. 2), conservatively, since anyone can send AARP:
+    /// - nothing that claims our own address (any network: see
+    ///   `AppleTalkNodeRouting.accepts`), comes from our MAC, or from a
+    ///   group address;
+    /// - a Probe's address is tentative: never learned; an entry we hold
+    ///   for it is dropped as suspect, so the next send asks again;
+    /// - a Response may replace an entry only while we are asking for that
+    ///   address; otherwise it, like a gleaned Request, only fills an empty
+    ///   entry. A mapping therefore changes only after a probe (a node
+    ///   (re)starting) or an answer to our own request.
+    func learn(_ function: UInt16, address: AppleTalkAddress, mac: MacAddress) {
+        if let localAddress, address.node == localAddress.node { return }
+        if mac == sourceMac || mac.bytes.first.map({ $0 & 0x01 != 0 }) ?? true { return }
+        switch function {
+        case 3:
+            aarpCache.remove(address)
+        case 2 where outstandingResolutions[address] != nil:
+            aarpCache.update(address, mac: mac)
+        case 1, 2:
+            if aarpCache.mac(for: address) == nil { aarpCache.update(address, mac: mac) }
+        default:
+            return
+        }
+    }
+
+    private func beginResolution(_ key: AppleTalkAddress) {
+        outstandingResolutions[key, default: 0] += 1
+    }
+
+    private func endResolution(_ key: AppleTalkAddress) {
+        if let count = outstandingResolutions[key], count > 1 {
+            outstandingResolutions[key] = count - 1
+        } else {
+            outstandingResolutions[key] = nil
+        }
+    }
+
     /// Wait for an AARP answer for `cacheKey` until `deadline`.
     private func awaitAARP(for cacheKey: AppleTalkAddress, until deadline: ContinuousClock.Instant) async throws -> MacAddress? {
         while true {
@@ -284,6 +325,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if let cached = aarpCache.mac(for: cacheKey) {
             return cached
         }
+        beginResolution(cacheKey)
+        defer { endResolution(cacheKey) }
         try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
         if let mac = try await awaitAARP(for: cacheKey, until: .now + .seconds(1)) {
             return mac
@@ -299,16 +342,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let network = UInt16(message.sourceProto[1]) << 8 | UInt16(message.sourceProto[2])
         let node = message.sourceProto[3]
         let address = AppleTalkAddress(network: network, node: node, socket: 0)
-        if message.function == 3 {
-            // A Probe's sender address is only tentative: never learn it
-            // (Inside AppleTalk ch. 2), and treat a mapping we hold for that
-            // address as suspect, so the next send asks again. Learning it
-            // let a station probing a node number already in use redirect
-            // that node's traffic to itself.
-            aarpCache.remove(address)
-        } else {
-            aarpCache.update(address, mac: message.sourceMac)
-        }
+        learn(message.function, address: address, mac: message.sourceMac)
 
         guard let localAddress, let sourceMac else { return }
         if message.function == 1 || message.function == 3 {
@@ -348,6 +382,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             return formatMAC(cached)
         }
 
+        beginResolution(cacheKey)
+        defer { endResolution(cacheKey) }
         try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: address.network, fallbackNode: 1)
         let deadline = ContinuousClock.now + .milliseconds(Int(timeoutSeconds * 1000))
         return try await awaitAARP(for: cacheKey, until: deadline).map(formatMAC)

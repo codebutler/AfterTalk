@@ -114,6 +114,16 @@ struct NodeClient {
     }
 }
 
+/// An IO that never delivers anything.
+struct NullDatagramIO: AppleTalkDatagramIO {
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func close() async {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+    func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {}
+    func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {}
+    func readDDP() async throws -> AppleTalkDatagram? { nil }
+}
+
 /// An ATP request carrying an ASP function and session ID, as a third
 /// station would forge it.
 func forgedASPRequest(function: UInt8, sessionID: UInt8, tid: UInt16) -> Data {
@@ -248,6 +258,23 @@ struct ConcurrentSessionTests {
         await alpha.stop()
         #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
         await client.transport.close()
+    }
+
+    @Test("Session sender checks: network 0 equals the learned network; other networks, nodes and sockets don't")
+    func senderAddressRule() async {
+        let dispatcher = AppleTalkPacketDispatcher(io: NullDatagramIO(), sourceSocket: 130)
+        await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        func from(_ network: UInt16, _ node: UInt8, _ socket: UInt8) -> AppleTalkDatagram {
+            AppleTalkDatagram(sourceNet: network, sourceNode: node, sourceSocket: socket, destinationNet: 0xFF00,
+                              destinationNode: 9, destinationSocket: 130, protocolType: 3, payload: Data())
+        }
+        #expect(await dispatcher.isFromServerSessionSocket(from(0xFF00, 5, 250)))
+        #expect(await dispatcher.isFromServerSessionSocket(from(0, 5, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0x1234, 5, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0xFF00, 6, 250)))
+        #expect(await !dispatcher.isFromServerSessionSocket(from(0xFF00, 5, 251)))
+        #expect(await dispatcher.isFromServerNode(from(0, 5, 3)))
+        #expect(await !dispatcher.isFromServerNode(from(0x1234, 5, 250)))
     }
 
     @Test("A forged CloseSess sent to the server for a client's session is ignored")

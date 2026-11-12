@@ -65,10 +65,16 @@ struct AppleTalkNodeTests {
         #expect(AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 7, socket: 130), from: peer), at: local))
         #expect(AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 0xFF, socket: 2), from: peer), at: local))
         #expect(AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 7, socket: 130), from: peer), at: local))
-        // Another node, another network, our own echo.
+        // Another node, another network.
         #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 8, socket: 130), from: peer), at: local))
         #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0x1234, node: 7, socket: 130), from: peer), at: local))
-        #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 0xFF, socket: 2), from: .init(network: 0xFF00, node: 7, socket: 2)), at: local))
+        // Anything from the wire claiming our node, on any network (0 is
+        // "this network"; the node knows no other): echo or impersonation.
+        for network: UInt16 in [0xFF00, 0, 0xFF01, 0x1234] {
+            let claimsUs = AppleTalkAddress(network: network, node: 7, socket: 250)
+            #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0, node: 0xFF, socket: 2), from: claimsUs), at: local))
+            #expect(!AppleTalkNodeRouting.accepts(datagram(to: .init(network: 0xFF00, node: 7, socket: 130), from: claimsUs), at: local))
+        }
         // Sockets: the node's services only for their own protocol.
         #expect(AppleTalkNodeRouting.destination(of: datagram(to: .init(network: 0, node: 7, socket: 2), from: peer, type: 2)) == .services)
         #expect(AppleTalkNodeRouting.destination(of: datagram(to: .init(network: 0, node: 7, socket: 2), from: peer, type: 3)) == .drop)
@@ -249,6 +255,65 @@ struct AppleTalkNodeTests {
         // A's next datagram still reaches C (it asks again, C answers).
         try await sender.sendDDP(destination: receiver.address, sourceSocket: 0, protocolType: 3, payload: Data([2]))
         #expect(try await read(receiver)?.payload == Data([2]))
+    }
+
+    @Test func wireCannotImpersonateThisNode() async throws {
+        let lan = NodeTestSwitch()
+        let node = lan.node(1)
+        defer { node.close() }
+        let a = try await node.openSocket()
+        let b = try await node.openSocket()
+        // From the wire, claiming to be socket a on our node: network 0, ours.
+        for network in [UInt16(0), a.address.network] {
+            node.route(datagram(to: b.address, from: AppleTalkAddress(network: network, node: a.address.node, socket: a.number), payload: [9]), fromWire: true)
+        }
+        #expect(node.statistics.filtered == 2)
+        #expect(try await read(b, within: .milliseconds(50)) == nil)
+        // The same datagram through intranode delivery arrives.
+        try await a.sendDDP(destination: b.address, sourceSocket: 0, protocolType: 3, payload: Data([10]))
+        #expect(try await read(b)?.payload == Data([10]))
+    }
+
+    @Test func aarpCannotRebindMappings() async throws {
+        let lan = NodeTestSwitch()
+        let a = lan.node(1), c = lan.node(3)
+        defer { a.close(); c.close() }
+        let sender = try await a.openSocket()
+        let receiver = try await c.openSocket()
+        try await sender.sendDDP(destination: receiver.address, sourceSocket: 0, protocolType: 3, payload: Data([1]))
+        #expect(try await read(receiver)?.payload == Data([1]))
+        let stranger = MacAddress(bytes: [0x02, 0, 0, 0, 0, 0x99])
+        let aAddress = try #require(a.address)
+        let cProto = [UInt8(0), UInt8(receiver.address.network >> 8), UInt8(receiver.address.network & 0xFF), receiver.address.node]
+        let aProto = [UInt8(0), UInt8(aAddress.network >> 8), UInt8(aAddress.network & 0xFF), aAddress.node]
+        // Unsolicited Responses and gleanable Requests claiming C's address
+        // (and with network 0), and one claiming A's own address.
+        for proto in [cProto, [0, 0, 0, receiver.address.node], aProto] {
+            lan.inject(EtherTalkFramer.buildAARPFrame(
+                destination: EtherTalkConstants.broadcastMac, source: stranger,
+                payload: AARPHelper.buildResponse(sourceMac: stranger, sourceProto: proto, targetMac: stranger, targetProto: proto)
+            ))
+            lan.inject(EtherTalkFramer.buildAARPFrame(
+                destination: EtherTalkConstants.broadcastMac, source: stranger,
+                payload: AARPHelper.buildRequest(sourceMac: stranger, sourceProto: proto, targetProto: aProto)
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        try await sender.sendDDP(destination: receiver.address, sourceSocket: 0, protocolType: 3, payload: Data([2]))
+        #expect(try await read(receiver)?.payload == Data([2]))
+        // The learning rules directly: a Response replaces an entry only
+        // while we ask for that address; a Request only fills an empty one.
+        let service = LocalAppleTalkService(device: QueuedFrameDevice { _ in }, mac: [0x02, 0, 0, 0, 0, 0x01])
+        try await service.setLocalAddress(network: 0xFF00, node: 1)
+        let peer = AppleTalkAddress(network: 0xFF00, node: 5, socket: 0)
+        let genuine = MacAddress(bytes: [0x02, 0, 0, 0, 0, 0x05])
+        await service.learn(1, address: peer, mac: genuine)
+        await service.learn(2, address: peer, mac: stranger)
+        await service.learn(1, address: peer, mac: stranger)
+        #expect(try await service.resolveMACAddress(for: peer, timeoutSeconds: 0) == "02:00:00:00:00:05")
+        await service.learn(2, address: AppleTalkAddress(network: 0, node: 1, socket: 0), mac: stranger)
+        await service.learn(1, address: AppleTalkAddress(network: 0xFF00, node: 1, socket: 0), mac: stranger)
+        #expect(try await service.resolveMACAddress(for: AppleTalkAddress(network: 0xFF00, node: 1, socket: 0), timeoutSeconds: 0) == nil)
     }
 
     @Test func closeFailsReadersAndStopsRouting() async throws {

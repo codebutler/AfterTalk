@@ -287,7 +287,10 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
     }
 
-    /// Hand one datagram to the socket it is addressed to.
+    /// Hand one datagram to the socket it is addressed to. `fromWire` is
+    /// decided by the caller, never inferred from addresses: the pump passes
+    /// true for everything it reads, and only `send` (intranode delivery)
+    /// passes false.
     func route(_ datagram: AppleTalkDatagram, fromWire: Bool) {
         let target: DatagramQueue? = lock.withLock {
             guard let local = currentAddress, !isClosed else { return nil }
@@ -433,9 +436,16 @@ public enum AppleTalkNodeRouting {
 
     /// Whether a datagram from the wire is for `local`: addressed to its node
     /// or to the broadcast node, on its network or network 0 ("this
-    /// network"), and not our own datagram coming back.
+    /// network"), and not claiming to come from `local`'s node.
+    ///
+    /// The source check ignores the network number. Network 0 means "the
+    /// local network" (Inside AppleTalk ch. 4), and this node never learns a
+    /// network range (no router, no RTMP/ZIP), so every network number on
+    /// the cable is ours. Datagrams from our own node arrive only through
+    /// intranode delivery, never from the wire: one that claims to is our
+    /// echo or an impersonation, and is dropped.
     public static func accepts(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
-        if datagram.sourceNode == local.node, datagram.sourceNet == local.network { return false }
+        if datagram.sourceNode == local.node { return false }
         guard datagram.destinationNode == local.node || datagram.destinationNode == 0xFF else { return false }
         return datagram.destinationNet == local.network || datagram.destinationNet == 0
     }
