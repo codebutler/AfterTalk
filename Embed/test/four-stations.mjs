@@ -231,7 +231,27 @@ try {
     return `10 probes for ${servers.gamma.network}.${servers.gamma.node} from D: C defended (${defended.length} responses), its in-flight 10 KB read and its lookup (${found.join(", ")}) completed, 0 datagrams for C at D's MAC`;
   });
 
-  await step("D restarts with a new MAC on the same node: Alpha follows the change", async () => {
+  await step("D forges frames claiming C's address (broadcast lookup, unicast GetStatus) mid-read: C's traffic stays at C", async () => {
+    const forged = { net: servers.gamma.network, node: servers.gamma.node, socket: [...sniffed][0] };
+    A.holdVolume = true;
+    const read = C.request(OP.clientRead, H(h.alpha).str("Big File").done());
+    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "read in flight");
+    fakeMac.seen.length = 0;
+    const lookup = [0x21, 0x61, forged.net >> 8, forged.net & 0xff, forged.node, forged.socket, 0x00, ...pstr("="), ...pstr("AFPServer"), ...pstr("*")];
+    for (const s of stations) s.inFrames.push(ddpFrame([0x09, 0x00, 0x07, 0xff, 0xff, 0xff], 0, 0xff, 0x02, 0x02, lookup, forged));
+    A.inFrames.push(ddpFrame(A.mac, servers.alpha.network, servers.alpha.node, at.Alpha.socket, 0x03, [0x40, 0x01, 0x22, 0x22, 0x03, 0, 0, 0], forged));
+    await pumpUntil(new Promise((r) => setTimeout(r, 200)), "forged");
+    A.holdVolume = false;
+    assert.deepEqual(Buffer.from(ok(await pumpUntil(read, "read after forgery"), "in-flight read").rest()), Buffer.from(big));
+    const forC = fakeMac.seen.filter((f) => f[22 + 8] === servers.gamma.node);
+    const direct = forC.filter((f) => f[22 + 12] === 0x02);
+    assert.equal(forC.length - direct.length, 0, `${forC.length - direct.length} non-NBP datagrams for C reached D's MAC`);
+    const more = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after"), "read after");
+    assert.equal(text.decode(more.rest()), "alpha\r");
+    return `C's in-flight read and a later read completed; at D's MAC only ${direct.length} LkUp-Replies to D's own forged lookup (direct replies)`;
+  });
+
+  await step("D restarts with a new MAC on the same node: Alpha's replies reach the new MAC", async () => {
     const lookupFrom = (id) => ddpFrame([0x09, 0x00, 0x07, 0xff, 0xff, 0xff], 0, 0xff, 0x02, 0x02,
       [0x21, id, netD >> 8, netD & 0xff, nodeD, socketD, 0x00, ...pstr("Alpha"), ...pstr("AFPServer"), ...pstr("*")]);
     fakeMac.replies.length = 0;
