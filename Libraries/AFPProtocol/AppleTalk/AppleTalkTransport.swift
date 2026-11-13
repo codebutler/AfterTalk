@@ -75,6 +75,22 @@ public actor AppleTalkTransport: AFPTransport {
         lossHandler = nil
     }
 
+    /// Like `close()`, but the CloseSess is sent once and not waited for.
+    public func closeNow() async {
+        if hasSession, !lost, let aspClient {
+            await aspClient.closeSessionNow()
+        }
+        await aspClient?.abandon()
+        await dispatcher?.stop()
+        await io?.close()
+        io = nil
+        dispatcher = nil
+        aspClient = nil
+        isConnected = false
+        hasSession = false
+        lossHandler = nil
+    }
+
     public func connect() async throws {
         // AppleTalk is stateless - don't recreate if already connected
         // (DSI needs reconnect after GetStatus, but AppleTalk doesn't)

@@ -33,11 +33,27 @@ public enum EmbedOp: UInt16, Sendable {
     /// u8 node, u8 socket.
     case discover = 0x0001
     /// Start the AFP server. In: str server name, u16 volume count, then per
-    /// volume: u16 volume ID, u8 flags (bit 0: read-only), str name. Out: u16
-    /// network, u8 node of the server.
+    /// volume: u16 volume ID, u8 flags (bit 0 read-only, bit 1 the host
+    /// keeps a Desktop database: dt calls, bit 2 the host can move:
+    /// volumeMove), str name. Then, optionally (a record ending after the
+    /// volumes keeps the old meaning: guests allowed, no users): u16 options
+    /// (bit 0 guests allowed), u16 user count × (str name, u8 n + n password
+    /// bytes, n ≤ 8), u16 count × per-volume access (u16 volume ID, u8 flags
+    /// bit 0 guests denied, bit 1 read-only for guests, u8 n + n volume
+    /// password bytes, n ≤ 8, 0 = none). Out: u16 network, u8 node.
     case serverStart = 0x0010
-    /// Stop the AFP server. No payload either way.
+    /// Stop the AFP server. In (optional): u32 grace seconds, str message.
+    /// With a grace period every session is told the server shuts down in
+    /// that many minutes (rounded up) first. Completes once every session's
+    /// forks are closed (outstanding volume calls answered).
     case serverStop = 0x0011
+    /// The server's sessions. Out: u16 count × session entry (see
+    /// `serverSessionOpened`).
+    case serverSessions = 0x0012
+    /// Set the server message (FPGetSrvrMsg) and tell every session one is
+    /// available. In: str message ("" clears, sends nothing). Out: u16
+    /// sessions that acknowledged.
+    case serverMessage = 0x0013
 
     // Client requests. A station holds any number of client sessions at
     // once (to different servers, or several to one); each is named by the
@@ -130,6 +146,31 @@ public enum EmbedOp: UInt16, Sendable {
     /// creation date, u32 modification date, 32 bytes Finder info (each
     /// meaningful only when its bit is set).
     case volumeSetInfo = 0x004D
+    /// FPMoveAndRename (only on a volume flagged bit 2). In: u16 volume,
+    /// u32 source directory ID, str source name, u32 destination directory
+    /// ID, str new name ("" keeps the name).
+    case volumeMove = 0x004E
+
+    // Desktop database calls (only on a volume flagged bit 1). A host that
+    // declines one answers status -2 or -5024: the server then keeps that
+    // data in memory while it runs. Status -5012 means "none".
+    /// In: u16 volume, u32 creator, u32 type, u8 icon type. Out: u32 tag, bitmap bytes.
+    case dtGetIcon = 0x0050
+    /// In: u16 volume, u32 creator, u16 index (1-based). Out: u32 tag, u32 type, u8 icon type, u16 size.
+    case dtGetIconInfo = 0x0051
+    /// In: u16 volume, u32 creator, u32 type, u8 icon type, u32 tag, bitmap bytes (≤ 4096).
+    /// An icon of the same key and another size: answer -5030.
+    case dtAddIcon = 0x0052
+    /// In: u16 volume, u32 creator, u32 tag, u32 directory ID, str name.
+    case dtAddAppl = 0x0053
+    /// In: u16 volume, u32 creator, u32 directory ID, str name.
+    case dtRemoveAppl = 0x0054
+    /// In: u16 volume, u32 creator, u16 index (1-based). Out: u32 tag, u32 directory ID, str name.
+    case dtGetAppl = 0x0055
+    /// In: u16 volume, u32 node ID. Out: comment bytes (≤ 199).
+    case dtGetComment = 0x0056
+    /// In: u16 volume, u32 node ID, comment bytes (≤ 199; none removes it).
+    case dtSetComment = 0x0057
 
     // Events (module → host).
     /// The response to request `id` is ready for `at_take_response`; the
@@ -140,6 +181,15 @@ public enum EmbedOp: UInt16, Sendable {
     /// (`EmbedSessionLoss`). The handle stays allocated (state lost) until
     /// the host releases it with `clientDisconnect`.
     case sessionLost = 0x0081
+    /// A server session opened (ASP OpenSess). id 0, status 0, payload one
+    /// session entry: u32 session ID, u16 network, u8 node, u8 socket (the
+    /// workstation's), u8 flags (bit 0 logged in, bit 1 guest), str user,
+    /// u16 open forks, u8 count + strs open volumes, u64 connected since
+    /// (Unix milliseconds).
+    case serverSessionOpened = 0x0082
+    /// A server session closed. id 0, status 0, payload u32 session ID, u8
+    /// reason (1 the client closed it, 2 timed out, 3 the server stopped).
+    case serverSessionClosed = 0x0083
 }
 
 /// A client session's state in `clientSessions`.
@@ -279,6 +329,13 @@ public struct RecordReader: Sendable {
         guard remaining >= count else { throw RecordError.truncated }
         defer { offset += count }
         return String(decoding: bytes[offset..<offset + count], as: UTF8.self)
+    }
+
+    /// `count` raw bytes.
+    public mutating func bytes(_ count: Int) throws -> [UInt8] {
+        guard count >= 0, remaining >= count else { throw RecordError.truncated }
+        defer { offset += count }
+        return Array(bytes[offset..<offset + count])
     }
 
     /// The rest of the payload.
