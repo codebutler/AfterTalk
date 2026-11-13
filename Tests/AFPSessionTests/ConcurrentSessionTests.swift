@@ -637,6 +637,56 @@ struct ConcurrentSessionTests {
         await alpha.stop()
     }
 
+    @Test("A flood of mapping-table entries never evicts a live trusted binding; the untrusted table stays capped")
+    func trustedBindingsSurviveTablePressure() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let c = try #require(cNode.address)
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let service = alpha.node.service
+        #expect(await service.trustedHardwareAddress(for: c) == macC)
+        // 1500 AARP Requests from forged stations, each gleanable.
+        for i in 0..<1500 {
+            let mac: [UInt8] = [0x02, 0x77, 0, 0, UInt8(i >> 8), UInt8(i & 0xFF)]
+            let net = UInt16(0x1000 + i / 250), node = UInt8(1 + i % 250)
+            let request = AARPHelper.buildRequest(
+                sourceMac: MacAddress(bytes: mac), sourceProto: [0, UInt8(net >> 8), UInt8(net & 0xFF), node],
+                targetProto: [0, UInt8(c.network >> 8), UInt8(c.network & 0xFF), 254]
+            )
+            lan.forward(EtherTalkFramer.buildAARPFrame(destination: EtherTalkConstants.broadcastMac, source: MacAddress(bytes: mac), payload: request), from: mac)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let counts = await service.tableCounts()
+        #expect(counts.entries <= AARPCache.capacity)
+        #expect(await service.trustedHardwareAddress(for: c) == macC)
+        let forging = FrameLog()
+        forging.set([1])
+        Self.answerAARP(on: lan, for: c, as: macD, while: forging)
+        #expect(await !service.verifyBinding(c, expected: macD))
+        #expect(try await client.session.download("A").dataFork == Data("a".utf8))
+        forging.clear()
+        await client.close()
+        await alpha.stop()
+    }
+
+    @Test("A full trusted table refuses a new binding and keeps the existing ones")
+    func fullTrustedTableRefusesNewBindings() {
+        let cache = AARPCache()
+        for i in 0..<AARPCache.trustedCapacity {
+            #expect(cache.confirmAnswered(AppleTalkAddress(network: UInt16(i / 200), node: UInt8(1 + i % 200), socket: 0),
+                                          mac: MacAddress(bytes: [2, 0, 0, 0, UInt8(i >> 8), UInt8(i & 0xFF)])))
+        }
+        let extra = AppleTalkAddress(network: 0x7000, node: 9, socket: 0)
+        #expect(!cache.confirmAnswered(extra, mac: MacAddress(bytes: [2, 9, 9, 9, 9, 9])))
+        #expect(cache.trustRefusals == 1)
+        #expect(cache.trustedMac(for: AppleTalkAddress(network: 0, node: 1, socket: 0)) == MacAddress(bytes: [2, 0, 0, 0, 0, 0]))
+        #expect(cache.trustedMac(for: extra) == nil)
+    }
+
     @Test("A clean session close does not free the binding early")
     func cleanCloseKeepsBinding() async throws {
         let lan = ClosureSwitch()

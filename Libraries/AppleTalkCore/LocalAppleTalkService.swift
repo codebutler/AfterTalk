@@ -408,6 +408,11 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         aarpCache.trustedOwnerHeard(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
     }
 
+    /// Tests: the mapping and trusted table sizes, and trust refusals.
+    func tableCounts() -> (entries: Int, trusted: Int, refusals: Int) {
+        (aarpCache.count, aarpCache.trustedCount, aarpCache.trustRefusals)
+    }
+
     /// Tests: make a trust lifetime shorter than the floor.
     func setTrustLifetimeForTesting(_ lifetime: Duration) {
         aarpCache.trustLifetime = lifetime
@@ -458,9 +463,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
         // Every answer in the full window named `expected`: trusted (and its
         // owner heard), unless another MAC became trusted meanwhile.
-        if let live = aarpCache.trustedMac(for: key), live != expectedMac { return false }
-        aarpCache.confirmAnswered(key, mac: expectedMac)
-        return true
+        return aarpCache.confirmAnswered(key, mac: expectedMac)
     }
 
     /// Where a datagram to `address` goes: this node, a hardware address
