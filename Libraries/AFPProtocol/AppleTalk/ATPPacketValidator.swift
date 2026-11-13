@@ -104,49 +104,6 @@ public enum ATPPacketValidator {
     }
 }
 
-// MARK: - Response Classification
-
-extension ATPPacketValidator {
-
-    /// Classification of an ATP response for handling
-    public enum ResponseClassification: Sendable, Equatable {
-        /// Single-packet response, can be delivered immediately
-        case singlePacket
-
-        /// Multi-packet response, needs assembly
-        case multiPacket
-
-        /// Not a response packet
-        case notResponse
-    }
-
-    /// Classify a response packet for handling
-    /// - Parameters:
-    ///   - info: Validated packet info
-    /// - Returns: Classification for determining how to handle the response
-    public static func classifyResponse(_ info: ATPPacketInfo) -> ResponseClassification {
-        guard info.functionType == .response else {
-            return .notResponse
-        }
-
-        // Single-packet response: EOM flag set and sequence 0
-        // Classic Mac quirk: may not set EOM on single-packet responses if payload fits
-        let isSinglePacket = info.isEndOfMessage &&
-                            info.bitmapOrSequence == 0 &&
-                            info.payloadSize <= ATPPacketBuilder.maxUserData
-
-        return isSinglePacket ? .singlePacket : .multiPacket
-    }
-
-    /// Classify response from raw packet data
-    public static func classifyResponse(data: Data) -> ResponseClassification {
-        guard case .valid(let info) = validate(data) else {
-            return .notResponse
-        }
-        return classifyResponse(info)
-    }
-}
-
 // MARK: - Request Validation
 
 extension ATPPacketValidator {

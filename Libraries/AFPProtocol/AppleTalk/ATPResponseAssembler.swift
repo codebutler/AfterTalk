@@ -10,137 +10,97 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Assembles multi-packet ATP responses into a single payload
+/// What one response packet did to a transaction (`ATPResponseAssembler.receive`).
+public enum ATPResponseProgress: Equatable, Sendable {
+    /// Not expected: its sequence number's bit is clear in the transaction
+    /// bitmap (not asked for, already received, or past an EOM). Ignored.
+    case ignored
+    /// Expected and kept; packets the request asked for are still missing.
+    case pending
+    /// The transaction bitmap is now empty: the response is complete.
+    case complete
+}
+
+/// The requester's half of one ATP transaction (Inside AppleTalk 9-10 and
+/// the state model on 9-22/23): the request's bitmap, the response packets
+/// received, and the transaction bitmap of packets still wanted.
+///
+/// - A packet is expected only if its sequence number's bit is set in the
+///   transaction bitmap; anything else (a duplicate, a packet not asked
+///   for, one past an EOM) is ignored.
+/// - An expected packet clears its bit. A packet with EOM also clears every
+///   higher bit: no packets with higher sequence numbers follow.
+/// - The response is complete when the bitmap is empty: every requested
+///   packet arrived, or every packet up to the one marked EOM did. A single
+///   packet answering a request for one packet (bitmap 0x01) is complete
+///   without EOM; a responder sends EOM only when it sends fewer packets
+///   than were asked for.
+/// - A retry re-requests exactly `missingBitmap`.
 public struct ATPResponseAssembler: Sendable {
+
+    /// The bitmap the request was first sent with.
+    public let requestBitmap: UInt8
+
+    /// The transaction bitmap: packets still wanted.
+    public private(set) var missingBitmap: UInt8
 
     /// Received packet data keyed by sequence number
     private var packets: [UInt8: Data]
 
-    /// Whether we've received the end-of-message packet
-    private var eomReceived: Bool
+    /// User bytes of packet 0 (ASP: the command result), once it arrived.
+    public private(set) var userBytes: UInt32?
 
-    /// Sequence number of EOM packet
-    private var eomSequence: UInt8?
-
-    public init() {
+    public init(requestBitmap: UInt8 = ATPPacketBuilder.bitmapAll) {
+        self.requestBitmap = requestBitmap
+        self.missingBitmap = requestBitmap
         self.packets = [:]
-        self.eomReceived = false
-        self.eomSequence = nil
+        self.userBytes = nil
     }
 
-    /// Add a response packet
-    /// - Parameters:
-    ///   - sequence: Packet sequence number (0-7)
-    ///   - data: Packet payload
-    ///   - isEOM: Whether this packet has the EOM flag
-    /// - Returns: Assembled complete payload if all packets received, nil otherwise
-    public mutating func addPacket(sequence: UInt8, data: Data, isEOM: Bool) -> Data? {
-        // ATP responses have at most eight packets (bitmap bits 0-7).
-        guard sequence < 8 else { return nil }
+    /// Take one response packet.
+    public mutating func receive(sequence: UInt8, userBytes: UInt32, data: Data, isEOM: Bool) -> ATPResponseProgress {
+        // At most eight packets (bitmap bits 0-7); a set bit means wanted.
+        guard sequence < 8, missingBitmap & (1 << sequence) != 0 else { return .ignored }
+        missingBitmap &= ~(1 << sequence)
         packets[sequence] = data
-
+        if sequence == 0 { self.userBytes = userBytes }
         if isEOM {
-            eomReceived = true
-            eomSequence = sequence
+            // Clear every bit above `sequence`.
+            missingBitmap &= UInt8(truncatingIfNeeded: (1 << (Int(sequence) + 1)) - 1)
         }
-
-        // Check if we have all packets
-        guard eomReceived, let lastSeq = eomSequence else {
-            return nil
-        }
-
-        // Verify we have all packets 0 through lastSeq
-        for seq in 0...lastSeq {
-            if packets[seq] == nil {
-                return nil
-            }
-        }
-
-        // Assemble complete payload
-        return assemblePayload(through: lastSeq)
+        return missingBitmap == 0 ? .complete : .pending
     }
 
-    /// Check if response is complete
-    public var isComplete: Bool {
-        guard eomReceived, let lastSeq = eomSequence else {
-            return false
-        }
-
-        for seq in 0...lastSeq {
-            if packets[seq] == nil {
-                return false
-            }
-        }
-        return true
+    /// Add a response packet; the assembled payload once complete.
+    public mutating func addPacket(sequence: UInt8, data: Data, isEOM: Bool) -> Data? {
+        receive(sequence: sequence, userBytes: 0, data: data, isEOM: isEOM) == .complete ? payload : nil
     }
 
-    /// Get the number of packets received
-    public var packetCount: Int {
-        return packets.count
-    }
+    /// Every bit of the transaction bitmap is clear.
+    public var isComplete: Bool { missingBitmap == 0 }
 
-    /// Get which sequence numbers are missing
+    /// The number of packets received.
+    public var packetCount: Int { packets.count }
+
+    /// Sequence numbers still wanted, ascending.
     public var missingSequences: [UInt8] {
-        guard let lastSeq = eomSequence else {
-            return []  // Don't know what's missing yet
-        }
-
-        var missing: [UInt8] = []
-        for seq in 0...lastSeq {
-            if packets[seq] == nil {
-                missing.append(seq)
-            }
-        }
-        return missing
+        (0..<UInt8(8)).filter { missingBitmap & (1 << $0) != 0 }
     }
 
-    /// Build bitmap of missing packets for retry
-    public var missingBitmap: UInt8 {
-        guard let lastSeq = eomSequence else {
-            return 0xFF  // Request all
-        }
-
-        var bitmap: UInt8 = 0
-        for seq in 0...lastSeq {
-            if packets[seq] == nil {
-                bitmap |= (1 << seq)
-            }
-        }
-        return bitmap
-    }
-
-    /// Reset the assembler for a new transaction
-    public mutating func reset() {
-        packets.removeAll()
-        eomReceived = false
-        eomSequence = nil
-    }
-
-    // MARK: - Private
-
-    private func assemblePayload(through lastSequence: UInt8) -> Data {
+    /// The received packets' data in sequence order.
+    public var payload: Data {
         var result = Data()
-        for seq in 0...lastSequence {
-            if let data = packets[seq] {
-                result.append(data)
-            }
+        for seq in 0..<UInt8(8) {
+            if let data = packets[seq] { result.append(data) }
         }
         return result
     }
-}
 
-// MARK: - Response Classification
-
-extension ATPResponseAssembler {
-
-    /// Check if a response is a single-packet response (common case)
-    /// - Parameters:
-    ///   - isEOM: Whether the packet has EOM flag
-    ///   - payloadSize: Size of the payload
-    /// - Returns: true if this is a complete single-packet response
-    public static func isSinglePacketResponse(isEOM: Bool, payloadSize: Int) -> Bool {
-        // Single packet response: EOM flag set and data fits in one packet
-        return isEOM && payloadSize <= ATPPacketBuilder.maxUserData
+    /// Forget every packet: the transaction is wanted again in full.
+    public mutating func reset() {
+        packets.removeAll()
+        missingBitmap = requestBitmap
+        userBytes = nil
     }
 }
 

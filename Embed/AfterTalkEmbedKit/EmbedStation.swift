@@ -636,8 +636,15 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         } catch {
             lock.withLock { if sessions[session.handle] === session { sessions[session.handle] = nil } }
             session.end(failing: "connect failed")
-            await session.transport?.close()
-            session.socket?.closeNow()
+            // A session already open is closed with the server (close());
+            // an OpenSess we gave up on is listened for a little longer, so
+            // a late reply's session is closed too. The failure is reported
+            // now; the socket goes when that is settled.
+            let transport = session.transport, socket = session.socket
+            Task {
+                await transport?.closeAfterLateReplies()
+                socket?.closeNow()
+            }
             throw error
         }
     }

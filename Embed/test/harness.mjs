@@ -474,11 +474,20 @@ export class Station {
 // ── The segment: a switch that forwards by destination MAC ──────────────
 export const stations = [];
 export const taps = []; // extra listeners: { mac, frames }
+// Frame filters, in order: (frame, from) → a replacement frame, null to drop
+// it, or undefined to pass it on unchanged (a link that alters or loses frames).
+export const filters = [];
 export function route() {
   let moved = 0;
   for (const from of stations) {
-    for (const frame of from.outFrames.splice(0)) {
+    for (let frame of from.outFrames.splice(0)) {
       moved++;
+      for (const filter of filters) {
+        const out = filter(frame, from);
+        if (out !== undefined) frame = out;
+        if (frame === null) break;
+      }
+      if (frame === null) continue;
       const dst = frame.subarray(0, 6);
       const multicast = (dst[0] & 1) === 1;
       for (const to of stations) if (to !== from && (multicast || dst.equals(to.mac))) to.inFrames.push(frame);

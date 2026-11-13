@@ -97,6 +97,15 @@ public actor AppleTalkTransport: AFPTransport {
         lossHandler = nil
     }
 
+    /// `close()`, after waiting (bounded) for an OpenSess this transport
+    /// gave up on: a reply that still arrives opened a session on the
+    /// server, which is closed from this socket first. For a failed
+    /// connect; returns at once when nothing was abandoned.
+    public func closeAfterLateReplies() async {
+        await aspClient?.settleAbandonedOpenSession()
+        await close()
+    }
+
     /// Like `close()`, but the CloseSess is sent once and not waited for.
     public func closeNow() async {
         if hasSession, !lost, let aspClient {

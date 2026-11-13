@@ -43,13 +43,35 @@ public actor AppleTalkPacketDispatcher {
     public private(set) var sessionID: UInt8 = 0
 
     private var backgroundHandlers: [any BackgroundPacketHandler] = []
-    private var responseWaiters: [UInt16: CheckedContinuation<ATPResponse?, Never>] = [:]
-    private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
-    private var earlyResponses: [UInt16: ATPResponse] = [:]
 
-    // Multi-packet response assembly using ATPResponseAssembler (no code duplication)
-    // Key: transactionID, Value: (userBytes, assembler)
-    private var responseAssemblers: [UInt16: (userBytes: UInt32, assembler: ATPResponseAssembler)] = [:]
+    /// The requester's transaction control blocks (Inside AppleTalk 9-22):
+    /// one per transaction we sent and still expect a response to, created
+    /// BEFORE the request goes out (the response may beat the waiter here).
+    /// A response with no matching transaction is ignored.
+    private struct PendingTransaction {
+        var assembler: ATPResponseAssembler
+        /// The hardware address the first accepted packet came from.
+        var linkSource: [UInt8]?
+        /// Complete, not yet taken by a waiter.
+        var completed: ATPResponse?
+        /// A packet carried STS: the requester must send the TReq again now.
+        var resendRequested = false
+    }
+    private var transactions: [UInt16: PendingTransaction] = [:]
+    private var responseWaiters: [UInt16: CheckedContinuation<ATPWaitResult, Never>] = [:]
+    private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
+
+    /// Transactions the requester gave up on whose response may still come
+    /// (an OpenSess whose reply may have opened a session): a late complete
+    /// response goes to the handler once, until the window ends.
+    private struct AbandonedTransaction {
+        var transaction: PendingTransaction
+        let until: ContinuousClock.Instant
+        let handler: @Sendable (ATPResponse) async -> Void
+    }
+    private var abandoned: [UInt16: AbandonedTransaction] = [:]
+    /// Late-response handlers still running (they count as outstanding).
+    private var lateHandlersRunning = 0
 
     // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
     private var writeContinueContinuations: [UInt32: AsyncStream<WriteContinueRequest>.Continuation] = [:]
@@ -126,16 +148,21 @@ public actor AppleTalkPacketDispatcher {
     /// Datagrams dropped for claiming the server's node from another
     /// hardware address.
     public private(set) var foreignServerLinkDrops = 0
-    /// Multi-packet responses assembled at once (eight packets each).
+    /// Abandoned transactions kept at once for a late response.
     static let maxAssemblers = 16
-    var assemblerCount: Int { responseAssemblers.count }
+    /// Transactions with a control block (in progress or abandoned).
+    var assemblerCount: Int { transactions.count + abandoned.count }
 
     /// Bind to the hardware address requests to the server are sent to.
     /// Responses cached before the binding are discarded.
     public func bindServerLink(_ target: AppleTalkLinkTarget) {
         serverLink = target
-        earlyResponses.removeAll()
-        responseAssemblers.removeAll()
+        for tid in Array(transactions.keys) {
+            transactions[tid]?.assembler.reset()
+            transactions[tid]?.completed = nil
+            transactions[tid]?.linkSource = nil
+        }
+        abandoned.removeAll()
     }
 
     /// Whether a datagram claiming the server's node came from where the
@@ -210,11 +237,11 @@ public actor AppleTalkPacketDispatcher {
         timeoutTasks.removeAll()
         // Cancel all pending waiters
         for (_, continuation) in responseWaiters {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .timedOut)
         }
         responseWaiters.removeAll()
-        // Clear response assemblers
-        responseAssemblers.removeAll()
+        transactions.removeAll()
+        abandoned.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -244,14 +271,43 @@ public actor AppleTalkPacketDispatcher {
         await (io as? any AppleTalkDeliveryFeedback)?.deliveryFailed(to: destination)
     }
 
-    /// Wait for ATP response matching transaction ID
-    public func waitForResponse(transactionID: UInt16, timeoutSeconds: Double) async -> ATPResponse? {
-        if let response = earlyResponses.removeValue(forKey: transactionID) {
-            return response
+    // MARK: - Transactions
+
+    /// Expect the response to a request about to be sent with `bitmap`.
+    public func beginTransaction(_ transactionID: UInt16, bitmap: UInt8) {
+        transactions[transactionID] = PendingTransaction(assembler: ATPResponseAssembler(requestBitmap: bitmap))
+        abandoned.removeValue(forKey: transactionID)
+    }
+
+    /// Stop expecting a response (a waiter still parked gets `.timedOut`).
+    public func endTransaction(_ transactionID: UInt16) {
+        transactions.removeValue(forKey: transactionID)
+        cancelTimeout(for: transactionID)
+        responseWaiters.removeValue(forKey: transactionID)?.resume(returning: .timedOut)
+    }
+
+    /// The packets the transaction still wants (what a retry asks for).
+    public func missingBitmap(for transactionID: UInt16) -> UInt8? {
+        transactions[transactionID]?.assembler.missingBitmap
+    }
+
+    /// Wait for the transaction's response, a request to resend (STS), or
+    /// the timeout. The transaction stays registered after a timeout or a
+    /// resend request (the requester retries it); a delivered response
+    /// ends it.
+    public func waitForTransaction(_ transactionID: UInt16, timeoutSeconds: Double) async -> ATPWaitResult {
+        guard var transaction = transactions[transactionID] else { return .timedOut }
+        if let response = transaction.completed {
+            transactions.removeValue(forKey: transactionID)
+            return .response(response)
+        }
+        if transaction.resendRequested {
+            transaction.resendRequested = false
+            transactions[transactionID] = transaction
+            return .resendRequested
         }
         return await withCheckedContinuation { continuation in
             responseWaiters[transactionID] = continuation
-
             // Set up timeout task (stored so we can cancel it when response arrives)
             let timeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
@@ -261,10 +317,74 @@ public actor AppleTalkPacketDispatcher {
         }
     }
 
+    /// Wait once for the response to a transaction begun with
+    /// `beginTransaction`; the transaction ends either way.
+    public func waitForResponse(transactionID: UInt16, timeoutSeconds: Double) async -> ATPResponse? {
+        let deadline = ContinuousClock.now + .nanoseconds(Int64(timeoutSeconds * 1_000_000_000))
+        while true {
+            let left = deadline - ContinuousClock.now
+            guard left > .zero else { break }
+            let seconds = Double(left.components.seconds) + Double(left.components.attoseconds) / 1e18
+            switch await waitForTransaction(transactionID, timeoutSeconds: seconds) {
+            case .response(let response): return response
+            case .resendRequested: continue  // nothing here can resend; keep waiting
+            case .timedOut: break
+            }
+            break
+        }
+        endTransaction(transactionID)
+        return nil
+    }
+
+    /// Give up on a transaction, but hand its response to `handler` if it
+    /// still completes within `window` (once). Bounded: the oldest is
+    /// dropped past `maxAssemblers`.
+    public func abandonTransaction(
+        _ transactionID: UInt16, window: Duration, onLateResponse handler: @escaping @Sendable (ATPResponse) async -> Void
+    ) {
+        cancelTimeout(for: transactionID)
+        responseWaiters.removeValue(forKey: transactionID)?.resume(returning: .timedOut)
+        guard let transaction = transactions.removeValue(forKey: transactionID) else { return }
+        if let response = transaction.completed {
+            // Completed after the last wait gave up.
+            runLateHandler(handler, response)
+            return
+        }
+        pruneAbandoned()
+        if abandoned.count >= Self.maxAssemblers,
+           let oldest = abandoned.min(by: { $0.value.until < $1.value.until })?.key {
+            abandoned.removeValue(forKey: oldest)
+        }
+        abandoned[transactionID] = AbandonedTransaction(transaction: transaction, until: .now + window, handler: handler)
+    }
+
+    /// Whether any abandoned transaction may still be answered, or a late
+    /// response's handler is still running.
+    public var hasAbandonedTransactions: Bool {
+        pruneAbandoned()
+        return !abandoned.isEmpty || lateHandlersRunning > 0
+    }
+
+    /// Run a late-response handler, counted until it returns.
+    private func runLateHandler(_ handler: @escaping @Sendable (ATPResponse) async -> Void, _ response: ATPResponse) {
+        lateHandlersRunning += 1
+        Task { [weak self] in
+            await handler(response)
+            await self?.lateHandlerFinished()
+        }
+    }
+
+    private func lateHandlerFinished() { lateHandlersRunning -= 1 }
+
+    private func pruneAbandoned() {
+        let now = ContinuousClock.now
+        abandoned = abandoned.filter { $0.value.until > now }
+    }
+
     private func timeoutResponse(transactionID: UInt16) {
         timeoutTasks.removeValue(forKey: transactionID)
         if let cont = responseWaiters.removeValue(forKey: transactionID) {
-            cont.resume(returning: nil)
+            cont.resume(returning: .timedOut)
         }
     }
 
@@ -326,10 +446,11 @@ public actor AppleTalkPacketDispatcher {
         }
         // Clean shutdown: cancel all pending waiters
         for (_, continuation) in responseWaiters {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .timedOut)
         }
         responseWaiters.removeAll()
-        responseAssemblers.removeAll()
+        transactions.removeAll()
+        abandoned.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -386,80 +507,79 @@ public actor AppleTalkPacketDispatcher {
                 logger.debug("  ATP response from a node that is not our server: ignored")
                 return
             }
-            let tid = header.transactionID
-            let seq = header.bitmapOrSeq
-            let hasEOM = ATPPacketBuilder.isEndOfMessage(header.control)
-            let payloadSize = header.payload.count
-
-            // Use ATPResponseRouter for response classification
-            let responseType = ATPResponseRouter.classifyResponse(
-                control: header.control,
-                sequenceNumber: seq,
-                payloadSize: payloadSize,
-                hasAssemblerInProgress: responseAssemblers[tid] != nil
-            )
-
-            // Skip non-response packets (requests, releases)
-            guard responseType != .notResponse else {
-                // Fall through to WriteContinue handling or unhandled packet logging
+            guard ATPPacketBuilder.functionType(from: header.control) == .response else {
+                // Requests and releases: WriteContinue handling or unhandled packet logging
                 return handleNonResponse(header: header, datagram: datagram)
             }
+            handleResponse(header: header, datagram: datagram)
+        }
+    }
 
-            logger.trace("  TResp: TID=0x\(tid.hex(4)) seq=\(seq) EOM=\(hasEOM) payloadSize=\(payloadSize)")
+    /// A TResp from the server's node: the requester's ATP state model
+    /// (Inside AppleTalk 9-23, "TResp packet received").
+    private func handleResponse(header: ATPHeader, datagram: AppleTalkDatagram) {
+        let tid = header.transactionID
+        let seq = header.bitmapOrSeq
+        let hasEOM = ATPPacketBuilder.isEndOfMessage(header.control)
+        let hasSTS = header.control & ATPPacketBuilder.sendTransmissionStatusBit != 0
+        logger.trace("  TResp: TID=0x\(tid.hex(4)) seq=\(seq) EOM=\(hasEOM) STS=\(hasSTS) payloadSize=\(header.payload.count)")
 
-            if responseType == .singlePacket {
-                // Single-packet response - deliver immediately
-                if let continuation = responseWaiters.removeValue(forKey: tid) {
-                    cancelTimeout(for: tid)
-                    logger.trace("  -> Single-packet response, delivering")
-                    let response = ATPResponse(userBytes: header.userBytes, payload: header.payload, linkSource: datagram.linkSource)
-                    continuation.resume(returning: response)
-                    return
-                } else {
-                    // Cache for early delivery
-                    logger.trace("  -> TID not in waiters, caching response")
-                    if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
-                        earlyResponses.removeAll()
-                    }
-                    earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload, linkSource: datagram.linkSource)
-                    return
-                }
+        if var late = abandoned[tid] {
+            guard late.until > .now else { abandoned.removeValue(forKey: tid); return }
+            guard late.transaction.assembler.receive(sequence: seq, userBytes: header.userBytes, data: header.payload, isEOM: hasEOM) == .complete else {
+                abandoned[tid] = late
+                return
             }
+            abandoned.removeValue(forKey: tid)
+            logger.debug("  -> late response to abandoned TID=0x\(tid.hex(4))")
+            runLateHandler(late.handler, Self.response(late.transaction, header: header, datagram: datagram))
+            return
+        }
 
-            // Multi-packet response - use ATPResponseAssembler (no code duplication)
-            if responseAssemblers[tid] == nil {
-                // Bounded: a server sending many transactions' packets at
-                // once cannot grow this without limit.
-                guard responseWaiters[tid] != nil || responseAssemblers.count < Self.maxAssemblers else { return }
-                responseAssemblers[tid] = (userBytes: header.userBytes, assembler: ATPResponseAssembler())
-            }
-
-            // Add packet to assembler and check if response is complete
-            if let assembledPayload = responseAssemblers[tid]?.assembler.addPacket(sequence: seq, data: header.payload, isEOM: hasEOM) {
-                // Response complete - deliver
-                let userBytes = responseAssemblers[tid]?.userBytes ?? header.userBytes
-                responseAssemblers.removeValue(forKey: tid)
-
-                logger.trace("  -> Multi-packet complete: \(assembledPayload.count) bytes total")
-
-                if let continuation = responseWaiters.removeValue(forKey: tid) {
-                    cancelTimeout(for: tid)
-                    let response = ATPResponse(userBytes: userBytes, payload: assembledPayload, linkSource: datagram.linkSource)
-                    continuation.resume(returning: response)
-                    return
-                } else {
-                    // Cache assembled response
-                    if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
-                        earlyResponses.removeAll()
-                    }
-                    earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload, linkSource: datagram.linkSource)
-                    return
-                }
+        // No matching transaction: not ours (or already complete). Ignore.
+        guard var transaction = transactions[tid], transaction.completed == nil else {
+            logger.trace("  -> no transaction waiting for TID=0x\(tid.hex(4)): ignored")
+            return
+        }
+        let progress = transaction.assembler.receive(sequence: seq, userBytes: header.userBytes, data: header.payload, isEOM: hasEOM)
+        if progress != .ignored, transaction.linkSource == nil { transaction.linkSource = datagram.linkSource }
+        switch progress {
+        case .ignored:
+            logger.trace("  -> seq \(seq) not expected (bitmap 0x\(transaction.assembler.missingBitmap.hex(2))): ignored")
+        case .pending:
+            logger.trace("  -> stored seq \(seq), still wanted 0x\(transaction.assembler.missingBitmap.hex(2))")
+        case .complete:
+            let response = Self.response(transaction, header: header, datagram: datagram)
+            logger.trace("  -> complete: \(transaction.assembler.packetCount) packets, \(response.payload.count) bytes")
+            if let continuation = responseWaiters.removeValue(forKey: tid) {
+                cancelTimeout(for: tid)
+                transactions.removeValue(forKey: tid)
+                continuation.resume(returning: .response(response))
             } else {
-                logger.trace("  -> Multi-packet: stored seq \(seq), total packets=\(responseAssemblers[tid]?.assembler.packetCount ?? 0)")
+                transaction.completed = response
+                transactions[tid] = transaction
             }
             return
         }
+        // Incomplete: STS asks for the TReq again at once.
+        if hasSTS {
+            if let continuation = responseWaiters.removeValue(forKey: tid) {
+                cancelTimeout(for: tid)
+                transactions[tid] = transaction
+                continuation.resume(returning: .resendRequested)
+                return
+            }
+            transaction.resendRequested = true
+        }
+        transactions[tid] = transaction
+    }
+
+    private static func response(_ transaction: PendingTransaction, header: ATPHeader, datagram: AppleTalkDatagram) -> ATPResponse {
+        ATPResponse(
+            userBytes: transaction.assembler.userBytes ?? header.userBytes,
+            payload: transaction.assembler.payload,
+            linkSource: transaction.linkSource ?? datagram.linkSource
+        )
     }
 
     /// Handle non-response ATP packets (requests and releases)
