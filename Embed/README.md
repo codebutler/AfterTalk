@@ -242,6 +242,23 @@ Requests (the response has the same op):
 | 0x2C | clientCloseFork | u32 handle, u16 fork ref | — |
 | 0x2D | clientSessions | — | u16 n, n × (u32 handle, u8 state (0 connecting, 1 open, 2 lost), u16 net, u8 node, u8 socket, str server name) |
 | 0x2E | clientServerInfo | u16 net, u8 node, u8 socket | str name, str machine, u8 n + n str versions, u8 n + n str UAMs (FPGetSrvrInfo, no session) |
+| 0x2F | clientLogin | u32 handle, u8 UAM (0 No User Authent, 1 Cleartxt Passwrd, 2 Randnum Exchange, 3 2-Way Randnum exchange), str user, u8 n + n password bytes (n ≤ 8) | — |
+| 0x30 | clientOpenVolumeRef | u32 handle, str volume name, u8 n + n password bytes (0 = none, n ≤ 8) | u16 volume ID, u16 attributes (bit 0 read-only, bit 1 has password), u16 signature, i32 created, i32 modified, i32 backup, u32 bytes free, u32 bytes total, i32 server time |
+| 0x31 | clientEnumerate | u32 handle, u16 volume, u32 dir ID, str name ("" = the directory itself), u16 start index (1-based), u16 max count, u16 max reply size (0 or > 4624 = 4624) | u16 n, n × entry |
+| 0x32 | clientGetInfo | u32 handle, u16 volume, u32 dir ID, str name | entry |
+| 0x33 | clientForkOpen | u32 handle, u16 volume, u32 dir ID, str name, u8 flags (bit 0 resource fork), u16 AFP access mode | u16 fork ref, u32 fork length |
+| 0x34 | clientForkRead | u32 handle, u16 fork ref, u32 offset, u32 length | the bytes (fewer at the end of the fork) |
+| 0x35 | clientForkWrite | u32 handle, u16 fork ref, u32 offset, bytes | u32 end offset |
+| 0x36 | clientForkSetLength | u32 handle, u16 fork ref, u32 length | — |
+| 0x37 | clientForkFlush | u32 handle, u16 fork ref | — |
+| 0x38 | clientCreateFile | u32 handle, u16 volume, u32 dir ID, str name | — |
+| 0x39 | clientCreateDir | u32 handle, u16 volume, u32 dir ID, str name | u32 new dir ID |
+| 0x3A | clientDeleteItem | u32 handle, u16 volume, u32 dir ID, str name | — |
+| 0x3B | clientRenameItem | u32 handle, u16 volume, u32 dir ID, str name, str new name | — |
+| 0x3C | clientMove | u32 handle, u16 volume, u32 source dir ID, str name, u32 destination dir ID, str new name ("" = keep the name) | — |
+| 0x3D | clientSetInfo | u32 handle, u16 volume, u32 dir ID, str name, u16 bitmap (bit 0 attributes, 2 created, 3 modified, 4 backup, 5 Finder info), u16 attributes, i32 created, i32 modified, i32 backup, 32 bytes Finder info | — |
+| 0x3E | clientGetServerMessage | u32 handle | str message |
+| 0x3F | clientCloseVolume | u32 handle, u16 volume | — |
 
 **serverStart.** Volume flags: bit 0 read-only, bit 1 the host keeps a
 Desktop database (the dt calls below are sent), bit 2 the host can move
@@ -283,7 +300,75 @@ entities, ignores replies whose NBP id is not its lookup's, and runs at most
 server name is advertised truncated to NBP's 32 bytes (whole characters),
 and the server status block carries at most 31.
 
-The client ops are still provisional: see "Not yet" below.
+The client ops are stable.
+
+### Client ops in detail
+
+Ops 0x2F–0x3F browse a server's volumes the way a Finder does: a volume
+opened by reference (its volume ID), objects named by a directory ID and a
+single name, forks read and written in ranges. Ops 0x24–0x28 and 0x2A–0x2C
+keep working as before; 0x24–0x28 act on the volume opened with 0x23.
+
+- **Names** are single UTF-8 elements, sent as MacRoman long names: 1–31
+  bytes (volume names 1–27), no NUL. A name MacRoman cannot encode is
+  refused with ParamErr (-5019), never replaced. Where "" is allowed
+  (enumerate, get info, delete, rename, move, set info) it means the
+  directory named by the ID itself. Names coming back are decoded from
+  MacRoman.
+- **Entry** (0x31, 0x32): u32 node ID, u32 parent ID, u8 flags (bit 0
+  directory), u16 attributes, i32 created, i32 modified, i32 backup, 32
+  bytes Finder info, u32 data fork length, u32 resource fork length, u16
+  offspring count, u32 owner ID, u32 group ID, u32 access rights, str name.
+  Fork lengths are 0 for a directory; offspring, owner, group and access
+  rights are 0 for a file.
+- **Dates** are the raw AFP values: signed 32-bit seconds since
+  2000-01-01 00:00 in the **server's** clock, with no time zone defined.
+  `0x80000000` (i32 min) means "never" (a backup date usually is). The
+  spec has the workstation correct for the server's clock: 0x30 returns the
+  server's time (FPGetSrvrParms) so a host can compute the offset once and
+  apply it to every date it reads or sets.
+- **Logins** (0x2F) pass the user name and password bytes through verbatim
+  (the password null-padded to 8 bytes as AFP sends it). UAM 0 sends
+  neither. The UAM is spelled as the server advertised it; one it did not
+  advertise is still sent and the server's answer (BadUAM, -5002) returned.
+  Randnum and 2-Way Randnum echo the server's continuation ID; 2-Way checks
+  the server's proof, and a server that fails it is logged out again and
+  the request fails with -4. A wrong password is UserNotAuth (-5023) (the
+  spec says ParamErr, -5019, for an unknown user; servers may answer either).
+- **A failed login leaves the handle open** (state 1, not logged in) so the
+  host may try again or call `clientDisconnect`. The spec says a
+  workstation should close the ASP session after a failed login; this
+  module leaves that choice to the host. Servers limit attempts per session
+  and per workstation and then refuse with ParamErr.
+- **Passwords are never logged** at any level, never put in an event or an
+  error message, and the module's buffers holding them (and the DES keys)
+  are zeroed after use. Command blocks are never logged, only their command
+  code and length.
+- **Enumerate** sends one FPEnumerate per call. A page may hold fewer
+  entries than asked for (the reply size limits it): continue from the
+  start index plus the entries returned; past the last entry the status is
+  ObjectNotFound (-5018).
+- **Reads and writes** move at most 1 MiB per call, and offset + length may
+  not exceed 2^31 − 1 (AFP 2.x fork offsets are signed 32-bit); anything
+  else is -5019. Both are split into FPReads/FPWrites of at most one ASP
+  quantum (4624 bytes). A read stops at the end of the fork (a final EOF,
+  -5009, with data is success with that data; a read starting at the end
+  returns no bytes, successfully). A write continues from the offset each
+  FPWrite returns (a server may take less than was sent); a reply that does
+  not move forward fails with -4.
+- **Set length** names the data fork's length bit and retries with the
+  resource fork's when the server answers BitmapErr (-5004), so it works on
+  either fork without the host saying which.
+- **Timeouts**: each AFP command is one ATP transaction retried for about
+  11 s (1 + 2 + 3 + 5 s). A request whose server never answers fails with
+  -5, the session's server address is marked suspect (the next send
+  verifies its hardware address), and the handle stays usable. A slow or
+  hung server holds up only the requests on its own handle.
+- **No volume-change notification**: AFP 2.x has none. A host that shows a
+  directory must enumerate it again to see changes (compare the
+  directory's modification date or offspring count to decide).
+- **Byte-range locking** (FPByteRangeLock) is out of scope: forks are
+  opened with the access mode given and nothing more.
 
 ### Events
 
@@ -293,6 +378,17 @@ The client ops are still provisional: see "Not yet" below.
 | 0x81 | sessionLost | id 0, status `-7`, payload u32 handle, u8 reason (1 the server closed it: CloseSess; 2 nothing heard for the 2-minute session timeout) |
 | 0x82 | serverSessionOpened | id 0, status 0, payload one session entry (at ASP OpenSess) |
 | 0x83 | serverSessionClosed | id 0, status 0, payload u32 session ID, u8 reason (1 the client closed it, 2 timed out, 3 the server stopped) |
+| 0x84 | clientAttention | id 0, status 0, payload u32 handle, u16 raw attention code, u16 minutes (the code's low 12 bits; 0xFFF cancels a shutdown), u8 flags (bit 0 shutdown, bit 1 crash, bit 2 server message — read it with 0x3E, bit 3 disconnect) |
+
+`clientAttention` reports an ASP Attention a session's server sent (AFP
+2.1 attention codes: "shutting down in N minutes", "a server message is
+available"). The module answers every Attention with an AttentionReply,
+accepts one only for that session and from its server session socket (as
+it does CloseSess and Tickle), and reports a retransmission (same ATP
+transaction ID within 10 s) only once. None is reported for a session that
+was lost or released. A server shutting down with a grace period sends the
+attention first and CloseSess (then `sessionLost`) when the grace period
+ends.
 
 A session the host closes with `clientDisconnect` (or `at_open` replacing the
 station) raises no event.
@@ -301,11 +397,8 @@ station) raises no event.
 
 What a host browsing several servers' volumes still lacks:
 
-- Logins other than guest (user name and password UAMs) over the ABI.
-- A volume's file/directory info and ranged reads (`clientRead` reads a
-  whole data fork; there is no read-fork op with offset and length).
-- The 2-minute timeout is fixed in the module (natively it is configurable
-  and tested short).
+- The 2-minute session timeout is fixed in the module (natively it is
+  configurable and tested short).
 
 Volume calls (module → host; the reply carries the same id and op). Volume
 calls start with u16 volume ID; fork calls with the u32 fork handle the host

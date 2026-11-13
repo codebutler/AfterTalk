@@ -76,6 +76,15 @@ export const AFP = {
   objectExists: -5017, objectNotFound: -5018, paramErr: -5019, userNotAuth: -5023, callNotSupported: -5024,
   iconTypeErr: -5030, volLocked: -5031,
 };
+// Client ops by volume reference and directory ID, and the attention event.
+Object.assign(OP, {
+  clientLogin: 0x2f, clientOpenVolumeRef: 0x30, clientEnumerate: 0x31, clientGetInfo: 0x32,
+  clientForkOpen: 0x33, clientForkRead: 0x34, clientForkWrite: 0x35, clientForkSetLength: 0x36,
+  clientForkFlush: 0x37, clientCreateFile: 0x38, clientCreateDir: 0x39, clientDeleteItem: 0x3a,
+  clientRenameItem: 0x3b, clientMove: 0x3c, clientSetInfo: 0x3d, clientGetServerMessage: 0x3e,
+  clientCloseVolume: 0x3f, clientAttention: 0x84,
+});
+Object.assign(AFP, { badUAM: -5002, bitmapErr: -5004, eofErr: -5009, userNotAuth: -5023 });
 export const utf8 = new TextEncoder();
 export const text = new TextDecoder();
 
