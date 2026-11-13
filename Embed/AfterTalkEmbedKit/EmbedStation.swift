@@ -65,6 +65,8 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     /// The most entities one discovery keeps: replies are network input, and
     /// anyone on the LAN can send them.
     public static let maxDiscovered = 64
+    /// The largest data fork `clientRead` returns whole.
+    public static let maxWholeRead = 16 * 1024 * 1024
     /// The longest discovery a host may ask for.
     public static let maxDiscoveryMs: UInt32 = 600_000
     /// The AFP server's listening socket when it is free.
@@ -315,7 +317,19 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 output.string(item.name)
             }
         case .clientRead:
-            output.bytes(try await session.download(try input.string()).dataFork)
+            // A whole data fork in one response: at most 16 MiB (a wasm
+            // module must not pull in what a server merely reports);
+            // larger files are read with clientForkRead.
+            let path = try input.string()
+            let sizes = try await session.getFileSizes(path)
+            guard sizes.dataFork <= Int64(EmbedStation.maxWholeRead) else {
+                throw EmbedFailure(status: .failed, message: "the data fork is larger than 16 MiB: use clientForkRead")
+            }
+            let data = try await session.download(path).dataFork
+            guard data.count <= EmbedStation.maxWholeRead else {
+                throw EmbedFailure(status: .failed, message: "the data fork is larger than 16 MiB: use clientForkRead")
+            }
+            output.bytes(data)
         case .clientWrite:
             let path = try input.string()
             try await session.upload(Data(input.rest()), to: path)

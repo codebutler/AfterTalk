@@ -455,6 +455,23 @@ struct EmbedClientOpsTests {
         await alpha.stop()
     }
 
+    @Test("clientRead returns at most 16 MiB whole; a larger data fork fails with -4")
+    func wholeReadIsCapped() async throws {
+        let lan = ClosureSwitch()
+        let volume = TreeVolume(name: "Shared", volumeID: 1)
+        await volume.add("Small", data: Data("small".utf8))
+        await volume.add("Huge", data: Data(count: EmbedStation.maxWholeRead + 1))
+        let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [volume])
+        let c = OpsDriver(lan: lan, last: 3)
+        defer { c.station.close() }
+        let handle = try await c.connect(alpha.address)
+        #expect(try await c.login(handle, 0) == 0)
+        #expect(try await c.call(.clientOpenVolume) { $0.u32(handle); $0.string("Shared") }.status == 0)
+        #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Small") }.payload == Array("small".utf8))
+        #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Huge") }.status == EmbedStatus.failed.rawValue)
+        await alpha.stop()
+    }
+
     @Test("Volumes by reference: parameters, raw dates, server time, volume password, close")
     func volumeByReference() async throws {
         let lan = ClosureSwitch()

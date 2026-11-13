@@ -232,7 +232,7 @@ Requests (the response has the same op):
 | 0x22 | clientVolumes | u32 handle | u16 n, n × (u8 flags (bit 0 password), str name) |
 | 0x23 | clientOpenVolume | u32 handle, str name | — |
 | 0x24 | clientList | u32 handle, str path | u16 n, n × (u8 flags (bit 0 dir), u64 data len, u64 rsrc len, str name) |
-| 0x25 | clientRead | u32 handle, str path | data fork bytes |
+| 0x25 | clientRead | u32 handle, str path | data fork bytes (at most 16 MiB; a larger fork fails with -4: read it with `clientForkRead`) |
 | 0x26 | clientWrite | u32 handle, str path, bytes | — |
 | 0x27 | clientRename | u32 handle, str path, str new name | — |
 | 0x28 | clientDelete | u32 handle, str path | — |
@@ -308,8 +308,8 @@ Ops 0x2F–0x3F browse a server's volumes the way a Finder does: a volume
 opened by reference (its volume ID), objects named by a directory ID and a
 single name, forks read and written in ranges. Ops 0x24–0x28 and 0x2A–0x2C
 keep working as before; 0x24–0x28 act on the volume opened with 0x23.
-`clientRead` (0x25) still reads a whole data fork into the module's memory
-(up to the 2 GiB a server may report); use 0x33/0x34 for large files.
+`clientRead` (0x25) reads a whole data fork into the module's memory, at
+most 16 MiB (a larger one fails with -4); use 0x33/0x34 for large files.
 
 - **Names** are single UTF-8 elements, sent as MacRoman long names: 1–31
   bytes (volume names 1–27), no NUL. A name MacRoman cannot encode is
