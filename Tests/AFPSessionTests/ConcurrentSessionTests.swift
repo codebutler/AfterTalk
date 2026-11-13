@@ -553,6 +553,94 @@ struct ConcurrentSessionTests {
         await alpha.stop()
     }
 
+    @Test("Trust needs a full window with one answer: a forger answering an ordinary resolution too leaves the entry untrusted")
+    func trustNeedsAFullUncontestedWindow() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        _ = try await cNode.start()
+        let c = try #require(cNode.address)
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let service = alpha.node.service
+        // Only C answers: trusted once the window has closed, not before.
+        await service.invalidateMapping(for: c)
+        #expect(await service.linkTarget(for: c) == .hardware(macC))
+        #expect(await !service.isTrustedBinding(c, expected: macC))
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(await service.isTrustedBinding(c, expected: macC))
+
+        // A second node, E, resolved while D answers for it too.
+        let eNode = lan.node(5)
+        defer { eNode.close() }
+        _ = try await eNode.start()
+        let e = try #require(eNode.address)
+        let forging = FrameLog()
+        forging.set([1])
+        Self.answerAARP(on: lan, for: e, as: macD, while: forging)
+        await service.invalidateMapping(for: e)
+        _ = await service.linkTarget(for: e)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(await !service.isTrustedBinding(e, expected: macD))
+        #expect(await !service.isTrustedBinding(e, expected: [0x02, 0, 0, 0, 1, 5]))
+        // So D's OpenSess for E's address is verified afresh, and refused.
+        let atD = FrameLog()
+        lan.add(mac: macD) { frame in
+            let bytes = [UInt8](frame)
+            if bytes.count > 42, bytes[34] == 3 { atD.set(Array(bytes[35...])) }
+        }
+        lan.forward(Self.openSessFrame(from: macD, claiming: e, to: alpha.address, tid: 0x2001), from: macD)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(atD.last.map { Array($0[2...7]) } == [0x20, 0x01, 0, 0, 0xFB, 0xD1])
+        #expect(await alpha.core.sessions().isEmpty)
+        await alpha.stop()
+    }
+
+    @Test("A flood of forged OpenSess from many MACs cannot keep a genuine client out; one MAC holds one slot")
+    func verificationQueueIsFair() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let a = alpha.address
+        let alphaMac: [UInt8] = [0x02, 0, 0, 0, 1, 1]
+        let aarpRequests = LossProbe()
+        lan.tap { frame in
+            let bytes = [UInt8](frame)
+            if bytes.count >= 50, Array(bytes[6..<12]) == alphaMac, bytes[17...21].elementsEqual([0, 0, 0, 0x80, 0xF3]),
+               bytes[29] == 1, bytes[49] >= 100 { aarpRequests.record(.timedOut) }
+        }
+        // One forging MAC, ten OpenSess claiming ten unused addresses.
+        let macF: [UInt8] = [0xB2, 0, 0, 0, 0xF0, 0x01]
+        for i in 0..<10 {
+            lan.forward(Self.openSessFrame(from: macF, claiming: AppleTalkAddress(network: a.network, node: UInt8(100 + i), socket: 0),
+                                           to: a, tid: UInt16(0x3000 + i)), from: macF)
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(aarpRequests.losses.count == 1, "one forging MAC caused \(aarpRequests.losses.count) verifications")
+
+        // Twenty forging MACs, each claiming an unused address, while C connects.
+        let flood = Task {
+            for round in 0..<3 {
+                for i in 0..<20 {
+                    let mac: [UInt8] = [0xB2, 0, 0, 1, UInt8(round), UInt8(i)]
+                    lan.forward(Self.openSessFrame(from: mac, claiming: AppleTalkAddress(network: a.network, node: UInt8(110 + i), socket: 0),
+                                                   to: a, tid: UInt16(0x4000 + round * 32 + i)), from: mac)
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        let started = ContinuousClock.now
+        let client = try await NodeClient.open(on: cNode, to: a)
+        let took = ContinuousClock.now - started
+        flood.cancel()
+        #expect(try await client.session.download("A").dataFork == Data("a".utf8))
+        #expect(took < .seconds(10), "connected after \(took)")
+        await client.close()
+        await alpha.stop()
+    }
+
     @Test("The client takes the OpenSess reply only from the hardware address it sent the request to")
     func clientIgnoresForgedOpenSessReply() async throws {
         let lan = ClosureSwitch()

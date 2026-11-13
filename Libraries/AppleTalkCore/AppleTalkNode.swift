@@ -91,6 +91,8 @@ public enum AppleTalkLinkTarget: Sendable, Equatable {
 /// claimed binding (fails closed) and say where a send to an address goes.
 public protocol AppleTalkLinkVerifying: Sendable {
     func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    /// Whether an entry trusted as an answer already binds them (no request).
+    func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
     func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget
 }
 
@@ -641,6 +643,11 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
         guard let node else { return false }
         return await node.service.verifyBinding(address, expected: expected)
+    }
+
+    public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.isTrustedBinding(address, expected: expected)
     }
 
     public func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget {

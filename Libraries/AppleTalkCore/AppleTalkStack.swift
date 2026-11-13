@@ -26,8 +26,9 @@ final class AARPCache {
         var mac: MacAddress
         var confirmed: ContinuousClock.Instant
         var suspect = false
-        /// Learned from an answer to an AARP Request of our own (not from a
-        /// gleaned packet or someone else's broadcast).
+        /// Trusted as an answer: a request of ours ran its full collection
+        /// window and every Response in it named this one MAC (not set by a
+        /// gleaned packet, someone else's broadcast, or a first answer).
         var answered = false
         /// When a verification last went unanswered (don't retry at once).
         var failedVerification: ContinuousClock.Instant?
@@ -89,6 +90,7 @@ final class AARPCache {
     /// Keep the mapping but verify it before trusting it again.
     func markSuspect(_ address: AppleTalkAddress) {
         entries[address]?.suspect = true
+        entries[address]?.answered = false
     }
 
     func verificationFailed(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {

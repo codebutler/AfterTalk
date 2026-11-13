@@ -193,8 +193,19 @@ public actor ASPServer: AFPServerTransport {
     public private(set) var refusedOpenSessions = 0
     /// OpenSess requests dropped by the verification rate limits.
     public private(set) var verificationsDropped = 0
-    private var verifyingLinks: Set<[UInt8]> = []
-    static let maxConcurrentVerifications = 8
+    private struct VerificationJob {
+        let header: ATPHeader
+        let datagram: AppleTalkDatagram
+        let cacheKey: OpenSessionCacheKey
+        let requester: AppleTalkAddress
+    }
+    /// OpenSess requests waiting for verification: at most one per hardware
+    /// address, in arrival order, bounded (the oldest is evicted).
+    private var verificationQueue: [[UInt8]: VerificationJob] = [:]
+    private var verificationOrder: [[UInt8]] = []
+    private var runningVerifications: Set<[UInt8]> = []
+    static let maxConcurrentVerifications = 4
+    static let maxQueuedVerifications = 32
 
     // Server info for GetStatus
     private var serverInfoPayload: Data = Data()
@@ -568,29 +579,58 @@ public actor ASPServer: AFPServerTransport {
         // from the hardware address this OpenSess came from; the session is
         // then bound to that hardware address. Verified off the read loop.
         if let link = datagram.linkSource, let verifier = io as? AppleTalkLinkVerifying {
-            guard !openSessionsVerifying.contains(cacheKey) else { return }  // a retransmission
-            // Bounded: one verification per hardware address at a time and
-            // a few in all; the rest are dropped (the workstation retries
-            // its OpenSess).
-            guard openSessionsVerifying.count < Self.maxConcurrentVerifications, !verifyingLinks.contains(link) else {
+            // A retransmission (ATP retry, same TID) attaches to the pending
+            // verification; a second OpenSess from a hardware address that
+            // already has one pending gets no new slot.
+            guard !openSessionsVerifying.contains(cacheKey) else { return }
+            guard !runningVerifications.contains(link), verificationQueue[link] == nil else {
                 verificationsDropped += 1
                 return
             }
-            openSessionsVerifying.insert(cacheKey)
-            verifyingLinks.insert(link)
             let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
-            Task {
-                let verified = await verifier.verifyBinding(requester, expected: link)
-                await self.openVerifiedSession(header: header, from: datagram, cacheKey: cacheKey, verified: verified)
+            // Already trusted as an answer for this MAC: no request needed.
+            if await verifier.isTrustedBinding(requester, expected: link) {
+                await openVerifiedSession(header: header, from: datagram, cacheKey: cacheKey, verified: true)
+                return
             }
+            if verificationQueue.count >= Self.maxQueuedVerifications, let oldest = verificationOrder.first {
+                verificationOrder.removeFirst()
+                if let evicted = verificationQueue.removeValue(forKey: oldest) {
+                    openSessionsVerifying.remove(evicted.cacheKey)
+                }
+                verificationsDropped += 1
+            }
+            openSessionsVerifying.insert(cacheKey)
+            verificationQueue[link] = VerificationJob(header: header, datagram: datagram, cacheKey: cacheKey, requester: requester)
+            verificationOrder.append(link)
+            startVerifications(verifier)
             return
         }
         await openVerifiedSession(header: header, from: datagram, cacheKey: cacheKey, verified: true)
     }
 
+    /// Run queued verifications, a few at a time, one hardware address after
+    /// another (each has at most one pending, so FIFO is round-robin).
+    private func startVerifications(_ verifier: any AppleTalkLinkVerifying) {
+        while runningVerifications.count < Self.maxConcurrentVerifications, !verificationOrder.isEmpty {
+            let link = verificationOrder.removeFirst()
+            guard let job = verificationQueue.removeValue(forKey: link) else { continue }
+            runningVerifications.insert(link)
+            Task {
+                let verified = await verifier.verifyBinding(job.requester, expected: link)
+                await self.verificationFinished(job, link: link, verified: verified, verifier: verifier)
+            }
+        }
+    }
+
+    private func verificationFinished(_ job: VerificationJob, link: [UInt8], verified: Bool, verifier: any AppleTalkLinkVerifying) async {
+        runningVerifications.remove(link)
+        await openVerifiedSession(header: job.header, from: job.datagram, cacheKey: job.cacheKey, verified: verified)
+        startVerifications(verifier)
+    }
+
     private func openVerifiedSession(header: ATPHeader, from datagram: AppleTalkDatagram, cacheKey: OpenSessionCacheKey, verified: Bool) async {
         openSessionsVerifying.remove(cacheKey)
-        if let link = datagram.linkSource { verifyingLinks.remove(link) }
         let wssSocket = UInt8((header.userBytes >> 16) & 0xFF)
         guard verified else {
             refusedOpenSessions += 1

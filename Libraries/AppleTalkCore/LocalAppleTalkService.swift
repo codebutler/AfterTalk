@@ -280,7 +280,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         case 3:
             if let existing, existing.mac != mac { aarpCache.markSuspect(address) }
         case 2 where outstandingResolutions[address] != nil:
-            aarpCache.confirmAnswered(address, mac: mac)
+            // Usable for sending at once; trusted as an answer only once
+            // its window closes without a conflicting one (`closeWindow`).
+            aarpCache.confirm(address, mac: mac)
         case 1, 2:
             if existing == nil || existing?.mac == mac {
                 aarpCache.confirm(address, mac: mac)
@@ -341,17 +343,66 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         aarpCache.markSuspect(key)
     }
 
-    /// AARP Responses collected for bindings being verified, by address.
-    private var verifications: [AppleTalkAddress: [MacAddress]] = [:]
+    /// AARP Responses collected while a request of ours is open, by
+    /// address: one collector shared by resolutions and verifications.
+    private struct Collector {
+        var answers: [MacAddress] = []
+        var users = 0
+    }
+    private var collectors: [AppleTalkAddress: Collector] = [:]
 
-    /// The window a binding verification waits, in full: every answer in it
-    /// counts, so a conflicting second answer is seen.
+    /// The window every AARP Request of ours stays open for: every answer
+    /// in it counts, so a conflicting second answer is seen.
     public static let verificationWindow: Duration = .milliseconds(300)
+
+    /// Join (or open, sending the request) the collection for `key`.
+    private func beginCollecting(_ address: AppleTalkAddress, key: AppleTalkAddress, sourceMac: MacAddress, device: any RawFrameDevice) throws {
+        var collector = collectors[key] ?? Collector()
+        let first = collector.users == 0
+        collector.users += 1
+        collectors[key] = collector
+        if first {
+            do {
+                try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+            } catch {
+                endCollecting(key)
+                throw error
+            }
+        }
+    }
+
+    /// Leave the collection; the answers seen so far.
+    @discardableResult
+    private func endCollecting(_ key: AppleTalkAddress) -> [MacAddress] {
+        guard var collector = collectors[key] else { return [] }
+        collector.users -= 1
+        collectors[key] = collector.users > 0 ? collector : nil
+        return collector.answers
+    }
+
+    /// After a resolution's window: exactly one distinct MAC answered and
+    /// the entry still names it → trusted as an answer; conflicting answers
+    /// → suspect (and not trusted).
+    private func closeWindow(_ key: AppleTalkAddress) {
+        let distinct = endCollecting(key).reduce(into: [MacAddress]()) { if !$0.contains($1) { $0.append($1) } }
+        if distinct.count > 1 {
+            aarpCache.markSuspect(key)
+        } else if let only = distinct.first, aarpCache.mac(for: key) == only {
+            aarpCache.confirmAnswered(key, mac: only)
+        }
+    }
+
+    /// Whether a trusted answer already binds `address` to `expected`:
+    /// verification then needs no request.
+    public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) -> Bool {
+        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        return aarpCache.isTrustedAnswer(key) && aarpCache.mac(for: key) == MacAddress(bytes: expected)
+    }
 
     /// Whether `address` provably belongs to `expected` (a datagram claimed
     /// it): fails closed.
-    /// - A trusted entry learned from an answer to our own request decides
-    ///   at once: same MAC verified, another refused.
+    /// - An entry trusted as an answer (see `closeWindow`) decides at once:
+    ///   the same MAC verified, another refused.
     /// - Otherwise an AARP Request goes out and EVERY Response for the
     ///   address in the window is collected: verified only if at least one
     ///   came and all name `expected`. None: refused. Conflicting: refused,
@@ -366,28 +417,21 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if aarpCache.isTrustedAnswer(key) {
             return aarpCache.mac(for: key) == expectedMac
         }
-        if let entry = aarpCache.entry(for: key), entry.answered, !entry.suspect, entry.mac != expectedMac {
-            return false
-        }
-        let alreadyVerifying = verifications[key] != nil
-        if !alreadyVerifying { verifications[key] = [] }
         do {
-            try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+            try beginCollecting(address, key: key, sourceMac: sourceMac, device: device)
         } catch {
-            if !alreadyVerifying { verifications[key] = nil }
             return false
         }
         try? await Task.sleep(for: window)
-        let answers = verifications[key] ?? []
-        if !alreadyVerifying { verifications[key] = nil }
+        let answers = endCollecting(key)
         guard !answers.isEmpty else { return false }
         guard answers.allSatisfy({ $0 == expectedMac }) else {
             aarpCache.markSuspect(key)
             return false
         }
         if let entry = aarpCache.entry(for: key), entry.answered, entry.mac != expectedMac { return false }
-        // Every answer to our request agreed: an empty entry is filled, the
-        // same MAC confirmed, as an answered mapping. Nothing else changes.
+        // Every answer in the full window named one MAC: an empty entry is
+        // filled, the same MAC confirmed, as trusted. Nothing else changes.
         if aarpCache.entry(for: key).map({ $0.mac == expectedMac }) ?? true {
             aarpCache.confirmAnswered(key, mac: expectedMac)
         }
@@ -464,7 +508,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
         beginResolution(cacheKey)
         defer { endResolution(cacheKey) }
-        try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+        // The request's collection window stays open after we return the
+        // first answer for sending; it decides trust when it closes.
+        try beginCollecting(address, key: cacheKey, sourceMac: sourceMac, device: device)
+        Task {
+            try? await Task.sleep(for: Self.verificationWindow)
+            self.closeWindow(cacheKey)
+        }
         let wait: Duration = existing == nil ? .seconds(1) : .milliseconds(250)
         if let mac = try await awaitAARP(for: cacheKey, until: now + wait) {
             return mac
@@ -484,8 +534,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let network = UInt16(message.sourceProto[1]) << 8 | UInt16(message.sourceProto[2])
         let node = message.sourceProto[3]
         let address = AppleTalkAddress(network: network, node: node, socket: 0)
-        if message.function == 2, verifications[address] != nil {
-            verifications[address]?.append(message.sourceMac)
+        if message.function == 2, collectors[address] != nil {
+            collectors[address]?.answers.append(message.sourceMac)
         }
         learn(message.function, address: address, mac: message.sourceMac)
 
