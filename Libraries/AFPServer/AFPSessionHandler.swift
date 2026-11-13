@@ -112,6 +112,15 @@ public actor AFPSessionHandler {
         await cleanup()
     }
 
+    /// Handle the commands already queued, one at a time, without ending
+    /// the session (tests drive a handler step by step with this).
+    func runPending() async {
+        while let command = try? await session.receiveCommand() {
+            let response = await handleCommand(command)
+            try? await session.sendResponse(response)
+        }
+    }
+
     /// Close the session; `run()` then closes its forks and returns.
     public func close() async {
         await session.close()
@@ -430,46 +439,31 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let parsed: (volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, reqCount: UInt16, startIndex: UInt16, maxReply: UInt16, path: String)?
+        var reader = AFPRequestReader(payload, at: 2)
+        let volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16
+        let reqCount: UInt16, startIndex: UInt16, maxReply: UInt16, pathname: AFPPathname
         do {
-            parsed = try payload.withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // Command
-                _ = try UInt8(parsing: &input)  // Pad
-                let volumeID = try UInt16(parsingBigEndian: &input)
-                let directoryID = try UInt32(parsingBigEndian: &input)
-                let fileBitmap = try UInt16(parsingBigEndian: &input)
-                let dirBitmap = try UInt16(parsingBigEndian: &input)
-                let reqCount = try UInt16(parsingBigEndian: &input)
-                let startIndex = try UInt16(parsingBigEndian: &input)
-                let maxReply = try UInt16(parsingBigEndian: &input)
-                _ = try UInt8(parsing: &input)  // pathType
-                let path = try String(parsingMacRomanPascal: &input)
-                return (volumeID, directoryID, fileBitmap, dirBitmap, reqCount, startIndex, maxReply, path)
-            }
+            volumeID = try reader.u16()
+            directoryID = try reader.u32()
+            fileBitmap = try reader.u16()
+            dirBitmap = try reader.u16()
+            reqCount = try reader.u16()
+            startIndex = try reader.u16()
+            maxReply = try reader.u16()
+            pathname = try reader.pathname()
         } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return failure(error, default: .paramErr)
         }
 
-        guard let p = parsed else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let volumeID = p.volumeID
-        let directoryID = p.directoryID
-        let fileBitmap = p.fileBitmap
-        let dirBitmap = p.dirBitmap
-        let reqCount = p.reqCount
-        let startIndex = p.startIndex
-        let path = p.path
-
-        logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) path='\(path)' start=\(startIndex) count=\(reqCount) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
+        logger.debug("Enumerate: vol=\(volumeID) dir=\(directoryID) start=\(startIndex) count=\(reqCount) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            let items = try await volume.enumerate(directoryID: directoryID, path: path)
+            let (directory, name) = try await resolve(volume, directoryID, pathname)
+            let items = try await volume.enumerate(directoryID: directory, path: name)
 
             // Apply startIndex and count
             let startIdx = max(1, Int(startIndex)) - 1  // AFP uses 1-based indexing
@@ -483,7 +477,7 @@ public actor AFPSessionHandler {
 
             // The reply holds whole structures only, up to MaxReplySize
             // (header included) and the ASP quantum.
-            let limit = min(Int(p.maxReply == 0 ? UInt16.max : p.maxReply), kATPMaxTransactionPayload)
+            let limit = min(Int(maxReply == 0 ? UInt16.max : maxReply), kATPMaxTransactionPayload)
             var entries = Data()
             var count: UInt16 = 0
             for item in returnItems {
@@ -533,41 +527,26 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let parsed: (volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, path: String)?
+        var reader = AFPRequestReader(payload, at: 2)
+        let volumeID: UInt16, directoryID: UInt32, fileBitmap: UInt16, dirBitmap: UInt16, pathname: AFPPathname
         do {
-            parsed = try payload.withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // Command
-                _ = try UInt8(parsing: &input)  // Pad
-                let volumeID = try UInt16(parsingBigEndian: &input)
-                let directoryID = try UInt32(parsingBigEndian: &input)
-                let fileBitmap = try UInt16(parsingBigEndian: &input)
-                let dirBitmap = try UInt16(parsingBigEndian: &input)
-                _ = try UInt8(parsing: &input)  // pathType
-                let path = try String(parsingMacRomanPascal: &input)
-                return (volumeID, directoryID, fileBitmap, dirBitmap, path)
-            }
+            volumeID = try reader.u16()
+            directoryID = try reader.u32()
+            fileBitmap = try reader.u16()
+            dirBitmap = try reader.u16()
+            pathname = try reader.pathname()
         } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
+            return failure(error, default: .paramErr)
         }
 
-        guard let p = parsed else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let volumeID = p.volumeID
-        let directoryID = p.directoryID
-        let fileBitmap = p.fileBitmap
-        let dirBitmap = p.dirBitmap
-        let path = p.path
-
-        logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) path='\(path)' fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
+        logger.debug("GetFileDirParams: vol=\(volumeID) dir=\(directoryID) fileBitmap=0x\(fileBitmap.hex(4)) dirBitmap=0x\(dirBitmap.hex(4))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            let item = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let item = try await lookUp(volume, directoryID, pathname)
 
             var response = Data()
             let actualFileBitmap = item.isDirectory ? UInt16(0) : fileBitmap
@@ -608,26 +587,21 @@ public actor AFPSessionHandler {
         }
 
         let flags = payload[1]
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
-                          UInt32(payload[6]) << 8 | UInt32(payload[7])
-        let bitmap = UInt16(payload[8]) << 8 | UInt16(payload[9])
-        let accessMode = UInt16(payload[10]) << 8 | UInt16(payload[11])
+        var reader = AFPRequestReader(payload, at: 2)
+        let volumeID: UInt16, requestDirectoryID: UInt32, bitmap: UInt16, accessMode: UInt16, pathname: AFPPathname
+        do {
+            volumeID = try reader.u16()
+            requestDirectoryID = try reader.u32()
+            bitmap = try reader.u16()
+            accessMode = try reader.u16()
+            pathname = try reader.pathname()
+        } catch {
+            return failure(error, default: .paramErr)
+        }
 
         let isResourceFork = (flags & 0x80) != 0
 
-        // Parse pathname
-        let path: String
-        do {
-            path = try Data(payload.suffix(from: 12)).withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // pathType
-                return try String(parsingMacRomanPascal: &input)
-            }
-        } catch {
-            path = ""
-        }
-
-        logger.debug("OpenFork: vol=\(volumeID) dir=\(directoryID) path='\(path)' rsrc=\(isResourceFork) mode=0x\(accessMode.hex(4)) bitmap=0x\(bitmap.hex(4))")
+        logger.debug("OpenFork: vol=\(volumeID) dir=\(requestDirectoryID) rsrc=\(isResourceFork) mode=0x\(accessMode.hex(4)) bitmap=0x\(bitmap.hex(4))")
 
         guard let volume = openVolumes[volumeID] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -638,6 +612,8 @@ public actor AFPSessionHandler {
         }
 
         do {
+            let (directoryID, path) = try await resolve(volume, requestDirectoryID, pathname)
+            guard !path.isEmpty else { return .error(AFPServerResultCode.objectTypeErr.rawValue) }
             let handle = try await volume.openFork(
                 directoryID: directoryID,
                 path: path,
@@ -951,187 +927,79 @@ public actor AFPSessionHandler {
 
     // MARK: - File Management Commands
 
+    /// Volume ID, directory ID and pathname at offset 2, resolved on an
+    /// open volume: the volume, the holding directory and the single name.
+    private func target(_ payload: Data) async throws -> (AFPServerVolume, UInt32, String, AFPRequestReader) {
+        var reader = AFPRequestReader(payload, at: 2)
+        let volumeID = try reader.u16()
+        let directoryID = try reader.u32()
+        let pathname = try reader.pathname()
+        guard let volume = openVolumes[volumeID] else { throw AFPVolumeError(.paramErr) }
+        let (directory, name) = try await resolve(volume, directoryID, pathname)
+        return (volume, directory, name, reader)
+    }
+
     private func handleCreateFile(_ payload: Data) async -> AFPServerResponse {
-        guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
-        }
-
-        guard payload.count >= 9 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
-                          UInt32(payload[6]) << 8 | UInt32(payload[7])
-
-        let path: String
         do {
-            path = try Data(payload.suffix(from: 8)).withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // pathType
-                return try String(parsingMacRomanPascal: &input)
-            }
-        } catch {
-            path = ""
-        }
-
-        logger.debug("CreateFile: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
-
-        guard let volume = openVolumes[volumeID] else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        guard !isReadOnly(volume) else {
-            return .error(AFPServerResultCode.volLocked.rawValue)
-        }
-
-        do {
-            try await volume.createFile(directoryID: directoryID, name: path)
+            let (volume, directory, name, _) = try await target(payload)
+            guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
+            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("CreateFile: vol=\(volume.volumeID) dir=\(directory)")
+            try await volume.createFile(directoryID: directory, name: name)
             return .success()
         } catch {
             logger.error("CreateFile failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
-            }
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error, default: .miscErr)
         }
     }
 
     private func handleCreateDir(_ payload: Data) async -> AFPServerResponse {
-        guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
-        }
-
-        guard payload.count >= 9 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
-                          UInt32(payload[6]) << 8 | UInt32(payload[7])
-
-        let path: String
         do {
-            path = try Data(payload.suffix(from: 8)).withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // pathType
-                return try String(parsingMacRomanPascal: &input)
-            }
-        } catch {
-            path = ""
-        }
-
-        logger.debug("CreateDir: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
-
-        guard let volume = openVolumes[volumeID] else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        guard !isReadOnly(volume) else {
-            return .error(AFPServerResultCode.volLocked.rawValue)
-        }
-
-        do {
-            let newDirID = try await volume.createDirectory(directoryID: directoryID, name: path)
-
-            // Response: new directory ID
-            var response = Data()
-            response.append(contentsOf: newDirID.bigEndianBytes)
-
-            return .success(response)
+            let (volume, directory, name, _) = try await target(payload)
+            guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
+            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("CreateDir: vol=\(volume.volumeID) dir=\(directory)")
+            let newDirID = try await volume.createDirectory(directoryID: directory, name: name)
+            return .success(Data(newDirID.bigEndianBytes))
         } catch {
             logger.error("CreateDir failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
-            }
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error, default: .miscErr)
         }
     }
 
     private func handleDelete(_ payload: Data) async -> AFPServerResponse {
-        guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
-        }
-
-        guard payload.count >= 9 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
-                          UInt32(payload[6]) << 8 | UInt32(payload[7])
-
-        let path: String
         do {
-            path = try Data(payload.suffix(from: 8)).withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // pathType
-                return try String(parsingMacRomanPascal: &input)
-            }
-        } catch {
-            path = ""
-        }
-
-        logger.debug("Delete: vol=\(volumeID) dir=\(directoryID) path='\(path)'")
-
-        guard let volume = openVolumes[volumeID] else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        guard !isReadOnly(volume) else {
-            return .error(AFPServerResultCode.volLocked.rawValue)
-        }
-
-        do {
-            try await volume.delete(directoryID: directoryID, path: path)
+            let (volume, directory, name, _) = try await target(payload)
+            // The volume root cannot be deleted.
+            guard !(name.isEmpty && directory == 2) else { return .error(AFPServerResultCode.accessDenied.rawValue) }
+            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("Delete: vol=\(volume.volumeID) dir=\(directory)")
+            try await volume.delete(directoryID: directory, path: name)
             return .success()
         } catch {
             logger.error("Delete failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
-            }
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error, default: .miscErr)
         }
     }
 
     private func handleRename(_ payload: Data) async -> AFPServerResponse {
-        guard isLoggedIn else {
-            return .error(AFPServerResultCode.userNotAuth.rawValue)
-        }
-
-        guard payload.count >= 9 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let directoryID = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16 |
-                          UInt32(payload[6]) << 8 | UInt32(payload[7])
-
-        let (oldPath, newName): (String, String)
         do {
-            (oldPath, newName) = try Data(payload.suffix(from: 8)).withParserSpan { input in
-                _ = try UInt8(parsing: &input)  // pathType1
-                let old = try String(parsingMacRomanPascal: &input)
-                _ = try UInt8(parsing: &input)  // pathType2
-                let new = try String(parsingMacRomanPascal: &input)
-                return (old, new)
+            var (volume, directory, name, reader) = try await target(payload)
+            guard let newName = try reader.newName() else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            if name.isEmpty {
+                // Renaming a directory named by its ID: its parent holds it.
+                guard directory != 2 else { return .error(AFPServerResultCode.cantRename.rawValue) }
+                let info = try await volume.getFileDirParams(directoryID: directory, path: "")
+                directory = info.parentDirectoryID
+                name = info.name
             }
-        } catch {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-
-        logger.debug("Rename: vol=\(volumeID) dir=\(directoryID) '\(oldPath)' -> '\(newName)'")
-
-        guard let volume = openVolumes[volumeID] else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        guard !isReadOnly(volume) else {
-            return .error(AFPServerResultCode.volLocked.rawValue)
-        }
-
-        do {
-            try await volume.rename(directoryID: directoryID, oldPath: oldPath, newName: newName)
+            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            logger.debug("Rename: vol=\(volume.volumeID) dir=\(directory)")
+            try await volume.rename(directoryID: directory, oldPath: name, newName: newName)
             return .success()
         } catch {
             logger.error("Rename failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
-            }
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error, default: .miscErr)
         }
     }
 
@@ -1287,42 +1155,29 @@ public actor AFPSessionHandler {
     /// command, pad, volume ID, directory ID, bitmap, path type, pathname,
     /// a pad byte when needed to make the parameters start at an even
     /// offset, then the parameters in bitmap order.
+    /// FPSetFileDirParms, FPSetDirParms and FPSetFileParms share a layout:
+    /// command, pad, volume ID, directory ID, bitmap, path type, pathname,
+    /// a pad byte when needed to make the parameters start at an even
+    /// offset, then the parameters in bitmap order.
     private func handleSetFileDirParms(_ payload: Data) async -> AFPServerResponse {
-        guard payload.count >= 12 else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        let bytes = [UInt8](payload)
-        let volumeID = UInt16(bytes[2]) << 8 | UInt16(bytes[3])
-        let directoryID = UInt32(bytes[4]) << 24 | UInt32(bytes[5]) << 16 |
-                          UInt32(bytes[6]) << 8 | UInt32(bytes[7])
-        let bitmap = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
-        let nameLength = Int(bytes[11])
-        guard bytes.count >= 12 + nameLength else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        let path = MacRomanCodec.decode(Data(bytes[12..<(12 + nameLength)])) ?? ""
-        var paramsStart = 12 + nameLength
-        if paramsStart % 2 != 0 { paramsStart += 1 }
-        let parameters = paramsStart < bytes.count ? Data(bytes[paramsStart...]) : Data()
-
-        logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directoryID) bitmap=0x\(bitmap.hex(4)) path='\(path)'")
-
-        guard let volume = openVolumes[volumeID] else {
-            return .error(AFPServerResultCode.paramErr.rawValue)
-        }
-        guard !isReadOnly(volume) else {
-            return .error(AFPServerResultCode.volLocked.rawValue)
-        }
         do {
+            var reader = AFPRequestReader(payload, at: 2)
+            let volumeID = try reader.u16()
+            let directoryID = try reader.u32()
+            let bitmap = try reader.u16()
+            let pathname = try reader.pathname()
+            reader.alignEven()
+            let parameters = Data(try reader.take(reader.remaining))
+            guard let volume = openVolumes[volumeID] else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            guard !isReadOnly(volume) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            let (directory, name) = try await resolve(volume, directoryID, pathname)
+            logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directory) bitmap=0x\(bitmap.hex(4))")
             let params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
-            try await volume.setFileDirParams(directoryID: directoryID, path: path, params: params)
+            try await volume.setFileDirParams(directoryID: directory, path: name, params: params)
             return .success()
-        } catch let error as AFPVolumeError {
-            logger.warning("SetFileDirParms failed: \(error)")
-            return .error(error.resultCode)
         } catch {
             logger.warning("SetFileDirParms failed: \(error)")
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error, default: .miscErr)
         }
     }
 

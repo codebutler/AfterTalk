@@ -49,20 +49,77 @@ struct AFPRequestReader {
         return MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
     }
 
-    /// PathType + Pathname. Elements are separated by null bytes; the
-    /// volume sees them `/`-separated.
-    mutating func path() throws -> String {
-        _ = try u8()
+    /// PathType + Pathname, validated (`AFPPathname`).
+    mutating func pathname() throws -> AFPPathname {
+        let type = try u8()
+        return try AFPPathname(type: type, bytes: try pascal())
+    }
+
+    /// PathType + a single name (FPRename's, FPMoveAndRename's and
+    /// FPCopyFile's new name): nil when empty.
+    mutating func newName() throws -> String? {
+        let type = try u8()
+        guard type == 1 || type == 2 else { throw AFPVolumeError(.paramErr, "bad path type") }
         let raw = try pascal()
-        return raw.split(separator: 0, omittingEmptySubsequences: true)
-            .map { MacRomanCodec.decode(Array($0)) ?? String(decoding: $0, as: UTF8.self) }
-            .joined(separator: "/")
+        if raw.isEmpty { return nil }
+        return try AFPPathname.validatedName(raw, limit: AFPPathname.limit(forType: type))
     }
 
     /// Skip a pad byte that makes the next field start at an even offset
     /// of the request block.
     mutating func alignEven() {
         if offset % 2 != 0, offset < bytes.count { offset += 1 }
+    }
+}
+
+/// A pathname as AFP sends it (Inside AppleTalk 13-17): elements
+/// separated by single null bytes; each further consecutive null ascends one
+/// level. Every element is validated here, the one place names enter the
+/// server: 1-31 bytes (12 for short names), no null, no `/` (a volume's
+/// separator), never `.` or `..`. Ascent is resolved by directory ID
+/// (`AFPSessionHandler.resolve`), never written into a path.
+struct AFPPathname: Equatable {
+    enum Step: Equatable {
+        case up
+        case name(String)
+    }
+
+    var steps: [Step]
+
+    /// Whether, starting at the volume root (or its parent), the pathname
+    /// ascends past the root: refused before any volume is asked.
+    func ascendsPastRoot(from directoryID: UInt32) -> Bool {
+        guard directoryID == 1 || directoryID == 2 else { return false }
+        var depth = directoryID == 1 ? -1 : 0
+        for step in steps {
+            switch step {
+            case .up: depth -= 1
+            case .name: depth += 1
+            }
+            if depth < 0 && !(directoryID == 1 && depth == -1 && step == steps.first) { return true }
+        }
+        return false
+    }
+
+    static func limit(forType type: UInt8) -> Int { type == 1 ? 12 : 31 }
+
+    init(steps: [Step]) { self.steps = steps }
+
+    init(type: UInt8, bytes: [UInt8]) throws {
+        guard type == 1 || type == 2 else { throw AFPVolumeError(.paramErr, "bad path type") }
+        let limit = Self.limit(forType: type)
+        var tokens = bytes.split(separator: 0, omittingEmptySubsequences: false).map(Array.init)
+        // A leading or trailing single null is only a separator.
+        if tokens.first?.isEmpty == true { tokens.removeFirst() }
+        if tokens.last?.isEmpty == true { tokens.removeLast() }
+        steps = try tokens.map { $0.isEmpty ? .up : .name(try Self.validatedName($0, limit: limit)) }
+    }
+
+    static func validatedName(_ raw: [UInt8], limit: Int) throws -> String {
+        guard !raw.isEmpty, raw.count <= limit, !raw.contains(0) else { throw AFPVolumeError(.paramErr, "bad name") }
+        let name = MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
+        guard !name.contains("/"), name != ".", name != ".." else { throw AFPVolumeError(.paramErr, "bad name") }
+        return name
     }
 }
 
@@ -124,6 +181,42 @@ extension AFPSessionHandler {
     /// nor as a guest where the host made the volume read-only for guests.
     func isReadOnly(_ volume: AFPServerVolume) -> Bool {
         volume.isReadOnly || (isGuest && config.access(for: volume.volumeID).guestReadOnly)
+    }
+
+    // MARK: - Names
+
+    /// Resolve (directory ID, pathname) to the directory that holds the
+    /// object and the object's single name ("" for the directory itself),
+    /// walking each element and each ascent by directory ID. Ascending past
+    /// the volume root is refused. Volumes only ever see one validated
+    /// name, never a composed path.
+    func resolve(_ volume: AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> (directoryID: UInt32, name: String) {
+        var directory = directoryID
+        var steps = pathname.steps[...]
+        // Directory ID 1 is the root's parent: its one child is the volume.
+        if directory == 1 {
+            guard case .name(let first)? = steps.first, first == volume.name else { throw AFPVolumeError(.paramErr, "bad pathname") }
+            directory = 2
+            steps = steps.dropFirst()
+        }
+        var name = ""
+        for (index, step) in zip(steps.indices, steps) {
+            if !name.isEmpty {
+                let info = try await volume.getFileDirParams(directoryID: directory, path: name)
+                guard info.isDirectory else { throw AFPVolumeError(.objectNotFound) }
+                directory = info.nodeID
+                name = ""
+            }
+            switch step {
+            case .up:
+                guard directory != 2 else { throw AFPVolumeError(.paramErr, "ascends past the volume root") }
+                directory = try await volume.getFileDirParams(directoryID: directory, path: "").parentDirectoryID
+            case .name(let element):
+                name = element
+            }
+            _ = index
+        }
+        return (directory, name)
     }
 
     // MARK: - Login
@@ -471,12 +564,18 @@ extension AFPSessionHandler {
         }
     }
 
-    /// The file a Desktop call names (DTRefNum, Directory ID, path).
+    /// The volume and directory a Desktop call names (DTRefNum, Directory ID).
     func desktopTarget(_ reader: inout AFPRequestReader) throws -> (AFPServerVolume, UInt32, String) {
         let ref = try reader.u16()
         let directoryID = try reader.u32()
         guard let volume = desktopVolume(ref) else { throw AFPVolumeError(.paramErr) }
         return (volume, directoryID, "")
+    }
+
+    /// The object (directory ID, pathname) names, as its own parameters.
+    func lookUp(_ volume: AFPServerVolume, _ directoryID: UInt32, _ pathname: AFPPathname) async throws -> ServerFileInfo {
+        let (directory, name) = try await resolve(volume, directoryID, pathname)
+        return try await volume.getFileDirParams(directoryID: directory, path: name)
     }
 
     func handleAddAPPL(_ payload: Data) async -> AFPServerResponse {
@@ -485,9 +584,9 @@ extension AFPSessionHandler {
             let (volume, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
             let tag = try reader.u32()
-            let path = try reader.path()
+            let path = try reader.pathname()
             if isReadOnly(volume) { return r(.accessDenied) }
-            let file = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let file = try await lookUp(volume, directoryID, path)
             guard !file.isDirectory else { return r(.objectTypeErr) }
             try await withDesktop(volume) {
                 try await $0.addAPPL(creator: creator, mapping: AFPApplMapping(directoryID: file.parentDirectoryID, name: file.name, tag: tag))
@@ -503,9 +602,9 @@ extension AFPSessionHandler {
         do {
             let (volume, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
-            let path = try reader.path()
+            let path = try reader.pathname()
             if isReadOnly(volume) { return r(.accessDenied) }
-            let file = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let file = try await lookUp(volume, directoryID, path)
             let removed = try await withDesktop(volume) {
                 try await $0.removeAPPL(creator: creator, directoryID: file.parentDirectoryID, name: file.name)
             }
@@ -550,11 +649,11 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (volume, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.path()
+            let path = try reader.pathname()
             reader.alignEven()
             let comment = try reader.pascal()
             if isReadOnly(volume) { return r(.accessDenied) }
-            let node = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let node = try await lookUp(volume, directoryID, path)
             try await withDesktop(volume) {
                 try await $0.setComment(nodeID: node.nodeID, comment: Data(comment.prefix(AFPDesktopLimits.maxCommentLength)))
             }
@@ -568,9 +667,9 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (volume, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.path()
+            let path = try reader.pathname()
             if isReadOnly(volume) { return r(.accessDenied) }
-            let node = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let node = try await lookUp(volume, directoryID, path)
             let existed = try await withDesktop(volume) { try await $0.setComment(nodeID: node.nodeID, comment: nil) }
             return existed ? .success() : r(.itemNotFound)
         } catch {
@@ -582,8 +681,8 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (volume, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.path()
-            let node = try await volume.getFileDirParams(directoryID: directoryID, path: path)
+            let path = try reader.pathname()
+            let node = try await lookUp(volume, directoryID, path)
             guard let comment = try await withDesktop(volume, { try await $0.comment(nodeID: node.nodeID) }) else {
                 return r(.itemNotFound)
             }
@@ -605,25 +704,27 @@ extension AFPSessionHandler {
             let volumeID = try reader.u16()
             let sourceDir = try reader.u32()
             let destinationDir = try reader.u32()
-            let sourcePath = try reader.path()
-            let destinationPath = try reader.path()
-            let newName = try reader.path()
+            let sourcePath = try reader.pathname()
+            let destinationPath = try reader.pathname()
+            let newName = try reader.newName()
+            if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let volume = openVolumes[volumeID] else { return r(.paramErr) }
             if isReadOnly(volume) { return r(.volLocked) }
-            let destination = try await volume.getFileDirParams(directoryID: destinationDir, path: destinationPath)
+            let (sourceParent, sourceName) = try await resolve(volume, sourceDir, sourcePath)
+            guard !sourceName.isEmpty || sourceParent != 2 else { return r(.cantMove) }  // the root
+            let destination = try await lookUp(volume, destinationDir, destinationPath)
             guard destination.isDirectory else { return r(.objectTypeErr) }
-            try await volume.move(
-                directoryID: sourceDir, path: sourcePath, to: destination.nodeID, newName: newName.isEmpty ? nil : newName
-            )
+            try await volume.move(directoryID: sourceParent, path: sourceName, to: destination.nodeID, newName: newName)
             return .success()
         } catch {
             return failure(error)
         }
     }
 
-    /// FPCopyFile: copies a file's data and resource forks, Finder info,
-    /// attributes and dates, within one volume or between two this
-    /// session has open, through the volumes' ordinary calls.
+    /// FPCopyFile: copies a file's data and resource forks, Finder info and
+    /// dates, within one volume or between two this session has open (the
+    /// destination writable by this session), through the volumes'
+    /// ordinary calls, if the destination reports room for it.
     func handleCopyFile(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
         do {
@@ -631,20 +732,23 @@ extension AFPSessionHandler {
             let sourceDir = try reader.u32()
             let destinationVolumeID = try reader.u16()
             let destinationDir = try reader.u32()
-            let sourcePath = try reader.path()
-            let destinationPath = try reader.path()
-            let newName = try reader.path()
+            let sourcePath = try reader.pathname()
+            let destinationPath = try reader.pathname()
+            let newName = try reader.newName()
+            if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let source = openVolumes[sourceVolumeID], let destination = openVolumes[destinationVolumeID] else {
                 return r(.paramErr)
             }
             if isReadOnly(destination) { return r(.volLocked) }
-            let file = try await source.getFileDirParams(directoryID: sourceDir, path: sourcePath)
+            let file = try await lookUp(source, sourceDir, sourcePath)
             guard !file.isDirectory else { return r(.objectTypeErr) }
             // CopyProtect (bit 10) files may not be copied.
             if file.attributes & 0x0400 != 0 { return r(.accessDenied) }
-            let parent = try await destination.getFileDirParams(directoryID: destinationDir, path: destinationPath)
+            let parent = try await lookUp(destination, destinationDir, destinationPath)
             guard parent.isDirectory else { return r(.objectTypeErr) }
-            let name = newName.isEmpty ? file.name : newName
+            let needed = UInt64(max(0, file.dataForkLength)) + UInt64(max(0, file.resourceForkLength))
+            guard await destination.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
+            let name = newName ?? file.name
             try await destination.createFile(directoryID: parent.nodeID, name: name)
             for resource in [false, true] {
                 try await copyFork(from: source, file: file, resource: resource, to: destination, parent: parent.nodeID, name: name)
