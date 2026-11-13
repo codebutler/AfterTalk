@@ -314,9 +314,10 @@ public actor AFPClient {
             throw AFPError.protocolError("Invalid Randnum challenge (got \(challengeData.count) bytes, need 10)")
         }
 
-        // Skip the 2-byte ID and extract the 8-byte challenge
-        let challenge = Data(challengeData[2..<10])
-        logger.debug("Got Randnum challenge: \(challenge.hex(uppercase: false))")
+        // The 2-byte ID (echoed in FPLoginCont) and the 8-byte challenge
+        let bytes = [UInt8](challengeData)
+        let contID = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
+        let challenge = Data(bytes[2..<10])
 
         // Stage 2: Encrypt challenge with password and send back
         let encryptedResponse = try RandNumAuth.encryptChallenge(
@@ -324,7 +325,7 @@ public actor AFPClient {
             password: password
         )
 
-        let stage2Cmd = AFPCommandBuilder.loginRandNumStage2(encryptedChallenge: encryptedResponse)
+        let stage2Cmd = AFPCommandBuilder.loginRandNumStage2(encryptedChallenge: encryptedResponse, contID: contID)
         _ = try await transport.sendAFPCommand(stage2Cmd)
 
         isLoggedIn = true
@@ -361,9 +362,9 @@ public actor AFPClient {
             throw AFPError.protocolError("Invalid 2-Way Randnum challenge (got \(challengeData.count) bytes, need 10)")
         }
 
-        let contID = UInt16(challengeData[0]) << 8 | UInt16(challengeData[1])
-        let serverChallenge = Data(challengeData[2..<10])
-        logger.debug("Got 2-Way server challenge: \(serverChallenge.hex(uppercase: false))")
+        let challengeBytes = [UInt8](challengeData)
+        let contID = UInt16(challengeBytes[0]) << 8 | UInt16(challengeBytes[1])
+        let serverChallenge = Data(challengeBytes[2..<10])
 
         // Stage 2: Encrypt server's challenge + send our challenge
         // 2-Way Randnum uses shifted key (each byte << 1) per AFP 2.1 spec
@@ -409,6 +410,73 @@ public actor AFPClient {
 
         isLoggedIn = true
         logger.info("Logged in as '\(username)' (2-Way Randnum Exchange)")
+    }
+
+    // MARK: - Raw commands
+
+    /// Send one AFP command block and return the reply; a non-zero result
+    /// code throws `AFPError.afpError` with the reply's payload.
+    public func command(_ block: [UInt8]) async throws -> [UInt8] {
+        [UInt8](try await transport.sendAFPCommand(Data(block)))
+    }
+
+    /// Send FPWrite's command block and its data (ASP WriteContinue).
+    public func writeCommand(_ block: [UInt8], data: [UInt8]) async throws -> [UInt8] {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        return [UInt8](try await transport.sendAFPWrite(Data(block), writeData: Data(data)))
+    }
+
+    /// Log in with `method`, sending `user` and `password` verbatim (raw
+    /// bytes, at most 8 of password). The UAM is spelled as the server
+    /// advertised it when it did; otherwise the AFP 2.1 name is sent and the
+    /// server's answer (BadUAM) comes back. A failed login leaves the
+    /// session open and not logged in. Nothing here logs the password or
+    /// anything derived from it; key material is zeroed after use.
+    public func login(method: AFPLoginMethod, user: [UInt8], password: [UInt8]) async throws {
+        let uam = getMatchingUAM(method.uamName) ?? method.uamName
+        let version = negotiatedVersionString
+        switch method {
+        case .guest:
+            _ = try await command(AFPWire.login(version: version, uam: uam, user: nil, password: nil))
+        case .cleartext:
+            var block = AFPWire.login(version: version, uam: uam, user: user, password: password)
+            defer { block.zeroFill() }
+            _ = try await command(block)
+        case .randnum, .twoWayRandnum:
+            let twoWay = method == .twoWayRandnum
+            let challenge: (id: UInt16, random: [UInt8])
+            do {
+                _ = try await command(AFPWire.login(version: version, uam: uam, user: user, password: nil))
+                // Success without a challenge is not this UAM.
+                throw AFPError.authenticationFailed("the server answered FPLogin without a challenge")
+            } catch AFPError.afpError(let code, let payload) where code == AFPResultCode.authContinue.rawValue {
+                challenge = try AFPWire.parseChallenge([UInt8](payload))
+            }
+            var key = AFPWire.desKey(password, shift: twoWay)
+            var keyData = Data(key)
+            defer {
+                key.zeroFill()
+                keyData.resetBytes(in: 0..<keyData.count)
+            }
+            let answer = [UInt8](try DESEncryptor.encrypt(Data(challenge.random), key: keyData))
+            var clientRandom: [UInt8]? = nil
+            if twoWay {
+                var rng = SystemRandomNumberGenerator()
+                clientRandom = (0..<8).map { _ in rng.next() }
+            }
+            let reply = try await command(AFPWire.loginCont(id: challenge.id, answer: answer, clientRandom: clientRandom))
+            if let clientRandom {
+                // 2-Way: the server proves it knows the password too.
+                let expected = [UInt8](try DESEncryptor.encrypt(Data(clientRandom), key: keyData))
+                guard reply.count >= 8, Array(reply.prefix(8)) == expected else {
+                    // The server considers us logged in: undo that.
+                    _ = try? await command(AFPWire.logout())
+                    throw AFPError.authenticationFailed("the server did not prove it knows the password")
+                }
+            }
+        }
+        isLoggedIn = true
+        logger.info("Logged in (\(method.uamName))")
     }
 
     // MARK: - Volume Operations
@@ -507,8 +575,10 @@ public actor AFPClient {
         var currentIndex = startIndex
 
         // Loop to handle pagination - AFP may return fewer items than reqCount
-        // due to MaxReplySize limits, so continue as long as we get ANY items
-        while true {
+        // due to MaxReplySize limits, so continue as long as we get ANY items.
+        // Bounded: AFP 2.x indexes a directory with a UInt16, so a server
+        // that keeps answering cannot make this loop forever or overflow.
+        while allItems.count < Int(UInt16.max) {
             let cmd = AFPCommandBuilder.enumerate(
                 volumeID: volumeID,
                 directoryID: directoryID,
@@ -536,7 +606,9 @@ public actor AFPClient {
                 allItems.append(contentsOf: items)
 
                 // Move to next batch
-                currentIndex += UInt16(items.count)
+                let (next, overflow) = currentIndex.addingReportingOverflow(UInt16(clamping: items.count))
+                if overflow { break }
+                currentIndex = next
             } catch let error as AFPError {
                 // objectNotFound means we've enumerated past the end - that's OK
                 if case .afpError(let code, _) = error,
@@ -749,9 +821,11 @@ public actor AFPClient {
     public func read(forkRefNum: UInt16, offset: Int32, length: Int32) async throws -> Data {
         guard length > 0 else { return Data() }
 
+        guard offset >= 0 else { throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue) }
         var result = Data()
         var currentOffset = offset
-        let endOffset = offset + length
+        // A range past Int32.max is cut there (AFP 2.x offsets are 32-bit).
+        let endOffset = offset.addingReportingOverflow(length).overflow ? Int32.max : offset + length
 
         while currentOffset < endOffset {
             let remaining = endOffset - currentOffset
@@ -767,7 +841,7 @@ public actor AFPClient {
             } catch AFPError.afpError(let code, let payload) {
                 // AFP error -5009 (afpEofError) means EOF reached but payload contains valid data
                 if code == -5009 {
-                    result.append(payload)
+                    result.append(payload.prefix(Int(remaining)))
                     break  // EOF reached, we're done
                 }
                 throw AFPError.afpError(code: code, payload: payload)
@@ -777,8 +851,10 @@ public actor AFPClient {
                 break  // No more data
             }
 
-            result.append(chunk)
-            currentOffset += Int32(chunk.count)
+            // Never more than was asked for, so the offset cannot overflow.
+            let taken = chunk.prefix(Int(remaining))
+            result.append(taken)
+            currentOffset += Int32(taken.count)
         }
 
         return result

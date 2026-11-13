@@ -126,6 +126,9 @@ public actor AppleTalkPacketDispatcher {
     /// Datagrams dropped for claiming the server's node from another
     /// hardware address.
     public private(set) var foreignServerLinkDrops = 0
+    /// Multi-packet responses assembled at once (eight packets each).
+    static let maxAssemblers = 16
+    var assemblerCount: Int { responseAssemblers.count }
 
     /// Bind to the hardware address requests to the server are sent to.
     /// Responses cached before the binding are discarded.
@@ -144,6 +147,34 @@ public actor AppleTalkPacketDispatcher {
         case .hardware(let mac): return datagram.linkSource == mac
         case .unresolved: return false
         }
+    }
+
+    // MARK: - Attention
+
+    /// Called once per ASP Attention our session's server sends (its 2-byte
+    /// AFP attention code), however often the ALO request is retransmitted.
+    private var attentionHandler: (@Sendable (UInt16) -> Void)?
+    /// Attentions recently reported, by transaction ID: a retransmission
+    /// (same TID within `attentionWindow`) is answered again, reported once.
+    private var recentAttentions: [(transactionID: UInt16, at: ContinuousClock.Instant)] = []
+    static let attentionWindow: Duration = .seconds(10)
+    static let maxRecentAttentions = 16
+
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) {
+        attentionHandler = handler
+    }
+
+    /// An Attention for our session arrived from its server session socket
+    /// (already answered). Returns true when it is new and was reported.
+    @discardableResult
+    public func attentionArrived(transactionID: UInt16, code: UInt16) -> Bool {
+        let now = ContinuousClock.now
+        recentAttentions.removeAll { now - $0.at > Self.attentionWindow }
+        if recentAttentions.contains(where: { $0.transactionID == transactionID }) { return false }
+        if recentAttentions.count >= Self.maxRecentAttentions { recentAttentions.removeFirst() }
+        recentAttentions.append((transactionID, now))
+        attentionHandler?(code)
+        return true
     }
 
     public func onPeerClose(_ handler: @escaping @Sendable () -> Void) {
@@ -397,6 +428,9 @@ public actor AppleTalkPacketDispatcher {
 
             // Multi-packet response - use ATPResponseAssembler (no code duplication)
             if responseAssemblers[tid] == nil {
+                // Bounded: a server sending many transactions' packets at
+                // once cannot grow this without limit.
+                guard responseWaiters[tid] != nil || responseAssemblers.count < Self.maxAssemblers else { return }
                 responseAssemblers[tid] = (userBytes: header.userBytes, assembler: ATPResponseAssembler())
             }
 

@@ -145,12 +145,13 @@ public enum DESEncryptor {
 
     // MARK: - Software Implementation (Linux)
 
-    #if !canImport(CommonCrypto)
-    private static func encryptSoftware(data: Data, key: Data) throws -> Data {
+    // Compiled everywhere (used where CommonCrypto is absent: Linux, WASI)
+    // so native tests can check it against CommonCrypto.
+    static func encryptSoftware(data: Data, key: Data) throws -> Data {
         return try performDES(data: data, key: key, encrypt: true)
     }
 
-    private static func decryptSoftware(data: Data, key: Data) throws -> Data {
+    static func decryptSoftware(data: Data, key: Data) throws -> Data {
         return try performDES(data: data, key: key, encrypt: false)
     }
 
@@ -389,7 +390,6 @@ public enum DESEncryptor {
         let output = permute(preOutput, FP, 64)
         return Data(output)
     }
-    #endif
 }
 
 // MARK: - Two-Way Auth Verifier

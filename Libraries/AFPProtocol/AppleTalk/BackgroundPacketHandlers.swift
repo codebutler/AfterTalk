@@ -179,6 +179,60 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
     }
 }
 
+// MARK: - Attention Handler
+
+/// Handles ASP Attention requests (function 8, Inside AppleTalk 11-36): an
+/// ATP ALO request whose user bytes are the function, the session ID and the
+/// 2-byte attention code. Accepted only for our session and from its server
+/// session socket, as CloseSess is; anyone else's is dropped without a
+/// reply. Every accepted one is answered (AttentionReply: an ATP response
+/// with zero user bytes), retransmissions included; the dispatcher reports
+/// each attention once.
+public struct AttentionHandler: BackgroundPacketHandler {
+    public static let function: UInt8 = 8
+
+    public init() {}
+
+    public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
+        guard let atpHeader = packet.atpHeader,
+              ATPPacketBuilder.functionType(from: atpHeader.control) == .request else {
+            return .ignored
+        }
+        guard ASPPacketBuilder.functionCode(from: atpHeader.userBytes) == Self.function else {
+            return .ignored
+        }
+        let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
+        let datagram = packet.datagram
+        let currentSession = await dispatcher.sessionID
+        guard currentSession != 0, reqSessionID == currentSession,
+              await dispatcher.isFromServerSessionSocket(datagram) else {
+            logger.debug("-> Ignoring Attention for session \(reqSessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+            return .consumed
+        }
+        let code = UInt16(truncatingIfNeeded: atpHeader.userBytes)
+        let serverNode = await dispatcher.serverNode
+        let destination = AppleTalkAddress(
+            network: datagram.sourceNet,
+            node: datagram.sourceNode != 0 ? datagram.sourceNode : serverNode,
+            socket: datagram.sourceSocket
+        )
+        let response = buildATPResponse(transactionID: atpHeader.transactionID, userBytes: 0, payload: Data(), endOfMessage: true)
+        do {
+            try await dispatcher.sendDDP(
+                destination: destination,
+                sourceSocket: dispatcher.sourceSocket,
+                protocolType: ATPConstants.protocolType,
+                payload: response
+            )
+        } catch {
+            logger.warning("Attention: Failed to send AttentionReply: \(error)")
+        }
+        let isNew = await dispatcher.attentionArrived(transactionID: atpHeader.transactionID, code: code)
+        logger.debug("-> Attention 0x\(String(code, radix: 16)) for session \(reqSessionID)\(isNew ? "" : " (retransmission)")")
+        return .consumed
+    }
+}
+
 // MARK: - Helper
 
 /// Build an ATP response packet using ATPPacketBuilder (no code duplication)

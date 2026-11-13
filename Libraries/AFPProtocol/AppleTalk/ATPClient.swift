@@ -80,7 +80,7 @@ actor ATPClient {
             await dispatcher.deliveryFailed(to: destination)
         }
 
-        throw AFPError.protocolError("ATP response timeout after \(retryPolicy.totalAttempts) attempts")
+        throw ATPResponseTimeout(attempts: retryPolicy.totalAttempts)
     }
 
     func sendRequestWithoutWait(
@@ -91,8 +91,9 @@ actor ATPClient {
     ) async throws -> UInt16 {
         let transactionID = tidGenerator.next()
         let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce)
-        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(ctrl.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
-        logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 20))")
+        // Lengths only: a request payload may be an AFP command block that
+        // carries a password (FPLogin, FPLoginCont, FPOpenVol).
+        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(ctrl.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8)) payload=\(payload.count) bytes")
 
         let packet = ATPPacketBuilder.requestPacket(
             transactionID: transactionID,
@@ -100,9 +101,6 @@ actor ATPClient {
             payload: payload,
             exactlyOnce: exactlyOnce
         )
-
-        // Log the full ATP packet for debugging
-        logger.debug("  ATP packet (\(packet.count) bytes): \(packet.hexString())")
 
         try await dispatcher.sendDDP(
             destination: destination,
@@ -155,8 +153,7 @@ actor ATPClient {
 
         // Detailed logging for debugging WriteContinue response
         logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(control.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
-        logger.debug("  ATP header: \(header.hexString())")
-        logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 40))")
+        logger.trace("  ATP header: \(header.hexString()) payload=\(payload.count) bytes")
 
         try await dispatcher.sendDDP(
             destination: destination,
@@ -184,6 +181,15 @@ actor ATPClient {
         )
     }
 
+}
+
+/// Nothing answered an ATP request after every retry: the responder is
+/// gone, unreachable or too slow. Distinct from an AFP error so a caller can
+/// report a timeout rather than a protocol failure.
+public struct ATPResponseTimeout: Error, CustomStringConvertible, Sendable {
+    public let attempts: Int
+    public init(attempts: Int) { self.attempts = attempts }
+    public var description: String { "no ATP response after \(attempts) attempts" }
 }
 
 /// DDP protocol type for ATP - not in ATPPacketBuilder since it's a DDP layer concept

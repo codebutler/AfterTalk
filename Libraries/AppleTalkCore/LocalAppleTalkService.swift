@@ -21,6 +21,10 @@ private let logger = Logger(label: "com.codebutler.aftertalk.local")
 /// (`QueuedFrameDevice`), `readDDP()` suspends until a datagram arrives or
 /// the task is cancelled.
 public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, AppleTalkHardwareAddressProviding, AppleTalkDeliveryFeedback {
+    /// Frames are traced up to the end of the ATP header (Ethernet 14 + SNAP
+    /// 8 + long DDP 13 + ATP 8): what follows may be an AFP command block
+    /// carrying a password.
+    static let loggedHeaderBytes = 43
     private var device: (any RawFrameDevice)?
     private var receiveDevice: (any RawFrameDevice)?
     /// The device was handed in by the caller, who owns its lifetime.
@@ -126,7 +130,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
         let mac = try await resolveMac(for: destination, sourceMac: sourceMac, device: device)
         let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
-        logger.trace("TX frame (\(frame.count) bytes): \(frame.hex(separator: " "))")
+        logger.trace("TX frame (\(frame.count) bytes): \(frame.prefix(Self.loggedHeaderBytes).hex(separator: " "))")
         try device.writeFrame(frame)
     }
 
@@ -144,7 +148,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         for payload in payloads {
             let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
             let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
-            logger.trace("TX frame (\(frame.count) bytes): \(frame.hex(separator: " "))")
+            logger.trace("TX frame (\(frame.count) bytes): \(frame.prefix(Self.loggedHeaderBytes).hex(separator: " "))")
             try device.writeFrame(frame)
         }
     }
