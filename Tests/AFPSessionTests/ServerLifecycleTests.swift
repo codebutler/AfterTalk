@@ -245,19 +245,19 @@ struct DesktopDatabaseTests {
         let icon = [UInt8](repeating: 0x5A, count: 256)
         await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))                                   // 0
         await session.add(AFPCommandBuilder.openVolume(name: "Shared"))                                                    // 1
-        await session.add(Data([0x30, 0] + be16(1)))                                                                       // 2 OpenDT
-        await session.add(Data([0x33, 0] + be16(1) + be32(creator) + be32(type) + [1, 0] + be16(256)))                     // 3 GetIcon
-        await session.add(Data([0xC0, 0] + be16(1) + be32(creator) + be32(type) + [1, 0] + be32(7) + be16(256)), writeData: Data(icon)) // 4 AddIcon
-        await session.add(Data([0x33, 0] + be16(1) + be32(creator) + be32(type) + [1, 0] + be16(256)))                     // 5 GetIcon
-        await session.add(Data([0x34, 0] + be16(1) + be32(creator) + be16(1)))                                             // 6 GetIconInfo
-        await session.add(Data([0x35, 0] + be16(1) + be32(2) + be32(creator) + be32(9) + [2] + pstr("SimpleText")))       // 7 AddAPPL
-        await session.add(Data([0x37, 0] + be16(1) + be32(creator) + be16(0) + be16(0x0142)))                             // 8 GetAPPL
-        await session.add(Data([0x38, 0] + be16(1) + be32(2) + [2] + pstr("SimpleText") + pstr("A comment")))            // 9 AddComment (even already)
-        await session.add(Data([0x3A, 0] + be16(1) + be32(2) + [2] + pstr("SimpleText")))                                  // 10 GetComment
-        await session.add(Data([0x39, 0] + be16(1) + be32(2) + [2] + pstr("SimpleText")))                                  // 11 RemoveComment
-        await session.add(Data([0x3A, 0] + be16(1) + be32(2) + [2] + pstr("SimpleText")))                                  // 12 GetComment
-        await session.add(Data([0x37, 0] + be16(1) + be32(creator) + be16(2) + be16(0)))                                   // 13 GetAPPL past end
-        await session.add(Data([0x31, 0] + be16(1)))                                                                       // 14 CloseDT
+        await session.add(cat([0x30, 0], be16(1)))                                                                       // 2 OpenDT
+        await session.add(cat([0x33, 0], be16(1), be32(creator), be32(type), [1, 0], be16(256)))                     // 3 GetIcon
+        await session.add(cat([0xC0, 0], be16(1), be32(creator), be32(type), [1, 0], be32(7), be16(256)), writeData: Data(icon)) // 4 AddIcon
+        await session.add(cat([0x33, 0], be16(1), be32(creator), be32(type), [1, 0], be16(256)))                     // 5 GetIcon
+        await session.add(cat([0x34, 0], be16(1), be32(creator), be16(1)))                                             // 6 GetIconInfo
+        await session.add(cat([0x35, 0], be16(1), be32(2), be32(creator), be32(9), [2], pstr("SimpleText")))       // 7 AddAPPL
+        await session.add(cat([0x37, 0], be16(1), be32(creator), be16(0), be16(0x0142)))                             // 8 GetAPPL
+        await session.add(cat([0x38, 0], be16(1), be32(2), [2], pstr("SimpleText"), pstr("A comment")))            // 9 AddComment (even already)
+        await session.add(cat([0x3A, 0], be16(1), be32(2), [2], pstr("SimpleText")))                                  // 10 GetComment
+        await session.add(cat([0x39, 0], be16(1), be32(2), [2], pstr("SimpleText")))                                  // 11 RemoveComment
+        await session.add(cat([0x3A, 0], be16(1), be32(2), [2], pstr("SimpleText")))                                  // 12 GetComment
+        await session.add(cat([0x37, 0], be16(1), be32(creator), be16(2), be16(0)))                                   // 13 GetAPPL past end
+        await session.add(cat([0x31, 0], be16(1)))                                                                       // 14 CloseDT
         let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume])
         await handler.run()
         return await session.responses
@@ -274,7 +274,7 @@ struct DesktopDatabaseTests {
             #expect(r[5].payload == Data([UInt8](repeating: 0x5A, count: 256)))
             #expect(r[6].payload == Data([0, 0, 0, 7, 0x41, 0x50, 0x50, 0x4C, 1, 0, 1, 0]))
             #expect(r[8].payload.prefix(6) == Data([0x01, 0x42, 0, 0, 0, 9]))
-            #expect(r[10].payload == Data([9] + Array("A comment".utf8)))
+            #expect(r[10].payload == cat([9], Array("A comment".utf8)))
         }
     }
 

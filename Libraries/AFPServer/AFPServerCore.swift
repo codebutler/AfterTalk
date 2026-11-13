@@ -268,8 +268,9 @@ public actor AFPServerCore {
         if grace > .zero, isRunning {
             if let message, !message.isEmpty { shared.serverMessage = message }
             let code = AFPAttention.shutdown(in: grace, withMessage: !(message ?? "").isEmpty)
-            let acknowledged = await sendAttentionToAll(code)
-            logger.info("Shutdown in \(grace): \(acknowledged) session(s) acknowledged the attention")
+            // The grace period starts now; the attentions (each retried
+            // until acknowledged) go out meanwhile.
+            let attentions = Task { await self.sendAttentionToAll(code) }
             let sleeper = Task { [weak self] in
                 try? await Task.sleep(for: grace)
                 await self?.endGrace()
@@ -279,6 +280,8 @@ public actor AFPServerCore {
                 if stopped || graceCut { continuation.resume() } else { graceWaiter = continuation }
             }
             sleeper.cancel()
+            let acknowledged = await attentions.value
+            logger.info("Shutdown after \(grace): \(acknowledged) session(s) acknowledged the attention")
         }
 
         // Sessions close their forks (each in order, after any command in

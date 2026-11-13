@@ -41,6 +41,9 @@ actor RecordingVolume: AFPServerVolume {
     func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws { calls.append("move \(path)") }
 }
 
+/// Concatenated bytes (keeps the type checker fast on long concatenations).
+func cat(_ parts: [UInt8]...) -> Data { Data(parts.joined()) }
+
 /// Pascal string of raw bytes.
 private func pstr(_ bytes: [UInt8]) -> [UInt8] { [UInt8(bytes.count)] + bytes }
 private func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
@@ -84,7 +87,7 @@ struct ServerHardeningTests {
     func guestAndUAM() async {
         let codes = await run(config: config(guest: false)) { session in
             await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
-            await session.add(Data([0x12] + pstr(Array("AFPVersion 2.1".utf8)) + pstr(Array("DHCAST128".utf8))))
+            await session.add(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array("DHCAST128".utf8))))
         }.map(\.errorCode)
         #expect(codes == [AFPServerResultCode.badUAM.rawValue, AFPServerResultCode.badUAM.rawValue])
         let noUsers = await run(config: config(guest: true, users: [])) { session in
@@ -121,20 +124,20 @@ struct ServerHardeningTests {
             return await session.responses.last!
         }
         for (uam, shift) in [("Randnum Exchange", false), ("2-Way Randnum exchange", true)] {
-            let challenge = await send(Data([0x12] + pstr(Array("AFPVersion 2.1".utf8)) + pstr(Array(uam.utf8)) + pstr(Array("Alice".utf8))))
+            let challenge = await send(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array(uam.utf8)), pstr(Array("Alice".utf8))))
             #expect(challenge.errorCode == AFPServerResultCode.authContinue.rawValue)
             let id = Array(challenge.payload.prefix(2))
             let random = Data(challenge.payload.dropFirst(2).prefix(8))
             let key = AFPSessionHandler.desKey(Array("secret".utf8), shift: shift)
             let answer = try DESEncryptor.encrypt(random, key: key)
             let mine: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8]
-            let reply = await send(Data([0x13, 0] + id + answer + (shift ? mine : [])))
+            let reply = await send(cat([0x13, 0], id, [UInt8](answer), (shift ? mine : [])))
             #expect(reply.errorCode == 0)
             if shift { #expect(reply.payload == (try DESEncryptor.encrypt(Data(mine), key: key))) }
             #expect(await send(AFPCommandBuilder.logout()).errorCode == 0)
             // A wrong answer fails.
-            let again = await send(Data([0x12] + pstr(Array("AFPVersion 2.1".utf8)) + pstr(Array(uam.utf8)) + pstr(Array("Alice".utf8))))
-            let wrong = await send(Data([0x13, 0] + Array(again.payload.prefix(2)) + [UInt8](repeating: 0, count: 8) + (shift ? mine : [])))
+            let again = await send(cat([0x12], pstr(Array("AFPVersion 2.1".utf8)), pstr(Array(uam.utf8)), pstr(Array("Alice".utf8))))
+            let wrong = await send(cat([0x13, 0], Array(again.payload.prefix(2)), [UInt8](repeating: 0, count: 8), (shift ? mine : [])))
             #expect(wrong.errorCode == AFPServerResultCode.userNotAuth.rawValue)
         }
     }
@@ -144,7 +147,7 @@ struct ServerHardeningTests {
         let volume = RecordingVolume()
         let commands = AFPSessionHandler.implementedCommands.subtracting(AFPSessionHandler.preLoginCommands).sorted()
         let codes = await run(config: config(guest: true), volumes: [volume]) { session in
-            for code in commands { await session.add(Data([code] + [UInt8](repeating: 0, count: 40))) }
+            for code in commands { await session.add(cat([code], [UInt8](repeating: 0, count: 40))) }
         }.map(\.errorCode)
         #expect(codes == Array(repeating: AFPServerResultCode.userNotAuth.rawValue, count: commands.count))
         #expect(await volume.calls.isEmpty)
@@ -155,28 +158,32 @@ struct ServerHardeningTests {
     static func commandsWithNames() -> [(String, ([UInt8]) -> Data)] {
         let ok = [UInt8(2)] + pstr(Array("x".utf8))
         let vol = be16(1), dir = be32(2)
-        return [
-            ("CreateFile", { Data([0x07, 0] + vol + dir + $0) }),
-            ("CreateDir", { Data([0x06, 0] + vol + dir + $0) }),
-            ("Delete", { Data([0x08, 0] + vol + dir + $0) }),
-            ("Rename path", { Data([0x1C, 0] + vol + dir + $0 + ok) }),
-            ("Rename new name", { Data([0x1C, 0] + vol + dir + ok + $0) }),
-            ("OpenFork", { Data([0x1A, 0] + vol + dir + be16(0) + be16(1) + $0) }),
-            ("Enumerate", { Data([0x09, 0] + vol + dir + be16(0x7F) + be16(0x7F) + be16(10) + be16(1) + be16(4000) + $0) }),
-            ("GetFileDirParms", { Data([0x22, 0] + vol + dir + be16(0x7F) + be16(0x7F) + $0) }),
-            ("SetFileDirParms", { Data([0x23, 0] + vol + dir + be16(0) + $0 + [0, 0]) }),
-            ("MoveAndRename source", { Data([0x17, 0] + vol + dir + dir + $0 + ok + ok) }),
-            ("MoveAndRename destination", { Data([0x17, 0] + vol + dir + dir + ok + $0 + ok) }),
-            ("MoveAndRename new name", { Data([0x17, 0] + vol + dir + dir + ok + ok + $0) }),
-            ("CopyFile source", { Data([0x05, 0] + vol + dir + vol + dir + $0 + ok + ok) }),
-            ("CopyFile destination", { Data([0x05, 0] + vol + dir + vol + dir + ok + $0 + ok) }),
-            ("CopyFile new name", { Data([0x05, 0] + vol + dir + vol + dir + ok + ok + $0) }),
-            ("AddAPPL", { Data([0x35, 0] + vol + dir + be32(0x41424344) + be32(0) + $0) }),
-            ("RemoveAPPL", { Data([0x36, 0] + vol + dir + be32(0x41424344) + $0) }),
-            ("AddComment", { Data([0x38, 0] + vol + dir + $0 + [0] + pstr(Array("c".utf8))) }),
-            ("RemoveComment", { Data([0x39, 0] + vol + dir + $0) }),
-            ("GetComment", { Data([0x3A, 0] + vol + dir + $0) }),
+        var all: [(String, ([UInt8]) -> Data)] = []
+        func add(_ label: String, _ build: @escaping ([UInt8]) -> Data) { all.append((label, build)) }
+        let list: [(String, ([UInt8]) -> Data)] = [
+            ("CreateFile", { cat([0x07, 0], vol, dir, $0) }),
+            ("CreateDir", { cat([0x06, 0], vol, dir, $0) }),
+            ("Delete", { cat([0x08, 0], vol, dir, $0) }),
+            ("Rename path", { cat([0x1C, 0], vol, dir, $0, ok) }),
+            ("Rename new name", { cat([0x1C, 0], vol, dir, ok, $0) }),
+            ("OpenFork", { cat([0x1A, 0], vol, dir, be16(0), be16(1), $0) }),
+            ("Enumerate", { cat([0x09, 0], vol, dir, be16(0x7F), be16(0x7F), be16(10), be16(1), be16(4000), $0) }),
+            ("GetFileDirParms", { cat([0x22, 0], vol, dir, be16(0x7F), be16(0x7F), $0) }),
+            ("SetFileDirParms", { cat([0x23, 0], vol, dir, be16(0), $0, [0, 0]) }),
+            ("MoveAndRename source", { cat([0x17, 0], vol, dir, dir, $0, ok, ok) }),
+            ("MoveAndRename destination", { cat([0x17, 0], vol, dir, dir, ok, $0, ok) }),
+            ("MoveAndRename new name", { cat([0x17, 0], vol, dir, dir, ok, ok, $0) }),
+            ("CopyFile source", { cat([0x05, 0], vol, dir, vol, dir, $0, ok, ok) }),
+            ("CopyFile destination", { cat([0x05, 0], vol, dir, vol, dir, ok, $0, ok) }),
+            ("CopyFile new name", { cat([0x05, 0], vol, dir, vol, dir, ok, ok, $0) }),
+            ("AddAPPL", { cat([0x35, 0], vol, dir, be32(0x41424344), be32(0), $0) }),
+            ("RemoveAPPL", { cat([0x36, 0], vol, dir, be32(0x41424344), $0) }),
+            ("AddComment", { cat([0x38, 0], vol, dir, $0, [0], pstr(Array("c".utf8))) }),
+            ("RemoveComment", { cat([0x39, 0], vol, dir, $0) }),
+            ("GetComment", { cat([0x3A, 0], vol, dir, $0) }),
         ]
+        list.forEach { add($0.0, $0.1) }
+        return all
     }
 
     @Test("Names are validated once, for every command: `..`, `a/b`, over-long, NUL, empty, ascent past the root")
@@ -199,7 +206,7 @@ struct ServerHardeningTests {
                 let responses = await run(config: config(guest: true), volumes: [volume]) { session in
                     await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
                     await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
-                    await session.add(Data([0x30, 0] + be16(1)))  // FPOpenDT
+                    await session.add(cat([0x30, 0], be16(1)))  // FPOpenDT
                     await session.add(build(field))
                 }
                 let calls = await volume.calls.filter { $0 != "info" && $0 != "get 2 " }
@@ -212,7 +219,7 @@ struct ServerHardeningTests {
         let responses = await run(config: config(guest: true), volumes: [volume]) { session in
             await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
             await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
-            await session.add(Data([0x1C, 0] + be16(1) + be32(2) + [2] + pstr(Array("x".utf8)) + [2, 0]))
+            await session.add(cat([0x1C, 0], be16(1), be32(2), [2], pstr(Array("x".utf8)), [2, 0]))
         }
         #expect(responses.last?.errorCode == AFPServerResultCode.paramErr.rawValue)
         #expect(await volume.calls.filter { $0.hasPrefix("rename") }.isEmpty)
