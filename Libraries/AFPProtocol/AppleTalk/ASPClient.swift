@@ -206,7 +206,9 @@ public actor ASPClient {
         let afpCmdCode = commandBlock.first ?? 0
         logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(afpCmdCode.hex(2))")
         logger.trace("  ATP userBytes=0x\(userBytes.hex(8)) (func=\(ASPPacketBuilder.FunctionCode.command.rawValue), sess=\(sessionID), seq=\(seq))")
-        logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.hexString(maxBytes: 20))")
+        // Never the bytes: FPLogin, FPLoginCont, FPOpenVol and
+        // FPChangePassword carry passwords or values derived from them.
+        logger.trace("  AFP command block: \(commandBlock.count) bytes")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
         logger.debug("command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
@@ -233,7 +235,7 @@ public actor ASPClient {
         let inlinePayload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
 
         logger.debug("sendCommandWithInlineData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
-        logger.debug("  payload (\(inlinePayload.count) bytes): \(inlinePayload.hexString(maxBytes: 40))")
+        logger.debug("  payload: \(inlinePayload.count) bytes")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true)
         logger.debug("inline command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
@@ -258,7 +260,7 @@ public actor ASPClient {
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendCommandWithWriteData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
+        logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
@@ -302,7 +304,7 @@ public actor ASPClient {
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendWriteNoCBSize: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
+        logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
@@ -345,8 +347,8 @@ public actor ASPClient {
 
         // Log the exact bytes we're sending
         logger.debug("sendWrite: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
-        logger.debug("  requestPayload (\(requestPayload.count) bytes): \(requestPayload.hexString())")
+        logger.debug("  commandBlock: \(commandBlock.count) bytes")
+        logger.debug("  requestPayload: \(requestPayload.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
@@ -468,7 +470,8 @@ private extension ASPClient {
                 }
             }
 
-            throw AFPError.protocolError("ASP Write timeout.")
+            // No final response to the FPWrite (or the dispatcher stopped).
+            throw ATPResponseTimeout(attempts: 1)
         }
     }
 }

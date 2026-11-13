@@ -10,6 +10,10 @@ import Glibc
 import Utilities
 
 public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
+    /// Packets are traced up to the end of the ATP header (LLAP 3 + long
+    /// DDP 13 + ATP 8): what follows may be an AFP command block carrying a
+    /// password.
+    static let loggedHeaderBytes = 24
     private let logger = Logger(label: "com.codebutler.aftertalk.udp")
     private enum AuthState {
         case none
@@ -204,7 +208,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("RX: \(bytesRead) bytes from \(addrStr):\(endpoint.port)")
-        logger.trace("RX: \(packet.prefix(32).hex(separator: " ", uppercase: false))")
+        logger.trace("RX: \(packet.prefix(Self.loggedHeaderBytes).hex(separator: " ", uppercase: false))")
         return try handlePacket(packet, from: endpoint)
     }
 
@@ -432,7 +436,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
-        logger.trace("TX: \(packet.prefix(32).hex(separator: " ", uppercase: false))")
+        logger.trace("TX: \(packet.prefix(Self.loggedHeaderBytes).hex(separator: " ", uppercase: false))")
     }
 
     private func parseBindSpec(_ spec: String, defaultPort: UInt16) -> (String, UInt16) {
