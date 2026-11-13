@@ -56,6 +56,14 @@ public actor AppleTalkTransport: AFPTransport {
         )
     }
 
+    private var attentionHandler: (@Sendable (UInt16) -> Void)?
+
+    /// Called with the AFP attention code of each ASP Attention the server
+    /// sends on our session (once per attention). Set it before `connect()`.
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) {
+        attentionHandler = handler
+    }
+
     /// Called once if the open session ends without `disconnect()`: the
     /// server closed it, or it fell silent past the maintenance timeout.
     public func onSessionLoss(_ handler: @escaping @Sendable (ASPSessionLoss) -> Void) {
@@ -154,6 +162,10 @@ public actor AppleTalkTransport: AFPTransport {
         await dispatcher.registerBackgroundHandler(AEPHandler())
         await dispatcher.registerBackgroundHandler(TickleHandler())
         await dispatcher.registerBackgroundHandler(CloseSessionHandler())
+        await dispatcher.registerBackgroundHandler(AttentionHandler())
+        if let attention = attentionHandler {
+            await dispatcher.onAttention(attention)
+        }
 
         // Start the dispatcher's read loop
         await dispatcher.start()

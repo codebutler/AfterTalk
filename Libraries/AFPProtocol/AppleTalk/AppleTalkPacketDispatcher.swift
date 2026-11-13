@@ -146,6 +146,34 @@ public actor AppleTalkPacketDispatcher {
         }
     }
 
+    // MARK: - Attention
+
+    /// Called once per ASP Attention our session's server sends (its 2-byte
+    /// AFP attention code), however often the ALO request is retransmitted.
+    private var attentionHandler: (@Sendable (UInt16) -> Void)?
+    /// Attentions recently reported, by transaction ID: a retransmission
+    /// (same TID within `attentionWindow`) is answered again, reported once.
+    private var recentAttentions: [(transactionID: UInt16, at: ContinuousClock.Instant)] = []
+    static let attentionWindow: Duration = .seconds(10)
+    static let maxRecentAttentions = 16
+
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) {
+        attentionHandler = handler
+    }
+
+    /// An Attention for our session arrived from its server session socket
+    /// (already answered). Returns true when it is new and was reported.
+    @discardableResult
+    public func attentionArrived(transactionID: UInt16, code: UInt16) -> Bool {
+        let now = ContinuousClock.now
+        recentAttentions.removeAll { now - $0.at > Self.attentionWindow }
+        if recentAttentions.contains(where: { $0.transactionID == transactionID }) { return false }
+        if recentAttentions.count >= Self.maxRecentAttentions { recentAttentions.removeFirst() }
+        recentAttentions.append((transactionID, now))
+        attentionHandler?(code)
+        return true
+    }
+
     public func onPeerClose(_ handler: @escaping @Sendable () -> Void) {
         peerCloseHandler = handler
     }
