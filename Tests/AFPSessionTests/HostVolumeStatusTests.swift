@@ -223,6 +223,20 @@ struct HostVolumeStatusTests {
         #expect(codes == [0, 0, 0, none, none, none], "\(codes)")
     }
 
+    @Test("A Desktop call the host does not implement (-2) is served from the server's own database")
+    func desktopDeclinedFallsBack() async {
+        let host = StatusHost()
+        host.fail(.dtSetComment, -2)
+        host.fail(.dtGetComment, -2)
+        let codes = await run(host, [
+            Self.openDT,
+            ClientCommand([0x3A, 0], Self.ref, Self.root, name("F")),  // FPGetComment: none yet
+            ClientCommand([0x38, 0], Self.ref, Self.root, name("F"), [0], pstr("hi")),  // FPAddComment
+            ClientCommand([0x3A, 0], Self.ref, Self.root, name("F")),  // FPGetComment: from memory
+        ])
+        #expect(codes == [0, 0, 0, AFPServerResultCode.itemNotFound.rawValue, 0, 0], "\(codes)")
+    }
+
     @Test("A fork whose length the host cannot give is closed again when FPOpenFork fails")
     func openForkFailureClosesTheFork() async {
         let host = StatusHost()

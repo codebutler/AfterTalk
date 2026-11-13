@@ -132,7 +132,7 @@ class FakeMac {
     this.requests.push({ fn, sid: (userBytes >> 16) & 0xff, low: userBytes & 0xffff, tid, at: performance.now(), data });
     const answer = (payload = []) => this.deliver(this.ddp(f.subarray(6, 12), from, 3, this.atp(ATP_TRESP | ATP_EOM, 0, tid, 0, payload)));
     if (fn === ASP.attention || fn === ASP.close) answer();
-    else if (fn === ASP.writeContinue) answer(this.writeData ?? []);
+    else if (fn === ASP.writeContinue) { if (!this.holdWriteData) answer(this.writeData ?? []); }
     // Server tickles are never answered (ASP: any packet keeps a session).
   }
 }
@@ -537,6 +537,36 @@ try {
     assert.ok(resp.at < close.at, "CloseSess before the reply");
     S.reopen();
     return `FPCloseFork reply NoErr, then CloseSess (${(close.time - resp.time).toFixed(1)} ms later); S reopened`;
+  });
+
+  await step("(d4) serverStop while a write waits for its data: ServerGoingDown (the write is never carried out), then CloseSess", async () => {
+    sls = await serverStart([[1, 0x02, "Desktop Host"]]);
+    const session = new MacSession(F, sls);
+    assert.equal(await session.open(), 0);
+    expectOK(await session.command(LOGIN_GUEST), "FPLogin");
+    const vol = expectOK(await session.command([0x18, 0, ...be16(0x0020), ...pstr("Desktop Host")]), "FPOpenVol").readUInt16BE(2);
+    const ref = expectOK(await session.command([0x1a, 0, ...be16(vol), ...be32(2), ...be16(0), ...be16(3), 2, ...pstr("SimpleText")]), "FPOpenFork").readUInt16BE(2);
+    F.holdWriteData = true;  // F never sends the data the server asks for
+    const atpBefore = F.atpIn.length;
+    const wcBefore = F.requests.filter((q) => q.fn === ASP.writeContinue).length;
+    const tid = F.nextTid++;
+    const seq = session.seq++ & 0xffff;
+    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], eom: -1, resolve }));
+    F.deliver(F.ddp(S.mac, session.to, 3, F.atp(ATP_TREQ | ATP_XO, 0xff, tid, ((ASP.write << 24) | (session.sid << 16) | seq) >>> 0,
+      [0x21, 0, ...be16(ref), ...be32(0), ...be32(16)])));
+    await until(() => F.requests.filter((q) => q.fn === ASP.writeContinue).length > wcBefore, "WriteContinue");
+    const writesBefore = hostDT.calls.filter((c) => c === "forkWrite").length;
+    const stopping = S.request(OP.serverStop);
+    const r = await pumpUntil(reply, "FPWrite reply", 10000);
+    assert.equal(r.userBytes | 0, AFP.serverGoingDown, "FPWrite result");
+    ok(await pumpUntil(stopping, "serverStop"), "serverStop");
+    const seen = F.atpIn.slice(atpBefore);
+    const resp = seen.findIndex((a) => a.control === ATP_TRESP && a.tid === tid);
+    const close = seen.findIndex((a) => a.control === ATP_TREQ && a.userBytes >>> 24 === ASP.close);
+    assert.ok(resp >= 0 && close > resp, `reply at ${resp}, CloseSess at ${close}`);
+    assert.equal(hostDT.calls.filter((c) => c === "forkWrite").length, writesBefore, "the write reached the host");
+    F.holdWriteData = false;
+    return "FPWrite answered ServerGoingDown, then CloseSess; no forkWrite reached the host";
   });
 
   for (const s of stations) say(`poll: ${s.pollStats()}`);

@@ -331,6 +331,20 @@ struct ServerHardeningTests {
         }
     }
 
+    @Test("`.` and `..` are names on the wire, handed to the volume as one element (it decides what they mean)")
+    func dotNamesAreNames() async {
+        for dots in [".", ".."] {
+            let volume = SlashVolume()
+            let responses = await run(config: config(guest: true), volumes: [volume]) { session in
+                await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
+                await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
+                await session.add(cat([0x07, 0], be16(1), be32(2), [2], pstr(Array(dots.utf8))))
+            }
+            #expect(responses.map(\.errorCode) == [0, 0, 0], "\(dots): \(responses.map(\.errorCode))")
+            #expect(await volume.names == [dots])
+        }
+    }
+
     @Test("Volume access: guests refused, guests read-only, volume password")
     func volumeAccess() async {
         var cfg = config(guest: true)

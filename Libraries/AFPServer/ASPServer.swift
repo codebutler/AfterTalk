@@ -1410,7 +1410,12 @@ actor ASPServerSessionImpl: AFPServerSession {
                 self.commandContinuation = continuation
             }
 
-            guard let cmd = command, !draining else {
+            guard let cmd = command else {
+                throw ASPServerError.sessionClosed
+            }
+            // Queued just before the drain began: answered like any later one.
+            if draining {
+                await answerDraining(cmd)
                 throw ASPServerError.sessionClosed
             }
 
@@ -1424,6 +1429,13 @@ actor ASPServerSessionImpl: AFPServerSession {
     /// while its write data was still being collected: then it is answered
     /// like any command that arrives after the stop began.
     private func received(_ cmd: PendingCommand) async throws -> AFPIncomingCommand {
+        receiving = true
+        defer {
+            receiving = false
+            let waiters = receivedWaiters
+            receivedWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+        }
         let command = await processCommand(cmd)
         guard !draining, !isClosed else {
             currentTransaction = nil
@@ -1432,6 +1444,10 @@ actor ASPServerSessionImpl: AFPServerSession {
         }
         return command
     }
+
+    /// A command is being received (its write data collected).
+    private var receiving = false
+    private var receivedWaiters: [CheckedContinuation<Void, Never>] = []
 
     private func processCommand(_ cmd: PendingCommand) async -> AFPIncomingCommand {
         // Extract AFP command code (first byte of payload)
@@ -1547,6 +1563,11 @@ actor ASPServerSessionImpl: AFPServerSession {
         let queued = pendingCommands
         pendingCommands.removeAll()
         for command in queued { await answerDraining(command) }
+        // A write still collecting its data stops collecting; it is never
+        // handed to the AFP layer, and its ServerGoingDown reply goes out
+        // before this returns (so before the session's CloseSess).
+        for tid in Array(writeContinues.keys) { wakeWriteContinue(tid) }
+        if receiving { await withCheckedContinuation { receivedWaiters.append($0) } }
     }
 
     private func answerDraining(_ command: PendingCommand) async {
@@ -1609,6 +1630,7 @@ actor ASPServerSessionImpl: AFPServerSession {
     /// pass; true when complete.
     private func waitForWriteContinue(_ tid: UInt16, nanoseconds: UInt64) async -> Bool {
         if writeContinues[tid]?.isComplete ?? true { return true }
+        if draining || isClosed { return false }
         let timeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: nanoseconds)
             await self?.wakeWriteContinue(tid)
@@ -1659,7 +1681,7 @@ actor ASPServerSessionImpl: AFPServerSession {
         defer { writeContinues[tid] = nil }
 
         var complete = false
-        for attempt in 0..<Self.writeContinueAttempts where !isClosed {
+        for attempt in 0..<Self.writeContinueAttempts where !isClosed && !draining {
             let missing = writeContinues[tid]?.missing ?? 0
             do {
                 _ = try await server.sendWriteContinue(

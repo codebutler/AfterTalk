@@ -34,7 +34,9 @@ plus the session events, including a session timed out after going silent;
 and the order a stop ends a session in: with the host holding a `forkClose`
 answer, serverStop (and, separately, `at_close`) sends the FPCloseFork reply
 before CloseSess, and with a 500 ms reply timeout and a host that never
-answers, F gets ServerGoingDown within the bound, then CloseSess.
+answers, F gets ServerGoingDown within the bound, then CloseSess; a write
+still waiting for its data when the stop begins is answered ServerGoingDown
+(never carried out), then CloseSess.
 
 Each asserts the module's exact import and export lists first
 (`harness.mjs`). Run them through `Embed/build.sh`, or directly:

@@ -200,11 +200,11 @@ public actor AFPServerCore {
         return await sendAttentionToAll(AFPAttention.serverMessage)
     }
 
-    private func sendAttentionToAll(_ code: UInt16, attempts: Int = 4) async -> Int {
+    private func sendAttentionToAll(_ code: UInt16) async -> Int {
         let ids = await transport.sessionIDs
         let transport = self.transport
         return await withTaskGroup(of: Bool.self) { group in
-            for id in ids { group.addTask { await transport.sendAttention(sessionID: id, code: code, attempts: attempts) } }
+            for id in ids { group.addTask { await transport.sendAttention(sessionID: id, code: code) } }
             var acknowledged = 0
             for await ok in group where ok { acknowledged += 1 }
             return acknowledged
@@ -252,12 +252,11 @@ public actor AFPServerCore {
         }
     }
 
-    /// Stop the server. Every session is first told the server is shutting
-    /// down (AFP 2.1 attention: ShutDown, the whole minutes of grace left,
-    /// 0 under a minute; with `message`, also that a server message is
-    /// available, which FPGetSrvrMsg returns). With a grace period the
-    /// server keeps serving until it ends; without one the attention is
-    /// sent once, waited for at most a second, and the stop goes on.
+    /// Stop the server. With a grace period every session is first told the
+    /// server is shutting down (AFP 2.1 attention: ShutDown, the whole
+    /// minutes of grace left, 0 under a minute; with `message`, also that a
+    /// server message is available, which FPGetSrvrMsg returns), and the
+    /// server keeps serving until the grace period ends.
     ///
     /// Then every session is ended in the order ASP needs (`AFPSessionHandler
     /// .drain`; Inside AppleTalk 11-36: a workstation cancels everything
@@ -299,9 +298,11 @@ public actor AFPServerCore {
                 // Not awaited: attentions still being retried end when their
                 // sessions close below.
                 _ = attentions
-            } else {
-                _ = await sendAttentionToAll(code, attempts: 1)
             }
+            // Without a grace period no attention is sent: it could only
+            // race the replies the sessions still owe (a workstation that
+            // took "shutting down now" as the end of the session would drop
+            // them). CloseSess follows those replies instead.
         }
 
         await transport.stopAcceptingSessions()
