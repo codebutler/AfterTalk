@@ -93,9 +93,32 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     private var nextHandle: UInt32 = 0
     private var nextRequestID: UInt32 = 0
     private var responses: [UInt32: [UInt8]] = [:]
-    private var nextCallID: UInt32 = 0
     private var calls: [UInt32: CheckedContinuation<RecordReader, any Error>] = [:]
     private var closed = false
+    /// Volume calls are refused (the station closed and its server has
+    /// drained). Until then a closing station still asks the host.
+    private var callsClosed = false
+    private var finished = false
+    /// The station closed and everything it had to send went out.
+    public var isFinished: Bool { lock.withLock { finished } }
+    /// Volume call IDs come from one counter for every station in the
+    /// process, so a reply for a closing station can never be taken for a
+    /// call of the station that replaced it.
+    private static let callIDLock = EmbedLock()
+    nonisolated(unsafe) private static var lastCallID: UInt32 = 0
+    private static func nextCallID() -> UInt32 {
+        callIDLock.withLock {
+            lastCallID = lastCallID == UInt32.max ? 1 : lastCallID + 1
+            return lastCallID
+        }
+    }
+
+    /// How long a stopping server waits for the volume to answer the command
+    /// a session has in progress (then the client gets ServerGoingDown), and
+    /// again for its forks to close, unless serverStop says otherwise.
+    public static let defaultReplyTimeoutMs: UInt32 = 10_000
+    /// The longest a serverStop may ask for.
+    public static let maxReplyTimeoutMs: UInt32 = 600_000
 
     public init(mac: [UInt8], host: EmbedHost, options: Options = Options()) {
         self.mac = mac
@@ -107,25 +130,26 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     }
 
     /// Close the station. Every client session ends (no event: the host
-    /// closed it) and pending requests and volume calls fail at once. Then,
-    /// asynchronously (on the following polls): each client session sends
-    /// its server a CloseSess, the server sends each of its sessions a
-    /// CloseSess and they close their forks (the forkClose calls are sent,
-    /// but the host's answers are no longer awaited: the station is closed),
-    /// and only then do the node and the port close. Nothing waits for an
-    /// answer, so a station going away never blocks its embedder.
+    /// closed it) and pending requests fail at once; new requests fail.
+    /// Then, asynchronously (on the following polls): each client session
+    /// sends its server a CloseSess, and the server stops as serverStop
+    /// does without a grace period: each session's command in progress
+    /// finishes and its reply goes out (the host still answers volume calls
+    /// meanwhile; one it does not answer within the default reply timeout
+    /// is answered ServerGoingDown), the session's forks close (awaiting the
+    /// host, as long again at most), then CloseSess. Only then do the
+    /// remaining volume calls fail and the node and the port close
+    /// (`isFinished`). Nothing blocks the embedder.
     public func close() {
-        let (open, running, pendingCalls): ([ClientSession], ServerState, [CheckedContinuation<RecordReader, any Error>]) = lock.withLock {
+        let (open, running): ([ClientSession], ServerState) = lock.withLock {
             closed = true
             defer {
                 sessions.removeAll()
                 server = .stopped
-                calls.removeAll()
             }
-            return (Array(sessions.values), server, Array(calls.values))
+            return (Array(sessions.values), server)
         }
         for session in open { session.end(failing: "the station closed") }
-        for call in pendingCalls { call.resume(throwing: EmbedFailure(status: .badState, message: "the station closed")) }
         let core: (AFPServerCore, Task<Void, any Error>)? = switch running {
         case .running(let core, let task), .stopping(let core, let task): (core, task)
         default: nil
@@ -137,11 +161,18 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 session.socket?.closeNow()
             }
             if let (core, task) = core {
-                await core.stop()
+                await core.stop(replyTimeout: .milliseconds(Int64(Self.defaultReplyTimeoutMs)))
                 task.cancel()
             }
+            let pendingCalls = self.lock.withLock {
+                callsClosed = true
+                defer { calls.removeAll() }
+                return Array(calls.values)
+            }
+            for call in pendingCalls { call.resume(throwing: EmbedFailure(status: .badState, message: "the station closed")) }
             node.close()
             device.close()
+            self.lock.withLock { finished = true }
         }
     }
 
@@ -199,10 +230,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     public func callVolume(_ op: EmbedOp, _ payload: [UInt8]) async throws -> RecordReader {
         try await withCheckedThrowingContinuation { continuation in
             let id: UInt32? = lock.withLock {
-                guard !closed else { return nil }
-                nextCallID = nextCallID == UInt32.max ? 1 : nextCallID + 1
-                calls[nextCallID] = continuation
-                return nextCallID
+                guard !callsClosed else { return nil }
+                let id = Self.nextCallID()
+                calls[id] = continuation
+                return id
             }
             guard let id else {
                 // A closed station still tells the host to close its forks
@@ -260,10 +291,14 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         case .serverStart:
             try await startServer(&input, into: &output)
         case .serverStop:
-            // Optional: u32 grace seconds, str message.
+            // Optional: u32 grace seconds, str message, u32 reply timeout ms.
             let grace = input.remaining >= 4 ? try input.u32() : 0
             let message = input.remaining >= 2 ? try input.string() : ""
-            try await stopServer(grace: .seconds(Int64(min(grace, Self.maxGraceSeconds))), message: message)
+            let replyMs = input.remaining >= 4 ? try input.u32() : Self.defaultReplyTimeoutMs
+            try await stopServer(
+                grace: .seconds(Int64(min(grace, Self.maxGraceSeconds))), message: message,
+                replyTimeout: .milliseconds(Int64(min(replyMs, Self.maxReplyTimeoutMs)))
+            )
         case .serverSessions:
             try await listServerSessions(into: &output)
         case .serverMessage:
@@ -511,7 +546,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
     /// Stop the server: with a grace period, warn every session first. A
     /// second stop during the grace period ends it at once. The server is
     /// "stopped" for new requests as soon as the first stop begins.
-    private func stopServer(grace: Duration = .zero, message: String = "") async throws {
+    private func stopServer(grace: Duration = .zero, message: String = "", replyTimeout: Duration) async throws {
         let running: (AFPServerCore, Task<Void, any Error>)? = lock.withLock {
             switch server {
             case .running(let core, let task):
@@ -524,7 +559,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             }
         }
         guard let running else { throw EmbedFailure(status: .badState, message: "no server running") }
-        await running.0.stop(grace: grace, message: message.isEmpty ? nil : message)
+        await running.0.stop(grace: grace, message: message.isEmpty ? nil : message, replyTimeout: replyTimeout)
         running.1.cancel()
         lock.withLock {
             if case .stopping(let core, _) = server, core === running.0 { server = .stopped }

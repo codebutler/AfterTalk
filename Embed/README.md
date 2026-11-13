@@ -191,7 +191,7 @@ WASI preview 1 is also imported; at run time only `clock_time_get`,
 | `memory` | | Linear memory. |
 | `at_alloc` / `at_free` | `(size: i32) → ptr` / `(ptr)` | Module heap. |
 | `at_open` | `(macPtr: i32, logLevel: i32) → i32` | Open the station (0). Opening again closes the previous one as `at_close` does. |
-| `at_close` | `() → i32` | Close the station (0): every client session's server and every server session get a CloseSess on the following `at_poll`s, server sessions close their forks (each `forkClose` call is still sent, with id 0: its answer is not awaited), then the node and port close. Requests fail with `-3` until `at_open`. |
+| `at_close` | `() → i32` | Close the station (0). Requests fail with `-3` until `at_open`. On the following `at_poll`s every client session's server gets a CloseSess, and the server stops as a serverStop without a grace period does: each session's command in progress finishes and replies, its forks close, then its CloseSess. The module keeps sending volume calls meanwhile: keep polling and answering them (`at_volume_reply`; frames given to `at_receive_frame` while no station is open reach the closing one) for up to twice the 10 s reply timeout. Then the remaining calls fail, any fork still open gets a `forkClose` with id 0 (its answer is not awaited), and the node and port close. Nothing reports that end: **a host that needs to know its server has finished sends serverStop first (its response is that signal) and then `at_close`.** Volume call IDs are unique across stations, so a reply for a closing station is never taken for one of the station `at_open` made. |
 | `at_receive_frame` | `(ptr: i32, len: i32)` | One frame from the LAN. |
 | `at_poll` | `() → i32` | Run ready work; ms to next timer, 0, or -1. |
 | `at_request` | `(ptr: i32, len: i32) → i32` | Start a request; its id (> 0) or a negative status. |
@@ -224,7 +224,7 @@ Requests (the response has the same op):
 |---|---|---|---|
 | 0x01 | discover | u32 timeout ms, str type | u16 n, n × (str object, str type, str zone, u16 net, u8 node, u8 socket) |
 | 0x10 | serverStart | str name, u16 n, n × (u16 volume ID, u8 flags, str name), then optionally the options below | u16 net, u8 node |
-| 0x11 | serverStop | optional: u32 grace seconds, str message | — |
+| 0x11 | serverStop | optional: u32 grace seconds, str message, u32 reply timeout ms (default 10000, at most 600000) | — |
 | 0x12 | serverSessions | — | u16 n, n × session entry |
 | 0x13 | serverMessage | str message ("" clears, sends nothing) | u16 sessions that acknowledged |
 | 0x20 | clientConnect | u16 net, u8 node, u8 socket | u32 handle, str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
@@ -271,16 +271,37 @@ u32 session timeout ms (floors 1000 and twice the interval). **A record that
 ends after the volumes (as first released) means "guests allowed, no
 users"; any longer record allows guests only when bit 0 says so.**
 
-**serverStop.** Without a grace period every session is closed at once
-(CloseSess). With one, every session first gets the AFP 2.1 attention
-"shutting down in N minutes" (N = grace rounded up to whole minutes, at most
-4094; with a message also the Server Message bit, and FPGetSrvrMsg returns
-the message), the server keeps serving until the grace period ends, then
-closes every session. Either way each session closes its open forks, one at
-a time, after any command in progress, before the server stops: **serverStop
-completes only once the host has answered every outstanding volume call.**
-A second serverStop during the grace period ends it at once. New logins
-during the grace period get afpServerGoingDown (-5027).
+**serverStop.** With a grace period every session first gets the AFP 2.1
+attention "shutting down in N minutes": N is the whole minutes of grace
+left, rounded down (at most 4094), so a grace period under a minute sends 0
+(AFP 2.1 allows 0-4094: "shutting down now", not the ServerCrash code, which
+means an internal error with minimal flushing); with a message also the
+Server Message bit, and FPGetSrvrMsg returns the message. The server keeps
+serving until the grace period ends (new logins get afpServerGoingDown,
+-5027). A second serverStop during the grace period ends it at once. Without
+a grace period no attention is sent (it could only race the replies the
+sessions still owe); the sessions end as below.
+
+Then each session is ended in the order ASP needs. A workstation cancels
+everything pending on a session the moment CloseSess arrives (Inside
+AppleTalk 11-36), so a reply sent after it is lost, and a Finder would
+report a failed copy for a file that is complete:
+
+1. No new command is handled: every command that arrives (or was queued)
+   from now on is answered afpServerGoingDown (-5027) at once, a write
+   still collecting its data included (it is never carried out).
+2. The command in progress finishes and its reply goes out. If the host
+   does not answer its volume call within the reply timeout, the client is
+   answered afpServerGoingDown instead (the outcome cannot be reported; the
+   host's late answer is then dropped).
+3. The session's open forks close, one at a time, each awaiting the host's
+   `forkClose` answer (all of them within one more reply timeout).
+4. Only then CloseSess (the client's `sessionLost`) and the
+   serverSessionClosed event (reason 3).
+
+Sessions do this concurrently. **serverStop completes once every session
+has done so**: normally when the host has answered every outstanding volume
+call, at the latest after twice the reply timeout.
 
 **Session entry** (serverSessions, serverSessionOpened): u32 session ID
 (never reused while the server runs), u16 net, u8 node, u8 socket (the
@@ -443,16 +464,27 @@ the host declines (or a volume without bit 1) are served from a bounded
 in-memory database the module keeps per volume while the server runs, so
 a Finder's FPOpenDT always succeeds and it never falls back to creating a
 "Desktop" file on the volume; dt status -5012 means "none" (FPGetIcon,
-FPGetAPPL and FPGetComment then answer ItemNotFound, as the spec says).
+FPGetAPPL and FPGetComment then answer ItemNotFound, as the spec says;
+dtRemoveAppl and dtSetComment without a comment then answer ItemNotFound).
+-5012 from a call that stores something (dtAddIcon, dtAddAppl, dtSetComment
+with a comment) is a failure like any other.
 The Desktop calls name objects by node ID (comments) or by directory ID +
 name (applications), as the module resolved them.
 
-**Names.** In every call, a name is one validated element (1-31 bytes, no
-NUL, no `/`, never `.`/`..`) relative to the directory ID; "" names the
-directory itself. Multi-element AFP pathnames are walked by the module one
-`volumeGetInfo` at a time. (The path fields keep their first-release name,
-but no longer carry `/`.) A host must still not join names into paths
-without its own checks.
+**Names.** In every call, a name is one Mac name element relative to the
+directory ID, validated by AFP's rules for a long name (Inside AppleTalk
+13-11): 1-31 bytes, no NUL and no `:`; "" names the directory itself.
+Multi-element AFP pathnames are walked by the module one `volumeGetInfo` at a
+time (an AFP "parent" is an extra NUL in the pathname, resolved by directory
+ID, never sent to the host). Everything else is an ordinary name character,
+**including `/`** (a Mac file may be called `Notes 1/2`), and `.` and `..`
+are names like any other. So a name is opaque: a host must never treat it as
+path syntax. A host that stores files in a POSIX directory maps `/` ↔ `:`
+at its own boundary, as Mac file systems on POSIX conventionally do (a Mac
+`Notes 1/2` is stored as `Notes 1:2`, and a host file `Q3: report.txt` is
+listed to the Mac as `Q3/ report.txt`), and refuses (or maps) `.` and `..`
+itself; the module's own local-disk volume does exactly that. Names the host
+lists (file info) follow the same rules: never a `:`.
 
 **Volume sizes.** `volumeInfo` reports free and total bytes as u64. AFP 2.x
 carries them in 4 bytes (the spec calls them unsigned; System 7 is reported
@@ -466,8 +498,24 @@ File info: u32 node ID, u32 parent ID, u8 flags (bit 0 directory), u16
 attributes, u32 created, u32 modified (AFP time: seconds from 2000-01-01
 UTC), 32 bytes Finder info, u64 data fork length, u64 resource fork length,
 u16 offspring count, str name. Node 2 is the volume root; its parent is 1.
-Paths are `/`-separated and relative to the directory ID. Reply with an AFP
-result code (e.g. `-5018`) as the status to fail a call.
+A path field is one name element (see Names) relative to the directory ID.
+
+**Statuses.** Reply with an AFP result code (e.g. `-5018`) as the status to
+fail a call; the client gets that code. Every status is honoured, for every
+call: a status that is no AFP result code (an embed status such as `-4`, or
+a positive number) reaches the client as MiscErr (-5014, which any AFP call
+may return for an error with no AFP equivalent), and `-2` as CallNotSupported
+(-5024). Nothing is ever defaulted: a successful reply too short for its
+fields is MiscErr, as is a `forkRead` reply longer than the length asked for,
+a `forkWrite` end offset outside the write, or a negative `forkGetLength`.
+In particular a refused or short `volumeInfo` makes FPOpenVol fail (with
+AccessDenied when that is the status, the one volume error its spec lists;
+MiscErr otherwise; the volume is not opened) and FPGetVolParms fail with
+MiscErr: the Mac is never shown a volume of zero bytes. (The block size, the
+last field, may be left off: 4096.) A refused `forkClose` is the client's
+FPCloseFork error (the fork reference is gone either way), and a refused
+`forkGetLength` fails the FPOpenFork, FPRead, FPWrite or FPGetForkParms that
+needed it (a fork FPOpenFork opened is closed again).
 
 `volumeSetInfo` carries FPSetFileParms, FPSetDirParms and FPSetFileDirParms
 (a Finder copying a file in sets its type, creator and flags this way). Its

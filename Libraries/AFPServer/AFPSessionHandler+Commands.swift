@@ -75,9 +75,14 @@ struct AFPRequestReader {
 /// A pathname as AFP sends it (Inside AppleTalk 13-17): elements
 /// separated by single null bytes; each further consecutive null ascends one
 /// level. Every element is validated here, the one place names enter the
-/// server: 1-31 bytes (12 for short names), no null, no `/` (a volume's
-/// separator), never `.` or `..`. Ascent is resolved by directory ID
-/// (`AFPSessionHandler.resolve`), never written into a path.
+/// server, by AFP's own rules for a name (Inside AppleTalk 13-11): 1-31
+/// bytes (12 for short names), no null ($00) and no colon ($3A, HFS's
+/// separator). Everything else is an ordinary name character: `/` is one
+/// on a Mac (a volume backed by a POSIX directory maps it at its own
+/// boundary), and `.` and `..` are names like any other, not syntax: the
+/// only "parent" in AFP is a further null. Ascent is resolved by directory
+/// ID (`AFPSessionHandler.resolve`), never written into a path, and a
+/// volume is only ever handed one such element.
 struct AFPPathname: Equatable {
     enum Step: Equatable {
         case up
@@ -116,10 +121,10 @@ struct AFPPathname: Equatable {
     }
 
     static func validatedName(_ raw: [UInt8], limit: Int) throws -> String {
-        guard !raw.isEmpty, raw.count <= limit, !raw.contains(0) else { throw AFPVolumeError(.paramErr, "bad name") }
-        let name = MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
-        guard !name.contains("/"), name != ".", name != ".." else { throw AFPVolumeError(.paramErr, "bad name") }
-        return name
+        guard !raw.isEmpty, raw.count <= limit, !raw.contains(0), !raw.contains(0x3A) else {
+            throw AFPVolumeError(.paramErr, "bad name")
+        }
+        return MacRomanCodec.decode(raw) ?? String(decoding: raw, as: UTF8.self)
     }
 }
 
@@ -172,8 +177,15 @@ extension AFPSessionHandler {
 
     func r(_ code: AFPServerResultCode) -> AFPServerResponse { .error(code.rawValue) }
 
+    /// The client's result for a failed call: a volume's AFP result code
+    /// as it is, but never a number that is not one (an embedder's status,
+    /// success, a positive value): that becomes MiscErr, which every AFP
+    /// call may return (Inside AppleTalk 13-46).
     func failure(_ error: any Error, default code: AFPServerResultCode = .miscErr) -> AFPServerResponse {
-        if let volumeError = error as? AFPVolumeError { return .error(volumeError.resultCode) }
+        if let volumeError = error as? AFPVolumeError {
+            guard let valid = AFPServerResultCode(rawValue: volumeError.resultCode), valid != .noError else { return r(.miscErr) }
+            return r(valid)
+        }
         return r(code)
     }
 
@@ -747,7 +759,7 @@ extension AFPSessionHandler {
             let parent = try await lookUp(destination, destinationDir, destinationPath)
             guard parent.isDirectory else { return r(.objectTypeErr) }
             let needed = UInt64(max(0, file.dataForkLength)) + UInt64(max(0, file.resourceForkLength))
-            guard await destination.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
+            guard try await destination.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
             let name = newName ?? file.name
             try await destination.createFile(directoryID: parent.nodeID, name: name)
             for resource in [false, true] {
@@ -795,8 +807,11 @@ extension AFPSessionHandler {
         } catch {
             failure = error
         }
-        try? await input.close()
-        try? await output.close()
+        // A close the volume refused fails the copy (the data may not have
+        // reached storage), after both closes were tried.
+        for fork in [input, output] {
+            do { try await fork.close() } catch { failure = failure ?? error }
+        }
         if let failure { throw failure }
     }
 

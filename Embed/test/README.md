@@ -17,7 +17,8 @@ and joins the two instances with a small Ethernet switch:
 ("Beta") serve; C serves "Gamma" and at the same time holds sessions to
 Alpha (two), Beta and itself, with requests in flight on several at once
 while A mounts Gamma; D, a fake classic Mac, makes a Chooser lookup and
-forges CloseSess and AFP commands against C's session. B stops mid-request (its disk held), C
+forges CloseSess and AFP commands against C's session. B stops mid-request (its disk held): the
+stop waits for the held call and answers the command in progress before CloseSess, then C
 sees `sessionLost` for that handle only; repeated discovery, stale handles,
 an idle `at_poll`, and C reopening are checked too. Each station reports its
 `at_poll` count, the longest call and how often it returned 0.
@@ -27,8 +28,15 @@ and AFP in raw frames (it answers AARP for its own address, as the server
 verifies every OpenSess): the Finder's mount sequence with the Desktop
 database calls, against a volume whose host keeps the database and one whose
 host declines it; a graceful stop (attention, FPGetSrvrMsg, CloseSess after
-the grace) with F alone and with an embed client C; and `serverSessions`
-plus the session events, including a session timed out after going silent.
+the grace) with F alone and with an embed client C; names with `/` (a Mac
+name character) opened, read and created, `:` refused; `serverSessions`
+plus the session events, including a session timed out after going silent;
+and the order a stop ends a session in: with the host holding a `forkClose`
+answer, serverStop (and, separately, `at_close`) sends the FPCloseFork reply
+before CloseSess, and with a 500 ms reply timeout and a host that never
+answers, F gets ServerGoingDown within the bound, then CloseSess; a write
+still waiting for its data when the stop begins is answered ServerGoingDown
+(never carried out), then CloseSess.
 
 Each asserts the module's exact import and export lists first
 (`harness.mjs`). Run them through `Embed/build.sh`, or directly:

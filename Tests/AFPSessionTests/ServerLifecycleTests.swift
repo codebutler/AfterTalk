@@ -37,7 +37,7 @@ struct CountingFork: ForkHandle {
         return try await inner.read(offset: offset, length: length)
     }
     func write(offset: Int64, data: Data) async throws -> Int64 { try await inner.write(offset: offset, data: data) }
-    func getLength() async -> Int64 { await inner.getLength() }
+    func getLength() async throws -> Int64 { try await inner.getLength() }
     func setLength(_ length: Int64) async throws { try await inner.setLength(length) }
     func close() async throws {
         try await Task.sleep(for: .milliseconds(20))  // a host that takes a while to answer
@@ -134,13 +134,13 @@ struct ServerLifecycleTests {
         let started = ContinuousClock.now
         await core.stop(grace: .seconds(1), message: "maintenance")
         #expect(ContinuousClock.now - started >= .seconds(1))
-        #expect(attention.last == [0xA0, 0x01])  // ShutDown | ServerMessage | 1 minute
+        #expect(attention.last == [0xA0, 0x00])  // ShutDown | ServerMessage | 0 minutes (under a minute left)
         #expect(await core.serverMessage == "maintenance")
         #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
         #expect(await log.closes == ["A", "B"])
         let all = await events.wait(for: 2)
         #expect(all.count == 2)
-        if case .closed(_, let reason) = all.last { #expect(reason == .serverStopped) } else { Issue.record("no close event") }
+        if case .closed(_, let reason) = all.last { #expect(reason == .serverStopped, "\(all)") } else { Issue.record("no close event") }
         await client.transport.close()
         task.cancel()
     }

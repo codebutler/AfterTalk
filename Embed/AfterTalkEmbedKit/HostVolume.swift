@@ -24,6 +24,41 @@ func declined(_ error: any Error) -> Bool {
     return error.resultCode == EmbedStatus.unknownOp.rawValue || error.resultCode == AFPServerResultCode.callNotSupported.rawValue
 }
 
+/// Sends one volume call and turns every way it can fail into an AFP
+/// result the client may be given: the host's status when it is an AFP
+/// result code; -2 (unknown op: the host does not implement the call) as
+/// CallNotSupported; any other status (an embed status such as -4, or a
+/// number that is no AFP result code) as MiscErr, which every AFP call may
+/// return for an error with no AFP equivalent (Inside AppleTalk 13-46).
+/// A failure that is not the host's (the station closed) is MiscErr too.
+func hostCall(_ host: any VolumeCalling, _ op: EmbedOp, _ payload: [UInt8]) async throws -> RecordReader {
+    do {
+        return try await host.callVolume(op, payload)
+    } catch let error as AFPVolumeError {
+        throw hostError(error)
+    } catch {
+        throw AFPVolumeError(.miscErr, "\(op): \(error)")
+    }
+}
+
+func hostError(_ error: AFPVolumeError) -> AFPVolumeError {
+    if error.resultCode == EmbedStatus.unknownOp.rawValue { return AFPVolumeError(.callNotSupported, error.message) }
+    if let code = AFPServerResultCode(rawValue: error.resultCode), code != .noError { return error }
+    return AFPVolumeError(.miscErr, "host status \(error.resultCode): \(error.message)")
+}
+
+/// Reads a successful reply's payload: a reply too short for its fields is
+/// the host's error, MiscErr, never a default.
+func parseReply<T>(_ op: EmbedOp, _ body: () throws -> T) throws -> T {
+    do {
+        return try body()
+    } catch let error as AFPVolumeError {
+        throw error
+    } catch {
+        throw AFPVolumeError(.miscErr, "malformed \(op) reply")
+    }
+}
+
 public struct HostVolume: AFPServerVolume {
     public let name: String
     public let volumeID: UInt16
@@ -68,20 +103,25 @@ public struct HostVolume: AFPServerVolume {
         var writer = RecordWriter()
         writer.u16(volumeID)
         fill(&writer)
-        return try await host.callVolume(op, writer.buffer)
+        return try await hostCall(host, op, writer.buffer)
     }
 
-    public func getVolumeInfo() async -> VolumeInfo {
-        var info = VolumeInfo()
-        guard var reply = try? await call(.volumeInfo) else { return info }
-        info.attributes = (try? reply.u16()) ?? 0
-        info.creationDate = (try? reply.u32()) ?? 0
-        info.modificationDate = (try? reply.u32()) ?? 0
-        info.freeBytes = (try? reply.u64()) ?? 0
-        info.totalBytes = (try? reply.u64()) ?? 0
-        info.blockSize = (try? reply.u32()) ?? 4096
-        if isReadOnly { info.attributes |= 0x0001 }
-        return info
+    /// The host's volume info. A refused call or a short reply fails (the
+    /// client gets an AFP error), never sizes of zero. The block size may be
+    /// left off (4096).
+    public func getVolumeInfo() async throws -> VolumeInfo {
+        var reply = try await call(.volumeInfo)
+        return try parseReply(.volumeInfo) {
+            var info = VolumeInfo()
+            info.attributes = try reply.u16()
+            info.creationDate = try reply.u32()
+            info.modificationDate = try reply.u32()
+            info.freeBytes = try reply.u64()
+            info.totalBytes = try reply.u64()
+            info.blockSize = reply.remaining >= 4 ? try reply.u32() : 4096
+            if isReadOnly { info.attributes |= 0x0001 }
+            return info
+        }
     }
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
@@ -89,8 +129,10 @@ public struct HostVolume: AFPServerVolume {
             $0.u32(directoryID)
             $0.string(path)
         }
-        let count = Int(try reply.u16())
-        return try (0..<count).map { _ in try Self.fileInfo(&reply) }
+        return try parseReply(.volumeEnumerate) {
+            let count = Int(try reply.u16())
+            return try (0..<count).map { _ in try Self.fileInfo(&reply) }
+        }
     }
 
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
@@ -98,7 +140,7 @@ public struct HostVolume: AFPServerVolume {
             $0.u32(directoryID)
             $0.string(path)
         }
-        return try Self.fileInfo(&reply)
+        return try parseReply(.volumeGetInfo) { try Self.fileInfo(&reply) }
     }
 
     public func createFile(directoryID: UInt32, name: String) async throws {
@@ -115,7 +157,7 @@ public struct HostVolume: AFPServerVolume {
             $0.u32(directoryID)
             $0.string(name)
         }
-        return try reply.u32()
+        return try parseReply(.volumeCreateDirectory) { try reply.u32() }
     }
 
     public func delete(directoryID: UInt32, path: String) async throws {
@@ -145,7 +187,7 @@ public struct HostVolume: AFPServerVolume {
             $0.u16(accessMode)
         }
         let canWrite = !isReadOnly && accessMode & 0x0002 != 0
-        return HostFork(handle: try reply.u32(), canWrite: canWrite, host: host)
+        return HostFork(handle: try parseReply(.forkOpen) { try reply.u32() }, canWrite: canWrite, host: host)
     }
 
     public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
@@ -196,29 +238,39 @@ struct HostFork: ForkHandle {
         var writer = RecordWriter()
         writer.u32(handle)
         fill(&writer)
-        return try await host.callVolume(op, writer.buffer)
+        return try await hostCall(host, op, writer.buffer)
     }
 
+    /// At most `length` bytes: a host that answers more is refused (MiscErr).
     func read(offset: Int64, length: Int32) async throws -> Data {
         var reply = try await call(.forkRead) {
             $0.u64(UInt64(max(0, offset)))
             $0.u32(UInt32(max(0, length)))
         }
-        return Data(reply.rest())
+        let bytes = reply.rest()
+        guard bytes.count <= Int(max(0, length)) else { throw AFPVolumeError(.miscErr, "forkRead answered \(bytes.count) of \(length) bytes") }
+        return Data(bytes)
     }
 
+    /// The end offset the host reports, which must lie within the write
+    /// (offset … offset + count; less is a short write).
     func write(offset: Int64, data: Data) async throws -> Int64 {
         guard canWrite else { throw AFPVolumeError.accessDenied }
+        let start = max(0, offset)
         var reply = try await call(.forkWrite) {
-            $0.u64(UInt64(max(0, offset)))
+            $0.u64(UInt64(start))
             $0.bytes(data)
         }
-        return Int64(bitPattern: try reply.u64())
+        let end = try parseReply(.forkWrite) { Int64(bitPattern: try reply.u64()) }
+        guard end >= start, end <= start + Int64(data.count) else { throw AFPVolumeError(.miscErr, "forkWrite end offset \(end) outside the write") }
+        return end
     }
 
-    func getLength() async -> Int64 {
-        guard var reply = try? await call(.forkGetLength), let length = try? reply.u64() else { return 0 }
-        return Int64(bitPattern: length)
+    func getLength() async throws -> Int64 {
+        var reply = try await call(.forkGetLength)
+        let length = try parseReply(.forkGetLength) { Int64(bitPattern: try reply.u64()) }
+        guard length >= 0 else { throw AFPVolumeError(.miscErr, "forkGetLength answered a negative length") }
+        return length
     }
 
     func setLength(_ length: Int64) async throws {
@@ -233,28 +285,28 @@ struct HostFork: ForkHandle {
 
 /// The host's Desktop database storage for one volume. A declined call
 /// (-2 / -5024) becomes `callNotSupported`, which the server answers from
-/// its in-memory database; -5012 is "none". Everything the host returns is
-/// bounded before use.
+/// its in-memory database; -5012 is "none" for the calls that look
+/// something up or remove it (get icon, icon info, APPL and comment; remove
+/// APPL; remove comment), and an error like any other for the calls that
+/// store something. Everything the host returns is bounded before use.
 struct HostDesktopDatabase: AFPDesktopDatabase {
     let volumeID: UInt16
     let host: any VolumeCalling
 
-    private func call(_ op: EmbedOp, _ fill: (inout RecordWriter) -> Void) async throws -> RecordReader? {
+    private func call(_ op: EmbedOp, noneIsAnswer: Bool = true, _ fill: (inout RecordWriter) -> Void) async throws -> RecordReader? {
         var writer = RecordWriter()
         writer.u16(volumeID)
         fill(&writer)
         do {
-            return try await host.callVolume(op, writer.buffer)
-        } catch let error as AFPVolumeError where error.resultCode == AFPServerResultCode.itemNotFound.rawValue {
+            return try await hostCall(host, op, writer.buffer)
+        } catch let error as AFPVolumeError where noneIsAnswer && error.resultCode == AFPServerResultCode.itemNotFound.rawValue {
             return nil
-        } catch where declined(error) {
-            throw AFPVolumeError(.callNotSupported)
         }
     }
 
     func icon(creator: UInt32, fileType: UInt32, iconType: UInt8) async throws -> AFPDesktopIcon? {
         guard var reply = try await call(.dtGetIcon, { $0.u32(creator); $0.u32(fileType); $0.u8(iconType) }) else { return nil }
-        let tag = try reply.u32()
+        let tag = try parseReply(.dtGetIcon) { try reply.u32() }
         let bitmap = reply.rest()
         guard bitmap.count <= AFPDesktopLimits.maxIconBytes else { throw AFPVolumeError(.miscErr, "icon too large") }
         return AFPDesktopIcon(tag: tag, bitmap: Data(bitmap))
@@ -262,17 +314,19 @@ struct HostDesktopDatabase: AFPDesktopDatabase {
 
     func iconInfo(creator: UInt32, index: UInt16) async throws -> AFPDesktopIconInfo? {
         guard var reply = try await call(.dtGetIconInfo, { $0.u32(creator); $0.u16(index) }) else { return nil }
-        return AFPDesktopIconInfo(tag: try reply.u32(), fileType: try reply.u32(), iconType: try reply.u8(), size: try reply.u16())
+        return try parseReply(.dtGetIconInfo) {
+            AFPDesktopIconInfo(tag: try reply.u32(), fileType: try reply.u32(), iconType: try reply.u8(), size: try reply.u16())
+        }
     }
 
     func addIcon(creator: UInt32, fileType: UInt32, iconType: UInt8, icon: AFPDesktopIcon) async throws {
-        _ = try await call(.dtAddIcon) {
+        _ = try await call(.dtAddIcon, noneIsAnswer: false) {
             $0.u32(creator); $0.u32(fileType); $0.u8(iconType); $0.u32(icon.tag); $0.bytes(icon.bitmap)
         }
     }
 
     func addAPPL(creator: UInt32, mapping: AFPApplMapping) async throws {
-        _ = try await call(.dtAddAppl) {
+        _ = try await call(.dtAddAppl, noneIsAnswer: false) {
             $0.u32(creator); $0.u32(mapping.tag); $0.u32(mapping.directoryID); $0.string(mapping.name)
         }
     }
@@ -283,10 +337,8 @@ struct HostDesktopDatabase: AFPDesktopDatabase {
 
     func appl(creator: UInt32, index: UInt16) async throws -> AFPApplMapping? {
         guard var reply = try await call(.dtGetAppl, { $0.u32(creator); $0.u16(index) }) else { return nil }
-        let tag = try reply.u32()
-        let directoryID = try reply.u32()
-        let name = try reply.string()
-        guard !name.isEmpty, name.utf8.count <= 255 else { return nil }
+        let (tag, directoryID, name) = try parseReply(.dtGetAppl) { (try reply.u32(), try reply.u32(), try reply.string()) }
+        guard !name.isEmpty, name.utf8.count <= 255 else { throw AFPVolumeError(.miscErr, "dtGetAppl answered a bad name") }
         return AFPApplMapping(directoryID: directoryID, name: name, tag: tag)
     }
 
@@ -297,6 +349,7 @@ struct HostDesktopDatabase: AFPDesktopDatabase {
 
     @discardableResult
     func setComment(nodeID: UInt32, comment: Data?) async throws -> Bool {
-        try await call(.dtSetComment, { $0.u32(nodeID); $0.bytes(comment ?? Data()) }) != nil
+        // -5012 answers a removal ("there was none"), never a store.
+        try await call(.dtSetComment, noneIsAnswer: comment == nil, { $0.u32(nodeID); $0.bytes(comment ?? Data()) }) != nil
     }
 }

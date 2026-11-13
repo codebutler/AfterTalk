@@ -90,12 +90,11 @@ actor TreeVolume: AFPServerVolume {
     private func resolve(_ directoryID: UInt32, _ path: String) throws -> Node {
         guard var node = nodes[directoryID] else { throw AFPVolumeError.dirNotFound }
         if path.isEmpty { return node }
-        for component in path.split(separator: "/") {
-            guard let child = nodes.values.first(where: { $0.parent == node.id && $0.name == component }) else {
-                throw AFPVolumeError.objectNotFound
-            }
-            node = child
+        // One name element: the server never composes paths.
+        guard let child = nodes.values.first(where: { $0.parent == node.id && $0.name == path }) else {
+            throw AFPVolumeError.objectNotFound
         }
+        node = child
         return node
     }
 
@@ -861,8 +860,8 @@ struct EmbedClientOpsTests {
         try #require(second.count == 2)
         var shutdown = RecordReader(second[1].payload)
         #expect(try shutdown.u32() == handle)
-        #expect(try shutdown.u16() == 0xA001)
-        #expect(try shutdown.u16() == 1)
+        #expect(try shutdown.u16() == 0xA000)  // under a minute left: 0 minutes
+        #expect(try shutdown.u16() == 0)
         #expect(try shutdown.u8() == (EmbedAttentionFlags.shutdown.rawValue | EmbedAttentionFlags.serverMessage.rawValue))
         var byeReader = RecordReader(try await c.call(.clientGetServerMessage) { $0.u32(handle) }.payload)
         #expect(try byeReader.string() == "bye")

@@ -74,7 +74,7 @@ export const STATUS = { malformed: -1, unknownOp: -2, badState: -3, failed: -4, 
 export const AFP = {
   accessDenied: -5000, authContinue: -5001, badUAM: -5002, cantMove: -5005, dirNotEmpty: -5007, itemNotFound: -5012,
   objectExists: -5017, objectNotFound: -5018, paramErr: -5019, userNotAuth: -5023, callNotSupported: -5024,
-  iconTypeErr: -5030, volLocked: -5031,
+  iconTypeErr: -5030, volLocked: -5031, miscErr: -5014, serverGoingDown: -5027, eofErr: -5009,
 };
 // Client ops by volume reference and directory ID, and the attention event.
 Object.assign(OP, {
@@ -147,6 +147,12 @@ export class MemoryVolume {
     }
   }
   children(id) { return [...this.nodes.values()].filter((n) => n.parent === id); }
+  // A file whose name is taken as it is (it may contain `/`).
+  addFile(parent, name, data) {
+    const node = { id: this.next++, parent, name, dir: false, data: Uint8Array.from(data), rsrc: new Uint8Array() };
+    this.nodes.set(node.id, node);
+    return node;
+  }
   // The Desktop database calls; a volume with `declineDesktop` answers
   // -5024 to every one (the module then keeps that data in memory).
   desktop(op, r, w) {
@@ -224,10 +230,9 @@ export class MemoryVolume {
     let node = this.nodes.get(dirID);
     if (!node) throw AFP.objectNotFound;
     if (path === "" || (dirID === 2 && path === this.name)) return node;
-    for (const part of path.split("/").filter(Boolean)) {
-      node = this.children(node.id).find((n) => n.name === part);
-      if (!node) throw AFP.objectNotFound;
-    }
+    // One name element, never a path: on a Mac `/` is a name character.
+    node = this.children(node.id).find((n) => n.name === path);
+    if (!node) throw AFP.objectNotFound;
     return node;
   }
   info(w, n) {
@@ -409,6 +414,8 @@ export class Station {
     assert.equal(this.x.at_open(ptr, logLevel), 0);
     this.x.at_free(ptr);
   }
+  releaseDeferred() { this.volumeCalls.unshift(...(this.deferred ?? []).splice(0)); }
+  close() { assert.equal(this.x.at_close(), 0); }
   reopen() {
     const ptr = this.x.at_alloc(6);
     new Uint8Array(this.x.memory.buffer, ptr, 6).set(this.mac);
@@ -455,6 +462,9 @@ export class Station {
     // need them stay in flight.
     if (this.holdVolume) return;
     for (const call of this.volumeCalls.splice(0)) {
+      // `deferOps`: calls of these ops wait (a host slow to answer one
+      // kind of call) until `releaseDeferred`.
+      if (this.deferOps?.has(call.op)) { (this.deferred ??= []).push(call); continue; }
       const [status, payload] = this.volume.call(call.op, new Reader(call.payload));
       this.volumeReplies.push(record({ id: call.id, op: call.op, status, payload }));
     }

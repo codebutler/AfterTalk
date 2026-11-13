@@ -4,9 +4,11 @@
 // The server's front door: nothing but login runs before login, only
 // advertised UAMs are accepted, passwords are checked (uniformly, with a
 // bound on attempts), and every name a client sends is validated once, at
-// the request reader, so no volume ever sees `..`, `a/b` or an over-long
-// or empty element. The local-disk volume keeps every operation inside its
-// root, symbolic links included.
+// the request reader, by AFP's rules (no NUL, no `:`, 1-31 bytes): no
+// volume ever sees an over-long, empty or `:` element, and `/` (an ordinary
+// Mac name character) reaches it intact. The local-disk volume maps `/` to
+// `:` itself and keeps every operation inside its root, symbolic links
+// included.
 
 import Foundation
 import Testing
@@ -39,6 +41,62 @@ actor RecordingVolume: AFPServerVolume {
         throw AFPVolumeError.objectNotFound
     }
     func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws { calls.append("move \(path)") }
+}
+
+/// A volume that accepts every call, with stable node IDs by name: a name
+/// starting with "Dir" is a directory, any other a file. Records every name
+/// it is handed.
+actor SlashVolume: AFPServerVolume {
+    static let file = "Q3/ report.txt"
+    static let directory = "Dir/1"
+    nonisolated let name = "Shared"
+    nonisolated let volumeID: UInt16 = 1
+    nonisolated let isReadOnly = false
+    private(set) var names: [String] = []
+    private var ids: [String: UInt32] = [:]
+
+    private func id(_ name: String) -> UInt32 {
+        if let id = ids[name] { return id }
+        let id = UInt32(100 + ids.count)
+        ids[name] = id
+        return id
+    }
+
+    private func saw(_ names: String?...) { self.names += names.compactMap { $0 }.filter { !$0.isEmpty } }
+
+    func getVolumeInfo() async -> VolumeInfo { var info = VolumeInfo(); info.freeBytes = 1 << 30; info.totalBytes = 1 << 31; return info }
+    func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
+        saw(path)
+        return [try await getFileDirParams(directoryID: id(path), path: "Inside/1")]
+    }
+    func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
+        saw(path)
+        var info = ServerFileInfo()
+        if path.isEmpty {
+            info.nodeID = directoryID; info.parentDirectoryID = directoryID == 2 ? 1 : 2; info.isDirectory = true; info.name = name
+        } else {
+            info.nodeID = id(path); info.parentDirectoryID = directoryID; info.isDirectory = path.hasPrefix("Dir"); info.name = path
+        }
+        return info
+    }
+    func createFile(directoryID: UInt32, name: String) async throws { saw(name) }
+    func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 { saw(name); return id(name) }
+    func delete(directoryID: UInt32, path: String) async throws { saw(path) }
+    func rename(directoryID: UInt32, oldPath: String, newName: String) async throws { saw(oldPath, newName) }
+    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+        saw(path)
+        return EmptyFork()
+    }
+    func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws { saw(path) }
+    func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws { saw(path, newName) }
+}
+
+struct EmptyFork: ForkHandle {
+    func read(offset: Int64, length: Int32) async throws -> Data { Data() }
+    func write(offset: Int64, data: Data) async throws -> Int64 { offset + Int64(data.count) }
+    func getLength() async -> Int64 { 0 }
+    func setLength(_ length: Int64) async throws {}
+    func close() async throws {}
 }
 
 /// Concatenated bytes (keeps the type checker fast on long concatenations).
@@ -186,12 +244,11 @@ struct ServerHardeningTests {
         return all
     }
 
-    @Test("Names are validated once, for every command: `..`, `a/b`, over-long, NUL, empty, ascent past the root")
+    @Test("Names are validated once, for every command: `:`, over-long, NUL, empty, ascent past the root")
     func badNamesNeverReachAVolume() async {
         let bad: [(String, [UInt8])] = [
-            ("..", [2] + pstr(Array("..".utf8))),
-            (".", [2] + pstr(Array(".".utf8))),
-            ("a/b", [2] + pstr(Array("a/b".utf8))),
+            ("a:b", [2] + pstr(Array("a:b".utf8))),
+            (":", [2] + pstr(Array(":".utf8))),
             ("32 bytes", [2] + pstr([UInt8](repeating: 0x61, count: 32))),
             ("13-byte short name", [1] + pstr([UInt8](repeating: 0x61, count: 13))),
             ("past the root", [2] + pstr([0, 0, 0x61])),
@@ -223,6 +280,69 @@ struct ServerHardeningTests {
         }
         #expect(responses.last?.errorCode == AFPServerResultCode.paramErr.rawValue)
         #expect(await volume.calls.filter { $0.hasPrefix("rename") }.isEmpty)
+    }
+
+    /// One row per name-taking command: the commands that set it up, then
+    /// the command itself, every one expected to succeed.
+    static func slashNameCommands() -> [(String, UInt8, [Data])] {
+        let file = [UInt8(2)] + pstr(Array(SlashVolume.file.utf8))
+        let dir = [UInt8(2)] + pstr(Array(SlashVolume.directory.utf8))
+        let newName = [UInt8(2)] + pstr(Array("Notes 1/2".utf8))
+        let vol = be16(1), root = be32(2), ref = be16(1)
+        let addComment = cat([0x38, 0], ref, root, file, file.count % 2 == 0 ? [] : [0], pstr(Array("c".utf8)))
+        return [
+            ("CreateFile", 0x07, [cat([0x07, 0], vol, root, file)]),
+            ("CreateDir", 0x06, [cat([0x06, 0], vol, root, dir)]),
+            ("Delete", 0x08, [cat([0x08, 0], vol, root, file)]),
+            ("Rename", 0x1C, [cat([0x1C, 0], vol, root, file, newName)]),
+            ("OpenFork", 0x1A, [cat([0x1A, 0], vol, root, be16(0), be16(1), file)]),
+            ("Enumerate", 0x09, [cat([0x09, 0], vol, root, be16(0x7F), be16(0x7F), be16(10), be16(1), be16(4000), dir)]),
+            ("GetFileDirParms", 0x22, [cat([0x22, 0], vol, root, be16(0x7F), be16(0x7F), file)]),
+            ("SetFileDirParms", 0x23, [cat([0x23, 0], vol, root, be16(0), file, [0, 0])]),
+            ("MoveAndRename", 0x17, [cat([0x17, 0], vol, root, root, file, dir, newName)]),
+            ("CopyFile", 0x05, [cat([0x05, 0], vol, root, vol, root, file, dir, newName)]),
+            ("AddAPPL", 0x35, [cat([0x35, 0], ref, root, be32(0x41424344), be32(0), file)]),
+            ("RemoveAPPL", 0x36, [cat([0x35, 0], ref, root, be32(0x41424344), be32(0), file), cat([0x36, 0], ref, root, be32(0x41424344), file)]),
+            ("AddComment", 0x38, [addComment]),
+            ("RemoveComment", 0x39, [addComment, cat([0x39, 0], ref, root, file)]),
+            ("GetComment", 0x3A, [addComment, cat([0x3A, 0], ref, root, file)]),
+        ]
+    }
+
+    @Test("A name with `/` (an ordinary Mac name character) succeeds for every name-taking command and reaches the volume intact")
+    func slashNamesReachTheVolume() async {
+        let rows = Self.slashNameCommands()
+        // Every command that takes a name is covered.
+        let covered = Set(rows.map(\.1))
+        let nameCommands = Set(Self.commandsWithNames().map { $0.1([2, 1, 0x61])[0] })
+        #expect(covered == nameCommands, "uncovered: \(nameCommands.subtracting(covered).sorted())")
+        for (label, _, commands) in rows {
+            let volume = SlashVolume()
+            let responses = await run(config: config(guest: true), volumes: [volume]) { session in
+                await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
+                await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
+                await session.add(cat([0x30, 0], be16(1)))  // FPOpenDT
+                for command in commands { await session.add(command) }
+            }
+            #expect(responses.map(\.errorCode) == Array(repeating: 0, count: 3 + commands.count), "\(label): \(responses.map(\.errorCode))")
+            let names = await volume.names
+            #expect(names.contains(SlashVolume.file) || names.contains(SlashVolume.directory), "\(label): the volume saw \(names)")
+            #expect(!names.contains { $0.contains(":") }, "\(label): \(names)")
+        }
+    }
+
+    @Test("`.` and `..` are names on the wire, handed to the volume as one element (it decides what they mean)")
+    func dotNamesAreNames() async {
+        for dots in [".", ".."] {
+            let volume = SlashVolume()
+            let responses = await run(config: config(guest: true), volumes: [volume]) { session in
+                await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
+                await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
+                await session.add(cat([0x07, 0], be16(1), be32(2), [2], pstr(Array(dots.utf8))))
+            }
+            #expect(responses.map(\.errorCode) == [0, 0, 0], "\(dots): \(responses.map(\.errorCode))")
+            #expect(await volume.names == [dots])
+        }
     }
 
     @Test("Volume access: guests refused, guests read-only, volume password")
@@ -282,18 +402,38 @@ struct LocalVolumeContainmentTests {
         func refused(_ body: () async throws -> Void) async -> Bool {
             do { try await body(); return false } catch { return true }
         }
-        #expect(await refused { try await volume.createFile(directoryID: 2, name: "..") })
-        #expect(await refused { try await volume.createFile(directoryID: 2, name: "../escape") })
-        #expect(await refused { _ = try await volume.createDirectory(directoryID: 2, name: "a/b") })
-        #expect(await refused { try await volume.rename(directoryID: 2, oldPath: "inside", newName: "../moved") })
-        #expect(await refused { try await volume.move(directoryID: 2, path: "inside", to: 2, newName: "..") })
+        // `.` and `..` are refused as whole elements, at every entry point.
+        for dots in [".", ".."] {
+            #expect(await refused { try await volume.createFile(directoryID: 2, name: dots) })
+            #expect(await refused { _ = try await volume.createDirectory(directoryID: 2, name: dots) })
+            #expect(await refused { try await volume.rename(directoryID: 2, oldPath: "inside", newName: dots) })
+            #expect(await refused { try await volume.rename(directoryID: 2, oldPath: dots, newName: "x") })
+            #expect(await refused { try await volume.move(directoryID: 2, path: "inside", to: 2, newName: dots) })
+            #expect(await refused { try await volume.move(directoryID: 2, path: dots, to: 2, newName: nil) })
+            #expect(await refused { try await volume.delete(directoryID: 2, path: dots) })
+            #expect(await refused { _ = try await volume.getFileDirParams(directoryID: 2, path: dots) })
+            #expect(await refused { _ = try await volume.openFork(directoryID: 2, path: dots, resourceFork: false, accessMode: 3) })
+            #expect(await refused { _ = try await volume.enumerate(directoryID: 2, path: dots) })
+        }
+        // A `/` in a name is a Mac name character, never a separator: these
+        // name files inside the share (that do not exist), not paths.
         #expect(await refused { try await volume.delete(directoryID: 2, path: "out/victim") })
         #expect(await refused { try await volume.delete(directoryID: 2, path: "../outside/victim") })
+        #expect(await refused { _ = try await volume.openFork(directoryID: 2, path: "out/victim", resourceFork: false, accessMode: 3) })
         #expect(await refused { _ = try await volume.getFileDirParams(directoryID: 2, path: "victimlink") })
         #expect(await refused { _ = try await volume.openFork(directoryID: 2, path: "victimlink", resourceFork: false, accessMode: 3) })
-        #expect(await refused { _ = try await volume.openFork(directoryID: 2, path: "out/victim", resourceFork: false, accessMode: 3) })
         #expect(await refused { _ = try await volume.enumerate(directoryID: 2, path: "out") })
-        #expect(await refused { try await volume.createFile(directoryID: 2, name: "out/new") })
+        // A name `:` would mean the host's `/` is refused.
+        #expect(await refused { try await volume.createFile(directoryID: 2, name: "out:new") })
+        // "../escape" and "out/new" are single names: created in the share
+        // as `..:escape` and `out:new`, nothing outside it.
+        try await volume.createFile(directoryID: 2, name: "../escape")
+        try await volume.createFile(directoryID: 2, name: "out/new")
+        #expect(FileManager.default.fileExists(atPath: share.appendingPathComponent("..:escape").path))
+        #expect(FileManager.default.fileExists(atPath: share.appendingPathComponent("out:new").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path) == ["victim"])
+        try FileManager.default.removeItem(at: share.appendingPathComponent("..:escape"))
+        try FileManager.default.removeItem(at: share.appendingPathComponent("out:new"))
         // A link whose target is inside the share is followed.
         do {
             #expect(try await volume.getFileDirParams(directoryID: 2, path: "innerlink").dataForkLength == 6)
@@ -307,5 +447,37 @@ struct LocalVolumeContainmentTests {
         #expect(try Data(contentsOf: outside.appendingPathComponent("victim")) == Data("victim".utf8))
         #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path) == ["victim"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: base.path).sorted() == ["outside", "share"])
+    }
+
+    @Test("A Mac name with `/` is exactly one host file whose name has `:`, and lists back with `/`")
+    func slashMapsToColon() async throws {
+        let share = FileManager.default.temporaryDirectory.appendingPathComponent("slash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: share, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: share) }
+        // A host file with `:` is presented to the Mac with `/`.
+        try Data("q3".utf8).write(to: share.appendingPathComponent("Q3: report.txt"))
+        let volume = LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: share)
+        #expect(try await volume.enumerate(directoryID: 2, path: "").map(\.name) == ["Q3/ report.txt"])
+        let listed = try await volume.getFileDirParams(directoryID: 2, path: "Q3/ report.txt")
+        #expect(listed.name == "Q3/ report.txt" && listed.dataForkLength == 2)
+        let fork = try await volume.openFork(directoryID: 2, path: "Q3/ report.txt", resourceFork: false, accessMode: 1)
+        #expect(try await fork.read(offset: 0, length: 10) == Data("q3".utf8))
+        try await fork.close()
+        // A Mac file named with `/` is created, written and renamed as one
+        // host file with `:`.
+        try await volume.createFile(directoryID: 2, name: "Notes 1/2")
+        let notes = try await volume.openFork(directoryID: 2, path: "Notes 1/2", resourceFork: false, accessMode: 3)
+        _ = try await notes.write(offset: 0, data: Data("half".utf8))
+        try await notes.close()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: share.path).sorted() == ["Notes 1:2", "Q3: report.txt"])
+        #expect(try Data(contentsOf: share.appendingPathComponent("Notes 1:2")) == Data("half".utf8))
+        let folder = try await volume.createDirectory(directoryID: 2, name: "A/B")
+        try await volume.move(directoryID: 2, path: "Notes 1/2", to: folder, newName: "3/4")
+        #expect(FileManager.default.fileExists(atPath: share.appendingPathComponent("A:B/3:4").path))
+        try await volume.rename(directoryID: folder, oldPath: "3/4", newName: "5/6")
+        #expect(try await volume.enumerate(directoryID: folder, path: "").map(\.name) == ["5/6"])
+        try await volume.delete(directoryID: folder, path: "5/6")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: share.appendingPathComponent("A:B").path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: share.path).sorted() == ["A:B", "Q3: report.txt"])
     }
 }

@@ -14,6 +14,13 @@ import Logging
 import AFPProtocol
 import Utilities
 
+/// Claimed once, from any task.
+final class OnceGate: @unchecked Sendable {
+    private let lock = ServerLock()
+    private var claimed = false
+    func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
+}
+
 /// Handles a single AFP session (one connected client)
 public actor AFPSessionHandler {
     let logger = Logger(label: "com.codebutler.aftertalk.session")
@@ -25,7 +32,19 @@ public actor AFPSessionHandler {
     let volumes: [AFPServerVolume]
     let shared: AFPServerSharedState
     let connectedSince = Date()
-    var cleanedUp = false
+
+    // Stopping (`drain`): the command in progress and whether its reply has
+    // been claimed (by `run`, or by the drain's timeout: exactly one reply
+    // per command), and who waits for it to go out.
+    private var replyPending = false
+    private var replyClaimed = false
+    private var replyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var draining = false
+    private var drained = false
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The forks being closed (their table already emptied), and its turn.
+    private var forkClosing: (turn: Int, task: Task<Void, Never>)?
+    private var forkClosingTurn = 0
 
     // Session state
     var isLoggedIn = false
@@ -101,15 +120,40 @@ public actor AFPSessionHandler {
         do {
             while true {
                 let command = try await session.receiveCommand()
+                if draining {
+                    // A transport that keeps delivering after the stop began.
+                    try await session.sendResponse(r(.serverGoingDown))
+                    continue
+                }
+                replyPending = true
+                replyClaimed = false
                 let response = await handleCommand(command)
                 logger.debug("Response: error=\(response.errorCode) payload=\(response.payload.count) bytes")
-                try await session.sendResponse(response)
+                // The drain's timeout may have answered it already.
+                if !replyClaimed {
+                    replyClaimed = true
+                    do {
+                        try await session.sendResponse(response)
+                    } catch {
+                        replySent()
+                        throw error
+                    }
+                }
+                replySent()
             }
         } catch {
             logger.info("Session \(session.sessionID) ended: \(error)")
         }
+        replySent()
+        await closeForks()
+    }
 
-        await cleanup()
+    /// The command in progress has its reply out (or there is none).
+    private func replySent() {
+        replyPending = false
+        let waiters = replyWaiters
+        replyWaiters.removeAll()
+        waiters.forEach { $0.resume() }
     }
 
     /// Handle the commands already queued, one at a time, without ending
@@ -121,22 +165,101 @@ public actor AFPSessionHandler {
         }
     }
 
-    /// Close the session; `run()` then closes its forks and returns.
+    /// Close the session as a stopping server does (`drain`).
     public func close() async {
+        await drain()
+    }
+
+    /// End the session from the server end, in the order ASP needs (Inside
+    /// AppleTalk 11-36: a workstation cancels everything pending on a
+    /// session the moment CloseSess arrives, so a reply sent after it is
+    /// lost): accept no further command (each is answered ServerGoingDown);
+    /// let the command in progress finish and send its own reply; close the
+    /// open forks (awaiting the volume); only then CloseSess. A volume that
+    /// never answers holds the in-progress command at most `replyTimeout`
+    /// (it is then answered ServerGoingDown: the server is stopping and its
+    /// outcome cannot be reported) and the fork closes at most another
+    /// `replyTimeout`. Concurrent calls wait for the first.
+    public func drain(replyTimeout: Duration = .seconds(10)) async {
+        if draining {
+            if !drained { await withCheckedContinuation { drainWaiters.append($0) } }
+            return
+        }
+        draining = true
+        await session.beginDrain(reply: AFPServerResultCode.serverGoingDown.rawValue)
+        if replyPending {
+            let timer = Task { [weak self] in
+                try? await Task.sleep(for: replyTimeout)
+                await self?.answerInFlightNow()
+            }
+            if replyPending { await withCheckedContinuation { replyWaiters.append($0) } }
+            timer.cancel()
+        }
+        await bounded(replyTimeout) { await self.closeForks() }
         await session.close()
+        drained = true
+        let waiters = drainWaiters
+        drainWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once a drain that has begun has finished (at once when none
+    /// has): a run loop that ended because the server is stopping is not
+    /// over until its CloseSess went out.
+    func waitForDrain() async {
+        if draining && !drained { await withCheckedContinuation { drainWaiters.append($0) } }
+    }
+
+    /// The drain's timeout: the command in progress has had its time; answer
+    /// it now (once) and let the drain go on. Its late completion sends
+    /// nothing.
+    private func answerInFlightNow() async {
+        guard replyPending, !replyClaimed else { return }
+        replyClaimed = true
+        logger.info("Session \(session.sessionID): the command in progress did not finish in time; answered ServerGoingDown")
+        try? await session.sendResponse(r(.serverGoingDown))
+        replySent()
+    }
+
+    /// Run `body`, waiting for it at most `limit` (it is left to finish on
+    /// its own after that: a volume call cannot be taken back).
+    private func bounded(_ limit: Duration, _ body: @escaping @Sendable () async -> Void) async {
+        let once = OnceGate()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task {
+                await body()
+                if once.claim() { continuation.resume() }
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                if once.claim() { continuation.resume() }
+            }
+        }
     }
 
     /// Close every open fork exactly once, in fork reference order, each
     /// after the previous one's close completed. The forks are taken out of
-    /// the table first, so nothing can close them again.
-    private func cleanup() async {
-        guard !cleanedUp else { return }
-        cleanedUp = true
-        let forks = openForks.sorted { $0.key < $1.key }
-        openForks.removeAll()
-        openVolumes.removeAll()
-        for (_, fork) in forks {
-            try? await fork.handle.close()
+    /// the table first, so nothing can close them again; a caller arriving
+    /// while they close waits for the same closes, and forks opened since
+    /// (by a command that finished late) are closed after them.
+    private func closeForks() async {
+        while true {
+            if let (turn, task) = forkClosing {
+                await task.value
+                if forkClosing?.turn == turn { forkClosing = nil }
+                continue
+            }
+            guard !openForks.isEmpty else {
+                openVolumes.removeAll()
+                return
+            }
+            let forks = openForks.sorted { $0.key < $1.key }.map(\.value)
+            openForks.removeAll()
+            openVolumes.removeAll()
+            forkClosingTurn += 1
+            forkClosing = (forkClosingTurn, Task {
+                for fork in forks { try? await fork.handle.close() }
+            })
         }
     }
 
@@ -326,11 +449,11 @@ public actor AFPSessionHandler {
                 }
             }
 
-            // Track as open
-            openVolumes[volume.volumeID] = volume
-
-            // Build response with requested parameters
-            return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap)
+            // Build the reply first: a volume whose parameters cannot be
+            // read is not opened.
+            let response = await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [.accessDenied])
+            if response.errorCode == 0 { openVolumes[volume.volumeID] = volume }
+            return response
         } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -365,10 +488,17 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap)
+        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [])
     }
 
-    private func buildVolumeParamsResponse(volume: AFPServerVolume, bitmap: UInt16) async -> AFPServerResponse {
+    /// FPOpenVol's and FPGetVolParms's reply. When the volume cannot report
+    /// its parameters the call fails, never with sizes of zero: with the
+    /// volume's result code when the call's spec lists it (`allowed`;
+    /// FPOpenVol: AccessDenied, Inside AppleTalk 13-121), otherwise MiscErr
+    /// (13-46: any call may return it for an error with no AFP equivalent;
+    /// FPGetVolParms lists only ParamErr and BitmapErr, both about the
+    /// request).
+    private func buildVolumeParamsResponse(volume: AFPServerVolume, bitmap: UInt16, allowed: Set<AFPServerResultCode>) async -> AFPServerResponse {
         var response = Data()
 
         // Return the bitmap
@@ -376,7 +506,16 @@ public actor AFPSessionHandler {
         logger.debug("OpenVol/GetVolParms: bitmap=0x\(bitmap.hex(4))")
 
         // Get volume info
-        let info = await volume.getVolumeInfo()
+        let info: VolumeInfo
+        do {
+            info = try await volume.getVolumeInfo()
+        } catch {
+            logger.error("OpenVol/GetVolParms: volume info failed: \(error)")
+            if let code = (error as? AFPVolumeError).flatMap({ AFPServerResultCode(rawValue: $0.resultCode) }), allowed.contains(code) {
+                return r(code)
+            }
+            return r(.miscErr)
+        }
 
         // Return parameters in bitmap order
         let access = config.access(for: volume.volumeID)
@@ -611,6 +750,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
+        var openedRef: UInt16?
         do {
             let (directoryID, path) = try await resolve(volume, requestDirectoryID, pathname)
             guard !path.isEmpty else { return .error(AFPServerResultCode.objectTypeErr.rawValue) }
@@ -622,6 +762,7 @@ public actor AFPSessionHandler {
             )
 
             let forkRef = allocateForkRef()
+            openedRef = forkRef
             openForks[forkRef] = OpenFork(
                 volume: volume, handle: handle, isResourceFork: isResourceFork, canWrite: wantsWrite,
                 directoryID: directoryID, path: path
@@ -673,7 +814,7 @@ public actor AFPSessionHandler {
             }
 
             // Fork length - use the actual fork length from the handle
-            let forkLength = await handle.getLength()
+            let forkLength = try await handle.getLength()
             if bitmap & 0x0200 != 0 {  // Data fork length
                 if !isResourceFork {
                     let len = UInt32(clamping: forkLength)
@@ -720,10 +861,12 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("OpenFork failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
+            // A fork opened before the failure is closed again: the client
+            // never learnt its reference.
+            if let ref = openedRef, let fork = openForks.removeValue(forKey: ref) {
+                try? await fork.handle.close()
             }
-            return .error(AFPServerResultCode.objectNotFound.rawValue)
+            return failure(error, default: .objectNotFound)
         }
     }
 
@@ -740,8 +883,15 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        try? await fork.handle.close()
-        return .success()
+        // The reference is gone either way; a close the volume refused is
+        // the client's error to see (data may not have reached storage).
+        do {
+            try await fork.handle.close()
+            return .success()
+        } catch {
+            logger.error("CloseFork failed: \(error)")
+            return failure(error)
+        }
     }
 
     private func handleGetForkParms(_ payload: Data) async -> AFPServerResponse {
@@ -768,8 +918,14 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.bitmapErr.rawValue)
         }
         guard bitmap & ~Self.fileBitmapBits == 0 else { return .error(AFPServerResultCode.bitmapErr.rawValue) }
-        var item = (try? await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)) ?? ServerFileInfo()
-        let forkLength = await fork.handle.getLength()
+        let item0: ServerFileInfo, forkLength: Int64
+        do {
+            item0 = try await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)
+            forkLength = try await fork.handle.getLength()
+        } catch {
+            return failure(error)
+        }
+        var item = item0
         if fork.isResourceFork { item.resourceForkLength = forkLength } else { item.dataForkLength = forkLength }
         var response = Data(bitmap.bigEndianBytes)
         response.append(fileParameters(item: item, bitmap: bitmap))
@@ -817,12 +973,9 @@ public actor AFPSessionHandler {
             try await fork.handle.setLength(forkLength)
             logger.debug("SetForkParms: successfully set fork length to \(forkLength)")
             return .success()
-        } catch let error as AFPVolumeError {
-            logger.error("SetForkParms failed: \(error)")
-            return .error(error.resultCode)
         } catch {
             logger.error("SetForkParms failed: \(error)")
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 
@@ -858,7 +1011,7 @@ public actor AFPSessionHandler {
             }
 
             // Check if we hit EOF during this read (read less than requested)
-            let forkLength = await fork.handle.getLength()
+            let forkLength = try await fork.handle.getLength()
             let newOffset = offset + Int64(data.count)
             if data.count < Int(actualCount) && newOffset >= forkLength {
                 logger.debug("Read hit EOF: returned \(data.count) bytes, fork length=\(forkLength)")
@@ -869,7 +1022,7 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("Read failed: \(error)")
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 
@@ -905,7 +1058,7 @@ public actor AFPSessionHandler {
 
         do {
             let actualOffset = (flag & 0x80) != 0
-                ? await fork.handle.getLength()  // End-relative
+                ? try await fork.handle.getLength()  // End-relative
                 : offset
 
             let written = try await fork.handle.write(offset: actualOffset, data: data)
@@ -918,10 +1071,7 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("Write failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
-            }
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 

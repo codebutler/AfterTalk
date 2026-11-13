@@ -110,7 +110,8 @@ class FakeMac {
     }
     if (proto !== "080007809b" || !f.subarray(0, 6).equals(this.mac) || f[34] !== 3) return;
     const from = { net: (f[28] << 8) | f[29], node: f[31], socket: f[33] };
-    const atp = f.subarray(35);
+    // The DDP length, not the frame's: a short frame is padded to 60 bytes.
+    const atp = f.subarray(35, 22 + (((f[22] & 3) << 8) | f[23]));
     const control = atp[0] & 0xc0, seq = atp[1], tid = (atp[2] << 8) | atp[3];
     const userBytes = ((atp[4] << 24) | (atp[5] << 16) | (atp[6] << 8) | atp[7]) >>> 0;
     const data = Buffer.from(atp.subarray(8));
@@ -131,7 +132,7 @@ class FakeMac {
     this.requests.push({ fn, sid: (userBytes >> 16) & 0xff, low: userBytes & 0xffff, tid, at: performance.now(), data });
     const answer = (payload = []) => this.deliver(this.ddp(f.subarray(6, 12), from, 3, this.atp(ATP_TRESP | ATP_EOM, 0, tid, 0, payload)));
     if (fn === ASP.attention || fn === ASP.close) answer();
-    else if (fn === ASP.writeContinue) answer(this.writeData ?? []);
+    else if (fn === ASP.writeContinue) { if (!this.holdWriteData) answer(this.writeData ?? []); }
     // Server tickles are never answered (ASP: any packet keeps a session).
   }
 }
@@ -285,7 +286,31 @@ try {
     return `${log.join("; ")}; all ${dt.length} dt calls declined (-5024) by the host, the Mac still got every answer from the module's memory; no Desktop file`;
   });
 
-  await step("(b1) graceful stop with only F connected: attention 0xA001, FPGetSrvrMsg, CloseSess after ~2 s", async () => {
+  await step("(a3) names with `/` (a Mac name character): open, read and create them; `:` is refused", async () => {
+    const q3 = hostDT.addFile(2, "Q3/ report.txt", utf8.encode("third quarter"));
+    const session = new MacSession(F, sls);
+    assert.equal(await session.open(), 0);
+    expectOK(await session.command(LOGIN_GUEST), "FPLogin");
+    const vol = expectOK(await session.command([0x18, 0, ...be16(0x0020), ...pstr("Desktop Host")]), "FPOpenVol").readUInt16BE(2);
+    const open = expectOK(await session.command([0x1a, 0, ...be16(vol), ...be32(2), ...be16(0), ...be16(1), 2, ...pstr("Q3/ report.txt")]), "FPOpenFork Q3/ report.txt");
+    const ref = open.readUInt16BE(2);
+    const read = await session.command([0x1b, 0, ...be16(ref), ...be32(0), ...be32(64), 0, 0]);
+    assert.equal(text.decode(read.data), "third quarter", `FPRead result ${read.code}`);
+    expectOK(await session.command([0x04, 0, ...be16(ref)]), "FPCloseFork");
+    expectOK(await session.command([0x07, 0, ...be16(vol), ...be32(2), 2, ...pstr("Notes 1/2")]), "FPCreateFile Notes 1/2");
+    const created = hostDT.children(2).find((n) => n.name === "Notes 1/2");
+    assert.ok(created && !created.dir, "the host got the name `Notes 1/2` as one element");
+    const colon = await session.command([0x07, 0, ...be16(vol), ...be32(2), 2, ...pstr("a:b")]);
+    assert.equal(colon.code, AFP.paramErr, "FPCreateFile a:b");
+    assert.ok(!hostDT.children(2).some((n) => n.name.includes(":")), "a `:` name reached the host");
+    expectOK(await session.command([0x08, 0, ...be16(vol), ...be32(2), 2, ...pstr("Notes 1/2")]), "FPDelete Notes 1/2");
+    expectOK(await session.command([0x14, 0]), "FPLogout");
+    await session.close();
+    hostDT.nodes.delete(q3.id);
+    return `opened and read "Q3/ report.txt" (${read.data.length} B), created and deleted "Notes 1/2" (one host element), "a:b" refused with ParamErr`;
+  });
+
+  await step("(b1) graceful stop with only F connected: attention 0xA000, FPGetSrvrMsg, CloseSess after ~2 s", async () => {
     const session = new MacSession(F, sls);
     assert.equal(await session.open(), 0);
     expectOK(await session.command(LOGIN_GUEST), "FPLogin");
@@ -296,7 +321,7 @@ try {
     await until(() => F.requests.slice(reqBefore).some((q) => q.fn === ASP.attention), "attention");
     const attention = F.requests.slice(reqBefore).find((q) => q.fn === ASP.attention);
     assert.equal(attention.sid, session.sid);
-    assert.equal(attention.low, 0xa001, `attention code 0x${attention.low.toString(16)}`);
+    assert.equal(attention.low, 0xa000, `attention code 0x${attention.low.toString(16)}`);
     const msg = expectOK(await session.command([0x26, 0, ...be16(1), ...be16(1)]), "FPGetSrvrMsg");
     assert.equal(text.decode(msg.subarray(5, 5 + msg[4])), "going down");
     await until(() => F.requests.slice(reqBefore).some((q) => q.fn === ASP.close), "CloseSess", 15000);
@@ -309,7 +334,7 @@ try {
     return `attention 0x${attention.low.toString(16)} at +${(attention.at - started).toFixed(0)} ms, message "going down", CloseSess at +${closeAfter.toFixed(0)} ms, serverStop at +${(stoppedAt - started).toFixed(0)} ms; S restarted`;
   });
 
-  await step("(b2) graceful stop with F and C: attention 0xA001, FPGetSrvrMsg during the grace, CloseSess and C sessionLost after the grace", async () => {
+  await step("(b2) graceful stop with F and C: attention 0xA000, FPGetSrvrMsg during the grace, CloseSess and C sessionLost after the grace", async () => {
     const session = new MacSession(F, sls);
     assert.equal(await session.open(), 0);
     expectOK(await session.command(LOGIN_GUEST), "FPLogin");
@@ -323,7 +348,7 @@ try {
     await until(() => F.requests.slice(reqBefore).some((q) => q.fn === ASP.attention), "attention");
     const attention = F.requests.slice(reqBefore).find((q) => q.fn === ASP.attention);
     assert.equal(attention.sid, session.sid);
-    assert.equal(attention.low, 0xa001, `attention code 0x${attention.low.toString(16)}`);
+    assert.equal(attention.low, 0xa000, `attention code 0x${attention.low.toString(16)}`);
     const msg = expectOK(await session.command([0x26, 0, ...be16(1), ...be16(1)]), "FPGetSrvrMsg");
     assert.equal(msg.readUInt16BE(0), 1);
     assert.equal(text.decode(msg.subarray(5, 5 + msg[4])), "going down");
@@ -416,6 +441,132 @@ try {
     } finally {
       clearInterval(tickles);
     }
+  });
+
+  // (d) The order a stop ends a session in: the command in progress is
+  // answered first, then the session's forks close, then CloseSess.
+  // F opens a fork and closes it; the host holds the forkClose answer.
+  async function forkCloseInFlight() {
+    const session = new MacSession(F, sls);
+    assert.equal(await session.open(), 0);
+    expectOK(await session.command(LOGIN_GUEST), "FPLogin");
+    const vol = expectOK(await session.command([0x18, 0, ...be16(0x0020), ...pstr("Desktop Host")]), "FPOpenVol").readUInt16BE(2);
+    const ref = expectOK(await session.command([0x1a, 0, ...be16(vol), ...be32(2), ...be16(0), ...be16(1), 2, ...pstr("SimpleText")]), "FPOpenFork").readUInt16BE(2);
+    S.deferOps = new Set([OP.forkClose]);
+    const atpBefore = F.atpIn.length, reqBefore = F.requests.length;
+    const seq = session.seq & 0xffff;
+    // Not pumped here: the caller pumps (one pump loop at a time).
+    const tid = F.nextTid;
+    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], eom: -1, resolve }));
+    F.nextTid++;
+    session.seq++;
+    F.deliver(F.ddp(S.mac, session.to, 3, F.atp(ATP_TREQ | ATP_XO, 0xff, tid, ((ASP.command << 24) | (session.sid << 16) | seq) >>> 0, [0x04, 0, ...be16(ref)])));
+    await until(() => (S.deferred ?? []).some((c) => c.op === OP.forkClose), "the host has the forkClose");
+    return { session, tid, reply, atpBefore, reqBefore };
+  }
+  // The reply and the CloseSess as F received them (`at`: their position
+  // among the ATP datagrams F received, so "before" is wire order).
+  const order = (f, tid) => {
+    const seen = F.atpIn.slice(f.atpBefore);
+    const r = seen.findIndex((a) => a.control === ATP_TRESP && a.tid === tid);
+    const c = seen.findIndex((a) => a.control === ATP_TREQ && a.userBytes >>> 24 === ASP.close);
+    return { resp: r < 0 ? undefined : { at: r, time: seen[r].at }, close: c < 0 ? undefined : { at: c, time: seen[c].at } };
+  };
+
+  await step("(d1) serverStop while a fork close waits for the host: the close's reply (NoErr) goes out, then CloseSess", async () => {
+    S.serverEvents = [];
+    sls = await serverStart([[1, 0x02, "Desktop Host"]]);
+    const f = await forkCloseInFlight();
+    let stopped = false;
+    const stopping = S.request(OP.serverStop).then((r) => { stopped = true; return r; });
+    await wait(400, "the stop waits for the host");
+    let { resp, close } = order(f, f.tid);
+    assert.ok(!resp && !close && !stopped, `before the host answered: reply ${!!resp}, CloseSess ${!!close}, stopped ${stopped}`);
+    S.deferOps = null;
+    S.releaseDeferred();
+    const r = await pumpUntil(f.reply, "FPCloseFork reply");
+    assert.equal(r.userBytes | 0, 0, "FPCloseFork result");
+    ok(await pumpUntil(stopping, "serverStop"), "serverStop");
+    await until(() => order(f, f.tid).close, "CloseSess");
+    ({ resp, close } = order(f, f.tid));
+    assert.ok(resp.at < close.at, "CloseSess before the FPCloseFork reply");
+    const closed = eventsOf(OP.serverSessionClosed).map((e) => new Reader(e.payload)).map((x) => [x.u32(), x.u8()]);
+    assert.equal(closed.length, 1);
+    assert.equal(closed[0][1], 3, "reason: the server stopped");
+    return `FPCloseFork reply NoErr, then CloseSess (${(close.time - resp.time).toFixed(1)} ms later), serverStop done, session closed reason 3`;
+  });
+
+  await step("(d2) serverStop with a 500 ms reply timeout and a host that never answers: ServerGoingDown, then CloseSess", async () => {
+    S.serverEvents = [];
+    sls = await serverStart([[1, 0x02, "Desktop Host"]]);
+    const f = await forkCloseInFlight();
+    const started = performance.now();
+    const stopping = S.request(OP.serverStop, new Writer().u32(0).str("").u32(500).done());
+    const r = await pumpUntil(f.reply, "FPCloseFork reply", 5000);
+    const replyAfter = performance.now() - started;
+    assert.equal(r.userBytes | 0, AFP.serverGoingDown, "FPCloseFork result");
+    assert.ok(replyAfter >= 450 && replyAfter < 2000, `reply ${replyAfter.toFixed(0)} ms after the stop`);
+    ok(await pumpUntil(stopping, "serverStop", 5000), "serverStop");
+    const stopAfter = performance.now() - started;
+    await until(() => order(f, f.tid).close, "CloseSess");
+    const { resp, close } = order(f, f.tid);
+    assert.ok(resp.at < close.at, "CloseSess before the reply");
+    assert.equal(eventsOf(OP.serverSessionClosed).length, 1, "session closed event");
+    // The host answers at last: nothing more reaches F.
+    const atpCount = F.atpIn.length;
+    S.deferOps = null;
+    S.releaseDeferred();
+    await wait(200, "late answer");
+    assert.ok(!F.atpIn.slice(atpCount).some((a) => a.control === ATP_TRESP && a.tid === f.tid), "a second reply");
+    return `ServerGoingDown ${replyAfter.toFixed(0)} ms after serverStop, CloseSess after it, serverStop done at ${stopAfter.toFixed(0)} ms`;
+  });
+
+  await step("(d3) the station closes while a fork close waits for the host: the reply goes out, then CloseSess", async () => {
+    sls = await serverStart([[1, 0x02, "Desktop Host"]]);
+    const f = await forkCloseInFlight();
+    S.close();
+    await wait(400, "the closing station waits for the host");
+    let { resp, close } = order(f, f.tid);
+    assert.ok(!resp && !close, `before the host answered: reply ${!!resp}, CloseSess ${!!close}`);
+    S.deferOps = null;
+    S.releaseDeferred();
+    const r = await pumpUntil(f.reply, "FPCloseFork reply");
+    assert.equal(r.userBytes | 0, 0, "FPCloseFork result");
+    await until(() => order(f, f.tid).close, "CloseSess");
+    ({ resp, close } = order(f, f.tid));
+    assert.ok(resp.at < close.at, "CloseSess before the reply");
+    S.reopen();
+    return `FPCloseFork reply NoErr, then CloseSess (${(close.time - resp.time).toFixed(1)} ms later); S reopened`;
+  });
+
+  await step("(d4) serverStop while a write waits for its data: ServerGoingDown (the write is never carried out), then CloseSess", async () => {
+    sls = await serverStart([[1, 0x02, "Desktop Host"]]);
+    const session = new MacSession(F, sls);
+    assert.equal(await session.open(), 0);
+    expectOK(await session.command(LOGIN_GUEST), "FPLogin");
+    const vol = expectOK(await session.command([0x18, 0, ...be16(0x0020), ...pstr("Desktop Host")]), "FPOpenVol").readUInt16BE(2);
+    const ref = expectOK(await session.command([0x1a, 0, ...be16(vol), ...be32(2), ...be16(0), ...be16(3), 2, ...pstr("SimpleText")]), "FPOpenFork").readUInt16BE(2);
+    F.holdWriteData = true;  // F never sends the data the server asks for
+    const atpBefore = F.atpIn.length;
+    const wcBefore = F.requests.filter((q) => q.fn === ASP.writeContinue).length;
+    const tid = F.nextTid++;
+    const seq = session.seq++ & 0xffff;
+    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], eom: -1, resolve }));
+    F.deliver(F.ddp(S.mac, session.to, 3, F.atp(ATP_TREQ | ATP_XO, 0xff, tid, ((ASP.write << 24) | (session.sid << 16) | seq) >>> 0,
+      [0x21, 0, ...be16(ref), ...be32(0), ...be32(16)])));
+    await until(() => F.requests.filter((q) => q.fn === ASP.writeContinue).length > wcBefore, "WriteContinue");
+    const writesBefore = hostDT.calls.filter((c) => c === "forkWrite").length;
+    const stopping = S.request(OP.serverStop);
+    const r = await pumpUntil(reply, "FPWrite reply", 10000);
+    assert.equal(r.userBytes | 0, AFP.serverGoingDown, "FPWrite result");
+    ok(await pumpUntil(stopping, "serverStop"), "serverStop");
+    const seen = F.atpIn.slice(atpBefore);
+    const resp = seen.findIndex((a) => a.control === ATP_TRESP && a.tid === tid);
+    const close = seen.findIndex((a) => a.control === ATP_TREQ && a.userBytes >>> 24 === ASP.close);
+    assert.ok(resp >= 0 && close > resp, `reply at ${resp}, CloseSess at ${close}`);
+    assert.equal(hostDT.calls.filter((c) => c === "forkWrite").length, writesBefore, "the write reached the host");
+    F.holdWriteData = false;
+    return "FPWrite answered ServerGoingDown, then CloseSess; no forkWrite reached the host";
   });
 
   for (const s of stations) say(`poll: ${s.pollStats()}`);

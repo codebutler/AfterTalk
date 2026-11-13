@@ -107,10 +107,15 @@ public enum AFPAttention {
     public static let maxMinutes: UInt16 = 4094
     public static let cancel: UInt16 = 0x0FFF
 
-    /// "Shutting down in N minutes": whole minutes, rounded up, clamped.
+    /// "Shutting down in N minutes": the whole minutes left, rounded down
+    /// and clamped, so the warning never promises more time than there is.
+    /// Under a minute that is 0, which AFP 2.1 allows (0-4094; "New
+    /// AFPUserBytes definitions"): ShutDown with 0 minutes says the server
+    /// is shutting down now, without the ServerCrash code's "internal
+    /// error, minimal flushing", which would not be true.
     public static func shutdown(in grace: Duration, withMessage: Bool) -> UInt16 {
         let seconds = max(0, grace.components.seconds)
-        let minutes = UInt16(clamping: min(Int64(maxMinutes), (seconds + 59) / 60))
+        let minutes = UInt16(clamping: min(Int64(maxMinutes), seconds / 60))
         return shutDown | (withMessage ? serverMessage : 0) | minutes
     }
 }
@@ -238,6 +243,7 @@ public actor AFPServerCore {
             let opened = await handler.snapshot()
             let task = Task {
                 await handler.run()
+                await handler.waitForDrain()
                 let reason = await session.closeReason()
                 await self.sessionEnded(id, reason: reason)
             }
@@ -246,14 +252,22 @@ public actor AFPServerCore {
         }
     }
 
-    /// Stop the server. With a grace period, every session is first told
-    /// the server is shutting down in that many minutes (rounded up; with
-    /// `message`, also that a server message is available, which FPGetSrvrMsg
-    /// returns), and the server keeps serving until it ends. Then every
-    /// session is closed (CloseSess), each closes its open forks in order,
-    /// and only then does the server stop. A second call during the grace
-    /// period ends it at once; every call returns once the server stopped.
-    public func stop(grace: Duration = .zero, message: String? = nil) async {
+    /// Stop the server. With a grace period every session is first told the
+    /// server is shutting down (AFP 2.1 attention: ShutDown, the whole
+    /// minutes of grace left, 0 under a minute; with `message`, also that a
+    /// server message is available, which FPGetSrvrMsg returns), and the
+    /// server keeps serving until the grace period ends.
+    ///
+    /// Then every session is ended in the order ASP needs (`AFPSessionHandler
+    /// .drain`; Inside AppleTalk 11-36: a workstation cancels everything
+    /// pending once CloseSess arrives): new commands are answered
+    /// ServerGoingDown; the command in progress finishes and sends its reply
+    /// (a volume that does not answer within `replyTimeout` gets the client
+    /// a ServerGoingDown reply instead); the session's forks close, in
+    /// order; only then CloseSess. Sessions drain concurrently. A second
+    /// call during the grace period ends it at once; every call returns once
+    /// the server stopped.
+    public func stop(grace: Duration = .zero, message: String? = nil, replyTimeout: Duration = .seconds(10)) async {
         if stopped { return }
         if stopping {
             graceCut = true
@@ -265,32 +279,46 @@ public actor AFPServerCore {
         stopping = true
         shared.isGoingDown = true
 
-        if grace > .zero, isRunning {
+        if isRunning {
             if let message, !message.isEmpty { shared.serverMessage = message }
             let code = AFPAttention.shutdown(in: grace, withMessage: !(message ?? "").isEmpty)
-            // The grace period starts now; the attentions (each retried
-            // until acknowledged) go out meanwhile.
-            let attentions = Task { await self.sendAttentionToAll(code) }
-            let sleeper = Task { [weak self] in
-                try? await Task.sleep(for: grace)
-                await self?.endGrace()
+            if grace > .zero {
+                // The grace period starts now; the attentions (each retried
+                // until acknowledged) go out meanwhile.
+                let attentions = Task { await self.sendAttentionToAll(code) }
+                let sleeper = Task { [weak self] in
+                    try? await Task.sleep(for: grace)
+                    await self?.endGrace()
+                }
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    // A second stop while the attentions went out ends it at once.
+                    if stopped || graceCut { continuation.resume() } else { graceWaiter = continuation }
+                }
+                sleeper.cancel()
+                // Not awaited: attentions still being retried end when their
+                // sessions close below.
+                _ = attentions
             }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                // A second stop while the attentions went out ends it at once.
-                if stopped || graceCut { continuation.resume() } else { graceWaiter = continuation }
-            }
-            sleeper.cancel()
-            // Not awaited: attentions still being retried end when their
-            // sessions close below.
-            _ = attentions
+            // Without a grace period no attention is sent: it could only
+            // race the replies the sessions still owe (a workstation that
+            // took "shutting down now" as the end of the session would drop
+            // them). CloseSess follows those replies instead.
         }
 
-        // Sessions close their forks (each in order, after any command in
-        // progress), then the transport goes.
-        await transport.closeAllSessions(reason: .serverStopped)
-        for (_, running) in sessionHandlers.sorted(by: { $0.key < $1.key }) {
-            await running.task.value
+        await transport.stopAcceptingSessions()
+        let running = sessionHandlers.sorted(by: { $0.key < $1.key })
+        await withTaskGroup(of: Void.self) { group in
+            for (_, session) in running {
+                group.addTask { await session.handler.drain(replyTimeout: replyTimeout) }
+            }
         }
+        // Each drained session is over for the host now, even if a command
+        // the volume never answered is still pending inside it.
+        for (id, session) in running {
+            sessionEnded(id, reason: await session.handler.session.closeReason())
+        }
+        // Sessions that opened while the stop began.
+        await transport.closeAllSessions(reason: .serverStopped)
         await transport.stopListening()
         isRunning = false
         stopped = true
@@ -304,8 +332,10 @@ public actor AFPServerCore {
         graceWaiter = nil
     }
 
+    /// Reported once per session (a stop reports a drained session itself;
+    /// its run loop ending later reports nothing).
     private func sessionEnded(_ id: UInt32, reason: AFPServerSessionEndReason) {
-        sessionHandlers.removeValue(forKey: id)
+        guard sessionHandlers.removeValue(forKey: id) != nil else { return }
         logger.debug("Session \(id) removed (\(reason))")
         observer?(.closed(id: id, reason: reason))
     }
