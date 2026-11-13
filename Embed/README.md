@@ -98,7 +98,7 @@ AppleTalk authenticates no station. What the module adds:
 - **A live trusted binding is never replaced.** While the MAC trusted for
   an address is live — its owner heard (a verified answer from it, or
   session traffic from it) within the trust lifetime, 5 minutes by default
-  (`AppleTalkNode.Limits.trustLifetime`, floor 30 s) — any other MAC is
+  (`AppleTalkNode.Limits.trustLifetime` for native embedders, floor 30 s; the wasm module uses the default) — any other MAC is
   refused, whoever answers and whether or not the owner is silent. A clean
   session close does not free it early. So a station that comes back with
   the same protocol address but a different hardware address (a hardware
@@ -191,7 +191,7 @@ WASI preview 1 is also imported; at run time only `clock_time_get`,
 | `memory` | | Linear memory. |
 | `at_alloc` / `at_free` | `(size: i32) → ptr` / `(ptr)` | Module heap. |
 | `at_open` | `(macPtr: i32, logLevel: i32) → i32` | Open the station (0). Opening again closes the previous one as `at_close` does. |
-| `at_close` | `() → i32` | Close the station (0): every client session's server and every server session get a CloseSess on the following `at_poll`s, server sessions close their forks (the `forkClose` calls are sent; their answers are no longer awaited), then the node and port close. Requests fail with `-3` until `at_open`. |
+| `at_close` | `() → i32` | Close the station (0): every client session's server and every server session get a CloseSess on the following `at_poll`s, server sessions close their forks (each `forkClose` call is still sent, with id 0: its answer is not awaited), then the node and port close. Requests fail with `-3` until `at_open`. |
 | `at_receive_frame` | `(ptr: i32, len: i32)` | One frame from the LAN. |
 | `at_poll` | `() → i32` | Run ready work; ms to next timer, 0, or -1. |
 | `at_request` | `(ptr: i32, len: i32) → i32` | Start a request; its id (> 0) or a negative status. |

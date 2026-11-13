@@ -780,20 +780,24 @@ extension AFPSessionHandler {
             try? await input.close()
             throw error
         }
-        defer {
-            Task {
-                try? await input.close()
-                try? await output.close()
+        // Both forks are closed (awaited, in order) before the reply, so no
+        // host call of this command lands after it.
+        var failure: (any Error)?
+        do {
+            var offset: Int64 = 0
+            let chunk: Int32 = 64 * 1024
+            while offset < length {
+                let data = try await input.read(offset: offset, length: chunk)
+                if data.isEmpty { break }
+                _ = try await output.write(offset: offset, data: data)
+                offset += Int64(data.count)
             }
+        } catch {
+            failure = error
         }
-        var offset: Int64 = 0
-        let chunk: Int32 = 64 * 1024
-        while offset < length {
-            let data = try await input.read(offset: offset, length: chunk)
-            if data.isEmpty { break }
-            _ = try await output.write(offset: offset, data: data)
-            offset += Int64(data.count)
-        }
+        try? await input.close()
+        try? await output.close()
+        if let failure { throw failure }
     }
 
     // MARK: - Parameters

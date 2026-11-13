@@ -403,6 +403,8 @@ public actor ASPServer: AFPServerTransport {
         lastHeard.removeValue(forKey: sessionID)
         lastTrustRenewal.removeValue(forKey: sessionID)
         guard let session = sessions.removeValue(forKey: sessionID) else { return nil }
+        let workstation0 = session.workstationSocket
+        xoResponses = xoResponses.filter { $0.key.node != workstation0.node || $0.key.network != workstation0.network }
         if session.link != nil, let verifier = io as? AppleTalkLinkVerifying {
             let workstation = session.workstationSocket
             await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))

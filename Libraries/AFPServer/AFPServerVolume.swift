@@ -444,12 +444,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if resourceFork {
             // Resource fork - use AppleDouble ._filename
             let rsrcPath = try sidecar(relativePath)
-
-            logger.debug("openFork: resource fork at \(rsrcPath.path) readOnly=\(readOnly)")
-            return LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
+            let fork = LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
+            // Opened now, on the URL just checked, not on first use.
+            try await fork.openNow()
+            return fork
         }
 
-        return LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
+        let fork = LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
+        try await fork.openNow()
+        return fork
     }
 
     // MARK: - Containment
@@ -587,6 +590,11 @@ actor LocalForkHandle: ForkHandle {
         self.url = url
         self.readOnly = readOnly
         self.isResourceFork = isResourceFork
+    }
+
+    /// Open the file now (creating a writable resource fork's sidecar).
+    func openNow() throws {
+        _ = try getHandle(forWriting: !readOnly)
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {

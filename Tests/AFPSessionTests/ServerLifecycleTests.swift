@@ -14,6 +14,11 @@ import Testing
 @testable import AFPServer
 import AFPSession
 @testable import AppleTalkCore
+import AfterTalkEmbedKit
+
+private func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
+private func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+private func pstr(_ s: String) -> [UInt8] { [UInt8(s.utf8.count)] + Array(s.utf8) }
 
 /// Records fork closes (in order) and offers a Desktop database that is
 /// either "the host's" or declines every call.
@@ -212,6 +217,65 @@ struct ServerLifecycleTests {
         task.cancel()
     }
 
+    @Test("A second stop during the grace period ends it at once")
+    func secondStopCutsGrace() async throws {
+        let lan = ClosureSwitch()
+        let alphaNode = lan.node(1), cNode = lan.node(3)
+        defer { [alphaNode, cNode].forEach { $0.close() } }
+        let volume = WrappedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: [:]), log: ForkLog(), desktop: nil)
+        let (core, task, address) = try await startServer(alphaNode, volume: volume, events: EventLog())
+        let client = try await NodeClient.open(on: cNode, to: address)
+        let started = ContinuousClock.now
+        let first = Task { await core.stop(grace: .seconds(30)) }
+        try await Task.sleep(for: .milliseconds(200))
+        await core.stop()
+        await first.value
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
+        await client.transport.close()
+        task.cancel()
+    }
+
+    @Test("Closing a station sends CloseSess both ways: its server's sessions and its client sessions' servers")
+    func stationCloseSendsCloseSess() async throws {
+        let lan = ClosureSwitch()
+        let alphaNode = lan.node(1), cNode = lan.node(3)
+        defer { [alphaNode, cNode].forEach { $0.close() } }
+        let events = EventLog()
+        let volume = WrappedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: [:]), log: ForkLog(), desktop: nil)
+        let (core, task, address) = try await startServer(alphaNode, volume: volume, events: events)
+        // An embed station that serves (a NodeClient connects to it) and is
+        // a client of Alpha.
+        let station = StationDriver(lan: lan, last: 7)
+        #expect(try await station.call(.serverStart) { $0.string("Gamma"); $0.u16(0) }.status == 0)
+        let toAlpha = try await station.call(.clientConnect) { $0.u16(address.network); $0.u8(address.node); $0.u8(address.socket) }
+        #expect(toAlpha.status == 0)
+        let gamma = try await station.call(.discover) { $0.u32(300); $0.string("AFPServer") }
+        var reader = RecordReader(gamma.payload)
+        var gammaAddress: AppleTalkAddress?
+        for _ in 0..<(try reader.u16()) {
+            let name = try reader.string(); _ = try reader.string(); _ = try reader.string()
+            let found = AppleTalkAddress(network: try reader.u16(), node: try reader.u8(), socket: try reader.u8())
+            if name == "Gamma" { gammaAddress = found }
+        }
+        // A session to Gamma (logged in; Gamma has no volumes).
+        let socket = try await cNode.openSocket()
+        let transport = AppleTalkTransport(serverSLS: try #require(gammaAddress), socket: socket)
+        let probe = LossProbe()
+        await transport.onSessionLoss { probe.record($0) }
+        let session = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "node")), transport: transport)
+        try await session.connect()
+        try await session.loginGuest()
+        station.station.close()
+        #expect(await probe.wait(within: .seconds(3)) == .closedByServer)
+        let all = await events.wait(for: 2)
+        if case .closed(_, let reason) = all.last { #expect(reason == .clientClosed) } else { Issue.record("Alpha saw no close: \(all)") }
+        await transport.close()
+        socket.closeNow()
+        await core.stop()
+        task.cancel()
+    }
+
     @Test("The client closing reports reason 1")
     func clientCloseEvent() async throws {
         let lan = ClosureSwitch()
@@ -276,6 +340,35 @@ struct DesktopDatabaseTests {
             #expect(r[8].payload.prefix(6) == Data([0x01, 0x42, 0, 0, 0, 9]))
             #expect(r[10].payload == cat([9], Array("A comment".utf8)))
         }
+    }
+
+    @Test("FPCopyFile copies both forks under a new name, closes its forks before replying; a clash is ObjectExists, a read-only destination VolLocked")
+    func copyFile() async throws {
+        let inner = MemoryVolume(name: "Shared", volumeID: 1, files: ["Doc": Data("data fork".utf8)])
+        let doc = try await inner.getFileDirParams(directoryID: 2, path: "Doc").nodeID
+        await inner.setFork(doc, resource: true, Data(repeating: 7, count: 70_000))
+        let log = ForkLog()
+        let volume = WrappedVolume(inner: inner, log: log, desktop: nil)
+        let locked = MemoryVolume(name: "Locked", volumeID: 2, files: [:], readOnly: true)
+        func copy(_ dstVolume: UInt16, _ name: String) -> Data {
+            cat([0x05, 0], be16(1), be32(2), be16(dstVolume), be32(2), [2], pstr("Doc"), [2, 0], [2], pstr(name))
+        }
+        let session = ScriptedSession()
+        await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
+        await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
+        await session.add(AFPCommandBuilder.openVolume(name: "Locked"))
+        await session.add(copy(1, "Doc copy"))
+        await session.add(copy(1, "Doc copy"))
+        await session.add(copy(2, "Doc copy"))
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume, locked])
+        await handler.run()
+        let codes = await session.responses.map(\.errorCode)
+        #expect(codes == [0, 0, 0, 0, AFPServerResultCode.objectExists.rawValue, AFPServerResultCode.volLocked.rawValue])
+        let copied = try await inner.getFileDirParams(directoryID: 2, path: "Doc copy").nodeID
+        #expect(await inner.fork(copied, resource: false) == Data("data fork".utf8))
+        #expect(await inner.fork(copied, resource: true) == Data(repeating: 7, count: 70_000))
+        // Source and destination, data then resource fork, all closed by the reply.
+        #expect(await log.closes == ["Doc", "Doc copy", "Doc", "Doc copy"])
     }
 
     @Test("Replacing an icon with another size is IconTypeErr; oversized icons are refused")

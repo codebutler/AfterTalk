@@ -203,7 +203,14 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 return nextCallID
             }
             guard let id else {
-                continuation.resume(throwing: EmbedFailure(status: .badState, message: "the station closed"))
+                // A closed station still tells the host to close its forks
+                // (id 0: nothing awaits the answer); every other call fails.
+                if op == .forkClose {
+                    host.volumeCall(EmbedRecord(id: 0, op: op, payload: payload).encoded())
+                    continuation.resume(returning: RecordReader([]))
+                } else {
+                    continuation.resume(throwing: EmbedFailure(status: .badState, message: "the station closed"))
+                }
                 return
             }
             host.volumeCall(EmbedRecord(id: id, op: op, payload: payload).encoded())
