@@ -35,6 +35,8 @@ public struct ATPResponseAssembler: Sendable {
     ///   - isEOM: Whether this packet has the EOM flag
     /// - Returns: Assembled complete payload if all packets received, nil otherwise
     public mutating func addPacket(sequence: UInt8, data: Data, isEOM: Bool) -> Data? {
+        // ATP responses have at most eight packets (bitmap bits 0-7).
+        guard sequence < 8 else { return nil }
         packets[sequence] = data
 
         if isEOM {

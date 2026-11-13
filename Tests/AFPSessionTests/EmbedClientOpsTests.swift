@@ -40,6 +40,10 @@ actor TreeVolume: AFPServerVolume {
     nonisolated let isReadOnly: Bool
     private var nodes: [UInt32: Node]
     private var nextID: UInt32 = 3
+    /// A lying server: the data fork length it reports for a node.
+    var reportedLength: [UInt32: Int64] = [:]
+    private(set) var resourceOpens = 0
+    func report(_ id: UInt32, length: Int64) { reportedLength[id] = length }
 
     init(name: String, volumeID: UInt16, readOnly: Bool = false) {
         self.name = name
@@ -105,7 +109,7 @@ actor TreeVolume: AFPServerVolume {
         info.creationDate = node.created
         info.modificationDate = node.modified
         info.finderInfo = node.finderInfo
-        info.dataForkLength = Int64(node.data.count)
+        info.dataForkLength = reportedLength[node.id] ?? Int64(node.data.count)
         info.resourceForkLength = Int64(node.resource.count)
         info.offspringCount = UInt16(nodes.values.filter { $0.parent == node.id }.count)
         return info
@@ -178,6 +182,7 @@ actor TreeVolume: AFPServerVolume {
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
         let node = try resolve(directoryID, path)
         guard !node.isDirectory else { throw AFPVolumeError(.objectTypeErr) }
+        if resourceFork { resourceOpens += 1 }
         return TreeFork(volume: self, nodeID: node.id, resource: resourceFork)
     }
 
@@ -469,7 +474,35 @@ struct EmbedClientOpsTests {
         #expect(try await c.call(.clientOpenVolume) { $0.u32(handle); $0.string("Shared") }.status == 0)
         #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Small") }.payload == Array("small".utf8))
         #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Huge") }.status == EmbedStatus.failed.rawValue)
+        // A lying server: reports 10 bytes, holds more than the cap.
+        let liar = await volume.add("Liar", data: Data(count: EmbedStation.maxWholeRead + 5000))
+        await volume.report(liar, length: 10)
+        #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Liar") }.status == EmbedStatus.failed.rawValue)
+        // A huge resource fork is never read for clientRead.
+        await volume.add("Big Resource", data: Data("tiny".utf8), resource: Data(count: 8_000_000))
+        #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Big Resource") }.payload == Array("tiny".utf8))
+        #expect(await volume.resourceOpens == 0)
         await alpha.stop()
+    }
+
+    @Test("ATP assembly is bounded: at most eight packets per response, a bounded number of responses at once")
+    func atpAssemblyIsBounded() async {
+        var assembler = ATPResponseAssembler()
+        #expect(assembler.addPacket(sequence: 200, data: Data(count: 578), isEOM: true) == nil)
+        #expect(assembler.packetCount == 0)
+        let io = ScriptedDatagramIO()
+        let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130)
+        await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        await dispatcher.start()
+        // 1000 unrequested first packets of multi-packet responses.
+        for tid in UInt16(1)...1000 {
+            io.deliver(AppleTalkDatagram(sourceNet: 0xFF00, sourceNode: 5, sourceSocket: 250, destinationNet: 0xFF00, destinationNode: 9,
+                                         destinationSocket: 130, protocolType: 3,
+                                         payload: Data([0x80, 0, UInt8(tid >> 8), UInt8(tid & 0xFF), 0, 0, 0, 0] + [UInt8](repeating: 1, count: 578))))
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(await dispatcher.assemblerCount <= AppleTalkPacketDispatcher.maxAssemblers)
+        await dispatcher.stop()
     }
 
     @Test("Volumes by reference: parameters, raw dates, server time, volume password, close")

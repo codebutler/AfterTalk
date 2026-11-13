@@ -126,6 +126,9 @@ public actor AppleTalkPacketDispatcher {
     /// Datagrams dropped for claiming the server's node from another
     /// hardware address.
     public private(set) var foreignServerLinkDrops = 0
+    /// Multi-packet responses assembled at once (eight packets each).
+    static let maxAssemblers = 16
+    var assemblerCount: Int { responseAssemblers.count }
 
     /// Bind to the hardware address requests to the server are sent to.
     /// Responses cached before the binding are discarded.
@@ -425,6 +428,9 @@ public actor AppleTalkPacketDispatcher {
 
             // Multi-packet response - use ATPResponseAssembler (no code duplication)
             if responseAssemblers[tid] == nil {
+                // Bounded: a server sending many transactions' packets at
+                // once cannot grow this without limit.
+                guard responseWaiters[tid] != nil || responseAssemblers.count < Self.maxAssemblers else { return }
                 responseAssemblers[tid] = (userBytes: header.userBytes, assembler: ATPResponseAssembler())
             }
 

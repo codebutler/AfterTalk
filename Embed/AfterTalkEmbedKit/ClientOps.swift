@@ -215,6 +215,41 @@ enum EmbedClientOps {
     /// fork (EOF with or without data) or a read that returns nothing. A
     /// reply longer than asked for is cut. Starting at or past the end
     /// returns no bytes, successfully.
+    /// `clientRead`: the data fork of `path` (relative to the open volume's
+    /// current directory, `/`-separated), read in ranges with a running
+    /// total; more than `limit` bytes fails with -4 the moment the total
+    /// passes it, whatever size the server reported. The resource fork is
+    /// never opened.
+    static func readWholeDataFork(_ path: String, limit: Int, on session: AFPSession) async throws -> [UInt8] {
+        guard let volume = await session.currentVolumeID else {
+            throw EmbedFailure(status: .badState, message: "no volume open")
+        }
+        let directory = await session.directoryID
+        var name: [UInt8] = []
+        for (index, part) in path.split(separator: "/").enumerated() {
+            guard let bytes = MacRomanCodec.encode(String(part)), !bytes.isEmpty, bytes.count <= 31, !bytes.contains(0) else {
+                throw paramErr
+            }
+            if index > 0 { name.append(0) }
+            name.append(contentsOf: bytes)
+        }
+        guard !name.isEmpty, name.count <= 255 else { throw paramErr }
+        let afp = await session.afpClient
+        let reply = try await afp.command(AFPWire.openFork(volume: volume, directory: directory, name: name, resource: false, accessMode: 0x0001))
+        let fork = try AFPWire.parseOpenFork(reply, resource: false).fork
+        let result: Result<[UInt8], any Error>
+        do {
+            let data = try await read(fork: fork, offset: 0, length: limit + 1, on: afp)
+            result = data.count > limit
+                ? .failure(EmbedFailure(status: .failed, message: "the data fork is larger than 16 MiB: use clientForkRead"))
+                : .success(data)
+        } catch {
+            result = .failure(error)
+        }
+        _ = try? await afp.command(AFPWire.closeFork(fork))
+        return try result.get()
+    }
+
     private static func read(fork: UInt16, offset: Int32, length: Int, on afp: AFPClient) async throws -> [UInt8] {
         var data: [UInt8] = []
         var position = offset

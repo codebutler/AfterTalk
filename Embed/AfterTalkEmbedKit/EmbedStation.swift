@@ -320,15 +320,9 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // A whole data fork in one response: at most 16 MiB (a wasm
             // module must not pull in what a server merely reports);
             // larger files are read with clientForkRead.
-            let path = try input.string()
-            let sizes = try await session.getFileSizes(path)
-            guard sizes.dataFork <= Int64(EmbedStation.maxWholeRead) else {
-                throw EmbedFailure(status: .failed, message: "the data fork is larger than 16 MiB: use clientForkRead")
-            }
-            let data = try await session.download(path).dataFork
-            guard data.count <= EmbedStation.maxWholeRead else {
-                throw EmbedFailure(status: .failed, message: "the data fork is larger than 16 MiB: use clientForkRead")
-            }
+            // Only the data fork, through bounded ranged reads with a running
+            // total, whatever size the server reports.
+            let data = try await EmbedClientOps.readWholeDataFork(try input.string(), limit: EmbedStation.maxWholeRead, on: session)
             output.bytes(data)
         case .clientWrite:
             let path = try input.string()
