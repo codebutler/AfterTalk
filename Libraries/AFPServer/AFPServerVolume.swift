@@ -134,6 +134,13 @@ public protocol AFPServerVolume: Sendable {
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle
     /// Keeps what FPSetFileParms / FPSetDirParms / FPSetFileDirParms set.
     func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws
+    /// FPMoveAndRename: move the object at (`directoryID`, `path`) into the
+    /// directory `destinationID`, named `newName` (nil: keep its name).
+    /// Volumes that cannot move throw `callNotSupported`.
+    func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws
+    /// The volume's own Desktop database storage; nil uses the server's
+    /// in-memory one.
+    var desktopDatabase: (any AFPDesktopDatabase)? { get }
 }
 
 extension AFPServerVolume {
@@ -142,6 +149,12 @@ extension AFPServerVolume {
     public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
     }
+
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        throw AFPVolumeError(.callNotSupported, "this volume cannot move objects")
+    }
+
+    public var desktopDatabase: (any AFPDesktopDatabase)? { nil }
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
@@ -203,7 +216,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
         let dirPath = resolvePath(directoryID: directoryID, path: path)
-        let fullPath = rootPath.appendingPathComponent(dirPath)
+        let fullPath = try contained(dirPath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
             throw AFPVolumeError.dirNotFound
@@ -229,6 +242,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // Skip hidden files starting with .
             let fileName = url.lastPathComponent
             if fileName.hasPrefix(".") { return nil }
+            // A link leading out of the share is not listed.
+            guard (try? contained(join(dirPath, fileName))) != nil else { return nil }
 
             return try buildFileInfo(for: url, parentID: parentNodeID, basePath: dirPath)
         }
@@ -255,7 +270,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             return info
         }
 
-        let fullPath = rootPath.appendingPathComponent(relativePath)
+        let fullPath = try contained(relativePath)
         logger.debug("getFileDirParams: checking path \(fullPath.path)")
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
@@ -272,8 +287,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createFile(directoryID: UInt32, name: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let dirPath = nodeIDToPath[directoryID] ?? ""
-        let fullPath = rootPath.appendingPathComponent(dirPath).appendingPathComponent(name)
+        try checkName(name)
+        guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
+        let fullPath = try contained(join(dirPath, name))
 
         if FileManager.default.fileExists(atPath: fullPath.path) {
             throw AFPVolumeError.objectExists
@@ -289,8 +305,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let dirPath = nodeIDToPath[directoryID] ?? ""
-        let fullPath = rootPath.appendingPathComponent(dirPath).appendingPathComponent(name)
+        try checkName(name)
+        guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
+        let fullPath = try contained(join(dirPath, name))
 
         if FileManager.default.fileExists(atPath: fullPath.path) {
             throw AFPVolumeError.objectExists
@@ -313,7 +330,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
         let relativePath = resolvePath(directoryID: directoryID, path: path)
-        let fullPath = rootPath.appendingPathComponent(relativePath)
+        guard !relativePath.isEmpty else { throw AFPVolumeError.accessDenied }
+        let fullPath = try contained(relativePath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
             throw AFPVolumeError.objectNotFound
@@ -344,9 +362,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
+        try checkName(newName)
         let relativePath = resolvePath(directoryID: directoryID, path: oldPath)
-        let srcPath = rootPath.appendingPathComponent(relativePath)
-        let dstPath = srcPath.deletingLastPathComponent().appendingPathComponent(newName)
+        guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
+        let srcPath = try contained(relativePath)
+        let dstPath = try contained(join((relativePath as NSString).deletingLastPathComponent, newName))
 
         guard FileManager.default.fileExists(atPath: srcPath.path) else {
             throw AFPVolumeError.objectNotFound
@@ -373,9 +393,46 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
     }
 
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+        if let newName { try checkName(newName) }
+        let relativePath = resolvePath(directoryID: directoryID, path: path)
+        guard !relativePath.isEmpty, FileManager.default.fileExists(atPath: try contained(relativePath).path) else {
+            throw AFPVolumeError.objectNotFound
+        }
+        guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.objectNotFound }
+        let name = newName ?? (relativePath as NSString).lastPathComponent
+        let newPath = destinationDir.isEmpty ? name : destinationDir + "/" + name
+        // A directory cannot move into itself or one of its descendants.
+        if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
+            throw AFPVolumeError(.cantMove)
+        }
+        if newPath == relativePath { return }
+        let source = try contained(relativePath)
+        let destination = try contained(newPath)
+        if FileManager.default.fileExists(atPath: destination.path) { throw AFPVolumeError.objectExists }
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch {
+            throw AFPVolumeError(.miscErr, "Failed to move: \(error)")
+        }
+        // The resource fork (AppleDouble) travels with its file.
+        if let sourceFork = try? sidecar(relativePath), FileManager.default.fileExists(atPath: sourceFork.path),
+           let destinationFork = try? sidecar(newPath) {
+            try? FileManager.default.moveItem(at: sourceFork, to: destinationFork)
+        }
+        // Node IDs follow the object and everything under it.
+        for (path, nodeID) in pathToNodeID where path == relativePath || path.hasPrefix(relativePath + "/") {
+            let moved = newPath + path.dropFirst(relativePath.count)
+            pathToNodeID.removeValue(forKey: path)
+            pathToNodeID[moved] = nodeID
+            nodeIDToPath[nodeID] = moved
+        }
+    }
+
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
         let relativePath = resolvePath(directoryID: directoryID, path: path)
-        let fullPath = rootPath.appendingPathComponent(relativePath)
+        let fullPath = try contained(relativePath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
             throw AFPVolumeError.objectNotFound
@@ -386,14 +443,63 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         if resourceFork {
             // Resource fork - use AppleDouble ._filename
-            let rsrcPath = fullPath.deletingLastPathComponent()
-                .appendingPathComponent("._" + fullPath.lastPathComponent)
-
-            logger.debug("openFork: resource fork at \(rsrcPath.path) readOnly=\(readOnly)")
-            return LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
+            let rsrcPath = try sidecar(relativePath)
+            let fork = LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
+            // Opened now, on the URL just checked, not on first use.
+            try await fork.openNow()
+            return fork
         }
 
-        return LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
+        let fork = LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
+        try await fork.openNow()
+        return fork
+    }
+
+    // MARK: - Containment
+
+    /// A name a client gave: one element, never `.`/`..`, no `/` or NUL.
+    private func checkName(_ name: String) throws {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            throw AFPVolumeError(.paramErr, "bad name")
+        }
+    }
+
+    private func join(_ directory: String, _ name: String) -> String {
+        directory.isEmpty ? name : directory + "/" + name
+    }
+
+    /// The URL of a volume-relative path, checked to stay inside the volume
+    /// root after resolving symbolic links: a symlink is followed only when
+    /// its target is inside the share; one that leads out (or dangles) is
+    /// refused. Checked immediately before each file system call; what
+    /// remains is the window between this check and the call itself (a
+    /// link swapped in by another process on the server in that instant).
+    private func contained(_ relativePath: String) throws -> URL {
+        let root = rootPath.standardizedFileURL.resolvingSymlinksInPath()
+        var url = root
+        for part in relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+            guard part != ".", part != ".." else { throw AFPVolumeError(.paramErr, "bad name") }
+            url.appendPathComponent(part)
+        }
+        let manager = FileManager.default
+        let resolved: URL
+        if manager.fileExists(atPath: url.path) {
+            resolved = url.resolvingSymlinksInPath()
+        } else if (try? manager.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw AFPVolumeError(.accessDenied, "dangling link")
+        } else {
+            resolved = url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent)
+        }
+        guard resolved.standardizedFileURL.pathComponents.starts(with: root.pathComponents) else {
+            throw AFPVolumeError(.accessDenied, "outside the volume")
+        }
+        return url
+    }
+
+    /// The AppleDouble resource fork beside a file, contained like the file.
+    private func sidecar(_ relativePath: String) throws -> URL {
+        let parent = (relativePath as NSString).deletingLastPathComponent
+        return try contained(join(parent, "._" + (relativePath as NSString).lastPathComponent))
     }
 
     // MARK: - Private Helpers
@@ -428,7 +534,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let relativePath = basePath.isEmpty ? url.lastPathComponent : basePath + "/" + url.lastPathComponent
         let nodeID = getOrCreateNodeID(for: relativePath)
 
-        let resourceValues = try url.resourceValues(forKeys: [
+        // A contained link reports its target.
+        let resourceValues = try url.resolvingSymlinksInPath().resourceValues(forKeys: [
             .isDirectoryKey, .fileSizeKey, .creationDateKey,
             .contentModificationDateKey
         ])
@@ -451,9 +558,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             logger.debug("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
 
             // Check for resource fork
-            let rsrcPath = url.deletingLastPathComponent()
-                .appendingPathComponent("._" + url.lastPathComponent)
-            if let rsrcSize = try? FileManager.default.attributesOfItem(atPath: rsrcPath.path)[.size] as? Int64 {
+            if let rsrcPath = try? sidecar(relativePath), let rsrcSize = try? FileManager.default.attributesOfItem(atPath: rsrcPath.path)[.size] as? Int64 {
                 info.resourceForkLength = rsrcSize
             }
         } else {
@@ -485,6 +590,11 @@ actor LocalForkHandle: ForkHandle {
         self.url = url
         self.readOnly = readOnly
         self.isResourceFork = isResourceFork
+    }
+
+    /// Open the file now (creating a writable resource fork's sidecar).
+    func openNow() throws {
+        _ = try getHandle(forWriting: !readOnly)
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {

@@ -34,6 +34,7 @@ const EXPECTED_IMPORTS = [
 const EXPECTED_EXPORTS = [
   "_initialize",
   "at_alloc",
+  "at_close",
   "at_free",
   "at_open",
   "at_poll",
@@ -62,10 +63,19 @@ export const OP = {
   volumeInfo: 0x40, volumeEnumerate: 0x41, volumeGetInfo: 0x42, volumeCreateFile: 0x43,
   volumeCreateDirectory: 0x44, volumeDelete: 0x45, volumeRename: 0x46,
   forkOpen: 0x47, forkRead: 0x48, forkWrite: 0x49, forkGetLength: 0x4a, forkSetLength: 0x4b, forkClose: 0x4c,
-  responseReady: 0x80, sessionLost: 0x81,
+  volumeSetInfo: 0x4d, volumeMove: 0x4e,
+  dtGetIcon: 0x50, dtGetIconInfo: 0x51, dtAddIcon: 0x52, dtAddAppl: 0x53, dtRemoveAppl: 0x54, dtGetAppl: 0x55,
+  dtGetComment: 0x56, dtSetComment: 0x57,
+  serverSessions: 0x12, serverMessage: 0x13,
+  responseReady: 0x80, sessionLost: 0x81, serverSessionOpened: 0x82, serverSessionClosed: 0x83,
 };
+const FORK_OPS = new Set([0x48, 0x49, 0x4a, 0x4b, 0x4c]);
 export const STATUS = { malformed: -1, unknownOp: -2, badState: -3, failed: -4, timedOut: -5, noSession: -6, sessionLost: -7 };
-export const AFP = { accessDenied: -5000, dirNotEmpty: -5007, objectExists: -5017, objectNotFound: -5018, paramErr: -5019, volLocked: -5031 };
+export const AFP = {
+  accessDenied: -5000, authContinue: -5001, badUAM: -5002, cantMove: -5005, dirNotEmpty: -5007, itemNotFound: -5012,
+  objectExists: -5017, objectNotFound: -5018, paramErr: -5019, userNotAuth: -5023, callNotSupported: -5024,
+  iconTypeErr: -5030, volLocked: -5031,
+};
 export const utf8 = new TextEncoder();
 export const text = new TextDecoder();
 
@@ -128,6 +138,71 @@ export class MemoryVolume {
     }
   }
   children(id) { return [...this.nodes.values()].filter((n) => n.parent === id); }
+  // The Desktop database calls; a volume with `declineDesktop` answers
+  // -5024 to every one (the module then keeps that data in memory).
+  desktop(op, r, w) {
+    if (this.declineDesktop) return [AFP.callNotSupported, utf8.encode("declined")];
+    this.dt ??= { icons: new Map(), appls: [], comments: new Map() };
+    const dt = this.dt;
+    switch (op) {
+      case OP.dtGetIcon: {
+        const icon = dt.icons.get(`${r.u32()}/${r.u32()}/${r.u8()}`);
+        if (!icon) return [AFP.itemNotFound, new Uint8Array()];
+        w.u32(icon.tag).bytes(icon.bitmap);
+        break;
+      }
+      case OP.dtGetIconInfo: {
+        const creator = r.u32(), index = r.u16();
+        const icons = [...dt.icons.entries()].filter(([k]) => k.startsWith(`${creator}/`));
+        if (index < 1 || index > icons.length) return [AFP.itemNotFound, new Uint8Array()];
+        const [key, icon] = icons[index - 1];
+        const [, type, iconType] = key.split("/").map(Number);
+        w.u32(icon.tag).u32(type).u8(iconType).u16(icon.bitmap.length);
+        break;
+      }
+      case OP.dtAddIcon: {
+        const key = `${r.u32()}/${r.u32()}/${r.u8()}`, tag = r.u32(), bitmap = Uint8Array.from(r.rest());
+        const old = dt.icons.get(key);
+        if (old && old.bitmap.length !== bitmap.length) return [AFP.iconTypeErr, new Uint8Array()];
+        dt.icons.set(key, { tag, bitmap });
+        break;
+      }
+      case OP.dtAddAppl: {
+        const creator = r.u32(), tag = r.u32(), dir = r.u32(), name = r.str();
+        dt.appls = dt.appls.filter((a) => !(a.creator === creator && a.dir === dir && a.name === name));
+        dt.appls.push({ creator, tag, dir, name });
+        break;
+      }
+      case OP.dtRemoveAppl: {
+        const creator = r.u32(), dir = r.u32(), name = r.str();
+        const before = dt.appls.length;
+        dt.appls = dt.appls.filter((a) => !(a.creator === creator && a.dir === dir && a.name === name));
+        if (dt.appls.length === before) return [AFP.itemNotFound, new Uint8Array()];
+        break;
+      }
+      case OP.dtGetAppl: {
+        const creator = r.u32(), index = r.u16();
+        const list = dt.appls.filter((a) => a.creator === creator);
+        if (index < 1 || index > list.length) return [AFP.itemNotFound, new Uint8Array()];
+        const a = list[index - 1];
+        w.u32(a.tag).u32(a.dir).str(a.name);
+        break;
+      }
+      case OP.dtGetComment: {
+        const c = dt.comments.get(r.u32());
+        if (!c) return [AFP.itemNotFound, new Uint8Array()];
+        w.bytes(c);
+        break;
+      }
+      case OP.dtSetComment: {
+        const node = r.u32(), text = Uint8Array.from(r.rest());
+        if (text.length === 0) { if (!dt.comments.delete(node)) return [AFP.itemNotFound, new Uint8Array()]; }
+        else dt.comments.set(node, text);
+        break;
+      }
+    }
+    return [0, w.done()];
+  }
   find(path) {
     let node = this.nodes.get(2);
     for (const part of path.split("/").filter(Boolean)) {
@@ -147,7 +222,7 @@ export class MemoryVolume {
     return node;
   }
   info(w, n) {
-    w.u32(n.id).u32(n.parent).u8(n.dir ? 1 : 0).u16(0).u32(0).u32(0).bytes(new Uint8Array(32));
+    w.u32(n.id).u32(n.parent).u8(n.dir ? 1 : 0).u16(0).u32(0).u32(0).bytes(n.finder ?? new Uint8Array(32));
     w.u64(n.dir ? 0 : n.data.length).u64(n.dir ? 0 : n.rsrc.length).u16(n.dir ? this.children(n.id).length : 0).str(n.name);
   }
   // Returns [status, payload].
@@ -156,7 +231,7 @@ export class MemoryVolume {
     const name = Object.keys(OP).find((k) => OP[k] === op);
     this.calls.push(name);
     try {
-      if (op >= OP.forkOpen && op !== OP.forkOpen) {
+      if (FORK_OPS.has(op)) {
         const fork = this.forks.get(r.u32());
         if (!fork) throw AFP.paramErr;
         const node = this.nodes.get(fork.node);
@@ -228,7 +303,27 @@ export class MemoryVolume {
           w.u32(handle);
           break;
         }
-        default: throw AFP.paramErr;
+        case OP.volumeSetInfo: {
+          const node = this.resolve(r.u32(), r.str());
+          const bitmap = r.u16(); r.u16(); r.u32(); r.u32();
+          if (bitmap & 0x20) node.finder = Uint8Array.from(r.b.subarray(r.o, r.o + 32));
+          break;
+        }
+        case OP.volumeMove: {
+          if (!this.canMove) return [STATUS.unknownOp, utf8.encode("no move")];
+          const node = this.resolve(r.u32(), r.str());
+          const dest = this.resolve(r.u32(), "");
+          const name = r.str() || node.name;
+          if (!dest.dir) throw AFP.objectNotFound;
+          for (let p = dest; p; p = this.nodes.get(p.parent)) if (p.id === node.id) throw AFP.cantMove;
+          if (this.children(dest.id).some((n) => n.name === name && n !== node)) throw AFP.objectExists;
+          node.parent = dest.id; node.name = name;
+          break;
+        }
+        default:
+          if (op >= OP.dtGetIcon && op <= OP.dtSetComment) return this.desktop(op, r, w);
+          // A volume call this host does not implement.
+          return [STATUS.unknownOp, utf8.encode("unknown op")];
       }
       return [0, w.done()];
     } catch (e) {
@@ -243,7 +338,7 @@ export class MemoryVolume {
 export class VolumeHost {
   constructor(...volumes) { this.volumes = new Map(volumes.map((v) => [v.volumeID, v])); }
   call(op, r) {
-    const key = op > OP.forkOpen ? r.v.getUint32(r.o, true) >>> 16 : r.u16();
+    const key = FORK_OPS.has(op) ? r.v.getUint32(r.o, true) >>> 16 : r.u16();
     const volume = this.volumes.get(key);
     if (!volume) return [AFP.paramErr, utf8.encode("no such volume")];
     return volume.call(op, r);
@@ -285,7 +380,9 @@ export class Station {
         host_event: (p, n) => {
           const event = parseRecord(copy(p, n));
           if (event.op === OP.responseReady) this.events = (this.events ?? []).concat(event);
-          else if (event.op === OP.sessionLost) {
+          else if (event.op === OP.serverSessionOpened || event.op === OP.serverSessionClosed) {
+            (this.serverEvents ??= []).push({ op: event.op, payload: event.payload, at: performance.now() });
+          } else if (event.op === OP.sessionLost) {
             const r = new Reader(event.payload);
             this.lost.push({ handle: r.u32(), reason: r.u8(), status: event.status, at: performance.now() });
           } else assert.fail(`unexpected event op ${event.op}`);

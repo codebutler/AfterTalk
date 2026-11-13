@@ -81,12 +81,17 @@ try {
 
   // D sniffs C's session socket with Alpha from the traffic below.
   const sniffed = new Set();
+  const sniffedSession = new Map();  // C's socket → its ASP session with Alpha
   const sniffer = {
     promiscuous: true, mac: Buffer.alloc(6),
     onFrame(f) {
       if (f.subarray(17, 22).toString("hex") !== "080007809b" || !f.subarray(6, 12).equals(C.mac) || !f.subarray(0, 6).equals(A.mac)) return;
       const ddp = f.subarray(22);
-      if (ddp[12] === 3 && ddp[10] === at.Alpha.socket) sniffed.add(ddp[11]);
+      if (ddp[12] !== 3 || ddp[10] !== at.Alpha.socket) return;
+      // An ASP Command or Write (the SSS is the SLS here): note its session.
+      const fn = ddp[13 + 4];
+      if ((ddp[13] & 0xc0) === 0x40 && (fn === 2 || fn === 6)) sniffedSession.set(ddp[11], { sid: ddp[13 + 5], sss: ddp[10] });
+      sniffed.add(ddp[11]);
     },
   };
 
@@ -202,6 +207,46 @@ try {
     return `1020 forged CloseSess (from D, and claiming C's own node on net 0 and its own net) to socket ${wss} and to Alpha's SLS ignored; the session still reads`;
   });
 
+  await step("D forges ASP commands in C's Alpha session from D's MAC mid-read: no reply reaches D, C's read completes", async () => {
+    const wss = [...sniffed][0];
+    const session = sniffedSession.get(wss);
+    assert.ok(session, `no command from C's socket ${wss} to Alpha was seen`);
+    A.holdVolume = true;  // keep C's read of Big File in flight
+    const read = C.request(OP.clientRead, H(h.alpha).str("Big File").done());
+    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "read in flight");
+    fakeMac.seen.length = 0;
+    const forged = { net: servers.gamma.network, node: servers.gamma.node, socket: wss };
+    // FPLogout (and FPCloseVol) as ASP Commands naming C's session, every
+    // sequence number 0-63, exactly-once, to both of Alpha's sockets.
+    let count = 0;
+    for (const sock of new Set([session.sss, at.Alpha.socket])) {
+      for (let seq = 0; seq < 64; seq++) {
+        for (const afp of [[0x14, 0x00], [0x02, 0x00, 0x00, 0x01]]) {
+          A.inFrames.push(ddpFrame(A.mac, servers.alpha.network, servers.alpha.node, sock, 0x03,
+            [0x60, 0x01, 0x7e, (seq << 1) | afp.length, 0x02, session.sid, 0x00, seq, ...afp], forged));
+          count++;
+        }
+      }
+    }
+    await pumpUntil(new Promise((r) => setTimeout(r, 300)), "forged commands");
+    const atp = fakeMac.seen.filter((f) => f[22 + 12] === 3);
+    // Control: the same command from D's own address parses and is refused
+    // with aspSessClosed (-1077) at D's MAC, so the silence above is the
+    // session's hardware binding, not a dropped frame.
+    A.inFrames.push(ddpFrame(A.mac, servers.alpha.network, servers.alpha.node, at.Alpha.socket, 0x03,
+      [0x60, 0x01, 0x7f, 0x77, 0x02, session.sid, 0x00, 0x00, 0x14, 0x00]));
+    await pumpUntil(new Promise((resolve) => { const t = setInterval(() => fakeMac.seen.some((f) => f[22 + 12] === 3) && (clearInterval(t), resolve()), 5); }), "control reply", 5000);
+    const control = fakeMac.seen.find((f) => f[22 + 12] === 3);
+    assert.deepEqual([...control.subarray(35 + 2, 35 + 8)], [0x7f, 0x77, 0xff, 0xff, 0xfb, 0xcb], "aspSessClosed reply to the control");
+    A.holdVolume = false;
+    assert.deepEqual(Buffer.from(ok(await pumpUntil(read, "read after forged commands"), "in-flight read").rest()), Buffer.from(big));
+    assert.equal(atp.length, 0, `${atp.length} ATP datagrams reached D's MAC`);
+    assert.deepEqual(C.lost, [], "a forged command ended a session");
+    const again = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after"), "read after");
+    assert.equal(text.decode(again.rest()), "alpha\r");
+    return `${count} forged commands (session ${session.sid}, SSS ${session.sss}) from D's MAC claiming C's address: 0 ATP datagrams to D (the same command from D's own address: -1077 at D's MAC); C's 10 KB read and a later read completed`;
+  });
+
   // A newcomer that boots from the same disk state as a Mac already on the
   // LAN AARP-probes that Mac's node number before settling elsewhere. Here
   // C (in session with Alpha) is that Mac, and D the newcomer.
@@ -244,11 +289,13 @@ try {
     A.holdVolume = false;
     assert.deepEqual(Buffer.from(ok(await pumpUntil(read, "read after forgery"), "in-flight read").rest()), Buffer.from(big));
     const forC = fakeMac.seen.filter((f) => f[22 + 8] === servers.gamma.node);
-    const direct = forC.filter((f) => f[22 + 12] === 0x02);
-    assert.equal(forC.length - direct.length, 0, `${forC.length - direct.length} non-NBP datagrams for C reached D's MAC`);
+    // Replies to D's own frames go to D's MAC (the frame they answer): the
+    // LkUp-Replies and the GetStatus reply (tid 0x2222). Nothing else.
+    const direct = forC.filter((f) => f[22 + 12] === 0x02 || (f[22 + 12] === 0x03 && f[37] === 0x22 && f[38] === 0x22));
+    assert.equal(forC.length - direct.length, 0, `${forC.length - direct.length} other datagrams for C reached D's MAC`);
     const more = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after"), "read after");
     assert.equal(text.decode(more.rest()), "alpha\r");
-    return `C's in-flight read and a later read completed; at D's MAC only ${direct.length} LkUp-Replies to D's own forged lookup (direct replies)`;
+    return `C's in-flight read and a later read completed; at D's MAC only ${direct.length} replies to D's own forged lookup and GetStatus (direct replies)`;
   });
 
   await step("D restarts with a new MAC on the same node: Alpha's replies reach the new MAC", async () => {
@@ -286,8 +333,16 @@ try {
     const pending = C.request(OP.clientRead, H(h.beta).str("Beta.txt").done());
     await pumpUntil(new Promise((r) => setTimeout(r, 200)), "read pending");
     assert.ok(B.volumeCalls.length > 0, "the read never reached B's disk");
-    const [stop, read] = await all([B.request(OP.serverStop), pending], "stop mid-request");
+    // The stop sends CloseSess at once (C's read fails), then waits for
+    // the session's outstanding volume call: serverStop completes only once
+    // the host answers it.
+    let stopped = false;
+    const stopping = B.request(OP.serverStop).then((r) => { stopped = true; return r; });
+    const read = await pumpUntil(pending, "pending read fails at the stop");
+    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "stop waits for the held call");
+    assert.equal(stopped, false, "serverStop completed with a volume call unanswered");
     B.holdVolume = false;
+    const stop = await pumpUntil(stopping, "serverStop after the held call is answered");
     B.volumeCalls.length = 0;
     ok(stop, "serverStop");
     assert.equal(read.status, STATUS.sessionLost, `pending read status ${read.status}`);

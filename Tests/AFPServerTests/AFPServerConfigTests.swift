@@ -21,7 +21,7 @@ struct AFPServerConfigTests {
         #expect(config.machineType == "AfterTalk")
         #expect(config.supportedVersions == ["AFPVersion 2.1", "AFPVersion 2.0"])
         #expect(config.supportedUAMs == ["No User Authent"])
-        #expect(config.serverFlags == 0x0001)
+        #expect(config.serverFlags == 0x0009)
         #expect(config.allowGuest == true)
     }
 

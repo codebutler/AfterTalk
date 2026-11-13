@@ -5,6 +5,13 @@ import Foundation
 #endif
 import AppleTalkCore
 
+/// The server's hardware address could not be verified (no AARP answer,
+/// or conflicting answers, or another station is bound to the address).
+public enum AppleTalkBindingError: Error, Sendable, CustomStringConvertible {
+    case unverified
+    public var description: String { "the server's hardware address could not be verified" }
+}
+
 public actor AppleTalkTransport: AFPTransport {
     private let interface: String
     private let serverSLS: AppleTalkAddress
@@ -19,6 +26,12 @@ public actor AppleTalkTransport: AFPTransport {
     private let timing: ASPSessionTiming
     private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
     private var lost = false
+    private var pinned: (verifier: any AppleTalkLinkVerifying, address: AppleTalkAddress)?
+
+    private func unpin() async {
+        if let pinned { await pinned.verifier.unpinBinding(pinned.address) }
+        pinned = nil
+    }
 
     public init(
         interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1,
@@ -66,6 +79,24 @@ public actor AppleTalkTransport: AFPTransport {
         }
         await aspClient?.abandon()
         await dispatcher?.stop()
+        await unpin()
+        await io?.close()
+        io = nil
+        dispatcher = nil
+        aspClient = nil
+        isConnected = false
+        hasSession = false
+        lossHandler = nil
+    }
+
+    /// Like `close()`, but the CloseSess is sent once and not waited for.
+    public func closeNow() async {
+        if hasSession, !lost, let aspClient {
+            await aspClient.closeSessionNow()
+        }
+        await aspClient?.abandon()
+        await dispatcher?.stop()
+        await unpin()
         await io?.close()
         io = nil
         dispatcher = nil
@@ -98,6 +129,26 @@ public actor AppleTalkTransport: AFPTransport {
         }
         self.io = io
         await dispatcher.setServer(serverSLS)
+        // Everything from the server (GetStatus and OpenSess replies, every
+        // packet of the session) is accepted only from the hardware address
+        // our requests go to, resolved through the table / AARP now.
+        if let verifier = io as? AppleTalkLinkVerifying {
+            let target = await verifier.linkTarget(for: serverSLS)
+            await dispatcher.bindServerLink(target)
+            // The server's hardware address is verified (a full AARP
+            // window, one consistent answer) and pinned while this session
+            // lives, so table pressure cannot remove it.
+            if case .hardware(let mac) = target {
+                guard await verifier.verifyBinding(serverSLS, expected: mac),
+                      await verifier.pinBinding(serverSLS, mac: mac) else {
+                    await dispatcher.stop()
+                    await io.close()
+                    self.io = nil
+                    throw AppleTalkBindingError.unverified
+                }
+                pinned = (verifier, serverSLS)
+            }
+        }
 
         // Register background handlers for AEP, Tickle, and CloseSession
         await dispatcher.registerBackgroundHandler(AEPHandler())
@@ -130,6 +181,7 @@ public actor AppleTalkTransport: AFPTransport {
         if let dispatcher {
             await dispatcher.stop()
         }
+        await unpin()
         if let io {
             await io.close()
         }

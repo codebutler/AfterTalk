@@ -280,6 +280,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         case 3:
             if let existing, existing.mac != mac { aarpCache.markSuspect(address) }
         case 2 where outstandingResolutions[address] != nil:
+            // Usable for sending at once; trusted as an answer only once
+            // its window closes without a conflicting one (`closeWindow`).
             aarpCache.confirm(address, mac: mac)
         case 1, 2:
             if existing == nil || existing?.mac == mac {
@@ -341,6 +343,150 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         aarpCache.markSuspect(key)
     }
 
+    /// AARP Responses collected while a request of ours is open, by
+    /// address: one collector shared by resolutions and verifications.
+    private struct Collector {
+        var answers: [MacAddress] = []
+        var users = 0
+    }
+    private var collectors: [AppleTalkAddress: Collector] = [:]
+
+    /// The window every AARP Request of ours stays open for: every answer
+    /// in it counts, so a conflicting second answer is seen.
+    public static let verificationWindow: Duration = .milliseconds(300)
+
+    /// Join (or open, sending the request) the collection for `key`.
+    private func beginCollecting(_ address: AppleTalkAddress, key: AppleTalkAddress, sourceMac: MacAddress, device: any RawFrameDevice) throws {
+        var collector = collectors[key] ?? Collector()
+        let first = collector.users == 0
+        collector.users += 1
+        collectors[key] = collector
+        if first {
+            do {
+                try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+            } catch {
+                endCollecting(key)
+                throw error
+            }
+        }
+    }
+
+    /// Leave the collection; the answers seen so far.
+    @discardableResult
+    private func endCollecting(_ key: AppleTalkAddress) -> [MacAddress] {
+        guard var collector = collectors[key] else { return [] }
+        collector.users -= 1
+        collectors[key] = collector.users > 0 ? collector : nil
+        return collector.answers
+    }
+
+    /// After a resolution's window: exactly one distinct MAC answered and
+    /// the entry still names it → trusted as an answer; conflicting answers
+    /// → suspect (and not trusted).
+    private func closeWindow(_ key: AppleTalkAddress) {
+        let distinct = endCollecting(key).reduce(into: [MacAddress]()) { if !$0.contains($1) { $0.append($1) } }
+        if distinct.count > 1 {
+            aarpCache.markSuspect(key)
+        }
+        // A resolution never creates trust: only a binding verification
+        // (something that needs it) does.
+    }
+
+    /// How long a trusted MAC outlives the last time its owner was heard
+    /// (at least `AARPCache.minimumTrustLifetime`). A station that returns
+    /// with the same protocol address but another hardware address cannot
+    /// be verified until then.
+    public func setTrustLifetime(_ lifetime: Duration) {
+        aarpCache.trustLifetime = max(lifetime, AARPCache.minimumTrustLifetime)
+    }
+
+    /// The bound owner of `address` was heard from `mac` (session traffic
+    /// the server accepted): its trust is renewed.
+    public func trustedOwnerHeard(_ address: AppleTalkAddress, mac: [UInt8]) {
+        aarpCache.trustedOwnerHeard(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
+    }
+
+    /// Tests: the mapping and trusted table sizes, and trust refusals.
+    func tableCounts() -> (entries: Int, trusted: Int, pinned: Int) {
+        (aarpCache.count, aarpCache.trustedCount, aarpCache.pinnedCount)
+    }
+
+    /// A session bound to `address` at `mac` was accepted / ended.
+    public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) -> Bool {
+        aarpCache.pin(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
+    }
+
+    public func unpinBinding(_ address: AppleTalkAddress) {
+        aarpCache.unpin(AppleTalkAddress(network: address.network, node: address.node, socket: 0))
+    }
+
+    /// Tests: make a trust lifetime shorter than the floor.
+    func setTrustLifetimeForTesting(_ lifetime: Duration) {
+        aarpCache.trustLifetime = lifetime
+    }
+
+    /// The trusted MAC for `address` (tests and diagnostics).
+    func trustedHardwareAddress(for address: AppleTalkAddress) -> [UInt8]? {
+        aarpCache.trustedMac(for: AppleTalkAddress(network: address.network, node: address.node, socket: 0))?.bytes
+    }
+
+    /// Whether a trusted answer already binds `address` to `expected`:
+    /// verification then needs no request.
+    public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) -> Bool {
+        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        return aarpCache.isTrustedAnswer(key) && aarpCache.mac(for: key) == MacAddress(bytes: expected)
+    }
+
+    /// Whether `address` provably belongs to `expected` (a datagram claimed
+    /// it): fails closed.
+    /// - An entry trusted as an answer (see `closeWindow`) decides at once:
+    ///   the same MAC verified, another refused.
+    /// - Otherwise an AARP Request goes out and EVERY Response for the
+    ///   address in the window is collected: verified only if at least one
+    ///   came and all name `expected`. None: refused. Conflicting: refused,
+    ///   and the entry is marked suspect.
+    /// While a trusted MAC for the address is live (its owner heard within
+    /// the trust lifetime), any other MAC is refused, whoever answers; a new
+    /// MAC can be trusted only after the old one has aged out.
+    public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8], window: Duration = verificationWindow) async -> Bool {
+        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        let expectedMac = MacAddress(bytes: expected)
+        guard let device, let sourceMac, expected.count == 6, expected[0] & 0x01 == 0 else { return false }
+        let trusted = aarpCache.trustedMac(for: key)
+        // A live trusted MAC that is not `expected`: refused, always.
+        if let trusted, trusted != expectedMac { return false }
+        if trusted == expectedMac, aarpCache.isTrustedAnswer(key) { return true }
+        do {
+            try beginCollecting(address, key: key, sourceMac: sourceMac, device: device)
+        } catch {
+            return false
+        }
+        try? await Task.sleep(for: window)
+        let answers = endCollecting(key)
+        guard !answers.isEmpty else { return false }
+        guard answers.allSatisfy({ $0 == expectedMac }) else {
+            aarpCache.markSuspect(key)
+            return false
+        }
+        // Every answer in the full window named `expected`: trusted (and its
+        // owner heard), unless another MAC became trusted meanwhile.
+        return aarpCache.confirmAnswered(key, mac: expectedMac)
+    }
+
+    /// Where a datagram to `address` goes: this node, a hardware address
+    /// (through the table, resolving with AARP like any send), or nowhere
+    /// known.
+    public func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget {
+        if let localAddress, address.node == localAddress.node,
+           address.network == localAddress.network || address.network == 0 {
+            return .local
+        }
+        guard let device, let sourceMac else { return .unresolved }
+        guard let mac = try? await resolveMac(for: address, sourceMac: sourceMac, device: device),
+              mac != EtherTalkConstants.broadcastMac else { return .unresolved }
+        return .hardware(mac.bytes)
+    }
+
     private func beginResolution(_ key: AppleTalkAddress) {
         outstandingResolutions[key, default: 0] += 1
     }
@@ -397,7 +543,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
         beginResolution(cacheKey)
         defer { endResolution(cacheKey) }
-        try sendAARPRequest(for: address, sourceMac: sourceMac, device: device, fallbackNetwork: 0, fallbackNode: 0)
+        // The request's collection window stays open after we return the
+        // first answer for sending; it decides trust when it closes.
+        try beginCollecting(address, key: cacheKey, sourceMac: sourceMac, device: device)
+        Task {
+            try? await Task.sleep(for: Self.verificationWindow)
+            self.closeWindow(cacheKey)
+        }
         let wait: Duration = existing == nil ? .seconds(1) : .milliseconds(250)
         if let mac = try await awaitAARP(for: cacheKey, until: now + wait) {
             return mac
@@ -417,6 +569,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let network = UInt16(message.sourceProto[1]) << 8 | UInt16(message.sourceProto[2])
         let node = message.sourceProto[3]
         let address = AppleTalkAddress(network: network, node: node, socket: 0)
+        if message.function == 2, collectors[address] != nil {
+            collectors[address]?.answers.append(message.sourceMac)
+        }
         learn(message.function, address: address, mac: message.sourceMac)
 
         guard let localAddress, let sourceMac else { return }

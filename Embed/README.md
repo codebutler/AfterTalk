@@ -43,29 +43,94 @@ same time, to different servers or several to one.
 - **A session to this station's own server works.** DDP delivers a datagram
   addressed to its own node straight to the destination socket (intranode
   delivery) without the wire. Broadcasts are not looped back.
-- **ASP session maintenance per session:** each session tickles its server
-  every 30 s and is lost after 2 minutes without a packet from it, or at once
-  when the server sends CloseSess (a server stopping sends one to every
-  session's WSS).
-- Session requests (CloseSess, Tickle) are honoured only from the server
-  session socket learned at OpenSess, and ATP responses only from the
+- **ASP session maintenance, both ends:** each client session tickles its
+  server every 30 s and is lost after 2 minutes without a packet from it, or
+  at once when the server sends CloseSess. The server tickles every session's
+  WSS and closes a session it has heard nothing from for its session timeout
+  (default 2 minutes; `serverStart` can shorten it), closing its forks
+  through the normal path.
+- Session requests (CloseSess, Tickle, Attention) are honoured only from the
+  server session socket learned at OpenSess, and ATP responses only from the
   server's node; a server honours a session's commands, Tickle and CloseSess
   only from the node that opened it. Network 0 counts as the peer's network.
+- **Every session is bound to a hardware address** (see "Security notes").
 - A datagram from the wire that claims this station's node, on any network,
   is dropped: the station's own datagrams reach its sockets only by
   intranode delivery.
 - AARP (Inside AppleTalk ch. 2): a Probe never creates, updates or displaces
   a mapping; this station defends its own node against one. A mapping is
-  trusted for 5 minutes after it was last confirmed; a probe, a frame from a
+  fresh for 5 minutes after it was last confirmed; a probe, a frame from a
   different MAC claiming the address, an ATP retry or a session timeout
   makes it suspect, and the next send verifies it with an AARP Request.
   Only an answer to that request moves the address to another MAC; if none
   comes, the old mapping is kept. Data packets are gleaned only when sent
-  to this node (never broadcast), and only fill an empty entry. The node's
-  NBP LkUp-Reply and AEP echo reply go to the MAC the request came from,
-  as that one reply only; it neither reads nor writes the table.
-- None of this is authentication: AppleTalk has none, and a station that
-  forges a peer's full address and socket is indistinguishable from it.
+  to this node (never broadcast), and only fill an empty entry. Replies to
+  session-less requests (the node's NBP LkUp-Reply and AEP echo reply, the
+  server's ASP GetStatus reply and its OpenSess reply) go to the MAC the
+  request came from, as that one reply only; they neither read nor write
+  the table.
+
+## Security notes
+
+AppleTalk authenticates no station. What the module adds:
+
+- **Session binding.** A server accepts an OpenSess only if the requester's
+  protocol address *verifies* as the hardware address the OpenSess came
+  from: the server sends an AARP Request and collects every Response for
+  that address for a full 300 ms window; it is verified only if at least
+  one came and all name that MAC, and no other live trusted binding exists
+  for the address. Otherwise the OpenSess gets aspServerBusy (-1071).
+  Every later datagram of the session (commands, retransmissions, tickles,
+  CloseSess, write data, AttentionReply, TRel) from another MAC is dropped
+  and counted: no reply, no handler, no liveness. Everything the server
+  sends on a session goes to the bound MAC. A client verifies its server's
+  hardware address the same way before GetStatus and OpenSess (connect
+  fails with status -4 if it cannot) and accepts every packet of the
+  session, every packet of a multi-packet response included, only from it.
+- **Binding table, three tiers.** *Pinned* bindings back a live session
+  (never evicted; bounded by the session limits). *Unbound trusted*
+  bindings were verified but back no session: 512 at most, at most 4 per
+  hardware address, expired entries evicted first, then the least recently
+  heard. *Untrusted* mappings (gleaned, unsolicited, first answers used for
+  sending) have their own table (1024) and evict only each other. Only a
+  verification creates trust; a resolution for sending never does; a pin
+  only promotes a verified binding.
+- **A live trusted binding is never replaced.** While the MAC trusted for
+  an address is live — its owner heard (a verified answer from it, or
+  session traffic from it) within the trust lifetime, 5 minutes by default
+  (`AppleTalkNode.Limits.trustLifetime` for native embedders, floor 30 s; the wasm module uses the default) — any other MAC is
+  refused, whoever answers and whether or not the owner is silent. A clean
+  session close does not free it early. So a station that comes back with
+  the same protocol address but a different hardware address (a hardware
+  swap; an emulator that randomizes its MAC each boot) cannot open a
+  session until the old binding ages out. Give stations, emulated guests
+  included, stable MACs. A hardware address change in the middle of a
+  session cannot be told from a hijack: the session ends by timeout and the
+  workstation reconnects.
+- **Verification is rate-limited**: one pending verification per source
+  MAC, round-robin across MACs, four running and 32 queued (the oldest
+  evicted); a retransmitted OpenSess attaches to its pending verification;
+  a requester already trusted for the frame's MAC needs none. The window
+  adds about 300 ms to a client's first OpenSess.
+- **Logins.** Only the UAMs the configuration enables are advertised and
+  accepted (guest only when allowed; Cleartxt Passwrd, Randnum Exchange and
+  2-Way Randnum exchange only with users). Unknown users and wrong passwords
+  fail alike (UserNotAuth; the spec answers ParamErr for an unknown user);
+  after 5 failures on a session, or 10 from one node in 5 minutes, logins
+  are refused with ParamErr. Nothing but FPLogin and FPLoginCont runs
+  before login. Passwords and challenges are never logged.
+- **Names.** Every pathname and name a client sends is validated once
+  (1-31 bytes, 12 for short names; no NUL, no `/`, never `.` or `..`);
+  ascent is resolved by directory ID and refused past the volume root.
+  A host only ever receives a directory ID and one validated name, never
+  a composed path — a host must still not treat names as paths.
+- **Residual risk.** A station that can forge both a peer's protocol
+  address and its hardware address on a shared segment, or that answers
+  AARP for the peer while suppressing the peer's own answers, cannot be
+  distinguished from it. Under table pressure an attacker can make an idle,
+  session-less address lose its remembered binding; it cannot affect an
+  address with a live session, and it cannot skip verification. Deployments
+  that need more must not share the segment with untrusted stations.
 
 ## Building
 
@@ -125,7 +190,8 @@ WASI preview 1 is also imported; at run time only `clock_time_get`,
 | `_initialize` | `()` | WASI reactor initialisation. |
 | `memory` | | Linear memory. |
 | `at_alloc` / `at_free` | `(size: i32) → ptr` / `(ptr)` | Module heap. |
-| `at_open` | `(macPtr: i32, logLevel: i32) → i32` | Open the station (0). Opening again replaces it. |
+| `at_open` | `(macPtr: i32, logLevel: i32) → i32` | Open the station (0). Opening again closes the previous one as `at_close` does. |
+| `at_close` | `() → i32` | Close the station (0): every client session's server and every server session get a CloseSess on the following `at_poll`s, server sessions close their forks (each `forkClose` call is still sent, with id 0: its answer is not awaited), then the node and port close. Requests fail with `-3` until `at_open`. |
 | `at_receive_frame` | `(ptr: i32, len: i32)` | One frame from the LAN. |
 | `at_poll` | `() → i32` | Run ready work; ms to next timer, 0, or -1. |
 | `at_request` | `(ptr: i32, len: i32) → i32` | Start a request; its id (> 0) or a negative status. |
@@ -157,8 +223,10 @@ Requests (the response has the same op):
 | Op | Name | Request payload | Response payload |
 |---|---|---|---|
 | 0x01 | discover | u32 timeout ms, str type | u16 n, n × (str object, str type, str zone, u16 net, u8 node, u8 socket) |
-| 0x10 | serverStart | str name, u16 n, n × (u16 volume ID, u8 flags (bit 0 read-only), str name) | u16 net, u8 node |
-| 0x11 | serverStop | — | — |
+| 0x10 | serverStart | str name, u16 n, n × (u16 volume ID, u8 flags, str name), then optionally the options below | u16 net, u8 node |
+| 0x11 | serverStop | optional: u32 grace seconds, str message | — |
+| 0x12 | serverSessions | — | u16 n, n × session entry |
+| 0x13 | serverMessage | str message ("" clears, sends nothing) | u16 sessions that acknowledged |
 | 0x20 | clientConnect | u16 net, u8 node, u8 socket | u32 handle, str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
 | 0x21 | clientLoginGuest | u32 handle | — |
 | 0x22 | clientVolumes | u32 handle | u16 n, n × (u8 flags (bit 0 password), str name) |
@@ -174,6 +242,34 @@ Requests (the response has the same op):
 | 0x2C | clientCloseFork | u32 handle, u16 fork ref | — |
 | 0x2D | clientSessions | — | u16 n, n × (u32 handle, u8 state (0 connecting, 1 open, 2 lost), u16 net, u8 node, u8 socket, str server name) |
 | 0x2E | clientServerInfo | u16 net, u8 node, u8 socket | str name, str machine, u8 n + n str versions, u8 n + n str UAMs (FPGetSrvrInfo, no session) |
+
+**serverStart.** Volume flags: bit 0 read-only, bit 1 the host keeps a
+Desktop database (the dt calls below are sent), bit 2 the host can move
+(`volumeMove` is sent). After the volumes, optionally: u16 options (bit 0
+guests allowed), u16 n × user (str name 1-31 bytes, u8 n + n password bytes,
+n ≤ 8: the exact bytes the UAMs use), u16 n × volume access (u16 volume ID,
+u8 flags: bit 0 guests denied, bit 1 read-only for guests; u8 n + n volume
+password bytes, n ≤ 8, 0 = none), then optionally u32 tickle interval ms and
+u32 session timeout ms (floors 1000 and twice the interval). **A record that
+ends after the volumes (as first released) means "guests allowed, no
+users"; any longer record allows guests only when bit 0 says so.**
+
+**serverStop.** Without a grace period every session is closed at once
+(CloseSess). With one, every session first gets the AFP 2.1 attention
+"shutting down in N minutes" (N = grace rounded up to whole minutes, at most
+4094; with a message also the Server Message bit, and FPGetSrvrMsg returns
+the message), the server keeps serving until the grace period ends, then
+closes every session. Either way each session closes its open forks, one at
+a time, after any command in progress, before the server stops: **serverStop
+completes only once the host has answered every outstanding volume call.**
+A second serverStop during the grace period ends it at once. New logins
+during the grace period get afpServerGoingDown (-5027).
+
+**Session entry** (serverSessions, serverSessionOpened): u32 session ID
+(never reused while the server runs), u16 net, u8 node, u8 socket (the
+workstation's), u8 flags (bit 0 logged in, bit 1 guest), str user ("" before
+login), u16 open forks, u8 n + n str open volumes, u64 connected since (Unix
+ms).
 
 `clientConnect` returns a session handle (a u32, never 0); every other client
 op starts with one. Requests on one handle run one at a time in the order
@@ -195,6 +291,8 @@ The client ops are still provisional: see "Not yet" below.
 |---|---|---|
 | 0x80 | responseReady | id = the request's, status = the response's, no payload |
 | 0x81 | sessionLost | id 0, status `-7`, payload u32 handle, u8 reason (1 the server closed it: CloseSess; 2 nothing heard for the 2-minute session timeout) |
+| 0x82 | serverSessionOpened | id 0, status 0, payload one session entry (at ASP OpenSess) |
+| 0x83 | serverSessionClosed | id 0, status 0, payload u32 session ID, u8 reason (1 the client closed it, 2 timed out, 3 the server stopped) |
 
 A session the host closes with `clientDisconnect` (or `at_open` replacing the
 station) raises no event.
@@ -206,9 +304,6 @@ What a host browsing several servers' volumes still lacks:
 - Logins other than guest (user name and password UAMs) over the ABI.
 - A volume's file/directory info and ranged reads (`clientRead` reads a
   whole data fork; there is no read-fork op with offset and length).
-- Server attention (AFP "shutting down in N minutes", server messages) is not
-  surfaced; a server going away is seen only as CloseSess or the 2-minute
-  timeout.
 - The 2-minute timeout is fixed in the module (natively it is configurable
   and tested short).
 
@@ -232,6 +327,43 @@ returned from `forkOpen`:
 | 0x4B | forkSetLength | u32 handle, u64 length | — |
 | 0x4C | forkClose | u32 handle | — |
 | 0x4D | volumeSetInfo | u16 volume, u32 dir ID, str path, u16 bitmap, u16 attributes, u32 created, u32 modified, 32 bytes Finder info | — |
+| 0x4E | volumeMove (flag bit 2) | u16 volume, u32 source dir ID, str source name, u32 destination dir ID, str new name ("" keeps the name) | — |
+| 0x50 | dtGetIcon (flag bit 1) | u16 volume, u32 creator, u32 type, u8 icon type | u32 tag, bitmap bytes (≤ 4096) |
+| 0x51 | dtGetIconInfo | u16 volume, u32 creator, u16 index (1-based) | u32 tag, u32 type, u8 icon type, u16 size |
+| 0x52 | dtAddIcon | u16 volume, u32 creator, u32 type, u8 icon type, u32 tag, bitmap bytes | — (another size for the same key: -5030) |
+| 0x53 | dtAddAppl | u16 volume, u32 creator, u32 tag, u32 dir ID, str name | — |
+| 0x54 | dtRemoveAppl | u16 volume, u32 creator, u32 dir ID, str name | — |
+| 0x55 | dtGetAppl | u16 volume, u32 creator, u16 index (1-based) | u32 tag, u32 dir ID, str name |
+| 0x56 | dtGetComment | u16 volume, u32 node ID | comment bytes (≤ 199) |
+| 0x57 | dtSetComment | u16 volume, u32 node ID, comment bytes (none removes it) | — |
+
+**Optional calls.** `volumeMove` and the dt calls are sent only for volumes
+whose flags ask for them, so a host built against the first release sees
+none. A host must answer every call; one it does not implement it answers
+with status -2 (unknown op) or -5024 (not supported). A declined
+`volumeMove` is CallNotSupported to the client. Desktop database calls
+the host declines (or a volume without bit 1) are served from a bounded
+in-memory database the module keeps per volume while the server runs, so
+a Finder's FPOpenDT always succeeds and it never falls back to creating a
+"Desktop" file on the volume; dt status -5012 means "none" (FPGetIcon,
+FPGetAPPL and FPGetComment then answer ItemNotFound, as the spec says).
+The Desktop calls name objects by node ID (comments) or by directory ID +
+name (applications), as the module resolved them.
+
+**Names.** In every call, a name is one validated element (1-31 bytes, no
+NUL, no `/`, never `.`/`..`) relative to the directory ID; "" names the
+directory itself. Multi-element AFP pathnames are walked by the module one
+`volumeGetInfo` at a time. (The path fields keep their first-release name,
+but no longer carry `/`.) A host must still not join names into paths
+without its own checks.
+
+**Volume sizes.** `volumeInfo` reports free and total bytes as u64. AFP 2.x
+carries them in 4 bytes (the spec calls them unsigned; System 7 is reported
+to read them as signed), so the module clamps both to 2^31-1: free space is
+kept as far as it fits (a Finder checks it before copying), then the space
+used (total - free) as far as it still fits; total = free + used. A host
+reporting more than 2 GB free therefore shows a volume with 2 GB free and
+used shown as 0. Fork lengths clamp to 2^31-1 the same way.
 
 File info: u32 node ID, u32 parent ID, u8 flags (bit 0 directory), u16
 attributes, u32 created, u32 modified (AFP time: seconds from 2000-01-01

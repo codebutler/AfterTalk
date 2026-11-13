@@ -68,6 +68,38 @@ public protocol AppleTalkDeliveryFeedback: Sendable {
     func deliveryFailed(to address: AppleTalkAddress) async
 }
 
+/// An IO that can send the reply to one received datagram straight to the
+/// hardware address that datagram came from (its `linkSource`), without
+/// consulting or changing the address mapping table. Only for the reply to
+/// THAT request: the requester proved its hardware address with that frame.
+public protocol AppleTalkDirectReplying: Sendable {
+    func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws
+}
+
+/// Where datagrams to an address go on the link.
+public enum AppleTalkLinkTarget: Sendable, Equatable {
+    /// This node (intranode delivery: no hardware address).
+    case local
+    case hardware([UInt8])
+    /// Not resolvable now.
+    case unresolved
+}
+
+/// An IO that can tie protocol addresses to hardware addresses: verify a
+/// claimed binding (fails closed) and say where a send to an address goes.
+public protocol AppleTalkLinkVerifying: Sendable {
+    func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    /// Whether an entry trusted as an answer already binds them (no request).
+    func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    /// A session bound to `address` at `mac` was accepted (false: another
+    /// MAC is bound) / ended.
+    func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) async -> Bool
+    func unpinBinding(_ address: AppleTalkAddress) async
+    func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget
+}
+
 /// A socket whose names the node's NBP process advertises.
 public protocol AppleTalkNameRegistering: Sendable {
     func registerNBPName(object: String, type: String, zone: String) throws
@@ -84,6 +116,11 @@ public final class AppleTalkNode: @unchecked Sendable {
         public var names = 32
         /// Lookups in flight at once (each needs its own NBP id).
         public var lookups = 32
+        /// How long a hardware address verified for a protocol address stays
+        /// bound after its owner was last heard (floor 30 s). Until then no
+        /// other hardware address can open a session with that protocol
+        /// address: give stations (emulated ones included) stable MACs.
+        public var trustLifetime: Duration = .seconds(300)
         public init() {}
     }
 
@@ -124,6 +161,8 @@ public final class AppleTalkNode: @unchecked Sendable {
     public init(device: any RawFrameDevice, mac: [UInt8], limits: Limits = Limits()) {
         self.limits = limits
         self.service = LocalAppleTalkService(device: device, mac: mac)
+        let service = self.service, lifetime = limits.trustLifetime
+        Task { await service.setTrustLifetime(lifetime) }
         self.servicesQueue = DatagramQueue(capacity: limits.servicesQueue)
     }
 
@@ -539,7 +578,8 @@ final class LookupCollector {
 /// One bound DDP socket on a node: reads return only datagrams addressed to
 /// it; sends leave from it. `close()` releases the number; later reads and
 /// sends throw `AppleTalkIOError.deviceClosed`.
-public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback, @unchecked Sendable {
+public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback,
+    AppleTalkDirectReplying, AppleTalkLinkVerifying, @unchecked Sendable {
     public let address: AppleTalkAddress
     let queue: DatagramQueue
     private weak var node: AppleTalkNode?
@@ -584,6 +624,20 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
         }
     }
 
+    /// Replies to one received datagram: each goes to `hardwareAddress`
+    /// directly when it is known (nil: through the table, like `sendDDP`).
+    public func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws {
+        for payload in payloads {
+            guard !queue.isClosed, let node else { throw AppleTalkIOError.deviceClosed }
+            try await node.send(
+                from: address.socket, to: destination, protocolType: protocolType, payload: payload,
+                replyingTo: hardwareAddress
+            )
+        }
+    }
+
     /// The next datagram for this socket; parks until one arrives. Throws
     /// `AppleTalkIOError.deviceClosed` once the socket is closed.
     public func readDDP() async throws -> AppleTalkDatagram? {
@@ -595,6 +649,36 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
 
     public func deliveryFailed(to address: AppleTalkAddress) async {
         await node?.invalidateMapping(for: address)
+    }
+
+    /// Session traffic from `mac`, the hardware address `address` is bound
+    /// to, was accepted: the binding's trust is renewed.
+    public func ownerHeard(_ address: AppleTalkAddress, mac: [UInt8]) async {
+        await node?.service.trustedOwnerHeard(address, mac: mac)
+    }
+
+    public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.verifyBinding(address, expected: expected)
+    }
+
+    public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.pinBinding(address, mac: mac)
+    }
+
+    public func unpinBinding(_ address: AppleTalkAddress) async {
+        await node?.service.unpinBinding(address)
+    }
+
+    public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.isTrustedBinding(address, expected: expected)
+    }
+
+    public func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget {
+        guard let node else { return .unresolved }
+        return await node.service.linkTarget(for: address)
     }
 
     public func registerNBPName(object: String, type: String, zone: String) throws {

@@ -41,6 +41,39 @@ final class AARPCache {
 
     private var entries: [AppleTalkAddress: Entry] = [:]
 
+    // Three tiers, each evicting only its own kind:
+    // - Untrusted mappings (`entries`: gleaned, unsolicited, first answers
+    //   used for sending): capped at `capacity`; the least recently
+    //   confirmed is dropped.
+    // - Pinned bindings (`pinned`): the hardware address behind a LIVE
+    //   session (a server session's workstation, a client session's
+    //   server). Created when the session is accepted, removed when it ends
+    //   (the binding then stays as an unbound trusted one until it ages
+    //   out). Never evicted; bounded by the session limits.
+    // - Unbound trusted bindings (`trusted`): verified (a full window, one
+    //   consistent answer) but backing no live session. At most
+    //   `trustedCapacity`, least recently heard evicted first, and at most
+    //   `trustedPerMac` per hardware address (a station owns one address),
+    //   so one station cannot fill the table. A new one is never refused:
+    //   expired entries go first, then the least recently heard. Refusing
+    //   when full would let a flood of consistent forged answers lock
+    //   genuine stations out; evicting means that under table pressure an
+    //   attacker can make an idle, session-less address lose its remembered
+    //   binding. It cannot affect an address with a live session (pinned),
+    //   and it cannot skip verification: the address is merely unknown
+    //   again and a new claimant must pass a full window.
+    // A live pinned or unbound binding is never replaced by another MAC.
+    // Trust originates only in a verification (`confirmAnswered`); a pin
+    // only promotes an existing verified binding, never creates one.
+    struct Trust {
+        var mac: MacAddress
+        var heard: ContinuousClock.Instant
+    }
+    private var trusted: [AppleTalkAddress: Trust] = [:]
+    private var pinned: [AppleTalkAddress: (mac: MacAddress, sessions: Int)] = [:]
+    static let trustedCapacity = 512
+    static let trustedPerMac = 4
+
     var count: Int { entries.count }
 
     func mac(for address: AppleTalkAddress) -> MacAddress? {
@@ -63,6 +96,86 @@ final class AARPCache {
             entries[oldest] = nil
         }
         entries[address] = Entry(mac: mac, confirmed: now)
+    }
+
+    /// Set `address` → `mac` as trusted (a full window, one answer). False
+    /// only when another MAC is still trusted or pinned for it.
+    @discardableResult
+    func confirmAnswered(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        if let live = trustedMac(for: address, now: now), live != mac { return false }
+        confirm(address, mac: mac, now: now)
+        if pinned[address] != nil { return true }
+        insertUnbound(address, mac: mac, now: now)
+        return true
+    }
+
+    private func insertUnbound(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant) {
+        if trusted[address] == nil {
+            trusted = trusted.filter { now - $0.value.heard < trustLifetime }
+            let sameMac = trusted.filter { $0.value.mac == mac }
+            if sameMac.count >= Self.trustedPerMac, let oldest = sameMac.min(by: { $0.value.heard < $1.value.heard })?.key {
+                trusted[oldest] = nil
+            }
+            if trusted.count >= Self.trustedCapacity, let oldest = trusted.min(by: { $0.value.heard < $1.value.heard })?.key {
+                trusted[oldest] = nil
+            }
+        }
+        trusted[address] = Trust(mac: mac, heard: now)
+    }
+
+    /// A session bound to `address` at `mac` was accepted. False if another
+    /// MAC is trusted or pinned for the address.
+    /// Only an existing verified binding for the same MAC can be pinned.
+    func pin(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        if let pin = pinned[address] {
+            guard pin.mac == mac else { return false }
+            pinned[address] = (mac, pin.sessions + 1)
+            return true
+        }
+        guard let trust = trusted[address], trust.mac == mac, now - trust.heard < trustLifetime else { return false }
+        pinned[address] = (mac, 1)
+        trusted[address] = nil
+        return true
+    }
+
+    /// A session bound to `address` ended: when it was the last, the
+    /// binding becomes an unbound trusted one (heard now) until it ages out.
+    func unpin(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {
+        guard let pin = pinned[address] else { return }
+        if pin.sessions > 1 {
+            pinned[address] = (pin.mac, pin.sessions - 1)
+            return
+        }
+        pinned[address] = nil
+        // It was verified before it was pinned: back to the unbound tier.
+        insertUnbound(address, mac: pin.mac, now: now)
+    }
+
+    var trustedCount: Int { trusted.count }
+    var pinnedCount: Int { pinned.count }
+
+    /// How long a trusted MAC stays trusted after its owner was last heard.
+    var trustLifetime: Duration = AARPCache.defaultTrustLifetime
+    static let defaultTrustLifetime: Duration = .seconds(300)
+    static let minimumTrustLifetime: Duration = .seconds(30)
+
+    /// The trusted MAC for `address`, if it has not aged out.
+    func trustedMac(for address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> MacAddress? {
+        if let pin = pinned[address] { return pin.mac }
+        guard let trust = trusted[address], now - trust.heard < trustLifetime else { return nil }
+        return trust.mac
+    }
+
+    /// The trusted owner was heard (from `mac`): its trust is renewed.
+    func trustedOwnerHeard(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        guard trustedMac(for: address, now: now) == mac else { return }
+        trusted[address]?.heard = now
+    }
+
+    /// Trusted, and learned from an answer to our own request.
+    func isTrustedAnswer(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let entry = entries[address] else { return false }
+        return trustedMac(for: address, now: now) == entry.mac && isTrusted(address, now: now)
     }
 
     func update(_ address: AppleTalkAddress, mac: MacAddress) {

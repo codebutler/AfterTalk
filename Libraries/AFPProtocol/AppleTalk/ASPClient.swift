@@ -174,6 +174,16 @@ public actor ASPClient {
         _ = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
     }
 
+    /// CloseSess sent once, not waited for (a station going away).
+    func closeSessionNow() async {
+        tickleTask?.cancel()
+        tickleTask = nil
+        lossHandler = nil
+        guard let serverSSS else { return }
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: sequenceCounter.next())
+        _ = try? await atpClient.sendRequestWithoutWait(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+    }
+
     public func getStatus() async throws -> Data {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.getStatusUserBytes()

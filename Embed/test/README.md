@@ -1,4 +1,4 @@
-# Two- and four-station proofs
+# Station proofs
 
 `two-stations.mjs` instantiates `AfterTalkEmbed.wasm` twice under Node's WASI
 and joins the two instances with a small Ethernet switch:
@@ -17,16 +17,25 @@ and joins the two instances with a small Ethernet switch:
 ("Beta") serve; C serves "Gamma" and at the same time holds sessions to
 Alpha (two), Beta and itself, with requests in flight on several at once
 while A mounts Gamma; D, a fake classic Mac, makes a Chooser lookup and
-forges CloseSess against C's session. B stops mid-request (its disk held), C
+forges CloseSess and AFP commands against C's session. B stops mid-request (its disk held), C
 sees `sessionLost` for that handle only; repeated discovery, stale handles,
 an idle `at_poll`, and C reopening are checked too. Each station reports its
 `at_poll` count, the longest call and how often it returned 0.
 
-Both assert the module's exact import and export lists first
+`server-ops.mjs` drives the server from F, a fake classic Mac speaking ASP
+and AFP in raw frames (it answers AARP for its own address, as the server
+verifies every OpenSess): the Finder's mount sequence with the Desktop
+database calls, against a volume whose host keeps the database and one whose
+host declines it; a graceful stop (attention, FPGetSrvrMsg, CloseSess after
+the grace) with F alone and with an embed client C; and `serverSessions`
+plus the session events, including a session timed out after going silent.
+
+Each asserts the module's exact import and export lists first
 (`harness.mjs`). Run them through `Embed/build.sh`, or directly:
 
     node Embed/test/two-stations.mjs AfterTalkEmbed.wasm   # AT_LOG=0..4
     node Embed/test/four-stations.mjs AfterTalkEmbed.wasm
+    node Embed/test/server-ops.mjs AfterTalkEmbed.wasm
 
 The script never calls into a module from inside one of its imports, and
 answers volume calls on a later turn, as an asynchronous host would.

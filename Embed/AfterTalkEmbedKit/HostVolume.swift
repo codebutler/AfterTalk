@@ -18,17 +18,50 @@ public protocol VolumeCalling: Sendable {
     func callVolume(_ op: EmbedOp, _ payload: [UInt8]) async throws -> RecordReader
 }
 
+/// A volume call the host declined: status -2 (unknown op) or -5024.
+func declined(_ error: any Error) -> Bool {
+    guard let error = error as? AFPVolumeError else { return false }
+    return error.resultCode == EmbedStatus.unknownOp.rawValue || error.resultCode == AFPServerResultCode.callNotSupported.rawValue
+}
+
 public struct HostVolume: AFPServerVolume {
     public let name: String
     public let volumeID: UInt16
     public let isReadOnly: Bool
+    /// The host answers the dt calls (serverStart volume flag bit 1).
+    public let hostsDesktop: Bool
+    /// The host answers volumeMove (serverStart volume flag bit 2).
+    public let canMove: Bool
     private let host: any VolumeCalling
 
-    public init(name: String, volumeID: UInt16, isReadOnly: Bool, host: any VolumeCalling) {
+    public init(name: String, volumeID: UInt16, isReadOnly: Bool, hostsDesktop: Bool = false, canMove: Bool = false, host: any VolumeCalling) {
         self.name = name
         self.volumeID = volumeID
         self.isReadOnly = isReadOnly
+        self.hostsDesktop = hostsDesktop
+        self.canMove = canMove
         self.host = host
+    }
+
+    public var desktopDatabase: (any AFPDesktopDatabase)? {
+        hostsDesktop ? HostDesktopDatabase(volumeID: volumeID, host: host) : nil
+    }
+
+    /// Names handed to a host are always one validated element (never a
+    /// composed path): the server resolves pathnames by directory ID.
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+        guard canMove else { throw AFPVolumeError(.callNotSupported, "the host cannot move") }
+        do {
+            _ = try await call(.volumeMove) {
+                $0.u32(directoryID)
+                $0.string(path)
+                $0.u32(destinationID)
+                $0.string(newName ?? "")
+            }
+        } catch where declined(error) {
+            throw AFPVolumeError(.callNotSupported, "the host cannot move")
+        }
     }
 
     private func call(_ op: EmbedOp, _ fill: (inout RecordWriter) -> Void = { _ in }) async throws -> RecordReader {
@@ -195,5 +228,75 @@ struct HostFork: ForkHandle {
 
     func close() async throws {
         _ = try await call(.forkClose)
+    }
+}
+
+/// The host's Desktop database storage for one volume. A declined call
+/// (-2 / -5024) becomes `callNotSupported`, which the server answers from
+/// its in-memory database; -5012 is "none". Everything the host returns is
+/// bounded before use.
+struct HostDesktopDatabase: AFPDesktopDatabase {
+    let volumeID: UInt16
+    let host: any VolumeCalling
+
+    private func call(_ op: EmbedOp, _ fill: (inout RecordWriter) -> Void) async throws -> RecordReader? {
+        var writer = RecordWriter()
+        writer.u16(volumeID)
+        fill(&writer)
+        do {
+            return try await host.callVolume(op, writer.buffer)
+        } catch let error as AFPVolumeError where error.resultCode == AFPServerResultCode.itemNotFound.rawValue {
+            return nil
+        } catch where declined(error) {
+            throw AFPVolumeError(.callNotSupported)
+        }
+    }
+
+    func icon(creator: UInt32, fileType: UInt32, iconType: UInt8) async throws -> AFPDesktopIcon? {
+        guard var reply = try await call(.dtGetIcon, { $0.u32(creator); $0.u32(fileType); $0.u8(iconType) }) else { return nil }
+        let tag = try reply.u32()
+        let bitmap = reply.rest()
+        guard bitmap.count <= AFPDesktopLimits.maxIconBytes else { throw AFPVolumeError(.miscErr, "icon too large") }
+        return AFPDesktopIcon(tag: tag, bitmap: Data(bitmap))
+    }
+
+    func iconInfo(creator: UInt32, index: UInt16) async throws -> AFPDesktopIconInfo? {
+        guard var reply = try await call(.dtGetIconInfo, { $0.u32(creator); $0.u16(index) }) else { return nil }
+        return AFPDesktopIconInfo(tag: try reply.u32(), fileType: try reply.u32(), iconType: try reply.u8(), size: try reply.u16())
+    }
+
+    func addIcon(creator: UInt32, fileType: UInt32, iconType: UInt8, icon: AFPDesktopIcon) async throws {
+        _ = try await call(.dtAddIcon) {
+            $0.u32(creator); $0.u32(fileType); $0.u8(iconType); $0.u32(icon.tag); $0.bytes(icon.bitmap)
+        }
+    }
+
+    func addAPPL(creator: UInt32, mapping: AFPApplMapping) async throws {
+        _ = try await call(.dtAddAppl) {
+            $0.u32(creator); $0.u32(mapping.tag); $0.u32(mapping.directoryID); $0.string(mapping.name)
+        }
+    }
+
+    func removeAPPL(creator: UInt32, directoryID: UInt32, name: String) async throws -> Bool {
+        try await call(.dtRemoveAppl, { $0.u32(creator); $0.u32(directoryID); $0.string(name) }) != nil
+    }
+
+    func appl(creator: UInt32, index: UInt16) async throws -> AFPApplMapping? {
+        guard var reply = try await call(.dtGetAppl, { $0.u32(creator); $0.u16(index) }) else { return nil }
+        let tag = try reply.u32()
+        let directoryID = try reply.u32()
+        let name = try reply.string()
+        guard !name.isEmpty, name.utf8.count <= 255 else { return nil }
+        return AFPApplMapping(directoryID: directoryID, name: name, tag: tag)
+    }
+
+    func comment(nodeID: UInt32) async throws -> Data? {
+        guard var reply = try await call(.dtGetComment, { $0.u32(nodeID) }) else { return nil }
+        return Data(reply.rest().prefix(AFPDesktopLimits.maxCommentLength))
+    }
+
+    @discardableResult
+    func setComment(nodeID: UInt32, comment: Data?) async throws -> Bool {
+        try await call(.dtSetComment, { $0.u32(nodeID); $0.bytes(comment ?? Data()) }) != nil
     }
 }

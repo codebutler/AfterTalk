@@ -119,6 +119,33 @@ public actor AppleTalkPacketDispatcher {
         sessionID = id
     }
 
+    /// Where datagrams to the server go (nil: unbound, every datagram
+    /// counts). Once bound, a datagram claiming the server's node is
+    /// accepted only from there.
+    public private(set) var serverLink: AppleTalkLinkTarget?
+    /// Datagrams dropped for claiming the server's node from another
+    /// hardware address.
+    public private(set) var foreignServerLinkDrops = 0
+
+    /// Bind to the hardware address requests to the server are sent to.
+    /// Responses cached before the binding are discarded.
+    public func bindServerLink(_ target: AppleTalkLinkTarget) {
+        serverLink = target
+        earlyResponses.removeAll()
+        responseAssemblers.removeAll()
+    }
+
+    /// Whether a datagram claiming the server's node came from where the
+    /// server is bound.
+    private func isFromBoundServerLink(_ datagram: AppleTalkDatagram) -> Bool {
+        switch serverLink {
+        case nil: return true
+        case .local: return datagram.linkSource == nil
+        case .hardware(let mac): return datagram.linkSource == mac
+        case .unresolved: return false
+        }
+    }
+
     public func onPeerClose(_ handler: @escaping @Sendable () -> Void) {
         peerCloseHandler = handler
     }
@@ -285,6 +312,16 @@ public actor AppleTalkPacketDispatcher {
             return
         }
 
+        // Once the session is bound to the server's hardware address, a
+        // datagram claiming the server's node from any other hardware
+        // address is dropped: it neither answers a request nor keeps the
+        // session alive.
+        if isFromServerNode(datagram), !isFromBoundServerLink(datagram) {
+            foreignServerLinkDrops += 1
+            logger.warning("Dropped a datagram claiming the server's node from another hardware address")
+            return
+        }
+
         // Only the server's own datagrams keep the session alive; a third
         // station cannot extend it.
         if isFromServerNode(datagram) {
@@ -344,7 +381,7 @@ public actor AppleTalkPacketDispatcher {
                 if let continuation = responseWaiters.removeValue(forKey: tid) {
                     cancelTimeout(for: tid)
                     logger.trace("  -> Single-packet response, delivering")
-                    let response = ATPResponse(userBytes: header.userBytes, payload: header.payload)
+                    let response = ATPResponse(userBytes: header.userBytes, payload: header.payload, linkSource: datagram.linkSource)
                     continuation.resume(returning: response)
                     return
                 } else {
@@ -353,7 +390,7 @@ public actor AppleTalkPacketDispatcher {
                     if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
                         earlyResponses.removeAll()
                     }
-                    earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload)
+                    earlyResponses[tid] = ATPResponse(userBytes: header.userBytes, payload: header.payload, linkSource: datagram.linkSource)
                     return
                 }
             }
@@ -373,7 +410,7 @@ public actor AppleTalkPacketDispatcher {
 
                 if let continuation = responseWaiters.removeValue(forKey: tid) {
                     cancelTimeout(for: tid)
-                    let response = ATPResponse(userBytes: userBytes, payload: assembledPayload)
+                    let response = ATPResponse(userBytes: userBytes, payload: assembledPayload, linkSource: datagram.linkSource)
                     continuation.resume(returning: response)
                     return
                 } else {
@@ -381,7 +418,7 @@ public actor AppleTalkPacketDispatcher {
                     if EarlyResponseCache.needsCleanup(currentSize: earlyResponses.count) {
                         earlyResponses.removeAll()
                     }
-                    earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload)
+                    earlyResponses[tid] = ATPResponse(userBytes: userBytes, payload: assembledPayload, linkSource: datagram.linkSource)
                     return
                 }
             } else {
