@@ -26,10 +26,14 @@ final class AARPCache {
         var mac: MacAddress
         var confirmed: ContinuousClock.Instant
         var suspect = false
-        /// Trusted as an answer: a request of ours ran its full collection
-        /// window and every Response in it named this one MAC (not set by a
-        /// gleaned packet, someone else's broadcast, or a first answer).
-        var answered = false
+        /// The MAC trusted for this address: set only when a request of ours
+        /// ran its full collection window and every Response in it named
+        /// that one MAC (never by a gleaned packet, someone else's broadcast
+        /// or a first answer). Kept when the entry turns suspect or moves:
+        /// it is replaced only by another such window in which it did not
+        /// answer, or ages out (`maxAge`).
+        var trustedMac: MacAddress?
+        var trustedAt: ContinuousClock.Instant?
         /// When a verification last went unanswered (don't retry at once).
         var failedVerification: ContinuousClock.Instant?
     }
@@ -67,20 +71,27 @@ final class AARPCache {
             entries[oldest] = nil
         }
         // Confirming the same MAC keeps how the entry was learned.
-        let answered = entries[address].map { $0.mac == mac && $0.answered } ?? false
-        entries[address] = Entry(mac: mac, confirmed: now, answered: answered)
+        let old = entries[address]
+        entries[address] = Entry(mac: mac, confirmed: now, trustedMac: old?.trustedMac, trustedAt: old?.trustedAt)
     }
 
     /// Set `address` → `mac` from an answer to our own AARP Request.
     func confirmAnswered(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
         confirm(address, mac: mac, now: now)
-        entries[address]?.answered = true
+        entries[address]?.trustedMac = mac
+        entries[address]?.trustedAt = now
+    }
+
+    /// The trusted MAC for `address`, if it has not aged out.
+    func trustedMac(for address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> MacAddress? {
+        guard let entry = entries[address], let mac = entry.trustedMac, let at = entry.trustedAt, now - at < Self.maxAge else { return nil }
+        return mac
     }
 
     /// Trusted, and learned from an answer to our own request.
     func isTrustedAnswer(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> Bool {
         guard let entry = entries[address] else { return false }
-        return entry.answered && isTrusted(address, now: now)
+        return entry.trustedMac == entry.mac && trustedMac(for: address, now: now) != nil && isTrusted(address, now: now)
     }
 
     func update(_ address: AppleTalkAddress, mac: MacAddress) {
@@ -90,7 +101,6 @@ final class AARPCache {
     /// Keep the mapping but verify it before trusting it again.
     func markSuspect(_ address: AppleTalkAddress) {
         entries[address]?.suspect = true
-        entries[address]?.answered = false
     }
 
     func verificationFailed(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {

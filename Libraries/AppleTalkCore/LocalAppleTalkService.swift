@@ -388,8 +388,15 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if distinct.count > 1 {
             aarpCache.markSuspect(key)
         } else if let only = distinct.first, aarpCache.mac(for: key) == only {
+            // Uncontested, and a previously trusted MAC (if another) stayed
+            // silent through the whole window: the address moved.
             aarpCache.confirmAnswered(key, mac: only)
         }
+    }
+
+    /// The trusted MAC for `address` (tests and diagnostics).
+    func trustedHardwareAddress(for address: AppleTalkAddress) -> [UInt8]? {
+        aarpCache.trustedMac(for: AppleTalkAddress(network: address.network, node: address.node, socket: 0))?.bytes
     }
 
     /// Whether a trusted answer already binds `address` to `expected`:
@@ -407,16 +414,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     ///   address in the window is collected: verified only if at least one
     ///   came and all name `expected`. None: refused. Conflicting: refused,
     ///   and the entry is marked suspect.
-    /// It never overwrites a trusted mapping: Responses it gathers are not
-    /// answers to a resolution, so they only fill an empty entry or confirm
-    /// the same MAC (`learn`).
+    /// A trusted MAC is replaced only when a full window was uncontested,
+    /// i.e. the old owner stayed silent and `expected` alone answered (a
+    /// genuine MAC change); suspect or not, an old owner that answers
+    /// refuses the new one.
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8], window: Duration = verificationWindow) async -> Bool {
         let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
         let expectedMac = MacAddress(bytes: expected)
         guard let device, let sourceMac, expected.count == 6, expected[0] & 0x01 == 0 else { return false }
-        if aarpCache.isTrustedAnswer(key) {
-            return aarpCache.mac(for: key) == expectedMac
-        }
+        let trusted = aarpCache.trustedMac(for: key)
+        if trusted == expectedMac, aarpCache.isTrustedAnswer(key) { return true }
         do {
             try beginCollecting(address, key: key, sourceMac: sourceMac, device: device)
         } catch {
@@ -429,12 +436,11 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             aarpCache.markSuspect(key)
             return false
         }
-        if let entry = aarpCache.entry(for: key), entry.answered, entry.mac != expectedMac { return false }
-        // Every answer in the full window named one MAC: an empty entry is
-        // filled, the same MAC confirmed, as trusted. Nothing else changes.
-        if aarpCache.entry(for: key).map({ $0.mac == expectedMac }) ?? true {
-            aarpCache.confirmAnswered(key, mac: expectedMac)
-        }
+        // Every answer in the full window named `expected`, so a previously
+        // trusted other MAC did not answer: the binding is (re)established
+        // and trusted. This is the only way a trusted MAC is replaced.
+        aarpCache.confirmAnswered(key, mac: expectedMac)
+        _ = trusted
         return true
     }
 

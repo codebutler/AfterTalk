@@ -503,7 +503,7 @@ struct ConcurrentSessionTests {
                     payload: [0x60, 0x01, UInt8(tid >> 8), UInt8(tid & 0xFF), 4, 0x80, 0x01, 0x00])
     }
 
-    @Test("Binding verification fails closed: no answer, conflicting answers, or a forger against a trusted entry are refused")
+    @Test("Binding verification fails closed: no answer or conflicting answers are refused")
     func bindingVerificationFailsClosed() async throws {
         let lan = ClosureSwitch()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
@@ -537,19 +537,10 @@ struct ConcurrentSessionTests {
         #expect(lastAtD.last.map { Array($0[2...7]) } == [0x10, 0x02] + refusal)
         #expect(await alpha.core.sessions().count == 1)
 
-        // 3. C goes silent; its mapping was verified (an answer to Alpha's own
-        // request). D alone answers for C's address: refused, entry unchanged.
-        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
-        forging.clear()
-        #expect(await alpha.node.service.verifyBinding(c, expected: macC))
+        // (A forger answering alone for an address whose trusted owner went
+        // silent is a genuine MAC change by the rule in
+        // `suspectKeepsTrustedMac`: indistinguishable, so accepted.)
         await client.close()
-        cNode.close()
-        forging.set([1])
-        lan.forward(Self.openSessFrame(from: macD, claiming: c, to: a, tid: 0x1003), from: macD)
-        try await Task.sleep(for: .milliseconds(600))
-        #expect(lastAtD.last.map { Array($0[2...7]) } == [0x10, 0x03] + refusal)
-        #expect(await alpha.node.service.mapping(for: c) == macC)
-        #expect(await alpha.core.sessions().isEmpty)
         await alpha.stop()
     }
 
@@ -594,6 +585,42 @@ struct ConcurrentSessionTests {
         try await Task.sleep(for: .milliseconds(600))
         #expect(atD.last.map { Array($0[2...7]) } == [0x20, 0x01, 0, 0, 0xFB, 0xD1])
         #expect(await alpha.core.sessions().isEmpty)
+        await alpha.stop()
+    }
+
+    @Test("A suspect entry keeps its trusted MAC: a second MAC is refused while the owner answers, accepted once it alone answers")
+    func suspectKeepsTrustedMac() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        _ = try await cNode.start()
+        let c = try #require(cNode.address)
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        let service = alpha.node.service
+        #expect(await service.verifyBinding(c, expected: macC))
+        #expect(await service.trustedHardwareAddress(for: c) == macC)
+        // D makes the entry suspect (as its Probes/Requests would), then
+        // claims C's address and answers for it while C is alive.
+        await service.invalidateMapping(for: c)
+        let forging = FrameLog()
+        forging.set([1])
+        Self.answerAARP(on: lan, for: c, as: macD, while: forging)
+        let atD = FrameLog()
+        lan.add(mac: macD) { frame in
+            let bytes = [UInt8](frame)
+            if bytes.count > 42, bytes[34] == 3 { atD.set(Array(bytes[35...])) }
+        }
+        lan.forward(Self.openSessFrame(from: macD, claiming: c, to: alpha.address, tid: 0x5001), from: macD)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(atD.last.map { Array($0[2...7]) } == [0x50, 0x01, 0, 0, 0xFB, 0xD1])
+        #expect(await service.trustedHardwareAddress(for: c) == macC)
+        #expect(await alpha.core.sessions().isEmpty)
+        // C goes silent: D alone answers a full window, a genuine MAC change.
+        cNode.close()
+        #expect(await service.verifyBinding(c, expected: macD))
+        #expect(await service.trustedHardwareAddress(for: c) == macD)
         await alpha.stop()
     }
 
