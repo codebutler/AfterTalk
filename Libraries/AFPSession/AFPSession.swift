@@ -56,6 +56,17 @@ public actor AFPSession {
         logger.info("Logged in as \(username)")
     }
 
+    /// Log in with a UAM by number, the user name and password passed
+    /// verbatim (see `AFPClient.login(method:user:password:)`).
+    public func login(method: AFPLoginMethod, user: [UInt8], password: [UInt8]) async throws {
+        guard _isConnected else { throw AFPSessionError.notConnected }
+        try await client.login(method: method, user: user, password: password)
+        _isLoggedIn = true
+        if readOnly {
+            await client.setReadOnly(true)
+        }
+    }
+
     /// Login as guest
     public func loginGuest() async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
@@ -631,16 +642,20 @@ public actor AFPSession {
         var data = Data()
         var offset: Int32 = 0
         let chunkSize: Int32 = 65536
+        // The size is the server's word: never trap on it (AFP 2.x forks
+        // are at most 2^31 - 1 bytes).
+        let limit = Int32(clamping: size)
 
-        while offset < Int32(size) {
-            let toRead = min(chunkSize, Int32(size) - offset)
+        while offset < limit {
+            let toRead = min(chunkSize, limit - offset)
             let chunk = try await client.read(
                 forkRefNum: forkRef,
                 offset: offset,
                 length: toRead
             )
-            data.append(chunk)
-            offset += Int32(chunk.count)
+            let taken = chunk.prefix(Int(toRead))
+            data.append(taken)
+            offset += Int32(taken.count)
 
             progress?.update(
                 bytesTransferred: baseProgress + Int64(offset),

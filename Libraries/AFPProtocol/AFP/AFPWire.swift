@@ -1,0 +1,438 @@
+// AFPWire.swift
+// AFPProtocol
+//
+// AFP 2.1 command blocks and replies as byte arrays, for clients that pass
+// names, passwords and parameters through verbatim (an embedder's client
+// ops). Every builder takes names already encoded (MacRoman) and validated;
+// every parser reads only inside its reply and throws ParamErr on anything
+// malformed (a short reply, an entry whose length or name offset points
+// outside it, a bitmap that is not the one asked for), never traps.
+//
+// Layouts: Inside AppleTalk 2nd ed. ch. 13 and the AFP 2.1 additions.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import Utilities
+
+/// A user authentication method, by its embed number.
+public enum AFPLoginMethod: UInt8, Sendable, CaseIterable {
+    case guest = 0
+    case cleartext = 1
+    case randnum = 2
+    case twoWayRandnum = 3
+
+    /// The UAM string AFP 2.1 defines for it.
+    public var uamName: String {
+        switch self {
+        case .guest: "No User Authent"
+        case .cleartext: "Cleartxt Passwrd"
+        case .randnum: "Randnum Exchange"
+        case .twoWayRandnum: "2-Way Randnum exchange"
+        }
+    }
+}
+
+/// One file or directory's parameters as FPEnumerate and FPGetFileDirParms
+/// return them, with dates as the raw AFP values (signed seconds from
+/// 2000-01-01 in the server's clock) and the name as raw MacRoman bytes.
+public struct AFPEntry: Sendable, Equatable {
+    public var nodeID: UInt32 = 0
+    public var parentID: UInt32 = 0
+    public var isDirectory = false
+    public var attributes: UInt16 = 0
+    public var created: Int32 = 0
+    public var modified: Int32 = 0
+    public var backup: Int32 = 0
+    public var finderInfo = [UInt8](repeating: 0, count: 32)
+    public var dataLength: UInt32 = 0
+    public var resourceLength: UInt32 = 0
+    public var offspring: UInt16 = 0
+    public var ownerID: UInt32 = 0
+    public var groupID: UInt32 = 0
+    public var accessRights: UInt32 = 0
+    public var name: [UInt8] = []
+
+    public init() {}
+}
+
+/// The volume parameters FPOpenVol returns for `AFPWire.openVolumeBitmap`.
+public struct AFPOpenedVolume: Sendable, Equatable {
+    public var volumeID: UInt16
+    public var attributes: UInt16
+    public var signature: UInt16
+    public var created: Int32
+    public var modified: Int32
+    public var backup: Int32
+    public var bytesFree: UInt32
+    public var bytesTotal: UInt32
+}
+
+public enum AFPWire {
+    /// The ASP quantum: the most data one ATP transaction carries (8 × 578).
+    public static let quantum = 4624
+
+    /// File bitmap: every AFP 2.x file parameter but the short name
+    /// (attributes, parent, dates, Finder info, long name, node ID, fork
+    /// lengths).
+    public static let fileBitmap: UInt16 = 0x077F
+    /// Directory bitmap: every AFP 2.x directory parameter but the short
+    /// name (… node ID, offspring count, owner, group, access rights).
+    public static let directoryBitmap: UInt16 = 0x1F7F
+    /// FPOpenVol: attributes, signature, three dates, volume ID, bytes free,
+    /// bytes total.
+    public static let openVolumeBitmap: UInt16 = 0x00FF
+    /// Settable FPSetFileDirParms bits: attributes, three dates, Finder info.
+    public static let settableBitmap: UInt16 = 0x003D
+
+    static var paramErr: AFPError { AFPError.afpError(code: AFPResultCode.paramErr.rawValue) }
+
+    // MARK: - Names
+
+    /// A name element as AFP carries it: MacRoman, no NUL, `minimum`...`limit`
+    /// bytes. Anything else is ParamErr (an unencodable character too: a name
+    /// is never silently replaced).
+    public static func name(_ string: String, minimum: Int = 1, limit: Int = 31) throws -> [UInt8] {
+        if string.isEmpty {
+            guard minimum == 0 else { throw paramErr }
+            return []
+        }
+        guard let encoded = MacRomanCodec.encode(string) else { throw paramErr }
+        let bytes = [UInt8](encoded)
+        guard bytes.count >= minimum, bytes.count <= limit, !bytes.contains(0) else { throw paramErr }
+        return bytes
+    }
+
+    // MARK: - Builders
+
+    private static func pstr(_ bytes: [UInt8]) -> [UInt8] {
+        [UInt8(truncatingIfNeeded: min(bytes.count, 255))] + bytes.prefix(255)
+    }
+
+    private static func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
+    private static func be32(_ v: UInt32) -> [UInt8] {
+        [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+    }
+
+    /// A long-name pathname: type 2 and the Pascal string.
+    private static func path(_ name: [UInt8]) -> [UInt8] { [2] + pstr(name) }
+
+    private static func ascii(_ string: String) -> [UInt8] {
+        [UInt8](MacRomanCodec.encodeWithReplacement(string))
+    }
+
+    /// A password as AFP sends it: 8 bytes, null-padded.
+    public static func paddedPassword(_ password: [UInt8]) -> [UInt8] {
+        var bytes = Array(password.prefix(8))
+        while bytes.count < 8 { bytes.append(0) }
+        return bytes
+    }
+
+    /// The Randnum DES key: the password null-padded to 8 bytes; for 2-Way
+    /// Randnum each byte shifted left one bit (AFP 2.1).
+    public static func desKey(_ password: [UInt8], shift: Bool) -> [UInt8] {
+        paddedPassword(password).map { shift ? $0 << 1 : $0 }
+    }
+
+    /// FPLogin: command, AFP version, UAM, then for the password UAMs the
+    /// user name and, for Cleartxt Passwrd, a pad to an even offset and the
+    /// 8-byte password. No pad follows the command byte.
+    public static func login(version: String, uam: String, user: [UInt8]?, password: [UInt8]?) -> [UInt8] {
+        var block: [UInt8] = [0x12] + pstr(ascii(version)) + pstr(ascii(uam))
+        if let user { block += pstr(user) }
+        if let password {
+            if block.count % 2 != 0 { block.append(0) }
+            block += paddedPassword(password)
+        }
+        return block
+    }
+
+    /// FPLoginCont: command, pad, the server's ID, the 8-byte answer and,
+    /// for 2-Way Randnum, the workstation's 8-byte random number.
+    public static func loginCont(id: UInt16, answer: [UInt8], clientRandom: [UInt8]?) -> [UInt8] {
+        [0x13, 0] + be16(id) + answer + (clientRandom ?? [])
+    }
+
+    public static func logout() -> [UInt8] { [0x14, 0] }
+
+    public static func getServerParams() -> [UInt8] { [0x10, 0] }
+
+    /// FPOpenVol: bitmap, volume name, then (when there is one) a pad to an
+    /// even offset and the 8-byte volume password.
+    public static func openVolume(name: [UInt8], password: [UInt8]?) -> [UInt8] {
+        var block: [UInt8] = [0x18, 0] + be16(openVolumeBitmap) + pstr(name)
+        if let password {
+            if block.count % 2 != 0 { block.append(0) }
+            block += paddedPassword(password)
+        }
+        return block
+    }
+
+    public static func closeVolume(_ volume: UInt16) -> [UInt8] { [0x02, 0] + be16(volume) }
+
+    public static func enumerate(
+        volume: UInt16, directory: UInt32, name: [UInt8], startIndex: UInt16, count: UInt16, maxReply: UInt16
+    ) -> [UInt8] {
+        [0x09, 0] + be16(volume) + be32(directory) + be16(fileBitmap) + be16(directoryBitmap)
+            + be16(count) + be16(startIndex) + be16(maxReply) + path(name)
+    }
+
+    public static func getFileDirParams(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
+        [0x22, 0] + be16(volume) + be32(directory) + be16(fileBitmap) + be16(directoryBitmap) + path(name)
+    }
+
+    /// FPOpenFork asking only for the opened fork's length.
+    public static func openFork(volume: UInt16, directory: UInt32, name: [UInt8], resource: Bool, accessMode: UInt16) -> [UInt8] {
+        [0x1A, resource ? 0x80 : 0] + be16(volume) + be32(directory) + be16(forkLengthBit(resource: resource))
+            + be16(accessMode) + path(name)
+    }
+
+    static func forkLengthBit(resource: Bool) -> UInt16 { resource ? 0x0400 : 0x0200 }
+
+    public static func read(fork: UInt16, offset: Int32, count: Int32) -> [UInt8] {
+        [0x1B, 0] + be16(fork) + be32(UInt32(bitPattern: offset)) + be32(UInt32(bitPattern: count)) + [0, 0]
+    }
+
+    public static func write(fork: UInt16, offset: Int32, count: Int32) -> [UInt8] {
+        [0x21, 0] + be16(fork) + be32(UInt32(bitPattern: offset)) + be32(UInt32(bitPattern: count))
+    }
+
+    public static func setForkLength(fork: UInt16, resource: Bool, length: Int32) -> [UInt8] {
+        [0x1F, 0] + be16(fork) + be16(forkLengthBit(resource: resource)) + be32(UInt32(bitPattern: length))
+    }
+
+    public static func flushFork(_ fork: UInt16) -> [UInt8] { [0x0B, 0] + be16(fork) }
+
+    public static func closeFork(_ fork: UInt16) -> [UInt8] { [0x04, 0] + be16(fork) }
+
+    /// FPCreateFile, soft create (an existing file is ObjectExists).
+    public static func createFile(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
+        [0x07, 0] + be16(volume) + be32(directory) + path(name)
+    }
+
+    public static func createDirectory(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
+        [0x06, 0] + be16(volume) + be32(directory) + path(name)
+    }
+
+    public static func delete(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
+        [0x08, 0] + be16(volume) + be32(directory) + path(name)
+    }
+
+    public static func rename(volume: UInt16, directory: UInt32, name: [UInt8], newName: [UInt8]) -> [UInt8] {
+        [0x1C, 0] + be16(volume) + be32(directory) + path(name) + path(newName)
+    }
+
+    /// FPMoveAndRename into the directory `destination` itself; an empty
+    /// new name keeps the object's name.
+    public static func moveAndRename(
+        volume: UInt16, source: UInt32, name: [UInt8], destination: UInt32, newName: [UInt8]
+    ) -> [UInt8] {
+        [0x17, 0] + be16(volume) + be32(source) + be32(destination) + path(name) + path([]) + path(newName)
+    }
+
+    /// FPSetFileDirParms: the parameters that `bitmap` names (a subset of
+    /// `settableBitmap`), after a pad to an even offset, in bitmap order.
+    public static func setFileDirParams(
+        volume: UInt16, directory: UInt32, name: [UInt8], bitmap: UInt16, attributes: UInt16,
+        created: Int32, modified: Int32, backup: Int32, finderInfo: [UInt8]
+    ) -> [UInt8] {
+        var block: [UInt8] = [0x23, 0] + be16(volume) + be32(directory) + be16(bitmap) + path(name)
+        if block.count % 2 != 0 { block.append(0) }
+        if bitmap & 0x0001 != 0 { block += be16(attributes) }
+        if bitmap & 0x0004 != 0 { block += be32(UInt32(bitPattern: created)) }
+        if bitmap & 0x0008 != 0 { block += be32(UInt32(bitPattern: modified)) }
+        if bitmap & 0x0010 != 0 { block += be32(UInt32(bitPattern: backup)) }
+        if bitmap & 0x0020 != 0 { block += paddedFinderInfo(finderInfo) }
+        return block
+    }
+
+    private static func paddedFinderInfo(_ info: [UInt8]) -> [UInt8] {
+        var bytes = Array(info.prefix(32))
+        while bytes.count < 32 { bytes.append(0) }
+        return bytes
+    }
+
+    /// FPGetSrvrMsg for the server message string (type 1, bitmap 1).
+    public static func getServerMessage() -> [UInt8] { [0x26, 0] + be16(1) + be16(1) }
+
+    // MARK: - Parsers
+
+    private struct Cursor {
+        let bytes: [UInt8]
+        var at: Int
+        let end: Int
+
+        init(_ bytes: [UInt8], from start: Int, to end: Int) {
+            self.bytes = bytes
+            self.at = start
+            self.end = end
+        }
+
+        mutating func u8() throws -> UInt8 {
+            guard at < end else { throw AFPWire.paramErr }
+            defer { at += 1 }
+            return bytes[at]
+        }
+
+        mutating func u16() throws -> UInt16 { UInt16(try u8()) << 8 | UInt16(try u8()) }
+        mutating func u32() throws -> UInt32 { UInt32(try u16()) << 16 | UInt32(try u16()) }
+        mutating func i32() throws -> Int32 { Int32(bitPattern: try u32()) }
+
+        mutating func take(_ count: Int) throws -> [UInt8] {
+            guard count >= 0, end - at >= count else { throw AFPWire.paramErr }
+            defer { at += count }
+            return Array(bytes[at..<(at + count)])
+        }
+    }
+
+    /// The server time FPGetSrvrParms returns (raw AFP date).
+    public static func parseServerTime(_ reply: [UInt8]) throws -> Int32 {
+        var cursor = Cursor(reply, from: 0, to: reply.count)
+        return try cursor.i32()
+    }
+
+    public static func parseOpenVolume(_ reply: [UInt8]) throws -> AFPOpenedVolume {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        guard try c.u16() == openVolumeBitmap else { throw paramErr }
+        let attributes = try c.u16()
+        let signature = try c.u16()
+        let created = try c.i32(), modified = try c.i32(), backup = try c.i32()
+        let volumeID = try c.u16()
+        let free = try c.u32(), total = try c.u32()
+        return AFPOpenedVolume(
+            volumeID: volumeID, attributes: attributes, signature: signature, created: created,
+            modified: modified, backup: backup, bytesFree: free, bytesTotal: total
+        )
+    }
+
+    /// The parameters of one entry in `bytes[start..<end]` (name offsets are
+    /// relative to `start`), in bitmap order.
+    static func parseParameters(
+        _ bytes: [UInt8], start: Int, end: Int, isDirectory: Bool, bitmap: UInt16
+    ) throws -> AFPEntry {
+        var c = Cursor(bytes, from: start, to: end)
+        var entry = AFPEntry()
+        entry.isDirectory = isDirectory
+        func has(_ bit: Int) -> Bool { bitmap & (1 << bit) != 0 }
+        if has(0) { entry.attributes = try c.u16() }
+        if has(1) { entry.parentID = try c.u32() }
+        if has(2) { entry.created = try c.i32() }
+        if has(3) { entry.modified = try c.i32() }
+        if has(4) { entry.backup = try c.i32() }
+        if has(5) { entry.finderInfo = try c.take(32) }
+        let longNameOffset: UInt16 = try has(6) ? c.u16() : 0
+        if has(7) { _ = try c.u16() }
+        if has(8) { entry.nodeID = try c.u32() }
+        if isDirectory {
+            if has(9) { entry.offspring = try c.u16() }
+            if has(10) { entry.ownerID = try c.u32() }
+            if has(11) { entry.groupID = try c.u32() }
+            if has(12) { entry.accessRights = try c.u32() }
+        } else {
+            if has(9) { entry.dataLength = try c.u32() }
+            if has(10) { entry.resourceLength = try c.u32() }
+        }
+        if has(6) {
+            // The offset may not point back into the fixed parameters' start
+            // (0) or past the entry.
+            let offset = Int(longNameOffset)
+            guard offset > 0, offset < end - start else { throw paramErr }
+            var name = Cursor(bytes, from: start + offset, to: end)
+            let length = Int(try name.u8())
+            entry.name = try name.take(length)
+        }
+        return entry
+    }
+
+    /// An FPEnumerate reply: the bitmaps (which must be the ones asked
+    /// for), the count and that many structures. A structure is a length
+    /// byte (counting itself, at least 2), the flag byte (bit 7 directory)
+    /// and the parameters. A reply holding fewer structures than its count
+    /// ends there; a structure that does not fit, or is malformed, is
+    /// ParamErr.
+    public static func parseEnumerate(_ reply: [UInt8]) throws -> [AFPEntry] {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        guard try c.u16() == fileBitmap, try c.u16() == directoryBitmap else { throw paramErr }
+        let count = Int(try c.u16())
+        var entries: [AFPEntry] = []
+        var at = c.at
+        for _ in 0..<count {
+            guard at < reply.count else { break }
+            let length = Int(reply[at])
+            guard length >= 2, reply.count - at >= length else { throw paramErr }
+            let isDirectory = reply[at + 1] & 0x80 != 0
+            entries.append(try parseParameters(
+                reply, start: at + 2, end: at + length, isDirectory: isDirectory,
+                bitmap: isDirectory ? directoryBitmap : fileBitmap
+            ))
+            at += length
+        }
+        return entries
+    }
+
+    /// An FPGetFileDirParms reply: the file and directory bitmaps (the one
+    /// that does not apply is 0), the flag byte, a pad, the parameters.
+    public static func parseFileDirParams(_ reply: [UInt8]) throws -> AFPEntry {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        let returnedFile = try c.u16(), returnedDirectory = try c.u16()
+        let isDirectory = try c.u8() & 0x80 != 0
+        _ = try c.u8()
+        if isDirectory {
+            guard returnedDirectory == directoryBitmap else { throw paramErr }
+        } else {
+            guard returnedFile == fileBitmap else { throw paramErr }
+        }
+        return try parseParameters(
+            reply, start: c.at, end: reply.count, isDirectory: isDirectory,
+            bitmap: isDirectory ? directoryBitmap : fileBitmap
+        )
+    }
+
+    /// An FPOpenFork reply for `openFork`: the bitmap, the fork reference,
+    /// the opened fork's length.
+    public static func parseOpenFork(_ reply: [UInt8], resource: Bool) throws -> (fork: UInt16, length: UInt32) {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        guard try c.u16() == forkLengthBit(resource: resource) else { throw paramErr }
+        let fork = try c.u16()
+        return (fork, try c.u32())
+    }
+
+    /// FPCreateDir's reply: the new directory's ID.
+    public static func parseDirectoryID(_ reply: [UInt8]) throws -> UInt32 {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        return try c.u32()
+    }
+
+    /// FPWrite's reply: the offset just past the last byte written.
+    public static func parseWriteEnd(_ reply: [UInt8]) throws -> Int32 {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        return try c.i32()
+    }
+
+    /// FPGetSrvrMsg's reply: type, bitmap, the message as raw MacRoman.
+    public static func parseServerMessage(_ reply: [UInt8]) throws -> [UInt8] {
+        var c = Cursor(reply, from: 0, to: reply.count)
+        _ = try c.u16()
+        guard try c.u16() & 0x0001 != 0 else { return [] }
+        let length = Int(try c.u8())
+        return try c.take(length)
+    }
+
+    /// The Randnum challenge FPLogin answers with AuthContinue: the ID and
+    /// the 8-byte random number.
+    public static func parseChallenge(_ payload: [UInt8]) throws -> (id: UInt16, random: [UInt8]) {
+        var c = Cursor(payload, from: 0, to: payload.count)
+        let id = try c.u16()
+        return (id, try c.take(8))
+    }
+}
+
+extension Array where Element == UInt8 {
+    /// Overwrite every byte with 0 (key material, passwords) before the
+    /// array is dropped. Best effort: copies already made elsewhere remain.
+    public mutating func zeroFill() {
+        for index in indices { self[index] = 0 }
+    }
+}
