@@ -26,7 +26,11 @@ struct CountingFork: ForkHandle {
     let inner: ForkHandle
     let name: String
     let log: ForkLog
-    func read(offset: Int64, length: Int32) async throws -> Data { try await inner.read(offset: offset, length: length) }
+    var readDelay: Duration = .zero
+    func read(offset: Int64, length: Int32) async throws -> Data {
+        if readDelay > .zero { try? await Task.sleep(for: readDelay) }
+        return try await inner.read(offset: offset, length: length)
+    }
     func write(offset: Int64, data: Data) async throws -> Int64 { try await inner.write(offset: offset, data: data) }
     func getLength() async -> Int64 { await inner.getLength() }
     func setLength(_ length: Int64) async throws { try await inner.setLength(length) }
@@ -52,6 +56,7 @@ struct WrappedVolume: AFPServerVolume {
     let inner: MemoryVolume
     let log: ForkLog
     let desktop: (any AFPDesktopDatabase)?
+    var readDelay: Duration = .zero
     var name: String { inner.name }
     var volumeID: UInt16 { inner.volumeID }
     var isReadOnly: Bool { inner.isReadOnly }
@@ -65,7 +70,7 @@ struct WrappedVolume: AFPServerVolume {
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws { try await inner.rename(directoryID: directoryID, oldPath: oldPath, newName: newName) }
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
         CountingFork(inner: try await inner.openFork(directoryID: directoryID, path: path, resourceFork: resourceFork, accessMode: accessMode),
-                     name: path, log: log)
+                     name: path, log: log, readDelay: readDelay)
     }
 }
 
@@ -153,6 +158,57 @@ struct ServerLifecycleTests {
         #expect(await core.sessions().isEmpty)
         await core.stop()
         #expect(await log.closes == ["A"])  // not closed again at stop
+        task.cancel()
+    }
+
+    @Test("A stop while an OpenSess is being verified registers no session")
+    func stopDuringVerification() async throws {
+        let lan = ClosureSwitch()
+        let alphaNode = lan.node(1)
+        defer { alphaNode.close() }
+        let events = EventLog()
+        let volume = WrappedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: [:]), log: ForkLog(), desktop: nil)
+        let (core, task, address) = try await startServer(alphaNode, volume: volume, events: events)
+        let macF: [UInt8] = [0x02, 0x55, 0, 0, 0, 1]
+        let claimed = AppleTalkAddress(network: address.network, node: 77, socket: 0)
+        ConcurrentSessionTests.answerAARP(on: lan, for: claimed, as: macF)  // verification would succeed
+        lan.add(mac: macF) { _ in }
+        lan.forward(ConcurrentSessionTests.openSessFrame(from: macF, claiming: claimed, to: address, tid: 0x6001), from: macF)
+        try await Task.sleep(for: .milliseconds(50))
+        await core.stop()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await core.sessions().isEmpty)
+        #expect(events.all.isEmpty)
+        #expect(await alphaNode.service.tableCounts().pinned == 0)
+        task.cancel()
+    }
+
+    @Test("Concurrent OpenSess get distinct sessions; a close during an in-flight command still closes its fork once")
+    func concurrentOpensAndCloseDuringCommand() async throws {
+        let lan = ClosureSwitch()
+        let alphaNode = lan.node(1), cNode = lan.node(3), dNode = lan.node(4)
+        defer { [alphaNode, cNode, dNode].forEach { $0.close() } }
+        let log = ForkLog(), events = EventLog()
+        var volume = WrappedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: ["A": Data(count: 3000)]), log: log, desktop: nil)
+        volume.readDelay = .milliseconds(300)
+        let (core, task, address) = try await startServer(alphaNode, volume: volume, events: events)
+        async let c = NodeClient.open(on: cNode, to: address)
+        async let d = NodeClient.open(on: dNode, to: address)
+        let (clientC, clientD) = try await (c, d)
+        let ids = await core.sessions().map(\.aspSessionID)
+        #expect(Set(ids).count == 2)
+        let fork = try await clientC.session.openFork("A", accessMode: .readOnly)
+        let read = Task { try? await clientC.session.afpClient.read(forkRefNum: fork, offset: 0, length: 3000) }
+        try await Task.sleep(for: .milliseconds(50))
+        await clientC.transport.close()  // CloseSess while the read is in progress
+        _ = await read.value
+        let all = await events.wait(for: 3)
+        #expect(all.contains { if case .closed(_, .clientClosed) = $0 { true } else { false } })
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await log.closes == ["A"])
+        await clientD.close()
+        await core.stop()
+        #expect(await log.closes == ["A"])
         task.cancel()
     }
 

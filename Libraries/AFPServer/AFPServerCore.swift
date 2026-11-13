@@ -136,6 +136,7 @@ public actor AFPServerCore {
     private var stopping = false
     private var stopped = false
     private var graceWaiter: CheckedContinuation<Void, Never>?
+    private var graceCut = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// - Parameter ioFactory: the link the server runs on. Nil opens
@@ -255,6 +256,7 @@ public actor AFPServerCore {
     public func stop(grace: Duration = .zero, message: String? = nil) async {
         if stopped { return }
         if stopping {
+            graceCut = true
             graceWaiter?.resume()
             graceWaiter = nil
             await withCheckedContinuation { stopWaiters.append($0) }
@@ -273,7 +275,8 @@ public actor AFPServerCore {
                 await self?.endGrace()
             }
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if stopped { continuation.resume() } else { graceWaiter = continuation }
+                // A second stop while the attentions went out ends it at once.
+                if stopped || graceCut { continuation.resume() } else { graceWaiter = continuation }
             }
             sleeper.cancel()
         }

@@ -394,6 +394,8 @@ public actor ASPServer: AFPServerTransport {
         }
     }
     private var lastTrustRenewal: [UInt8: ContinuousClock.Instant] = [:]
+    /// Session IDs being opened (held across an await in OpenSess).
+    private var reservedSessionIDs: Set<UInt8> = []
 
     /// Drop a session's state and unpin its binding.
     @discardableResult
@@ -612,7 +614,14 @@ public actor ASPServer: AFPServerTransport {
             let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
             // Already trusted as an answer for this MAC: no request needed.
             if await verifier.isTrustedBinding(requester, expected: link) {
+                // Re-checked after the await: a retransmission may have
+                // been taken meanwhile.
+                guard !openSessionsVerifying.contains(cacheKey), openSessionCache[cacheKey] == nil else { return }
+                openSessionsVerifying.insert(cacheKey)
                 await openVerifiedSession(header: header, from: datagram, cacheKey: cacheKey, verified: true)
+                return
+            }
+            guard !openSessionsVerifying.contains(cacheKey), !runningVerifications.contains(link), verificationQueue[link] == nil else {
                 return
             }
             if verificationQueue.count >= Self.maxQueuedVerifications, let oldest = verificationOrder.first {
@@ -681,14 +690,26 @@ public actor ASPServer: AFPServerTransport {
             socket: wssSocket
         )
 
+        // The ID is reserved across the await below: nothing else takes
+        // it, and the state checked above is checked again after it.
+        reservedSessionIDs.insert(sessionID)
         // The session's binding is pinned while it lives (never evicted).
-        if let link = datagram.linkSource, let verifier = io as? AppleTalkLinkVerifying {
-            let workstation = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
+        let workstation = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
+        let verifier = datagram.linkSource == nil ? nil : io as? AppleTalkLinkVerifying
+        if let link = datagram.linkSource, let verifier {
             guard await verifier.pinBinding(workstation, mac: link) else {
+                reservedSessionIDs.remove(sessionID)
                 refusedOpenSessions += 1
                 await sendOpenSessionError(transactionID: header.transactionID, to: datagram, errorCode: -1071)
                 return
             }
+        }
+        reservedSessionIDs.remove(sessionID)
+        guard acceptingSessions, isRunning, sessions[sessionID] == nil else {
+            // The server began stopping meanwhile.
+            await verifier?.unpinBinding(workstation)
+            await sendOpenSessionError(transactionID: header.transactionID, to: datagram, errorCode: -1071)
+            return
         }
 
         // Create session
@@ -723,6 +744,8 @@ public actor ASPServer: AFPServerTransport {
 
         do {
             try await reply(to: datagram, packets: [response])
+            // Closed meanwhile (the server stopping): nothing to hand on.
+            guard sessions[sessionID] === session else { return }
             logger.info("Session \(sessionID) opened for client \(clientAddress.node):\(clientAddress.socket)")
 
             // Yield the session
@@ -1233,7 +1256,7 @@ public actor ASPServer: AFPServerTransport {
             nextSessionID = nextSessionID &+ 1
             if nextSessionID == 0 { nextSessionID = 1 }
 
-            if sessions[id] == nil {
+            if sessions[id] == nil, !reservedSessionIDs.contains(id) {
                 return id
             }
         } while nextSessionID != startID

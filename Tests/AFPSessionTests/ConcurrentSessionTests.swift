@@ -677,6 +677,9 @@ struct ConcurrentSessionTests {
         let cache = AARPCache()
         let pinnedAddress = AppleTalkAddress(network: 0x6000, node: 1, socket: 0)
         let macA = MacAddress(bytes: [2, 0xA, 0, 0, 0, 1])
+        // A pin never creates trust: only a verified binding can be pinned.
+        #expect(!cache.pin(pinnedAddress, mac: macA))
+        cache.confirmAnswered(pinnedAddress, mac: macA)
         #expect(cache.pin(pinnedAddress, mac: macA))
         // A flood of consistent answers from 2000 forged MAC/address pairs.
         for i in 0..<2000 {

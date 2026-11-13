@@ -5,6 +5,13 @@ import Foundation
 #endif
 import AppleTalkCore
 
+/// The server's hardware address could not be verified (no AARP answer,
+/// or conflicting answers, or another station is bound to the address).
+public enum AppleTalkBindingError: Error, Sendable, CustomStringConvertible {
+    case unverified
+    public var description: String { "the server's hardware address could not be verified" }
+}
+
 public actor AppleTalkTransport: AFPTransport {
     private let interface: String
     private let serverSLS: AppleTalkAddress
@@ -128,9 +135,17 @@ public actor AppleTalkTransport: AFPTransport {
         if let verifier = io as? AppleTalkLinkVerifying {
             let target = await verifier.linkTarget(for: serverSLS)
             await dispatcher.bindServerLink(target)
-            // Pinned while this session lives, so table pressure cannot
-            // remove the server's binding.
-            if case .hardware(let mac) = target, await verifier.pinBinding(serverSLS, mac: mac) {
+            // The server's hardware address is verified (a full AARP
+            // window, one consistent answer) and pinned while this session
+            // lives, so table pressure cannot remove it.
+            if case .hardware(let mac) = target {
+                guard await verifier.verifyBinding(serverSLS, expected: mac),
+                      await verifier.pinBinding(serverSLS, mac: mac) else {
+                    await dispatcher.stop()
+                    await io.close()
+                    self.io = nil
+                    throw AppleTalkBindingError.unverified
+                }
                 pinned = (verifier, serverSLS)
             }
         }
