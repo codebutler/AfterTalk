@@ -38,6 +38,17 @@ answers, F gets ServerGoingDown within the bound, then CloseSess; a write
 still waiting for its data when the stop begins is answered ServerGoingDown
 (never carried out), then CloseSess.
 
+`mac-responder.mjs` runs the client against a server whose ATP answers the
+way a classic Mac's does: a filter on the link clears EOM on S's
+OpenSessReply (System 7.5 sends `80 00 <TID> <SSS> <session> 00 00`, no
+EOM, even to a request for eight packets) and on any response that fills
+its request's bitmap. The full client flow (connect, guest login, volumes,
+open, enumerate, a one-packet and a multi-packet read, disconnect) must pass
+with that, and again with EOM left as S sends it; the frames are checked
+(OpenSess `60 01`, its reply `80 00`, TRel, CloseSess `40 01`). Then S's
+OpenSessReply is lost on every try and delivered after C gave up: C must
+release it and close that session, and S must hold none.
+
 Each asserts the module's exact import and export lists first
 (`harness.mjs`). Run them through `Embed/build.sh`, or directly:
 

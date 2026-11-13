@@ -63,7 +63,7 @@ class FakeMac {
   constructor(mac, net, node, socket) {
     Object.assign(this, { mac: Buffer.from(mac), net, node, socket });
     this.silent = false;
-    this.pending = new Map();        // tid → { packets, eom, resolve }
+    this.pending = new Map();        // tid → { packets, wanted (bits still wanted), resolve }
     this.requests = [];              // requests the server sent to F
     this.aarpRequests = [];          // AARP Requests for F's address, with time
     this.atpIn = [];                 // every ATP datagram for F
@@ -88,7 +88,7 @@ class FakeMac {
   // One ATP transaction to the server; resolves with its response.
   transact(to, userBytes, data, { xo = true, bitmap = 0xff, dstMac = S.mac } = {}) {
     const tid = this.nextTid++;
-    const done = new Promise((resolve) => this.pending.set(tid, { packets: [], eom: -1, resolve }));
+    const done = new Promise((resolve) => this.pending.set(tid, { packets: [], wanted: bitmap, resolve }));
     this.deliver(this.ddp(dstMac, to, 3, this.atp(ATP_TREQ | (xo ? ATP_XO : 0), bitmap, tid, userBytes, data)));
     return pumpUntil(done.then((r) => {
       if (xo) this.deliver(this.ddp(dstMac, to, 3, this.atp(ATP_TREL, 0, tid, 0)));
@@ -117,20 +117,27 @@ class FakeMac {
     const data = Buffer.from(atp.subarray(8));
     this.atpIn.push({ control, tid, userBytes, at: performance.now() });
     if (control === ATP_TRESP) {
+      // The requester's rule (Inside AppleTalk 9-23): an expected packet
+      // clears its bit, EOM clears every higher bit, and the response is
+      // complete when no bit is left.
       const p = this.pending.get(tid);
-      if (!p) return;
+      if (!p || seq > 7 || !(p.wanted & (1 << seq))) return;
       p.packets[seq] = { userBytes, data };
-      if (atp[0] & ATP_EOM) p.eom = seq;
-      if (p.eom >= 0 && Array.from({ length: p.eom + 1 }, (_, i) => p.packets[i]).every(Boolean)) {
+      p.wanted &= ~(1 << seq);
+      if (atp[0] & ATP_EOM) p.wanted &= (1 << (seq + 1)) - 1;
+      if (p.wanted === 0) {
         this.pending.delete(tid);
-        p.resolve({ userBytes: p.packets[0].userBytes, data: Buffer.concat(p.packets.map((x) => x.data)) });
+        p.resolve({ userBytes: p.packets[0].userBytes, data: Buffer.concat(p.packets.filter(Boolean).map((x) => x.data)) });
       }
       return;
     }
     if (control !== ATP_TREQ) return;
     const fn = userBytes >>> 24;
     this.requests.push({ fn, sid: (userBytes >> 16) & 0xff, low: userBytes & 0xffff, tid, at: performance.now(), data });
-    const answer = (payload = []) => this.deliver(this.ddp(f.subarray(6, 12), from, 3, this.atp(ATP_TRESP | ATP_EOM, 0, tid, 0, payload)));
+    // One response packet. Like a classic Mac's ATP, EOM only when that is
+    // fewer packets than the request asked for (bits above packet 0).
+    const bitmap = atp[1];
+    const answer = (payload = []) => this.deliver(this.ddp(f.subarray(6, 12), from, 3, this.atp(ATP_TRESP | (bitmap > 1 ? ATP_EOM : 0), 0, tid, 0, payload)));
     if (fn === ASP.attention || fn === ASP.close) answer();
     else if (fn === ASP.writeContinue) { if (!this.holdWriteData) answer(this.writeData ?? []); }
     // Server tickles are never answered (ASP: any packet keeps a session).
@@ -141,7 +148,7 @@ class FakeMac {
 class MacSession {
   constructor(mac, sls) { this.mac = mac; this.sls = sls; this.seq = 0; }
   async open() {
-    const r = await this.mac.transact(this.sls, (ASP.open << 24) | (this.mac.socket << 16) | 0x0100, []);
+    const r = await this.mac.transact(this.sls, (ASP.open << 24) | (this.mac.socket << 16) | 0x0100, [], { bitmap: 0x01 });
     this.sss = r.userBytes >>> 24;
     this.sid = (r.userBytes >> 16) & 0xff;
     this.error = (r.userBytes << 16) >> 16;
@@ -155,7 +162,7 @@ class MacSession {
     return { code: r.userBytes | 0, data: r.data };
   }
   tickle() { this.mac.fire(this.to, (ASP.tickle << 24) | (this.sid << 16)); }
-  async close() { return this.mac.transact(this.to, (ASP.close << 24) | (this.sid << 16), []); }
+  async close() { return this.mac.transact(this.to, (ASP.close << 24) | (this.sid << 16), [], { xo: false, bitmap: 0x01 }); }
 }
 const expectOK = (r, label) => { if (r.code !== 0) throw new Error(`${label}: AFP result ${r.code}`); return r.data; };
 
@@ -457,7 +464,7 @@ try {
     const seq = session.seq & 0xffff;
     // Not pumped here: the caller pumps (one pump loop at a time).
     const tid = F.nextTid;
-    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], eom: -1, resolve }));
+    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], wanted: 0xff, resolve }));
     F.nextTid++;
     session.seq++;
     F.deliver(F.ddp(S.mac, session.to, 3, F.atp(ATP_TREQ | ATP_XO, 0xff, tid, ((ASP.command << 24) | (session.sid << 16) | seq) >>> 0, [0x04, 0, ...be16(ref)])));
@@ -551,7 +558,7 @@ try {
     const wcBefore = F.requests.filter((q) => q.fn === ASP.writeContinue).length;
     const tid = F.nextTid++;
     const seq = session.seq++ & 0xffff;
-    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], eom: -1, resolve }));
+    const reply = new Promise((resolve) => F.pending.set(tid, { packets: [], wanted: 0xff, resolve }));
     F.deliver(F.ddp(S.mac, session.to, 3, F.atp(ATP_TREQ | ATP_XO, 0xff, tid, ((ASP.write << 24) | (session.sid << 16) | seq) >>> 0,
       [0x21, 0, ...be16(ref), ...be32(0), ...be32(16)])));
     await until(() => F.requests.filter((q) => q.fn === ASP.writeContinue).length > wcBefore, "WriteContinue");
