@@ -40,7 +40,9 @@ public enum EmbedOp: UInt16, Sendable {
     /// (bit 0 guests allowed), u16 user count × (str name, u8 n + n password
     /// bytes, n ≤ 8), u16 count × per-volume access (u16 volume ID, u8 flags
     /// bit 0 guests denied, bit 1 read-only for guests, u8 n + n volume
-    /// password bytes, n ≤ 8, 0 = none). Out: u16 network, u8 node.
+    /// password bytes, n ≤ 8, 0 = none), then optionally u32 tickle
+    /// interval ms and u32 session timeout ms (floors 1000 and twice the
+    /// interval; default 30 000 / 120 000). Out: u16 network, u8 node.
     case serverStart = 0x0010
     /// Stop the AFP server. In (optional): u32 grace seconds, str message.
     /// With a grace period every session is told the server shuts down in

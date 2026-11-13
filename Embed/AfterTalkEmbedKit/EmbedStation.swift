@@ -378,6 +378,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         var allowGuest = true
         var users: [AFPServerUser] = []
         var access: [UInt16: AFPVolumeAccess] = [:]
+        var timing = options.serverTiming
         if input.remaining > 0 {
             let options = try input.u16()
             allowGuest = options & 0x0001 != 0
@@ -401,6 +402,15 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                     )
                 }
             }
+            // Optional: u32 tickle interval ms, u32 session timeout ms
+            // (each at least 1000; the timeout at least twice the interval).
+            if input.remaining >= 8 {
+                let tickle = max(1000, try input.u32()), timeout = try input.u32()
+                timing = ASPServerTiming(
+                    tickleInterval: .milliseconds(Int64(tickle)),
+                    maintenanceTimeout: .milliseconds(Int64(max(timeout, 2 * tickle)))
+                )
+            }
         }
         try lock.withLock {
             guard case .stopped = server, !closed else {
@@ -421,7 +431,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             var config = AFPServerConfig(
                 serverName: name, interface: "embed", localNode: address.node, network: address.network,
                 supportedUAMs: AFPServerUAM.allNames, allowGuest: allowGuest, users: users,
-                sessionTiming: options.serverTiming
+                sessionTiming: timing
             )
             config.volumeAccess = access
             let core: AFPServerCore

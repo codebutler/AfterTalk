@@ -108,6 +108,17 @@ func at_open(_ macPtr: UnsafeRawPointer, _ logLevel: Int32) -> Int32 {
     return 0
 }
 
+/// Close the station: its sessions' CloseSess (both ways) go out on the
+/// following `at_poll`s, then its node and port close. Requests fail with
+/// `badState` until `at_open`. Returns 0.
+@_expose(wasm, "at_close")
+@_cdecl("at_close")
+func at_close() -> Int32 {
+    station?.close()
+    station = nil
+    return 0
+}
+
 /// Hand the station one Ethernet frame from the LAN.
 @_expose(wasm, "at_receive_frame")
 @_cdecl("at_receive_frame")

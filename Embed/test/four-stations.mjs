@@ -244,11 +244,13 @@ try {
     A.holdVolume = false;
     assert.deepEqual(Buffer.from(ok(await pumpUntil(read, "read after forgery"), "in-flight read").rest()), Buffer.from(big));
     const forC = fakeMac.seen.filter((f) => f[22 + 8] === servers.gamma.node);
-    const direct = forC.filter((f) => f[22 + 12] === 0x02);
-    assert.equal(forC.length - direct.length, 0, `${forC.length - direct.length} non-NBP datagrams for C reached D's MAC`);
+    // Replies to D's own frames go to D's MAC (the frame they answer): the
+    // LkUp-Replies and the GetStatus reply (tid 0x2222). Nothing else.
+    const direct = forC.filter((f) => f[22 + 12] === 0x02 || (f[22 + 12] === 0x03 && f[37] === 0x22 && f[38] === 0x22));
+    assert.equal(forC.length - direct.length, 0, `${forC.length - direct.length} other datagrams for C reached D's MAC`);
     const more = ok(await req(C, OP.clientRead, H(h.alpha).str("Read Me").done(), "read after"), "read after");
     assert.equal(text.decode(more.rest()), "alpha\r");
-    return `C's in-flight read and a later read completed; at D's MAC only ${direct.length} LkUp-Replies to D's own forged lookup (direct replies)`;
+    return `C's in-flight read and a later read completed; at D's MAC only ${direct.length} replies to D's own forged lookup and GetStatus (direct replies)`;
   });
 
   await step("D restarts with a new MAC on the same node: Alpha's replies reach the new MAC", async () => {
