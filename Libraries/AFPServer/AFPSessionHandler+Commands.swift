@@ -177,8 +177,15 @@ extension AFPSessionHandler {
 
     func r(_ code: AFPServerResultCode) -> AFPServerResponse { .error(code.rawValue) }
 
+    /// The client's result for a failed call: a volume's AFP result code
+    /// as it is, but never a number that is not one (an embedder's status,
+    /// success, a positive value): that becomes MiscErr, which every AFP
+    /// call may return (Inside AppleTalk 13-46).
     func failure(_ error: any Error, default code: AFPServerResultCode = .miscErr) -> AFPServerResponse {
-        if let volumeError = error as? AFPVolumeError { return .error(volumeError.resultCode) }
+        if let volumeError = error as? AFPVolumeError {
+            guard let valid = AFPServerResultCode(rawValue: volumeError.resultCode), valid != .noError else { return r(.miscErr) }
+            return r(valid)
+        }
         return r(code)
     }
 
@@ -752,7 +759,7 @@ extension AFPSessionHandler {
             let parent = try await lookUp(destination, destinationDir, destinationPath)
             guard parent.isDirectory else { return r(.objectTypeErr) }
             let needed = UInt64(max(0, file.dataForkLength)) + UInt64(max(0, file.resourceForkLength))
-            guard await destination.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
+            guard try await destination.getVolumeInfo().freeBytes >= needed else { return r(.diskFull) }
             let name = newName ?? file.name
             try await destination.createFile(directoryID: parent.nodeID, name: name)
             for resource in [false, true] {
@@ -800,8 +807,11 @@ extension AFPSessionHandler {
         } catch {
             failure = error
         }
-        try? await input.close()
-        try? await output.close()
+        // A close the volume refused fails the copy (the data may not have
+        // reached storage), after both closes were tried.
+        for fork in [input, output] {
+            do { try await fork.close() } catch { failure = failure ?? error }
+        }
         if let failure { throw failure }
     }
 

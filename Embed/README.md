@@ -443,7 +443,10 @@ the host declines (or a volume without bit 1) are served from a bounded
 in-memory database the module keeps per volume while the server runs, so
 a Finder's FPOpenDT always succeeds and it never falls back to creating a
 "Desktop" file on the volume; dt status -5012 means "none" (FPGetIcon,
-FPGetAPPL and FPGetComment then answer ItemNotFound, as the spec says).
+FPGetAPPL and FPGetComment then answer ItemNotFound, as the spec says;
+dtRemoveAppl and dtSetComment without a comment then answer ItemNotFound).
+-5012 from a call that stores something (dtAddIcon, dtAddAppl, dtSetComment
+with a comment) is a failure like any other.
 The Desktop calls name objects by node ID (comments) or by directory ID +
 name (applications), as the module resolved them.
 
@@ -475,7 +478,23 @@ attributes, u32 created, u32 modified (AFP time: seconds from 2000-01-01
 UTC), 32 bytes Finder info, u64 data fork length, u64 resource fork length,
 u16 offspring count, str name. Node 2 is the volume root; its parent is 1.
 A path field is one name element (see Names) relative to the directory ID.
-Reply with an AFP result code (e.g. `-5018`) as the status to fail a call.
+
+**Statuses.** Reply with an AFP result code (e.g. `-5018`) as the status to
+fail a call; the client gets that code. Every status is honoured, for every
+call: a status that is no AFP result code (an embed status such as `-4`, or
+a positive number) reaches the client as MiscErr (-5014, which any AFP call
+may return for an error with no AFP equivalent), and `-2` as CallNotSupported
+(-5024). Nothing is ever defaulted: a successful reply too short for its
+fields is MiscErr, as is a `forkRead` reply longer than the length asked for,
+a `forkWrite` end offset outside the write, or a negative `forkGetLength`.
+In particular a refused or short `volumeInfo` makes FPOpenVol fail (with
+AccessDenied when that is the status, the one volume error its spec lists;
+MiscErr otherwise; the volume is not opened) and FPGetVolParms fail with
+MiscErr: the Mac is never shown a volume of zero bytes. (The block size, the
+last field, may be left off: 4096.) A refused `forkClose` is the client's
+FPCloseFork error (the fork reference is gone either way), and a refused
+`forkGetLength` fails the FPOpenFork, FPRead, FPWrite or FPGetForkParms that
+needed it (a fork FPOpenFork opened is closed again).
 
 `volumeSetInfo` carries FPSetFileParms, FPSetDirParms and FPSetFileDirParms
 (a Finder copying a file in sets its type, creator and flags this way). Its

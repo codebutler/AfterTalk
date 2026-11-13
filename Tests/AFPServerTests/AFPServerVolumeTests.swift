@@ -171,7 +171,7 @@ struct LocalFilesystemVolumeTests {
             rootPath: tempDir
         )
 
-        let info = await volume.getVolumeInfo()
+        let info = try await volume.getVolumeInfo()
 
         // Should have some reasonable values
         #expect(info.totalBytes > 0)
@@ -374,7 +374,7 @@ struct LocalFilesystemVolumeTests {
         #expect(readData == testData)
 
         // Check length
-        let length = await fork.getLength()
+        let length = try await fork.getLength()
         #expect(length == Int64(testData.count))
 
         try await fork.close()

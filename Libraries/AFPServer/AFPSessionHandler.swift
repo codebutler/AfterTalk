@@ -326,11 +326,11 @@ public actor AFPSessionHandler {
                 }
             }
 
-            // Track as open
-            openVolumes[volume.volumeID] = volume
-
-            // Build response with requested parameters
-            return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap)
+            // Build the reply first: a volume whose parameters cannot be
+            // read is not opened.
+            let response = await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [.accessDenied])
+            if response.errorCode == 0 { openVolumes[volume.volumeID] = volume }
+            return response
         } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
@@ -365,10 +365,17 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap)
+        return await buildVolumeParamsResponse(volume: volume, bitmap: bitmap, allowed: [])
     }
 
-    private func buildVolumeParamsResponse(volume: AFPServerVolume, bitmap: UInt16) async -> AFPServerResponse {
+    /// FPOpenVol's and FPGetVolParms's reply. When the volume cannot report
+    /// its parameters the call fails, never with sizes of zero: with the
+    /// volume's result code when the call's spec lists it (`allowed`;
+    /// FPOpenVol: AccessDenied, Inside AppleTalk 13-121), otherwise MiscErr
+    /// (13-46: any call may return it for an error with no AFP equivalent;
+    /// FPGetVolParms lists only ParamErr and BitmapErr, both about the
+    /// request).
+    private func buildVolumeParamsResponse(volume: AFPServerVolume, bitmap: UInt16, allowed: Set<AFPServerResultCode>) async -> AFPServerResponse {
         var response = Data()
 
         // Return the bitmap
@@ -376,7 +383,16 @@ public actor AFPSessionHandler {
         logger.debug("OpenVol/GetVolParms: bitmap=0x\(bitmap.hex(4))")
 
         // Get volume info
-        let info = await volume.getVolumeInfo()
+        let info: VolumeInfo
+        do {
+            info = try await volume.getVolumeInfo()
+        } catch {
+            logger.error("OpenVol/GetVolParms: volume info failed: \(error)")
+            if let code = (error as? AFPVolumeError).flatMap({ AFPServerResultCode(rawValue: $0.resultCode) }), allowed.contains(code) {
+                return r(code)
+            }
+            return r(.miscErr)
+        }
 
         // Return parameters in bitmap order
         let access = config.access(for: volume.volumeID)
@@ -611,6 +627,7 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.volLocked.rawValue)
         }
 
+        var openedRef: UInt16?
         do {
             let (directoryID, path) = try await resolve(volume, requestDirectoryID, pathname)
             guard !path.isEmpty else { return .error(AFPServerResultCode.objectTypeErr.rawValue) }
@@ -622,6 +639,7 @@ public actor AFPSessionHandler {
             )
 
             let forkRef = allocateForkRef()
+            openedRef = forkRef
             openForks[forkRef] = OpenFork(
                 volume: volume, handle: handle, isResourceFork: isResourceFork, canWrite: wantsWrite,
                 directoryID: directoryID, path: path
@@ -673,7 +691,7 @@ public actor AFPSessionHandler {
             }
 
             // Fork length - use the actual fork length from the handle
-            let forkLength = await handle.getLength()
+            let forkLength = try await handle.getLength()
             if bitmap & 0x0200 != 0 {  // Data fork length
                 if !isResourceFork {
                     let len = UInt32(clamping: forkLength)
@@ -720,10 +738,12 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("OpenFork failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
+            // A fork opened before the failure is closed again: the client
+            // never learnt its reference.
+            if let ref = openedRef, let fork = openForks.removeValue(forKey: ref) {
+                try? await fork.handle.close()
             }
-            return .error(AFPServerResultCode.objectNotFound.rawValue)
+            return failure(error, default: .objectNotFound)
         }
     }
 
@@ -740,8 +760,15 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        try? await fork.handle.close()
-        return .success()
+        // The reference is gone either way; a close the volume refused is
+        // the client's error to see (data may not have reached storage).
+        do {
+            try await fork.handle.close()
+            return .success()
+        } catch {
+            logger.error("CloseFork failed: \(error)")
+            return failure(error)
+        }
     }
 
     private func handleGetForkParms(_ payload: Data) async -> AFPServerResponse {
@@ -768,8 +795,14 @@ public actor AFPSessionHandler {
             return .error(AFPServerResultCode.bitmapErr.rawValue)
         }
         guard bitmap & ~Self.fileBitmapBits == 0 else { return .error(AFPServerResultCode.bitmapErr.rawValue) }
-        var item = (try? await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)) ?? ServerFileInfo()
-        let forkLength = await fork.handle.getLength()
+        let item0: ServerFileInfo, forkLength: Int64
+        do {
+            item0 = try await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)
+            forkLength = try await fork.handle.getLength()
+        } catch {
+            return failure(error)
+        }
+        var item = item0
         if fork.isResourceFork { item.resourceForkLength = forkLength } else { item.dataForkLength = forkLength }
         var response = Data(bitmap.bigEndianBytes)
         response.append(fileParameters(item: item, bitmap: bitmap))
@@ -817,12 +850,9 @@ public actor AFPSessionHandler {
             try await fork.handle.setLength(forkLength)
             logger.debug("SetForkParms: successfully set fork length to \(forkLength)")
             return .success()
-        } catch let error as AFPVolumeError {
-            logger.error("SetForkParms failed: \(error)")
-            return .error(error.resultCode)
         } catch {
             logger.error("SetForkParms failed: \(error)")
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 
@@ -858,7 +888,7 @@ public actor AFPSessionHandler {
             }
 
             // Check if we hit EOF during this read (read less than requested)
-            let forkLength = await fork.handle.getLength()
+            let forkLength = try await fork.handle.getLength()
             let newOffset = offset + Int64(data.count)
             if data.count < Int(actualCount) && newOffset >= forkLength {
                 logger.debug("Read hit EOF: returned \(data.count) bytes, fork length=\(forkLength)")
@@ -869,7 +899,7 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("Read failed: \(error)")
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 
@@ -905,7 +935,7 @@ public actor AFPSessionHandler {
 
         do {
             let actualOffset = (flag & 0x80) != 0
-                ? await fork.handle.getLength()  // End-relative
+                ? try await fork.handle.getLength()  // End-relative
                 : offset
 
             let written = try await fork.handle.write(offset: actualOffset, data: data)
@@ -918,10 +948,7 @@ public actor AFPSessionHandler {
 
         } catch {
             logger.error("Write failed: \(error)")
-            if let afpError = error as? AFPVolumeError {
-                return .error(afpError.resultCode)
-            }
-            return .error(AFPServerResultCode.miscErr.rawValue)
+            return failure(error)
         }
     }
 

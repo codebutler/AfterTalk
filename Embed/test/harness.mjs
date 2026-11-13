@@ -74,7 +74,7 @@ export const STATUS = { malformed: -1, unknownOp: -2, badState: -3, failed: -4, 
 export const AFP = {
   accessDenied: -5000, authContinue: -5001, badUAM: -5002, cantMove: -5005, dirNotEmpty: -5007, itemNotFound: -5012,
   objectExists: -5017, objectNotFound: -5018, paramErr: -5019, userNotAuth: -5023, callNotSupported: -5024,
-  iconTypeErr: -5030, volLocked: -5031,
+  iconTypeErr: -5030, volLocked: -5031, miscErr: -5014, serverGoingDown: -5027, eofErr: -5009,
 };
 // Client ops by volume reference and directory ID, and the attention event.
 Object.assign(OP, {

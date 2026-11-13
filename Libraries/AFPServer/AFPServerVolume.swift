@@ -71,7 +71,9 @@ public struct ServerFileInfo: Sendable {
 public protocol ForkHandle: Sendable {
     func read(offset: Int64, length: Int32) async throws -> Data
     func write(offset: Int64, data: Data) async throws -> Int64
-    func getLength() async -> Int64
+    /// The fork's length; throws when the backend cannot say (never 0 for
+    /// "unknown").
+    func getLength() async throws -> Int64
     func setLength(_ length: Int64) async throws
     func close() async throws
 }
@@ -124,7 +126,9 @@ public protocol AFPServerVolume: Sendable {
     var volumeID: UInt16 { get }
     var isReadOnly: Bool { get }
 
-    func getVolumeInfo() async -> VolumeInfo
+    /// Throws when the backend cannot say (the client then gets an AFP
+    /// error, never a volume of zero bytes).
+    func getVolumeInfo() async throws -> VolumeInfo
     func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo]
     func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo
     func createFile(directoryID: UInt32, name: String) async throws
@@ -185,7 +189,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         nodeIDToPath[2] = ""
     }
 
-    public func getVolumeInfo() async -> VolumeInfo {
+    public func getVolumeInfo() async throws -> VolumeInfo {
         var info = VolumeInfo()
 
         do {
@@ -209,13 +213,14 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         } catch {
             logger.error("Failed to get volume info: \(error)")
+            throw AFPVolumeError(.miscErr, "volume info: \(error)")
         }
 
         return info
     }
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
-        let dirPath = resolvePath(directoryID: directoryID, path: path)
+        let dirPath = try resolvePath(directoryID: directoryID, path: path)
         let fullPath = try contained(dirPath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
@@ -636,10 +641,8 @@ actor LocalForkHandle: ForkHandle {
         return offset + Int64(data.count)
     }
 
-    func getLength() async -> Int64 {
-        guard let handle = try? getHandle(forWriting: false) else {
-            return 0
-        }
+    func getLength() async throws -> Int64 {
+        let handle = try getHandle(forWriting: false)
         let current = handle.offsetInFile
         handle.seekToEndOfFile()
         let length = Int64(handle.offsetInFile)

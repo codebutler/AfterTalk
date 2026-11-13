@@ -37,7 +37,7 @@ struct CountingFork: ForkHandle {
         return try await inner.read(offset: offset, length: length)
     }
     func write(offset: Int64, data: Data) async throws -> Int64 { try await inner.write(offset: offset, data: data) }
-    func getLength() async -> Int64 { await inner.getLength() }
+    func getLength() async throws -> Int64 { try await inner.getLength() }
     func setLength(_ length: Int64) async throws { try await inner.setLength(length) }
     func close() async throws {
         try await Task.sleep(for: .milliseconds(20))  // a host that takes a while to answer
