@@ -19,6 +19,12 @@ public actor AppleTalkTransport: AFPTransport {
     private let timing: ASPSessionTiming
     private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
     private var lost = false
+    private var pinned: (verifier: any AppleTalkLinkVerifying, address: AppleTalkAddress)?
+
+    private func unpin() async {
+        if let pinned { await pinned.verifier.unpinBinding(pinned.address) }
+        pinned = nil
+    }
 
     public init(
         interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1,
@@ -66,6 +72,7 @@ public actor AppleTalkTransport: AFPTransport {
         }
         await aspClient?.abandon()
         await dispatcher?.stop()
+        await unpin()
         await io?.close()
         io = nil
         dispatcher = nil
@@ -82,6 +89,7 @@ public actor AppleTalkTransport: AFPTransport {
         }
         await aspClient?.abandon()
         await dispatcher?.stop()
+        await unpin()
         await io?.close()
         io = nil
         dispatcher = nil
@@ -118,7 +126,13 @@ public actor AppleTalkTransport: AFPTransport {
         // packet of the session) is accepted only from the hardware address
         // our requests go to, resolved through the table / AARP now.
         if let verifier = io as? AppleTalkLinkVerifying {
-            await dispatcher.bindServerLink(await verifier.linkTarget(for: serverSLS))
+            let target = await verifier.linkTarget(for: serverSLS)
+            await dispatcher.bindServerLink(target)
+            // Pinned while this session lives, so table pressure cannot
+            // remove the server's binding.
+            if case .hardware(let mac) = target, await verifier.pinBinding(serverSLS, mac: mac) {
+                pinned = (verifier, serverSLS)
+            }
         }
 
         // Register background handlers for AEP, Tickle, and CloseSession
@@ -152,6 +166,7 @@ public actor AppleTalkTransport: AFPTransport {
         if let dispatcher {
             await dispatcher.stop()
         }
+        await unpin()
         if let io {
             await io.close()
         }

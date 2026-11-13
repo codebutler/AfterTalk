@@ -387,11 +387,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let distinct = endCollecting(key).reduce(into: [MacAddress]()) { if !$0.contains($1) { $0.append($1) } }
         if distinct.count > 1 {
             aarpCache.markSuspect(key)
-        } else if let only = distinct.first, aarpCache.mac(for: key) == only {
-            // Uncontested: trusted, unless another MAC is still trusted for
-            // the address (`confirmAnswered` never replaces a live one).
-            aarpCache.confirmAnswered(key, mac: only)
         }
+        // A resolution never creates trust: only a binding verification
+        // (something that needs it) does.
     }
 
     /// How long a trusted MAC outlives the last time its owner was heard
@@ -409,8 +407,17 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     }
 
     /// Tests: the mapping and trusted table sizes, and trust refusals.
-    func tableCounts() -> (entries: Int, trusted: Int, refusals: Int) {
-        (aarpCache.count, aarpCache.trustedCount, aarpCache.trustRefusals)
+    func tableCounts() -> (entries: Int, trusted: Int, pinned: Int) {
+        (aarpCache.count, aarpCache.trustedCount, aarpCache.pinnedCount)
+    }
+
+    /// A session bound to `address` at `mac` was accepted / ended.
+    public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) -> Bool {
+        aarpCache.pin(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
+    }
+
+    public func unpinBinding(_ address: AppleTalkAddress) {
+        aarpCache.unpin(AppleTalkAddress(network: address.network, node: address.node, socket: 0))
     }
 
     /// Tests: make a trust lifetime shorter than the floor.

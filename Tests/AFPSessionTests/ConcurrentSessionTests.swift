@@ -544,7 +544,7 @@ struct ConcurrentSessionTests {
         await alpha.stop()
     }
 
-    @Test("Trust needs a full window with one answer: a forger answering an ordinary resolution too leaves the entry untrusted")
+    @Test("Resolutions never create trust; a forger answering one too gets nothing and its OpenSess is refused")
     func trustNeedsAFullUncontestedWindow() async throws {
         let lan = ClosureSwitch()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
@@ -555,12 +555,11 @@ struct ConcurrentSessionTests {
         let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
         let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
         let service = alpha.node.service
-        // Only C answers: trusted once the window has closed, not before.
+        // A resolution (sending) never creates trust, even uncontested.
         await service.invalidateMapping(for: c)
         #expect(await service.linkTarget(for: c) == .hardware(macC))
-        #expect(await !service.isTrustedBinding(c, expected: macC))
         try await Task.sleep(for: .milliseconds(450))
-        #expect(await service.isTrustedBinding(c, expected: macC))
+        #expect(await !service.isTrustedBinding(c, expected: macC))
 
         // A second node, E, resolved while D answers for it too.
         let eNode = lan.node(5)
@@ -673,18 +672,61 @@ struct ConcurrentSessionTests {
         await alpha.stop()
     }
 
-    @Test("A full trusted table refuses a new binding and keeps the existing ones")
-    func fullTrustedTableRefusesNewBindings() {
+    @Test("Binding tiers: pinned bindings survive any flood, unbound ones are LRU with a per-MAC cap, a new one is never refused")
+    func bindingTiers() {
         let cache = AARPCache()
-        for i in 0..<AARPCache.trustedCapacity {
-            #expect(cache.confirmAnswered(AppleTalkAddress(network: UInt16(i / 200), node: UInt8(1 + i % 200), socket: 0),
-                                          mac: MacAddress(bytes: [2, 0, 0, 0, UInt8(i >> 8), UInt8(i & 0xFF)])))
+        let pinnedAddress = AppleTalkAddress(network: 0x6000, node: 1, socket: 0)
+        let macA = MacAddress(bytes: [2, 0xA, 0, 0, 0, 1])
+        #expect(cache.pin(pinnedAddress, mac: macA))
+        // A flood of consistent answers from 2000 forged MAC/address pairs.
+        for i in 0..<2000 {
+            cache.confirmAnswered(AppleTalkAddress(network: UInt16(i / 200), node: UInt8(1 + i % 200), socket: 0),
+                                  mac: MacAddress(bytes: [2, 0x77, 0, 0, UInt8(i >> 8), UInt8(i & 0xFF)]))
         }
-        let extra = AppleTalkAddress(network: 0x7000, node: 9, socket: 0)
-        #expect(!cache.confirmAnswered(extra, mac: MacAddress(bytes: [2, 9, 9, 9, 9, 9])))
-        #expect(cache.trustRefusals == 1)
-        #expect(cache.trustedMac(for: AppleTalkAddress(network: 0, node: 1, socket: 0)) == MacAddress(bytes: [2, 0, 0, 0, 0, 0]))
-        #expect(cache.trustedMac(for: extra) == nil)
+        #expect(cache.trustedCount == AARPCache.trustedCapacity)
+        #expect(cache.trustedMac(for: pinnedAddress) == macA)
+        #expect(!cache.confirmAnswered(pinnedAddress, mac: MacAddress(bytes: [2, 0xD, 0, 0, 0, 1])))
+        // A genuine newcomer is still verified (never refused).
+        let genuine = AppleTalkAddress(network: 0x6000, node: 2, socket: 0)
+        #expect(cache.confirmAnswered(genuine, mac: MacAddress(bytes: [2, 0xB, 0, 0, 0, 2])))
+        #expect(cache.trustedMac(for: genuine) != nil)
+        // One MAC holds at most `trustedPerMac` unbound bindings.
+        let forger = MacAddress(bytes: [2, 0xF, 0, 0, 0, 1])
+        for node in UInt8(1)...10 { cache.confirmAnswered(AppleTalkAddress(network: 0x6100, node: node, socket: 0), mac: forger) }
+        let held = (UInt8(1)...10).filter { cache.trustedMac(for: AppleTalkAddress(network: 0x6100, node: $0, socket: 0)) == forger }
+        #expect(held == [7, 8, 9, 10])
+        // LRU: the least recently heard goes first; a renewed one stays.
+        let lru = AARPCache()
+        let start = ContinuousClock.now
+        for i in 0..<AARPCache.trustedCapacity {
+            lru.confirmAnswered(AppleTalkAddress(network: 1, node: UInt8(i % 250), socket: UInt8(i / 250)),
+                                mac: MacAddress(bytes: [2, 0, 0, 0, UInt8(i >> 8), UInt8(i & 0xFF)]), now: start + .milliseconds(i))
+        }
+        let first = AppleTalkAddress(network: 1, node: 0, socket: 0), second = AppleTalkAddress(network: 1, node: 1, socket: 0)
+        lru.trustedOwnerHeard(first, mac: MacAddress(bytes: [2, 0, 0, 0, 0, 0]), now: start + .seconds(1))
+        lru.confirmAnswered(AppleTalkAddress(network: 2, node: 1, socket: 0), mac: MacAddress(bytes: [2, 1, 1, 1, 1, 1]), now: start + .seconds(2))
+        #expect(lru.trustedMac(for: first, now: start + .seconds(2)) != nil)
+        #expect(lru.trustedMac(for: second, now: start + .seconds(2)) == nil)
+        // Unpinned when the session ends: an unbound binding until age-out.
+        cache.unpin(pinnedAddress)
+        #expect(cache.pinnedCount == 0)
+        #expect(cache.trustedMac(for: pinnedAddress) == macA)
+    }
+
+    @Test("A session's binding is pinned while it lives and unpinned when it ends")
+    func sessionPinsItsBinding() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        #expect(await alpha.node.service.tableCounts().pinned == 1)
+        #expect(await cNode.service.tableCounts().pinned == 1)  // the client pins its server
+        await client.close()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await alpha.node.service.tableCounts().pinned == 0)
+        #expect(await cNode.service.tableCounts().pinned == 0)
+        await alpha.stop()
     }
 
     @Test("A clean session close does not free the binding early")

@@ -93,6 +93,10 @@ public protocol AppleTalkLinkVerifying: Sendable {
     func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
     /// Whether an entry trusted as an answer already binds them (no request).
     func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    /// A session bound to `address` at `mac` was accepted (false: another
+    /// MAC is bound) / ended.
+    func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) async -> Bool
+    func unpinBinding(_ address: AppleTalkAddress) async
     func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget
 }
 
@@ -656,6 +660,15 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
         guard let node else { return false }
         return await node.service.verifyBinding(address, expected: expected)
+    }
+
+    public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.pinBinding(address, mac: mac)
+    }
+
+    public func unpinBinding(_ address: AppleTalkAddress) async {
+        await node?.service.unpinBinding(address)
     }
 
     public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {

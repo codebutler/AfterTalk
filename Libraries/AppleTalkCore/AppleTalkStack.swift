@@ -41,27 +41,29 @@ final class AARPCache {
 
     private var entries: [AppleTalkAddress: Entry] = [:]
 
-    /// Trusted bindings, kept apart from `entries` so pressure on the
-    /// mapping table (anyone can make it learn) never evicts one. A binding
-    /// is set only when a request of ours ran its full collection window
-    /// and every Response in it named that one MAC (never by a gleaned
-    /// packet, someone else's broadcast or a first answer); it is kept
-    /// when the mapping turns suspect, moves or is evicted, is never
-    /// replaced while live, and leaves only by ageing out (`trustLifetime`
-    /// since its owner was last heard: a verified answer from that MAC, or
-    /// traffic on a session bound to it).
+    // Three tiers, each evicting only its own kind:
+    // - Untrusted mappings (`entries`: gleaned, unsolicited, first answers
+    //   used for sending): capped at `capacity`; the least recently
+    //   confirmed is dropped.
+    // - Pinned bindings (`pinned`): the hardware address behind a LIVE
+    //   session (a server session's workstation, a client session's
+    //   server). Created when the session is accepted, removed when it ends
+    //   (the binding then stays as an unbound trusted one until it ages
+    //   out). Never evicted; bounded by the session limits.
+    // - Unbound trusted bindings (`trusted`): verified (a full window, one
+    //   consistent answer) but backing no live session. At most
+    //   `trustedCapacity`, least recently heard evicted first, and at most
+    //   `trustedPerMac` per hardware address (a station owns one address),
+    //   so one station cannot fill the table. A new one is never refused.
+    // A live pinned or unbound binding is never replaced by another MAC.
     struct Trust {
         var mac: MacAddress
         var heard: ContinuousClock.Instant
     }
     private var trusted: [AppleTalkAddress: Trust] = [:]
-    /// Trusted bindings held at once: room for every server session (ASP
-    /// session IDs are one byte), 32 client sessions and headroom. When it
-    /// is full of live bindings a new one is refused, never an old one
-    /// dropped.
+    private var pinned: [AppleTalkAddress: (mac: MacAddress, sessions: Int)] = [:]
     static let trustedCapacity = 512
-    /// New trusted bindings refused because the trusted table was full.
-    private(set) var trustRefusals = 0
+    static let trustedPerMac = 4
 
     var count: Int { entries.count }
 
@@ -87,25 +89,50 @@ final class AARPCache {
         entries[address] = Entry(mac: mac, confirmed: now)
     }
 
-    /// Set `address` → `mac` as trusted (a full window, one answer).
-    /// False when another MAC is still trusted for it, or the trusted table
-    /// is full of live bindings.
+    /// Set `address` → `mac` as trusted (a full window, one answer). False
+    /// only when another MAC is still trusted or pinned for it.
     @discardableResult
     func confirmAnswered(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) -> Bool {
-        if let live = trustedMac(for: address, now: now), live != mac { return false }  // never over a live one
-        if trusted[address] == nil, trusted.count >= Self.trustedCapacity {
+        if let live = trustedMac(for: address, now: now), live != mac { return false }
+        confirm(address, mac: mac, now: now)
+        if pinned[address] != nil { return true }
+        if trusted[address] == nil {
             trusted = trusted.filter { now - $0.value.heard < trustLifetime }
-            guard trusted.count < Self.trustedCapacity else {
-                trustRefusals += 1
-                return false
+            let sameMac = trusted.filter { $0.value.mac == mac }
+            if sameMac.count >= Self.trustedPerMac, let oldest = sameMac.min(by: { $0.value.heard < $1.value.heard })?.key {
+                trusted[oldest] = nil
+            }
+            if trusted.count >= Self.trustedCapacity, let oldest = trusted.min(by: { $0.value.heard < $1.value.heard })?.key {
+                trusted[oldest] = nil
             }
         }
-        confirm(address, mac: mac, now: now)
         trusted[address] = Trust(mac: mac, heard: now)
         return true
     }
 
+    /// A session bound to `address` at `mac` was accepted. False if another
+    /// MAC is trusted or pinned for the address.
+    func pin(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        if let live = trustedMac(for: address, now: now), live != mac { return false }
+        pinned[address] = (mac, (pinned[address]?.sessions ?? 0) + 1)
+        trusted[address] = nil
+        return true
+    }
+
+    /// A session bound to `address` ended: when it was the last, the
+    /// binding becomes an unbound trusted one (heard now) until it ages out.
+    func unpin(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {
+        guard let pin = pinned[address] else { return }
+        if pin.sessions > 1 {
+            pinned[address] = (pin.mac, pin.sessions - 1)
+            return
+        }
+        pinned[address] = nil
+        _ = confirmAnswered(address, mac: pin.mac, now: now)
+    }
+
     var trustedCount: Int { trusted.count }
+    var pinnedCount: Int { pinned.count }
 
     /// How long a trusted MAC stays trusted after its owner was last heard.
     var trustLifetime: Duration = AARPCache.defaultTrustLifetime
@@ -114,6 +141,7 @@ final class AARPCache {
 
     /// The trusted MAC for `address`, if it has not aged out.
     func trustedMac(for address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> MacAddress? {
+        if let pin = pinned[address] { return pin.mac }
         guard let trust = trusted[address], now - trust.heard < trustLifetime else { return nil }
         return trust.mac
     }

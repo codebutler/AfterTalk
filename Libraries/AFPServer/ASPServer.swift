@@ -304,8 +304,7 @@ public actor ASPServer: AFPServerTransport {
     public func closeAllSessions(reason: AFPServerSessionEndReason = .serverStopped) async {
         acceptingSessions = false
         let open = sessions.sorted { $0.key < $1.key }
-        sessions.removeAll()
-        lastHeard.removeAll()
+        for (sessionID, _) in open { await forget(sessionID) }
         for (sessionID, session) in open {
             await sendCloseSession(sessionID: sessionID, to: session)
             await session.markClosed(reason)
@@ -372,8 +371,7 @@ public actor ASPServer: AFPServerTransport {
             let heard = lastHeard[sessionID] ?? now
             if now - heard > timing.maintenanceTimeout {
                 logger.info("Session \(sessionID): nothing heard for \(now - heard), closing")
-                sessions.removeValue(forKey: sessionID)
-                lastHeard.removeValue(forKey: sessionID)
+                await forget(sessionID)
                 await session.markClosed(.timedOut)
                 continue
             }
@@ -396,6 +394,19 @@ public actor ASPServer: AFPServerTransport {
         }
     }
     private var lastTrustRenewal: [UInt8: ContinuousClock.Instant] = [:]
+
+    /// Drop a session's state and unpin its binding.
+    @discardableResult
+    private func forget(_ sessionID: UInt8) async -> ASPServerSessionImpl? {
+        lastHeard.removeValue(forKey: sessionID)
+        lastTrustRenewal.removeValue(forKey: sessionID)
+        guard let session = sessions.removeValue(forKey: sessionID) else { return nil }
+        if session.link != nil, let verifier = io as? AppleTalkLinkVerifying {
+            let workstation = session.workstationSocket
+            await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))
+        }
+        return session
+    }
 
     private func heardFrom(_ datagram: AppleTalkDatagram) {
         for (id, session) in sessions where session.isOnSession(datagram) {
@@ -670,6 +681,16 @@ public actor ASPServer: AFPServerTransport {
             socket: wssSocket
         )
 
+        // The session's binding is pinned while it lives (never evicted).
+        if let link = datagram.linkSource, let verifier = io as? AppleTalkLinkVerifying {
+            let workstation = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0)
+            guard await verifier.pinBinding(workstation, mac: link) else {
+                refusedOpenSessions += 1
+                await sendOpenSessionError(transactionID: header.transactionID, to: datagram, errorCode: -1071)
+                return
+            }
+        }
+
         // Create session
         let session = ASPServerSessionImpl(
             sessionID: sessionID,
@@ -708,8 +729,7 @@ public actor ASPServer: AFPServerTransport {
             sessionContinuation.yield(session)
         } catch {
             logger.error("Failed to send OpenSession response: \(error)")
-            sessions.removeValue(forKey: sessionID)
-            lastHeard.removeValue(forKey: sessionID)
+            await forget(sessionID)
             openSessionCache.removeValue(forKey: cacheKey)
         }
     }
@@ -870,8 +890,7 @@ public actor ASPServer: AFPServerTransport {
         try? await reply(to: datagram, packets: [response])
 
         // Remove session
-        lastHeard.removeValue(forKey: sessionID)
-        if let session = sessions.removeValue(forKey: sessionID) {
+        if let session = await forget(sessionID) {
             await session.markClosed(.clientClosed)
         }
     }
