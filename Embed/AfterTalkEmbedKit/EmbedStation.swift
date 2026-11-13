@@ -231,7 +231,12 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 let handle = try input.u32()
                 let session = try clientSession(handle)
                 let rest = input
-                return await session.perform(id: id) { afp in try await Self.performClientOp(op, rest, on: afp) }
+                return await session.perform(id: id, timeoutSuspects: node) { afp in try await Self.performClientOp(op, rest, on: afp) }
+            case _ where EmbedClientOps.handles(op):
+                let handle = try input.u32()
+                let session = try clientSession(handle)
+                let rest = input
+                return await session.perform(id: id, timeoutSuspects: node) { afp in try await EmbedClientOps.perform(op, rest, on: afp) }
             case .clientDisconnect:
                 try await disconnect(try input.u32())
                 return (EmbedStatus.ok.rawValue, [])
@@ -575,6 +580,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             session.attach(transport: transport, socket: socket)
             let handle = session.handle
             await transport.onSessionLoss { [weak self] loss in self?.sessionLost(handle, loss) }
+            await transport.onAttention { [weak self] code in self?.attention(handle, code) }
             try await transport.connect()
             let info = try AFPServerInfo(data: try await transport.getServerStatus())
             let afp = AFPSession(config: AFPSessionConfig(transport: .etherTalk(interface: "embed")), transport: transport)
@@ -627,6 +633,20 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         }
     }
 
+    /// The server sent an attention on an open session: one event. One for
+    /// a session already lost or released is dropped.
+    private func attention(_ handle: UInt32, _ code: UInt16) {
+        guard let session = lock.withLock({ closed ? nil : sessions[handle] }),
+              session.snapshot.state == .open else { return }
+        Self.logger.info("session \(handle) attention 0x\(String(code, radix: 16))")
+        var payload = RecordWriter()
+        payload.u32(handle)
+        payload.u16(code)
+        payload.u16(code & 0x0FFF)
+        payload.u8(EmbedAttentionFlags(code: code).rawValue)
+        host.event(EmbedRecord(op: .clientAttention, payload: payload.buffer).encoded())
+    }
+
     private func listSessions(into output: inout RecordWriter) {
         let all = lock.withLock { sessions.values.sorted { $0.handle < $1.handle } }
         output.u16(UInt16(clamping: all.count))
@@ -670,6 +690,8 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         switch error {
         case let failure as EmbedFailure:
             return (failure.status.rawValue, Array(failure.message.utf8))
+        case let timeout as ATPResponseTimeout:
+            return (EmbedStatus.timedOut.rawValue, Array("the server did not answer: \(timeout)".utf8))
         case AFPError.afpError(let code, _):
             return (code, Array("\(error)".utf8))
         case let volumeError as AFPVolumeError:
@@ -764,6 +786,23 @@ final class ClientSession: @unchecked Sendable {
             request.resolve((EmbedStatus.sessionLost.rawValue, Array(message.utf8)))
         }
         return open
+    }
+
+    /// `perform`, and when the server does not answer (ATP timeout) the
+    /// server's hardware address is made suspect on `node`, so the next
+    /// send verifies it (it may have moved).
+    func perform(
+        id: UInt32, timeoutSuspects node: AppleTalkNode, _ body: @escaping @Sendable (AFPSession) async throws -> [UInt8]
+    ) async -> (Int32, [UInt8]) {
+        let server = self.server
+        return await perform(id: id) { afp in
+            do {
+                return try await body(afp)
+            } catch let timeout as ATPResponseTimeout {
+                await node.invalidateMapping(for: server)
+                throw timeout
+            }
+        }
     }
 
     func perform(id: UInt32, _ body: @escaping @Sendable (AFPSession) async throws -> [UInt8]) async -> (Int32, [UInt8]) {

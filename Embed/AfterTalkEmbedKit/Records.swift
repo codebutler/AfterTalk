@@ -111,6 +111,54 @@ public enum EmbedOp: UInt16, Sendable {
     /// versions, u8 count + strs UAMs.
     case clientServerInfo = 0x002E
 
+    // Client ops addressed by volume reference and directory ID (stable).
+    // Each starts with u32 handle. Names are single UTF-8 elements, sent
+    // as MacRoman (1-31 bytes; an unencodable one is ParamErr, -5019).
+    // Dates are raw AFP dates (i32 seconds from 2000-01-01, server clock).
+    /// In: u8 UAM (0 No User Authent, 1 Cleartxt Passwrd, 2 Randnum
+    /// Exchange, 3 2-Way Randnum exchange), str user, u8 n + n password
+    /// bytes (n ≤ 8, sent verbatim). A failed login leaves the session open.
+    case clientLogin = 0x002F
+    /// In: str volume name, u8 n + n password bytes (0 = none, ≤ 8). Out:
+    /// u16 volume ID, u16 attributes, u16 signature, u32 created, u32
+    /// modified, u32 backup, u32 bytes free, u32 bytes total, u32 server time.
+    case clientOpenVolumeRef = 0x0030
+    /// In: u16 volume, u32 dir ID, str name, u16 start index (1-based), u16
+    /// max count, u16 max reply size (0 = 4624). Out: u16 n, n entries.
+    case clientEnumerate = 0x0031
+    /// In: u16 volume, u32 dir ID, str name. Out: one entry.
+    case clientGetInfo = 0x0032
+    /// In: u16 volume, u32 dir ID, str name, u8 flags (bit 0 resource
+    /// fork), u16 access mode. Out: u16 fork ref, u32 fork length.
+    case clientForkOpen = 0x0033
+    /// In: u16 fork, u32 offset, u32 length (≤ 1 MiB). Out: the bytes.
+    case clientForkRead = 0x0034
+    /// In: u16 fork, u32 offset, the bytes (≤ 1 MiB). Out: u32 end offset.
+    case clientForkWrite = 0x0035
+    /// In: u16 fork, u32 length.
+    case clientForkSetLength = 0x0036
+    /// In: u16 fork.
+    case clientForkFlush = 0x0037
+    /// In: u16 volume, u32 dir ID, str name.
+    case clientCreateFile = 0x0038
+    /// In: u16 volume, u32 dir ID, str name. Out: u32 new directory ID.
+    case clientCreateDir = 0x0039
+    /// In: u16 volume, u32 dir ID, str name.
+    case clientDeleteItem = 0x003A
+    /// In: u16 volume, u32 dir ID, str name, str new name.
+    case clientRenameItem = 0x003B
+    /// In: u16 volume, u32 source dir ID, str name, u32 destination dir ID,
+    /// str new name ("" keeps the name).
+    case clientMove = 0x003C
+    /// In: u16 volume, u32 dir ID, str name, u16 bitmap (0 attributes, 2
+    /// created, 3 modified, 4 backup, 5 Finder info), u16 attributes, i32
+    /// created, i32 modified, i32 backup, 32 bytes Finder info.
+    case clientSetInfo = 0x003D
+    /// Out: str server message (FPGetSrvrMsg).
+    case clientGetServerMessage = 0x003E
+    /// In: u16 volume.
+    case clientCloseVolume = 0x003F
+
     // Volume calls (module → host). Every one starts with u16 volume ID, or
     // u32 fork handle for the fork calls.
     /// Out: u16 attributes, u32 creation date, u32 modification date, u64
@@ -192,6 +240,11 @@ public enum EmbedOp: UInt16, Sendable {
     /// A server session closed. id 0, status 0, payload u32 session ID, u8
     /// reason (1 the client closed it, 2 timed out, 3 the server stopped).
     case serverSessionClosed = 0x0083
+    /// The server of a client session sent an ASP Attention (AFP 2.1
+    /// attention code). id 0, status 0; payload: u32 handle, u16 raw code,
+    /// u16 minutes (its low 12 bits; 0xFFF cancels), u8 flags
+    /// (`EmbedAttentionFlags`). Reported once per attention.
+    case clientAttention = 0x0084
 }
 
 /// A client session's state in `clientSessions`.
@@ -208,6 +261,29 @@ public enum EmbedSessionLoss: UInt8, Sendable {
     /// Nothing arrived from the server for the ASP session maintenance
     /// timeout (2 minutes): the server or the network went away.
     case timedOut = 2
+}
+
+/// The `clientAttention` event's flags, from the attention code's top bits.
+public struct EmbedAttentionFlags: OptionSet, Sendable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    /// Bit 15: the server is shutting down in `minutes`.
+    public static let shutdown = EmbedAttentionFlags(rawValue: 1 << 0)
+    /// Bit 14: the server crashed.
+    public static let crash = EmbedAttentionFlags(rawValue: 1 << 1)
+    /// Bit 13: a server message is available (`clientGetServerMessage`).
+    public static let serverMessage = EmbedAttentionFlags(rawValue: 1 << 2)
+    /// Bit 12: the server is disconnecting this session.
+    public static let disconnect = EmbedAttentionFlags(rawValue: 1 << 3)
+
+    public init(code: UInt16) {
+        var flags: EmbedAttentionFlags = []
+        if code & 0x8000 != 0 { flags.insert(.shutdown) }
+        if code & 0x4000 != 0 { flags.insert(.crash) }
+        if code & 0x2000 != 0 { flags.insert(.serverMessage) }
+        if code & 0x1000 != 0 { flags.insert(.disconnect) }
+        self = flags
+    }
 }
 
 /// Failure statuses that are not AFP result codes.
