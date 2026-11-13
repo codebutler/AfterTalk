@@ -107,17 +107,28 @@ public enum AFPWire {
 
     // MARK: - Builders
 
-    private static func pstr(_ bytes: [UInt8]) -> [UInt8] {
-        [UInt8(truncatingIfNeeded: min(bytes.count, 255))] + bytes.prefix(255)
-    }
+    /// A command block, appended field by field (big-endian).
+    private struct Block {
+        var bytes: [UInt8]
 
-    private static func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
-    private static func be32(_ v: UInt32) -> [UInt8] {
-        [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
-    }
+        init(_ command: UInt8, _ second: UInt8 = 0) { bytes = [command, second] }
+        init(command: UInt8) { bytes = [command] }
 
-    /// A long-name pathname: type 2 and the Pascal string.
-    private static func path(_ name: [UInt8]) -> [UInt8] { [2] + pstr(name) }
+        mutating func u8(_ v: UInt8) { bytes.append(v) }
+        mutating func u16(_ v: UInt16) { bytes.append(UInt8(v >> 8)); bytes.append(UInt8(v & 0xFF)) }
+        mutating func u32(_ v: UInt32) { u16(UInt16(v >> 16)); u16(UInt16(v & 0xFFFF)) }
+        mutating func i32(_ v: Int32) { u32(UInt32(bitPattern: v)) }
+        mutating func raw(_ v: [UInt8]) { bytes.append(contentsOf: v) }
+        /// A Pascal string (at most 255 bytes).
+        mutating func pstr(_ v: [UInt8]) {
+            let kept = v.prefix(255)
+            u8(UInt8(truncatingIfNeeded: kept.count))
+            bytes.append(contentsOf: kept)
+        }
+        /// A long-name pathname: type 2 and the Pascal string.
+        mutating func path(_ name: [UInt8]) { u8(2); pstr(name) }
+        mutating func alignEven() { if bytes.count % 2 != 0 { bytes.append(0) } }
+    }
 
     private static func ascii(_ string: String) -> [UInt8] {
         [UInt8](MacRomanCodec.encodeWithReplacement(string))
@@ -140,88 +151,145 @@ public enum AFPWire {
     /// user name and, for Cleartxt Passwrd, a pad to an even offset and the
     /// 8-byte password. No pad follows the command byte.
     public static func login(version: String, uam: String, user: [UInt8]?, password: [UInt8]?) -> [UInt8] {
-        var block: [UInt8] = [0x12] + pstr(ascii(version)) + pstr(ascii(uam))
-        if let user { block += pstr(user) }
+        var block = Block(command: 0x12)
+        block.pstr(ascii(version))
+        block.pstr(ascii(uam))
+        if let user { block.pstr(user) }
         if let password {
-            if block.count % 2 != 0 { block.append(0) }
-            block += paddedPassword(password)
+            block.alignEven()
+            block.raw(paddedPassword(password))
         }
-        return block
+        return block.bytes
     }
 
     /// FPLoginCont: command, pad, the server's ID, the 8-byte answer and,
     /// for 2-Way Randnum, the workstation's 8-byte random number.
     public static func loginCont(id: UInt16, answer: [UInt8], clientRandom: [UInt8]?) -> [UInt8] {
-        [0x13, 0] + be16(id) + answer + (clientRandom ?? [])
+        var block = Block(0x13)
+        block.u16(id)
+        block.raw(answer)
+        if let clientRandom { block.raw(clientRandom) }
+        return block.bytes
     }
 
-    public static func logout() -> [UInt8] { [0x14, 0] }
+    public static func logout() -> [UInt8] { Block(0x14).bytes }
 
-    public static func getServerParams() -> [UInt8] { [0x10, 0] }
+    public static func getServerParams() -> [UInt8] { Block(0x10).bytes }
 
     /// FPOpenVol: bitmap, volume name, then (when there is one) a pad to an
     /// even offset and the 8-byte volume password.
     public static func openVolume(name: [UInt8], password: [UInt8]?) -> [UInt8] {
-        var block: [UInt8] = [0x18, 0] + be16(openVolumeBitmap) + pstr(name)
+        var block = Block(0x18)
+        block.u16(openVolumeBitmap)
+        block.pstr(name)
         if let password {
-            if block.count % 2 != 0 { block.append(0) }
-            block += paddedPassword(password)
+            block.alignEven()
+            block.raw(paddedPassword(password))
         }
-        return block
+        return block.bytes
     }
 
-    public static func closeVolume(_ volume: UInt16) -> [UInt8] { [0x02, 0] + be16(volume) }
+    public static func closeVolume(_ volume: UInt16) -> [UInt8] {
+        var block = Block(0x02)
+        block.u16(volume)
+        return block.bytes
+    }
+
+    /// Volume ID and directory ID after the command and pad.
+    private static func at(_ command: UInt8, _ flag: UInt8 = 0, volume: UInt16, directory: UInt32) -> Block {
+        var block = Block(command, flag)
+        block.u16(volume)
+        block.u32(directory)
+        return block
+    }
 
     public static func enumerate(
         volume: UInt16, directory: UInt32, name: [UInt8], startIndex: UInt16, count: UInt16, maxReply: UInt16
     ) -> [UInt8] {
-        [0x09, 0] + be16(volume) + be32(directory) + be16(fileBitmap) + be16(directoryBitmap)
-            + be16(count) + be16(startIndex) + be16(maxReply) + path(name)
+        var block = at(0x09, volume: volume, directory: directory)
+        block.u16(fileBitmap)
+        block.u16(directoryBitmap)
+        block.u16(count)
+        block.u16(startIndex)
+        block.u16(maxReply)
+        block.path(name)
+        return block.bytes
     }
 
     public static func getFileDirParams(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
-        [0x22, 0] + be16(volume) + be32(directory) + be16(fileBitmap) + be16(directoryBitmap) + path(name)
+        var block = at(0x22, volume: volume, directory: directory)
+        block.u16(fileBitmap)
+        block.u16(directoryBitmap)
+        block.path(name)
+        return block.bytes
     }
 
     /// FPOpenFork asking only for the opened fork's length.
     public static func openFork(volume: UInt16, directory: UInt32, name: [UInt8], resource: Bool, accessMode: UInt16) -> [UInt8] {
-        [0x1A, resource ? 0x80 : 0] + be16(volume) + be32(directory) + be16(forkLengthBit(resource: resource))
-            + be16(accessMode) + path(name)
+        var block = at(0x1A, resource ? 0x80 : 0, volume: volume, directory: directory)
+        block.u16(forkLengthBit(resource: resource))
+        block.u16(accessMode)
+        block.path(name)
+        return block.bytes
     }
 
     static func forkLengthBit(resource: Bool) -> UInt16 { resource ? 0x0400 : 0x0200 }
 
+    private static func forkCommand(_ command: UInt8, _ fork: UInt16) -> Block {
+        var block = Block(command)
+        block.u16(fork)
+        return block
+    }
+
     public static func read(fork: UInt16, offset: Int32, count: Int32) -> [UInt8] {
-        [0x1B, 0] + be16(fork) + be32(UInt32(bitPattern: offset)) + be32(UInt32(bitPattern: count)) + [0, 0]
+        var block = forkCommand(0x1B, fork)
+        block.i32(offset)
+        block.i32(count)
+        block.raw([0, 0])  // no newline mask
+        return block.bytes
     }
 
     public static func write(fork: UInt16, offset: Int32, count: Int32) -> [UInt8] {
-        [0x21, 0] + be16(fork) + be32(UInt32(bitPattern: offset)) + be32(UInt32(bitPattern: count))
+        var block = forkCommand(0x21, fork)
+        block.i32(offset)
+        block.i32(count)
+        return block.bytes
     }
 
     public static func setForkLength(fork: UInt16, resource: Bool, length: Int32) -> [UInt8] {
-        [0x1F, 0] + be16(fork) + be16(forkLengthBit(resource: resource)) + be32(UInt32(bitPattern: length))
+        var block = forkCommand(0x1F, fork)
+        block.u16(forkLengthBit(resource: resource))
+        block.i32(length)
+        return block.bytes
     }
 
-    public static func flushFork(_ fork: UInt16) -> [UInt8] { [0x0B, 0] + be16(fork) }
+    public static func flushFork(_ fork: UInt16) -> [UInt8] { forkCommand(0x0B, fork).bytes }
 
-    public static func closeFork(_ fork: UInt16) -> [UInt8] { [0x04, 0] + be16(fork) }
+    public static func closeFork(_ fork: UInt16) -> [UInt8] { forkCommand(0x04, fork).bytes }
+
+    private static func named(_ command: UInt8, volume: UInt16, directory: UInt32, name: [UInt8]) -> Block {
+        var block = at(command, volume: volume, directory: directory)
+        block.path(name)
+        return block
+    }
 
     /// FPCreateFile, soft create (an existing file is ObjectExists).
     public static func createFile(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
-        [0x07, 0] + be16(volume) + be32(directory) + path(name)
+        named(0x07, volume: volume, directory: directory, name: name).bytes
     }
 
     public static func createDirectory(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
-        [0x06, 0] + be16(volume) + be32(directory) + path(name)
+        named(0x06, volume: volume, directory: directory, name: name).bytes
     }
 
     public static func delete(volume: UInt16, directory: UInt32, name: [UInt8]) -> [UInt8] {
-        [0x08, 0] + be16(volume) + be32(directory) + path(name)
+        named(0x08, volume: volume, directory: directory, name: name).bytes
     }
 
     public static func rename(volume: UInt16, directory: UInt32, name: [UInt8], newName: [UInt8]) -> [UInt8] {
-        [0x1C, 0] + be16(volume) + be32(directory) + path(name) + path(newName)
+        var block = named(0x1C, volume: volume, directory: directory, name: name)
+        block.path(newName)
+        return block.bytes
     }
 
     /// FPMoveAndRename into the directory `destination` itself; an empty
@@ -229,7 +297,12 @@ public enum AFPWire {
     public static func moveAndRename(
         volume: UInt16, source: UInt32, name: [UInt8], destination: UInt32, newName: [UInt8]
     ) -> [UInt8] {
-        [0x17, 0] + be16(volume) + be32(source) + be32(destination) + path(name) + path([]) + path(newName)
+        var block = at(0x17, volume: volume, directory: source)
+        block.u32(destination)
+        block.path(name)
+        block.path([])
+        block.path(newName)
+        return block.bytes
     }
 
     /// FPSetFileDirParms: the parameters that `bitmap` names (a subset of
@@ -238,24 +311,29 @@ public enum AFPWire {
         volume: UInt16, directory: UInt32, name: [UInt8], bitmap: UInt16, attributes: UInt16,
         created: Int32, modified: Int32, backup: Int32, finderInfo: [UInt8]
     ) -> [UInt8] {
-        var block: [UInt8] = [0x23, 0] + be16(volume) + be32(directory) + be16(bitmap) + path(name)
-        if block.count % 2 != 0 { block.append(0) }
-        if bitmap & 0x0001 != 0 { block += be16(attributes) }
-        if bitmap & 0x0004 != 0 { block += be32(UInt32(bitPattern: created)) }
-        if bitmap & 0x0008 != 0 { block += be32(UInt32(bitPattern: modified)) }
-        if bitmap & 0x0010 != 0 { block += be32(UInt32(bitPattern: backup)) }
-        if bitmap & 0x0020 != 0 { block += paddedFinderInfo(finderInfo) }
-        return block
-    }
-
-    private static func paddedFinderInfo(_ info: [UInt8]) -> [UInt8] {
-        var bytes = Array(info.prefix(32))
-        while bytes.count < 32 { bytes.append(0) }
-        return bytes
+        var block = at(0x23, volume: volume, directory: directory)
+        block.u16(bitmap)
+        block.path(name)
+        block.alignEven()
+        if bitmap & 0x0001 != 0 { block.u16(attributes) }
+        if bitmap & 0x0004 != 0 { block.i32(created) }
+        if bitmap & 0x0008 != 0 { block.i32(modified) }
+        if bitmap & 0x0010 != 0 { block.i32(backup) }
+        if bitmap & 0x0020 != 0 {
+            var info = Array(finderInfo.prefix(32))
+            while info.count < 32 { info.append(0) }
+            block.raw(info)
+        }
+        return block.bytes
     }
 
     /// FPGetSrvrMsg for the server message string (type 1, bitmap 1).
-    public static func getServerMessage() -> [UInt8] { [0x26, 0] + be16(1) + be16(1) }
+    public static func getServerMessage() -> [UInt8] {
+        var block = Block(0x26)
+        block.u16(1)
+        block.u16(1)
+        return block.bytes
+    }
 
     // MARK: - Parsers
 
