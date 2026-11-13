@@ -29,11 +29,13 @@ final class AARPCache {
         /// The MAC trusted for this address: set only when a request of ours
         /// ran its full collection window and every Response in it named
         /// that one MAC (never by a gleaned packet, someone else's broadcast
-        /// or a first answer). Kept when the entry turns suspect or moves:
-        /// it is replaced only by another such window in which it did not
-        /// answer, or ages out (`maxAge`).
+        /// or a first answer). Kept when the entry turns suspect or moves;
+        /// never replaced while live: only once it has aged out (`trustLifetime`
+        /// since its owner was last heard) can another MAC become trusted.
         var trustedMac: MacAddress?
-        var trustedAt: ContinuousClock.Instant?
+        /// When the trusted owner itself was last heard (a verified answer
+        /// from it, or traffic on a session bound to it).
+        var trustedHeard: ContinuousClock.Instant?
         /// When a verification last went unanswered (don't retry at once).
         var failedVerification: ContinuousClock.Instant?
     }
@@ -72,20 +74,33 @@ final class AARPCache {
         }
         // Confirming the same MAC keeps how the entry was learned.
         let old = entries[address]
-        entries[address] = Entry(mac: mac, confirmed: now, trustedMac: old?.trustedMac, trustedAt: old?.trustedAt)
+        entries[address] = Entry(mac: mac, confirmed: now, trustedMac: old?.trustedMac, trustedHeard: old?.trustedHeard)
     }
 
     /// Set `address` → `mac` from an answer to our own AARP Request.
     func confirmAnswered(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        if let live = trustedMac(for: address, now: now), live != mac { return }  // never over a live one
         confirm(address, mac: mac, now: now)
         entries[address]?.trustedMac = mac
-        entries[address]?.trustedAt = now
+        entries[address]?.trustedHeard = now
     }
+
+    /// How long a trusted MAC stays trusted after its owner was last heard.
+    var trustLifetime: Duration = AARPCache.defaultTrustLifetime
+    static let defaultTrustLifetime: Duration = .seconds(300)
+    static let minimumTrustLifetime: Duration = .seconds(30)
 
     /// The trusted MAC for `address`, if it has not aged out.
     func trustedMac(for address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> MacAddress? {
-        guard let entry = entries[address], let mac = entry.trustedMac, let at = entry.trustedAt, now - at < Self.maxAge else { return nil }
+        guard let entry = entries[address], let mac = entry.trustedMac, let heard = entry.trustedHeard,
+              now - heard < trustLifetime else { return nil }
         return mac
+    }
+
+    /// The trusted owner was heard (from `mac`): its trust is renewed.
+    func trustedOwnerHeard(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        guard trustedMac(for: address, now: now) == mac else { return }
+        entries[address]?.trustedHeard = now
     }
 
     /// Trusted, and learned from an answer to our own request.

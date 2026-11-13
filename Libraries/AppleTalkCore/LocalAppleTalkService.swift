@@ -388,10 +388,29 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if distinct.count > 1 {
             aarpCache.markSuspect(key)
         } else if let only = distinct.first, aarpCache.mac(for: key) == only {
-            // Uncontested, and a previously trusted MAC (if another) stayed
-            // silent through the whole window: the address moved.
+            // Uncontested: trusted, unless another MAC is still trusted for
+            // the address (`confirmAnswered` never replaces a live one).
             aarpCache.confirmAnswered(key, mac: only)
         }
+    }
+
+    /// How long a trusted MAC outlives the last time its owner was heard
+    /// (at least `AARPCache.minimumTrustLifetime`). A station that returns
+    /// with the same protocol address but another hardware address cannot
+    /// be verified until then.
+    public func setTrustLifetime(_ lifetime: Duration) {
+        aarpCache.trustLifetime = max(lifetime, AARPCache.minimumTrustLifetime)
+    }
+
+    /// The bound owner of `address` was heard from `mac` (session traffic
+    /// the server accepted): its trust is renewed.
+    public func trustedOwnerHeard(_ address: AppleTalkAddress, mac: [UInt8]) {
+        aarpCache.trustedOwnerHeard(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
+    }
+
+    /// Tests: make a trust lifetime shorter than the floor.
+    func setTrustLifetimeForTesting(_ lifetime: Duration) {
+        aarpCache.trustLifetime = lifetime
     }
 
     /// The trusted MAC for `address` (tests and diagnostics).
@@ -414,15 +433,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     ///   address in the window is collected: verified only if at least one
     ///   came and all name `expected`. None: refused. Conflicting: refused,
     ///   and the entry is marked suspect.
-    /// A trusted MAC is replaced only when a full window was uncontested,
-    /// i.e. the old owner stayed silent and `expected` alone answered (a
-    /// genuine MAC change); suspect or not, an old owner that answers
-    /// refuses the new one.
+    /// While a trusted MAC for the address is live (its owner heard within
+    /// the trust lifetime), any other MAC is refused, whoever answers; a new
+    /// MAC can be trusted only after the old one has aged out.
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8], window: Duration = verificationWindow) async -> Bool {
         let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
         let expectedMac = MacAddress(bytes: expected)
         guard let device, let sourceMac, expected.count == 6, expected[0] & 0x01 == 0 else { return false }
         let trusted = aarpCache.trustedMac(for: key)
+        // A live trusted MAC that is not `expected`: refused, always.
+        if let trusted, trusted != expectedMac { return false }
         if trusted == expectedMac, aarpCache.isTrustedAnswer(key) { return true }
         do {
             try beginCollecting(address, key: key, sourceMac: sourceMac, device: device)
@@ -436,11 +456,10 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             aarpCache.markSuspect(key)
             return false
         }
-        // Every answer in the full window named `expected`, so a previously
-        // trusted other MAC did not answer: the binding is (re)established
-        // and trusted. This is the only way a trusted MAC is replaced.
+        // Every answer in the full window named `expected`: trusted (and its
+        // owner heard), unless another MAC became trusted meanwhile.
+        if let live = aarpCache.trustedMac(for: key), live != expectedMac { return false }
         aarpCache.confirmAnswered(key, mac: expectedMac)
-        _ = trusted
         return true
     }
 

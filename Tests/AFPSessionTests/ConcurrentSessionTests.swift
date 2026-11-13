@@ -588,7 +588,7 @@ struct ConcurrentSessionTests {
         await alpha.stop()
     }
 
-    @Test("A suspect entry keeps its trusted MAC: a second MAC is refused while the owner answers, accepted once it alone answers")
+    @Test("A live trusted MAC is never replaced: refused while the owner answers or is silent, a gleaned packet changes nothing; accepted after age-out")
     func suspectKeepsTrustedMac() async throws {
         let lan = ClosureSwitch()
         let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: [:])
@@ -617,10 +617,45 @@ struct ConcurrentSessionTests {
         #expect(atD.last.map { Array($0[2...7]) } == [0x50, 0x01, 0, 0, 0xFB, 0xD1])
         #expect(await service.trustedHardwareAddress(for: c) == macC)
         #expect(await alpha.core.sessions().isEmpty)
-        // C goes silent: D alone answers a full window, a genuine MAC change.
+        // C goes silent; D alone answers a full window: still refused while
+        // C's binding is live.
         cNode.close()
+        #expect(await !service.verifyBinding(c, expected: macD))
+        #expect(await service.trustedHardwareAddress(for: c) == macC)
+        // A data packet from D's MAC claiming C's address (gleaned at most)
+        // never displaces it either.
+        lan.forward(forgedFrame(src: macD, dst: [0x02, 0, 0, 0, 1, 1], from: (c.network, c.node, 0x80),
+                                to: (alpha.address.network, alpha.address.node, 4), type: 4, payload: [1, 9]), from: macD)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await service.trustedHardwareAddress(for: c) == macC)
+        #expect(await !service.verifyBinding(c, expected: macD))
+        // Once the binding has aged out, D alone answering is trusted.
+        await service.setTrustLifetimeForTesting(.milliseconds(200))
+        try await Task.sleep(for: .milliseconds(250))
         #expect(await service.verifyBinding(c, expected: macD))
         #expect(await service.trustedHardwareAddress(for: c) == macD)
+        await alpha.stop()
+    }
+
+    @Test("A clean session close does not free the binding early")
+    func cleanCloseKeepsBinding() async throws {
+        let lan = ClosureSwitch()
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        let cNode = lan.node(3)
+        defer { [alpha.node, cNode].forEach { $0.close() } }
+        let client = try await NodeClient.open(on: cNode, to: alpha.address)
+        let c = try #require(cNode.address)
+        let macC: [UInt8] = [0x02, 0, 0, 0, 1, 3]
+        let macD: [UInt8] = [0xB2, 0xC2, 0x99, 0xDD, 0xC5, 0x14]
+        #expect(await alpha.node.service.trustedHardwareAddress(for: c) == macC)
+        await client.close()  // FPLogout + CloseSess from the bound MAC
+        cNode.close()
+        try await Task.sleep(for: .milliseconds(100))
+        let forging = FrameLog()
+        forging.set([1])
+        Self.answerAARP(on: lan, for: c, as: macD, while: forging)
+        #expect(await !alpha.node.service.verifyBinding(c, expected: macD))
+        #expect(await alpha.node.service.trustedHardwareAddress(for: c) == macC)
         await alpha.stop()
     }
 

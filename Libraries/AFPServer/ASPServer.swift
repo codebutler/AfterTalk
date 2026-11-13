@@ -381,14 +381,25 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
-    /// Any datagram on a session restarts its maintenance timer.
+    /// Any datagram on a session restarts its maintenance timer, and
+    /// (at most every 30 s) renews the trust in the session's bound
+    /// hardware address.
     private func heard(_ sessionID: UInt8) {
-        if sessions[sessionID] != nil { lastHeard[sessionID] = .now }
+        guard let session = sessions[sessionID] else { return }
+        let now = ContinuousClock.now
+        lastHeard[sessionID] = now
+        if let link = session.link, let socket = io as? AppleTalkSocket,
+           lastTrustRenewal[sessionID].map({ now - $0 > .seconds(30) }) ?? true {
+            lastTrustRenewal[sessionID] = now
+            let owner = session.workstationSocket
+            Task { await socket.ownerHeard(owner, mac: link) }
+        }
     }
+    private var lastTrustRenewal: [UInt8: ContinuousClock.Instant] = [:]
 
     private func heardFrom(_ datagram: AppleTalkDatagram) {
         for (id, session) in sessions where session.isOnSession(datagram) {
-            lastHeard[id] = .now
+            heard(id)
         }
     }
 

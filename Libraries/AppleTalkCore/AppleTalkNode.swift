@@ -112,6 +112,11 @@ public final class AppleTalkNode: @unchecked Sendable {
         public var names = 32
         /// Lookups in flight at once (each needs its own NBP id).
         public var lookups = 32
+        /// How long a hardware address verified for a protocol address stays
+        /// bound after its owner was last heard (floor 30 s). Until then no
+        /// other hardware address can open a session with that protocol
+        /// address: give stations (emulated ones included) stable MACs.
+        public var trustLifetime: Duration = .seconds(300)
         public init() {}
     }
 
@@ -152,6 +157,8 @@ public final class AppleTalkNode: @unchecked Sendable {
     public init(device: any RawFrameDevice, mac: [UInt8], limits: Limits = Limits()) {
         self.limits = limits
         self.service = LocalAppleTalkService(device: device, mac: mac)
+        let service = self.service, lifetime = limits.trustLifetime
+        Task { await service.setTrustLifetime(lifetime) }
         self.servicesQueue = DatagramQueue(capacity: limits.servicesQueue)
     }
 
@@ -638,6 +645,12 @@ public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegiste
 
     public func deliveryFailed(to address: AppleTalkAddress) async {
         await node?.invalidateMapping(for: address)
+    }
+
+    /// Session traffic from `mac`, the hardware address `address` is bound
+    /// to, was accepted: the binding's trust is renewed.
+    public func ownerHeard(_ address: AppleTalkAddress, mac: [UInt8]) async {
+        await node?.service.trustedOwnerHeard(address, mac: mac)
     }
 
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
