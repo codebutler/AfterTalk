@@ -147,6 +147,12 @@ export class MemoryVolume {
     }
   }
   children(id) { return [...this.nodes.values()].filter((n) => n.parent === id); }
+  // A file whose name is taken as it is (it may contain `/`).
+  addFile(parent, name, data) {
+    const node = { id: this.next++, parent, name, dir: false, data: Uint8Array.from(data), rsrc: new Uint8Array() };
+    this.nodes.set(node.id, node);
+    return node;
+  }
   // The Desktop database calls; a volume with `declineDesktop` answers
   // -5024 to every one (the module then keeps that data in memory).
   desktop(op, r, w) {
@@ -224,10 +230,9 @@ export class MemoryVolume {
     let node = this.nodes.get(dirID);
     if (!node) throw AFP.objectNotFound;
     if (path === "" || (dirID === 2 && path === this.name)) return node;
-    for (const part of path.split("/").filter(Boolean)) {
-      node = this.children(node.id).find((n) => n.name === part);
-      if (!node) throw AFP.objectNotFound;
-    }
+    // One name element, never a path: on a Mac `/` is a name character.
+    node = this.children(node.id).find((n) => n.name === path);
+    if (!node) throw AFP.objectNotFound;
     return node;
   }
   info(w, n) {

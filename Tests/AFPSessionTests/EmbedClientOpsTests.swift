@@ -90,12 +90,11 @@ actor TreeVolume: AFPServerVolume {
     private func resolve(_ directoryID: UInt32, _ path: String) throws -> Node {
         guard var node = nodes[directoryID] else { throw AFPVolumeError.dirNotFound }
         if path.isEmpty { return node }
-        for component in path.split(separator: "/") {
-            guard let child = nodes.values.first(where: { $0.parent == node.id && $0.name == component }) else {
-                throw AFPVolumeError.objectNotFound
-            }
-            node = child
+        // One name element: the server never composes paths.
+        guard let child = nodes.values.first(where: { $0.parent == node.id && $0.name == path }) else {
+            throw AFPVolumeError.objectNotFound
         }
+        node = child
         return node
     }
 

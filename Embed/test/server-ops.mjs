@@ -110,7 +110,8 @@ class FakeMac {
     }
     if (proto !== "080007809b" || !f.subarray(0, 6).equals(this.mac) || f[34] !== 3) return;
     const from = { net: (f[28] << 8) | f[29], node: f[31], socket: f[33] };
-    const atp = f.subarray(35);
+    // The DDP length, not the frame's: a short frame is padded to 60 bytes.
+    const atp = f.subarray(35, 22 + (((f[22] & 3) << 8) | f[23]));
     const control = atp[0] & 0xc0, seq = atp[1], tid = (atp[2] << 8) | atp[3];
     const userBytes = ((atp[4] << 24) | (atp[5] << 16) | (atp[6] << 8) | atp[7]) >>> 0;
     const data = Buffer.from(atp.subarray(8));
@@ -283,6 +284,30 @@ try {
     assert.ok(!noDT.results.some((r) => r.name === "volumeCreateFile"), "a file was created");
     assert.equal(noDT.find("Desktop"), undefined, "a Desktop file exists");
     return `${log.join("; ")}; all ${dt.length} dt calls declined (-5024) by the host, the Mac still got every answer from the module's memory; no Desktop file`;
+  });
+
+  await step("(a3) names with `/` (a Mac name character): open, read and create them; `:` is refused", async () => {
+    const q3 = hostDT.addFile(2, "Q3/ report.txt", utf8.encode("third quarter"));
+    const session = new MacSession(F, sls);
+    assert.equal(await session.open(), 0);
+    expectOK(await session.command(LOGIN_GUEST), "FPLogin");
+    const vol = expectOK(await session.command([0x18, 0, ...be16(0x0020), ...pstr("Desktop Host")]), "FPOpenVol").readUInt16BE(2);
+    const open = expectOK(await session.command([0x1a, 0, ...be16(vol), ...be32(2), ...be16(0), ...be16(1), 2, ...pstr("Q3/ report.txt")]), "FPOpenFork Q3/ report.txt");
+    const ref = open.readUInt16BE(2);
+    const read = await session.command([0x1b, 0, ...be16(ref), ...be32(0), ...be32(64), 0, 0]);
+    assert.equal(text.decode(read.data), "third quarter", `FPRead result ${read.code}`);
+    expectOK(await session.command([0x04, 0, ...be16(ref)]), "FPCloseFork");
+    expectOK(await session.command([0x07, 0, ...be16(vol), ...be32(2), 2, ...pstr("Notes 1/2")]), "FPCreateFile Notes 1/2");
+    const created = hostDT.children(2).find((n) => n.name === "Notes 1/2");
+    assert.ok(created && !created.dir, "the host got the name `Notes 1/2` as one element");
+    const colon = await session.command([0x07, 0, ...be16(vol), ...be32(2), 2, ...pstr("a:b")]);
+    assert.equal(colon.code, AFP.paramErr, "FPCreateFile a:b");
+    assert.ok(!hostDT.children(2).some((n) => n.name.includes(":")), "a `:` name reached the host");
+    expectOK(await session.command([0x08, 0, ...be16(vol), ...be32(2), 2, ...pstr("Notes 1/2")]), "FPDelete Notes 1/2");
+    expectOK(await session.command([0x14, 0]), "FPLogout");
+    await session.close();
+    hostDT.nodes.delete(q3.id);
+    return `opened and read "Q3/ report.txt" (${read.data.length} B), created and deleted "Notes 1/2" (one host element), "a:b" refused with ParamErr`;
   });
 
   await step("(b1) graceful stop with only F connected: attention 0xA001, FPGetSrvrMsg, CloseSess after ~2 s", async () => {

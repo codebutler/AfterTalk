@@ -250,12 +250,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
-        let relativePath = resolvePath(directoryID: directoryID, path: path)
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
         logger.debug("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
 
         // Root directory check: empty path, or path equals volume name
         // (Mac OS 7 sometimes passes the volume name as the path to query root)
-        let isRoot = relativePath.isEmpty || relativePath == name || path == name
+        let isRoot = relativePath.isEmpty || relativePath == Self.hostName(name) || path == name
 
         if isRoot {
             // Root directory
@@ -287,7 +287,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createFile(directoryID: UInt32, name: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        try checkName(name)
+        let name = try hostElement(name)
         guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
         let fullPath = try contained(join(dirPath, name))
 
@@ -305,7 +305,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        try checkName(name)
+        let name = try hostElement(name)
         guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
         let fullPath = try contained(join(dirPath, name))
 
@@ -329,7 +329,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func delete(directoryID: UInt32, path: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let relativePath = resolvePath(directoryID: directoryID, path: path)
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty else { throw AFPVolumeError.accessDenied }
         let fullPath = try contained(relativePath)
 
@@ -362,8 +362,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        try checkName(newName)
-        let relativePath = resolvePath(directoryID: directoryID, path: oldPath)
+        let newName = try hostElement(newName)
+        let relativePath = try resolvePath(directoryID: directoryID, path: oldPath)
         guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
         let srcPath = try contained(relativePath)
         let dstPath = try contained(join((relativePath as NSString).deletingLastPathComponent, newName))
@@ -395,8 +395,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
-        if let newName { try checkName(newName) }
-        let relativePath = resolvePath(directoryID: directoryID, path: path)
+        let newName = try newName.map { try hostElement($0) }
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty, FileManager.default.fileExists(atPath: try contained(relativePath).path) else {
             throw AFPVolumeError.objectNotFound
         }
@@ -431,7 +431,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
-        let relativePath = resolvePath(directoryID: directoryID, path: path)
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
         let fullPath = try contained(relativePath)
 
         guard FileManager.default.fileExists(atPath: fullPath.path) else {
@@ -457,12 +457,29 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     // MARK: - Containment
 
-    /// A name a client gave: one element, never `.`/`..`, no `/` or NUL.
-    private func checkName(_ name: String) throws {
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+    /// The host file name for one name element a client gave. On a Mac `/`
+    /// is an ordinary name character and `:` the separator; here it is the
+    /// reverse, so the two are swapped at this boundary, as Mac file
+    /// systems on POSIX conventionally do (a Mac `Notes 1/2` is the host
+    /// file `Notes 1:2`, and a host `Q3: report` is listed as `Q3/ report`).
+    /// So a client's name can never become a host path separator. A name
+    /// with `:` (which no AFP long name has), NUL, or that is `.` or `..`
+    /// (POSIX path syntax here, and refused rather than given a meaning)
+    /// is ParamErr.
+    private func hostElement(_ macName: String) throws -> String {
+        guard !macName.isEmpty, macName != ".", macName != "..", !macName.contains(":"), !macName.contains("\0") else {
             throw AFPVolumeError(.paramErr, "bad name")
         }
+        return Self.hostName(macName)
     }
+
+    /// Mac name → host file name (`/` ↔ `:`).
+    static func hostName(_ macName: String) -> String {
+        String(String.UnicodeScalarView(macName.unicodeScalars.map { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }))
+    }
+
+    /// Host file name → Mac name (`:` ↔ `/`).
+    static func macName(_ hostName: String) -> String { Self.hostName(hostName) }
 
     private func join(_ directory: String, _ name: String) -> String {
         directory.isEmpty ? name : directory + "/" + name
@@ -504,12 +521,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     // MARK: - Private Helpers
 
-    private func resolvePath(directoryID: UInt32, path: String) -> String {
+    /// The volume-relative host path of (directory ID, one Mac name
+    /// element); "" names the directory itself.
+    private func resolvePath(directoryID: UInt32, path: String) throws -> String {
         let basePath = nodeIDToPath[directoryID] ?? ""
 
         if path.isEmpty {
             return basePath
         }
+        let path = try hostElement(path)
 
         if basePath.isEmpty {
             return path
@@ -543,7 +563,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         var info = ServerFileInfo()
         info.nodeID = nodeID
         info.parentDirectoryID = parentID
-        info.name = url.lastPathComponent
+        info.name = Self.macName(url.lastPathComponent)
         info.isDirectory = resourceValues.isDirectory ?? false
 
         if let created = resourceValues.creationDate {

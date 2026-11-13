@@ -35,8 +35,8 @@ final class TestEthernetSwitch: @unchecked Sendable {
     }
 }
 
-/// An AFP volume held in memory: node 2 is the root, paths are
-/// "/"-separated and relative to a directory ID, as the server passes them.
+/// An AFP volume held in memory: node 2 is the root; a path is one name
+/// element relative to a directory ID, as the server passes them.
 actor MemoryVolume: AFPServerVolume {
     struct Node {
         var id: UInt32
@@ -75,12 +75,11 @@ actor MemoryVolume: AFPServerVolume {
     private func resolve(_ directoryID: UInt32, _ path: String) throws -> Node {
         guard var node = nodes[directoryID] else { throw AFPVolumeError.dirNotFound }
         if path.isEmpty || (directoryID == 2 && path == name) { return node }
-        for component in path.split(separator: "/") {
-            guard let child = nodes.values.first(where: { $0.parent == node.id && $0.name == component }) else {
-                throw AFPVolumeError.objectNotFound
-            }
-            node = child
+        // One name element (it may contain `/`): the server never composes paths.
+        guard let child = nodes.values.first(where: { $0.parent == node.id && $0.name == path }) else {
+            throw AFPVolumeError.objectNotFound
         }
+        node = child
         return node
     }
 

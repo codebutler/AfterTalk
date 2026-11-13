@@ -447,12 +447,20 @@ FPGetAPPL and FPGetComment then answer ItemNotFound, as the spec says).
 The Desktop calls name objects by node ID (comments) or by directory ID +
 name (applications), as the module resolved them.
 
-**Names.** In every call, a name is one validated element (1-31 bytes, no
-NUL, no `/`, never `.`/`..`) relative to the directory ID; "" names the
-directory itself. Multi-element AFP pathnames are walked by the module one
-`volumeGetInfo` at a time. (The path fields keep their first-release name,
-but no longer carry `/`.) A host must still not join names into paths
-without its own checks.
+**Names.** In every call, a name is one Mac name element relative to the
+directory ID, validated by AFP's rules for a long name (Inside AppleTalk
+13-11): 1-31 bytes, no NUL and no `:`; "" names the directory itself.
+Multi-element AFP pathnames are walked by the module one `volumeGetInfo` at a
+time (an AFP "parent" is an extra NUL in the pathname, resolved by directory
+ID, never sent to the host). Everything else is an ordinary name character,
+**including `/`** (a Mac file may be called `Notes 1/2`), and `.` and `..`
+are names like any other. So a name is opaque: a host must never treat it as
+path syntax. A host that stores files in a POSIX directory maps `/` ↔ `:`
+at its own boundary, as Mac file systems on POSIX conventionally do (a Mac
+`Notes 1/2` is stored as `Notes 1:2`, and a host file `Q3: report.txt` is
+listed to the Mac as `Q3/ report.txt`), and refuses (or maps) `.` and `..`
+itself; the module's own local-disk volume does exactly that. Names the host
+lists (file info) follow the same rules: never a `:`.
 
 **Volume sizes.** `volumeInfo` reports free and total bytes as u64. AFP 2.x
 carries them in 4 bytes (the spec calls them unsigned; System 7 is reported
@@ -466,8 +474,8 @@ File info: u32 node ID, u32 parent ID, u8 flags (bit 0 directory), u16
 attributes, u32 created, u32 modified (AFP time: seconds from 2000-01-01
 UTC), 32 bytes Finder info, u64 data fork length, u64 resource fork length,
 u16 offspring count, str name. Node 2 is the volume root; its parent is 1.
-Paths are `/`-separated and relative to the directory ID. Reply with an AFP
-result code (e.g. `-5018`) as the status to fail a call.
+A path field is one name element (see Names) relative to the directory ID.
+Reply with an AFP result code (e.g. `-5018`) as the status to fail a call.
 
 `volumeSetInfo` carries FPSetFileParms, FPSetDirParms and FPSetFileDirParms
 (a Finder copying a file in sets its type, creator and flags this way). Its
