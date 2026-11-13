@@ -44,10 +44,13 @@ public enum EmbedOp: UInt16, Sendable {
     /// interval ms and u32 session timeout ms (floors 1000 and twice the
     /// interval; default 30 000 / 120 000). Out: u16 network, u8 node.
     case serverStart = 0x0010
-    /// Stop the AFP server. In (optional): u32 grace seconds, str message.
-    /// With a grace period every session is told the server shuts down in
-    /// that many minutes (rounded up) first. Completes once every session's
-    /// forks are closed (outstanding volume calls answered).
+    /// Stop the AFP server. In (optional): u32 grace seconds, str message,
+    /// u32 reply timeout ms (default 10 000). Every session is told the
+    /// server shuts down in the whole minutes of grace left (rounded down; 0
+    /// under a minute). Then each session answers ServerGoingDown to new
+    /// commands, lets the command in progress finish and reply (or answers
+    /// it ServerGoingDown after the reply timeout), closes its forks, and
+    /// only then gets CloseSess. Completes once every session has.
     case serverStop = 0x0011
     /// The server's sessions. Out: u16 count × session entry (see
     /// `serverSessionOpened`).

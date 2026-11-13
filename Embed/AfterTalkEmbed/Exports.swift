@@ -68,6 +68,19 @@ struct HostLogHandler: LogHandler {
 }
 
 nonisolated(unsafe) private var station: EmbedStation?
+/// Stations closed (by `at_close`, or replaced by `at_open`) that are still
+/// finishing: their server sessions' replies, fork closes and CloseSess.
+/// Volume replies still reach them (call IDs are unique across stations).
+nonisolated(unsafe) private var closingStations: [EmbedStation] = []
+
+private func closeStation() {
+    closingStations.removeAll { $0.isFinished }
+    if let station {
+        station.close()
+        closingStations.append(station)
+    }
+    station = nil
+}
 nonisolated(unsafe) private var runtimeReady = false
 
 // MARK: Exports
@@ -96,7 +109,7 @@ func at_open(_ macPtr: UnsafeRawPointer, _ logLevel: Int32) -> Int32 {
         LoggingSystem.bootstrap { label in HostLogHandler(logLevel: level, label: label) }
         runtimeReady = true
     }
-    station?.close()
+    closeStation()
     station = EmbedStation(
         mac: bytes(macPtr, 6),
         host: EmbedHost(
@@ -108,14 +121,16 @@ func at_open(_ macPtr: UnsafeRawPointer, _ logLevel: Int32) -> Int32 {
     return 0
 }
 
-/// Close the station: its sessions' CloseSess (both ways) go out on the
-/// following `at_poll`s, then its node and port close. Requests fail with
-/// `badState` until `at_open`. Returns 0.
+/// Close the station. Requests fail with `badState` until `at_open`. On the
+/// following `at_poll`s its client sessions' CloseSess go out, and its
+/// server stops as serverStop does (each session's command in progress
+/// finishes and replies, its forks close, then CloseSess; the host keeps
+/// answering volume calls meanwhile, `at_volume_reply`); then its node and
+/// port close. Returns 0.
 @_expose(wasm, "at_close")
 @_cdecl("at_close")
 func at_close() -> Int32 {
-    station?.close()
-    station = nil
+    closeStation()
     return 0
 }
 
@@ -123,7 +138,14 @@ func at_close() -> Int32 {
 @_expose(wasm, "at_receive_frame")
 @_cdecl("at_receive_frame")
 func at_receive_frame(_ ptr: UnsafeRawPointer?, _ len: Int32) {
-    station?.receiveFrame(bytes(ptr, len))
+    if let station {
+        station.receiveFrame(bytes(ptr, len))
+    } else {
+        // No open station: one still closing hears its sessions' last
+        // answers (AttentionReply, CloseSessReply, TRel).
+        let frame = bytes(ptr, len)
+        closingStations.filter { !$0.isFinished }.forEach { $0.receiveFrame(frame) }
+    }
 }
 
 /// Run ready jobs. Returns milliseconds until the next timer, 0 if more work
@@ -161,7 +183,14 @@ func at_take_response(_ id: Int32) -> UnsafeMutableRawPointer? {
 @_expose(wasm, "at_volume_reply")
 @_cdecl("at_volume_reply")
 func at_volume_reply(_ ptr: UnsafeRawPointer?, _ len: Int32) -> Int32 {
-    guard let station else { return EmbedStatus.badState.rawValue }
-    return station.volumeReply(bytes(ptr, len))
+    let record = bytes(ptr, len)
+    closingStations.removeAll { $0.isFinished }
+    var result = EmbedStatus.badState.rawValue
+    for candidate in [station].compactMap({ $0 }) + closingStations {
+        result = candidate.volumeReply(record)
+        // Malformed, or answered: done. Unknown call ID: maybe another's.
+        if result != EmbedStatus.badState.rawValue { return result }
+    }
+    return result
 }
 #endif

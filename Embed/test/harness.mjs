@@ -414,6 +414,8 @@ export class Station {
     assert.equal(this.x.at_open(ptr, logLevel), 0);
     this.x.at_free(ptr);
   }
+  releaseDeferred() { this.volumeCalls.unshift(...(this.deferred ?? []).splice(0)); }
+  close() { assert.equal(this.x.at_close(), 0); }
   reopen() {
     const ptr = this.x.at_alloc(6);
     new Uint8Array(this.x.memory.buffer, ptr, 6).set(this.mac);
@@ -460,6 +462,9 @@ export class Station {
     // need them stay in flight.
     if (this.holdVolume) return;
     for (const call of this.volumeCalls.splice(0)) {
+      // `deferOps`: calls of these ops wait (a host slow to answer one
+      // kind of call) until `releaseDeferred`.
+      if (this.deferOps?.has(call.op)) { (this.deferred ??= []).push(call); continue; }
       const [status, payload] = this.volume.call(call.op, new Reader(call.payload));
       this.volumeReplies.push(record({ id: call.id, op: call.op, status, payload }));
     }

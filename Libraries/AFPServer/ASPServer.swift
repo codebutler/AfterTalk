@@ -311,6 +311,23 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
+    /// Accept no new sessions (OpenSess is refused); open ones carry on.
+    public func stopAcceptingSessions() {
+        acceptingSessions = false
+    }
+
+    /// Close one session from the server end: CloseSess to its workstation
+    /// (best effort, one try, as `closeAllSessions`), then the session is
+    /// closed. Only the session still registered under its ID: an ID may
+    /// already belong to a newer session.
+    func closeSession(_ session: ASPServerSessionImpl, reason: AFPServerSessionEndReason) async {
+        if sessions[session.sessionID] === session {
+            await forget(session.sessionID)
+            await sendCloseSession(sessionID: session.sessionID, to: session)
+        }
+        await session.markClosed(reason)
+    }
+
     public func stopListening() async {
         acceptingSessions = false
         if !sessions.isEmpty { await closeAllSessions() }
@@ -1303,6 +1320,10 @@ actor ASPServerSessionImpl: AFPServerSession {
     public nonisolated var workstationAddress: AppleTalkAddress? { clientAddress }
     private weak var server: ASPServer?
     private var isClosed = false
+    /// The server is stopping (`beginDrain`): no new command is handed to
+    /// the AFP layer; each one is answered `drainReply` at once.
+    private var draining = false
+    private var drainReply: Int32 = 0
     /// Why the session ended, once it has.
     private(set) var endReason: AFPServerSessionEndReason?
 
@@ -1377,11 +1398,11 @@ actor ASPServerSessionImpl: AFPServerSession {
     }
 
     public func receiveCommand() async throws -> AFPIncomingCommand {
-        while !isClosed {
+        while !isClosed && !draining {
             // Check for pending command
             if !pendingCommands.isEmpty {
                 let cmd = pendingCommands.removeFirst()
-                return await processCommand(cmd)
+                return try await received(cmd)
             }
 
             // Wait for next command
@@ -1389,14 +1410,27 @@ actor ASPServerSessionImpl: AFPServerSession {
                 self.commandContinuation = continuation
             }
 
-            guard let cmd = command else {
+            guard let cmd = command, !draining else {
                 throw ASPServerError.sessionClosed
             }
 
-            return await processCommand(cmd)
+            return try await received(cmd)
         }
 
         throw ASPServerError.sessionClosed
+    }
+
+    /// A command handed to the AFP layer, unless the server began stopping
+    /// while its write data was still being collected: then it is answered
+    /// like any command that arrives after the stop began.
+    private func received(_ cmd: PendingCommand) async throws -> AFPIncomingCommand {
+        let command = await processCommand(cmd)
+        guard !draining, !isClosed else {
+            currentTransaction = nil
+            if draining { await answerDraining(cmd) }
+            throw ASPServerError.sessionClosed
+        }
+        return command
     }
 
     private func processCommand(_ cmd: PendingCommand) async -> AFPIncomingCommand {
@@ -1487,8 +1521,39 @@ actor ASPServerSessionImpl: AFPServerSession {
         _ = await server?.sendAttention(sessionID: sessionID, code: flags)
     }
 
+    /// Close the session from the server end: CloseSess to the workstation,
+    /// then closed. Called once the session's last reply went out (a
+    /// workstation cancels everything pending on the session when CloseSess
+    /// arrives, Inside AppleTalk 11-36, so a reply sent after it is lost).
     public func close() async {
-        markClosed(.serverStopped)
+        if let server {
+            await server.closeSession(self, reason: .serverStopped)
+        } else {
+            markClosed(.serverStopped)
+        }
+    }
+
+    /// Stop handing commands to the AFP layer: the commands queued and every
+    /// one that arrives from now on is answered `reply` (ServerGoingDown) at
+    /// once; an idle `receiveCommand` throws. The command in progress, if
+    /// any, still gets its own reply. The session stays registered (its
+    /// exactly-once replies are still resent) until `close`.
+    public func beginDrain(reply: Int32) async {
+        guard !draining, !isClosed else { return }
+        draining = true
+        drainReply = reply
+        commandContinuation?.resume(returning: nil)
+        commandContinuation = nil
+        let queued = pendingCommands
+        pendingCommands.removeAll()
+        for command in queued { await answerDraining(command) }
+    }
+
+    private func answerDraining(_ command: PendingCommand) async {
+        try? await server?.sendResponse(
+            to: command.source, linkSource: command.linkSource, transactionID: command.transactionID,
+            exactlyOnce: command.exactlyOnce, errorCode: drainReply, payload: Data()
+        )
     }
 
     // MARK: - Internal Methods
@@ -1512,6 +1577,10 @@ actor ASPServerSessionImpl: AFPServerSession {
             linkSource: linkSource,
             exactlyOnce: exactlyOnce
         )
+        if draining {
+            Task { await self.answerDraining(cmd) }
+            return
+        }
 
         if let continuation = commandContinuation {
             commandContinuation = nil

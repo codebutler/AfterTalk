@@ -231,7 +231,7 @@ try {
     const a = attentions()[before];
     assert.equal(a.handle, handle);
     assert.equal(a.code & 0x8000, 0x8000, "shutdown bit");
-    assert.equal(a.minutes, 1);
+    assert.equal(a.minutes, 0, "under a minute left: 0 minutes");
     assert.equal(a.flags & 1, 1, "shutdown flag");
     assert.equal(a.flags & 4, 4, "server message flag");
     const m = ok(await req(OP.clientGetServerMessage, H(handle).done(), "message"), "message");

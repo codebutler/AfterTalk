@@ -134,13 +134,13 @@ struct ServerLifecycleTests {
         let started = ContinuousClock.now
         await core.stop(grace: .seconds(1), message: "maintenance")
         #expect(ContinuousClock.now - started >= .seconds(1))
-        #expect(attention.last == [0xA0, 0x01])  // ShutDown | ServerMessage | 1 minute
+        #expect(attention.last == [0xA0, 0x00])  // ShutDown | ServerMessage | 0 minutes (under a minute left)
         #expect(await core.serverMessage == "maintenance")
         #expect(await client.probe.wait(within: .seconds(2)) == .closedByServer)
         #expect(await log.closes == ["A", "B"])
         let all = await events.wait(for: 2)
         #expect(all.count == 2)
-        if case .closed(_, let reason) = all.last { #expect(reason == .serverStopped) } else { Issue.record("no close event") }
+        if case .closed(_, let reason) = all.last { #expect(reason == .serverStopped, "\(all)") } else { Issue.record("no close event") }
         await client.transport.close()
         task.cancel()
     }

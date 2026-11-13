@@ -14,6 +14,13 @@ import Logging
 import AFPProtocol
 import Utilities
 
+/// Claimed once, from any task.
+final class OnceGate: @unchecked Sendable {
+    private let lock = ServerLock()
+    private var claimed = false
+    func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
+}
+
 /// Handles a single AFP session (one connected client)
 public actor AFPSessionHandler {
     let logger = Logger(label: "com.codebutler.aftertalk.session")
@@ -25,7 +32,19 @@ public actor AFPSessionHandler {
     let volumes: [AFPServerVolume]
     let shared: AFPServerSharedState
     let connectedSince = Date()
-    var cleanedUp = false
+
+    // Stopping (`drain`): the command in progress and whether its reply has
+    // been claimed (by `run`, or by the drain's timeout: exactly one reply
+    // per command), and who waits for it to go out.
+    private var replyPending = false
+    private var replyClaimed = false
+    private var replyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var draining = false
+    private var drained = false
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The forks being closed (their table already emptied), and its turn.
+    private var forkClosing: (turn: Int, task: Task<Void, Never>)?
+    private var forkClosingTurn = 0
 
     // Session state
     var isLoggedIn = false
@@ -101,15 +120,40 @@ public actor AFPSessionHandler {
         do {
             while true {
                 let command = try await session.receiveCommand()
+                if draining {
+                    // A transport that keeps delivering after the stop began.
+                    try await session.sendResponse(r(.serverGoingDown))
+                    continue
+                }
+                replyPending = true
+                replyClaimed = false
                 let response = await handleCommand(command)
                 logger.debug("Response: error=\(response.errorCode) payload=\(response.payload.count) bytes")
-                try await session.sendResponse(response)
+                // The drain's timeout may have answered it already.
+                if !replyClaimed {
+                    replyClaimed = true
+                    do {
+                        try await session.sendResponse(response)
+                    } catch {
+                        replySent()
+                        throw error
+                    }
+                }
+                replySent()
             }
         } catch {
             logger.info("Session \(session.sessionID) ended: \(error)")
         }
+        replySent()
+        await closeForks()
+    }
 
-        await cleanup()
+    /// The command in progress has its reply out (or there is none).
+    private func replySent() {
+        replyPending = false
+        let waiters = replyWaiters
+        replyWaiters.removeAll()
+        waiters.forEach { $0.resume() }
     }
 
     /// Handle the commands already queued, one at a time, without ending
@@ -121,22 +165,101 @@ public actor AFPSessionHandler {
         }
     }
 
-    /// Close the session; `run()` then closes its forks and returns.
+    /// Close the session as a stopping server does (`drain`).
     public func close() async {
+        await drain()
+    }
+
+    /// End the session from the server end, in the order ASP needs (Inside
+    /// AppleTalk 11-36: a workstation cancels everything pending on a
+    /// session the moment CloseSess arrives, so a reply sent after it is
+    /// lost): accept no further command (each is answered ServerGoingDown);
+    /// let the command in progress finish and send its own reply; close the
+    /// open forks (awaiting the volume); only then CloseSess. A volume that
+    /// never answers holds the in-progress command at most `replyTimeout`
+    /// (it is then answered ServerGoingDown: the server is stopping and its
+    /// outcome cannot be reported) and the fork closes at most another
+    /// `replyTimeout`. Concurrent calls wait for the first.
+    public func drain(replyTimeout: Duration = .seconds(10)) async {
+        if draining {
+            if !drained { await withCheckedContinuation { drainWaiters.append($0) } }
+            return
+        }
+        draining = true
+        await session.beginDrain(reply: AFPServerResultCode.serverGoingDown.rawValue)
+        if replyPending {
+            let timer = Task { [weak self] in
+                try? await Task.sleep(for: replyTimeout)
+                await self?.answerInFlightNow()
+            }
+            if replyPending { await withCheckedContinuation { replyWaiters.append($0) } }
+            timer.cancel()
+        }
+        await bounded(replyTimeout) { await self.closeForks() }
         await session.close()
+        drained = true
+        let waiters = drainWaiters
+        drainWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once a drain that has begun has finished (at once when none
+    /// has): a run loop that ended because the server is stopping is not
+    /// over until its CloseSess went out.
+    func waitForDrain() async {
+        if draining && !drained { await withCheckedContinuation { drainWaiters.append($0) } }
+    }
+
+    /// The drain's timeout: the command in progress has had its time; answer
+    /// it now (once) and let the drain go on. Its late completion sends
+    /// nothing.
+    private func answerInFlightNow() async {
+        guard replyPending, !replyClaimed else { return }
+        replyClaimed = true
+        logger.info("Session \(session.sessionID): the command in progress did not finish in time; answered ServerGoingDown")
+        try? await session.sendResponse(r(.serverGoingDown))
+        replySent()
+    }
+
+    /// Run `body`, waiting for it at most `limit` (it is left to finish on
+    /// its own after that: a volume call cannot be taken back).
+    private func bounded(_ limit: Duration, _ body: @escaping @Sendable () async -> Void) async {
+        let once = OnceGate()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task {
+                await body()
+                if once.claim() { continuation.resume() }
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                if once.claim() { continuation.resume() }
+            }
+        }
     }
 
     /// Close every open fork exactly once, in fork reference order, each
     /// after the previous one's close completed. The forks are taken out of
-    /// the table first, so nothing can close them again.
-    private func cleanup() async {
-        guard !cleanedUp else { return }
-        cleanedUp = true
-        let forks = openForks.sorted { $0.key < $1.key }
-        openForks.removeAll()
-        openVolumes.removeAll()
-        for (_, fork) in forks {
-            try? await fork.handle.close()
+    /// the table first, so nothing can close them again; a caller arriving
+    /// while they close waits for the same closes, and forks opened since
+    /// (by a command that finished late) are closed after them.
+    private func closeForks() async {
+        while true {
+            if let (turn, task) = forkClosing {
+                await task.value
+                if forkClosing?.turn == turn { forkClosing = nil }
+                continue
+            }
+            guard !openForks.isEmpty else {
+                openVolumes.removeAll()
+                return
+            }
+            let forks = openForks.sorted { $0.key < $1.key }.map(\.value)
+            openForks.removeAll()
+            openVolumes.removeAll()
+            forkClosingTurn += 1
+            forkClosing = (forkClosingTurn, Task {
+                for fork in forks { try? await fork.handle.close() }
+            })
         }
     }
 

@@ -860,8 +860,8 @@ struct EmbedClientOpsTests {
         try #require(second.count == 2)
         var shutdown = RecordReader(second[1].payload)
         #expect(try shutdown.u32() == handle)
-        #expect(try shutdown.u16() == 0xA001)
-        #expect(try shutdown.u16() == 1)
+        #expect(try shutdown.u16() == 0xA000)  // under a minute left: 0 minutes
+        #expect(try shutdown.u16() == 0)
         #expect(try shutdown.u8() == (EmbedAttentionFlags.shutdown.rawValue | EmbedAttentionFlags.serverMessage.rawValue))
         var byeReader = RecordReader(try await c.call(.clientGetServerMessage) { $0.u32(handle) }.payload)
         #expect(try byeReader.string() == "bye")

@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import {
-  OP, STATUS, utf8, text, Writer, Reader, MemoryVolume, VolumeHost, Station, stations, taps,
+  OP, STATUS, AFP, utf8, text, Writer, Reader, MemoryVolume, VolumeHost, Station, stations, taps,
   pumpUntil, step, steps, ok, say,
 } from "./harness.mjs";
 
@@ -328,24 +328,31 @@ try {
     return `released handle ${h.alpha} → status ${stale.status}`;
   });
 
-  await step("B stops its server mid-request: C's Beta handle alone gets sessionLost; its pending read fails", async () => {
+  await step("B stops its server mid-request: the command in progress is answered first, then C's Beta handle alone gets sessionLost", async () => {
     B.holdVolume = true;  // B's disk stalls: C's read waits on the server
     const pending = C.request(OP.clientRead, H(h.beta).str("Beta.txt").done());
     await pumpUntil(new Promise((r) => setTimeout(r, 200)), "read pending");
     assert.ok(B.volumeCalls.length > 0, "the read never reached B's disk");
-    // The stop sends CloseSess at once (C's read fails), then waits for
-    // the session's outstanding volume call: serverStop completes only once
-    // the host answers it.
-    let stopped = false;
+    // The stop lets the AFP command in progress finish and reply before
+    // CloseSess (a workstation drops every pending reply when CloseSess
+    // arrives), so it waits for the held volume call: neither the stop nor
+    // C's read completes, and C's session is not lost, until the host answers.
+    let stopped = false, readDone = false;
     const stopping = B.request(OP.serverStop).then((r) => { stopped = true; return r; });
-    const read = await pumpUntil(pending, "pending read fails at the stop");
-    await pumpUntil(new Promise((r) => setTimeout(r, 100)), "stop waits for the held call");
+    pending.then(() => { readDone = true; });
+    await pumpUntil(new Promise((r) => setTimeout(r, 300)), "stop waits for the held call");
     assert.equal(stopped, false, "serverStop completed with a volume call unanswered");
+    assert.equal(readDone, false, "the read ended before its command was answered");
+    assert.equal(C.lost.length, 0, "CloseSess went out before the command in progress was answered");
     B.holdVolume = false;
     const stop = await pumpUntil(stopping, "serverStop after the held call is answered");
+    const read = await pumpUntil(pending, "the read ends");
     B.volumeCalls.length = 0;
     ok(stop, "serverStop");
-    assert.equal(read.status, STATUS.sessionLost, `pending read status ${read.status}`);
+    // clientRead is several AFP commands: the one in progress was answered;
+    // the next one arrived after the stop began (ServerGoingDown), unless
+    // the session's CloseSess came first (sessionLost).
+    assert.ok([AFP.serverGoingDown, STATUS.sessionLost].includes(read.status), `pending read status ${read.status}`);
     await pumpUntil(new Promise((r) => setTimeout(r, 100)), "settle");
     assert.equal(C.lost.length, 1);
     assert.equal(C.lost[0].handle, h.beta);
@@ -359,7 +366,7 @@ try {
       A.request(OP.clientRead, H(aOnGamma).str("Gamma.txt").done()),
     ], "others after loss");
     fine.forEach((r, i) => ok(r, `other session ${i}`));
-    return `event: handle ${C.lost[0].handle} reason ${C.lost[0].reason}; pending read ${read.status}; other sessions fine`;
+    return `event: handle ${C.lost[0].handle} reason ${C.lost[0].reason}; pending read ${read.status} (its command in progress answered before CloseSess); other sessions fine`;
   });
 
   await step("Repeated discovery while sessions are busy", async () => {

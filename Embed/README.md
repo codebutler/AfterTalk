@@ -191,7 +191,7 @@ WASI preview 1 is also imported; at run time only `clock_time_get`,
 | `memory` | | Linear memory. |
 | `at_alloc` / `at_free` | `(size: i32) → ptr` / `(ptr)` | Module heap. |
 | `at_open` | `(macPtr: i32, logLevel: i32) → i32` | Open the station (0). Opening again closes the previous one as `at_close` does. |
-| `at_close` | `() → i32` | Close the station (0): every client session's server and every server session get a CloseSess on the following `at_poll`s, server sessions close their forks (each `forkClose` call is still sent, with id 0: its answer is not awaited), then the node and port close. Requests fail with `-3` until `at_open`. |
+| `at_close` | `() → i32` | Close the station (0). Requests fail with `-3` until `at_open`. On the following `at_poll`s every client session's server gets a CloseSess, and the server stops as an immediate serverStop does (see serverStop): each session's command in progress finishes and replies, its forks close, then its CloseSess. **Keep polling and answering volume calls (`at_volume_reply`) after `at_close`** until those calls stop (at most twice the 10 s reply timeout); frames given to `at_receive_frame` while no station is open reach the closing one. Then the remaining calls fail and the node and port close. Volume call IDs are unique across stations, so a reply for a closing station is never taken for one of the station `at_open` made. |
 | `at_receive_frame` | `(ptr: i32, len: i32)` | One frame from the LAN. |
 | `at_poll` | `() → i32` | Run ready work; ms to next timer, 0, or -1. |
 | `at_request` | `(ptr: i32, len: i32) → i32` | Start a request; its id (> 0) or a negative status. |
@@ -224,7 +224,7 @@ Requests (the response has the same op):
 |---|---|---|---|
 | 0x01 | discover | u32 timeout ms, str type | u16 n, n × (str object, str type, str zone, u16 net, u8 node, u8 socket) |
 | 0x10 | serverStart | str name, u16 n, n × (u16 volume ID, u8 flags, str name), then optionally the options below | u16 net, u8 node |
-| 0x11 | serverStop | optional: u32 grace seconds, str message | — |
+| 0x11 | serverStop | optional: u32 grace seconds, str message, u32 reply timeout ms (default 10000, at most 600000) | — |
 | 0x12 | serverSessions | — | u16 n, n × session entry |
 | 0x13 | serverMessage | str message ("" clears, sends nothing) | u16 sessions that acknowledged |
 | 0x20 | clientConnect | u16 net, u8 node, u8 socket | u32 handle, str name, str machine, u8 n + n str versions, u8 n + n str UAMs |
@@ -271,16 +271,35 @@ u32 session timeout ms (floors 1000 and twice the interval). **A record that
 ends after the volumes (as first released) means "guests allowed, no
 users"; any longer record allows guests only when bit 0 says so.**
 
-**serverStop.** Without a grace period every session is closed at once
-(CloseSess). With one, every session first gets the AFP 2.1 attention
-"shutting down in N minutes" (N = grace rounded up to whole minutes, at most
-4094; with a message also the Server Message bit, and FPGetSrvrMsg returns
-the message), the server keeps serving until the grace period ends, then
-closes every session. Either way each session closes its open forks, one at
-a time, after any command in progress, before the server stops: **serverStop
-completes only once the host has answered every outstanding volume call.**
-A second serverStop during the grace period ends it at once. New logins
-during the grace period get afpServerGoingDown (-5027).
+**serverStop.** Every session first gets the AFP 2.1 attention "shutting
+down in N minutes": N is the whole minutes of grace left, rounded down (at
+most 4094), so 0 for a grace period under a minute (AFP 2.1 allows 0-4094:
+"shutting down now", not the ServerCrash code, which means an internal error
+with minimal flushing); with a message also the Server Message bit, and
+FPGetSrvrMsg returns the message. With a grace period the server keeps
+serving until it ends (new logins get afpServerGoingDown, -5027); without
+one the attention is sent once and waited for at most a second. A second
+serverStop during the grace period ends it at once.
+
+Then each session is ended in the order ASP needs. A workstation cancels
+everything pending on a session the moment CloseSess arrives (Inside
+AppleTalk 11-36), so a reply sent after it is lost, and a Finder would
+report a failed copy for a file that is complete:
+
+1. No new command is handled: every command that arrives (or was queued)
+   from now on is answered afpServerGoingDown (-5027) at once.
+2. The command in progress finishes and its reply goes out. If the host
+   does not answer its volume call within the reply timeout, the client is
+   answered afpServerGoingDown instead (the outcome cannot be reported; the
+   host's late answer is then dropped).
+3. The session's open forks close, one at a time, each awaiting the host's
+   `forkClose` answer (all of them within one more reply timeout).
+4. Only then CloseSess (the client's `sessionLost`) and the
+   serverSessionClosed event (reason 3).
+
+Sessions do this concurrently. **serverStop completes once every session
+has done so**: normally when the host has answered every outstanding volume
+call, at the latest after twice the reply timeout.
 
 **Session entry** (serverSessions, serverSessionOpened): u32 session ID
 (never reused while the server runs), u16 net, u8 node, u8 socket (the

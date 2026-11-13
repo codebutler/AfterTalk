@@ -66,8 +66,15 @@ public protocol AFPServerSession: Sendable {
     /// Send an attention/notification to the client (e.g., shutdown warning)
     func sendAttention(_ flags: UInt16) async throws
 
-    /// Close this session
+    /// Close this session from the server end (ASP: CloseSess to the
+    /// workstation). Called after the session's last reply went out.
     func close() async
+
+    /// The server is stopping: hand no further command to `receiveCommand`
+    /// (an idle one throws); answer each command still queued, and every one
+    /// that arrives until `close`, with `reply`. The command in progress
+    /// still gets its own reply.
+    func beginDrain(reply: Int32) async
 
     /// The workstation's session socket, when the transport has one.
     var workstationAddress: AppleTalkAddress? { get }
@@ -77,6 +84,7 @@ public protocol AFPServerSession: Sendable {
 }
 
 extension AFPServerSession {
+    public func beginDrain(reply: Int32) async {}
     public var workstationAddress: AppleTalkAddress? { nil }
     public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
 }
