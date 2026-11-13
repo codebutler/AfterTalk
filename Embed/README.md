@@ -308,6 +308,8 @@ Ops 0x2F–0x3F browse a server's volumes the way a Finder does: a volume
 opened by reference (its volume ID), objects named by a directory ID and a
 single name, forks read and written in ranges. Ops 0x24–0x28 and 0x2A–0x2C
 keep working as before; 0x24–0x28 act on the volume opened with 0x23.
+`clientRead` (0x25) still reads a whole data fork into the module's memory
+(up to the 2 GiB a server may report); use 0x33/0x34 for large files.
 
 - **Names** are single UTF-8 elements, sent as MacRoman long names: 1–31
   bytes (volume names 1–27), no NUL. A name MacRoman cannot encode is
@@ -361,7 +363,9 @@ keep working as before; 0x24–0x28 act on the volume opened with 0x23.
   either fork without the host saying which.
 - **Timeouts**: each AFP command is one ATP transaction retried for about
   11 s (1 + 2 + 3 + 5 s). A request whose server never answers fails with
-  -5, the session's server address is marked suspect (the next send
+  -5 (on every client op, 0x20–0x3F, the older ones included; before, an
+  unanswered request failed with -4), the session's server address is
+  marked suspect (the next send
   verifies its hardware address), and the handle stays usable. A slow or
   hung server holds up only the requests on its own handle.
 - **No volume-change notification**: AFP 2.x has none. A host that shows a
