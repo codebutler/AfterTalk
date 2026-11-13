@@ -489,6 +489,7 @@ struct EmbedClientOpsTests {
         var assembler = ATPResponseAssembler()
         #expect(assembler.addPacket(sequence: 200, data: Data(count: 578), isEOM: true) == nil)
         #expect(assembler.packetCount == 0)
+        // Responses to transactions we never sent are ignored outright.
         let io = ScriptedDatagramIO()
         let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: 130)
         await dispatcher.setServerSessionSocket(AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
@@ -500,7 +501,7 @@ struct EmbedClientOpsTests {
                                          payload: Data([0x80, 0, UInt8(tid >> 8), UInt8(tid & 0xFF), 0, 0, 0, 0] + [UInt8](repeating: 1, count: 578))))
         }
         try? await Task.sleep(for: .milliseconds(500))
-        #expect(await dispatcher.assemblerCount <= AppleTalkPacketDispatcher.maxAssemblers)
+        #expect(await dispatcher.assemblerCount == 0)
         await dispatcher.stop()
     }
 

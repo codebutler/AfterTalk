@@ -71,13 +71,25 @@ public actor ASPClient {
         self.atpClient = ATPClient(dispatcher: dispatcher, sourceSocket: sourceSocket)
     }
 
-    func openSession() async throws {
+    /// How long an OpenSess we gave up on is still listened for: a reply
+    /// arriving then opened a session on the server, which we close.
+    static let lateOpenSessionWindow: Duration = .seconds(10)
+
+    func openSession(retryPolicy: ATPRetryPolicy = .default) async throws {
         logger.debug("openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.openSessionUserBytes(wssSocket: sourceSocket)
         logger.trace("openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPPacketBuilder.FunctionCode.openSession.rawValue), WSS=\(sourceSocket), ver=0x\(String(ASPPacketBuilder.version, radix: 16)))")
 
-        let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true)
+        // ATP-XO with one response packet: the OpenSessReply (Inside
+        // AppleTalk 11-27). A server answering a one-packet request sends
+        // no EOM, so the request must ask for exactly one.
+        let response = try await atpClient.sendRequest(
+            destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true,
+            bitmap: ATPPacketBuilder.bitmapSingle, retryPolicy: retryPolicy,
+            lateResponseWindow: Self.lateOpenSessionWindow,
+            onLateResponse: { [weak self] late in await self?.closeLateSession(late) }
+        )
 
         // Use ASPResponseParser for response parsing (no code duplication)
         let parsed = ASPResponseParser.parseOpenSessionResponse(response.userBytes)
@@ -104,13 +116,42 @@ public actor ASPClient {
         logger.info("session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
     }
 
+    /// An OpenSessReply arrived after we gave up: the server opened a
+    /// session nobody will use. Close it from this socket (its WSS).
+    private func closeLateSession(_ response: ATPResponse) async {
+        let parsed = ASPResponseParser.parseOpenSessionResponse(response.userBytes)
+        // Not the session we hold (a later OpenSess may have opened one).
+        guard parsed.isSuccess, !(serverSSS?.socket == parsed.sss && sessionID == parsed.sessionID) else { return }
+        let sss = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
+        logger.info("late OpenSessReply: closing session \(parsed.sessionID) at \(sss)")
+        let userBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: parsed.sessionID)
+        _ = try? await atpClient.sendRequest(
+            destination: sss, userBytes: userBytes, payload: Data(), exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle, retryPolicy: .fast
+        )
+    }
+
+    /// Wait (bounded) until an abandoned OpenSess can no longer be answered
+    /// and the CloseSess for any late reply is done: the dispatcher counts
+    /// a late reply's handler as outstanding until it returns.
+    func settleAbandonedOpenSession() async {
+        let deadline = ContinuousClock.now + Self.lateOpenSessionWindow + .seconds(10)
+        while ContinuousClock.now < deadline, await dispatcher.hasAbandonedTransactions {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     func sendTickle() async throws {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.tickleUserBytes(sessionID: sessionID)
         logger.trace("sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
-        // Tickle is ALO (at-least-once), not XO - use exactlyOnce: false
-        // Don't wait for response - just send
-        _ = try await atpClient.sendRequestWithoutWait(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        // Tickle is ALO (at-least-once), not XO; no response is expected
+        // and none is waited for (Inside AppleTalk 11-35). One packet asked
+        // for: an empty bitmap is not a valid request.
+        _ = try await atpClient.sendRequestWithoutWait(
+            destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle, expectsResponse: false
+        )
     }
 
     // MARK: - Tickle Timer
@@ -169,9 +210,11 @@ public actor ASPClient {
         lossHandler = nil
 
         guard let serverSSS else { return }
-        // Use ASPPacketBuilder for user bytes construction (no code duplication)
-        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: sequenceCounter.next())
-        _ = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        // ATP-ALO, one response packet: the CloseSessReply (11-36).
+        let userBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: sessionID)
+        _ = try await atpClient.sendRequest(
+            destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false, bitmap: ATPPacketBuilder.bitmapSingle
+        )
     }
 
     /// CloseSess sent once, not waited for (a station going away).
@@ -180,14 +223,20 @@ public actor ASPClient {
         tickleTask = nil
         lossHandler = nil
         guard let serverSSS else { return }
-        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: sequenceCounter.next())
-        _ = try? await atpClient.sendRequestWithoutWait(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        let userBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: sessionID)
+        _ = try? await atpClient.sendRequestWithoutWait(
+            destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle, expectsResponse: false
+        )
     }
 
     public func getStatus() async throws -> Data {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.getStatusUserBytes()
-        let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        // ATP-ALO, up to eight GetStatusReply packets (11-29).
+        let response = try await atpClient.sendRequest(
+            destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false, bitmap: ATPPacketBuilder.bitmapAll
+        )
         return response.payload
     }
 
@@ -471,6 +520,7 @@ private extension ASPClient {
             }
 
             // No final response to the FPWrite (or the dispatcher stopped).
+            await self.dispatcher.endTransaction(transactionID)
             throw ATPResponseTimeout(attempts: 1)
         }
     }

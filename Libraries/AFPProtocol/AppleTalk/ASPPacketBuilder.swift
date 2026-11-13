@@ -65,6 +65,13 @@ public enum ASPPacketBuilder {
         return UInt32(FunctionCode.getStatus.rawValue) << 24
     }
 
+    /// Build user bytes for ASP CloseSess: the function, the session ID and
+    /// two bytes of 0 (Inside AppleTalk figure 11-10)
+    public static func closeSessionUserBytes(sessionID: UInt8) -> UInt32 {
+        return UInt32(FunctionCode.closeSession.rawValue) << 24 |
+               UInt32(sessionID) << 16
+    }
+
     /// Build user bytes for ASP Tickle
     /// - Parameter sessionID: Session identifier
     /// - Returns: 4-byte user bytes value

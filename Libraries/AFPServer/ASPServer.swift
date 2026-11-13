@@ -9,6 +9,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import AFPProtocol
 import AppleTalkCore
 import Logging
 import Utilities
@@ -1333,35 +1334,25 @@ actor ASPServerSessionImpl: AFPServerSession {
     private var pendingCommands: [PendingCommand] = []
     private var commandContinuation: CheckedContinuation<PendingCommand?, Never>?
 
-    // WriteContinue tracking: the response packets of each WriteContinue
-    // transaction, by ATP sequence number, until all are in.
+    // WriteContinue tracking: the response of each WriteContinue
+    // transaction, by the requester's ATP rule (`ATPResponseAssembler`):
+    // complete when every packet asked for arrived, or every packet up to
+    // the one marked EOM.
     struct WriteContinueResponse {
-        let wanted: UInt8
-        var packets: [UInt8: Data] = [:]
-        var endOfMessage: UInt8?
+        var assembler: ATPResponseAssembler
         var waiter: CheckedContinuation<Void, Never>?
 
-        /// Sequence numbers 0…last all present, where last is the packet
-        /// marked end-of-message, or the last packet asked for.
-        var isComplete: Bool {
-            let last = endOfMessage ?? UInt8(7 - wanted.leadingZeroBitCount)
-            return (0...last).allSatisfy { packets[$0] != nil }
+        init(wanted: UInt8) { assembler = ATPResponseAssembler(requestBitmap: wanted) }
+
+        /// Take one WriteContinueReply packet (ignored if not expected).
+        mutating func receive(sequence: UInt8, data: Data, isEOM: Bool) -> ATPResponseProgress {
+            assembler.receive(sequence: sequence, userBytes: 0, data: data, isEOM: isEOM)
         }
 
+        var isComplete: Bool { assembler.isComplete }
         /// The packets asked for and not yet received.
-        var missing: UInt8 {
-            var bits: UInt8 = 0
-            for seq in 0..<UInt8(8) where wanted & (1 << seq) != 0 && packets[seq] == nil {
-                if let end = endOfMessage, seq > end { continue }
-                bits |= 1 << seq
-            }
-            return bits
-        }
-
-        var data: Data {
-            let last = endOfMessage ?? UInt8(7 - wanted.leadingZeroBitCount)
-            return (0...last).reduce(into: Data()) { $0.append(packets[$1] ?? Data()) }
-        }
+        var missing: UInt8 { assembler.missingBitmap }
+        var data: Data { assembler.payload }
     }
     private var writeContinues: [UInt16: WriteContinueResponse] = [:]
     /// How long one WriteContinue request waits before it is sent again, and
@@ -1613,9 +1604,8 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     func handleWriteContinueResponse(transactionID: UInt16, sequence: UInt8, endOfMessage: Bool, payload: Data) -> Bool {
         guard var response = writeContinues[transactionID] else { return false }
-        guard sequence < 8 else { return true }
-        response.packets[sequence] = payload
-        if endOfMessage { response.endOfMessage = sequence }
+        // Duplicates and packets not asked for are ignored.
+        guard response.receive(sequence: sequence, data: payload, isEOM: endOfMessage) != .ignored else { return true }
         if response.isComplete, let waiter = response.waiter {
             response.waiter = nil
             writeContinues[transactionID] = response

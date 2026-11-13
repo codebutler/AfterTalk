@@ -69,48 +69,9 @@ public enum WriteKeyGenerator {
 
 // MARK: - ATP Response Routing
 
-/// Pure functions for ATP response routing decisions
+/// Pure functions for ATP packet classification (completing a response is
+/// `ATPResponseAssembler`'s job: it needs the request's bitmap)
 public enum ATPResponseRouter {
-
-    /// Classification result for an ATP response
-    public enum ResponseType: Equatable, Sendable {
-        /// Single-packet response that can be delivered immediately
-        case singlePacket
-        /// Multi-packet response that requires assembly
-        case multiPacket
-        /// Not an ATP response (request, release, or other)
-        case notResponse
-    }
-
-    /// Classify an ATP response based on its characteristics
-    /// - Parameters:
-    ///   - control: ATP control byte
-    ///   - sequenceNumber: Packet sequence number (0 for first packet)
-    ///   - payloadSize: Size of the payload
-    ///   - hasAssemblerInProgress: Whether there's already an assembler for this transaction
-    /// - Returns: Classification of the response type
-    public static func classifyResponse(
-        control: UInt8,
-        sequenceNumber: UInt8,
-        payloadSize: Int,
-        hasAssemblerInProgress: Bool
-    ) -> ResponseType {
-        // Not a response at all
-        guard ATPPacketBuilder.functionType(from: control) == .response else {
-            return .notResponse
-        }
-
-        let hasEOM = ATPPacketBuilder.isEndOfMessage(control)
-        let isSinglePacket = ATPResponseAssembler.isSinglePacketResponse(isEOM: hasEOM, payloadSize: payloadSize)
-
-        // Single packet response: sequence 0, meets single-packet criteria, no assembler yet
-        if isSinglePacket && sequenceNumber == 0 && !hasAssemblerInProgress {
-            return .singlePacket
-        }
-
-        // Otherwise it's a multi-packet response
-        return .multiPacket
-    }
 
     /// Check if a datagram contains an ATP response packet
     /// - Parameter datagram: The datagram to check

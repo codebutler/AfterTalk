@@ -40,6 +40,9 @@ public enum ATPPacketBuilder {
     /// End-Of-Message flag bit
     public static let endOfMessageBit: UInt8 = 0x10
 
+    /// Send-Transmission-Status flag bit (in a TResp: send the TReq again now)
+    public static let sendTransmissionStatusBit: UInt8 = 0x08
+
     /// Bitmap to request only packet 0
     public static let bitmapSingle: UInt8 = 0x01
 

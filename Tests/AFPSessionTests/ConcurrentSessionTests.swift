@@ -837,6 +837,7 @@ struct ConcurrentSessionTests {
                               linkSource: link)
         }
         let good: [UInt8] = [2, 0, 0, 0, 0, 5], bad: [UInt8] = [0xB2, 0, 0, 0, 0, 0xDD]
+        await dispatcher.beginTransaction(9, bitmap: 0xFF)
         io.deliver(packet(seq: 0, eom: false, byte: 1, link: good))
         io.deliver(packet(seq: 1, eom: true, byte: 0xEE, link: bad))
         io.deliver(packet(seq: 1, eom: true, byte: 2, link: good))
@@ -858,6 +859,8 @@ struct ConcurrentSessionTests {
                               destinationSocket: 130, protocolType: 3,
                               payload: Data([0x90, 0, UInt8(tid >> 8), UInt8(tid & 0xFF), 0, 0, 0, 0, 0xAB]), linkSource: link)
         }
+        await dispatcher.beginTransaction(7, bitmap: 0xFF)
+        await dispatcher.beginTransaction(8, bitmap: 0xFF)
         io.deliver(response(tid: 7, link: [0xB2, 0, 0, 0, 0, 0xDD]))
         #expect(await dispatcher.waitForResponse(transactionID: 7, timeoutSeconds: 0.3) == nil)
         #expect(await dispatcher.foreignServerLinkDrops == 1)

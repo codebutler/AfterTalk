@@ -10,123 +10,140 @@ import Foundation
 @Suite("ATP Response Assembler Tests")
 struct ATPResponseAssemblerTests {
 
-    // MARK: - Single Packet Tests
+    // MARK: - Completion (Inside AppleTalk 9-10, 9-17, 9-23)
 
-    @Test("Single packet with EOM completes immediately")
+    @Test("A request for one packet: the single reply completes without EOM")
+    func singleRequestedPacketWithoutEOM() {
+        var assembler = ATPResponseAssembler(requestBitmap: 0x01)
+        #expect(assembler.receive(sequence: 0, userBytes: 0xFB01_0000, data: Data(), isEOM: false) == .complete)
+        #expect(assembler.isComplete)
+        #expect(assembler.userBytes == 0xFB01_0000)
+        #expect(assembler.payload == Data())
+    }
+
+    @Test("A recorded System 7.5 OpenSessReply (80 00 17 CE FB 01 00 00) completes an OpenSess sent with bitmap 0x01")
+    func recordedOpenSessReply() throws {
+        let frame = Data([0x80, 0x00, 0x17, 0xCE, 0xFB, 0x01, 0x00, 0x00])
+        let header = try #require(ATPHeader(data: frame))
+        #expect(!ATPPacketBuilder.isEndOfMessage(header.control))
+        var assembler = ATPResponseAssembler(requestBitmap: ATPPacketBuilder.bitmapSingle)
+        #expect(assembler.receive(sequence: header.bitmapOrSeq, userBytes: header.userBytes, data: header.payload, isEOM: false) == .complete)
+        let parsed = ASPResponseParser.parseOpenSessionResponse(try #require(assembler.userBytes))
+        #expect(parsed.isSuccess)
+        #expect(parsed.sss == 0xFB)
+        #expect(parsed.sessionID == 1)
+    }
+
+    @Test("The same reply to a request for eight packets is not complete: more may follow")
+    func singlePacketWithoutEOMAgainstFullBitmap() {
+        var assembler = ATPResponseAssembler(requestBitmap: 0xFF)
+        #expect(assembler.receive(sequence: 0, userBytes: 0, data: Data([1]), isEOM: false) == .pending)
+        #expect(assembler.missingBitmap == 0xFE)
+    }
+
+    @Test("Single packet with EOM completes a request for eight")
     func singlePacketEOM() {
         var assembler = ATPResponseAssembler()
         let data = Data([0x01, 0x02, 0x03])
-
-        let result = assembler.addPacket(sequence: 0, data: data, isEOM: true)
-
-        #expect(result == data)
+        #expect(assembler.addPacket(sequence: 0, data: data, isEOM: true) == data)
         #expect(assembler.isComplete)
         #expect(assembler.packetCount == 1)
     }
 
-    @Test("Single packet without EOM waits for more")
-    func singlePacketNoEOM() {
-        var assembler = ATPResponseAssembler()
-        let data = Data([0x01, 0x02, 0x03])
-
-        let result = assembler.addPacket(sequence: 0, data: data, isEOM: false)
-
-        #expect(result == nil)
-        #expect(!assembler.isComplete)
+    @Test("Every requested packet arrived: complete without EOM")
+    func allRequestedPacketsWithoutEOM() {
+        var assembler = ATPResponseAssembler(requestBitmap: 0x07)
+        #expect(assembler.receive(sequence: 0, userBytes: 7, data: Data([1]), isEOM: false) == .pending)
+        #expect(assembler.receive(sequence: 2, userBytes: 0, data: Data([3]), isEOM: false) == .pending)
+        #expect(assembler.receive(sequence: 1, userBytes: 0, data: Data([2]), isEOM: false) == .complete)
+        #expect(assembler.payload == Data([1, 2, 3]))
+        #expect(assembler.userBytes == 7)
     }
 
-    // MARK: - Multi-Packet Tests
-
-    @Test("Two packets assembled in order")
-    func twoPacketsInOrder() {
+    @Test("Eight requested, eight received without EOM")
+    func eightPacketsWithoutEOM() {
         var assembler = ATPResponseAssembler()
-        let data0 = Data([0x01, 0x02])
-        let data1 = Data([0x03, 0x04])
-
-        let result0 = assembler.addPacket(sequence: 0, data: data0, isEOM: false)
-        let result1 = assembler.addPacket(sequence: 1, data: data1, isEOM: true)
-
-        #expect(result0 == nil)
-        #expect(result1 == Data([0x01, 0x02, 0x03, 0x04]))
+        for seq in UInt8(0)..<7 {
+            #expect(assembler.receive(sequence: seq, userBytes: 0, data: Data([seq]), isEOM: false) == .pending)
+        }
+        #expect(assembler.receive(sequence: 7, userBytes: 0, data: Data([7]), isEOM: false) == .complete)
+        #expect(assembler.payload == Data(0..<8))
     }
 
-    @Test("Two packets assembled out of order")
-    func twoPacketsOutOfOrder() {
+    @Test("EOM with fewer packets than requested completes")
+    func eomWithFewerPackets() {
         var assembler = ATPResponseAssembler()
-        let data0 = Data([0x01, 0x02])
-        let data1 = Data([0x03, 0x04])
-
-        let result1 = assembler.addPacket(sequence: 1, data: data1, isEOM: true)
-        let result0 = assembler.addPacket(sequence: 0, data: data0, isEOM: false)
-
-        #expect(result1 == nil)  // Still waiting for packet 0
-        #expect(result0 == Data([0x01, 0x02, 0x03, 0x04]))
+        #expect(assembler.receive(sequence: 0, userBytes: 0, data: Data([1, 2]), isEOM: false) == .pending)
+        #expect(assembler.receive(sequence: 1, userBytes: 0, data: Data([3, 4]), isEOM: true) == .complete)
+        #expect(assembler.payload == Data([1, 2, 3, 4]))
     }
 
-    @Test("Three packets with gap")
-    func threePacketsWithGap() {
+    @Test("EOM before an earlier packet: complete once the earlier one arrives")
+    func eomOutOfOrder() {
         var assembler = ATPResponseAssembler()
+        #expect(assembler.receive(sequence: 1, userBytes: 0, data: Data([3, 4]), isEOM: true) == .pending)
+        #expect(assembler.missingBitmap == 0x01)
+        #expect(assembler.receive(sequence: 0, userBytes: 9, data: Data([1, 2]), isEOM: false) == .complete)
+        #expect(assembler.payload == Data([1, 2, 3, 4]))
+        // User bytes come from packet 0, whatever arrived first.
+        #expect(assembler.userBytes == 9)
+    }
 
-        _ = assembler.addPacket(sequence: 0, data: Data([0x01]), isEOM: false)
-        _ = assembler.addPacket(sequence: 2, data: Data([0x03]), isEOM: true)
-
+    @Test("Missing middle packet: the retry asks for just that packet")
+    func missingMiddlePacket() {
+        var assembler = ATPResponseAssembler()
+        _ = assembler.receive(sequence: 0, userBytes: 0, data: Data([0x01]), isEOM: false)
+        _ = assembler.receive(sequence: 2, userBytes: 0, data: Data([0x03]), isEOM: true)
         #expect(!assembler.isComplete)
         #expect(assembler.missingSequences == [1])
-
-        let result = assembler.addPacket(sequence: 1, data: Data([0x02]), isEOM: false)
-        #expect(result == Data([0x01, 0x02, 0x03]))
+        #expect(assembler.missingBitmap == 0x02)
+        #expect(assembler.addPacket(sequence: 1, data: Data([0x02]), isEOM: false) == Data([0x01, 0x02, 0x03]))
     }
 
-    // MARK: - Missing Bitmap Tests
-
-    @Test("Missing bitmap with no EOM")
-    func missingBitmapNoEOM() {
-        var assembler = ATPResponseAssembler()
-        _ = assembler.addPacket(sequence: 0, data: Data(), isEOM: false)
-
-        // Without EOM, we don't know what's missing
-        #expect(assembler.missingBitmap == 0xFF)
+    @Test("Missing packets without EOM: the retry asks for every packet still wanted")
+    func missingWithoutEOM() {
+        var assembler = ATPResponseAssembler(requestBitmap: 0x0F)
+        _ = assembler.receive(sequence: 0, userBytes: 0, data: Data(), isEOM: false)
+        _ = assembler.receive(sequence: 3, userBytes: 0, data: Data(), isEOM: false)
+        #expect(assembler.missingBitmap == 0x06)
     }
 
-    @Test("Missing bitmap with EOM")
-    func missingBitmapWithEOM() {
-        var assembler = ATPResponseAssembler()
-        _ = assembler.addPacket(sequence: 0, data: Data(), isEOM: false)
-        _ = assembler.addPacket(sequence: 2, data: Data(), isEOM: true)
+    @Test("Duplicates, packets not asked for and packets past EOM are ignored")
+    func ignoredPackets() {
+        var assembler = ATPResponseAssembler(requestBitmap: 0x03)
+        #expect(assembler.receive(sequence: 0, userBytes: 1, data: Data([1]), isEOM: false) == .pending)
+        #expect(assembler.receive(sequence: 0, userBytes: 2, data: Data([9]), isEOM: false) == .ignored)
+        #expect(assembler.receive(sequence: 5, userBytes: 0, data: Data([5]), isEOM: false) == .ignored)
+        #expect(assembler.receive(sequence: 200, userBytes: 0, data: Data(count: 578), isEOM: true) == .ignored)
+        #expect(assembler.receive(sequence: 1, userBytes: 0, data: Data([2]), isEOM: false) == .complete)
+        #expect(assembler.payload == Data([1, 2]))
+        #expect(assembler.userBytes == 1)
 
-        // Missing packet 1
-        #expect(assembler.missingBitmap == 0x02)  // bit 1 set
+        var eom = ATPResponseAssembler()
+        _ = eom.receive(sequence: 1, userBytes: 0, data: Data([2]), isEOM: true)
+        #expect(eom.receive(sequence: 4, userBytes: 0, data: Data([5]), isEOM: false) == .ignored)
+        #expect(eom.receive(sequence: 0, userBytes: 0, data: Data([1]), isEOM: false) == .complete)
+        #expect(eom.payload == Data([1, 2]))
     }
 
     @Test("Missing bitmap all present")
     func missingBitmapAllPresent() {
         var assembler = ATPResponseAssembler()
         _ = assembler.addPacket(sequence: 0, data: Data(), isEOM: true)
-
         #expect(assembler.missingBitmap == 0)
     }
 
     // MARK: - Reset Tests
 
-    @Test("Reset clears state")
+    @Test("Reset wants the whole response again")
     func resetClearsState() {
-        var assembler = ATPResponseAssembler()
+        var assembler = ATPResponseAssembler(requestBitmap: 0x03)
         _ = assembler.addPacket(sequence: 0, data: Data([0x01]), isEOM: true)
-
         assembler.reset()
-
         #expect(!assembler.isComplete)
         #expect(assembler.packetCount == 0)
-    }
-
-    // MARK: - Single Packet Response Detection
-
-    @Test("Detect single packet response")
-    func detectSinglePacketResponse() {
-        #expect(ATPResponseAssembler.isSinglePacketResponse(isEOM: true, payloadSize: 100))
-        #expect(ATPResponseAssembler.isSinglePacketResponse(isEOM: true, payloadSize: 578))
-        #expect(!ATPResponseAssembler.isSinglePacketResponse(isEOM: false, payloadSize: 100))
-        #expect(!ATPResponseAssembler.isSinglePacketResponse(isEOM: true, payloadSize: 600))
+        #expect(assembler.missingBitmap == 0x03)
+        #expect(assembler.userBytes == nil)
     }
 }
 
