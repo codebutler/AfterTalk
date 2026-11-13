@@ -40,6 +40,7 @@ const files = { "Doc": data, "Old": utf8.encode("old") };
 const names = Array.from({ length: 60 }, (_, i) => `File ${String(i).padStart(2, "0")}`);
 for (const [i, name] of names.entries()) files[`Many/${name}`] = new Uint8Array(i);
 const shared = new MemoryVolume(1, "Shared", files);
+shared.canMove = true;  // volume flag bit 2: the host answers volumeMove
 shared.find("Doc").rsrc = rsrc;
 const secret = new MemoryVolume(2, "Secret", { "Hidden": utf8.encode("hidden") });
 
@@ -62,7 +63,7 @@ const attentions = () => C.attentions ?? [];
 try {
   let server;
   await step("S serverStart: \"Shared\", password-protected \"Secret\", user Alice, guests allowed", async () => {
-    const w = new Writer().str("Client Ops Server").u16(2).u16(1).u8(0).str("Shared").u16(2).u8(0).str("Secret");
+    const w = new Writer().str("Client Ops Server").u16(2).u16(1).u8(0x04).str("Shared").u16(2).u8(0).str("Secret");
     w.u16(0x0001);                                             // options: guests allowed
     w.u16(1).str(USER).u8(PASSWORD.length).bytes(PASSWORD);    // users
     w.u16(1).u16(2).u8(0).u8(VOLUME_PASSWORD.length).bytes(VOLUME_PASSWORD); // access: Secret's password

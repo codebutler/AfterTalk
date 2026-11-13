@@ -389,7 +389,10 @@ export class Station {
         host_event: (p, n) => {
           const event = parseRecord(copy(p, n));
           if (event.op === OP.responseReady) this.events = (this.events ?? []).concat(event);
-          else if (event.op === OP.serverSessionOpened || event.op === OP.serverSessionClosed) {
+          else if (event.op === OP.clientAttention) {
+            const r = new Reader(event.payload);
+            (this.attentions ??= []).push({ handle: r.u32(), code: r.u16(), minutes: r.u16(), flags: r.u8(), at: performance.now() });
+          } else if (event.op === OP.serverSessionOpened || event.op === OP.serverSessionClosed) {
             (this.serverEvents ??= []).push({ op: event.op, payload: event.payload, at: performance.now() });
           } else if (event.op === OP.sessionLost) {
             const r = new Reader(event.payload);

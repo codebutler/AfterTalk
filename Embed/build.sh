@@ -30,3 +30,4 @@ node Embed/test/sizes.mjs "$out/AfterTalkEmbed.raw.wasm" "$out/AfterTalkEmbed.wa
 node Embed/test/two-stations.mjs "$out/AfterTalkEmbed.wasm"
 node Embed/test/four-stations.mjs "$out/AfterTalkEmbed.wasm"
 node Embed/test/server-ops.mjs "$out/AfterTalkEmbed.wasm"
+node Embed/test/client-ops.mjs "$out/AfterTalkEmbed.wasm"
