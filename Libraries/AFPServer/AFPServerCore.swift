@@ -280,8 +280,9 @@ public actor AFPServerCore {
                 if stopped || graceCut { continuation.resume() } else { graceWaiter = continuation }
             }
             sleeper.cancel()
-            let acknowledged = await attentions.value
-            logger.info("Shutdown after \(grace): \(acknowledged) session(s) acknowledged the attention")
+            // Not awaited: attentions still being retried end when their
+            // sessions close below.
+            _ = attentions
         }
 
         // Sessions close their forks (each in order, after any command in
