@@ -6,6 +6,7 @@
 
 import Foundation
 import AFPSession
+import Shared
 
 /// Factory function to create appropriate service factory for mode
 func createServiceFactory(mode: RuntimeMode, receiveInterface: String?) throws -> ServiceFactory {
