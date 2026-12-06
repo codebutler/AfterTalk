@@ -213,7 +213,6 @@ struct FileBrowserScreen: Screen {
             let availHeight = max(1, UI.contentRegionAvail.y - 15)
             let tableFlags = ImGuiTableFlags(
                 ImGuiTableFlags_BordersInnerV.rawValue |
-                ImGuiTableFlags_BordersOuterH.rawValue |
                 ImGuiTableFlags_PadOuterX.rawValue |
                 ImGuiTableFlags_RowBg.rawValue |
                 ImGuiTableFlags_Sortable.rawValue |

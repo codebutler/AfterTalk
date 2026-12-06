@@ -175,8 +175,8 @@ public final class Application {
         style.pointee.ItemSpacing = ImVec2(8.0, 4.0)
         style.pointee.ItemInnerSpacing = ImVec2(4.0, 4.0)
         style.pointee.CellPadding = ImVec2(6.0, 3.0)
-        // Mac OS 9 scrollbar is 16pt wide
-        style.pointee.ScrollbarSize = 16.0
+        // Mac OS 9 scrollbar interior track is 15pt (matches WDEF 64 grow box: 22 - 7 = 15pt)
+        style.pointee.ScrollbarSize = 15.0
 
         // Complete Platinum base color palette (eliminates all dark ImGui defaults)
         withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in

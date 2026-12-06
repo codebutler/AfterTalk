@@ -1481,9 +1481,19 @@ bool ImGui::ScrollbarEx(const ImRect& bb_frame, ImGuiID id, ImGuiAxis axis, ImS6
         // Arrow pressed state for rendering (already computed above)
         int arrow_pressed = platinum_arrow_dir;
 
+        // Share outer 1px black scrollbar frame with WDEF 64's inner black window border
+        // when the scrollbar sits flush against a resizable Platinum window frame.
+        int sb_left = (int)bb_frame.Min.x;
+        int sb_top = (int)bb_frame.Min.y;
+        int sb_right = (int)bb_frame.Max.x;
+        int sb_bottom = (int)bb_frame.Max.y;
+        if (axis == ImGuiAxis_Y)
+            sb_right += 1;
+        else
+            sb_bottom += 1;
+
         platinum_draw_scrollbar(window->DrawList,
-            (int)bb_frame.Min.x, (int)bb_frame.Min.y,
-            (int)bb_frame.Max.x, (int)bb_frame.Max.y,
+            sb_left, sb_top, sb_right, sb_bottom,
             (axis == ImGuiAxis_Y) ? 0 : 1,
             grab_min_norm, grab_max_norm,
             scrollbar_active, held, arrow_pressed, window_focused);

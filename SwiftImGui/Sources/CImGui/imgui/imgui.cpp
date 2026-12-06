@@ -7972,14 +7972,27 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
                 const float root_inner_bottom = root->Pos.y + root->Size.y - 7.0f;
                 if (ImFabs(child_right - root_inner_right) <= 2.5f && ImFabs(child_bottom - root_inner_bottom) <= 2.5f)
                 {
-                    const float sep_x = child_right - window->ScrollbarSizes.x;
-                    const float sep_y = child_bottom - window->ScrollbarSizes.y;
-                    RenderPlatinumGrowBoxCorner(
-                        window->DrawList,
-                        sep_x, sep_y,
-                        child_right - 1.0f, child_bottom - 1.0f,
-                        PlatinumIsWindowActive()
-                    );
+                    // Exact WDEF 64 Step 12 coordinates (0px offset from parent grow box)
+                    const float sep_x = root->Pos.x + root->Size.x - 22.0f;
+                    const float sep_y = root->Pos.y + root->Size.y - 22.0f;
+                    const float cb_right = root->Pos.x + root->Size.x - 7.0f;
+                    const float cb_bottom = root->Pos.y + root->Size.y - 7.0f;
+                    const float fill_right = root->Pos.x + root->Size.x - 4.0f;
+                    const float fill_bottom = root->Pos.y + root->Size.y - 4.0f;
+                    const float inner_bevel_x = root->Pos.x + root->Size.x - 6.0f;
+                    const float inner_bevel_y = root->Pos.y + root->Size.y - 6.0f;
+                    const bool win_active = PlatinumIsWindowActive();
+
+                    window->DrawList->PushClipRect(ImVec2(sep_x, sep_y), ImVec2(fill_right + 1.0f, fill_bottom + 1.0f), false);
+                    if (win_active)
+                    {
+                        // Match WDEF 64 Step 12a + 12d seamless corner merge into frame bevel
+                        window->DrawList->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(fill_right + 1.0f, fill_bottom + 1.0f), PLATINUM_FRAME_FILL);
+                        window->DrawList->AddRectFilled(ImVec2(inner_bevel_x, sep_y), ImVec2(inner_bevel_x + 1.0f, sep_y + 2.0f), PLATINUM_HIGHLIGHT);
+                        window->DrawList->AddRectFilled(ImVec2(sep_x, inner_bevel_y), ImVec2(sep_x + 2.0f, inner_bevel_y + 1.0f), PLATINUM_HIGHLIGHT);
+                    }
+                    RenderPlatinumGrowBoxCorner(window->DrawList, sep_x, sep_y, cb_right, cb_bottom, win_active);
+                    window->DrawList->PopClipRect();
                 }
             }
         }
