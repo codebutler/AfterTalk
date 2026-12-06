@@ -637,20 +637,8 @@ extension AFPCommandBuilder {
 
     /// Parse FPGetSrvrParms response - returns list of volume names
     static func parseServerParams(data: Data) throws -> (serverTime: Date, volumes: [(name: String, hasPassword: Bool)]) {
-        try data.withParserSpan { input in
-            let serverTime = try Date(parsingAFPTimestamp: &input)
-            let volumeCount = try UInt8(parsing: &input)
-
-            var volumes: [(name: String, hasPassword: Bool)] = []
-            for _ in 0..<volumeCount {
-                let flags = try UInt8(parsing: &input)
-                let hasPassword = (flags & 0x01) != 0
-                let name = try String(parsingMacRomanPascal: &input)
-                volumes.append((name: name, hasPassword: hasPassword))
-            }
-
-            return (serverTime: serverTime, volumes: volumes)
-        }
+        let result = try AFPBinaryDecoder.parseServerParams(data)
+        return (serverTime: result.serverTime, volumes: result.volumes)
     }
 
     /// Parse FPOpenVol response - returns volume ID and parameters

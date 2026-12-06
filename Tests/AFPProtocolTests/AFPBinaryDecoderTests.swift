@@ -324,7 +324,7 @@ struct AFPBinaryDecoderTests {
             var data = Data()
             data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Timestamp
             data.append(0x01)  // Volume count
-            data.append(0x01)  // Flags: has password
+            data.append(0x80)  // Flags: bit 7 = HasPassword
             data.append(0x06)  // Name length
             data.append(contentsOf: [0x53, 0x65, 0x63, 0x72, 0x65, 0x74])  // "Secret"
 
@@ -333,6 +333,33 @@ struct AFPBinaryDecoderTests {
             #expect(result.volumes.count == 1)
             #expect(result.volumes[0].name == "Secret")
             #expect(result.volumes[0].hasPassword == true)
+        }
+
+        @Test("Parse server params distinguishes HasConfigInfo (bit 0) from HasPassword (bit 7)")
+        func parseHasConfigInfoNotPassword() throws {
+            // Classic Mac OS Personal File Sharing (e.g. System 7.5) sets bit 0
+            // (0x01, HasConfigInfo) on volumes with no password.
+            var data = Data()
+            data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Timestamp
+            data.append(0x02)  // Volume count = 2
+
+            // Volume 1: HasConfigInfo only (0x01) -> no password
+            data.append(0x01)
+            data.append(0x0C)
+            data.append(contentsOf: "Macintosh HD".utf8)
+
+            // Volume 2: HasPassword | HasConfigInfo (0x81) -> has password
+            data.append(0x81)
+            data.append(0x06)
+            data.append(contentsOf: "Locked".utf8)
+
+            let result = try AFPBinaryDecoder.parseServerParams(data)
+
+            #expect(result.volumes.count == 2)
+            #expect(result.volumes[0].name == "Macintosh HD")
+            #expect(result.volumes[0].hasPassword == false)
+            #expect(result.volumes[1].name == "Locked")
+            #expect(result.volumes[1].hasPassword == true)
         }
 
         @Test("Parse server params with multiple volumes")
@@ -346,8 +373,8 @@ struct AFPBinaryDecoderTests {
             data.append(0x04)
             data.append(contentsOf: [0x56, 0x6F, 0x6C, 0x31])
 
-            // Volume 2: "Vol2" with password
-            data.append(0x01)
+            // Volume 2: "Vol2" with password (bit 7 = 0x80)
+            data.append(0x80)
             data.append(0x04)
             data.append(contentsOf: [0x56, 0x6F, 0x6C, 0x32])
 
