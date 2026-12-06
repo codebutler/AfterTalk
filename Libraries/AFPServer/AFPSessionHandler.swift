@@ -946,8 +946,7 @@ public actor AFPSessionHandler {
 
         let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
         let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
-        let forkLength = Int64(UInt32(payload[6]) << 24 | UInt32(payload[7]) << 16 |
-                               UInt32(payload[8]) << 8 | UInt32(payload[9]))
+        let forkLength = Int64(payload.readUInt32(at: 6))
 
         logger.debug("SetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4)) length=\(forkLength)")
 
