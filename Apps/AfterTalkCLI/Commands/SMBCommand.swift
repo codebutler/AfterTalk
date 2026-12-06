@@ -208,9 +208,15 @@ struct SMBCommand: AsyncParsableCommand {
             signal(SIGINT, SIG_IGN)
             signal(SIGTERM, SIG_IGN)
 
+            let shutdownLock = NSLock()
+            nonisolated(unsafe) var stopping = false
             let shutdown: @Sendable () -> Void = {
-                sigInt.cancel()
-                sigTerm.cancel()
+                let shouldStop = shutdownLock.withLock {
+                    if stopping { return false }
+                    stopping = true
+                    return true
+                }
+                guard shouldStop else { return }
                 Task {
                     try? await smbServer.stop()
                 }

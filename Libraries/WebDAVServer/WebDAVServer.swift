@@ -172,8 +172,6 @@ public actor WebDAVServer {
                     return true
                 }
                 if shouldResume {
-                    sigInt.cancel()
-                    sigTerm.cancel()
                     continuation.resume()
                 }
             }
@@ -183,6 +181,8 @@ public actor WebDAVServer {
             sigTerm.resume()
         }
 
+        sigInt.cancel()
+        sigTerm.cancel()
         signal(SIGINT, SIG_DFL)
         signal(SIGTERM, SIG_DFL)
 
@@ -230,11 +230,16 @@ final class WebDAVChannelHandler: ChannelInboundHandler {
     func channelActive(context: ChannelHandlerContext) {
         let (stream, cont) = AsyncStream<(HTTPRequestHead, ByteBuffer, Channel)>.makeStream(bufferingPolicy: .bufferingNewest(16))
         self.requestContinuation = cont
-        let webdavHandler = self.handler
+        self.consumerTask = Self.makeConsumerTask(stream: stream, handler: self.handler)
+    }
 
-        self.consumerTask = Task {
+    private static func makeConsumerTask(
+        stream: AsyncStream<(HTTPRequestHead, ByteBuffer, Channel)>,
+        handler: WebDAVHandler
+    ) -> Task<Void, Never> {
+        Task {
             for await (head, body, channel) in stream {
-                let response = await webdavHandler.handle(request: head, body: body)
+                let response = await handler.handle(request: head, body: body)
                 let keepAlive = head.isKeepAlive
                 channel.eventLoop.execute {
                     Self.writeResponse(channel: channel, response: response, keepAlive: keepAlive)

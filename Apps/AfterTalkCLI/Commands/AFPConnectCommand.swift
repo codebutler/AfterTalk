@@ -474,9 +474,15 @@ struct AFPCommand: AsyncParsableCommand {
                 signal(SIGINT, SIG_IGN)
                 signal(SIGTERM, SIG_IGN)
 
+                let stopLock = NSLock()
+                nonisolated(unsafe) var stopping = false
                 let stopHandler: @Sendable () -> Void = {
-                    sigInt.cancel()
-                    sigTerm.cancel()
+                    let shouldStop = stopLock.withLock {
+                        if stopping { return false }
+                        stopping = true
+                        return true
+                    }
+                    guard shouldStop else { return }
                     Task {
                         await server.stop()
                     }

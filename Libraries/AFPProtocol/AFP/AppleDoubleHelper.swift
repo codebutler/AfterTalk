@@ -364,7 +364,7 @@ public actor AppleDoubleHelper {
     /// Matches either an exact cache key or entries whose filename component matches the path's basename
     public func invalidateCache(path: String) {
         removeCacheEntry(forKey: path)
-        let basename = (path as NSString).lastPathComponent
+        let basename = path.split(separator: "/").last.map(String.init) ?? ""
         guard !basename.isEmpty else { return }
         let suffix = "/\(basename)"
         let matchingKeys = cache.keys.filter { $0.hasSuffix(suffix) }
