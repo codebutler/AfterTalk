@@ -119,6 +119,15 @@ try {
     assert.equal(await login(handle, 0, "", new Uint8Array()), 0);
   });
 
+  await step("C clientVolumes reports hasPassword from FPGetSrvrParms bit 7", async () => {
+    const r = ok(await req(OP.clientVolumes, H(handle).done(), "volumes"), "volumes");
+    const list = Array.from({ length: r.u16() }, () => ({ hasPassword: r.u8() !== 0, name: r.str() }));
+    assert.deepEqual(list, [
+      { hasPassword: false, name: "Shared" },
+      { hasPassword: true, name: "Secret" },
+    ]);
+  });
+
   let vol;
   await step("C clientOpenVolumeRef \"Shared\": parameters and the server's time", async () => {
     const r = ok(await req(OP.clientOpenVolumeRef, H(handle).str("Shared").u8(0).done(), "open Shared"), "open Shared");

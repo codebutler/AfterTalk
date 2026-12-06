@@ -2208,12 +2208,12 @@ import Foundation
 
         // Get volumes response with multiple volumes
         // Format: 4 bytes server time, 1 byte volume count, then for each volume:
-        //   1 byte flags (bit 0 = hasPassword), Pascal string (length byte + name)
+        //   1 byte flags (bit 7 = HasPassword, bit 0 = HasConfigInfo), Pascal string (length byte + name)
         var getVolParamsResponse = Data()
         getVolParamsResponse.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Server time (4 bytes)
         getVolParamsResponse.append(0x03)  // Volume count = 3
         // Volume 1 (has password)
-        getVolParamsResponse.append(0x01)  // Flags: has password
+        getVolParamsResponse.append(0x80)  // Flags: bit 7 = HasPassword
         getVolParamsResponse.append(0x04)  // Name length
         getVolParamsResponse.append(contentsOf: "Vol1".data(using: .macOSRoman)!)
         // Volume 2 (no password)

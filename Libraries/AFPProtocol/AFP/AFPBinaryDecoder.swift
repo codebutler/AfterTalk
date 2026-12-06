@@ -73,7 +73,9 @@ public enum AFPBinaryDecoder {
             var volumes: [(name: String, hasPassword: Bool)] = []
             for _ in 0..<volumeCount {
                 let flags = try UInt8(parsing: &input)
-                let hasPassword = (flags & 0x01) != 0
+                // Inside AppleTalk 2nd Ed., Ch. 13 (FPGetSrvrParms, p. 13-99):
+                // bit 7 (0x80) is HasPassword; bit 0 (0x01) is HasConfigInfo.
+                let hasPassword = (flags & 0x80) != 0
                 let name = try String(parsingMacRomanPascal: &input)
                 volumes.append((name: name, hasPassword: hasPassword))
             }
