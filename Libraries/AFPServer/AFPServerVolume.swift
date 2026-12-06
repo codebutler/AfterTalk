@@ -1,25 +1,30 @@
 // AFPServerVolume.swift
 // AFPServer
 //
-// Volume abstraction protocol and hardened local filesystem implementation.
+// Volume abstraction protocol and local filesystem implementation.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
-import Logging
-import AFPProtocol
-import Utilities
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
 #endif
+import Logging
+import Utilities
 
 /// Error type for volume operations
 public struct AFPVolumeError: Error, Sendable {
     public let resultCode: Int32
     public let message: String
 
-    public init(_ code: AFPResultCode, _ message: String = "") {
+    public init(_ code: AFPServerResultCode, _ message: String = "") {
         self.resultCode = code.rawValue
+        self.message = message
+    }
+
+    /// An error carrying a raw AFP result code (a backend that reports codes
+    /// rather than `AFPServerResultCode` cases).
+    public init(resultCode: Int32, message: String = "") {
+        self.resultCode = resultCode
         self.message = message
     }
 
@@ -29,8 +34,6 @@ public struct AFPVolumeError: Error, Sendable {
     public static let accessDenied = AFPVolumeError(.accessDenied)
     public static let volLocked = AFPVolumeError(.volLocked)
     public static let dirNotEmpty = AFPVolumeError(.dirNotEmpty)
-    public static let objectTypeErr = AFPVolumeError(.objectTypeErr)
-    public static let paramErr = AFPVolumeError(.paramErr)
 }
 
 /// Volume info returned by getVolumeInfo()
@@ -68,36 +71,100 @@ public struct ServerFileInfo: Sendable {
 public protocol ForkHandle: Sendable {
     func read(offset: Int64, length: Int32) async throws -> Data
     func write(offset: Int64, data: Data) async throws -> Int64
-    func getLength() async -> Int64
+    /// The fork's length; throws when the backend cannot say (never 0 for
+    /// "unknown").
+    func getLength() async throws -> Int64
     func setLength(_ length: Int64) async throws
     func close() async throws
 }
 
 /// Protocol for AFP volume backends
+/// The parameters FPSetFileParms, FPSetDirParms and FPSetFileDirParms carry
+/// that a volume can keep: each is set only when its `bitmap` bit is.
+public struct SettableFileDirParams: Sendable, Equatable {
+    /// The request's bitmap (AFP file and directory bitmaps share these bits:
+    /// 0 attributes, 2 creation date, 3 modification date, 4 backup date,
+    /// 5 Finder info).
+    public var bitmap: UInt16 = 0
+    public var attributes: UInt16 = 0
+    public var creationDate: UInt32 = 0
+    public var modificationDate: UInt32 = 0
+    public var backupDate: UInt32 = 0
+    public var finderInfo: Data = Data(count: 32)
+
+    public static let attributesBit: UInt16 = 1 << 0
+    public static let creationDateBit: UInt16 = 1 << 2
+    public static let modificationDateBit: UInt16 = 1 << 3
+    public static let backupDateBit: UInt16 = 1 << 4
+    public static let finderInfoBit: UInt16 = 1 << 5
+
+    public init() {}
+
+    /// Parses the parameters that follow the pathname, in bitmap order.
+    /// Parameters past Finder info (ProDOS info, access rights) are left
+    /// unread: no volume keeps them.
+    public init(bitmap: UInt16, parameters: Data) throws {
+        self.bitmap = bitmap
+        var at = parameters.startIndex
+        func take(_ n: Int) throws -> Data {
+            guard parameters.endIndex - at >= n else { throw AFPVolumeError(.paramErr, "short parameters") }
+            defer { at += n }
+            return parameters.subdata(in: at..<(at + n))
+        }
+        func u16() throws -> UInt16 { let d = try take(2); return UInt16(d[d.startIndex]) << 8 | UInt16(d[d.startIndex + 1]) }
+        func u32() throws -> UInt32 { let d = try take(4); return d.reduce(0) { $0 << 8 | UInt32($1) } }
+        if bitmap & Self.attributesBit != 0 { attributes = try u16() }
+        if bitmap & Self.creationDateBit != 0 { creationDate = try u32() }
+        if bitmap & Self.modificationDateBit != 0 { modificationDate = try u32() }
+        if bitmap & Self.backupDateBit != 0 { backupDate = try u32() }
+        if bitmap & Self.finderInfoBit != 0 { finderInfo = try take(32) }
+    }
+}
+
 public protocol AFPServerVolume: Sendable {
     var name: String { get }
     var volumeID: UInt16 { get }
     var isReadOnly: Bool { get }
 
-    func getVolumeInfo() async -> VolumeInfo
+    /// Throws when the backend cannot say (the client then gets an AFP
+    /// error, never a volume of zero bytes).
+    func getVolumeInfo() async throws -> VolumeInfo
     func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo]
     func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo
-    func createFile(directoryID: UInt32, name: String, hardCreate: Bool) async throws
+    func createFile(directoryID: UInt32, name: String) async throws
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32
     func delete(directoryID: UInt32, path: String) async throws
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle
+    /// Keeps what FPSetFileParms / FPSetDirParms / FPSetFileDirParms set.
+    func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws
+    /// FPMoveAndRename: move the object at (`directoryID`, `path`) into the
+    /// directory `destinationID`, named `newName` (nil: keep its name).
+    /// Volumes that cannot move throw `callNotSupported`.
+    func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws
+    /// The volume's own Desktop database storage; nil uses the server's
+    /// in-memory one.
+    var desktopDatabase: (any AFPDesktopDatabase)? { get }
 }
 
-public extension AFPServerVolume {
-    func createFile(directoryID: UInt32, name: String) async throws {
-        try await createFile(directoryID: directoryID, name: name, hardCreate: false)
+extension AFPServerVolume {
+    /// Volumes that keep no Finder info accept the call and keep nothing,
+    /// which is what every volume did before the call existed.
+    public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
     }
+
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        throw AFPVolumeError(.callNotSupported, "this volume cannot move objects")
+    }
+
+    public var desktopDatabase: (any AFPDesktopDatabase)? { nil }
 }
 
+#if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
 // MARK: - Local Filesystem Volume
 
-/// Local filesystem volume implementation with strict root/symlink containment
+/// Local filesystem volume implementation
 public actor LocalFilesystemVolume: AFPServerVolume {
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
@@ -105,9 +172,6 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public nonisolated let volumeID: UInt16
     public nonisolated let rootPath: URL
     public nonisolated let isReadOnly: Bool
-
-    // Canonicalized root path string (without trailing slash unless "/")
-    private let canonicalRootPath: String
 
     // Node ID tracking
     private var pathToNodeID: [String: UInt32] = [:]
@@ -117,10 +181,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public init(name: String, volumeID: UInt16, rootPath: URL, readOnly: Bool = false) {
         self.name = name
         self.volumeID = volumeID
-        let canonical = rootPath.standardizedFileURL.resolvingSymlinksInPath()
-        self.rootPath = canonical
-        let p = canonical.path
-        self.canonicalRootPath = (p.count > 1 && p.hasSuffix("/")) ? String(p.dropLast()) : p
+        self.rootPath = rootPath
         self.isReadOnly = readOnly
 
         // Root directory is always nodeID 2
@@ -128,10 +189,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         nodeIDToPath[2] = ""
     }
 
-    public func getVolumeInfo() async -> VolumeInfo {
+    public func getVolumeInfo() async throws -> VolumeInfo {
         var info = VolumeInfo()
 
-        #if canImport(Darwin)
         do {
             let resourceValues = try rootPath.resourceValues(forKeys: [
                 .volumeTotalCapacityKey,
@@ -139,40 +199,31 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 .volumeCreationDateKey
             ])
 
-            info.totalBytes = UInt64(max(0, resourceValues.volumeTotalCapacity ?? 0))
-            info.freeBytes = UInt64(max(0, resourceValues.volumeAvailableCapacity ?? 0))
+            info.totalBytes = UInt64(resourceValues.volumeTotalCapacity ?? 0)
+            info.freeBytes = UInt64(resourceValues.volumeAvailableCapacity ?? 0)
 
             if let created = resourceValues.volumeCreationDate {
                 info.creationDate = afpTimestamp(from: created)
             }
+
+            info.modificationDate = afpTimestamp(from: Date())
+
+            if isReadOnly {
+                info.attributes |= 0x0001  // ReadOnly bit
+            }
         } catch {
             logger.error("Failed to get volume info: \(error)")
-        }
-        #else
-        var fsStat = statvfs()
-        if statvfs(canonicalRootPath, &fsStat) == 0 {
-            let frsize = UInt64(fsStat.f_frsize)
-            info.totalBytes = UInt64(fsStat.f_blocks) * frsize
-            info.freeBytes = UInt64(fsStat.f_bavail) * frsize
-            if fsStat.f_bsize > 0 {
-                info.blockSize = UInt32(clamping: fsStat.f_bsize)
-            }
-        }
-        #endif
-
-        info.modificationDate = afpTimestamp(from: Date())
-        if isReadOnly {
-            info.attributes |= 0x0001  // ReadOnly bit
+            throw AFPVolumeError(.miscErr, "volume info: \(error)")
         }
 
         return info
     }
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
-        let (dirPath, fullPath) = try resolveExistingURL(directoryID: directoryID, path: path)
+        let dirPath = try resolvePath(directoryID: directoryID, path: path)
+        let fullPath = try contained(dirPath)
 
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir), isDir.boolValue else {
+        guard FileManager.default.fileExists(atPath: fullPath.path) else {
             throw AFPVolumeError.dirNotFound
         }
 
@@ -182,84 +233,71 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 at: fullPath,
                 includingPropertiesForKeys: [
                     .isDirectoryKey, .fileSizeKey, .creationDateKey,
-                    .contentModificationDateKey, .isSymbolicLinkKey
+                    .contentModificationDateKey
                 ]
             )
         } catch {
             throw AFPVolumeError(.miscErr, "Failed to enumerate: \(error)")
         }
 
+        // Get parent nodeID
         let parentNodeID = getOrCreateNodeID(for: dirPath)
 
         return try contents.compactMap { url -> ServerFileInfo? in
+            // Skip hidden files starting with .
             let fileName = url.lastPathComponent
             if fileName.hasPrefix(".") { return nil }
-            // Exclude symlinks that escape the volume root
-            let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
-            guard isWithinRoot(resolved.path) else { return nil }
+            // A link leading out of the share is not listed.
+            guard (try? contained(join(dirPath, fileName))) != nil else { return nil }
 
-            return try buildFileInfo(for: resolved, displayName: fileName, parentID: parentNodeID, basePath: dirPath)
+            return try buildFileInfo(for: url, parentID: parentNodeID, basePath: dirPath)
         }
     }
 
     public func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
-        // Root directory check:
-        // - directoryID == 1 (parent of volume root) with empty path or volume name (Classic Mac OS 7 quirk)
-        // - directoryID == 2 (volume root) with empty path
-        let isRoot = (directoryID == 1 && (path.isEmpty || path == name)) ||
-                     (directoryID == 2 && path.isEmpty)
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        logger.debug("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
+
+        // Root directory check: empty path, or path equals volume name
+        // (Mac OS 7 sometimes passes the volume name as the path to query root)
+        let isRoot = relativePath.isEmpty || relativePath == Self.hostName(name) || path == name
 
         if isRoot {
+            // Root directory
             var info = ServerFileInfo()
             info.nodeID = 2
-            info.parentDirectoryID = 1
+            info.parentDirectoryID = 1  // Parent of root is 1 (volume)
             info.isDirectory = true
             info.name = name
-            let attrs = try? FileManager.default.attributesOfItem(atPath: canonicalRootPath)
-            let created = (attrs?[.creationDate] as? Date) ?? Date()
-            let modified = (attrs?[.modificationDate] as? Date) ?? Date()
-            info.creationDate = afpTimestamp(from: created)
-            info.modificationDate = afpTimestamp(from: modified)
-            if let contents = try? FileManager.default.contentsOfDirectory(atPath: canonicalRootPath) {
-                info.offspringCount = UInt16(clamping: contents.filter { !$0.hasPrefix(".") }.count)
-            }
+            info.creationDate = afpTimestamp(from: Date())
+            info.modificationDate = afpTimestamp(from: Date())
+            logger.debug("getFileDirParams: returning root directory info")
             return info
         }
 
-        let (relativePath, fullPath) = try resolveExistingURL(directoryID: directoryID, path: path)
+        let fullPath = try contained(relativePath)
+        logger.debug("getFileDirParams: checking path \(fullPath.path)")
 
-        if relativePath.isEmpty {
-            return try await getFileDirParams(directoryID: 2, path: "")
+        guard FileManager.default.fileExists(atPath: fullPath.path) else {
+            logger.error("getFileDirParams: path not found: \(fullPath.path)")
+            throw AFPVolumeError.objectNotFound
         }
 
         let parentPath = (relativePath as NSString).deletingLastPathComponent
         let parentNodeID = getOrCreateNodeID(for: parentPath)
-        let displayName = (relativePath as NSString).lastPathComponent
 
-        return try buildFileInfo(for: fullPath, displayName: displayName, parentID: parentNodeID, basePath: parentPath)
+        return try buildFileInfo(for: fullPath, parentID: parentNodeID, basePath: parentPath)
     }
 
-    public func createFile(directoryID: UInt32, name: String, hardCreate: Bool) async throws {
+    public func createFile(directoryID: UInt32, name: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let (_, fullPath) = try resolveCreationURL(directoryID: directoryID, path: name)
+        let name = try hostElement(name)
+        guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
+        let fullPath = try contained(join(dirPath, name))
 
         if FileManager.default.fileExists(atPath: fullPath.path) {
-            if !hardCreate {
-                throw AFPVolumeError.objectExists
-            }
-            var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir)
-            if isDir.boolValue {
-                throw AFPVolumeError.objectTypeErr
-            }
-            // Hard create overwrites/truncates existing file and removes its AppleDouble sidecar
-            guard FileManager.default.createFile(atPath: fullPath.path, contents: Data()) else {
-                throw AFPVolumeError(.miscErr, "Failed to overwrite file")
-            }
-            let sidecar = appleDoubleURL(for: fullPath)
-            try? FileManager.default.removeItem(at: sidecar)
-            return
+            throw AFPVolumeError.objectExists
         }
 
         guard FileManager.default.createFile(atPath: fullPath.path, contents: nil) else {
@@ -272,7 +310,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let (relativePath, fullPath) = try resolveCreationURL(directoryID: directoryID, path: name)
+        let name = try hostElement(name)
+        guard let dirPath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
+        let fullPath = try contained(join(dirPath, name))
 
         if FileManager.default.fileExists(atPath: fullPath.path) {
             throw AFPVolumeError.objectExists
@@ -284,7 +324,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to create directory: \(error)")
         }
 
+        let relativePath = dirPath.isEmpty ? name : dirPath + "/" + name
         let nodeID = getOrCreateNodeID(for: relativePath)
+
         logger.debug("Created directory: \(fullPath.path) nodeID=\(nodeID)")
         return nodeID
     }
@@ -292,13 +334,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func delete(directoryID: UInt32, path: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let (relativePath, fullPath) = try resolveExistingURL(directoryID: directoryID, path: path)
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        guard !relativePath.isEmpty else { throw AFPVolumeError.accessDenied }
+        let fullPath = try contained(relativePath)
 
-        // Never allow deleting the volume root!
-        guard !relativePath.isEmpty && fullPath.path != canonicalRootPath else {
-            throw AFPVolumeError.accessDenied
+        guard FileManager.default.fileExists(atPath: fullPath.path) else {
+            throw AFPVolumeError.objectNotFound
         }
 
+        // Check if directory is empty
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir)
         if isDir.boolValue {
@@ -314,16 +358,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to delete: \(error)")
         }
 
-        // Remove AppleDouble sidecar if present
-        if !isDir.boolValue {
-            let sidecar = appleDoubleURL(for: fullPath)
-            if FileManager.default.fileExists(atPath: sidecar.path) {
-                try? FileManager.default.removeItem(at: sidecar)
-            }
-        }
-
-        // Purge both pathToNodeID and nodeIDToPath for deleted path & any cached descendants
-        removeCachedNodes(under: relativePath)
+        // Remove from nodeID cache
+        pathToNodeID.removeValue(forKey: relativePath)
 
         logger.debug("Deleted: \(fullPath.path)")
     }
@@ -331,21 +367,17 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
 
-        let (relativePath, srcPath) = try resolveExistingURL(directoryID: directoryID, path: oldPath)
-        guard !relativePath.isEmpty && srcPath.path != canonicalRootPath else {
-            throw AFPVolumeError.accessDenied
+        let newName = try hostElement(newName)
+        let relativePath = try resolvePath(directoryID: directoryID, path: oldPath)
+        guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
+        let srcPath = try contained(relativePath)
+        let dstPath = try contained(join((relativePath as NSString).deletingLastPathComponent, newName))
+
+        guard FileManager.default.fileExists(atPath: srcPath.path) else {
+            throw AFPVolumeError.objectNotFound
         }
 
-        // Validate newName is a single safe filename component
-        let cleanNewName = try validateSingleComponent(newName)
-        let parentDir = srcPath.deletingLastPathComponent()
-        let dstPath = parentDir.appendingPathComponent(cleanNewName).standardizedFileURL
-        guard isWithinRoot(dstPath.path) else {
-            throw AFPVolumeError.accessDenied
-        }
-
-        if FileManager.default.fileExists(atPath: dstPath.path) &&
-            srcPath.path.caseInsensitiveCompare(dstPath.path) != .orderedSame {
+        if FileManager.default.fileExists(atPath: dstPath.path) {
             throw AFPVolumeError.objectExists
         }
 
@@ -355,159 +387,161 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to rename: \(error)")
         }
 
-        // Move AppleDouble sidecar alongside if present
-        let oldSidecar = appleDoubleURL(for: srcPath)
-        let newSidecar = appleDoubleURL(for: dstPath)
-        if FileManager.default.fileExists(atPath: oldSidecar.path) {
-            try? FileManager.default.moveItem(at: oldSidecar, to: newSidecar)
+        // Update nodeID cache
+        if let nodeID = pathToNodeID.removeValue(forKey: relativePath) {
+            let newRelativePath = (relativePath as NSString).deletingLastPathComponent
+            let newPath = newRelativePath.isEmpty ? newName : newRelativePath + "/" + newName
+            pathToNodeID[newPath] = nodeID
+            nodeIDToPath[nodeID] = newPath
         }
-
-        // Update nodeID cache for item and any cached descendants
-        let parentRel = (relativePath as NSString).deletingLastPathComponent
-        let newRelativePath = parentRel.isEmpty ? cleanNewName : parentRel + "/" + cleanNewName
-        renameCachedNodes(from: relativePath, to: newRelativePath)
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
     }
 
-    public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
-        let (_, fullPath) = try resolveExistingURL(directoryID: directoryID, path: path)
-
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
+    public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
+        if isReadOnly { throw AFPVolumeError.volLocked }
+        let newName = try newName.map { try hostElement($0) }
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        guard !relativePath.isEmpty, FileManager.default.fileExists(atPath: try contained(relativePath).path) else {
             throw AFPVolumeError.objectNotFound
         }
-        if isDir.boolValue {
-            throw AFPVolumeError.objectTypeErr
+        guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.objectNotFound }
+        let name = newName ?? (relativePath as NSString).lastPathComponent
+        let newPath = destinationDir.isEmpty ? name : destinationDir + "/" + name
+        // A directory cannot move into itself or one of its descendants.
+        if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
+            throw AFPVolumeError(.cantMove)
+        }
+        if newPath == relativePath { return }
+        let source = try contained(relativePath)
+        let destination = try contained(newPath)
+        if FileManager.default.fileExists(atPath: destination.path) { throw AFPVolumeError.objectExists }
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+        } catch {
+            throw AFPVolumeError(.miscErr, "Failed to move: \(error)")
+        }
+        // The resource fork (AppleDouble) travels with its file.
+        if let sourceFork = try? sidecar(relativePath), FileManager.default.fileExists(atPath: sourceFork.path),
+           let destinationFork = try? sidecar(newPath) {
+            try? FileManager.default.moveItem(at: sourceFork, to: destinationFork)
+        }
+        // Node IDs follow the object and everything under it.
+        for (path, nodeID) in pathToNodeID where path == relativePath || path.hasPrefix(relativePath + "/") {
+            let moved = newPath + path.dropFirst(relativePath.count)
+            pathToNodeID.removeValue(forKey: path)
+            pathToNodeID[moved] = nodeID
+            nodeIDToPath[nodeID] = moved
+        }
+    }
+
+    public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> ForkHandle {
+        let relativePath = try resolvePath(directoryID: directoryID, path: path)
+        let fullPath = try contained(relativePath)
+
+        guard FileManager.default.fileExists(atPath: fullPath.path) else {
+            throw AFPVolumeError.objectNotFound
         }
 
-        let requestsWrite = (accessMode & 0x0002) != 0
-        if requestsWrite && isReadOnly {
-            throw AFPVolumeError.volLocked
-        }
-        let readOnly = isReadOnly || !requestsWrite
+        let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
+        logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(accessMode.hex(4)) calculated readOnly=\(readOnly)")
 
         if resourceFork {
-            let rsrcURL = appleDoubleURL(for: fullPath)
-            return AppleDoubleResourceForkHandle(appleDoubleURL: rsrcURL, readOnly: readOnly)
+            // Resource fork - use AppleDouble ._filename
+            let rsrcPath = try sidecar(relativePath)
+            let fork = LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
+            // Opened now, on the URL just checked, not on first use.
+            try await fork.openNow()
+            return fork
         }
 
-        return try LocalDataForkHandle(url: fullPath, readOnly: readOnly)
+        let fork = LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
+        try await fork.openNow()
+        return fork
     }
 
-    // MARK: - Path Containment & Validation
+    // MARK: - Containment
 
-    /// Parse AFP path (may contain null `\0` component separators per AFP 2.x spec) into validated components
-    private func parsePathComponents(_ rawPath: String) throws -> [String] {
-        guard !rawPath.isEmpty else { return [] }
-        // AFP multi-component pathnames use '\0' as separator; also split '/' safely
-        let segments = rawPath.split(whereSeparator: { $0 == "\0" || $0 == "/" }).map(String.init)
-        var result: [String] = []
-        result.reserveCapacity(segments.count)
-        for seg in segments {
-            if seg.isEmpty { continue }
-            if seg == "." || seg == ".." {
-                throw AFPVolumeError.accessDenied
-            }
-            result.append(seg)
+    /// The host file name for one name element a client gave. On a Mac `/`
+    /// is an ordinary name character and `:` the separator; here it is the
+    /// reverse, so the two are swapped at this boundary, as Mac file
+    /// systems on POSIX conventionally do (a Mac `Notes 1/2` is the host
+    /// file `Notes 1:2`, and a host `Q3: report` is listed as `Q3/ report`).
+    /// So a client's name can never become a host path separator. A name
+    /// with `:` (which no AFP long name has), NUL, or that is `.` or `..`
+    /// (POSIX path syntax here, and refused rather than given a meaning)
+    /// is ParamErr.
+    private func hostElement(_ macName: String) throws -> String {
+        guard !macName.isEmpty, macName != ".", macName != "..", !macName.contains(":"), !macName.contains("\0") else {
+            throw AFPVolumeError(.paramErr, "bad name")
         }
-        return result
+        return Self.hostName(macName)
     }
 
-    private func validateSingleComponent(_ name: String) throws -> String {
-        guard !name.isEmpty,
-              !name.contains("/"),
-              !name.contains("\0"),
-              name != ".",
-              name != ".." else {
-            throw AFPVolumeError.paramErr
-        }
-        return name
+    /// Mac name → host file name (`/` ↔ `:`).
+    static func hostName(_ macName: String) -> String {
+        String(String.UnicodeScalarView(macName.unicodeScalars.map { $0 == "/" ? ":" : $0 == ":" ? "/" : $0 }))
     }
 
-    private func isWithinRoot(_ candidatePath: String) -> Bool {
-        let normalized = (candidatePath.count > 1 && candidatePath.hasSuffix("/"))
-            ? String(candidatePath.dropLast())
-            : candidatePath
-        if normalized == canonicalRootPath { return true }
-        let prefix = canonicalRootPath == "/" ? "/" : canonicalRootPath + "/"
-        return normalized.hasPrefix(prefix)
+    /// Host file name → Mac name (`:` ↔ `/`).
+    static func macName(_ hostName: String) -> String { Self.hostName(hostName) }
+
+    private func join(_ directory: String, _ name: String) -> String {
+        directory.isEmpty ? name : directory + "/" + name
     }
 
-    private func resolveBasePath(directoryID: UInt32) throws -> String {
-        if directoryID == 1 || directoryID == 2 {
-            return ""
+    /// The URL of a volume-relative path, checked to stay inside the volume
+    /// root after resolving symbolic links: a symlink is followed only when
+    /// its target is inside the share; one that leads out (or dangles) is
+    /// refused. Checked immediately before each file system call; what
+    /// remains is the window between this check and the call itself (a
+    /// link swapped in by another process on the server in that instant).
+    private func contained(_ relativePath: String) throws -> URL {
+        let root = rootPath.standardizedFileURL.resolvingSymlinksInPath()
+        var url = root
+        for part in relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+            guard part != ".", part != ".." else { throw AFPVolumeError(.paramErr, "bad name") }
+            url.appendPathComponent(part)
         }
-        guard let basePath = nodeIDToPath[directoryID] else {
-            throw AFPVolumeError.dirNotFound
+        let manager = FileManager.default
+        let resolved: URL
+        if manager.fileExists(atPath: url.path) {
+            resolved = url.resolvingSymlinksInPath()
+        } else if (try? manager.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw AFPVolumeError(.accessDenied, "dangling link")
+        } else {
+            resolved = url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent)
         }
-        return basePath
+        guard resolved.standardizedFileURL.pathComponents.starts(with: root.pathComponents) else {
+            throw AFPVolumeError(.accessDenied, "outside the volume")
+        }
+        return url
     }
 
-    /// Resolve a path that must already exist, enforcing symlink containment inside `canonicalRootPath`
-    private func resolveExistingURL(directoryID: UInt32, path: String) throws -> (relativePath: String, url: URL) {
-        let basePath = try resolveBasePath(directoryID: directoryID)
-        let extraComponents = try parsePathComponents(path)
-
-        var components = basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init)
-        components.append(contentsOf: extraComponents)
-
-        let relativePath = components.joined(separator: "/")
-        let candidate = relativePath.isEmpty ? rootPath : rootPath.appendingPathComponent(relativePath)
-        let standardized = candidate.standardizedFileURL
-        guard isWithinRoot(standardized.path) else {
-            throw AFPVolumeError.accessDenied
-        }
-        guard FileManager.default.fileExists(atPath: standardized.path) else {
-            throw AFPVolumeError.objectNotFound
-        }
-        let resolved = standardized.resolvingSymlinksInPath()
-        guard isWithinRoot(resolved.path) else {
-            throw AFPVolumeError.accessDenied
-        }
-        return (relativePath, resolved)
+    /// The AppleDouble resource fork beside a file, contained like the file.
+    private func sidecar(_ relativePath: String) throws -> URL {
+        let parent = (relativePath as NSString).deletingLastPathComponent
+        return try contained(join(parent, "._" + (relativePath as NSString).lastPathComponent))
     }
 
-    /// Resolve a creation target whose parent must exist inside `canonicalRootPath`
-    private func resolveCreationURL(directoryID: UInt32, path: String) throws -> (relativePath: String, url: URL) {
-        let basePath = try resolveBasePath(directoryID: directoryID)
-        let extraComponents = try parsePathComponents(path)
-        guard !extraComponents.isEmpty else {
-            throw AFPVolumeError.paramErr
+    // MARK: - Private Helpers
+
+    /// The volume-relative host path of (directory ID, one Mac name
+    /// element); "" names the directory itself.
+    private func resolvePath(directoryID: UInt32, path: String) throws -> String {
+        let basePath = nodeIDToPath[directoryID] ?? ""
+
+        if path.isEmpty {
+            return basePath
+        }
+        let path = try hostElement(path)
+
+        if basePath.isEmpty {
+            return path
         }
 
-        var components = basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init)
-        components.append(contentsOf: extraComponents)
-
-        let relativePath = components.joined(separator: "/")
-        let candidate = rootPath.appendingPathComponent(relativePath).standardizedFileURL
-        guard isWithinRoot(candidate.path) else {
-            throw AFPVolumeError.accessDenied
-        }
-
-        // Verify the parent directory exists and resolves inside canonicalRootPath
-        let parentURL = candidate.deletingLastPathComponent()
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: parentURL.path, isDirectory: &isDir), isDir.boolValue else {
-            throw AFPVolumeError.dirNotFound
-        }
-        let resolvedParent = parentURL.resolvingSymlinksInPath()
-        guard isWithinRoot(resolvedParent.path) else {
-            throw AFPVolumeError.accessDenied
-        }
-
-        let finalURL = resolvedParent.appendingPathComponent(candidate.lastPathComponent)
-        guard isWithinRoot(finalURL.path) else {
-            throw AFPVolumeError.accessDenied
-        }
-        return (relativePath, finalURL)
+        return basePath + "/" + path
     }
-
-    private func appleDoubleURL(for fileURL: URL) -> URL {
-        fileURL.deletingLastPathComponent().appendingPathComponent("._" + fileURL.lastPathComponent)
-    }
-
-    // MARK: - Node ID Cache Management
 
     private func getOrCreateNodeID(for path: String) -> UInt32 {
         if let existing = pathToNodeID[path] {
@@ -515,44 +549,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         let id = nextNodeID
-        nextNodeID &+= 1
-        if nextNodeID < 3 { nextNodeID = 3 }
+        nextNodeID += 1
         pathToNodeID[path] = id
         nodeIDToPath[id] = path
         return id
     }
 
-    private func removeCachedNodes(under relativePath: String) {
-        let prefix = relativePath + "/"
-        let keysToRemove = pathToNodeID.keys.filter { $0 == relativePath || $0.hasPrefix(prefix) }
-        for key in keysToRemove {
-            if let id = pathToNodeID.removeValue(forKey: key) {
-                nodeIDToPath.removeValue(forKey: id)
-            }
-        }
-    }
-
-    private func renameCachedNodes(from oldRel: String, to newRel: String) {
-        let oldPrefix = oldRel + "/"
-        let matching = pathToNodeID.filter { $0.key == oldRel || $0.key.hasPrefix(oldPrefix) }
-        for (oldKey, nodeID) in matching {
-            pathToNodeID.removeValue(forKey: oldKey)
-            let updatedKey: String
-            if oldKey == oldRel {
-                updatedKey = newRel
-            } else {
-                updatedKey = newRel + String(oldKey.dropFirst(oldRel.count))
-            }
-            pathToNodeID[updatedKey] = nodeID
-            nodeIDToPath[nodeID] = updatedKey
-        }
-    }
-
-    private func buildFileInfo(for url: URL, displayName: String, parentID: UInt32, basePath: String) throws -> ServerFileInfo {
-        let relativePath = basePath.isEmpty ? displayName : basePath + "/" + displayName
+    private func buildFileInfo(for url: URL, parentID: UInt32, basePath: String) throws -> ServerFileInfo {
+        let relativePath = basePath.isEmpty ? url.lastPathComponent : basePath + "/" + url.lastPathComponent
         let nodeID = getOrCreateNodeID(for: relativePath)
 
-        let resourceValues = try url.resourceValues(forKeys: [
+        // A contained link reports its target.
+        let resourceValues = try url.resolvingSymlinksInPath().resourceValues(forKeys: [
             .isDirectoryKey, .fileSizeKey, .creationDateKey,
             .contentModificationDateKey
         ])
@@ -560,7 +568,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         var info = ServerFileInfo()
         info.nodeID = nodeID
         info.parentDirectoryID = parentID
-        info.name = displayName
+        info.name = Self.macName(url.lastPathComponent)
         info.isDirectory = resourceValues.isDirectory ?? false
 
         if let created = resourceValues.creationDate {
@@ -572,19 +580,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         if !info.isDirectory {
             info.dataForkLength = Int64(resourceValues.fileSize ?? 0)
+            logger.debug("buildFileInfo: \(url.lastPathComponent) dataForkLength=\(info.dataForkLength)")
 
-            // Parse AppleDouble sidecar if present for real resource fork length & FinderInfo
-            let sidecar = appleDoubleURL(for: url)
-            if let adData = try? Data(contentsOf: sidecar),
-               let parsed = AppleDouble.parse(adData) {
-                info.resourceForkLength = Int64(parsed.resourceFork?.count ?? 0)
-                if let fi = parsed.finderInfo, fi.count == 32 {
-                    info.finderInfo = fi
-                }
+            // Check for resource fork
+            if let rsrcPath = try? sidecar(relativePath), let rsrcSize = try? FileManager.default.attributesOfItem(atPath: rsrcPath.path)[.size] as? Int64 {
+                info.resourceForkLength = rsrcSize
             }
         } else {
+            // Count offspring
             if let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
-                info.offspringCount = UInt16(clamping: contents.filter { !$0.hasPrefix(".") }.count)
+                info.offspringCount = UInt16(contents.filter { !$0.hasPrefix(".") }.count)
             }
         }
 
@@ -593,180 +598,92 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     private func afpTimestamp(from date: Date) -> UInt32 {
         let afpEpoch: TimeInterval = 946_684_800  // Jan 1, 2000 UTC
-        let clamped = max(Double(Int32.min), min(Double(Int32.max), date.timeIntervalSince1970 - afpEpoch))
-        return UInt32(bitPattern: Int32(clamped))
+        return UInt32(bitPattern: Int32(date.timeIntervalSince1970 - afpEpoch))
     }
 }
 
-// MARK: - Local Data Fork Handle
+// MARK: - Local Fork Handle
 
-/// Thread-safe data fork handle opened with the proper read/update mode up front
-actor LocalDataForkHandle: ForkHandle {
+actor LocalForkHandle: ForkHandle {
+    private let logger = Logger(label: "com.codebutler.aftertalk.fork")
     private let url: URL
     private let readOnly: Bool
+    private let isResourceFork: Bool
     private var fileHandle: FileHandle?
 
-    init(url: URL, readOnly: Bool) throws {
+    init(url: URL, readOnly: Bool, isResourceFork: Bool) {
         self.url = url
         self.readOnly = readOnly
-        // Open immediately in the correct mode so getLength() / read() never lock us into O_RDONLY before write()!
-        if readOnly {
-            self.fileHandle = try FileHandle(forReadingFrom: url)
-        } else {
-            self.fileHandle = try FileHandle(forUpdating: url)
-        }
+        self.isResourceFork = isResourceFork
     }
 
-    deinit {
-        try? fileHandle?.close()
+    /// Open the file now (creating a writable resource fork's sidecar).
+    func openNow() throws {
+        _ = try getHandle(forWriting: !readOnly)
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {
-        guard offset >= 0, length >= 0 else {
-            throw AFPVolumeError.paramErr
-        }
-        guard length > 0 else { return Data() }
-        guard let handle = fileHandle else {
-            throw AFPVolumeError.paramErr
-        }
+        let handle = try getHandle(forWriting: false)
         try handle.seek(toOffset: UInt64(offset))
-        return try handle.read(upToCount: Int(length)) ?? Data()
+        return handle.readData(ofLength: Int(length))
     }
 
     func write(offset: Int64, data: Data) async throws -> Int64 {
-        guard !readOnly else {
+        if readOnly {
+            logger.warning("LocalForkHandle.write: readOnly=\(readOnly) isResourceFork=\(isResourceFork) url=\(url.path)")
             throw AFPVolumeError.accessDenied
         }
-        guard offset >= 0 else {
-            throw AFPVolumeError.paramErr
-        }
-        guard let handle = fileHandle else {
-            throw AFPVolumeError.paramErr
-        }
+
+        let handle = try getHandle(forWriting: true)
         try handle.seek(toOffset: UInt64(offset))
         try handle.write(contentsOf: data)
+
         return offset + Int64(data.count)
     }
 
-    func getLength() async -> Int64 {
-        if let handle = fileHandle {
-            var st = stat()
-            if fstat(handle.fileDescriptor, &st) == 0 {
-                return Int64(st.st_size)
-            }
-        }
-        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber {
-            return size.int64Value
-        }
-        return 0
+    func getLength() async throws -> Int64 {
+        let handle = try getHandle(forWriting: false)
+        let current = handle.offsetInFile
+        handle.seekToEndOfFile()
+        let length = Int64(handle.offsetInFile)
+        try? handle.seek(toOffset: current)
+        return length
     }
 
     func setLength(_ length: Int64) async throws {
-        guard !readOnly else {
+        if readOnly {
             throw AFPVolumeError.accessDenied
         }
-        guard length >= 0 else {
-            throw AFPVolumeError.paramErr
-        }
-        guard let handle = fileHandle else {
-            throw AFPVolumeError.paramErr
-        }
+
+        let handle = try getHandle(forWriting: true)
         try handle.truncate(atOffset: UInt64(length))
     }
 
     func close() async throws {
-        if let handle = fileHandle {
-            fileHandle = nil
-            try handle.close()
-        }
+        try fileHandle?.close()
+        fileHandle = nil
     }
-}
 
-// MARK: - AppleDouble Resource Fork Handle
+    private func getHandle(forWriting: Bool) throws -> FileHandle {
+        if let existing = fileHandle {
+            return existing
+        }
 
-/// Resource fork handle backed by a proper AppleDouble (`._filename`) container
-actor AppleDoubleResourceForkHandle: ForkHandle {
-    private let appleDoubleURL: URL
-    private let readOnly: Bool
-    private var finderInfo: Data
-    private var resourceData: Data
-    private var isDirty = false
-    private var isClosed = false
-
-    init(appleDoubleURL: URL, readOnly: Bool) {
-        self.appleDoubleURL = appleDoubleURL
-        self.readOnly = readOnly
-
-        if let raw = try? Data(contentsOf: appleDoubleURL),
-           let parsed = AppleDouble.parse(raw) {
-            self.finderInfo = parsed.finderInfo ?? Data(count: 32)
-            self.resourceData = parsed.resourceFork ?? Data()
+        if forWriting && !readOnly {
+            // Create file if it doesn't exist (including resource fork AppleDouble files)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+            }
+            fileHandle = try FileHandle(forUpdating: url)
         } else {
-            self.finderInfo = Data(count: 32)
-            self.resourceData = Data()
+            // For reading: if resource fork doesn't exist, return empty handle
+            if isResourceFork && !FileManager.default.fileExists(atPath: url.path) {
+                return FileHandle(forReadingAtPath: "/dev/null")!
+            }
+            fileHandle = try FileHandle(forReadingFrom: url)
         }
-    }
 
-    func read(offset: Int64, length: Int32) async throws -> Data {
-        guard !isClosed else { throw AFPVolumeError.paramErr }
-        guard offset >= 0, length >= 0 else { throw AFPVolumeError.paramErr }
-        guard length > 0 else { return Data() }
-
-        let start = Int(clamping: offset)
-        guard start < resourceData.count else { return Data() }
-        let end = min(resourceData.count, start + Int(length))
-        return Data(resourceData[start..<end])
-    }
-
-    func write(offset: Int64, data: Data) async throws -> Int64 {
-        guard !isClosed else { throw AFPVolumeError.paramErr }
-        guard !readOnly else { throw AFPVolumeError.accessDenied }
-        guard offset >= 0 else { throw AFPVolumeError.paramErr }
-
-        let start = Int(clamping: offset)
-        let end = start + data.count
-        if end > resourceData.count {
-            resourceData.append(Data(count: end - resourceData.count))
-        }
-        resourceData.replaceSubrange(start..<end, with: data)
-        isDirty = true
-        try persist()
-        return offset + Int64(data.count)
-    }
-
-    func getLength() async -> Int64 {
-        Int64(resourceData.count)
-    }
-
-    func setLength(_ length: Int64) async throws {
-        guard !isClosed else { throw AFPVolumeError.paramErr }
-        guard !readOnly else { throw AFPVolumeError.accessDenied }
-        guard length >= 0 else { throw AFPVolumeError.paramErr }
-
-        let newLen = Int(clamping: length)
-        if newLen < resourceData.count {
-            resourceData = Data(resourceData.prefix(newLen))
-        } else if newLen > resourceData.count {
-            resourceData.append(Data(count: newLen - resourceData.count))
-        }
-        isDirty = true
-        try persist()
-    }
-
-    func close() async throws {
-        guard !isClosed else { return }
-        if isDirty && !readOnly {
-            try persist()
-        }
-        isClosed = true
-    }
-
-    private func persist() throws {
-        let encoded = AppleDouble.build(
-            finderInfo: finderInfo.count == 32 ? finderInfo : nil,
-            resourceFork: resourceData.isEmpty ? nil : resourceData
-        )
-        try encoded.write(to: appleDoubleURL, options: .atomic)
-        isDirty = false
+        return fileHandle!
     }
 }
+#endif // !os(WASI)

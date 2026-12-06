@@ -4,7 +4,11 @@
 // Core data types and structures for the AFP protocol
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 // MARK: - AFP Version
@@ -294,7 +298,7 @@ public struct AFPServerInfo: Sendable {
     private static func formatIPv6(_ data: Data) -> String {
         let groups = (0..<8).map { i -> String in
             let word = data.readUInt16(at: i * 2)
-            return String(format: "%x", word)
+            return String(word, radix: 16)
         }
         return groups.joined(separator: ":")
     }

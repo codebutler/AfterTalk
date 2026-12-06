@@ -4,7 +4,12 @@
 // Pure functions for validating and classifying ATP packets
 // These functions are network-independent and fully testable
 
+import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Pure functions for validating ATP packets
 public enum ATPPacketValidator {
@@ -48,30 +53,43 @@ public enum ATPPacketValidator {
             return .invalidSize(actual: data.count, minimum: ATPPacketBuilder.headerSize)
         }
 
-        let control = data[data.startIndex]
-        let functionType = ATPPacketBuilder.functionType(from: control)
+        do {
+            let info = try data.withParserSpan { input in
+                let control = try UInt8(parsing: &input)
+                let functionType = ATPPacketBuilder.functionType(from: control)
 
-        guard functionType != .unknown else {
-            return .invalidFunctionType(controlByte: control)
+                guard functionType != .unknown else {
+                    throw ATPValidationError.invalidFunctionType(control)
+                }
+
+                let bitmapOrSeq = try UInt8(parsing: &input)
+                let tid = try UInt16(parsingBigEndian: &input)
+                let userBytes = try UInt32(parsingBigEndian: &input)
+
+                return ATPPacketInfo(
+                    functionType: functionType,
+                    control: control,
+                    bitmapOrSequence: bitmapOrSeq,
+                    transactionID: tid,
+                    userBytes: userBytes,
+                    payloadSize: data.count - ATPPacketBuilder.headerSize
+                )
+            }
+            return .valid(info)
+        } catch let error as ATPValidationError {
+            switch error {
+            case .invalidFunctionType(let control):
+                return .invalidFunctionType(controlByte: control)
+            }
+        } catch {
+            // ParsingError - shouldn't happen with size check above
+            return .invalidSize(actual: data.count, minimum: ATPPacketBuilder.headerSize)
         }
+    }
 
-        let bitmapOrSeq = data[data.startIndex + 1]
-        let tid = UInt16(data[data.startIndex + 2]) << 8 | UInt16(data[data.startIndex + 3])
-        let userBytes = UInt32(data[data.startIndex + 4]) << 24 |
-                        UInt32(data[data.startIndex + 5]) << 16 |
-                        UInt32(data[data.startIndex + 6]) << 8 |
-                        UInt32(data[data.startIndex + 7])
-
-        let info = ATPPacketInfo(
-            functionType: functionType,
-            control: control,
-            bitmapOrSequence: bitmapOrSeq,
-            transactionID: tid,
-            userBytes: userBytes,
-            payloadSize: data.count - ATPPacketBuilder.headerSize
-        )
-
-        return .valid(info)
+    /// Internal error for validation flow control
+    private enum ATPValidationError: Error {
+        case invalidFunctionType(UInt8)
     }
 
     /// Quick check if data could be a valid ATP packet (size only)
@@ -83,49 +101,6 @@ public enum ATPPacketValidator {
     public static func isPacketType(_ data: Data, type: ATPFunctionType) -> Bool {
         guard data.count >= 1 else { return false }
         return ATPPacketBuilder.functionType(from: data[data.startIndex]) == type
-    }
-}
-
-// MARK: - Response Classification
-
-extension ATPPacketValidator {
-
-    /// Classification of an ATP response for handling
-    public enum ResponseClassification: Sendable, Equatable {
-        /// Single-packet response, can be delivered immediately
-        case singlePacket
-
-        /// Multi-packet response, needs assembly
-        case multiPacket
-
-        /// Not a response packet
-        case notResponse
-    }
-
-    /// Classify a response packet for handling
-    /// - Parameters:
-    ///   - info: Validated packet info
-    /// - Returns: Classification for determining how to handle the response
-    public static func classifyResponse(_ info: ATPPacketInfo) -> ResponseClassification {
-        guard info.functionType == .response else {
-            return .notResponse
-        }
-
-        // Single-packet response: EOM flag set and sequence 0
-        // Classic Mac quirk: may not set EOM on single-packet responses if payload fits
-        let isSinglePacket = info.isEndOfMessage &&
-                            info.bitmapOrSequence == 0 &&
-                            info.payloadSize <= ATPPacketBuilder.maxUserData
-
-        return isSinglePacket ? .singlePacket : .multiPacket
-    }
-
-    /// Classify response from raw packet data
-    public static func classifyResponse(data: Data) -> ResponseClassification {
-        guard case .valid(let info) = validate(data) else {
-            return .notResponse
-        }
-        return classifyResponse(info)
     }
 }
 

@@ -4,7 +4,11 @@
 // Pure functions for building ASP (AppleTalk Session Protocol) packets
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Pure functions for building ASP packets and user bytes
 public enum ASPPacketBuilder {
@@ -59,6 +63,13 @@ public enum ASPPacketBuilder {
     /// - Returns: 4-byte user bytes value
     public static func getStatusUserBytes() -> UInt32 {
         return UInt32(FunctionCode.getStatus.rawValue) << 24
+    }
+
+    /// Build user bytes for ASP CloseSess: the function, the session ID and
+    /// two bytes of 0 (Inside AppleTalk figure 11-10)
+    public static func closeSessionUserBytes(sessionID: UInt8) -> UInt32 {
+        return UInt32(FunctionCode.closeSession.rawValue) << 24 |
+               UInt32(sessionID) << 16
     }
 
     /// Build user bytes for ASP Tickle

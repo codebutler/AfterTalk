@@ -1,3 +1,4 @@
+#if !os(WASI)
 // AppleTalkIOChannel.swift
 // AppleTalkCore
 //
@@ -225,7 +226,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
 
         if parsed.isAppleTalk {
             // EtherTalk only carries Long DDP headers
-            guard let ddp = DDPHelper.parse(parsed.payload, lapType: nil, requireLongHeader: true) else {
+            guard let ddp = DDPHelper.parse(parsed.payload) else {
                 logger.warning("DDPHelper.parse failed, payload=\(parsed.payload.prefix(20).map { String(format: "%02X", $0) }.joined(separator: " "))")
                 return nil
             }
@@ -527,3 +528,4 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         ]
     }
 }
+#endif // !os(WASI)

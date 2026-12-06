@@ -123,7 +123,7 @@ struct SMBCommand: AsyncParsableCommand {
                 if transport == "tcp" {
                     logger.info("Connecting to AFP server at \(host):\(afpPort) via TCP")
                     let networkTransport = NetworkTransport.tcp(host: host, port: afpPort)
-                    let afpTransport = try factory.createTransport(
+                    let afpTransport = factory.createTransport(
                         transport: networkTransport,
                         serverAddress: nil,
                         localNode: nil
@@ -134,11 +134,11 @@ struct SMBCommand: AsyncParsableCommand {
                     let iface = interface ?? NetworkInterfaces.defaultEthernetInterface()
 
                     // Parse AppleTalk address (net.node.socket format)
-                    let address = try AppleTalkAddressParser.parse(host)
+                    let address = try AddressParser.parseAddress(host)
                     logger.info("Connecting to AFP server at \(address) via EtherTalk on \(iface)")
 
                     let networkTransport = NetworkTransport.etherTalk(interface: iface)
-                    let afpTransport = try factory.createTransport(
+                    let afpTransport = factory.createTransport(
                         transport: networkTransport,
                         serverAddress: address,
                         localNode: localNode

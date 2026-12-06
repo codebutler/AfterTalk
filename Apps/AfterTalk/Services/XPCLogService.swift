@@ -128,38 +128,8 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
         // Must use .privileged to connect to the system launchd daemon in /Library/LaunchDaemons
         let connection = NSXPCConnection(machServiceName: AfterTalkHelperServiceName, options: .privileged)
 
-        // Set up the helper protocol interface
-        let interface = NSXPCInterface(with: AfterTalkMonitorProtocol.self)
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorProtocol.subscribeToLogs(reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
-        interface.setClasses(
-            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorProtocol.getActiveConnections(reply:)),
-            argumentIndex: 0,
-            ofReply: true
-        )
-        connection.remoteObjectInterface = interface
-
-        // Set up the client protocol for callbacks
-        let clientInterface = NSXPCInterface(with: AfterTalkMonitorClientProtocol.self)
-        clientInterface.setClasses(
-            NSSet(array: [XPCLogMessage.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorClientProtocol.didReceiveLogMessage(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        clientInterface.setClasses(
-            NSSet(array: [NSArray.self, XPCConnectionInfo.self]) as! Set<AnyHashable>,
-            for: #selector(AfterTalkMonitorClientProtocol.didReceiveConnectionUpdate(_:)),
-            argumentIndex: 0,
-            ofReply: false
-        )
-        connection.exportedInterface = clientInterface
-        connection.exportedObject = self
+        // Use the combined protocol interface (includes monitor methods)
+        connection.remoteObjectInterface = AfterTalkCombinedXPC.interface()
 
         connection.invalidationHandler = { [weak self] in
             logger.error("XPCLogConnection: Connection INVALIDATED - will reconnect")
@@ -188,14 +158,14 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
         isSubscribed = false
         lock.unlock()
 
-        if wasSubscribed, let proxy = conn?.remoteObjectProxy as? AfterTalkMonitorProtocol {
+        if wasSubscribed, let proxy = conn?.remoteObjectProxy as? AfterTalkNewMonitorProtocol {
             proxy.unsubscribeFromLogs { }
         }
         conn?.invalidate()
     }
 
     func refreshConnectionCount() {
-        guard let proxy = xpcConnection?.remoteObjectProxy as? AfterTalkMonitorProtocol else {
+        guard let proxy = xpcConnection?.remoteObjectProxy as? AfterTalkNewMonitorProtocol else {
             return
         }
 
@@ -209,7 +179,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 
     func refreshActiveConnections() {
-        guard let proxy = xpcConnection?.remoteObjectProxy as? AfterTalkMonitorProtocol else {
+        guard let proxy = xpcConnection?.remoteObjectProxy as? AfterTalkNewMonitorProtocol else {
             return
         }
 
@@ -244,7 +214,7 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
             DispatchQueue.main.async {
                 callback?(errorDesc)
             }
-        } as? AfterTalkMonitorProtocol
+        } as? AfterTalkNewMonitorProtocol
 
         proxy?.subscribeToLogs { [weak self] existingLogs in
             logger.info("XPCLogConnection: Got \(existingLogs.count) existing logs")
@@ -299,34 +269,5 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
             category: message.category,
             message: message.message
         )
-    }
-}
-
-// MARK: - AfterTalkMonitorClientProtocol
-
-extension XPCLogConnection: AfterTalkMonitorClientProtocol {
-    func didReceiveLogMessage(_ message: XPCLogMessage) {
-        let entry = Self.convertMessage(message)
-        let callback = onLogEntry
-        DispatchQueue.main.async {
-            callback?(entry)
-        }
-    }
-
-    func didReceiveConnectionUpdate(_ connections: [XPCConnectionInfo]) {
-        let entries = connections.map { info in
-            AFPConnectionEntry(
-                id: info.connectionID,
-                transportType: info.transportType,
-                serverAddress: info.serverAddress,
-                username: info.username,
-                connectedAt: info.connectedAt,
-                isSessionOpen: info.isSessionOpen
-            )
-        }
-        let callback = onActiveConnections
-        DispatchQueue.main.async {
-            callback?(entries)
-        }
     }
 }

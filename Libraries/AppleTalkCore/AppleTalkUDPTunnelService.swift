@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import Logging
 
@@ -6,8 +7,13 @@ import Darwin
 #elseif os(Linux)
 import Glibc
 #endif
+import Utilities
 
 public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
+    /// Packets are traced up to the end of the ATP header (LLAP 3 + long
+    /// DDP 13 + ATP 8): what follows may be an AFP command block carrying a
+    /// password.
+    static let loggedHeaderBytes = 24
     private let logger = Logger(label: "com.codebutler.aftertalk.udp")
     private enum AuthState {
         case none
@@ -249,7 +255,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("RX: \(bytesRead) bytes from \(addrStr):\(endpoint.port)")
-        logger.trace("RX: \(packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " "))")
+        logger.trace("RX: \(packet.prefix(Self.loggedHeaderBytes).hex(separator: " ", uppercase: false))")
         return try handlePacket(packet, from: endpoint)
     }
 
@@ -410,7 +416,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let ddpPayload = Data(packet[(base + ddpStart)..<(base + ddpEnd)])
 
         guard let ddp = DDPHelper.parse(ddpPayload, lapType: lapType) else {
-            let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
+            let ddpHex = ddpPayload.prefix(16).hex(separator: " ", uppercase: false)
             logger.trace("DDP PARSE FAILED: \(ddpHex)")
             return nil
         }
@@ -535,7 +541,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
-        logger.trace("TX: \(packet.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " "))")
+        logger.trace("TX: \(packet.prefix(Self.loggedHeaderBytes).hex(separator: " ", uppercase: false))")
     }
 
     private func parseBindSpec(_ spec: String, defaultPort: UInt16) -> (String, UInt16) {
@@ -616,3 +622,4 @@ private func platformClose(_ fd: Int32) -> Int32 {
     return Glibc.close(fd)
     #endif
 }
+#endif // !os(WASI)

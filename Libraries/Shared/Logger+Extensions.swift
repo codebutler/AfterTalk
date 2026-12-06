@@ -3,7 +3,11 @@
 //
 // Logging extensions for AfterTalk
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Logging
 
 // MARK: - Debug Network Traffic
@@ -33,11 +37,11 @@ extension Data {
             let lineData = self[lineStart..<lineEnd]
 
             // Offset
-            result += String(format: "%04x: ", offset)
+            result += lowercaseHex(offset, digits: 4) + ": "
 
             // Hex bytes
             for byte in lineData {
-                result += String(format: "%02x ", byte)
+                result += lowercaseHex(byte, digits: 2) + " "
             }
 
             // Padding if short line
@@ -66,4 +70,10 @@ extension Data {
 
         return result
     }
+}
+
+/// Zero-padded lowercase hex (`%0<digits>x`) without `String(format:)`.
+private func lowercaseHex(_ value: some BinaryInteger, digits: Int) -> String {
+    let text = String(value, radix: 16)
+    return String(repeating: "0", count: max(0, digits - text.count)) + text
 }

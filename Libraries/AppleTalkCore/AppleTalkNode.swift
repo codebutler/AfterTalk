@@ -1,0 +1,812 @@
+// AppleTalkNode.swift
+// AppleTalkCore
+//
+// One AppleTalk node on one frame device, multiplexed by DDP socket the way a
+// Mac's .MPP driver is: one hardware address, one node address acquired once,
+// one reader of the device, and any number of sockets each read by its own
+// client (an ASP server's listening socket, one socket per ASP workstation
+// session, ...). The node runs the names information socket (NBP, socket 2)
+// and the echoer (AEP, socket 4) itself.
+//
+// Why: a LocalAppleTalkService drains its device, so two of them on one
+// device steal each other's frames, and each acquired its own address. Here
+// exactly one service reads the device and the node routes every datagram to
+// the socket it is addressed to.
+//
+//   device ─▶ LocalAppleTalkService ─▶ pump ─▶ route ─┬─▶ socket 2, 4 ─▶ services task (NBP, AEP)
+//                                                    ├─▶ bound socket N ─▶ its queue ─▶ its reader
+//                                                    └─▶ unbound: dropped, counted
+//
+// Every queue is bounded and drops its oldest datagram when full, so a slow
+// or dead reader costs at most its queue and never stalls the others.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import Logging
+
+private let logger = Logger(label: "com.codebutler.aftertalk.node")
+
+public enum AppleTalkNodeError: Error, Sendable, Equatable, CustomStringConvertible {
+    /// The node was closed.
+    case closed
+    /// That socket number is bound already.
+    case socketInUse(UInt8)
+    /// Every dynamic socket (128–254) is bound.
+    case noFreeSocket
+    /// 0, 255 and the node's own sockets (2, 4) cannot be bound.
+    case invalidSocket(UInt8)
+    /// An NBP name field is empty or longer than 32 bytes.
+    case invalidName
+    /// Too many names registered, or too many lookups pending.
+    case limitReached
+
+    public var description: String {
+        switch self {
+        case .closed: "the node is closed"
+        case .socketInUse(let socket): "socket \(socket) is in use"
+        case .noFreeSocket: "no free dynamic socket"
+        case .invalidSocket(let socket): "socket \(socket) cannot be bound"
+        case .invalidName: "NBP names are 1 to 32 bytes"
+        case .limitReached: "too many names or lookups"
+        }
+    }
+}
+
+/// A socket that knows its full internet address. A client that runs over
+/// one (`AppleTalkTransport`) takes the address from it instead of acquiring
+/// its own.
+public protocol AppleTalkBoundSocketIO: AppleTalkDatagramIO {
+    var boundAddress: AppleTalkAddress { get }
+}
+
+/// An IO that wants to hear when nothing answered a datagram sent to an
+/// address, so its address mapping is verified before the next send.
+public protocol AppleTalkDeliveryFeedback: Sendable {
+    func deliveryFailed(to address: AppleTalkAddress) async
+}
+
+/// An IO that can send the reply to one received datagram straight to the
+/// hardware address that datagram came from (its `linkSource`), without
+/// consulting or changing the address mapping table. Only for the reply to
+/// THAT request: the requester proved its hardware address with that frame.
+public protocol AppleTalkDirectReplying: Sendable {
+    func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws
+}
+
+/// Where datagrams to an address go on the link.
+public enum AppleTalkLinkTarget: Sendable, Equatable {
+    /// This node (intranode delivery: no hardware address).
+    case local
+    case hardware([UInt8])
+    /// Not resolvable now.
+    case unresolved
+}
+
+/// An IO that can tie protocol addresses to hardware addresses: verify a
+/// claimed binding (fails closed) and say where a send to an address goes.
+public protocol AppleTalkLinkVerifying: Sendable {
+    func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    /// Whether an entry trusted as an answer already binds them (no request).
+    func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool
+    /// A session bound to `address` at `mac` was accepted (false: another
+    /// MAC is bound) / ended.
+    func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) async -> Bool
+    func unpinBinding(_ address: AppleTalkAddress) async
+    func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget
+}
+
+/// A socket whose names the node's NBP process advertises.
+public protocol AppleTalkNameRegistering: Sendable {
+    func registerNBPName(object: String, type: String, zone: String) throws
+}
+
+public final class AppleTalkNode: @unchecked Sendable {
+    public struct Limits: Sendable {
+        /// Datagrams a bound socket holds while its reader is busy.
+        public var socketQueue = 64
+        /// NBP and AEP datagrams held for the node's own services. A burst of
+        /// lookups must fit: the device itself holds 512 frames.
+        public var servicesQueue = 512
+        /// Names the node advertises.
+        public var names = 32
+        /// Lookups in flight at once (each needs its own NBP id).
+        public var lookups = 32
+        /// How long a hardware address verified for a protocol address stays
+        /// bound after its owner was last heard (floor 30 s). Until then no
+        /// other hardware address can open a session with that protocol
+        /// address: give stations (emulated ones included) stable MACs.
+        public var trustLifetime: Duration = .seconds(300)
+        public init() {}
+    }
+
+    public struct Statistics: Sendable, Equatable {
+        /// Datagrams handed to a socket or to the node's services.
+        public var routed = 0
+        /// Addressed to a socket nobody has bound.
+        public var unbound = 0
+        /// Not for this node (another node, or our own echo).
+        public var filtered = 0
+        /// Dropped because a queue was full.
+        public var overflowed = 0
+    }
+
+    /// DDP's dynamically assigned socket numbers.
+    public static let dynamicSockets: ClosedRange<UInt8> = 128...254
+    public static let echoerSocket: UInt8 = 4
+    static let protocolAEP: UInt8 = 4
+
+    public let limits: Limits
+    let service: LocalAppleTalkService
+    private let lock = FrameDeviceLock()
+    private let servicesQueue: DatagramQueue
+
+    private var sockets: [UInt8: AppleTalkSocket] = [:]
+    private var names: [(object: String, type: String, zone: String, socket: UInt8)] = []
+    private var lookups: [UInt8: LookupCollector] = [:]
+    private var nextDynamic = dynamicSockets.lowerBound
+    private var acquisition: Task<AppleTalkAddress, any Error>?
+    private var currentAddress: AppleTalkAddress?
+    private var tasks: [Task<Void, Never>] = []
+    private var isClosed = false
+    private var stats = Statistics()
+
+    /// - Parameters:
+    ///   - device: the node's port. The caller owns it; `close()` leaves it open.
+    ///   - mac: the port's hardware address.
+    public init(device: any RawFrameDevice, mac: [UInt8], limits: Limits = Limits()) {
+        self.limits = limits
+        self.service = LocalAppleTalkService(device: device, mac: mac)
+        let service = self.service, lifetime = limits.trustLifetime
+        Task { await service.setTrustLifetime(lifetime) }
+        self.servicesQueue = DatagramQueue(capacity: limits.servicesQueue)
+    }
+
+    /// The node address, once acquired.
+    public var address: AppleTalkAddress? { lock.withLock { currentAddress } }
+
+    public var statistics: Statistics {
+        lock.withLock {
+            var stats = stats
+            stats.overflowed += servicesQueue.dropped + sockets.values.reduce(0) { $0 + $1.queue.dropped }
+            return stats
+        }
+    }
+
+    /// Socket numbers bound now.
+    public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
+
+    /// Acquire the node address (AARP probes, once; concurrent callers share
+    /// the attempt) and start routing. A failed attempt may be retried.
+    @discardableResult
+    public func start() async throws -> AppleTalkAddress {
+        let attempt: Task<AppleTalkAddress, any Error> = try lock.withLock {
+            if isClosed { throw AppleTalkNodeError.closed }
+            if let acquisition { return acquisition }
+            let attempt = Task { try await self.acquire() }
+            acquisition = attempt
+            return attempt
+        }
+        do {
+            return try await attempt.value
+        } catch {
+            lock.withLock { if currentAddress == nil { acquisition = nil } }
+            throw error
+        }
+    }
+
+    private func acquire() async throws -> AppleTalkAddress {
+        let acquired = try await AppleTalkAddressAcquirer.acquire(interface: "node", io: service)
+        try await service.setLocalAddress(network: acquired.network, node: acquired.node)
+        try lock.withLock {
+            if isClosed { throw AppleTalkNodeError.closed }
+            currentAddress = acquired
+            tasks = [Task { await self.pump() }, Task { await self.runServices() }]
+        }
+        logger.debug("node \(acquired.network).\(acquired.node) up")
+        return acquired
+    }
+
+    /// Bind `number`, or the next free dynamic socket when nil.
+    public func openSocket(_ number: UInt8? = nil, capacity: Int? = nil) async throws -> AppleTalkSocket {
+        let address = try await start()
+        return try lock.withLock {
+            if isClosed { throw AppleTalkNodeError.closed }
+            let chosen: UInt8
+            if let number {
+                guard number != 0, number != 255, number != NBPConstants.nisSocket, number != Self.echoerSocket else {
+                    throw AppleTalkNodeError.invalidSocket(number)
+                }
+                guard sockets[number] == nil else { throw AppleTalkNodeError.socketInUse(number) }
+                chosen = number
+            } else {
+                guard let free = nextFreeDynamicSocket() else { throw AppleTalkNodeError.noFreeSocket }
+                chosen = free
+            }
+            let socket = AppleTalkSocket(
+                node: self,
+                address: AppleTalkAddress(network: address.network, node: address.node, socket: chosen),
+                capacity: capacity ?? limits.socketQueue
+            )
+            sockets[chosen] = socket
+            return socket
+        }
+    }
+
+    /// Round-robin over the dynamic range, so a released number is not handed
+    /// out again at once (late datagrams for an old session go nowhere).
+    private func nextFreeDynamicSocket() -> UInt8? {
+        let range = Self.dynamicSockets
+        let count = Int(range.upperBound - range.lowerBound) + 1
+        for step in 0..<count {
+            let offset = (Int(nextDynamic - range.lowerBound) + step) % count
+            let candidate = range.lowerBound + UInt8(offset)
+            if sockets[candidate] == nil {
+                let following = (offset + 1) % count
+                nextDynamic = range.lowerBound + UInt8(following)
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    func release(_ socket: AppleTalkSocket) {
+        lock.withLock {
+            if sockets[socket.address.socket] === socket {
+                sockets[socket.address.socket] = nil
+            }
+            names.removeAll { $0.socket == socket.address.socket }
+        }
+        socket.queue.close()
+    }
+
+    func register(object: String, type: String, zone: String, socket: AppleTalkSocket) throws {
+        for field in [object, type, zone] where field.utf8.isEmpty || field.utf8.count > 32 {
+            throw AppleTalkNodeError.invalidName
+        }
+        try lock.withLock {
+            guard sockets[socket.address.socket] === socket else { throw AppleTalkNodeError.closed }
+            // Registering the same name on the same socket again is a no-op.
+            if names.contains(where: { $0.object == object && $0.type == type && $0.zone == zone && $0.socket == socket.address.socket }) {
+                return
+            }
+            guard names.count < limits.names else { throw AppleTalkNodeError.limitReached }
+            names.append((object, type, zone, socket.address.socket))
+        }
+    }
+
+    /// Close every socket, stop routing and fail pending lookups. The device
+    /// stays open (its owner closes it).
+    public func close() {
+        let (open, running): ([AppleTalkSocket], [Task<Void, Never>]) = lock.withLock {
+            isClosed = true
+            defer {
+                sockets.removeAll()
+                names.removeAll()
+                tasks.removeAll()
+            }
+            return (Array(sockets.values), tasks)
+        }
+        acquisition?.cancel()
+        running.forEach { $0.cancel() }
+        open.forEach { $0.queue.close() }
+        servicesQueue.close()
+    }
+
+    /// The mapping for `address` is suspect (a delivery failed, a session
+    /// timed out): verify it before the next send.
+    public func invalidateMapping(for address: AppleTalkAddress) async {
+        await service.invalidateMapping(for: address)
+    }
+
+    // MARK: - Sending
+
+    /// Send from `socket`. A datagram for this node goes straight to the
+    /// destination socket (DDP intranode delivery); everything else, and
+    /// every broadcast, goes on the wire.
+    ///
+    /// `replyingTo` is the hardware address the datagram being answered
+    /// came from: this one reply goes there directly (the requester proved
+    /// it with that frame), without consulting or changing the table.
+    func send(
+        from socket: UInt8, to destination: AppleTalkAddress, protocolType: UInt8, payload: Data,
+        replyingTo hardwareAddress: [UInt8]? = nil
+    ) async throws {
+        let local: AppleTalkAddress = try lock.withLock {
+            guard !isClosed, let currentAddress else { throw AppleTalkNodeError.closed }
+            return currentAddress
+        }
+        if destination.node == local.node, destination.network == local.network || destination.network == 0 {
+            route(AppleTalkDatagram(
+                sourceNet: local.network, sourceNode: local.node, sourceSocket: socket,
+                destinationNet: local.network, destinationNode: local.node, destinationSocket: destination.socket,
+                protocolType: protocolType, payload: payload
+            ), fromWire: false)
+            return
+        }
+        if let hardwareAddress {
+            try await service.sendDDP(
+                destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload,
+                replyingTo: hardwareAddress
+            )
+        } else {
+            try await service.sendDDP(destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload)
+        }
+    }
+
+    // MARK: - Routing
+
+    private func pump() async {
+        while !Task.isCancelled {
+            do {
+                guard let datagram = try await service.readDDP() else { continue }
+                route(datagram, fromWire: true)
+            } catch {
+                if !Task.isCancelled { logger.debug("node stopped reading: \(error)") }
+                return
+            }
+        }
+    }
+
+    /// Hand one datagram to the socket it is addressed to. `fromWire` is
+    /// decided by the caller, never inferred from addresses: the pump passes
+    /// true for everything it reads, and only `send` (intranode delivery)
+    /// passes false.
+    func route(_ datagram: AppleTalkDatagram, fromWire: Bool) {
+        let target: DatagramQueue? = lock.withLock {
+            guard let local = currentAddress, !isClosed else { return nil }
+            if fromWire && !AppleTalkNodeRouting.accepts(datagram, at: local) {
+                stats.filtered += 1
+                return nil
+            }
+            switch AppleTalkNodeRouting.destination(of: datagram) {
+            case .services:
+                stats.routed += 1
+                return servicesQueue
+            case .socket(let number):
+                guard let socket = sockets[number] else {
+                    stats.unbound += 1
+                    return nil
+                }
+                stats.routed += 1
+                return socket.queue
+            case .drop:
+                stats.filtered += 1
+                return nil
+            }
+        }
+        target?.push(datagram)
+    }
+
+    // MARK: - NBP and AEP
+
+    private func runServices() async {
+        var pace = BurstPacer()
+        while !Task.isCancelled {
+            guard let datagram = try? await servicesQueue.pop() else { return }
+            await pace.step()
+            if datagram.protocolType == DDPConstants.protocolNBP {
+                await handleNBP(datagram)
+            } else {
+                await handleEcho(datagram)
+            }
+        }
+    }
+
+    private func handleNBP(_ datagram: AppleTalkDatagram) async {
+        let payload = Data(datagram.payload)
+        guard payload.count >= 2 else { return }
+        switch payload[0] >> 4 {
+        case NBPConstants.lookup:
+            guard let (id, request) = NBPParser.parseLookupRequest(payload) else { return }
+            let matches = localMatches(object: request.object, type: request.type, zone: request.zone)
+            guard !matches.isEmpty else { return }
+            let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matches)
+            let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+            do {
+                try await send(
+                    from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply,
+                    replyingTo: datagram.linkSource
+                )
+            } catch {
+                logger.debug("NBP reply failed: \(error)")
+            }
+        case NBPConstants.lookupReply:
+            let id = payload[1]
+            let tuples = NBPParser.parseLookupReply(payload)
+            lock.withLock { lookups[id]?.add(tuples) }
+        default:
+            return
+        }
+    }
+
+    private func handleEcho(_ datagram: AppleTalkDatagram) async {
+        var reply = Data(datagram.payload)
+        guard reply.first == 1 else { return }  // echo request
+        reply[0] = 2  // echo reply
+        let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+        try? await send(from: Self.echoerSocket, to: requester, protocolType: Self.protocolAEP, payload: reply, replyingTo: datagram.linkSource)
+    }
+
+    /// Registered names matching an NBP lookup (`=` any object or type, `*`
+    /// this zone; case-insensitive), as tuples at the registering socket.
+    func localMatches(object: String, type: String, zone: String) -> [NBPTuple] {
+        lock.withLock {
+            guard let local = currentAddress else { return [] }
+            return names.filter {
+                NBPNameMatcher.matches(object, $0.object) && NBPNameMatcher.matches(type, $0.type)
+                    && NBPNameMatcher.matches(zone, $0.zone)
+            }.map {
+                NBPTuple(network: local.network, node: local.node, socket: $0.socket, object: $0.object, type: $0.type, zone: $0.zone)
+            }
+        }
+    }
+
+    /// NBP lookup: this node's own names first (an NBP process checks its
+    /// names table before asking the network), then a broadcast LkUp from
+    /// the NIS every `interval` until `timeout`. Replies count only when
+    /// they carry this lookup's NBP id; at most `limit` distinct entities are
+    /// kept. Results are sorted by object name.
+    public func lookup(
+        object: String = "=", type: String, zone: String = "*",
+        timeout: Duration, interval: Duration = .seconds(1), limit: Int = 64
+    ) async throws -> [NBPTuple] {
+        for field in [object, type, zone] where field.utf8.isEmpty || field.utf8.count > 32 {
+            throw AppleTalkNodeError.invalidName
+        }
+        let local = try await start()
+        let collector = LookupCollector(limit: limit)
+        let id: UInt8 = try lock.withLock {
+            guard !isClosed else { throw AppleTalkNodeError.closed }
+            guard lookups.count < limits.lookups else { throw AppleTalkNodeError.limitReached }
+            let start = UInt8.random(in: 1...255)
+            for step in 0..<255 {
+                let candidate = UInt8((Int(start) - 1 + step) % 255 + 1)
+                if lookups[candidate] == nil {
+                    lookups[candidate] = collector
+                    return candidate
+                }
+            }
+            throw AppleTalkNodeError.limitReached
+        }
+        defer { lock.withLock { _ = lookups.removeValue(forKey: id) } }
+
+        let own = localMatches(object: object, type: type, zone: zone)
+        lock.withLock { collector.add(own) }
+        let packet = NBPBuilder.lookupPacket(
+            object: object, type: type, zone: zone, id: id,
+            address: AppleTalkAddress(network: local.network, node: local.node, socket: NBPConstants.nisSocket)
+        )
+        let end = ContinuousClock.now + timeout
+        while ContinuousClock.now < end, address != nil, lock.withLock({ !isClosed }) {
+            try await service.sendDDP(
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                sourceSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP, payload: packet
+            )
+            try await Task.sleep(until: min(end, ContinuousClock.now + interval), clock: .continuous)
+        }
+        return lock.withLock { collector.results }
+    }
+}
+
+/// The routing decisions, as pure functions.
+public enum AppleTalkNodeRouting {
+    public enum Destination: Equatable, Sendable {
+        /// The node's NBP or AEP process.
+        case services
+        case socket(UInt8)
+        case drop
+    }
+
+    /// Whether a datagram from the wire is for `local`: addressed to its node
+    /// or to the broadcast node, on its network or network 0 ("this
+    /// network"), and not claiming to come from `local`'s node.
+    ///
+    /// The source check ignores the network number. Network 0 means "the
+    /// local network" (Inside AppleTalk ch. 4), and this node never learns a
+    /// network range (no router, no RTMP/ZIP), so every network number on
+    /// the cable is ours. Datagrams from our own node arrive only through
+    /// intranode delivery, never from the wire: one that claims to is our
+    /// echo or an impersonation, and is dropped.
+    ///
+    /// Source node 0 (unknown) and 255 (broadcast) are never a sender on
+    /// EtherTalk: dropped too, so a forged datagram cannot use "unknown" to
+    /// pass the session checks above that treat 0 as a wildcard.
+    public static func accepts(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
+        if datagram.sourceNode == local.node || datagram.sourceNode == 0 || datagram.sourceNode == 0xFF { return false }
+        guard datagram.destinationNode == local.node || datagram.destinationNode == 0xFF else { return false }
+        return datagram.destinationNet == local.network || datagram.destinationNet == 0
+    }
+
+    public static func destination(of datagram: AppleTalkDatagram) -> Destination {
+        switch datagram.destinationSocket {
+        case 0, 255:
+            return .drop
+        case NBPConstants.nisSocket:
+            return datagram.protocolType == DDPConstants.protocolNBP ? .services : .drop
+        case AppleTalkNode.echoerSocket:
+            return datagram.protocolType == AppleTalkNode.protocolAEP ? .services : .drop
+        case let socket:
+            return .socket(socket)
+        }
+    }
+}
+
+/// NBP name matching for lookups: `=` matches any object or type, `*` any
+/// zone (this one), anything else case-insensitively.
+public enum NBPNameMatcher {
+    public static func matches(_ pattern: String, _ value: String) -> Bool {
+        pattern == "=" || pattern == "*" || pattern.lowercased() == value.lowercased()
+    }
+
+    /// The longest prefix of whole characters that fits an NBP name field
+    /// (32 bytes as UTF-8).
+    public static func fitted(_ value: String, maxBytes: Int = NBPConstants.maxNameLength) -> String {
+        var result = ""
+        var bytes = 0
+        for character in value {
+            let size = character.utf8.count
+            guard bytes + size <= maxBytes else { break }
+            result.append(character)
+            bytes += size
+        }
+        return result
+    }
+}
+
+/// Distinct entities a lookup has found, capped. Mutated under the node lock.
+final class LookupCollector {
+    let limit: Int
+    private var found: [String: NBPTuple] = [:]
+
+    init(limit: Int) { self.limit = max(0, limit) }
+
+    func add(_ tuples: [NBPTuple]) {
+        for tuple in tuples {
+            let key = "\(tuple.object):\(tuple.type)@\(tuple.zone)"
+            if found[key] != nil || found.count < limit { found[key] = tuple }
+        }
+    }
+
+    var results: [NBPTuple] { found.values.sorted { $0.object < $1.object } }
+}
+
+/// One bound DDP socket on a node: reads return only datagrams addressed to
+/// it; sends leave from it. `close()` releases the number; later reads and
+/// sends throw `AppleTalkIOError.deviceClosed`.
+public final class AppleTalkSocket: AppleTalkBoundSocketIO, AppleTalkNameRegistering, AppleTalkDeliveryFeedback,
+    AppleTalkDirectReplying, AppleTalkLinkVerifying, @unchecked Sendable {
+    public let address: AppleTalkAddress
+    let queue: DatagramQueue
+    private weak var node: AppleTalkNode?
+    private let paceLock = FrameDeviceLock()
+    private var pacer = BurstPacer()
+
+    init(node: AppleTalkNode, address: AppleTalkAddress, capacity: Int) {
+        self.node = node
+        self.address = address
+        self.queue = DatagramQueue(capacity: capacity)
+    }
+
+    public var boundAddress: AppleTalkAddress { address }
+    public var number: UInt8 { address.socket }
+    public var isClosed: Bool { queue.isClosed }
+    /// Datagrams dropped because this socket's queue was full.
+    public var droppedDatagrams: Int { queue.dropped }
+
+    public func open(interface: String, promiscuous: Bool) async throws {}
+
+    /// Release the socket. Safe to call more than once.
+    public func close() async {
+        closeNow()
+    }
+
+    public func closeNow() {
+        if let node { node.release(self) } else { queue.close() }
+    }
+
+    public func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+
+    /// Send from this socket (the `sourceSocket` argument is ignored: a
+    /// socket sends as itself).
+    public func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+        guard !queue.isClosed, let node else { throw AppleTalkIOError.deviceClosed }
+        try await node.send(from: address.socket, to: destination, protocolType: protocolType, payload: payload)
+    }
+
+    public func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
+        for payload in payloads {
+            try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: payload)
+        }
+    }
+
+    /// Replies to one received datagram: each goes to `hardwareAddress`
+    /// directly when it is known (nil: through the table, like `sendDDP`).
+    public func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws {
+        for payload in payloads {
+            guard !queue.isClosed, let node else { throw AppleTalkIOError.deviceClosed }
+            try await node.send(
+                from: address.socket, to: destination, protocolType: protocolType, payload: payload,
+                replyingTo: hardwareAddress
+            )
+        }
+    }
+
+    /// The next datagram for this socket; parks until one arrives. Throws
+    /// `AppleTalkIOError.deviceClosed` once the socket is closed.
+    public func readDDP() async throws -> AppleTalkDatagram? {
+        let datagram = try await queue.pop()
+        let yieldNow = paceLock.withLock { pacer.count() }
+        if yieldNow { await Task.yield() }
+        return datagram
+    }
+
+    public func deliveryFailed(to address: AppleTalkAddress) async {
+        await node?.invalidateMapping(for: address)
+    }
+
+    /// Session traffic from `mac`, the hardware address `address` is bound
+    /// to, was accepted: the binding's trust is renewed.
+    public func ownerHeard(_ address: AppleTalkAddress, mac: [UInt8]) async {
+        await node?.service.trustedOwnerHeard(address, mac: mac)
+    }
+
+    public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.verifyBinding(address, expected: expected)
+    }
+
+    public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.pinBinding(address, mac: mac)
+    }
+
+    public func unpinBinding(_ address: AppleTalkAddress) async {
+        await node?.service.unpinBinding(address)
+    }
+
+    public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) async -> Bool {
+        guard let node else { return false }
+        return await node.service.isTrustedBinding(address, expected: expected)
+    }
+
+    public func linkTarget(for address: AppleTalkAddress) async -> AppleTalkLinkTarget {
+        guard let node else { return .unresolved }
+        return await node.service.linkTarget(for: address)
+    }
+
+    public func registerNBPName(object: String, type: String, zone: String) throws {
+        guard let node else { throw AppleTalkIOError.deviceClosed }
+        try node.register(object: object, type: type, zone: zone, socket: self)
+    }
+}
+
+/// Yields after every 32 steps. On wasm32, which has no tail calls, every
+/// await that completes without suspending nests the caller one level
+/// deeper, so a loop draining a full queue would overflow the stack.
+struct BurstPacer {
+    private var steps = 0
+
+    mutating func count() -> Bool {
+        steps += 1
+        guard steps >= 32 else { return false }
+        steps = 0
+        return true
+    }
+
+    mutating func step() async {
+        if count() { await Task.yield() }
+    }
+}
+
+/// How a pop ended when it tried to park. File scope, not local to the
+/// closure: Swift 6.2.1 on macOS crashes generating IR for a closure-local
+/// enum here (see `FrameWaitOutcome`).
+private enum DatagramWaitOutcome {
+    case parked, ready(AppleTalkDatagram), closed, cancelled
+}
+
+/// A bounded FIFO of datagrams with one reader. Full: the oldest is dropped.
+final class DatagramQueue: @unchecked Sendable {
+    private let lock = FrameDeviceLock()
+    private let capacity: Int
+    private var items: [AppleTalkDatagram] = []
+    private var head = 0
+    private var waiter: (id: UInt64, continuation: UnsafeContinuation<AppleTalkDatagram, any Error>)?
+    private var nextWaiter: UInt64 = 0
+    private var cancelledBeforePark: UInt64?
+    private var closed = false
+    private var droppedCount = 0
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+    }
+
+    var dropped: Int { lock.withLock { droppedCount } }
+    var isClosed: Bool { lock.withLock { closed } }
+    var count: Int { lock.withLock { items.count - head } }
+
+    func push(_ datagram: AppleTalkDatagram) {
+        let reader: UnsafeContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+            guard !closed else { return nil }
+            if let waiter {
+                self.waiter = nil
+                return waiter.continuation
+            }
+            if items.count - head >= capacity {
+                head += 1
+                droppedCount += 1
+            }
+            items.append(datagram)
+            if head > 64, head * 2 > items.count {
+                items.removeFirst(head)
+                head = 0
+            }
+            return nil
+        }
+        reader?.resume(returning: datagram)
+    }
+
+    private func takeLocked() -> AppleTalkDatagram? {
+        guard head < items.count else { return nil }
+        let datagram = items[head]
+        head += 1
+        if head == items.count {
+            items.removeAll(keepingCapacity: true)
+            head = 0
+        }
+        return datagram
+    }
+
+    func pop() async throws -> AppleTalkDatagram {
+        let id: UInt64 = try lock.withLock {
+            if closed { throw AppleTalkIOError.deviceClosed }
+            nextWaiter += 1
+            return nextWaiter
+        }
+        return try await withTaskCancellationHandler {
+            try await withUnsafeThrowingContinuation { (continuation: UnsafeContinuation<AppleTalkDatagram, any Error>) in
+                let outcome: DatagramWaitOutcome = lock.withLock {
+                    if closed { return .closed }
+                    if let datagram = takeLocked() { return .ready(datagram) }
+                    if cancelledBeforePark == id { return .cancelled }
+                    waiter = (id, continuation)
+                    return .parked
+                }
+                switch outcome {
+                case .parked: break
+                case .ready(let datagram): continuation.resume(returning: datagram)
+                case .closed: continuation.resume(throwing: AppleTalkIOError.deviceClosed)
+                case .cancelled: continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let parked: UnsafeContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+                if let waiter, waiter.id == id {
+                    self.waiter = nil
+                    return waiter.continuation
+                }
+                cancelledBeforePark = id
+                return nil
+            }
+            parked?.resume(throwing: CancellationError())
+        }
+    }
+
+    func close() {
+        let parked: UnsafeContinuation<AppleTalkDatagram, any Error>? = lock.withLock {
+            closed = true
+            items.removeAll()
+            head = 0
+            defer { waiter = nil }
+            return waiter?.continuation
+        }
+        parked?.resume(throwing: AppleTalkIOError.deviceClosed)
+    }
+}

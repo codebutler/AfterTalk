@@ -1,12 +1,27 @@
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 import Utilities
 
+/// How a wait for a transaction's response ended.
+public enum ATPWaitResult: Sendable {
+    case response(ATPResponse)
+    /// A response packet carried STS: send the request again now.
+    case resendRequested
+    case timedOut
+}
+
 public struct ATPResponse: Sendable {
     public let userBytes: UInt32
     public let payload: Data
+    /// The hardware address the response's (first) packet came from, when
+    /// the link has one.
+    public var linkSource: [UInt8]? = nil
 }
 
 actor ATPClient {
@@ -22,94 +37,173 @@ actor ATPClient {
         self.tidGenerator = ATPTransactionIDGenerator()
     }
 
+    /// STS-forced resends of one transaction, at most (a responder that
+    /// keeps setting STS cannot hold a requester in a send loop).
+    static let maxStatusResends = 8
+
+    /// Send a request and wait for its complete response (Inside AppleTalk
+    /// 9-22): `bitmap` asks for that many response packets; each retry asks
+    /// only for the packets still missing, with the same TID. When every
+    /// attempt times out the transaction ends, unless `onLateResponse` is
+    /// given: then a response still completing within `lateResponseWindow`
+    /// goes to it (after TRel for XO).
     func sendRequest(
         destination: AppleTalkAddress,
         userBytes: UInt32,
         payload: Data,
         exactlyOnce: Bool = true,
-        timeoutSeconds: Double = 10.0,  // Kept for API compatibility, internally uses retry policy
-        retryPolicy: ATPRetryPolicy = .default
+        bitmap: UInt8 = ATPPacketBuilder.bitmapAll,
+        retryPolicy: ATPRetryPolicy = .default,
+        lateResponseWindow: Duration = .zero,
+        onLateResponse: (@Sendable (ATPResponse) async -> Void)? = nil
     ) async throws -> ATPResponse {
         // Use single transaction ID for all retries (XO semantics ensure idempotency)
         let transactionID = tidGenerator.next()
-        let packet = ATPPacketBuilder.requestPacket(
-            transactionID: transactionID,
-            userBytes: userBytes,
-            payload: payload,
-            exactlyOnce: exactlyOnce
-        )
-        let ctrl = packet[0]
+        // Registered before the request goes out: the response may arrive
+        // before we wait for it.
+        await dispatcher.beginTransaction(transactionID, bitmap: bitmap)
+        var wanted = bitmap
+        var statusResends = 0
 
         // Use pure retry state for tracking attempts
         var retryState = ATPRetryState(policy: retryPolicy)
 
         while case .retry(let timeout, let attempt, let isFinal) = retryState.evaluateRetry() {
-            try Task.checkCancellation()
-            let retryInfo = attempt > 0 ? " (retry \(attempt))" : ""
-            let finalInfo = isFinal ? " (final attempt)" : ""
-            logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(retryInfo)\(finalInfo)")
-            logger.trace("  ATP: ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+            var sendAgain = true
+            while sendAgain {
+                sendAgain = false
+                let packet = ATPPacketBuilder.requestPacket(
+                    transactionID: transactionID,
+                    userBytes: userBytes,
+                    payload: payload,
+                    exactlyOnce: exactlyOnce,
+                    bitmap: wanted
+                )
+                let retryInfo = attempt > 0 ? " (retry \(attempt))" : ""
+                let finalInfo = isFinal ? " (final attempt)" : ""
+                logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(retryInfo)\(finalInfo)")
+                logger.trace("  ATP: ctrl=0x\(packet[0].hex(2)) bitmap=0x\(wanted.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
 
+                do {
+                    try await dispatcher.sendDDP(
+                        destination: destination,
+                        sourceSocket: sourceSocket,
+                        protocolType: ATPConstants.protocolType,
+                        payload: packet
+                    )
+                } catch {
+                    await dispatcher.endTransaction(transactionID)
+                    throw error
+                }
+
+                switch await dispatcher.waitForTransaction(transactionID, timeoutSeconds: timeout) {
+                case .response(let response):
+                    // Success - send TRel and return
+                    if exactlyOnce {
+                        Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
+                    }
+                    return response
+                case .resendRequested where statusResends < Self.maxStatusResends:
+                    // STS: send the TReq again now, with what is still missing.
+                    statusResends += 1
+                    wanted = await dispatcher.missingBitmap(for: transactionID) ?? wanted
+                    sendAgain = true
+                case .resendRequested, .timedOut:
+                    break
+                }
+            }
+
+            wanted = await dispatcher.missingBitmap(for: transactionID) ?? wanted
+            logger.warning("ATP timeout after \(timeout.fixed(1))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts)), TID=0x\(transactionID.hex(4)) still wants bitmap 0x\(wanted.hex(2)) of 0x\(bitmap.hex(2))")
+            // The responder may have a new hardware address (a restarted
+            // Mac on the same node): verify the mapping before retrying.
+            await dispatcher.deliveryFailed(to: destination)
+        }
+
+        if let onLateResponse, lateResponseWindow > .zero {
+            await dispatcher.abandonTransaction(transactionID, window: lateResponseWindow) { [weak self] response in
+                if exactlyOnce {
+                    try? await self?.sendTRel(destination: destination, transactionID: transactionID)
+                }
+                await onLateResponse(response)
+            }
+        } else {
+            await dispatcher.endTransaction(transactionID)
+        }
+        throw ATPResponseTimeout(attempts: retryPolicy.totalAttempts)
+    }
+
+    /// Send a request once without waiting. With `expectsResponse` the
+    /// transaction is registered (wait with `waitForResponse`); without it
+    /// (a Tickle, a CloseSess sent once) any response is ignored.
+    func sendRequestWithoutWait(
+        destination: AppleTalkAddress,
+        userBytes: UInt32,
+        payload: Data,
+        exactlyOnce: Bool = true,
+        bitmap: UInt8 = ATPPacketBuilder.bitmapAll,
+        expectsResponse: Bool = true
+    ) async throws -> UInt16 {
+        let transactionID = tidGenerator.next()
+        let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce)
+        // Lengths only: a request payload may be an AFP command block that
+        // carries a password (FPLogin, FPLoginCont, FPOpenVol).
+        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(ctrl.hex(2)) bitmap=0x\(bitmap.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8)) payload=\(payload.count) bytes")
+
+        let packet = ATPPacketBuilder.requestPacket(
+            transactionID: transactionID,
+            userBytes: userBytes,
+            payload: payload,
+            exactlyOnce: exactlyOnce,
+            bitmap: bitmap
+        )
+
+        if expectsResponse { await dispatcher.beginTransaction(transactionID, bitmap: bitmap) }
+        do {
             try await dispatcher.sendDDP(
                 destination: destination,
                 sourceSocket: sourceSocket,
                 protocolType: ATPConstants.protocolType,
                 payload: packet
             )
-
-            if let response = await dispatcher.waitForResponse(
-                transactionID: transactionID,
-                timeoutSeconds: timeout
-            ) {
-                // Success - send TRel and return
-                if exactlyOnce {
-                    Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
-                }
-                return response
-            }
-
-            logger.warning("ATP timeout after \(String(format: "%.1f", timeout))s (attempt \(attempt + 1)/\(retryPolicy.totalAttempts))")
+        } catch {
+            if expectsResponse { await dispatcher.endTransaction(transactionID) }
+            throw error
         }
-
-        throw AFPError.protocolError("ATP response timeout after \(retryPolicy.totalAttempts) attempts")
+        return transactionID
     }
 
-    func sendRequestWithoutWait(
+    /// Send `payload` as a transaction response, split into packets of at
+    /// most `ATPPacketBuilder.maxUserData` bytes with ascending sequence
+    /// numbers and EOM on the last. An empty payload is one empty packet.
+    func sendResponsePackets(
         destination: AppleTalkAddress,
+        transactionID: UInt16,
         userBytes: UInt32,
-        payload: Data,
-        exactlyOnce: Bool = true
-    ) async throws -> UInt16 {
-        let transactionID = tidGenerator.next()
-        let ctrl = ATPPacketBuilder.requestControlByte(exactlyOnce: exactlyOnce)
-        logger.debug("TX TReq: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", ctrl)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
-        logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 20))")
-
-        let packet = ATPPacketBuilder.requestPacket(
-            transactionID: transactionID,
-            userBytes: userBytes,
-            payload: payload,
-            exactlyOnce: exactlyOnce
-        )
-
-        // Log the full ATP packet for debugging
-        logger.debug("  ATP packet (\(packet.count) bytes): \(packet.hexString())")
-
-        try await dispatcher.sendDDP(
-            destination: destination,
-            sourceSocket: sourceSocket,
-            protocolType: ATPConstants.protocolType,
-            payload: packet
-        )
-        return transactionID
+        payload: Data
+    ) async throws {
+        let size = ATPPacketBuilder.maxUserData
+        let count = max(1, (payload.count + size - 1) / size)
+        for sequence in 0..<count {
+            let start = payload.startIndex + sequence * size
+            let end = min(payload.endIndex, start + size)
+            try await sendResponse(
+                destination: destination,
+                transactionID: transactionID,
+                userBytes: userBytes,
+                payload: payload.subdata(in: start..<end),
+                sequenceNumber: UInt8(sequence),
+                endOfMessage: sequence == count - 1
+            )
+        }
     }
 
     func sendResponse(
         destination: AppleTalkAddress,
         transactionID: UInt16,
-        sequenceNumber: UInt8 = 0,
         userBytes: UInt32,
         payload: Data,
+        sequenceNumber: UInt8 = 0,
         endOfMessage: Bool = true
     ) async throws {
         // Use ATPPacketBuilder for response construction (no code duplication)
@@ -120,9 +214,8 @@ actor ATPClient {
         packet.append(payload)
 
         // Detailed logging for debugging WriteContinue response
-        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) seq=\(sequenceNumber) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
-        logger.debug("  ATP header: \(header.hexString())")
-        logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 40))")
+        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(control.hex(2)) TID=0x\(transactionID.hex(4)) ub=0x\(userBytes.hex(8))")
+        logger.trace("  ATP header: \(header.hexString()) payload=\(payload.count) bytes")
 
         try await dispatcher.sendDDP(
             destination: destination,
@@ -141,7 +234,7 @@ actor ATPClient {
     func sendTRel(destination: AppleTalkAddress, transactionID: UInt16) async throws {
         // Use ATPPacketBuilder for release packet construction (no code duplication)
         let packet = ATPPacketBuilder.releasePacket(transactionID: transactionID)
-        logger.trace("TX: TRel TID=0x\(String(format: "%04X", transactionID)) to \(destination.node):\(destination.socket)")
+        logger.trace("TX: TRel TID=0x\(transactionID.hex(4)) to \(destination.node):\(destination.socket)")
         try await dispatcher.sendDDP(
             destination: destination,
             sourceSocket: sourceSocket,
@@ -150,6 +243,15 @@ actor ATPClient {
         )
     }
 
+}
+
+/// Nothing answered an ATP request after every retry: the responder is
+/// gone, unreachable or too slow. Distinct from an AFP error so a caller can
+/// report a timeout rather than a protocol failure.
+public struct ATPResponseTimeout: Error, CustomStringConvertible, Sendable {
+    public let attempts: Int
+    public init(attempts: Int) { self.attempts = attempts }
+    public var description: String { "no ATP response after \(attempts) attempts" }
 }
 
 /// DDP protocol type for ATP - not in ATPPacketBuilder since it's a DDP layer concept

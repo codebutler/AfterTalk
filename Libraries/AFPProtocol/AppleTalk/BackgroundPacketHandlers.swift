@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 
@@ -66,10 +70,12 @@ public struct TickleHandler: BackgroundPacketHandler {
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
 
-        // Only respond to tickles for our session (or session 0 before established)
-        guard reqSessionID == currentSession || currentSession == 0 else {
-            logger.trace("-> Ignoring Tickle (wrong session, ours=\(currentSession))")
-            return .ignored
+        // Only respond to tickles for our session, from its server session
+        // socket: anyone else's is consumed and ignored.
+        guard currentSession != 0, reqSessionID == currentSession,
+              await dispatcher.isFromServerSessionSocket(packet.datagram) else {
+            logger.trace("-> Ignoring Tickle (not our session's server, ours=\(currentSession))")
+            return .consumed
         }
 
         let datagram = packet.datagram
@@ -125,13 +131,16 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
 
         // Use ASPPacketBuilder for session ID extraction (no code duplication)
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
-        let currentSession = await dispatcher.sessionID
-        guard reqSessionID == currentSession || currentSession == 0 else {
-            logger.trace("-> Ignoring CloseSession for mismatched session \(reqSessionID) (ours=\(currentSession))")
-            return .ignored
-        }
-
         let datagram = packet.datagram
+        // CloseSess counts only for our session and only from its server
+        // session socket: the session ID is one guessable byte, so anyone
+        // else's is dropped without a reply.
+        let currentSession = await dispatcher.sessionID
+        guard currentSession != 0, reqSessionID == currentSession,
+              await dispatcher.isFromServerSessionSocket(datagram) else {
+            logger.debug("-> Ignoring CloseSession for session \(reqSessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+            return .consumed
+        }
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
         let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
@@ -162,15 +171,26 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
             logger.warning("CloseSession: Failed to send response: \(error)")
         }
 
-        await dispatcher.handleServerCloseSession(sessionID: reqSessionID)
+        // The server closed our session (ASP: the workstation closes it at
+        // once and tells its client).
+        await dispatcher.peerClosedSession()
+
         return .consumed
     }
 }
 
 // MARK: - Attention Handler
 
-/// Handles ASP Attention requests (function 8) per Inside AppleTalk Ch. 11
+/// Handles ASP Attention requests (function 8, Inside AppleTalk 11-36): an
+/// ATP ALO request whose user bytes are the function, the session ID and the
+/// 2-byte attention code. Accepted only for our session and from its server
+/// session socket, as CloseSess is; anyone else's is dropped without a
+/// reply. Every accepted one is answered (AttentionReply: an ATP response
+/// with zero user bytes), retransmissions included; the dispatcher reports
+/// each attention once.
 public struct AttentionHandler: BackgroundPacketHandler {
+    public static let function: UInt8 = 8
+
     public init() {}
 
     public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
@@ -178,55 +198,37 @@ public struct AttentionHandler: BackgroundPacketHandler {
               ATPPacketBuilder.functionType(from: atpHeader.control) == .request else {
             return .ignored
         }
-
-        let function = ASPPacketBuilder.functionCode(from: atpHeader.userBytes)
-        guard function == ASPPacketBuilder.FunctionCode.attention.rawValue else {
+        guard ASPPacketBuilder.functionCode(from: atpHeader.userBytes) == Self.function else {
             return .ignored
         }
-
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
-        let currentSession = await dispatcher.sessionID
-        guard reqSessionID == currentSession || currentSession == 0 else {
-            logger.trace("-> Ignoring Attention for mismatched session \(reqSessionID) (ours=\(currentSession))")
-            return .ignored
-        }
-
-        let attentionCode = ASPPacketBuilder.sequenceNumber(from: atpHeader.userBytes)
-        let flags = DSIResponseParser.AttentionFlags(rawValue: attentionCode)
-        for desc in DSIResponseParser.describeAttentionFlags(flags) {
-            logger.warning("ASP Attention (session \(reqSessionID)): \(desc)")
-        }
-
         let datagram = packet.datagram
+        let currentSession = await dispatcher.sessionID
+        guard currentSession != 0, reqSessionID == currentSession,
+              await dispatcher.isFromServerSessionSocket(datagram) else {
+            logger.debug("-> Ignoring Attention for session \(reqSessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
+            return .consumed
+        }
+        let code = UInt16(truncatingIfNeeded: atpHeader.userBytes)
         let serverNode = await dispatcher.serverNode
-        let sourceSocket = dispatcher.sourceSocket
-        let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
-
         let destination = AppleTalkAddress(
             network: datagram.sourceNet,
-            node: destNode,
+            node: datagram.sourceNode != 0 ? datagram.sourceNode : serverNode,
             socket: datagram.sourceSocket
         )
-
-        // Acknowledge attention with an empty ATP TResp (EOM)
-        let response = buildATPResponse(
-            transactionID: atpHeader.transactionID,
-            userBytes: 0,
-            payload: Data(),
-            endOfMessage: true
-        )
-
+        let response = buildATPResponse(transactionID: atpHeader.transactionID, userBytes: 0, payload: Data(), endOfMessage: true)
         do {
             try await dispatcher.sendDDP(
                 destination: destination,
-                sourceSocket: sourceSocket,
+                sourceSocket: dispatcher.sourceSocket,
                 protocolType: ATPConstants.protocolType,
                 payload: response
             )
         } catch {
-            logger.warning("Attention: Failed to send acknowledgment: \(error)")
+            logger.warning("Attention: Failed to send AttentionReply: \(error)")
         }
-
+        let isNew = await dispatcher.attentionArrived(transactionID: atpHeader.transactionID, code: code)
+        logger.debug("-> Attention 0x\(String(code, radix: 16)) for session \(reqSessionID)\(isNew ? "" : " (retransmission)")")
         return .consumed
     }
 }

@@ -3,7 +3,12 @@
 //
 // AppleDouble format (._filename) for resource forks and FinderInfo
 
+import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// AppleDouble file format parser and builder
 /// Used by macOS to store resource forks and extended attributes on non-HFS filesystems
@@ -55,44 +60,52 @@ public enum AppleDouble {
     public static func parse(_ data: Data) -> ParsedData? {
         guard data.count >= 26 else { return nil }
 
-        // Read header
-        let magic = data.readUInt32(at: 0)
-        guard magic == Self.magic else { return nil }
+        do {
+            return try data.withParserSpan { input in
+                // Read and verify header
+                let magic = try UInt32(parsingBigEndian: &input)
+                guard magic == Self.magic else { return nil }
 
-        let version = data.readUInt32(at: 4)
-        // Accept both version 1 (0x00010000) and version 2 (0x00020000)
-        guard version == 0x00010000 || version == 0x00020000 else { return nil }
+                let version = try UInt32(parsingBigEndian: &input)
+                // Accept both version 1 (0x00010000) and version 2 (0x00020000)
+                guard version == 0x00010000 || version == 0x00020000 else { return nil }
 
-        // Skip filler (16 bytes) at offset 8
-        let numEntries = Int(data.readUInt16(at: 24))
+                // Skip filler (16 bytes)
+                _ = try Data(parsing: &input, byteCount: 16)
 
-        var finderInfo: Data?
-        var resourceFork: Data?
+                let numEntries = try UInt16(parsingBigEndian: &input)
 
-        // Parse entry descriptors (starting at offset 26)
-        for index in 0..<numEntries {
-            let offset = 26 + (index * 12)
-            guard offset <= data.count - 12 else { break }
+                var finderInfo: Data?
+                var resourceFork: Data?
 
-            let entryID = data.readUInt32(at: offset)
-            let entryOffset = Int(data.readUInt32(at: offset + 4))
-            let entryLength = Int(data.readUInt32(at: offset + 8))
+                // Parse entry descriptors - gracefully handle truncated data
+                for _ in 0..<numEntries {
+                    // Try to parse entry descriptor, break if truncated
+                    guard let entryID = try? UInt32(parsingBigEndian: &input),
+                          let entryOffset = try? UInt32(parsingBigEndian: &input),
+                          let entryLength = try? UInt32(parsingBigEndian: &input) else {
+                        break  // Truncated entry descriptor, stop parsing entries
+                    }
 
-            guard let entryData = data.safeSubdata(offset: entryOffset, length: entryLength) else {
-                continue
+                    guard let entryData = data.safeSubdata(offset: Int(entryOffset), length: Int(entryLength)) else {
+                        continue
+                    }
+
+                    switch entryID {
+                    case Self.entryFinderInfo:
+                        finderInfo = entryData
+                    case Self.entryResourceFork:
+                        resourceFork = entryData
+                    default:
+                        break
+                    }
+                }
+
+                return ParsedData(finderInfo: finderInfo, resourceFork: resourceFork)
             }
-
-            switch entryID {
-            case Self.entryFinderInfo:
-                finderInfo = entryData
-            case Self.entryResourceFork:
-                resourceFork = entryData
-            default:
-                break
-            }
+        } catch {
+            return nil
         }
-
-        return ParsedData(finderInfo: finderInfo, resourceFork: resourceFork)
     }
 
     /// Build an AppleDouble file from FinderInfo and/or resource fork
@@ -159,3 +172,4 @@ public enum AppleDouble {
         return data
     }
 }
+// Note: Now uses BinaryParsing for sequential parsing

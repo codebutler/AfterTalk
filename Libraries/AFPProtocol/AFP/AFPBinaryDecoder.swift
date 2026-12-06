@@ -5,7 +5,11 @@
 // These functions are network-independent and fully testable
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 /// Pure decoding functions for AFP binary data
@@ -70,6 +74,8 @@ public enum AFPBinaryDecoder {
             var volumes: [(name: String, hasPassword: Bool)] = []
             for _ in 0..<volumeCount {
                 let flags = try UInt8(parsing: &input)
+                // Inside AppleTalk 2nd Ed., Ch. 13 (FPGetSrvrParms, p. 13-99):
+                // bit 7 (0x80) is HasPassword; bit 0 (0x01) is HasConfigInfo.
                 let hasPassword = (flags & 0x80) != 0
                 let name = try String(parsingMacRomanPascal: &input)
                 volumes.append((name: name, hasPassword: hasPassword))

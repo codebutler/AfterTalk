@@ -3,7 +3,11 @@
 //
 // Well-known Classic Mac attribute and stream names for metadata handling
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Well-known extended attribute names and stream names for Classic Mac metadata
 public enum ClassicMacMetadata {

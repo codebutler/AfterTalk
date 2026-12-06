@@ -4,7 +4,11 @@
 // Pure functions for building ATP (AppleTalk Transaction Protocol) packets
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 /// Pure functions for building ATP packets
@@ -35,6 +39,9 @@ public enum ATPPacketBuilder {
 
     /// End-Of-Message flag bit
     public static let endOfMessageBit: UInt8 = 0x10
+
+    /// Send-Transmission-Status flag bit (in a TResp: send the TReq again now)
+    public static let sendTransmissionStatusBit: UInt8 = 0x08
 
     /// Bitmap to request only packet 0
     public static let bitmapSingle: UInt8 = 0x01

@@ -76,11 +76,11 @@ struct Ls: AsyncParsableCommand {
             }
 
             // Fetch custom icons for files/folders that have them (in parallel)
-            if kittySupported, let volumeID = state.currentVolumeID {
+            if kittySupported, let volumeID = await state.currentVolumeID {
                 await IconDisplay.fetchAndRenderIcons(
                     items: sorted,
                     formattedItems: &formattedItems,
-                    client: state.afpClient,
+                    client: await state.afpClient,
                     volumeID: volumeID,
                     directoryID: listingDirectoryID,  // Use the directory we actually enumerated
                     useLargeIcons: false  // Always use small icons in simple mode
@@ -206,11 +206,11 @@ struct Ls: AsyncParsableCommand {
 
         // Fetch custom icons for files/folders that have them (in parallel)
         // Only attempt Kitty graphics if terminal supports it
-        if kittySupported, let volumeID = state.currentVolumeID {
+        if kittySupported, let volumeID = await state.currentVolumeID {
             await IconDisplay.fetchAndRenderIcons(
                 items: sorted,
                 formattedItems: &formattedItems,
-                client: state.afpClient,
+                client: await state.afpClient,
                 volumeID: volumeID,
                 directoryID: listingDirectoryID,  // Use the directory we actually enumerated
                 useLargeIcons: useLargeIcons

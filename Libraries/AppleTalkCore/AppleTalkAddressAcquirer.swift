@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public enum AppleTalkAddressAcquirer {
     /// Inside AppleTalk Ch. 2: startup network range is 0xFF00...0xFFFE
@@ -8,15 +12,25 @@ public enum AppleTalkAddressAcquirer {
         interface: String,
         io: AppleTalkDatagramIO,
         probeCount: Int = 10,
-        probeIntervalSeconds: Double = 0.2,
+        probeIntervalSeconds: Double = 0.01,
         maxCandidateAttempts: Int = 10,
         networkRange: ClosedRange<UInt16> = startupNetworkRange
     ) async throws -> AppleTalkAddress {
         guard let frameIO = io as? AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)
         }
-        let spec = AppleTalkInterfaceSpec.parse(interface)
-        let sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+        let sourceMac: MacAddress
+        if let provider = io as? AppleTalkHardwareAddressProviding {
+            sourceMac = try MacAddress(bytes: await provider.hardwareAddress())
+        } else {
+            #if os(WASI)
+            throw AppleTalkIOError.hardwareAddressUnavailable
+            #else
+            let spec = AppleTalkInterfaceSpec.parse(interface)
+            sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+            #endif
+        }
+
         let probesPerCandidate = max(1, probeCount)
         let attempts = max(1, maxCandidateAttempts)
 
@@ -51,7 +65,7 @@ public enum AppleTalkAddressAcquirer {
                 return AppleTalkAddress(network: network, node: node, socket: 0)
             }
         }
-        throw NSError(domain: "AppleTalkCore", code: 10, userInfo: [NSLocalizedDescriptionKey: "Unable to acquire AppleTalk node ID via AARP."])
+        throw AppleTalkIOError.addressAcquisitionFailed
     }
 
     private static func waitForAARPConflict(
@@ -60,14 +74,11 @@ public enum AppleTalkAddressAcquirer {
         protocolAddress: [UInt8],
         timeoutSeconds: Double
     ) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(max(0, timeoutSeconds))
-        let pollIntervalNs: UInt64 = 5_000_000 // 5ms async pacing (avoids busy-spin)
-
-        while true {
+        let clampedMs = max(0, Int((timeoutSeconds * 1000.0).rounded()))
+        let deadline = ContinuousClock.now + .milliseconds(clampedMs)
+        while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            var receivedAny = false
-            while let frame = try await frameIO.readFrame() {
-                receivedAny = true
+            if let frame = try await frameIO.readFrame(until: deadline) {
                 if let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {
                     if message.sourceMac == localMac {
@@ -78,22 +89,18 @@ public enum AppleTalkAddressAcquirer {
                     }
                 }
             }
-
-            let remaining = deadline.timeIntervalSinceNow
-            if remaining <= 0 {
-                return false
-            }
-            if !receivedAny {
-                let sleepNs = min(pollIntervalNs, UInt64(remaining * 1_000_000_000))
-                if sleepNs > 0 {
-                    try await Task.sleep(nanoseconds: sleepNs)
-                }
-            }
+            // No sleep: a BPF read times out after 1 ms, and a queued
+            // device parks until a frame or the deadline.
         }
+        return false
     }
 
     private static func randomNodeID() -> UInt8 {
-        UInt8.random(in: 1...253)
+        var node = UInt8.random(in: 1...253)
+        if node == 0xFE || node == 0xFF {
+            node = 1
+        }
+        return node
     }
 }
 

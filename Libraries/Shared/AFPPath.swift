@@ -1,9 +1,13 @@
 // AFPPath.swift
-// AfterTalkCLI
+// Utilities
 //
 // Represents a normalized AFP file path with proper component handling.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Represents a normalized AFP file path for user input.
 ///
@@ -25,14 +29,14 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// - Parameter rawPath: Path as entered by user (may have trailing slashes)
     public init(_ rawPath: String) {
         // Strip NUL bytes (AFP wire path separator) to prevent path-separator injection
-        let sanitized = rawPath.replacingOccurrences(of: "\0", with: "")
+        let sanitized = String(rawPath.filter { $0 != "\0" })
 
         // Check if path is absolute before trimming
         let abs = sanitized.hasPrefix("/")
         self.isAbsolute = abs
 
         // Trim leading/trailing slashes
-        let trimmed = sanitized.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let trimmed = String(sanitized.drop { $0 == "/" }.reversed().drop { $0 == "/" }.reversed())
 
         if trimmed.isEmpty {
             self.components = []
@@ -46,7 +50,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
 
     /// Initialize from components directly (applies normalization)
     public init(components: [String], isAbsolute: Bool = false) {
-        let cleaned = components.map { $0.replacingOccurrences(of: "\0", with: "") }
+        let cleaned = components.map { String($0.filter { $0 != "\0" }) }
         self.isAbsolute = isAbsolute
         self.components = Self.normalize(cleaned, clampAtRoot: isAbsolute)
     }

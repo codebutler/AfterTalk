@@ -4,7 +4,11 @@
 // DSI packet framing - accumulates incoming data and extracts complete packets
 // This is a pure state machine with no network dependencies
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Accumulates incoming data and extracts complete DSI packets
 /// This allows testing of frame parsing without network I/O

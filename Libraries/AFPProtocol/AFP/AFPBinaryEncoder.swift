@@ -4,7 +4,11 @@
 // Pure encoding functions for AFP protocol
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 /// Pure encoding functions for AFP binary data

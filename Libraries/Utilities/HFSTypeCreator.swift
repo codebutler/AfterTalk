@@ -3,7 +3,12 @@
 //
 // HFS Type and Creator code handling for Classic Mac OS file metadata
 
+import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Represents a 4-character Type or Creator code from Classic Mac OS
 /// These codes identify file types and the applications that created them
@@ -62,6 +67,11 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
             return
         }
         self.value = data.readUInt32(at: 0)
+    }
+
+    /// Parse a FourCharCode using BinaryParsing
+    public init(parsing input: inout ParserSpan) throws(ParsingError) {
+        self.value = try UInt32(parsingBigEndian: &input)
     }
 
     public var stringValue: String {

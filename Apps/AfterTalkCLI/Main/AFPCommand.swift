@@ -6,6 +6,11 @@
 import ArgumentParser
 import Foundation
 import Logging
+import AFPSession
+
+// MARK: - ArgumentParser Conformance for Library Types
+
+extension RuntimeMode: ExpressibleByArgument {}
 
 // MARK: - Global Options
 

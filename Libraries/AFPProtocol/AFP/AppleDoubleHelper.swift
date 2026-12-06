@@ -4,7 +4,11 @@
 // Centralized AppleDouble handling for AFP-backed servers (SMB, WebDAV)
 // Provides caching, resource fork reading, and AppleDouble synthesis/parsing
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Logging
 import Shared
 import Utilities

@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 
 // Platform-specific implementation selection (the ONLY #if in this file)
@@ -78,3 +79,4 @@ public enum PlatformFactory {
         return activeEthernetInterfaces().first
     }
 }
+#endif // !os(WASI)

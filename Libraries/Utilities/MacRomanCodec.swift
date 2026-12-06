@@ -3,7 +3,11 @@
 //
 // MacRoman (Mac OS Roman) character encoding support for Classic Mac OS filenames
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Codec for converting between MacRoman encoding and Unicode/UTF-8
 /// MacRoman was the standard text encoding for Classic Mac OS (System 1-9)
@@ -11,12 +15,24 @@ public enum MacRomanCodec {
 
     // MARK: - Encoding
 
-    /// Convert a Unicode string to MacRoman data (cross-platform, NFC-normalized)
+    private static func normalizeNFC(_ string: String) -> String {
+        #if os(WASI)
+        return string
+        #else
+        return string.precomposedStringWithCanonicalMapping
+        #endif
+    }
+
+    /// Convert a Unicode string to MacRoman data
+    ///
+    /// Table-driven on every platform: swift-foundation's `.macOSRoman`
+    /// outside Darwin maps high bytes wrongly (é → 0xBC instead of 0x8E,
+    /// measured on the Swift 6.4.2 WASI SDK).
     public static func encode(_ string: String) -> Data? {
-        let normalized = string.precomposedStringWithCanonicalMapping
+        let normalized = normalizeNFC(string)
         var result = Data(capacity: normalized.unicodeScalars.count)
         for scalar in normalized.unicodeScalars {
-            if scalar.value < 128 {
+            if scalar.value < 0x80 {
                 result.append(UInt8(scalar.value))
             } else if let macRoman = unicodeToMacRoman[scalar.value] {
                 result.append(macRoman)
@@ -29,7 +45,7 @@ public enum MacRomanCodec {
 
     /// Convert a Unicode string to MacRoman, replacing unencodable characters
     public static func encodeWithReplacement(_ string: String, replacement: UInt8 = 0x3F) -> Data {
-        let normalized = string.precomposedStringWithCanonicalMapping
+        let normalized = normalizeNFC(string)
         var result = Data(capacity: normalized.unicodeScalars.count)
         for scalar in normalized.unicodeScalars {
             if let macRoman = unicodeToMacRoman[scalar.value] {
@@ -52,13 +68,9 @@ public enum MacRomanCodec {
         var scalars = String.UnicodeScalarView()
         scalars.reserveCapacity(data.count)
         for byte in data {
-            if byte < 0x80 {
-                scalars.append(UnicodeScalar(byte))
-            } else {
-                let codePoint = macRomanHighBytes[Int(byte - 0x80)]
-                guard let scalar = UnicodeScalar(codePoint) else { return nil }
-                scalars.append(scalar)
-            }
+            let value = byte < 0x80 ? UInt32(byte) : macRomanHighBytes[Int(byte) - 0x80]
+            guard let scalar = Unicode.Scalar(value) else { return nil }
+            scalars.append(scalar)
         }
         return String(scalars)
     }
@@ -79,7 +91,7 @@ public enum MacRomanCodec {
             return "Untitled"
         }
 
-        let normalized = name.precomposedStringWithCanonicalMapping
+        let normalized = normalizeNFC(name)
         let maxLimit = forHFSPlus ? 255 : 31
 
         var result = ""
@@ -114,7 +126,7 @@ public enum MacRomanCodec {
     /// Convert a modern path to Classic Mac OS format
     /// Unix uses /, Classic Mac uses :
     public static func convertPathToMacFormat(_ unixPath: String) -> String {
-        let cleaned = unixPath.replacingOccurrences(of: "\0", with: "")
+        let cleaned = String(unixPath.filter { $0 != "\0" })
         guard !cleaned.isEmpty else { return "" }
 
         let isAbsolute = cleaned.hasPrefix("/")
@@ -134,7 +146,7 @@ public enum MacRomanCodec {
                 macComponents.append("")
             } else {
                 // Escape literal ':' within a Unix filename component as '/'
-                macComponents.append(s.replacingOccurrences(of: ":", with: "/"))
+                macComponents.append(String(s.map { $0 == ":" ? "/" : $0 }))
             }
         }
 
@@ -151,7 +163,7 @@ public enum MacRomanCodec {
 
     /// Convert a Classic Mac OS path to Unix format
     public static func convertPathToUnixFormat(_ macPath: String) -> String {
-        let cleaned = macPath.replacingOccurrences(of: "\0", with: "")
+        let cleaned = String(macPath.filter { $0 != "\0" })
         guard !cleaned.isEmpty else { return "/" }
 
         let isRelative = cleaned.hasPrefix(":")
@@ -172,7 +184,7 @@ public enum MacRomanCodec {
                 }
             } else {
                 // Swap Classic Mac literal '/' inside a filename component to ':'
-                unixComponents.append(String(part).replacingOccurrences(of: "/", with: ":"))
+                unixComponents.append(String(part.map { $0 == "/" ? ":" : $0 }))
             }
         }
 

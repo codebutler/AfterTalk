@@ -1,5 +1,16 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
+
+/// The server's hardware address could not be verified (no AARP answer,
+/// or conflicting answers, or another station is bound to the address).
+public enum AppleTalkBindingError: Error, Sendable, CustomStringConvertible {
+    case unverified
+    public var description: String { "the server's hardware address could not be verified" }
+}
 
 public actor AppleTalkTransport: AFPTransport {
     private let interface: String
@@ -12,13 +23,104 @@ public actor AppleTalkTransport: AFPTransport {
     private var aspClient: ASPClient?
     private var isConnected = false
     private var hasSession = false
+    private let timing: ASPSessionTiming
+    private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
+    private var lost = false
+    private var pinned: (verifier: any AppleTalkLinkVerifying, address: AppleTalkAddress)?
 
-    public init(interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1, ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO) {
+    private func unpin() async {
+        if let pinned { await pinned.verifier.unpinBinding(pinned.address) }
+        pinned = nil
+    }
+
+    public init(
+        interface: String, serverSLS: AppleTalkAddress, sourceSocket: UInt8 = 244, localNode: UInt8 = 1,
+        timing: ASPSessionTiming = .standard,
+        ioFactory: @escaping @Sendable () throws -> AppleTalkDatagramIO
+    ) {
         self.interface = interface
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
         self.localNode = localNode
+        self.timing = timing
         self.ioFactory = ioFactory
+    }
+
+    /// Run over one bound socket of an `AppleTalkNode`: the socket's number
+    /// is the workstation session socket and its node address is ours, so
+    /// nothing is acquired and no other socket's traffic is seen.
+    public init(serverSLS: AppleTalkAddress, socket: any AppleTalkBoundSocketIO, timing: ASPSessionTiming = .standard) {
+        self.init(
+            interface: "node", serverSLS: serverSLS, sourceSocket: socket.boundAddress.socket,
+            localNode: socket.boundAddress.node, timing: timing, ioFactory: { socket }
+        )
+    }
+
+    private var attentionHandler: (@Sendable (UInt16) -> Void)?
+
+    /// Called with the AFP attention code of each ASP Attention the server
+    /// sends on our session (once per attention). Set it before `connect()`.
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) {
+        attentionHandler = handler
+    }
+
+    /// Called once if the open session ends without `disconnect()`: the
+    /// server closed it, or it fell silent past the maintenance timeout.
+    public func onSessionLoss(_ handler: @escaping @Sendable (ASPSessionLoss) -> Void) {
+        lossHandler = handler
+    }
+
+    private func sessionLost(_ loss: ASPSessionLoss) {
+        guard hasSession, !lost else { return }
+        lost = true
+        let handler = lossHandler
+        lossHandler = nil
+        handler?(loss)
+    }
+
+    /// Tear everything down whatever the state: stop tickling, stop the
+    /// dispatcher (pending requests end), close the IO. Sends CloseSess only
+    /// if a session is open and was not lost.
+    public func close() async {
+        if hasSession, !lost, let aspClient {
+            try? await aspClient.closeSession()
+        }
+        await aspClient?.abandon()
+        await dispatcher?.stop()
+        await unpin()
+        await io?.close()
+        io = nil
+        dispatcher = nil
+        aspClient = nil
+        isConnected = false
+        hasSession = false
+        lossHandler = nil
+    }
+
+    /// `close()`, after waiting (bounded) for an OpenSess this transport
+    /// gave up on: a reply that still arrives opened a session on the
+    /// server, which is closed from this socket first. For a failed
+    /// connect; returns at once when nothing was abandoned.
+    public func closeAfterLateReplies() async {
+        await aspClient?.settleAbandonedOpenSession()
+        await close()
+    }
+
+    /// Like `close()`, but the CloseSess is sent once and not waited for.
+    public func closeNow() async {
+        if hasSession, !lost, let aspClient {
+            await aspClient.closeSessionNow()
+        }
+        await aspClient?.abandon()
+        await dispatcher?.stop()
+        await unpin()
+        await io?.close()
+        io = nil
+        dispatcher = nil
+        aspClient = nil
+        isConnected = false
+        hasSession = false
+        lossHandler = nil
     }
 
     public func connect() async throws {
@@ -29,23 +131,50 @@ public actor AppleTalkTransport: AFPTransport {
         }
 
         let io = try ioFactory()
-        try await io.open(interface: interface, promiscuous: true)
-        let localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
-            ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
-        // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
-        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-        self.io = io
-
-        // Create and configure the packet dispatcher
         let dispatcher = AppleTalkPacketDispatcher(io: io, sourceSocket: sourceSocket)
-        await dispatcher.setLocalNode(localAddress.node)
-        await dispatcher.setServerNode(serverSLS.node)
+        if io is any AppleTalkBoundSocketIO {
+            // A node socket: the node already has its address, filters its
+            // own echoes and delivers datagrams it sends itself (a server on
+            // this node), so the dispatcher's self-echo filter stays off.
+        } else {
+            try await io.open(interface: interface, promiscuous: true)
+            let localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
+                ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
+            // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
+            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+            await dispatcher.setLocalNode(localAddress.node)
+        }
+        self.io = io
+        await dispatcher.setServer(serverSLS)
+        // Everything from the server (GetStatus and OpenSess replies, every
+        // packet of the session) is accepted only from the hardware address
+        // our requests go to, resolved through the table / AARP now.
+        if let verifier = io as? AppleTalkLinkVerifying {
+            let target = await verifier.linkTarget(for: serverSLS)
+            await dispatcher.bindServerLink(target)
+            // The server's hardware address is verified (a full AARP
+            // window, one consistent answer) and pinned while this session
+            // lives, so table pressure cannot remove it.
+            if case .hardware(let mac) = target {
+                guard await verifier.verifyBinding(serverSLS, expected: mac),
+                      await verifier.pinBinding(serverSLS, mac: mac) else {
+                    await dispatcher.stop()
+                    await io.close()
+                    self.io = nil
+                    throw AppleTalkBindingError.unverified
+                }
+                pinned = (verifier, serverSLS)
+            }
+        }
 
-        // Register background handlers for AEP, Tickle, CloseSession, and Attention
+        // Register background handlers for AEP, Tickle, and CloseSession
         await dispatcher.registerBackgroundHandler(AEPHandler())
         await dispatcher.registerBackgroundHandler(TickleHandler())
         await dispatcher.registerBackgroundHandler(CloseSessionHandler())
         await dispatcher.registerBackgroundHandler(AttentionHandler())
+        if let attention = attentionHandler {
+            await dispatcher.onAttention(attention)
+        }
 
         // Start the dispatcher's read loop
         await dispatcher.start()
@@ -55,19 +184,25 @@ public actor AppleTalkTransport: AFPTransport {
         await Task.yield()
 
         // Create ASP client using the dispatcher
-        self.aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverSLS, sourceSocket: sourceSocket)
+        let aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverSLS, sourceSocket: sourceSocket, timing: timing)
+        await aspClient.onLoss { [weak self] loss in Task { await self?.sessionLost(loss) } }
+        await dispatcher.onPeerClose { [weak self] in Task { await self?.sessionLost(.closedByServer) } }
+        self.aspClient = aspClient
         self.isConnected = true
     }
 
     public func disconnect() async {
-        guard isConnected || io != nil || dispatcher != nil || aspClient != nil else { return }
+        // For AppleTalk, disconnect() before session is opened is a no-op
+        // (DSI needs reconnect after GetStatus, but AppleTalk doesn't)
+        guard hasSession else { return }
 
-        if hasSession, let aspClient {
+        if let aspClient {
             try? await aspClient.closeSession()
         }
         if let dispatcher {
             await dispatcher.stop()
         }
+        await unpin()
         if let io {
             await io.close()
         }

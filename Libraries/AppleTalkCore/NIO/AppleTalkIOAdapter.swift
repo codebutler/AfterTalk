@@ -1,3 +1,4 @@
+#if !os(WASI)
 // AppleTalkIOAdapter.swift
 // AppleTalkCore
 //
@@ -201,7 +202,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         guard let dev = stateLock.withLock({ device }) else {
             throw NSError(domain: "AppleTalkCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
         }
-        return try dev.readFrame()
+        return try dev.readFrames().first
     }
 
     // MARK: - Private Buffer Helpers
@@ -243,3 +244,4 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         }
     }
 }
+#endif // !os(WASI)

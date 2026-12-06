@@ -5,6 +5,7 @@
 // SMB2/3 uses NetBIOS session service framing over TCP
 // These functions are network-independent and fully testable
 
+import BinaryParsing
 import Foundation
 
 /// NetBIOS session message types
@@ -63,15 +64,15 @@ public enum NetBIOSFrameParser {
             return nil
         }
 
-        let type = data[data.startIndex]
-        let byte1 = data[data.startIndex + 1]
-        let byte2 = data[data.startIndex + 2]
-        let byte3 = data[data.startIndex + 3]
-
-        // Length is 3 bytes big-endian (24-bit)
-        let length = (UInt32(byte1) << 16) | (UInt32(byte2) << 8) | UInt32(byte3)
-
-        return Header(type: type, length: length)
+        do {
+            return try data.withParserSpan { input in
+                let type = try UInt8(parsing: &input)
+                let length = try UInt32(parsing24BitBigEndian: &input)
+                return Header(type: type, length: length)
+            }
+        } catch {
+            return nil
+        }
     }
 
     /// Calculate total frame size (header + payload)

@@ -373,7 +373,7 @@ struct Get: AsyncParsableCommand {
         // Navigate into directory
         try await state.changeDirectory(remotePath)
 
-        let enteredDirID = state.currentDirectoryID
+        let enteredDirID = await state.currentDirectoryID
         if visitedDirIDs.contains(enteredDirID) {
             try? await state.changeDirectory(AFPPath(".."))
             return

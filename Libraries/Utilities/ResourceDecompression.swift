@@ -6,7 +6,11 @@
 // https://github.com/fuzziqersoftware/resource_dasm
 // Copyright (c) 2023 Martin Michelsen
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Decompressor for Classic Mac compressed resources
 public enum ResourceDecompression {
@@ -200,18 +204,4 @@ struct DcmpDataReader {
     }
 }
 
-// MARK: - Data Extensions
-
-extension Data {
-    mutating func appendUInt16BE(_ value: UInt16) {
-        append(UInt8(value >> 8))
-        append(UInt8(value & 0xFF))
-    }
-
-    mutating func appendUInt32BE(_ value: UInt32) {
-        append(UInt8(value >> 24))
-        append(UInt8((value >> 16) & 0xFF))
-        append(UInt8((value >> 8) & 0xFF))
-        append(UInt8(value & 0xFF))
-    }
-}
+// Note: appendUInt16BE and appendUInt32BE are now in DataExtensions.swift

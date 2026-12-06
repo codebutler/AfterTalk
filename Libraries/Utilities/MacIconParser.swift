@@ -3,7 +3,11 @@
 //
 // Parser for Classic Mac icon formats
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 #if canImport(CoreGraphics)
 import CoreGraphics
 import ImageIO

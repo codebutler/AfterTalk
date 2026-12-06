@@ -3,9 +3,9 @@
 //
 // Simple log message - just captures Logger output
 
+#if os(macOS)
 import Foundation
 
-#if os(macOS)
 /// Log message capturing os.log output from AfterTalkHelper
 @objc(XPCLogMessage)
 public final class XPCLogMessage: NSObject, NSSecureCoding, @unchecked Sendable {

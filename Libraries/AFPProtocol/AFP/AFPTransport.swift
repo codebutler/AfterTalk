@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public protocol AFPTransport: Sendable {
     func connect() async throws
@@ -12,6 +16,12 @@ public protocol AFPTransport: Sendable {
 public actor DSITransport: AFPTransport {
     private let session: DSISession
 
+    /// Initialize with a DSIFrameTransport (generic - works with any transport)
+    public init(frameTransport: any DSIFrameTransport) {
+        self.session = DSISession(frameTransport: frameTransport)
+    }
+
+    #if !os(WASI)
     public init(host: String, port: UInt16) {
         self.session = DSISession(host: host, port: port)
     }
@@ -20,6 +30,7 @@ public actor DSITransport: AFPTransport {
     public init(unixSocketPath: String) {
         self.session = DSISession(unixSocketPath: unixSocketPath)
     }
+    #endif
 
     public func connect() async throws {
         try await session.connect()

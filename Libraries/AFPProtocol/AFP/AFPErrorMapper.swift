@@ -4,7 +4,12 @@
 // Pure error mapping functions for AFP protocol
 // Maps AFP error codes to descriptions and POSIX errno values
 
+#if os(WASI)
+import FoundationEssentials
+import WASILibc  // errno constants
+#else
 import Foundation
+#endif
 
 /// AFP error mapping utilities — delegates to canonical AFPResultCode in AFPErrors.swift
 public enum AFPErrorMapper {

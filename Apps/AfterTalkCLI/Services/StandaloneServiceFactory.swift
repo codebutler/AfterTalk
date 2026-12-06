@@ -6,6 +6,7 @@
 import Foundation
 import AppleTalkCore
 import AFPProtocol
+import AFPSession
 import Shared
 
 /// ServiceFactory implementation for standalone (direct network) mode
@@ -216,7 +217,7 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) throws -> AFPTransport {
+    ) -> AFPTransport {
         switch transport {
         case .tcp(let host, let port):
             // TCP uses DSITransport directly
@@ -224,7 +225,7 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
 
         case .etherTalk(let interface):
             guard let serverAddress = serverAddress, let localNode = localNode else {
-                throw ServiceFactoryError.transportCreationFailed("EtherTalk transport requires serverAddress and localNode")
+                fatalError("EtherTalk transport requires serverAddress and localNode")
             }
             // Build interface spec with optional receive interface
             let interfaceSpec = receiveInterface != nil
@@ -240,7 +241,7 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
 
         case .udp(let bindAddress, let port):
             guard let serverAddress = serverAddress, let localNode = localNode else {
-                throw ServiceFactoryError.transportCreationFailed("UDP transport requires serverAddress and localNode")
+                fatalError("UDP transport requires serverAddress and localNode")
             }
             let bindSpec = "\(bindAddress):\(port)"
             return AppleTalkTransport(

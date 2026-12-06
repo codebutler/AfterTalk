@@ -6,7 +6,6 @@
 import Foundation
 import Logging
 import os.log
-import Shared
 
 // MARK: - Early Startup Logging
 
@@ -39,37 +38,12 @@ func configureOSLogging(level: Logging.Logger.Level? = nil) {
     }
 }
 
-/// Thread-safe holder for the weak XPC connection used for log forwarding
-private final class XPCLogConnectionBox: @unchecked Sendable {
-    static let shared = XPCLogConnectionBox()
-    private let lock = NSLock()
-    private weak var connection: NSXPCConnection?
-
-    func get() -> NSXPCConnection? {
-        lock.lock()
-        defer { lock.unlock() }
-        return connection
-    }
-
-    func set(_ newConnection: NSXPCConnection?) {
-        lock.lock()
-        connection = newConnection
-        lock.unlock()
-    }
-}
-
-/// A swift-log handler that outputs to OSLog and optionally forwards to XPC
+/// A swift-log handler that outputs to OSLog
 struct OSLogHandler: Logging.LogHandler {
     private let osLog: OSLog
     private let label: String
     var logLevel: Logging.Logger.Level
     var metadata: Logging.Logger.Metadata = [:]
-
-    /// Thread-safe shared XPC connection for forwarding logs to the helper daemon
-    static var xpcConnection: NSXPCConnection? {
-        get { XPCLogConnectionBox.shared.get() }
-        set { XPCLogConnectionBox.shared.set(newValue) }
-    }
 
     init(label: String, level: Logging.Logger.Level = .info) {
         self.label = label
@@ -105,25 +79,5 @@ struct OSLogHandler: Logging.LogHandler {
         let fullMessage = "[\(level)] \(message)"
         // Do not mark arbitrary log payloads as %{public}@ so sensitive data stays redacted by default
         os_log("%{private}@", log: osLog, type: osLogType, fullMessage)
-
-        // Forward to XPC helper via least-privilege AfterTalkTransportProtocol
-        if let connection = Self.xpcConnection,
-           let proxy = connection.remoteObjectProxy as? AfterTalkTransportProtocol {
-            let levelString = Self.levelToString(level)
-            let category = label.components(separatedBy: ".").last ?? "FSKit"
-            proxy.sendLog(level: levelString, category: category, message: "\(message)")
-        }
-    }
-
-    private static func levelToString(_ level: Logging.Logger.Level) -> String {
-        switch level {
-        case .trace: return "trace"
-        case .debug: return "debug"
-        case .info: return "info"
-        case .notice: return "notice"
-        case .warning: return "warning"
-        case .error: return "error"
-        case .critical: return "fault"
-        }
     }
 }

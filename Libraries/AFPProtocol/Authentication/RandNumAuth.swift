@@ -7,7 +7,11 @@
 // This module uses PasswordKeyPreparer and DESEncryptor for the actual
 // cryptographic operations - no code duplication.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 #if canImport(Security)
 import Security
@@ -83,10 +87,10 @@ enum RandNumAuth {
             }
             #endif
             if !filled {
-                // SystemRandomNumberGenerator uses arc4random_buf on Darwin / getrandom(2) on Linux
+                // SystemRandomNumberGenerator uses arc4random_buf on Darwin, getrandom(2) on Linux, random_get on WASI
                 var rng = SystemRandomNumberGenerator()
-                for i in 0..<8 {
-                    bytes[i] = UInt8.random(in: 0...255, using: &rng)
+                for i in bytes.indices {
+                    bytes[i] = rng.next()
                 }
             }
             self.clientChallenge = Data(bytes)

@@ -121,10 +121,10 @@ import Testing
         #expect(zipAddress.socket == 6)
     }
 
-    // MARK: - AppleTalkAddressParser Tests
+    // MARK: - AddressParser Tests
 
     @Test func parseValidDotSeparated() throws {
-        let address = try AppleTalkAddressParser.parse("65280.226.254")
+        let address = try AddressParser.parseAddress("65280.226.254")
 
         #expect(address.network == 65280)
         #expect(address.node == 226)
@@ -132,7 +132,7 @@ import Testing
     }
 
     @Test func parseValidColonSeparated() throws {
-        let address = try AppleTalkAddressParser.parse("65280:226:254")
+        let address = try AddressParser.parseAddress("65280:226:254")
 
         #expect(address.network == 65280)
         #expect(address.node == 226)
@@ -140,7 +140,7 @@ import Testing
     }
 
     @Test func parseValidMixedSeparators() throws {
-        let address = try AppleTalkAddressParser.parse("65280.226:254")
+        let address = try AddressParser.parseAddress("65280.226:254")
 
         #expect(address.network == 65280)
         #expect(address.node == 226)
@@ -148,7 +148,7 @@ import Testing
     }
 
     @Test func parseValidZeroNetwork() throws {
-        let address = try AppleTalkAddressParser.parse("0.128.250")
+        let address = try AddressParser.parseAddress("0.128.250")
 
         #expect(address.network == 0)
         #expect(address.node == 128)
@@ -156,7 +156,7 @@ import Testing
     }
 
     @Test func parseValidMaxValues() throws {
-        let address = try AppleTalkAddressParser.parse("65535.255.255")
+        let address = try AddressParser.parseAddress("65535.255.255")
 
         #expect(address.network == 65535)
         #expect(address.node == 255)
@@ -164,7 +164,7 @@ import Testing
     }
 
     @Test func parseValidMinValues() throws {
-        let address = try AppleTalkAddressParser.parse("0.0.0")
+        let address = try AddressParser.parseAddress("0.0.0")
 
         #expect(address.network == 0)
         #expect(address.node == 0)
@@ -175,64 +175,64 @@ import Testing
 
     @Test func parseInvalidTooFewParts() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("65280.226")
+            try AddressParser.parseAddress("65280.226")
         }
     }
 
     @Test func parseInvalidTooManyParts() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("65280.226.254.1")
+            try AddressParser.parseAddress("65280.226.254.1")
         }
     }
 
     @Test func parseInvalidEmptyString() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("")
+            try AddressParser.parseAddress("")
         }
     }
 
     @Test func parseInvalidNonNumeric() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("abc.def.ghi")
+            try AddressParser.parseAddress("abc.def.ghi")
         }
     }
 
     @Test func parseInvalidNetworkTooLarge() {
         // Network must fit in UInt16 (max 65535)
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("100000.1.1")
+            try AddressParser.parseAddress("100000.1.1")
         }
     }
 
     @Test func parseInvalidNodeTooLarge() {
         // Node must fit in UInt8 (max 255)
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("0.300.1")
+            try AddressParser.parseAddress("0.300.1")
         }
     }
 
     @Test func parseInvalidSocketTooLarge() {
         // Socket must fit in UInt8 (max 255)
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("0.1.300")
+            try AddressParser.parseAddress("0.1.300")
         }
     }
 
     @Test func parseInvalidNegative() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("-1.1.1")
+            try AddressParser.parseAddress("-1.1.1")
         }
     }
 
     @Test func parseInvalidPartiallyNumeric() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("65280.abc.254")
+            try AddressParser.parseAddress("65280.abc.254")
         }
     }
 
     @Test func parseInvalidWithSpaces() {
         #expect(throws: (any Error).self) {
-            try AppleTalkAddressParser.parse("65280. 226.254")
+            try AddressParser.parseAddress("65280. 226.254")
         }
     }
 

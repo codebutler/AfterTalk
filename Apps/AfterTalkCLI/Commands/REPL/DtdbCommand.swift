@@ -18,11 +18,11 @@ struct Dtdb: AsyncParsableCommand {
 
     func run() async throws {
         let state = REPLCommands.state
-        guard let volumeID = state.currentVolumeID else {
+        guard let volumeID = await state.currentVolumeID else {
             print("No volume mounted")
             return
         }
-        let client = state.afpClient
+        let client = await state.afpClient
 
         let creatorCode = Utilities.FourCharCode(creator)
 

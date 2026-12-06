@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public struct AppleTalkAddress: Hashable, Sendable {
     public let network: UInt16
@@ -25,8 +29,7 @@ public enum AppleTalkAddressError: Error, LocalizedError, Sendable {
 
 public enum AppleTalkAddressParser {
     public static func parse(_ text: String) throws -> AppleTalkAddress {
-        let separators = CharacterSet(charactersIn: ".:")
-        let parts = text.components(separatedBy: separators).filter { !$0.isEmpty }
+        let parts = text.split(whereSeparator: { $0 == "." || $0 == ":" }).map(String.init)
         guard parts.count == 3,
               let net = UInt16(parts[0]),
               let nodeValue = UInt16(parts[1]),

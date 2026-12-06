@@ -1,4 +1,8 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 import Utilities
@@ -11,6 +15,29 @@ struct ASPCommandResponse {
 struct ASPWriteResponse {
     let resultCode: UInt32
     let payload: Data
+}
+
+/// ASP session maintenance (Inside AppleTalk ch. 11): each end tickles the
+/// other every `tickleInterval`, and an end that hears nothing on the session
+/// for `maintenanceTimeout` considers it dead.
+public struct ASPSessionTiming: Sendable {
+    public var tickleInterval: Duration
+    public var maintenanceTimeout: Duration
+
+    public init(tickleInterval: Duration = .seconds(30), maintenanceTimeout: Duration = .seconds(120)) {
+        self.tickleInterval = tickleInterval
+        self.maintenanceTimeout = maintenanceTimeout
+    }
+
+    public static let standard = ASPSessionTiming()
+}
+
+/// Why an open ASP session ended without the client closing it.
+public enum ASPSessionLoss: Sendable, Equatable {
+    /// The server sent CloseSess.
+    case closedByServer
+    /// Nothing arrived from the server for the maintenance timeout.
+    case timedOut
 }
 
 public actor ASPClient {
@@ -30,30 +57,45 @@ public actor ASPClient {
     // Tickle timer to keep session alive (ASP spec: every 30 seconds)
     private var tickleTask: Task<Void, Never>?
 
-    public init(dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8) {
+    private let timing: ASPSessionTiming
+    private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
+
+    public init(
+        dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8,
+        timing: ASPSessionTiming = .standard
+    ) {
+        self.timing = timing
         self.dispatcher = dispatcher
         self.serverSLS = serverSLS
         self.sourceSocket = sourceSocket
         self.atpClient = ATPClient(dispatcher: dispatcher, sourceSocket: sourceSocket)
     }
 
-    deinit {
-        tickleTask?.cancel()
-    }
+    /// How long an OpenSess we gave up on is still listened for: a reply
+    /// arriving then opened a session on the server, which we close.
+    static let lateOpenSessionWindow: Duration = .seconds(10)
 
-    func openSession() async throws {
+    func openSession(retryPolicy: ATPRetryPolicy = .default) async throws {
         logger.debug("openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.openSessionUserBytes(wssSocket: sourceSocket)
         logger.trace("openSession request userBytes: 0x\(String(userBytes, radix: 16)) (func=\(ASPPacketBuilder.FunctionCode.openSession.rawValue), WSS=\(sourceSocket), ver=0x\(String(ASPPacketBuilder.version, radix: 16)))")
 
-        let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true)
+        // ATP-XO with one response packet: the OpenSessReply (Inside
+        // AppleTalk 11-27). A server answering a one-packet request sends
+        // no EOM, so the request must ask for exactly one.
+        let response = try await atpClient.sendRequest(
+            destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: true,
+            bitmap: ATPPacketBuilder.bitmapSingle, retryPolicy: retryPolicy,
+            lateResponseWindow: Self.lateOpenSessionWindow,
+            onLateResponse: { [weak self] late in await self?.closeLateSession(late) }
+        )
 
         // Use ASPResponseParser for response parsing (no code duplication)
         let parsed = ASPResponseParser.parseOpenSessionResponse(response.userBytes)
 
-        logger.trace("openSession RESPONSE raw userBytes: 0x\(String(format: "%08X", response.userBytes))")
-        logger.trace("  Parsed: SSS=\(parsed.sss) (0x\(String(format: "%02X", parsed.sss))), sessionID=\(parsed.sessionID) (0x\(String(format: "%02X", parsed.sessionID))), error=\(parsed.error)")
+        logger.trace("openSession RESPONSE raw userBytes: 0x\(response.userBytes.hex(8))")
+        logger.trace("  Parsed: SSS=\(parsed.sss) (0x\(parsed.sss.hex(2))), sessionID=\(parsed.sessionID) (0x\(parsed.sessionID.hex(2))), error=\(parsed.error)")
 
         if !parsed.isSuccess {
             throw AFPError.protocolError("ASP OpenSess failed: \(parsed.error)")
@@ -63,8 +105,10 @@ public actor ASPClient {
         serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
         sequenceCounter.reset()
 
-        // Tell dispatcher our session ID so background handlers filter correctly
+        // Tell dispatcher our session ID and the SSS so background handlers
+        // accept session requests only from the server that owns the session.
         await dispatcher.setSessionID(parsed.sessionID)
+        await dispatcher.setServerSessionSocket(serverSSS!)
 
         // Start tickle timer to keep session alive
         startTickleTimer()
@@ -72,13 +116,42 @@ public actor ASPClient {
         logger.info("session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
     }
 
+    /// An OpenSessReply arrived after we gave up: the server opened a
+    /// session nobody will use. Close it from this socket (its WSS).
+    private func closeLateSession(_ response: ATPResponse) async {
+        let parsed = ASPResponseParser.parseOpenSessionResponse(response.userBytes)
+        // Not the session we hold (a later OpenSess may have opened one).
+        guard parsed.isSuccess, !(serverSSS?.socket == parsed.sss && sessionID == parsed.sessionID) else { return }
+        let sss = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
+        logger.info("late OpenSessReply: closing session \(parsed.sessionID) at \(sss)")
+        let userBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: parsed.sessionID)
+        _ = try? await atpClient.sendRequest(
+            destination: sss, userBytes: userBytes, payload: Data(), exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle, retryPolicy: .fast
+        )
+    }
+
+    /// Wait (bounded) until an abandoned OpenSess can no longer be answered
+    /// and the CloseSess for any late reply is done: the dispatcher counts
+    /// a late reply's handler as outstanding until it returns.
+    func settleAbandonedOpenSession() async {
+        let deadline = ContinuousClock.now + Self.lateOpenSessionWindow + .seconds(10)
+        while ContinuousClock.now < deadline, await dispatcher.hasAbandonedTransactions {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     func sendTickle() async throws {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.tickleUserBytes(sessionID: sessionID)
         logger.trace("sendTickle: sessionID=\(sessionID) to SLS \(serverSLS.socket)")
-        // Tickle is ALO (at-least-once), not XO - use exactlyOnce: false
-        // Don't wait for response - just send
-        _ = try await atpClient.sendRequestWithoutWait(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        // Tickle is ALO (at-least-once), not XO; no response is expected
+        // and none is waited for (Inside AppleTalk 11-35). One packet asked
+        // for: an empty bitmap is not a valid request.
+        _ = try await atpClient.sendRequestWithoutWait(
+            destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle, expectsResponse: false
+        )
     }
 
     // MARK: - Tickle Timer
@@ -86,15 +159,20 @@ public actor ASPClient {
     /// Start the tickle timer to keep the ASP session alive.
     /// Per ASP spec: tickle every 30 seconds, session times out after 2 minutes without any packets.
     private func startTickleTimer() {
-        tickleTask?.cancel()
+        let timing = self.timing
         tickleTask = Task { [weak self] in
-            // Send tickle every 30 seconds to keep session alive
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)  // 30 seconds
-
+                try? await Task.sleep(for: timing.tickleInterval)
                 if Task.isCancelled { break }
                 guard let self else { break }
-
+                // Session maintenance: checked on the tickle beat rather than
+                // with a timer restarted per packet.
+                let silent = ContinuousClock.now - (await self.dispatcher.lastHeardFromServer)
+                if silent > timing.maintenanceTimeout {
+                    self.logger.warning("ASP session timed out: nothing from the server for \(silent)")
+                    await self.reportLoss(.timedOut)
+                    break
+                }
                 do {
                     try await self.sendTickle()
                     self.logger.debug("Sent ASP tickle")
@@ -105,22 +183,60 @@ public actor ASPClient {
         }
     }
 
+    /// Called once when the session ends without the client closing it.
+    public func onLoss(_ handler: @escaping @Sendable (ASPSessionLoss) -> Void) {
+        lossHandler = handler
+    }
+
+    func reportLoss(_ loss: ASPSessionLoss) {
+        tickleTask?.cancel()
+        tickleTask = nil
+        let handler = lossHandler
+        lossHandler = nil
+        handler?(loss)
+    }
+
+    /// Stop tickling without telling the server (the session is gone).
+    func abandon() {
+        tickleTask?.cancel()
+        tickleTask = nil
+        lossHandler = nil
+    }
+
     func closeSession() async throws {
         // Stop tickle timer
         tickleTask?.cancel()
         tickleTask = nil
+        lossHandler = nil
 
-        guard let sss = serverSSS else { return }
-        serverSSS = nil
-        // Per Inside AppleTalk Ch. 11: ASP CloseSession uses sequence number 0 (not command sequence)
-        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: 0)
-        _ = try await atpClient.sendRequest(destination: sss, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        guard let serverSSS else { return }
+        // ATP-ALO, one response packet: the CloseSessReply (11-36).
+        let userBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: sessionID)
+        _ = try await atpClient.sendRequest(
+            destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false, bitmap: ATPPacketBuilder.bitmapSingle
+        )
+    }
+
+    /// CloseSess sent once, not waited for (a station going away).
+    func closeSessionNow() async {
+        tickleTask?.cancel()
+        tickleTask = nil
+        lossHandler = nil
+        guard let serverSSS else { return }
+        let userBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: sessionID)
+        _ = try? await atpClient.sendRequestWithoutWait(
+            destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false,
+            bitmap: ATPPacketBuilder.bitmapSingle, expectsResponse: false
+        )
     }
 
     public func getStatus() async throws -> Data {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.getStatusUserBytes()
-        let response = try await atpClient.sendRequest(destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        // ATP-ALO, up to eight GetStatusReply packets (11-29).
+        let response = try await atpClient.sendRequest(
+            destination: serverSLS, userBytes: userBytes, payload: Data(), exactlyOnce: false, bitmap: ATPPacketBuilder.bitmapAll
+        )
         return response.payload
     }
 
@@ -137,12 +253,14 @@ public actor ASPClient {
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: seq)
         let afpCmdCode = commandBlock.first ?? 0
-        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(String(format: "%02X", afpCmdCode))")
-        logger.trace("  ATP userBytes=0x\(String(format: "%08X", userBytes)) (func=\(ASPPacketBuilder.FunctionCode.command.rawValue), sess=\(sessionID), seq=\(seq))")
-        logger.trace("  AFP payload (\(commandBlock.count) bytes): \(commandBlock.hexString(maxBytes: 20))")
+        logger.debug("sendCommand: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq), cmd=0x\(afpCmdCode.hex(2))")
+        logger.trace("  ATP userBytes=0x\(userBytes.hex(8)) (func=\(ASPPacketBuilder.FunctionCode.command.rawValue), sess=\(sessionID), seq=\(seq))")
+        // Never the bytes: FPLogin, FPLoginCont, FPOpenVol and
+        // FPChangePassword carry passwords or values derived from them.
+        logger.trace("  AFP command block: \(commandBlock.count) bytes")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: commandBlock, exactlyOnce: true)
-        logger.debug("command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
+        logger.debug("command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -166,10 +284,10 @@ public actor ASPClient {
         let inlinePayload = ASPPacketBuilder.inlinePayload(commandBlock: commandBlock, writeData: writeData)
 
         logger.debug("sendCommandWithInlineData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(seq)")
-        logger.debug("  payload (\(inlinePayload.count) bytes): \(inlinePayload.hexString(maxBytes: 40))")
+        logger.debug("  payload: \(inlinePayload.count) bytes")
 
         let response = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: inlinePayload, exactlyOnce: true)
-        logger.debug("inline command response: resultCode=0x\(String(format: "%08X", response.userBytes)), payload=\(response.payload.count) bytes")
+        logger.debug("inline command response: resultCode=0x\(response.userBytes.hex(8)), payload=\(response.payload.count) bytes")
         return ASPCommandResponse(resultCode: response.userBytes, payload: response.payload)
     }
 
@@ -191,35 +309,32 @@ public actor ASPClient {
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .command, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendCommandWithWriteData: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
+        logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-
-        do {
-            // Send command via ASP Command (function 2), not ASP Write (function 6)
-            let transactionID = try await atpClient.sendRequestWithoutWait(
-                destination: serverSSS,
-                userBytes: userBytes,
-                payload: commandBlock,  // Just the command, no CBSize prefix
-                exactlyOnce: true
-            )
-
-            logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
-
-            let result = try await handleWriteFlow(
-                transactionID: transactionID,
-                writeData: writeData,
-                serverSSS: serverSSS,
-                writeContinueStream: writeContinueStream
-            )
-            await dispatcher.endWriteCapture(sequence: sequence)
-            return result
-        } catch {
-            await dispatcher.endWriteCapture(sequence: sequence)
-            throw error
+        defer {
+            Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
+
+        // Send command via ASP Command (function 2), not ASP Write (function 6)
+        let transactionID = try await atpClient.sendRequestWithoutWait(
+            destination: serverSSS,
+            userBytes: userBytes,
+            payload: commandBlock,  // Just the command, no CBSize prefix
+            exactlyOnce: true
+        )
+
+        logger.debug("  Waiting for response on TID=0x\(transactionID.hex(4))")
+
+        // Handle WriteContinue responses via stream (event-driven)
+        return try await handleWriteFlow(
+            transactionID: transactionID,
+            writeData: writeData,
+            serverSSS: serverSSS,
+            writeContinueStream: writeContinueStream
+        )
     }
 
     /// Send ASP Write (function 6) WITHOUT the CBSize prefix - command block sent directly.
@@ -238,35 +353,31 @@ public actor ASPClient {
         let userBytes = ASPPacketBuilder.commandUserBytes(function: .write, sessionID: sessionID, sequence: sequence)
 
         logger.debug("sendWriteNoCBSize: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
+        logger.debug("  commandBlock: \(commandBlock.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-
-        do {
-            // Send command directly (no CBSize prefix) via ASP Write (function 6)
-            let transactionID = try await atpClient.sendRequestWithoutWait(
-                destination: serverSSS,
-                userBytes: userBytes,
-                payload: commandBlock,  // Command block directly, no size prefix
-                exactlyOnce: true
-            )
-
-            logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
-
-            let result = try await handleWriteFlow(
-                transactionID: transactionID,
-                writeData: writeData,
-                serverSSS: serverSSS,
-                writeContinueStream: writeContinueStream
-            )
-            await dispatcher.endWriteCapture(sequence: sequence)
-            return result
-        } catch {
-            await dispatcher.endWriteCapture(sequence: sequence)
-            throw error
+        defer {
+            Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
+
+        // Send command directly (no CBSize prefix) via ASP Write (function 6)
+        let transactionID = try await atpClient.sendRequestWithoutWait(
+            destination: serverSSS,
+            userBytes: userBytes,
+            payload: commandBlock,  // Command block directly, no size prefix
+            exactlyOnce: true
+        )
+
+        logger.debug("  Waiting for response on TID=0x\(transactionID.hex(4))")
+
+        return try await handleWriteFlow(
+            transactionID: transactionID,
+            writeData: writeData,
+            serverSSS: serverSSS,
+            writeContinueStream: writeContinueStream
+        )
     }
 
     func sendWrite(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
@@ -285,33 +396,29 @@ public actor ASPClient {
 
         // Log the exact bytes we're sending
         logger.debug("sendWrite: SSS=\(serverSSS), sessionID=\(sessionID), seq=\(sequence)")
-        logger.debug("  commandBlock (\(commandBlock.count) bytes): \(commandBlock.hexString())")
-        logger.debug("  requestPayload (\(requestPayload.count) bytes): \(requestPayload.hexString())")
+        logger.debug("  commandBlock: \(commandBlock.count) bytes")
+        logger.debug("  requestPayload: \(requestPayload.count) bytes")
         logger.debug("  writeData size: \(writeData.count) bytes")
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-
-        do {
-            let transactionID = try await atpClient.sendRequestWithoutWait(
-                destination: serverSSS,
-                userBytes: userBytes,
-                payload: requestPayload,
-                exactlyOnce: true
-            )
-
-            let result = try await handleWriteFlow(
-                transactionID: transactionID,
-                writeData: writeData,
-                serverSSS: serverSSS,
-                writeContinueStream: writeContinueStream
-            )
-            await dispatcher.endWriteCapture(sequence: sequence)
-            return result
-        } catch {
-            await dispatcher.endWriteCapture(sequence: sequence)
-            throw error
+        defer {
+            Task { await dispatcher.endWriteCapture(sequence: sequence) }
         }
+
+        let transactionID = try await atpClient.sendRequestWithoutWait(
+            destination: serverSSS,
+            userBytes: userBytes,
+            payload: requestPayload,
+            exactlyOnce: true
+        )
+
+        return try await handleWriteFlow(
+            transactionID: transactionID,
+            writeData: writeData,
+            serverSSS: serverSSS,
+            writeContinueStream: writeContinueStream
+        )
     }
 
     // MARK: - Command Serialization
@@ -356,90 +463,65 @@ private extension ASPClient {
         let state = WriteState()
         let dataSize = writeData.count
 
-        enum WriteFlowEvent: Sendable {
-            case finalResponse(ASPWriteResponse)
-            case timedOut
-            case streamEnded
-        }
-
         // Use TaskGroup to concurrently handle WriteContinue requests and wait for final response
-        return try await withThrowingTaskGroup(of: WriteFlowEvent.self) { group in
+        return try await withThrowingTaskGroup(of: ASPWriteResponse?.self) { group in
             // Task 1: Handle WriteContinue requests from the stream
             group.addTask {
                 for await request in writeContinueStream {
-                    // Cap single ATP WriteContinue response to max 8 packets * 578 bytes (4624 bytes)
-                    let maxATPResponseBytes = ATPPacketBuilder.maxUserData * 8
-                    let effectiveRequestedSize = min(request.bufferSize, maxATPResponseBytes)
-
+                    // Use ASPWriteChunkCalculator for pure chunk calculation (no code duplication)
+                    // WriteContinueReply data rides in ATP response packets of
+                    // at most 578 bytes each (Inside AppleTalk 11-34), and only
+                    // as many packets as the request's bitmap asks for.
+                    let packetsAllowed = max(1, (~request.bitmap).trailingZeroBitCount)
+                    let replyLimit = min(request.bufferSize, packetsAllowed * ATPPacketBuilder.maxUserData)
                     guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
                         dataSize: dataSize,
                         currentOffset: await state.currentOffset(),
-                        requestedBufferSize: effectiveRequestedSize
+                        requestedBufferSize: replyLimit
                     ) else {
                         // No more data to send
                         continue
                     }
 
-                    let base = writeData.startIndex
-                    let chunk = Data(writeData[(base + chunkResult.range.lowerBound)..<(base + chunkResult.range.upperBound)])
+                    let chunk = writeData.subdata(in: chunkResult.range)
                     await state.advance(by: chunkResult.chunkSize)
                     let newOffset = await state.currentOffset()
 
-                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
+                    self.logger.trace("Write: Responding to WriteContinue TID=0x\(request.transactionID.hex(4)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
 
-                    // Segment chunk across sequenced ATP TResp packets (max 578 bytes each, seq 0..7)
-                    let maxPacketPayload = ATPPacketBuilder.maxUserData
-                    var sentOffset = 0
-                    var seq: UInt8 = 0
-                    repeat {
-                        let remaining = chunk.count - sentOffset
-                        let packetLen = min(remaining, maxPacketPayload)
-                        let packetEnd = sentOffset + packetLen
-                        let isLast = (packetEnd >= chunk.count) || (seq == 7)
-                        let slice = Data(chunk[(chunk.startIndex + sentOffset)..<(chunk.startIndex + packetEnd)])
-
-                        try await self.atpClient.sendResponse(
-                            destination: request.destination,
-                            transactionID: request.transactionID,
-                            sequenceNumber: seq,
-                            userBytes: 0,
-                            payload: slice,
-                            endOfMessage: isLast
-                        )
-                        sentOffset = packetEnd
-                        seq &+= 1
-                    } while sentOffset < chunk.count && seq < 8
+                    try await self.atpClient.sendResponsePackets(
+                        destination: request.destination,
+                        transactionID: request.transactionID,
+                        userBytes: 0,
+                        payload: chunk
+                    )
                 }
-                return .streamEnded
+                // Stream ended without getting final response
+                return nil
             }
 
             // Task 2: Wait for final response (with 4 second timeout)
             group.addTask {
                 guard let response = await self.dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 4.0) else {
-                    return .timedOut
+                    return nil
                 }
-                self.logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
+                self.logger.debug("Write: Got final response resultCode=0x\(response.userBytes.hex(8))")
                 // Send TRel to release the XO transaction
                 try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
-                return .finalResponse(ASPWriteResponse(resultCode: response.userBytes, payload: response.payload))
+                return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
             }
 
-            // Cancel the other task immediately as soon as we get a final response OR a timeout (no deadlock!)
-            for try await event in group {
-                switch event {
-                case .finalResponse(let response):
+            // Wait for the first non-nil result (the final response)
+            for try await result in group {
+                if let response = result {
                     group.cancelAll()
                     return response
-                case .timedOut:
-                    group.cancelAll()
-                    throw AFPError.protocolError("ASP Write timeout.")
-                case .streamEnded:
-                    // Continue waiting for final response (or timeout) from Task 2
-                    continue
                 }
             }
 
-            throw AFPError.protocolError("ASP Write timeout.")
+            // No final response to the FPWrite (or the dispatcher stopped).
+            await self.dispatcher.endTransaction(transactionID)
+            throw ATPResponseTimeout(attempts: 1)
         }
     }
 }

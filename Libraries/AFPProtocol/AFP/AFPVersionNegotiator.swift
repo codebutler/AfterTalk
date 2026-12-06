@@ -4,7 +4,11 @@
 // Pure version negotiation logic for AFP protocol
 // These functions are network-independent and fully testable
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// AFP version negotiation utilities
 public enum AFPVersionNegotiator {
@@ -77,10 +81,13 @@ public enum AFPVersionNegotiator {
     ///   - serverUAMs: List of UAMs advertised by server
     /// - Returns: Exact UAM string from server's list, or nil if not found
     public static func findUAM(_ uamName: String, in serverUAMs: [String]) -> String? {
-        let normalizedName = uamName.lowercased().trimmingCharacters(in: .whitespaces)
-        return serverUAMs.first { uam in
-            uam.lowercased().trimmingCharacters(in: .whitespaces) == normalizedName
+        // Stdlib-only trim: CharacterSet is not in FoundationEssentials (WASI).
+        func normalize(_ s: String) -> String {
+            let blank: (Character) -> Bool = { $0 == " " || $0 == "\t" }
+            return String(s.lowercased().drop(while: blank).reversed().drop(while: blank).reversed())
         }
+        let normalizedName = normalize(uamName)
+        return serverUAMs.first { normalize($0) == normalizedName }
     }
 
     /// Check if server supports a specific UAM

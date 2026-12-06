@@ -5,9 +5,9 @@ import Testing
 @Suite(.serialized) struct AppleTalkPacketTests {
     @Test func nbpLookupPacketBuild() {
         let address = AppleTalkAddress(network: 0, node: 1, socket: 2)
-        let packet = AppleTalkCore.NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7, address: address)
+        let packet = NBPBuilder.lookupPacket(object: "Test", type: "AFPServer", zone: "*", id: 7, address: address)
         // First byte is (function << 4) | count, so lookup (0x02) << 4 | 1 = 0x21
-        #expect(packet.first == (AppleTalkCore.NBPConstants.lookup << 4) | 0x01)
+        #expect(packet.first == (NBPConstants.lookup << 4) | 0x01)
         #expect(packet.count > 10)
     }
 
@@ -15,7 +15,7 @@ import Testing
         var data = Data()
         // First byte is (function << 4) | count
         // lookupReply (0x03) << 4 | 1 tuple = 0x31
-        data.append((AppleTalkCore.NBPConstants.lookupReply << 4) | 0x01)
+        data.append((NBPConstants.lookupReply << 4) | 0x01)
         data.append(0x01)  // NBP ID
         // Tuple: network (2 bytes), node (1), socket (1), enumerator (1)
         data.append(contentsOf: [0x00, 0x10])  // network = 16
@@ -32,7 +32,7 @@ import Testing
         data.append(1)
         data.append(UInt8(ascii: "*"))
 
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.count == 1)
         #expect(tuples.first?.object == "Test")
         #expect(tuples.first?.type == "AFPServer")
@@ -44,9 +44,9 @@ import Testing
         let src = AppleTalkAddress(network: 0, node: 2, socket: 4)
         let ddp = DDPHelper.buildShortHeader(destination: dst, source: src, protocolType: 0x02, payload: payload)
         #expect(ddp.count == 5 + payload.count)
-        #expect(ddp[2] == 2)
-        #expect(ddp[3] == 4)
-        #expect(ddp[4] == 0x02)
+        #expect(ddp[2] == 2)  // destination socket
+        #expect(ddp[3] == 4)  // source socket
+        #expect(ddp[4] == 0x02)  // protocol type
     }
 
     @Test func etherTalkFrameRoundTrip() {
@@ -73,30 +73,30 @@ import Testing
 
     @Test func nbpLookupReplyEmptyData() {
         let data = Data()
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.isEmpty)
     }
 
     @Test func nbpLookupReplyTooShort() {
         // Only 1 byte (needs at least 2)
         let data = Data([0x31])
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.isEmpty)
     }
 
     @Test func nbpLookupReplyWrongFunction() {
         // Function 0x02 (lookup) instead of 0x03 (lookupReply)
         var data = Data()
-        data.append((AppleTalkCore.NBPConstants.lookup << 4) | 0x01)  // lookup, not lookupReply
+        data.append((NBPConstants.lookup << 4) | 0x01)  // lookup, not lookupReply
         data.append(0x01)
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.isEmpty)
     }
 
     @Test func nbpLookupReplyMultipleTuples() {
         var data = Data()
         // Two tuples
-        data.append((AppleTalkCore.NBPConstants.lookupReply << 4) | 0x02)
+        data.append((NBPConstants.lookupReply << 4) | 0x02)
         data.append(0x01)  // NBP ID
 
         // First tuple
@@ -123,7 +123,7 @@ import Testing
         data.append(1)
         data.append(UInt8(ascii: "*"))
 
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.count == 2)
         #expect(tuples[0].object == "Mac1")
         #expect(tuples[0].network == 16)
@@ -133,22 +133,22 @@ import Testing
 
     @Test func nbpLookupReplyTruncatedTuple() {
         var data = Data()
-        data.append((AppleTalkCore.NBPConstants.lookupReply << 4) | 0x01)
+        data.append((NBPConstants.lookupReply << 4) | 0x01)
         data.append(0x01)
         // Truncated - only network bytes, no node/socket
         data.append(contentsOf: [0x00, 0x10])
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.isEmpty)
     }
 
     @Test func nbpLookupReplyTruncatedObjectName() {
         var data = Data()
-        data.append((AppleTalkCore.NBPConstants.lookupReply << 4) | 0x01)
+        data.append((NBPConstants.lookupReply << 4) | 0x01)
         data.append(0x01)
         data.append(contentsOf: [0x00, 0x10, 0x22, 0x04, 0x00])  // Full address
         data.append(10)  // Object length = 10
         data.append(contentsOf: Array("Short".utf8))  // Only 5 bytes, but said 10
-        let tuples = AppleTalkCore.NBPParser.parseLookupReply(data)
+        let tuples = NBPParser.parseLookupReply(data)
         #expect(tuples.isEmpty)
     }
 
@@ -166,9 +166,9 @@ import Testing
         let maxAddr = AppleTalkAddress(network: 0, node: 0, socket: 255)
         let ddp = DDPHelper.buildShortHeader(destination: maxAddr, source: maxAddr, protocolType: 255, payload: payload)
         #expect(ddp.count == 6)
-        #expect(ddp[2] == 255)
-        #expect(ddp[3] == 255)
-        #expect(ddp[4] == 255)
+        #expect(ddp[2] == 255)  // destination socket
+        #expect(ddp[3] == 255)  // source socket
+        #expect(ddp[4] == 255)  // protocol type
     }
 
     // MARK: - Additional EtherTalk Tests
@@ -190,7 +190,7 @@ import Testing
     // MARK: - NBP Tuple Tests
 
     @Test func nbpTupleCreation() {
-        let tuple = AppleTalkCore.NBPTuple(
+        let tuple = NBPTuple(
             network: 1234,
             node: 56,
             socket: 78,
@@ -207,7 +207,7 @@ import Testing
     }
 
     @Test func nbpTupleNetworkAddress() {
-        let tuple = AppleTalkCore.NBPTuple(
+        let tuple = NBPTuple(
             network: 0xFF00,
             node: 0xE2,
             socket: 0xFE,

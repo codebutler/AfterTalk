@@ -1571,8 +1571,8 @@ import Testing
         cache.update(address1, mac: mac1)
         cache.update(address2, mac: mac2)
 
-        // AARP maps (network, node) -> MAC independent of socket, so mac2 overwrites mac1
-        #expect(cache.mac(for: address1) == mac2)
+        // Both should exist independently
+        #expect(cache.mac(for: address1) == mac1)
         #expect(cache.mac(for: address2) == mac2)
     }
 

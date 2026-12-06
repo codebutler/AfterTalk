@@ -351,12 +351,11 @@ struct ConnectView: View {
                 let keychainKey: String
                 if let iface = iface {
                     let address = try AppleTalkAddressParser.parse(hostValue)
-                    let xpcNet = XPCNetworkTransport(.etherTalk(interface: iface))
-                    let transport = XPCTransport(
-                        xpcTransport: xpcNet,
-                        serverNet: address.network,
-                        serverNode: address.node,
-                        serverSocket: address.socket
+                    let transport = AppleTalkTransport(
+                        interface: iface,
+                        serverSLS: address,
+                        localNode: 1,
+                        ioFactory: { XPCDDPDatagramIO() }
                     )
                     client = AFPClient(transport: transport)
                     keychainKey = "\(address.network).\(address.node).\(address.socket)"

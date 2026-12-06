@@ -9,6 +9,7 @@ import LineNoise
 import Logging
 import AFPProtocol
 import AFPServer
+import AFPSession
 import Shared
 import AppleTalkCore
 #if canImport(Darwin)
@@ -110,13 +111,13 @@ struct AFPCommand: AsyncParsableCommand {
             switch transportMode {
             case "ethertalk":
                 let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
-                let address = try AppleTalkAddressParser.parse(host)
+                let address = try AddressParser.parseAddress(host)
                 networkTransport = .etherTalk(interface: interfaceName)
                 serverAddress = address
                 node = localNode ?? 1
 
             case "udp":
-                let address = try AppleTalkAddressParser.parse(host)
+                let address = try AddressParser.parseAddress(host)
                 networkTransport = .udp(bindAddress: udpBind, port: udpPort)
                 serverAddress = address
                 node = localNode ?? 0xC8
@@ -128,7 +129,7 @@ struct AFPCommand: AsyncParsableCommand {
             }
 
             // Create transport via ServiceFactory (unified path for all transports)
-            let afpTransport = try factory.createTransport(
+            let afpTransport = factory.createTransport(
                 transport: networkTransport,
                 serverAddress: serverAddress,
                 localNode: node
@@ -146,98 +147,105 @@ struct AFPCommand: AsyncParsableCommand {
                 }
             }
 
-            // Authenticate
-            if guest {
-                if !nonInteractive { print("Logging in as guest...") }
-                try await state.loginGuest()
-            } else if let username = user {
-                let password: String
-                if passwordStdin {
-                    guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
-                        await state.disconnect()
-                        throw ValidationError("Failed to read password from stdin")
+            // The session is open from here: a failure before the volume is
+            // open closes it with the server (CloseSess) before the error.
+            do {
+                // Authenticate
+                if guest {
+                    if !nonInteractive { print("Logging in as guest...") }
+                    try await state.loginGuest()
+                } else if let username = user {
+                    let password: String
+                    if passwordStdin {
+                        guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
+                            await state.disconnect()
+                            throw ValidationError("Failed to read password from stdin")
+                        }
+                        password = stdinPass
+                    } else if let p = pass {
+                        password = p
+                    } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+                        password = envPass
+                    } else {
+                        // Prompt for password
+                        print("Password: ", terminator: "")
+                        guard let prompted = TerminalHelpers.readPassword() else {
+                            await state.disconnect()
+                            return
+                        }
+                        password = prompted
                     }
-                    password = stdinPass
-                } else if let p = pass {
-                    password = p
-                } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
-                    password = envPass
+                    if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
+                    try await state.login(username: username, password: password)
                 } else {
-                    // Prompt for password
-                    print("Password: ", terminator: "")
-                    guard let prompted = TerminalHelpers.readPassword() else {
-                        await state.disconnect()
-                        return
-                    }
-                    password = prompted
+                    if !nonInteractive { print("Logging in as guest...") }
+                    try await state.loginGuest()
                 }
-                if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
-                try await state.login(username: username, password: password)
-            } else {
-                if !nonInteractive { print("Logging in as guest...") }
-                try await state.loginGuest()
-            }
-            if !nonInteractive { print("Logged in.") }
+                if !nonInteractive { print("Logged in.") }
 
-            // List and select volume
-            let volumes = try await state.getVolumes()
-            if volumes.isEmpty {
-                print("No volumes available.")
-                await state.disconnect()
-                return
-            }
-
-            // List volumes and exit if requested
-            if listVolumes {
-                for vol in volumes {
-                    let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                    print("\(vol.name)\(passwordIndicator)")
-                }
-                await state.disconnect()
-                return
-            }
-
-            // Select volume
-            let selectedVolumeName: String
-            if let vol = volume {
-                // Use specified volume
-                guard volumes.contains(where: { $0.name == vol }) else {
-                    print("Volume not found: \(vol)")
-                    print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
+                // List and select volume
+                let volumes = try await state.getVolumes()
+                if volumes.isEmpty {
+                    print("No volumes available.")
                     await state.disconnect()
                     return
                 }
-                selectedVolumeName = vol
-            } else if volumes.count == 1 {
-                // Auto-select single volume
-                selectedVolumeName = volumes[0].name
-                if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
-            } else if nonInteractive {
-                // Non-interactive mode requires volume selection
-                print("Multiple volumes available. Use -v to specify:")
-                for vol in volumes {
-                    print("  \(vol.name)")
-                }
-                await state.disconnect()
-                return
-            } else {
-                // Interactive volume selection
-                print("\nAvailable volumes:")
-                for (index, vol) in volumes.enumerated() {
-                    let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
-                    print("  \(index + 1). \(vol.name)\(passwordIndicator)")
-                }
-                print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
-                if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
-                    selectedVolumeName = volumes[idx - 1].name
-                } else {
-                    selectedVolumeName = volumes[0].name
-                }
-            }
 
-            if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
-            try await state.openVolume(selectedVolumeName, password: nil)
-            if !nonInteractive { print("Volume opened.\n") }
+                // List volumes and exit if requested
+                if listVolumes {
+                    for vol in volumes {
+                        let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                        print("\(vol.name)\(passwordIndicator)")
+                    }
+                    await state.disconnect()
+                    return
+                }
+
+                // Select volume
+                let selectedVolumeName: String
+                if let vol = volume {
+                    // Use specified volume
+                    guard volumes.contains(where: { $0.name == vol }) else {
+                        print("Volume not found: \(vol)")
+                        print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
+                        await state.disconnect()
+                        return
+                    }
+                    selectedVolumeName = vol
+                } else if volumes.count == 1 {
+                    // Auto-select single volume
+                    selectedVolumeName = volumes[0].name
+                    if !nonInteractive { print("\nAuto-selecting: \(selectedVolumeName)") }
+                } else if nonInteractive {
+                    // Non-interactive mode requires volume selection
+                    print("Multiple volumes available. Use -v to specify:")
+                    for vol in volumes {
+                        print("  \(vol.name)")
+                    }
+                    await state.disconnect()
+                    return
+                } else {
+                    // Interactive volume selection
+                    print("\nAvailable volumes:")
+                    for (index, vol) in volumes.enumerated() {
+                        let passwordIndicator = vol.hasPassword ? " (password protected)" : ""
+                        print("  \(index + 1). \(vol.name)\(passwordIndicator)")
+                    }
+                    print("\nSelect volume (1-\(volumes.count)): ", terminator: "")
+                    if let input = readLine(), let idx = Int(input), idx >= 1, idx <= volumes.count {
+                        selectedVolumeName = volumes[idx - 1].name
+                    } else {
+                        selectedVolumeName = volumes[0].name
+                    }
+                }
+
+                if !nonInteractive { print("Opening volume: \(selectedVolumeName)") }
+                try await state.openVolume(selectedVolumeName, password: nil)
+                if !nonInteractive { print("Volume opened.\n") }
+            } catch {
+                await state.disconnect()
+                throw error
+            }
 
             // Non-interactive: execute single command and exit
             if let cmd = command {
@@ -275,7 +283,7 @@ struct AFPCommand: AsyncParsableCommand {
                 }
 
                 while true {
-                    let prompt = "afp:\(state.currentPath)> "
+                    let prompt = "afp:\(await state.currentPath)> "
                     guard let line = try? ln.getLine(prompt: prompt) else {
                         break
                     }
@@ -432,24 +440,29 @@ struct AFPCommand: AsyncParsableCommand {
                 logger.info("Volume: \(volumeName) -> \(url.path)")
             }
 
-            var users: [String: String] = [:]
+            var users: [AFPServerUser] = []
             if let u = authUser {
                 let p = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
-                users[u] = p
+                users.append(AFPServerUser(username: u, password: p))
             }
-            let authConfig = AFPServerAuthConfig(allowGuest: !noGuest, users: users)
 
             let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
             logger.info("Starting AFP server '\(name)' on \(interfaceName)...")
 
             do {
-                let server = try await AFPServerCore(
-                    name: name,
+                let config = AFPServerConfig(
+                    serverName: name,
                     interface: interfaceName,
-                    localNode: localNode,
+                    localNode: localNode ?? 1,
                     network: network,
-                    volumes: volumes,
-                    authConfig: authConfig
+                    supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
+                    allowGuest: !noGuest,
+                    users: users
+                )
+
+                let server = try await AFPServerCore(
+                    config: config,
+                    volumes: volumes
                 )
 
                 logger.info("Server started. Press Ctrl+C to stop.")

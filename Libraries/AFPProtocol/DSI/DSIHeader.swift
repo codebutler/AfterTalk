@@ -4,7 +4,11 @@
 // DSI header parsing for the Data Stream Interface protocol
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Parsed DSI header (16 bytes)
 public struct DSIHeader: Sendable, Equatable {

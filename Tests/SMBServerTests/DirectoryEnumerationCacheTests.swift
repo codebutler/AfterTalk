@@ -280,19 +280,21 @@ private func makeEntry(
     }
 
     @Test func updateRefreshesTTL() async throws {
-        var cache = DirectoryEnumerationCache(ttl: 0.05) // 50ms TTL
+        // Margins wide enough for a loaded CI runner, whose sleeps overshoot
+        // by tens of milliseconds: the 50 ms version failed there.
+        var cache = DirectoryEnumerationCache(ttl: 1.0)
         let entries = [makeEntry(fileName: "file.txt", size: 100)]
         cache.populate(dirPath: "test", entries: entries)
 
-        // Wait for TTL to almost expire
-        try await Task.sleep(for: .milliseconds(40))
+        // Wait for most of the TTL
+        try await Task.sleep(for: .milliseconds(700))
 
         // Update the entry
         let newEntry = makeEntry(fileName: "file.txt", size: 200)
         cache.update(dirPath: "test", fileName: "file.txt", entry: newEntry)
 
-        // Wait a bit more (would have expired without update)
-        try await Task.sleep(for: .milliseconds(30))
+        // Wait past the original expiry (1.3 s), well short of the refreshed one (1.7 s)
+        try await Task.sleep(for: .milliseconds(600))
 
         // Entry should still be valid because TTL was refreshed
         #expect(cache.get(dirPath: "test", fileName: "file.txt") != nil)

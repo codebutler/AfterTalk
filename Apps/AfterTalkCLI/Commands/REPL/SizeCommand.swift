@@ -28,7 +28,8 @@ struct Size: AsyncParsableCommand {
         // Handle "." as current directory
         if afpPath.isEmpty || afpPath.string == "." {
             // Calculate size of current directory
-            let displayPath = state.currentPath.isEmpty ? "/" : state.currentPath
+            let cp = await state.currentPath
+            let displayPath = cp.isEmpty ? "/" : cp
             print("Calculating size of \(displayPath)...")
 
             var stats = SizeStats()

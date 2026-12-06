@@ -18,3 +18,4 @@ logs/
 *.log
 *.profraw
 finder-smb-attempt.log
+.build-wasm/

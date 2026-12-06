@@ -5,7 +5,11 @@
 // Focused on Classic Mac OS (System 7/8/9) Personal File Sharing compatibility
 
 import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Shared
 import Utilities
 

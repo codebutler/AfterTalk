@@ -1,7 +1,11 @@
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
-struct MacAddress: Equatable, Sendable {
+struct MacAddress: Equatable {
     let bytes: [UInt8]
 
     var data: Data {
@@ -9,54 +13,186 @@ struct MacAddress: Equatable, Sendable {
     }
 }
 
+/// The address mapping table (AMT), with Inside AppleTalk ch. 2's aging.
+///
+/// An entry is trusted while it is fresh: confirmed (by an AARP Request or
+/// Response, or a gleaned data packet, from the same MAC) within `maxAge`,
+/// and not marked suspect. A suspect or stale entry is still used, but the
+/// next send verifies it with an AARP Request first; only an answer to that
+/// request may move the address to another MAC. Nothing a third station
+/// broadcasts can rebind a live mapping by itself.
 final class AARPCache {
-    private struct Entry {
-        let mac: MacAddress
-        let timestamp: Date
+    struct Entry {
+        var mac: MacAddress
+        var confirmed: ContinuousClock.Instant
+        var suspect = false
+        /// When a verification last went unanswered (don't retry at once).
+        var failedVerification: ContinuousClock.Instant?
     }
+
+    /// AARP aging, method 1: an entry not confirmed for this long is
+    /// verified before it is trusted again.
+    static let maxAge: Duration = .seconds(300)
+    /// After an unanswered verification the entry is used as is for this
+    /// long before asking again.
+    static let verifyBackoff: Duration = .seconds(10)
+    /// Entries kept; past it the least recently confirmed is dropped.
+    static let capacity = 1024
 
     private var entries: [AppleTalkAddress: Entry] = [:]
-    private let ttl: TimeInterval
-    private let maxEntries: Int
 
-    init(ttl: TimeInterval = 240, maxEntries: Int = 1024) {
-        self.ttl = ttl
-        self.maxEntries = max(1, maxEntries)
+    // Three tiers, each evicting only its own kind:
+    // - Untrusted mappings (`entries`: gleaned, unsolicited, first answers
+    //   used for sending): capped at `capacity`; the least recently
+    //   confirmed is dropped.
+    // - Pinned bindings (`pinned`): the hardware address behind a LIVE
+    //   session (a server session's workstation, a client session's
+    //   server). Created when the session is accepted, removed when it ends
+    //   (the binding then stays as an unbound trusted one until it ages
+    //   out). Never evicted; bounded by the session limits.
+    // - Unbound trusted bindings (`trusted`): verified (a full window, one
+    //   consistent answer) but backing no live session. At most
+    //   `trustedCapacity`, least recently heard evicted first, and at most
+    //   `trustedPerMac` per hardware address (a station owns one address),
+    //   so one station cannot fill the table. A new one is never refused:
+    //   expired entries go first, then the least recently heard. Refusing
+    //   when full would let a flood of consistent forged answers lock
+    //   genuine stations out; evicting means that under table pressure an
+    //   attacker can make an idle, session-less address lose its remembered
+    //   binding. It cannot affect an address with a live session (pinned),
+    //   and it cannot skip verification: the address is merely unknown
+    //   again and a new claimant must pass a full window.
+    // A live pinned or unbound binding is never replaced by another MAC.
+    // Trust originates only in a verification (`confirmAnswered`); a pin
+    // only promotes an existing verified binding, never creates one.
+    struct Trust {
+        var mac: MacAddress
+        var heard: ContinuousClock.Instant
+    }
+    private var trusted: [AppleTalkAddress: Trust] = [:]
+    private var pinned: [AppleTalkAddress: (mac: MacAddress, sessions: Int)] = [:]
+    static let trustedCapacity = 512
+    static let trustedPerMac = 4
+
+    var count: Int { entries.count }
+
+    func mac(for address: AppleTalkAddress) -> MacAddress? {
+        entries[address]?.mac
     }
 
-    private func normalizedKey(_ address: AppleTalkAddress) -> AppleTalkAddress {
-        AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+    func entry(for address: AppleTalkAddress) -> Entry? {
+        entries[address]
     }
 
-    func mac(for address: AppleTalkAddress, now: Date = Date()) -> MacAddress? {
-        let key = normalizedKey(address)
-        guard let entry = entries[key] else { return nil }
-        if now.timeIntervalSince(entry.timestamp) > ttl {
-            entries.removeValue(forKey: key)
-            return nil
+    func isTrusted(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let entry = entries[address] else { return false }
+        return !entry.suspect && now - entry.confirmed < Self.maxAge
+    }
+
+    /// Set or confirm `address` → `mac`, trusted from now.
+    func confirm(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        if entries[address] == nil, entries.count >= Self.capacity,
+           let oldest = entries.min(by: { $0.value.confirmed < $1.value.confirmed })?.key {
+            entries[oldest] = nil
         }
-        return entry.mac
+        entries[address] = Entry(mac: mac, confirmed: now)
     }
 
-    func update(_ address: AppleTalkAddress, mac: MacAddress, now: Date = Date()) {
-        let key = normalizedKey(address)
-        if entries[key] == nil && entries.count >= maxEntries {
-            // Evict expired entries first
-            entries = entries.filter { now.timeIntervalSince($0.value.timestamp) <= ttl }
-            if entries.count >= maxEntries,
-               let oldest = entries.min(by: { $0.value.timestamp < $1.value.timestamp })?.key {
-                entries.removeValue(forKey: oldest)
+    /// Set `address` → `mac` as trusted (a full window, one answer). False
+    /// only when another MAC is still trusted or pinned for it.
+    @discardableResult
+    func confirmAnswered(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        if let live = trustedMac(for: address, now: now), live != mac { return false }
+        confirm(address, mac: mac, now: now)
+        if pinned[address] != nil { return true }
+        insertUnbound(address, mac: mac, now: now)
+        return true
+    }
+
+    private func insertUnbound(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant) {
+        if trusted[address] == nil {
+            trusted = trusted.filter { now - $0.value.heard < trustLifetime }
+            let sameMac = trusted.filter { $0.value.mac == mac }
+            if sameMac.count >= Self.trustedPerMac, let oldest = sameMac.min(by: { $0.value.heard < $1.value.heard })?.key {
+                trusted[oldest] = nil
+            }
+            if trusted.count >= Self.trustedCapacity, let oldest = trusted.min(by: { $0.value.heard < $1.value.heard })?.key {
+                trusted[oldest] = nil
             }
         }
-        entries[key] = Entry(mac: mac, timestamp: now)
+        trusted[address] = Trust(mac: mac, heard: now)
+    }
+
+    /// A session bound to `address` at `mac` was accepted. False if another
+    /// MAC is trusted or pinned for the address.
+    /// Only an existing verified binding for the same MAC can be pinned.
+    func pin(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        if let pin = pinned[address] {
+            guard pin.mac == mac else { return false }
+            pinned[address] = (mac, pin.sessions + 1)
+            return true
+        }
+        guard let trust = trusted[address], trust.mac == mac, now - trust.heard < trustLifetime else { return false }
+        pinned[address] = (mac, 1)
+        trusted[address] = nil
+        return true
+    }
+
+    /// A session bound to `address` ended: when it was the last, the
+    /// binding becomes an unbound trusted one (heard now) until it ages out.
+    func unpin(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {
+        guard let pin = pinned[address] else { return }
+        if pin.sessions > 1 {
+            pinned[address] = (pin.mac, pin.sessions - 1)
+            return
+        }
+        pinned[address] = nil
+        // It was verified before it was pinned: back to the unbound tier.
+        insertUnbound(address, mac: pin.mac, now: now)
+    }
+
+    var trustedCount: Int { trusted.count }
+    var pinnedCount: Int { pinned.count }
+
+    /// How long a trusted MAC stays trusted after its owner was last heard.
+    var trustLifetime: Duration = AARPCache.defaultTrustLifetime
+    static let defaultTrustLifetime: Duration = .seconds(300)
+    static let minimumTrustLifetime: Duration = .seconds(30)
+
+    /// The trusted MAC for `address`, if it has not aged out.
+    func trustedMac(for address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> MacAddress? {
+        if let pin = pinned[address] { return pin.mac }
+        guard let trust = trusted[address], now - trust.heard < trustLifetime else { return nil }
+        return trust.mac
+    }
+
+    /// The trusted owner was heard (from `mac`): its trust is renewed.
+    func trustedOwnerHeard(_ address: AppleTalkAddress, mac: MacAddress, now: ContinuousClock.Instant = .now) {
+        guard trustedMac(for: address, now: now) == mac else { return }
+        trusted[address]?.heard = now
+    }
+
+    /// Trusted, and learned from an answer to our own request.
+    func isTrustedAnswer(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let entry = entries[address] else { return false }
+        return trustedMac(for: address, now: now) == entry.mac && isTrusted(address, now: now)
+    }
+
+    func update(_ address: AppleTalkAddress, mac: MacAddress) {
+        confirm(address, mac: mac)
+    }
+
+    /// Keep the mapping but verify it before trusting it again.
+    func markSuspect(_ address: AppleTalkAddress) {
+        entries[address]?.suspect = true
+    }
+
+    func verificationFailed(_ address: AppleTalkAddress, now: ContinuousClock.Instant = .now) {
+        entries[address]?.failedVerification = now
     }
 
     func remove(_ address: AppleTalkAddress) {
-        entries.removeValue(forKey: normalizedKey(address))
-    }
-
-    func removeAll() {
-        entries.removeAll()
+        entries[address] = nil
     }
 }
 
@@ -76,7 +212,6 @@ enum EtherTalkConstants {
 public enum DDPConstants {
     public static let shortHeaderSize = 5
     public static let longHeaderSize = 13
-    public static let maxPayloadSize = 586
     public static let lengthMask: UInt16 = 0x03FF
     public static let protocolNBP: UInt8 = 0x02
 }
@@ -85,31 +220,23 @@ public enum NBPConstants {
     public static let lookup: UInt8 = 0x02
     public static let lookupReply: UInt8 = 0x03
     public static let nisSocket: UInt8 = 2
-    public static let maxFieldLength = 32
+    /// NBP object, type and zone fields are at most 32 bytes; longer ones
+    /// are truncated when built (a length byte cannot exceed 255 anyway).
+    public static let maxNameLength = 32
 }
 
-public struct NBPTuple: Sendable, Equatable {
+public struct NBPTuple: Sendable {
     public let network: UInt16
     public let node: UInt8
     public let socket: UInt8
-    public let enumerator: UInt8
     public let object: String
     public let type: String
     public let zone: String
 
-    public init(
-        network: UInt16,
-        node: UInt8,
-        socket: UInt8,
-        enumerator: UInt8 = 0,
-        object: String,
-        type: String,
-        zone: String
-    ) {
+    public init(network: UInt16, node: UInt8, socket: UInt8, object: String, type: String, zone: String) {
         self.network = network
         self.node = node
         self.socket = socket
-        self.enumerator = enumerator
         self.object = object
         self.type = type
         self.zone = zone
@@ -136,47 +263,48 @@ public enum NBPBuilder {
         data.append(address.socket)
         data.append(0) // enumerator
 
-        // Name strings (Pascal-style MacRoman, max 32 bytes per AppleTalk NBP spec)
-        let objectBytes = Array(MacRomanCodec.encodeWithReplacement(object).prefix(NBPConstants.maxFieldLength))
+        // Name strings (Pascal-style: length byte followed by characters)
+        let objectBytes = Array(object.utf8.prefix(NBPConstants.maxNameLength))
         data.append(UInt8(objectBytes.count))
         data.append(contentsOf: objectBytes)
 
-        let typeBytes = Array(MacRomanCodec.encodeWithReplacement(type).prefix(NBPConstants.maxFieldLength))
+        let typeBytes = Array(type.utf8.prefix(NBPConstants.maxNameLength))
         data.append(UInt8(typeBytes.count))
         data.append(contentsOf: typeBytes)
 
-        let zoneBytes = Array(MacRomanCodec.encodeWithReplacement(zone).prefix(NBPConstants.maxFieldLength))
+        let zoneBytes = Array(zone.utf8.prefix(NBPConstants.maxNameLength))
         data.append(UInt8(zoneBytes.count))
         data.append(contentsOf: zoneBytes)
 
         return data
     }
 
-    public static func lookupReplyPacket(
-        id: UInt8,
-        tuples: [NBPTuple]
-    ) -> Data {
+    /// Build an NBP lookup reply packet with the given tuples
+    public static func lookupReplyPacket(id: UInt8, tuples: [NBPTuple]) -> Data {
         var data = Data()
-        let count = min(tuples.count, 15)
-        data.append((NBPConstants.lookupReply << 4) | UInt8(count))
+        // Function (high nibble) = 3 (LkUp-Reply), count (low nibble) = tuple count
+        let count = UInt8(min(tuples.count, 15))
+        data.append((NBPConstants.lookupReply << 4) | count)
         data.append(id)
 
-        for tuple in tuples.prefix(count) {
+        for (index, tuple) in tuples.prefix(15).enumerated() {
+            // Tuple address
             data.append(UInt8((tuple.network >> 8) & 0xFF))
             data.append(UInt8(tuple.network & 0xFF))
             data.append(tuple.node)
             data.append(tuple.socket)
-            data.append(tuple.enumerator)
+            data.append(UInt8(index)) // enumerator
 
-            let objectBytes = Array(MacRomanCodec.encodeWithReplacement(tuple.object).prefix(NBPConstants.maxFieldLength))
+            // Name strings (Pascal-style: length byte followed by characters)
+            let objectBytes = Array(tuple.object.utf8.prefix(NBPConstants.maxNameLength))
             data.append(UInt8(objectBytes.count))
             data.append(contentsOf: objectBytes)
 
-            let typeBytes = Array(MacRomanCodec.encodeWithReplacement(tuple.type).prefix(NBPConstants.maxFieldLength))
+            let typeBytes = Array(tuple.type.utf8.prefix(NBPConstants.maxNameLength))
             data.append(UInt8(typeBytes.count))
             data.append(contentsOf: typeBytes)
 
-            let zoneBytes = Array(MacRomanCodec.encodeWithReplacement(tuple.zone).prefix(NBPConstants.maxFieldLength))
+            let zoneBytes = Array(tuple.zone.utf8.prefix(NBPConstants.maxNameLength))
             data.append(UInt8(zoneBytes.count))
             data.append(contentsOf: zoneBytes)
         }
@@ -186,15 +314,59 @@ public enum NBPBuilder {
 }
 
 public enum NBPParser {
-    public static func parseLookupReplyWithID(_ data: Data) -> (id: UInt8, tuples: [NBPTuple])? {
+    /// Parse an NBP lookup request packet
+    /// Returns the NBP ID and the requested tuple (with wildcards like "=" for object)
+    public static func parseLookupRequest(_ data: Data) -> (id: UInt8, tuple: NBPTuple)? {
         guard data.count >= 2 else { return nil }
-        let base = data.startIndex
-        let function = data[base] >> 4
-        let count = Int(data[base] & 0x0F)
-        let nbpID = data[base + 1]
+        let function = data[0] >> 4
+        let count = Int(data[0] & 0x0F)
+
+        // Only process lookup requests (function = 2)
+        guard function == NBPConstants.lookup, count >= 1 else { return nil }
+
+        let id = data[1]
+        var offset = 2
+
+        // Parse the first tuple
+        guard offset + 5 <= data.count else { return nil }
+
+        let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+        let node = data[offset + 2]
+        let socket = data[offset + 3]
+        offset += 5 // Skip enumerator too
+
+        // Parse name strings
+        guard offset < data.count else { return nil }
+        let objectLen = Int(data[offset])
+        offset += 1
+        guard offset + objectLen <= data.count else { return nil }
+        let object = String(decoding: data[offset..<(offset + objectLen)], as: UTF8.self)
+        offset += objectLen
+
+        guard offset < data.count else { return nil }
+        let typeLen = Int(data[offset])
+        offset += 1
+        guard offset + typeLen <= data.count else { return nil }
+        let type = String(decoding: data[offset..<(offset + typeLen)], as: UTF8.self)
+        offset += typeLen
+
+        guard offset < data.count else { return nil }
+        let zoneLen = Int(data[offset])
+        offset += 1
+        guard offset + zoneLen <= data.count else { return nil }
+        let zone = String(decoding: data[offset..<(offset + zoneLen)], as: UTF8.self)
+
+        let tuple = NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone)
+        return (id: id, tuple: tuple)
+    }
+
+    public static func parseLookupReply(_ data: Data) -> [NBPTuple] {
+        guard data.count >= 2 else { return [] }
+        let function = data[0] >> 4
+        let count = Int(data[0] & 0x0F)
 
         // Only process lookup replies (function = 3)
-        guard function == NBPConstants.lookupReply else { return nil }
+        guard function == NBPConstants.lookupReply else { return [] }
 
         var tuples: [NBPTuple] = []
         var offset = 2
@@ -202,100 +374,37 @@ public enum NBPParser {
         for _ in 0..<count {
             guard offset + 5 <= data.count else { break }
 
-            let network = UInt16(data[base + offset]) << 8 | UInt16(data[base + offset + 1])
-            let node = data[base + offset + 2]
-            let socket = data[base + offset + 3]
-            let enumerator = data[base + offset + 4]
-            offset += 5
+            let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+            let node = data[offset + 2]
+            let socket = data[offset + 3]
+            offset += 5 // Skip enumerator too
 
-            // Parse MacRoman Pascal strings
+            // Parse name strings
             guard offset < data.count else { break }
-            let objectLen = Int(data[base + offset])
+            let objectLen = Int(data[offset])
             offset += 1
             guard offset + objectLen <= data.count else { break }
-            let object = MacRomanCodec.decode(Data(data[(base + offset)..<(base + offset + objectLen)])) ?? ""
+            let object = String(decoding: data[offset..<(offset + objectLen)], as: UTF8.self)
             offset += objectLen
 
             guard offset < data.count else { break }
-            let typeLen = Int(data[base + offset])
+            let typeLen = Int(data[offset])
             offset += 1
             guard offset + typeLen <= data.count else { break }
-            let type = MacRomanCodec.decode(Data(data[(base + offset)..<(base + offset + typeLen)])) ?? ""
+            let type = String(decoding: data[offset..<(offset + typeLen)], as: UTF8.self)
             offset += typeLen
 
             guard offset < data.count else { break }
-            let zoneLen = Int(data[base + offset])
+            let zoneLen = Int(data[offset])
             offset += 1
             guard offset + zoneLen <= data.count else { break }
-            let zone = MacRomanCodec.decode(Data(data[(base + offset)..<(base + offset + zoneLen)])) ?? ""
+            let zone = String(decoding: data[offset..<(offset + zoneLen)], as: UTF8.self)
             offset += zoneLen
 
-            tuples.append(NBPTuple(
-                network: network,
-                node: node,
-                socket: socket,
-                enumerator: enumerator,
-                object: object,
-                type: type,
-                zone: zone
-            ))
+            tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
         }
 
-        return (nbpID, tuples)
-    }
-
-    public static func parseLookupReply(_ data: Data) -> [NBPTuple] {
-        parseLookupReplyWithID(data)?.tuples ?? []
-    }
-
-    public struct LookupRequest: Sendable {
-        public let id: UInt8
-        public let address: AppleTalkAddress
-        public let object: String
-        public let type: String
-        public let zone: String
-    }
-
-    public static func parseLookupRequest(_ data: Data) -> LookupRequest? {
-        guard data.count >= 7 else { return nil }
-        let base = data.startIndex
-        let function = data[base] >> 4
-        // Accept both LkUp (2) and BrRq (1)
-        guard function == NBPConstants.lookup || function == 0x01 else { return nil }
-        let nbpID = data[base + 1]
-
-        let network = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
-        let node = data[base + 4]
-        let socket = data[base + 5]
-        var offset = 7  // skip enumerator at base + 6
-
-        guard offset < data.count else { return nil }
-        let objectLen = Int(data[base + offset])
-        offset += 1
-        guard offset + objectLen <= data.count else { return nil }
-        let object = MacRomanCodec.decode(Data(data[(base + offset)..<(base + offset + objectLen)])) ?? ""
-        offset += objectLen
-
-        guard offset < data.count else { return nil }
-        let typeLen = Int(data[base + offset])
-        offset += 1
-        guard offset + typeLen <= data.count else { return nil }
-        let type = MacRomanCodec.decode(Data(data[(base + offset)..<(base + offset + typeLen)])) ?? ""
-        offset += typeLen
-
-        guard offset < data.count else { return nil }
-        let zoneLen = Int(data[base + offset])
-        offset += 1
-        guard offset + zoneLen <= data.count else { return nil }
-        let zone = MacRomanCodec.decode(Data(data[(base + offset)..<(base + offset + zoneLen)])) ?? ""
-
-        return LookupRequest(
-            id: nbpID,
-            address: AppleTalkAddress(network: network, node: node, socket: socket),
-            object: object,
-            type: type,
-            zone: zone
-        )
+        return tuples
     }
 }
 
@@ -345,7 +454,6 @@ enum EtherTalkFramer {
         }
 
         // IEEE 802.3 + LLC/SNAP framing (EtherTalk Phase 2)
-        // Length field must cover at least the 8-byte LLC/SNAP header and not exceed 1500
         let snapLength = Int(typeOrLength)
         guard typeOrLength >= 8,
               typeOrLength <= EtherTalkConstants.max8023Length,
@@ -389,14 +497,11 @@ enum EtherTalkFramer {
         pid: UInt16,
         payload: Data
     ) -> Data {
-        let maxPayload = Int(EtherTalkConstants.max8023Length) - 8
-        let boundedPayload = payload.count > maxPayload ? payload.prefix(maxPayload) : payload[...]
-
         var frame = Data()
         frame.append(destination.data)
         frame.append(source.data)
 
-        let llcLength = UInt16(8 + boundedPayload.count)
+        let llcLength = UInt16(3 + 5 + payload.count)
         frame.append(UInt8((llcLength >> 8) & 0xFF))
         frame.append(UInt8(llcLength & 0xFF))
 
@@ -406,7 +511,7 @@ enum EtherTalkFramer {
         frame.append(contentsOf: oui)
         frame.append(UInt8((pid >> 8) & 0xFF))
         frame.append(UInt8(pid & 0xFF))
-        frame.append(contentsOf: boundedPayload)
+        frame.append(payload)
 
         if frame.count < 60 {
             frame.append(contentsOf: [UInt8](repeating: 0, count: 60 - frame.count))
@@ -422,10 +527,7 @@ public enum DDPHelper {
         protocolType: UInt8,
         payload: Data
     ) -> Data {
-        let boundedPayload = payload.count > DDPConstants.maxPayloadSize
-            ? payload.prefix(DDPConstants.maxPayloadSize)
-            : payload[...]
-        let length = UInt16(DDPConstants.shortHeaderSize + boundedPayload.count)
+        let length = UInt16(DDPConstants.shortHeaderSize + payload.count)
         let lengthWord = length & DDPConstants.lengthMask
         var data = Data()
         data.append(UInt8((lengthWord >> 8) & 0xFF))
@@ -433,7 +535,7 @@ public enum DDPHelper {
         data.append(destination.socket)
         data.append(source.socket)
         data.append(protocolType)
-        data.append(contentsOf: boundedPayload)
+        data.append(payload)
         return data
     }
 
@@ -444,11 +546,7 @@ public enum DDPHelper {
         payload: Data,
         hopCount: UInt8 = 0
     ) -> Data {
-        let boundedPayload = payload.count > DDPConstants.maxPayloadSize
-            ? payload.prefix(DDPConstants.maxPayloadSize)
-            : payload[...]
-        let length = UInt16(DDPConstants.longHeaderSize + boundedPayload.count)
-        // Inside AppleTalk Ch. 4: top 2 bits of first word are always 0; hop count is 4 bits (bits 13..10)
+        let length = UInt16(DDPConstants.longHeaderSize + payload.count)
         let hopBits = UInt16(hopCount & 0x0F) << 10
         let lengthWord = hopBits | (length & DDPConstants.lengthMask)
         var data = Data()
@@ -465,34 +563,18 @@ public enum DDPHelper {
         data.append(destination.socket)
         data.append(source.socket)
         data.append(protocolType)
-        data.append(contentsOf: boundedPayload)
+        data.append(payload)
         return data
     }
 
-    /// Compute the AppleTalk DDP checksum over bytes [4..<length] of a long DDP packet.
-    /// Inside AppleTalk Ch. 4: add each byte to 16-bit sum and rotate left by 1 bit; 0 becomes 0xFFFF.
-    static func computeChecksum(_ data: Data, length: Int) -> UInt16 {
-        let base = data.startIndex
-        var sum: UInt16 = 0
-        for offset in 4..<length {
-            sum = sum &+ UInt16(data[base + offset])
-            sum = (sum << 1) | (sum >> 15)
-        }
-        return sum == 0 ? 0xFFFF : sum
-    }
-
     static func parse(_ data: Data) -> DDPDatagram? {
-        parse(data, lapType: nil, requireLongHeader: false)
+        // Auto-detect based on length (original behavior)
+        parse(data, lapType: nil)
     }
 
     static func parse(_ data: Data, lapType: UInt8?) -> DDPDatagram? {
-        parse(data, lapType: lapType, requireLongHeader: false)
-    }
-
-    static func parse(_ data: Data, lapType: UInt8?, requireLongHeader: Bool) -> DDPDatagram? {
         guard data.count >= DDPConstants.shortHeaderSize else { return nil }
-        let base = data.startIndex
-        let lengthWord = UInt16(data[base]) << 8 | UInt16(data[base + 1])
+        let lengthWord = UInt16(data[0]) << 8 | UInt16(data[1])
         let length = Int(lengthWord & DDPConstants.lengthMask)
         guard length >= DDPConstants.shortHeaderSize,
               length <= data.count else {
@@ -500,46 +582,32 @@ public enum DDPHelper {
         }
 
         // LAP type 1 = short DDP, LAP type 2 = long DDP
+        // If lapType provided, use it; otherwise fall back to length-based detection
         let useLongHeader: Bool
         if let lapType = lapType {
-            guard lapType == 1 || lapType == 2 else { return nil }
             useLongHeader = (lapType == 2)
-        } else if requireLongHeader {
-            useLongHeader = true
         } else {
             useLongHeader = (length >= DDPConstants.longHeaderSize && data.count >= DDPConstants.longHeaderSize)
         }
 
         if useLongHeader {
-            guard length >= DDPConstants.longHeaderSize,
-                  length <= DDPConstants.longHeaderSize + DDPConstants.maxPayloadSize,
-                  data.count >= DDPConstants.longHeaderSize else {
-                return nil
-            }
-            let checksum = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
-            if checksum != 0 {
-                let computed = computeChecksum(data, length: length)
-                guard computed == checksum else { return nil }
-            }
-            let destNet = UInt16(data[base + 4]) << 8 | UInt16(data[base + 5])
-            let srcNet = UInt16(data[base + 6]) << 8 | UInt16(data[base + 7])
-            let destNode = data[base + 8]
-            let srcNode = data[base + 9]
-            let destSocket = data[base + 10]
-            let srcSocket = data[base + 11]
-            let type = data[base + 12]
-            let payload = Data(data[(base + 13)..<(base + length)])
+            guard data.count >= DDPConstants.longHeaderSize else { return nil }
+            let destNet = UInt16(data[4]) << 8 | UInt16(data[5])
+            let srcNet = UInt16(data[6]) << 8 | UInt16(data[7])
+            let destNode = data[8]
+            let srcNode = data[9]
+            let destSocket = data[10]
+            let srcSocket = data[11]
+            let type = data[12]
+            let payload = data.subdata(in: 13..<length)
             let source = AppleTalkAddress(network: srcNet, node: srcNode, socket: srcSocket)
             let destination = AppleTalkAddress(network: destNet, node: destNode, socket: destSocket)
             return DDPDatagram(source: source, destination: destination, protocolType: type, payload: payload)
         } else {
-            guard length <= DDPConstants.shortHeaderSize + DDPConstants.maxPayloadSize else {
-                return nil
-            }
-            let destSocket = data[base + 2]
-            let srcSocket = data[base + 3]
-            let type = data[base + 4]
-            let payload = Data(data[(base + 5)..<(base + length)])
+            let destSocket = data[2]
+            let srcSocket = data[3]
+            let type = data[4]
+            let payload = data.subdata(in: 5..<length)
             let source = AppleTalkAddress(network: 0, node: 0, socket: srcSocket)
             let destination = AppleTalkAddress(network: 0, node: 0, socket: destSocket)
             return DDPDatagram(source: source, destination: destination, protocolType: type, payload: payload)
@@ -594,7 +662,7 @@ public enum DDPHelper {
 public extension Data {
     /// Hex dump of data for logging
     var hexDump: String {
-        self.map { String(format: "%02X", $0) }.joined(separator: " ")
+        self.hex(separator: " ")
     }
 }
 
@@ -636,15 +704,10 @@ enum AARPHelper {
         let hwLen = data[base + 4]
         let protoLen = data[base + 5]
         let function = UInt16(data[base + 6]) << 8 | UInt16(data[base + 7])
-
-        guard hwType == 1,
-              protoType == EtherTalkConstants.appleTalkPID,
-              hwLen == 6,
-              protoLen == 4,
+        guard hwType == 0x0001, protoType == 0x809B, hwLen == 6, protoLen == 4,
               (1...3).contains(function) else {
             return nil
         }
-
         let sourceMac = MacAddress(bytes: Array(data[(base + 8)..<(base + 14)]))
         let sourceProto = Array(data[(base + 14)..<(base + 18)])
         let targetMac = MacAddress(bytes: Array(data[(base + 18)..<(base + 24)]))

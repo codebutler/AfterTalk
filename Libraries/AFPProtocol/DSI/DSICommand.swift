@@ -3,7 +3,11 @@
 //
 // DSI command codes for the Data Stream Interface protocol
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// DSI command codes
 public enum DSICommand: UInt8, Sendable, CustomStringConvertible {

@@ -3,7 +3,12 @@
 //
 // AFP_AfpInfo stream structure (60-byte metadata) used by SMB for Mac metadata
 
+import BinaryParsing
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// 60-byte AFP_AfpInfo stream structure
 /// Used by macOS Finder to read/write FinderInfo metadata via SMB alternate data streams
@@ -71,31 +76,36 @@ public struct AFPInfoStream: Sendable {
     public init?(parsing data: Data) {
         guard data.count >= Self.size else { return nil }
 
-        // Verify magic "AFP\0"
-        guard data.byte(at: 0) == 0x41,
-              data.byte(at: 1) == 0x46,
-              data.byte(at: 2) == 0x50,
-              data.byte(at: 3) == 0x00 else {
+        do {
+            let parsed = try data.withParserSpan { input -> (UInt32, UInt32, Data, UInt16)? in
+                // Verify magic "AFP\0"
+                let magic = try Data(parsing: &input, byteCount: 4)
+                guard magic == Data(Self.magic) else { return nil }
+
+                // Verify version 0x00010000
+                let version = try Data(parsing: &input, byteCount: 4)
+                guard version == Data(Self.version) else { return nil }
+
+                // Parse fields
+                let fileID = try UInt32(parsingBigEndian: &input)
+                let backupTime = try UInt32(parsingBigEndian: &input)
+                let finderInfo = try Data(parsing: &input, byteCount: 32)
+                let proDOSInfo = try UInt16(parsingBigEndian: &input)
+
+                return (fileID, backupTime, finderInfo, proDOSInfo)
+            }
+
+            guard let (fileID, backupTime, finderInfo, proDOSInfo) = parsed else {
+                return nil
+            }
+
+            self.fileID = fileID
+            self.backupTime = backupTime
+            self.finderInfo = finderInfo
+            self.proDOSInfo = proDOSInfo
+        } catch {
             return nil
         }
-
-        // Verify version 0x00010000
-        guard data.byte(at: 4) == Self.version[0],
-              data.byte(at: 5) == Self.version[1],
-              data.byte(at: 6) == Self.version[2],
-              data.byte(at: 7) == Self.version[3] else {
-            return nil
-        }
-
-        guard let fi = data.safeSubdata(offset: 16, length: 32) else {
-            return nil
-        }
-
-        // Parse fields
-        self.fileID = data.readUInt32(at: 8)
-        self.backupTime = data.readUInt32(at: 12)
-        self.finderInfo = fi
-        self.proDOSInfo = data.readUInt16(at: 48)
     }
 
     // MARK: - Serialization
@@ -128,3 +138,4 @@ public struct AFPInfoStream: Sendable {
         return data
     }
 }
+// Note: readUInt32(at:) and readUInt16(at:) are now in DataExtensions.swift

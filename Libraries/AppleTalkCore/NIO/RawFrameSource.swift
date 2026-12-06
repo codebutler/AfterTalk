@@ -1,3 +1,4 @@
+#if !os(WASI)
 // RawFrameSource.swift
 // AppleTalkCore
 //
@@ -226,3 +227,4 @@ public final class RawFrameSourceDelegate: NIOAsyncSequenceProducerDelegate, @un
         handler?()
     }
 }
+#endif // !os(WASI)

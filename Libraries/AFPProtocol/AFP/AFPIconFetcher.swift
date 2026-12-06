@@ -10,7 +10,11 @@
 // - Desktop Database icon lookup by type/creator
 // - Resource fork streaming for efficient network access
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Utilities
 
 /// Result of fetching icon data from an AFP server

@@ -3,7 +3,11 @@
 //
 // Binary data writing helpers for building AFP/DSI protocol packets
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// A helper struct for building binary data with big-endian byte order
 struct DataWriter: Sendable {

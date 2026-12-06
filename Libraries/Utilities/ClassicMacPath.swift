@@ -3,7 +3,11 @@
 //
 // Path utilities for Classic Mac file handling, including AppleDouble detection
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Utilities for handling Classic Mac file paths and AppleDouble sidecar files
 public enum ClassicMacPath {
@@ -24,7 +28,7 @@ public enum ClassicMacPath {
     /// - Returns: The corresponding base file path
     public static func basePathFromAppleDouble(_ path: String) -> String {
         let hasLeadingSlash = path.hasPrefix("/")
-        let trimmedTrailing = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let trimmedTrailing = String(path.drop(while: { $0 == "/" }).reversed().drop(while: { $0 == "/" }).reversed())
         guard !trimmedTrailing.isEmpty else { return path }
 
         let components = trimmedTrailing.split(separator: "/").map(String.init)
@@ -100,8 +104,8 @@ public struct ParsedClassicPath: Sendable {
         self.rawPath = path
 
         // Normalize path - strip NULs and leading/trailing slashes
-        let cleaned = path.replacingOccurrences(of: "\0", with: "")
-        let normalized = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleaned = String(path.filter { $0 != "\0" })
+        let normalized = String(cleaned.drop(while: { $0 == "/" }).reversed().drop(while: { $0 == "/" }).reversed())
         self.components = normalized.isEmpty ? [] : normalized.split(separator: "/").map(String.init)
 
         let lastComponent = components.last ?? ""
