@@ -8,12 +8,37 @@ AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure
 
 **Key Capabilities:**
 
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Multi-server, multi-volume spatial Finder, Chooser, Get Info, and ResEdit-style Resource Browser rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls
 - **AFP Client** - Connect to Classic Mac file servers via TCP/IP or native EtherTalk
 - **AFP Server** - Share directories to Classic Macs via native AppleTalk
 - **SMB Bridge** - Expose AFP volumes via SMB2/3 for Finder integration
 - **WebDAV Bridge** - Proxy AFP volumes over HTTP/WebDAV
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Classic Mac Driver** - UDP tunnel driver for System 7-9
+
+## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
+
+Build and launch the Platinum Finder/Chooser GUI on macOS:
+
+```bash
+swift run AfterTalkGUI
+```
+
+| Chooser | Finder Icon View |
+| --- | --- |
+| ![Chooser](docs/screenshots/gui/01-chooser.png) | ![Finder Icon View](docs/screenshots/gui/02-finder-icons.png) |
+
+| Expandable List View | Get Info |
+| --- | --- |
+| ![Expandable List View](docs/screenshots/gui/03-finder-list.png) | ![Get Info](docs/screenshots/gui/04-get-info.png) |
+
+| ResEdit-Style Resource Browser | MacRoman Text Viewer |
+| --- | --- |
+| ![Resource Browser](docs/screenshots/gui/05-resource-browser.png) | ![Text Viewer](docs/screenshots/gui/06-text-viewer-bondi.png) |
+
+| Transfer Progress (Bondi Scheme) | Login |
+| --- | --- |
+| ![Transfer Progress](docs/screenshots/gui/09-progress.png) | ![Login](docs/screenshots/gui/07-login.png) |
 
 ## Requirements
 
@@ -184,6 +209,7 @@ AfterTalk/
 │   ├── AfterTalk/           # Main SwiftUI app
 │   ├── AfterTalkCLI/        # CLI tool (aft)
 │   ├── AfterTalkFS/         # FSKit extension
+│   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
 ├── Libraries/
 │   ├── AFPProtocol/         # AFP 2.x implementation
