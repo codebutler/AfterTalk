@@ -1481,22 +1481,35 @@ bool ImGui::ScrollbarEx(const ImRect& bb_frame, ImGuiID id, ImGuiAxis axis, ImS6
         // Arrow pressed state for rendering (already computed above)
         int arrow_pressed = platinum_arrow_dir;
 
-        // Share outer 1px black scrollbar frame with WDEF 64's inner black window border
-        // when the scrollbar sits flush against a resizable Platinum window frame.
+        // Share outer 1px black scrollbar borders with WDEF 64's inner black window frame
+        // and the grow box separator lines so every edge sits flush with a single crisp 1px border.
         int sb_left = (int)bb_frame.Min.x;
         int sb_top = (int)bb_frame.Min.y;
         int sb_right = (int)bb_frame.Max.x;
         int sb_bottom = (int)bb_frame.Max.y;
+        bool flush_child = (window->Flags & ImGuiWindowFlags_ChildWindow) != 0 && window->WindowBorderSize == 0.0f;
         if (axis == ImGuiAxis_Y)
+        {
+            if (flush_child) sb_top -= 1;
             sb_right += 1;
+            if (window->ScrollbarX) sb_bottom += 1;
+        }
         else
+        {
+            if (flush_child) sb_left -= 1;
+            if (window->ScrollbarY) sb_right += 1;
             sb_bottom += 1;
+        }
 
+        if (flush_child)
+            window->DrawList->PushClipRect(ImVec2((float)sb_left, (float)sb_top), ImVec2((float)sb_right, (float)sb_bottom), false);
         platinum_draw_scrollbar(window->DrawList,
             sb_left, sb_top, sb_right, sb_bottom,
             (axis == ImGuiAxis_Y) ? 0 : 1,
             grab_min_norm, grab_max_norm,
             scrollbar_active, held, arrow_pressed, window_focused);
+        if (flush_child)
+            window->DrawList->PopClipRect();
         return held;
     }
 

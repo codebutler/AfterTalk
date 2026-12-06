@@ -171,7 +171,7 @@ struct IconGridView: Screen {
             return f
         }()
 
-        Child("##icon_view", size: ImVec2(-1, availHeight), childFlags: 0, windowFlags: childFlags) { [self] in
+        Child("##icon_view", size: ImVec2(0, availHeight), childFlags: 0, windowFlags: childFlags) { [self] in
             let originScreen = UI.cursorScreenPos
             Dummy(size: ImVec2(bounds.width, bounds.height))
             let _ = { session.iconCenters = Array(repeating: ImVec2(0, 0), count: session.items.count) }()
@@ -236,7 +236,7 @@ struct IconGridView: Screen {
             return f
         }()
 
-        Child("##icon_view", size: ImVec2(-1, availHeight), childFlags: 0, windowFlags: gridChildFlags) { [self] in
+        Child("##icon_view", size: ImVec2(0, availHeight), childFlags: 0, windowFlags: gridChildFlags) { [self] in
             let availWidth = max(cellWidth, UI.contentRegionAvail.x)
             let columns = max(1, Int(availWidth / cellWidth))
             let totalRows = (session.items.count + columns - 1) / columns
