@@ -8,7 +8,11 @@ import NIOCore
 import NIOPosix
 import Logging
 
-// Note: NetBIOSMessageType is defined in Protocol/NetBIOSFraming.swift
+/// Framing errors detected on the SMB TCP stream (closes connection)
+public enum SMBFramingError: Error, Sendable {
+    case invalidNetBIOSMessageType(UInt8)
+    case frameTooLarge(UInt32)
+}
 
 /// SMB2 TCP server
 public actor SMBTCPServer {
@@ -32,14 +36,21 @@ public actor SMBTCPServer {
     public init(
         host: String = "127.0.0.1",
         port: UInt16 = 0,
+        serverName: String = "AfterTalk",
+        authConfiguration: SMBAuthConfiguration = .guest,
         logger: Logger? = nil
     ) {
         self.host = host
         self.port = port
         self.logger = logger ?? Logger(label: "com.codebutler.aftertalk.smb.server")
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: System.coreCount)
-        self.sessionManager = SMBSessionManager(serverName: "AfterTalk", logger: logger)
-        self.commandHandler = SMBCommandHandler(sessionManager: sessionManager, logger: logger)
+        let manager = SMBSessionManager(serverName: serverName, logger: logger)
+        self.sessionManager = manager
+        self.commandHandler = SMBCommandHandler(
+            sessionManager: manager,
+            authConfiguration: authConfiguration,
+            logger: logger
+        )
     }
 
     /// Set the backend for file operations
@@ -55,27 +66,26 @@ public actor SMBTCPServer {
             throw SMBServerError.alreadyRunning
         }
 
-        // If port 0, pick a random port in ephemeral range
-        let targetPort: Int
-        if port == 0 {
-            targetPort = Int.random(in: 49152...65535)
-        } else {
-            targetPort = Int(port)
-        }
+        let targetPort = Int(port)
+        let sessionMgr = self.sessionManager
+        let cmdHandler = self.commandHandler
+        let log = self.logger
 
         let serverBootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 256)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
-                channel.pipeline.addHandlers([
-                    ByteToMessageHandler(SMBFrameDecoder()),
-                    MessageToByteHandler(SMBFrameEncoder()),
-                    SMBConnectionHandler(
-                        sessionManager: self.sessionManager,
-                        commandHandler: self.commandHandler,
-                        logger: self.logger
-                    )
-                ])
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        ByteToMessageHandler(SMBFrameDecoder()),
+                        MessageToByteHandler(SMBFrameEncoder()),
+                        SMBConnectionHandler(
+                            sessionManager: sessionMgr,
+                            commandHandler: cmdHandler,
+                            logger: log
+                        )
+                    ])
+                }
             }
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
@@ -85,9 +95,8 @@ public actor SMBTCPServer {
             self.channel = channel
             self.isRunning = true
 
-            // Get the actual bound port
-            if let localAddress = channel.localAddress {
-                self.boundPort = UInt16(localAddress.port ?? targetPort)
+            if let localAddress = channel.localAddress, let actualPort = localAddress.port {
+                self.boundPort = UInt16(actualPort)
             } else {
                 self.boundPort = UInt16(targetPort)
             }
@@ -100,12 +109,23 @@ public actor SMBTCPServer {
         }
     }
 
-    /// Stop the server
+    /// Stop the server and release all active sessions/backend resources
     public func stop() async throws {
         guard isRunning else { return }
 
         if let channel = self.channel {
-            try await channel.close()
+            try? await channel.close()
+            self.channel = nil
+        }
+
+        // Clean up all remaining connections and close open backend forks
+        let remaining = await sessionManager.allConnections()
+        for conn in remaining {
+            await commandHandler.cleanupConnection(conn)
+            _ = await sessionManager.removeConnection(conn.connectionId)
+        }
+        if let backend = backend {
+            await backend.closeAllResources()
         }
 
         try await group.shutdownGracefully()
@@ -121,7 +141,7 @@ public actor SMBTCPServer {
 }
 
 /// Errors from SMB server
-public enum SMBServerError: Error {
+public enum SMBServerError: Error, Sendable {
     case alreadyRunning
     case notRunning
     case bindFailed(String)
@@ -129,55 +149,46 @@ public enum SMBServerError: Error {
 
 // MARK: - Frame Decoder
 
-/// Decodes SMB2 messages from the TCP stream
-/// Uses NetBIOSFrameParser for header parsing (no code duplication)
+/// Decodes SMB2 messages from the TCP stream with strict framing & DoS bounds
 private final class SMBFrameDecoder: ByteToMessageDecoder {
     typealias InboundOut = ByteBuffer
 
     func decode(context: ChannelHandlerContext, buffer: inout ByteBuffer) throws -> DecodingState {
-        // Need at least header size bytes for the NetBIOS header
         guard buffer.readableBytes >= NetBIOSFrameParser.headerSize else {
             return .needMoreData
         }
 
-        // Peek at the header bytes and parse using NetBIOSFrameParser
         let readerIndex = buffer.readerIndex
-        guard let headerBytes = buffer.getBytes(at: readerIndex, length: NetBIOSFrameParser.headerSize) else {
+        guard let headerBytes = buffer.getBytes(at: readerIndex, length: NetBIOSFrameParser.headerSize),
+              let header = NetBIOSFrameParser.parseHeader(Data(headerBytes)) else {
             return .needMoreData
         }
 
-        // Use NetBIOSFrameParser for header parsing (no code duplication)
-        guard let header = NetBIOSFrameParser.parseHeader(Data(headerBytes)) else {
-            return .needMoreData
-        }
-
-        // Validate message type using header properties
+        // Reject unknown NetBIOS message types immediately instead of desyncing the stream
         guard header.isSMBMessage || header.isKeepAlive else {
-            // Unknown message type - skip it
-            buffer.moveReaderIndex(forwardBy: NetBIOSFrameParser.headerSize)
-            return .continue
+            throw SMBFramingError.invalidNetBIOSMessageType(header.type)
         }
 
-        // Check if we have the complete message using frameSize helper
+        // Enforce maximum safe frame payload length to prevent OOM DoS
+        guard header.length <= NetBIOSFrameParser.maxSafePayloadLength else {
+            throw SMBFramingError.frameTooLarge(header.length)
+        }
+
         let totalFrameSize = NetBIOSFrameParser.frameSize(payloadLength: header.length)
         guard buffer.readableBytes >= totalFrameSize else {
             return .needMoreData
         }
 
-        // Skip the NetBIOS header
         buffer.moveReaderIndex(forwardBy: NetBIOSFrameParser.headerSize)
 
-        // Read the SMB2 message
         guard let messageBuffer = buffer.readSlice(length: Int(header.length)) else {
             return .needMoreData
         }
 
-        // Handle keep-alive (empty response)
         if header.isKeepAlive {
             return .continue
         }
 
-        // Fire the SMB2 message up the pipeline
         context.fireChannelRead(wrapInboundOut(messageBuffer))
         return .continue
     }
@@ -186,34 +197,31 @@ private final class SMBFrameDecoder: ByteToMessageDecoder {
 // MARK: - Frame Encoder
 
 /// Encodes SMB2 messages with NetBIOS framing
-/// Uses NetBIOSFrameEncoder for header encoding (no code duplication)
 private final class SMBFrameEncoder: MessageToByteEncoder {
     typealias OutboundIn = ByteBuffer
 
     func encode(data: ByteBuffer, out: inout ByteBuffer) throws {
-        // Use NetBIOSFrameEncoder for header encoding (no code duplication)
+        guard data.readableBytes <= Int(NetBIOSFrameParser.maxLength) else {
+            throw SMBFramingError.frameTooLarge(UInt32(clamping: data.readableBytes))
+        }
         let header = NetBIOSFrameEncoder.encodeSessionMessageHeader(payloadLength: data.readableBytes)
         out.writeBytes(header)
 
-        // Write the SMB2 message
         var dataCopy = data
         out.writeBuffer(&dataCopy)
     }
 }
 
-// MARK: - Connection Handler
+// MARK: - Serial Per-Connection Processor
 
-/// Handles SMB2 connections
-/// Note: @unchecked Sendable because NIO handlers operate in single-threaded event loop context
-private final class SMBConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = ByteBuffer
-    typealias OutboundOut = ByteBuffer
-
+/// Actor that serializes SMB message handling for a single TCP connection, guaranteeing
+/// in-order processing and deterministic cleanup on disconnect.
+private actor SMBConnectionProcessor {
     private let sessionManager: SMBSessionManager
     private let commandHandler: SMBCommandHandler
     private let logger: Logger
     private var connection: SMBConnection?
-    private var pendingMessages: [Data] = []
+    private var isClosed: Bool = false
 
     init(sessionManager: SMBSessionManager, commandHandler: SMBCommandHandler, logger: Logger) {
         self.sessionManager = sessionManager
@@ -221,85 +229,115 @@ private final class SMBConnectionHandler: ChannelInboundHandler, @unchecked Send
         self.logger = logger
     }
 
-    func channelActive(context: ChannelHandlerContext) {
-        let remoteAddress = context.remoteAddress?.description ?? "unknown"
-        logger.info("New SMB connection from \(remoteAddress)")
+    func activate(remoteAddress: String) async {
+        guard !isClosed, connection == nil else { return }
+        connection = await sessionManager.createConnection(remoteAddress: remoteAddress)
+    }
 
-        // Create connection object - capture values needed for the task
-        let sessionMgr = self.sessionManager
-        let cmdHandler = self.commandHandler
-        let log = self.logger
-        let channel = context.channel
+    func process(messageData: Data, remoteAddress: String, channel: Channel) async {
+        guard !isClosed else { return }
+        if connection == nil {
+            connection = await sessionManager.createConnection(remoteAddress: remoteAddress)
+        }
+        guard let conn = connection else { return }
 
-        Task { [weak self] in
-            let conn = await sessionMgr.createConnection(remoteAddress: remoteAddress)
+        do {
+            let responseData = try await commandHandler.handleMessage(data: messageData, connection: conn)
+            // Per MS-SMB2 3.3.5.16: CANCEL produces empty responseData; MUST NOT write a 0-byte NetBIOS frame
+            guard !responseData.isEmpty else { return }
 
-            // Update connection on the event loop
             channel.eventLoop.execute {
-                self?.connection = conn
-
-                // Process any pending messages
-                if let pending = self?.pendingMessages, !pending.isEmpty {
-                    self?.pendingMessages = []
-                    for messageData in pending {
-                        self?.processMessage(messageData, connection: conn, commandHandler: cmdHandler, logger: log, channel: channel)
-                    }
-                }
+                var responseBuffer = channel.allocator.buffer(capacity: responseData.count)
+                responseBuffer.writeBytes(responseData)
+                channel.writeAndFlush(responseBuffer, promise: nil)
+            }
+        } catch {
+            logger.error("Error handling SMB message: \(error)")
+            channel.eventLoop.execute {
+                channel.close(promise: nil)
             }
         }
+    }
+
+    func deactivate() async {
+        guard !isClosed else { return }
+        isClosed = true
+        if let conn = connection {
+            connection = nil
+            await commandHandler.cleanupConnection(conn)
+            _ = await sessionManager.removeConnection(conn.connectionId)
+        }
+    }
+}
+
+// MARK: - Connection Handler
+
+/// SwiftNIO ChannelInboundHandler bridging TCP frames into SMBConnectionProcessor's serial stream
+private final class SMBConnectionHandler: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private let processor: SMBConnectionProcessor
+    private let logger: Logger
+    private var remoteAddress: String = "unknown"
+    private var continuation: AsyncStream<Event>.Continuation?
+    private var consumerTask: Task<Void, Never>?
+
+    private enum Event: Sendable {
+        case active(String)
+        case message(Data, Channel)
+        case inactive
+    }
+
+    init(sessionManager: SMBSessionManager, commandHandler: SMBCommandHandler, logger: Logger) {
+        self.processor = SMBConnectionProcessor(
+            sessionManager: sessionManager,
+            commandHandler: commandHandler,
+            logger: logger
+        )
+        self.logger = logger
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        let addr = context.remoteAddress?.description ?? "unknown"
+        self.remoteAddress = addr
+        logger.info("New SMB connection from \(addr)")
+
+        let (stream, cont) = AsyncStream<Event>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        self.continuation = cont
+        let proc = self.processor
+
+        self.consumerTask = Task {
+            for await event in stream {
+                switch event {
+                case .active(let remote):
+                    await proc.activate(remoteAddress: remote)
+                case .message(let data, let ch):
+                    await proc.process(messageData: data, remoteAddress: addr, channel: ch)
+                case .inactive:
+                    await proc.deactivate()
+                    return
+                }
+            }
+            await proc.deactivate()
+        }
+
+        cont.yield(.active(addr))
     }
 
     func channelInactive(context: ChannelHandlerContext) {
         logger.info("SMB connection closed")
-
-        // Clean up connection - capture values needed for the task
-        if let connection = self.connection {
-            let sessionMgr = self.sessionManager
-            let connId = connection.connectionId
-            Task {
-                await sessionMgr.removeConnection(connId)
-            }
-        }
+        continuation?.yield(.inactive)
+        continuation?.finish()
+        continuation = nil
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buffer = unwrapInboundIn(data)
-
-        // Extract data from buffer
         guard let bytes = buffer.readBytes(length: buffer.readableBytes) else {
             return
         }
-        let messageData = Data(bytes)
-
-        // If connection isn't ready yet, buffer the message
-        guard let connection = self.connection else {
-            logger.debug("Buffering message while connection initializes")
-            pendingMessages.append(messageData)
-            return
-        }
-
-        // Process the message
-        processMessage(messageData, connection: connection, commandHandler: commandHandler, logger: logger, channel: context.channel)
-    }
-
-    private func processMessage(_ messageData: Data, connection: SMBConnection, commandHandler: SMBCommandHandler, logger: Logger, channel: Channel) {
-        Task {
-            do {
-                let responseData = try await commandHandler.handleMessage(data: messageData, connection: connection)
-
-                // Write response back on the event loop
-                channel.eventLoop.execute {
-                    var responseBuffer = channel.allocator.buffer(capacity: responseData.count)
-                    responseBuffer.writeBytes(responseData)
-                    channel.writeAndFlush(responseBuffer, promise: nil)
-                }
-            } catch {
-                logger.error("Error handling SMB message: \(error)")
-                channel.eventLoop.execute {
-                    channel.close(promise: nil)
-                }
-            }
-        }
+        continuation?.yield(.message(Data(bytes), context.channel))
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

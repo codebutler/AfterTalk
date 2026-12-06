@@ -1,6 +1,8 @@
 #if os(Linux)
 import Foundation
 import Glibc
+import Logging
+import NIOConcurrencyHelpers
 
 /// AF_PACKET raw socket device for raw Ethernet I/O on Linux.
 /// Conforms to RawEthernetIO for use with NIO.
@@ -17,14 +19,20 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         case filterFailed(Int32)
     }
 
+    private let logger = Logger(label: "com.codebutler.aftertalk.afpacket")
+    private let lock = NIOLock()
     private var fd: Int32 = -1
+    private var pendingFrames: [Data] = []
     private var interfaceIndex: Int32 = 0
     private(set) var interfaceName: String
     private let bufferSize = 65536
+    private let maxFramesPerRead = 64
 
     // MARK: - RawEthernetIO
 
-    public var fileDescriptor: Int32 { fd }
+    public var fileDescriptor: Int32 {
+        lock.withLock { fd }
+    }
 
     public init(interfaceName: String, promiscuous: Bool = true, enableSNAPFilter: Bool = true) throws {
         self.interfaceName = interfaceName
@@ -37,23 +45,28 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         }
         self.fd = sock
 
-        // Get interface index
-        self.interfaceIndex = try getInterfaceIndex(interfaceName)
+        do {
+            // Get interface index using standard POSIX if_nametoindex (avoids undersized ifreq stack smash)
+            self.interfaceIndex = try getInterfaceIndex(interfaceName)
 
-        // Bind to the specific interface
-        try bindToInterface()
+            // Bind to the specific interface
+            try bindToInterface()
 
-        // Set non-blocking mode
-        try setNonBlocking()
+            // Set non-blocking mode
+            try setNonBlocking()
 
-        // Enable promiscuous mode if requested
-        if promiscuous {
-            try setPromiscuousMode()
-        }
+            // Enable promiscuous mode if requested
+            if promiscuous {
+                try setPromiscuousMode()
+            }
 
-        // Set up BPF filter for AppleTalk/SNAP frames if requested
-        if enableSNAPFilter {
-            try configureSNAPFilter()
+            // Set up BPF filter for AppleTalk/SNAP frames if requested
+            if enableSNAPFilter {
+                try configureSNAPFilter()
+            }
+        } catch {
+            close()
+            throw error
         }
     }
 
@@ -62,34 +75,61 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     public func close() {
-        if fd >= 0 {
-            Glibc.close(fd)
+        let fdToClose: Int32 = lock.withLock {
+            let current = fd
             fd = -1
+            pendingFrames.removeAll()
+            return current
+        }
+        if fdToClose >= 0 {
+            Glibc.close(fdToClose)
         }
     }
 
     /// Read a single frame (non-blocking). Returns nil if no data available.
     public func readFrame() throws -> Data? {
+        if let buffered = lock.withLock({ () -> Data? in
+            pendingFrames.isEmpty ? nil : pendingFrames.removeFirst()
+        }) {
+            return buffered
+        }
         let frames = try readFrames()
-        return frames.first
+        guard let first = frames.first else {
+            return nil
+        }
+        if frames.count > 1 {
+            lock.withLock {
+                pendingFrames.append(contentsOf: frames.dropFirst())
+            }
+        }
+        return first
     }
 
-    /// Read all available frames (non-blocking). Returns empty array if no data.
+    /// Read available frames (non-blocking, bounded to maxFramesPerRead). Returns empty array if no data.
     public func readFrames() throws -> [Data] {
-        guard fd >= 0 else { throw AFPacketError.notOpen }
+        let (currentFD, buffered) = lock.withLock { () -> (Int32, [Data]) in
+            let drained = pendingFrames
+            pendingFrames.removeAll()
+            return (fd, drained)
+        }
+        guard currentFD >= 0 else { throw AFPacketError.notOpen }
 
-        var frames: [Data] = []
+        var frames = buffered
         var buffer = [UInt8](repeating: 0, count: bufferSize)
 
-        // Read multiple frames in a loop until EAGAIN
-        while true {
-            let bytesRead = Glibc.read(fd, &buffer, bufferSize)
+        // Read up to maxFramesPerRead frames until EAGAIN to avoid starvation under heavy traffic
+        for _ in 0..<maxFramesPerRead {
+            let bytesRead = Glibc.read(currentFD, &buffer, bufferSize)
 
             if bytesRead < 0 {
-                if errno == EAGAIN || errno == EWOULDBLOCK {
+                let err = errno
+                if err == EAGAIN || err == EWOULDBLOCK {
                     break  // No more data available
                 }
-                throw AFPacketError.readFailed(errno)
+                if !frames.isEmpty {
+                    break
+                }
+                throw AFPacketError.readFailed(err)
             }
             if bytesRead == 0 {
                 break
@@ -103,7 +143,9 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     public func writeFrame(_ frame: Data) throws {
-        guard fd >= 0 else { throw AFPacketError.notOpen }
+        guard !frame.isEmpty else { return }
+        let currentFD = lock.withLock { fd }
+        guard currentFD >= 0 else { throw AFPacketError.notOpen }
 
         // Build sockaddr_ll for the destination
         var addr = sockaddr_ll()
@@ -112,19 +154,21 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         addr.sll_halen = 6
         addr.sll_protocol = UInt16(hostToNetworkShort(UInt16(ETH_P_ALL)))
 
-        // Copy destination MAC from frame (first 6 bytes)
+        // Copy destination MAC from frame (first 6 bytes, slice-safe via startIndex)
         if frame.count >= 6 {
+            let start = frame.startIndex
             withUnsafeMutableBytes(of: &addr.sll_addr) { ptr in
                 for i in 0..<6 {
-                    ptr[i] = frame[i]
+                    ptr[i] = frame[start + i]
                 }
             }
         }
 
         let written = frame.withUnsafeBytes { ptr -> Int in
-            withUnsafePointer(to: &addr) { addrPtr in
+            guard let base = ptr.baseAddress else { return -1 }
+            return withUnsafePointer(to: &addr) { addrPtr in
                 addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    sendto(fd, ptr.baseAddress, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+                    sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
                 }
             }
         }
@@ -137,21 +181,11 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
     // MARK: - Private Configuration
 
     private func getInterfaceIndex(_ name: String) throws -> Int32 {
-        var ifr = ifreq()
-        let nameBytes = Array(name.utf8)
-        withUnsafeMutableBytes(of: &ifr.ifr_ifrn.ifrn_name) { rawBuffer in
-            rawBuffer.initializeMemory(as: UInt8.self, repeating: 0)
-            nameBytes.withUnsafeBytes { srcBuffer in
-                let count = min(nameBytes.count, rawBuffer.count - 1)
-                rawBuffer.copyBytes(from: srcBuffer.prefix(count))
-            }
-        }
-
-        if ioctl(fd, UInt(SIOCGIFINDEX), &ifr) < 0 {
+        let idx = name.withCString { if_nametoindex($0) }
+        guard idx != 0, let signedIdx = Int32(exactly: idx) else {
             throw AFPacketError.interfaceNotFound(name)
         }
-
-        return ifr.ifr_ifru.ifru_ivalue
+        return signedIdx
     }
 
     private func bindToInterface() throws {
@@ -195,40 +229,32 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         )
 
         if result < 0 {
-            // Promiscuous mode might fail on some interfaces, don't throw
-            // Just log it as a warning in production
+            logger.warning("Failed to enable promiscuous mode on \(interfaceName): errno=\(errno)")
         }
     }
 
     private func configureSNAPFilter() throws {
         // BPF filter to accept:
-        // 1. EtherType 0x809B (AppleTalk DDP)
-        // 2. EtherType 0x80F3 (AARP)
-        // 3. SNAP frames with AppleTalk OUI (DSAP=0xAA, SSAP=0xAA, Control=0x03)
-        //
-        // Filter bytecode (same logic as BPFDevice):
-        // ldh [12]                    ; load EtherType
-        // jeq #0x809b, accept         ; AppleTalk DDP
-        // jeq #0x80f3, accept         ; AARP
-        // ldb [14]                    ; load DSAP
-        // jne #0xaa, drop
-        // ldb [15]                    ; load SSAP
-        // jne #0xaa, drop
-        // ldb [16]                    ; load Control
-        // jeq #0x03, accept
-        // drop: ret #0
-        // accept: ret #-1
-
+        // 1. Ethernet II EtherType 0x809B (AppleTalk DDP) or 0x80F3 (AARP)
+        // 2. IEEE 802.3 (length <= 1500) + LLC/SNAP (AA:AA:03) with AppleTalk OUI/PID or AARP OUI/PID
         var filter: [sock_filter] = [
             sock_filter(code: UInt16(BPF_LD | BPF_H | BPF_ABS), jt: 0, jf: 0, k: 12),
-            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 7, jf: 0, k: 0x809B),
-            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 6, jf: 0, k: 0x80F3),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 15, jf: 0, k: 0x809B),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 14, jf: 0, k: 0x80F3),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JGT | BPF_K), jt: 14, jf: 0, k: 1500),
             sock_filter(code: UInt16(BPF_LD | BPF_B | BPF_ABS), jt: 0, jf: 0, k: 14),
-            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 5, k: 0xAA),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 12, k: 0xAA),
             sock_filter(code: UInt16(BPF_LD | BPF_B | BPF_ABS), jt: 0, jf: 0, k: 15),
-            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 3, k: 0xAA),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 10, k: 0xAA),
             sock_filter(code: UInt16(BPF_LD | BPF_B | BPF_ABS), jt: 0, jf: 0, k: 16),
-            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 1, k: 0x03),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 8, k: 0x03),
+            sock_filter(code: UInt16(BPF_LD | BPF_H | BPF_ABS), jt: 0, jf: 0, k: 20),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 1, jf: 0, k: 0x809B),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 2, jf: 5, k: 0x80F3),
+            sock_filter(code: UInt16(BPF_LD | BPF_W | BPF_ABS), jt: 0, jf: 0, k: 16),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 2, jf: 3, k: 0x03080007),
+            sock_filter(code: UInt16(BPF_LD | BPF_W | BPF_ABS), jt: 0, jf: 0, k: 16),
+            sock_filter(code: UInt16(BPF_JMP | BPF_JEQ | BPF_K), jt: 0, jf: 1, k: 0x03000000),
             sock_filter(code: UInt16(BPF_RET | BPF_K), jt: 0, jf: 0, k: UInt32.max),
             sock_filter(code: UInt16(BPF_RET | BPF_K), jt: 0, jf: 0, k: 0)
         ]
@@ -241,7 +267,7 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
         }
 
         if result < 0 {
-            // Filter might fail on some kernels, don't throw - we'll get all packets
+            logger.warning("Failed to attach BPF SNAP filter on \(interfaceName): errno=\(errno)")
         }
     }
 }
@@ -249,7 +275,6 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
 // MARK: - Linux-specific constants and structures
 
 private let ETH_P_ALL: Int32 = 0x0003
-private let SIOCGIFINDEX: Int32 = 0x8933
 private let SOL_PACKET: Int32 = 263
 private let PACKET_ADD_MEMBERSHIP: Int32 = 1
 private let PACKET_MR_PROMISC: Int32 = 1
@@ -257,11 +282,13 @@ private let SO_ATTACH_FILTER: Int32 = 26
 
 // BPF instruction constants
 private let BPF_LD: Int32 = 0x00
+private let BPF_W: Int32 = 0x00
 private let BPF_H: Int32 = 0x08
 private let BPF_B: Int32 = 0x10
 private let BPF_ABS: Int32 = 0x20
 private let BPF_JMP: Int32 = 0x05
 private let BPF_JEQ: Int32 = 0x10
+private let BPF_JGT: Int32 = 0x20
 private let BPF_K: Int32 = 0x00
 private let BPF_RET: Int32 = 0x06
 
@@ -300,21 +327,5 @@ private struct sockaddr_ll {
     var sll_pkttype: UInt8 = 0
     var sll_halen: UInt8 = 0
     var sll_addr: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0, 0, 0, 0, 0, 0, 0, 0)
-}
-
-/// Minimal ifreq structure for getting interface index
-private struct ifreq {
-    var ifr_ifrn: ifr_ifrn_union = ifr_ifrn_union()
-    var ifr_ifru: ifr_ifru_union = ifr_ifru_union()
-}
-
-private struct ifr_ifrn_union {
-    var ifrn_name: (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar,
-                    CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar) =
-        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-}
-
-private struct ifr_ifru_union {
-    var ifru_ivalue: Int32 = 0
 }
 #endif

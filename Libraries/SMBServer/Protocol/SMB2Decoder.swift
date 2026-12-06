@@ -18,17 +18,26 @@ public enum SMB2DecoderError: Error, Sendable {
 
 /// Decodes SMB2 messages from wire format
 public final class SMB2Decoder {
+    /// Maximum number of lock elements permitted in a single LOCK request
+    public static let maxLockCount: Int = 1024
+    /// Maximum number of CREATE contexts permitted in a single CREATE request
+    public static let maxCreateContexts: Int = 64
+
     private let data: Data
     private var offset: Int
+    /// Byte offset where the SMB2 header began (nil if decoding a body-only buffer without header)
+    private var headerBaseOffset: Int?
 
     public init(data: Data) {
         self.data = data
         self.offset = 0
+        self.headerBaseOffset = nil
     }
 
     /// Reset to beginning of data
     public func reset() {
         offset = 0
+        headerBaseOffset = nil
     }
 
     /// Current position in data
@@ -43,8 +52,8 @@ public final class SMB2Decoder {
 
     /// Skip a number of bytes
     public func skip(_ count: Int) throws {
-        guard offset + count <= data.count else {
-            throw SMB2DecoderError.insufficientData(expected: count, available: remaining)
+        guard count >= 0, count <= data.count - offset else {
+            throw SMB2DecoderError.insufficientData(expected: max(0, count), available: remaining)
         }
         offset += count
     }
@@ -57,19 +66,39 @@ public final class SMB2Decoder {
         offset = position
     }
 
+    /// Resolve a wire offset (measured from start of SMB2 header) to an index inside `data`,
+    /// validating bounds and advancing to that offset.
+    private func seekToWireField(wireOffset: Int, length: Int) throws {
+        guard length >= 0 else {
+            throw SMB2DecoderError.bufferOverrun
+        }
+        let target: Int
+        if let base = headerBaseOffset {
+            // Full SMB2 message (header + body): wireOffset is relative to header start
+            target = base + wireOffset
+        } else {
+            // Standalone body-only buffer (unit tests): wireOffset includes the 64-byte header
+            target = wireOffset - SMB2_HEADER_SIZE
+        }
+        guard target >= offset, target <= data.count, length <= data.count - target else {
+            throw SMB2DecoderError.bufferOverrun
+        }
+        offset = target
+    }
+
     // MARK: - Primitive Types
 
     public func readUInt8() throws -> UInt8 {
-        guard offset + 1 <= data.count else {
+        guard 1 <= data.count - offset else {
             throw SMB2DecoderError.insufficientData(expected: 1, available: remaining)
         }
-        let value = data[offset]
+        let value = data[data.startIndex + offset]
         offset += 1
         return value
     }
 
     public func readUInt16() throws -> UInt16 {
-        guard offset + 2 <= data.count else {
+        guard 2 <= data.count - offset else {
             throw SMB2DecoderError.insufficientData(expected: 2, available: remaining)
         }
         let value = data.withUnsafeBytes { ptr -> UInt16 in
@@ -80,7 +109,7 @@ public final class SMB2Decoder {
     }
 
     public func readUInt32() throws -> UInt32 {
-        guard offset + 4 <= data.count else {
+        guard 4 <= data.count - offset else {
             throw SMB2DecoderError.insufficientData(expected: 4, available: remaining)
         }
         let value = data.withUnsafeBytes { ptr -> UInt32 in
@@ -91,7 +120,7 @@ public final class SMB2Decoder {
     }
 
     public func readUInt64() throws -> UInt64 {
-        guard offset + 8 <= data.count else {
+        guard 8 <= data.count - offset else {
             throw SMB2DecoderError.insufficientData(expected: 8, available: remaining)
         }
         let value = data.withUnsafeBytes { ptr -> UInt64 in
@@ -102,19 +131,21 @@ public final class SMB2Decoder {
     }
 
     public func readData(_ count: Int) throws -> Data {
-        guard offset + count <= data.count else {
-            throw SMB2DecoderError.insufficientData(expected: count, available: remaining)
+        guard count >= 0, count <= data.count - offset else {
+            throw SMB2DecoderError.insufficientData(expected: max(0, count), available: remaining)
         }
-        let value = data.subdata(in: offset..<(offset + count))
+        let start = data.startIndex + offset
+        let value = Data(data[start..<(start + count)])
         offset += count
         return value
     }
 
     public func readBytes(_ count: Int) throws -> [UInt8] {
-        guard offset + count <= data.count else {
-            throw SMB2DecoderError.insufficientData(expected: count, available: remaining)
+        guard count >= 0, count <= data.count - offset else {
+            throw SMB2DecoderError.insufficientData(expected: max(0, count), available: remaining)
         }
-        let value = Array(data[offset..<(offset + count)])
+        let start = data.startIndex + offset
+        let value = Array(data[start..<(start + count)])
         offset += count
         return value
     }
@@ -167,6 +198,7 @@ public final class SMB2Decoder {
     // MARK: - Header
 
     public func decodeHeader() throws -> SMB2Header {
+        let startPos = offset
         let protocolId = try readUInt32()
         guard protocolId == SMB2_PROTOCOL_ID else {
             throw SMB2DecoderError.invalidProtocolId(protocolId)
@@ -194,6 +226,8 @@ public final class SMB2Decoder {
         let sessionId = try readUInt64()
         let sig0 = try readUInt64()
         let sig1 = try readUInt64()
+
+        headerBaseOffset = startPos
 
         return SMB2Header(
             protocolId: protocolId,
@@ -258,11 +292,7 @@ public final class SMB2Decoder {
         // Read security buffer
         let securityBuffer: Data
         if securityBufferLength > 0 {
-            // Offset is from start of SMB2 header
-            let bufferStart = Int(securityBufferOffset) - SMB2_HEADER_SIZE
-            if bufferStart >= offset {
-                try skip(bufferStart - offset)
-            }
+            try seekToWireField(wireOffset: Int(securityBufferOffset), length: Int(securityBufferLength))
             securityBuffer = try readData(Int(securityBufferLength))
         } else {
             securityBuffer = Data()
@@ -295,10 +325,7 @@ public final class SMB2Decoder {
         // Read path (offset is from start of SMB2 header)
         let path: String
         if pathLength > 0 {
-            let pathStart = Int(pathOffset) - SMB2_HEADER_SIZE
-            if pathStart > offset {
-                try skip(pathStart - offset)
-            }
+            try seekToWireField(wireOffset: Int(pathOffset), length: Int(pathLength))
             path = try readUTF16LE(byteCount: Int(pathLength))
         } else {
             path = ""
@@ -338,10 +365,7 @@ public final class SMB2Decoder {
         // Read filename (offset is from start of SMB2 header)
         let fileName: String
         if nameLength > 0 {
-            let nameStart = Int(nameOffset) - SMB2_HEADER_SIZE
-            if nameStart > offset {
-                try skip(nameStart - offset)
-            }
+            try seekToWireField(wireOffset: Int(nameOffset), length: Int(nameLength))
             fileName = try readUTF16LE(byteCount: Int(nameLength))
         } else {
             fileName = ""
@@ -420,11 +444,11 @@ public final class SMB2Decoder {
         // Read data (offset is from start of SMB2 header)
         let data: Data
         if length > 0 {
-            let dataStart = Int(dataOffset) - SMB2_HEADER_SIZE
-            if dataStart > offset {
-                try skip(dataStart - offset)
+            guard let byteLen = Int(exactly: length) else {
+                throw SMB2DecoderError.bufferOverrun
             }
-            data = try readData(Int(length))
+            try seekToWireField(wireOffset: Int(dataOffset), length: byteLen)
+            data = try readData(byteLen)
         } else {
             data = Data()
         }
@@ -460,9 +484,15 @@ public final class SMB2Decoder {
         let lockSequence = try readUInt32()
         let fileId = try readFileId()
 
+        // Bound lockCount before allocating to prevent OOM from hostile lock requests
+        let count = Int(lockCount)
+        guard count <= Self.maxLockCount, count * 24 <= remaining else {
+            throw SMB2DecoderError.insufficientData(expected: count * 24, available: remaining)
+        }
+
         // Parse the locks array (each element is 24 bytes)
         var locks: [SMB2LockElement] = []
-        locks.reserveCapacity(Int(lockCount))
+        locks.reserveCapacity(count)
         for _ in 0..<lockCount {
             let lockOffset = try readUInt64()
             let lockLength = try readUInt64()
@@ -509,10 +539,7 @@ public final class SMB2Decoder {
         // Read filename pattern (offset is from start of SMB2 header)
         let fileName: String
         if fileNameLength > 0 {
-            let nameStart = Int(fileNameOffset) - SMB2_HEADER_SIZE
-            if nameStart > offset {
-                try skip(nameStart - offset)
-            }
+            try seekToWireField(wireOffset: Int(fileNameOffset), length: Int(fileNameLength))
             fileName = try readUTF16LE(byteCount: Int(fileNameLength))
         } else {
             fileName = "*"
@@ -567,11 +594,11 @@ public final class SMB2Decoder {
         // Read buffer (offset is from start of SMB2 header)
         let buffer: Data
         if bufferLength > 0 {
-            let bufferStart = Int(bufferOffset) - SMB2_HEADER_SIZE
-            if bufferStart > offset {
-                try skip(bufferStart - offset)
+            guard let byteLen = Int(exactly: bufferLength) else {
+                throw SMB2DecoderError.bufferOverrun
             }
-            buffer = try readData(Int(bufferLength))
+            try seekToWireField(wireOffset: Int(bufferOffset), length: byteLen)
+            buffer = try readData(byteLen)
         } else {
             buffer = Data()
         }
@@ -604,11 +631,11 @@ public final class SMB2Decoder {
         // Read input buffer if present
         let inputBuffer: Data
         if inputCount > 0 {
-            let inputStart = Int(inputOffset) - SMB2_HEADER_SIZE
-            if inputStart > offset {
-                try skip(inputStart - offset)
+            guard let byteLen = Int(exactly: inputCount), let inOff = Int(exactly: inputOffset) else {
+                throw SMB2DecoderError.bufferOverrun
             }
-            inputBuffer = try readData(Int(inputCount))
+            try seekToWireField(wireOffset: inOff, length: byteLen)
+            inputBuffer = try readData(byteLen)
         } else {
             inputBuffer = Data()
         }
@@ -628,13 +655,12 @@ public final class SMB2Decoder {
     }
 
     /// Decode OPLOCK_BREAK acknowledgment from client
-    /// MS-SMB2 Section 2.2.24.1
+    /// MS-SMB2 Section 2.2.24.1: StructureSize(2) + OplockLevel(1) + Reserved(1) + Reserved2(4) + FileId(16) = 24 bytes
     public func decodeOplockBreakAcknowledgment() throws -> SMB2OplockBreak {
-        let _ = try readUInt16()  // structureSize (should be 24)
+        let _ = try readUInt16()  // structureSize (24)
         let oplockLevel = try readUInt8()
-        let _ = try readUInt8()   // reserved
-        let _ = try readUInt32()  // reserved2 (first 4 bytes)
-        let _ = try readUInt16()  // reserved2 (last 2 bytes, completing 6 bytes per spec)
+        let _ = try readUInt8()   // reserved (1 byte)
+        let _ = try readUInt32()  // reserved2 (4 bytes)
         let fileId = try readFileId()
 
         return SMB2OplockBreak(oplockLevel: oplockLevel, fileId: fileId)
@@ -672,26 +698,31 @@ extension SMB2Decoder {
 
         var contexts: [SMB2CreateContext] = []
 
-        // contextOffset is from start of SMB2 header, and our data buffer starts with the header,
-        // so contextOffset is the absolute position in our data buffer
-        let contextStart = Int(contextOffset)
-
-        // Bounds check - make sure context data is within our buffer
-        guard contextStart >= 0 && contextStart + Int(contextLength) <= data.count else {
+        guard let contextStart = Int(exactly: contextOffset),
+              let ctxLen = Int(exactly: contextLength),
+              contextStart >= 0,
+              ctxLen <= data.count - contextStart else {
             throw SMB2DecoderError.insufficientData(
-                expected: contextStart + Int(contextLength),
+                expected: Int(clamping: UInt64(contextOffset) + UInt64(contextLength)),
                 available: data.count
             )
         }
+        let contextEnd = contextStart + ctxLen
 
         // Save current position and seek to contexts
         let savedOffset = offset
         try seek(to: contextStart)
 
-        var bytesRemaining = Int(contextLength)
+        var bytesRemaining = ctxLen
 
         while bytesRemaining > 0 {
+            guard contexts.count < Self.maxCreateContexts else {
+                throw SMB2DecoderError.bufferOverrun
+            }
             let entryStart = offset
+            guard contextEnd - entryStart >= 16 else {
+                throw SMB2DecoderError.insufficientData(expected: 16, available: contextEnd - entryStart)
+            }
 
             // Read context header (16 bytes)
             let next = try readUInt32()
@@ -701,8 +732,22 @@ extension SMB2Decoder {
             let dataOffset = try readUInt16()
             let dataLength = try readUInt32()
 
+            let entryLimit = next == 0 ? contextEnd : min(contextEnd, entryStart + Int(clamping: next))
+            if next != 0 {
+                // Next MUST advance at least past the 16-byte header and remain within contextEnd
+                guard next >= 16,
+                      let nextInt = Int(exactly: next),
+                      nextInt <= bytesRemaining,
+                      entryStart + nextInt <= contextEnd else {
+                    throw SMB2DecoderError.bufferOverrun
+                }
+            }
+
             // Read name (CREATE context names are ASCII, not UTF-16LE)
             let nameStart = entryStart + Int(nameOffset)
+            guard nameStart >= entryStart + 16, Int(nameLength) <= entryLimit - nameStart else {
+                throw SMB2DecoderError.bufferOverrun
+            }
             try seek(to: nameStart)
             let nameData = try readData(Int(nameLength))
             let name = String(data: nameData, encoding: .ascii) ?? String(data: nameData, encoding: .utf8) ?? ""
@@ -710,9 +755,15 @@ extension SMB2Decoder {
             // Read data
             var contextData = Data()
             if dataLength > 0 {
+                guard let dLen = Int(exactly: dataLength) else {
+                    throw SMB2DecoderError.bufferOverrun
+                }
                 let dataStart = entryStart + Int(dataOffset)
+                guard dataStart >= entryStart + 16, dLen <= entryLimit - dataStart else {
+                    throw SMB2DecoderError.bufferOverrun
+                }
                 try seek(to: dataStart)
-                contextData = try readData(Int(dataLength))
+                contextData = try readData(dLen)
             }
 
             var context = SMB2CreateContext()

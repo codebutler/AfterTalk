@@ -53,6 +53,7 @@ public enum NTStatus: UInt32, Sendable, Error {
     case networkNameDeleted = 0xC00000C9
     case badNetworkName = 0xC00000CC
     case requestNotAccepted = 0xC00000D0
+    case notSameDevice = 0xC00000D4
     case directoryNotEmpty = 0xC0000101
     case notADirectory = 0xC0000103
     case fileClosed = 0xC0000128

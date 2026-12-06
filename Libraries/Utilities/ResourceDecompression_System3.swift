@@ -12,9 +12,13 @@ extension ResourceDecompression {
 
     /// Decompress using dcmp 3 algorithm
     static func decompressSystem3(header: CompressedHeader, data: Data) -> Data? {
+        guard header.decompressedSize >= 0, header.decompressedSize <= maxDecompressedSize else {
+            return nil
+        }
+
         var reader = BitReader(data)
         var output = Data()
-        output.reserveCapacity(header.decompressedSize)
+        output.reserveCapacity(initialOutputCapacity(headerSize: header.decompressedSize, inputCount: data.count))
 
         // Main decompression loop
         var streamBlockAllowed = true
@@ -43,13 +47,18 @@ extension ResourceDecompression {
             // Execute command
             if backrefBytesRaw == 0 && streamBytes > 0 {
                 // Literal stream
+                let remaining = header.decompressedSize - output.count
+                let toWrite = min(Int(streamBytes), remaining + 64)
+                guard toWrite <= maxDecompressedSize - output.count else { return nil }
                 for _ in 0..<streamBytes {
                     guard let byte = reader.readBits(8) else { return nil }
                     output.append(UInt8(byte))
+                    if output.count > maxDecompressedSize { return nil }
                 }
             } else if backreferenceBytes > 0 {
                 // Backreference - offset is relative to bytes written so far
-                guard let offset = readIntMax(UInt32(bytesWrittenBefore), &reader) else { return nil }
+                guard let writtenU32 = UInt32(exactly: bytesWrittenBefore),
+                      let offset = readIntMax(writtenU32, &reader) else { return nil }
                 let backrefOffset = Int(offset)
 
                 if backrefOffset > output.count || backrefOffset == 0 {
@@ -60,6 +69,7 @@ extension ResourceDecompression {
                 for _ in 0..<backreferenceBytes {
                     let idx = output.count - backrefOffset
                     output.append(output[idx])
+                    if output.count >= header.decompressedSize { break }
                 }
             }
 
@@ -70,7 +80,7 @@ extension ResourceDecompression {
 
         // Trim to exact size
         if output.count > header.decompressedSize {
-            output = output.prefix(header.decompressedSize)
+            output = Data(output.prefix(header.decompressedSize))
         }
 
         return output
@@ -634,8 +644,8 @@ struct BitReader {
     }
 
     mutating func readBit() -> UInt8? {
-        guard bytePosition < data.count else { return nil }
-        let byte = data[bytePosition]
+        guard bytePosition >= 0, bytePosition < data.count else { return nil }
+        let byte = data[data.startIndex + bytePosition]
         let bit = (byte >> (7 - bitPosition)) & 1
 
         bitPosition += 1

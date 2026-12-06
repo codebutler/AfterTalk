@@ -65,9 +65,13 @@ extension ResourceDecompression {
     ]
 
     static func decompressSystem2(header: CompressedHeader, data: Data) -> Data? {
+        guard header.decompressedSize >= 0, header.decompressedSize <= maxDecompressedSize else {
+            return nil
+        }
+
         var reader = DcmpDataReader(data)
         var output = Data()
-        output.reserveCapacity(header.decompressedSize)
+        output.reserveCapacity(initialOutputCapacity(headerSize: header.decompressedSize, inputCount: data.count))
 
         // Check for custom lookup table
         let constWords: [UInt16]
@@ -85,15 +89,18 @@ extension ResourceDecompression {
             constWords = dcmp2ConstWords
         }
 
+        // Decode full 16-bit words first so odd trailing byte is preserved accurately
+        let evenByteTarget = header.decompressedSize & ~1
+
         // Check for tagged mode (bit 1 of param2)
         if header.param2 & 2 != 0 {
             // Tagged mode: bitstream controls whether each word is literal or table lookup
             var sourceTypes: UInt8 = 0
             var bitIndex = 0
 
-            while output.count < header.decompressedSize {
+            while output.count < evenByteTarget {
                 if bitIndex == 0 {
-                    guard let types = reader.readUInt8() else { break }
+                    guard let types = reader.readUInt8() else { return nil }
                     sourceTypes = types
                     bitIndex = 8
                 }
@@ -108,7 +115,7 @@ extension ResourceDecompression {
                 } else {
                     // Literal bytes
                     guard let b1 = reader.readUInt8(),
-                          let b2 = reader.readUInt8() else { break }
+                          let b2 = reader.readUInt8() else { return nil }
                     output.append(b1)
                     output.append(b2)
                 }
@@ -118,9 +125,9 @@ extension ResourceDecompression {
             }
         } else {
             // Untagged mode: every byte is a table index
-            while output.count < header.decompressedSize {
+            while output.count < evenByteTarget {
                 guard let index = reader.readUInt8(),
-                      Int(index) < constWords.count else { break }
+                      Int(index) < constWords.count else { return nil }
                 let word = constWords[Int(index)]
                 output.append(UInt8(word >> 8))
                 output.append(UInt8(word & 0xFF))
@@ -129,14 +136,8 @@ extension ResourceDecompression {
 
         // Handle odd byte at end
         if header.decompressedSize & 1 != 0 {
-            if let b = reader.readUInt8() {
-                output.append(b)
-            }
-        }
-
-        // Trim to exact size
-        if output.count > header.decompressedSize {
-            output = output.prefix(header.decompressedSize)
+            guard let b = reader.readUInt8() else { return nil }
+            output.append(b)
         }
 
         return output

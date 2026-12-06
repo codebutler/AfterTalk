@@ -46,7 +46,7 @@ import Testing
     @Test func absolutePathWithComponents() {
         let path = AFPPath("/foo/bar")
         #expect(path.components == ["foo", "bar"])
-        #expect(path.string == "foo/bar")
+        #expect(path.string == "/foo/bar")
         #expect(path.isAbsolute)
     }
 
@@ -255,8 +255,9 @@ import Testing
     }
 
     @Test func leadingSlashWithDoubleDot() {
+        // Clamped at root so absolute paths cannot traverse above '/'
         let path = AFPPath("/..")
-        #expect(path.components == [".."])
+        #expect(path.components == [])
         #expect(path.isAbsolute)
     }
 }

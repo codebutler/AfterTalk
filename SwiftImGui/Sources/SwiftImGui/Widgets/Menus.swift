@@ -88,10 +88,15 @@ public struct MenuItem: UIComponent {
     public func render() {
         if let selected {
             selected.withUnsafeMutablePointer { selectedPtr in
-                let shortcutCStr: UnsafePointer<CChar>? = shortcut.map {
-                    $0.withCString { ptr in ptr }
+                let clicked: Bool
+                if let shortcut {
+                    clicked = shortcut.withCString { shortcutCStr in
+                        ImGui.MenuItem(label, shortcutCStr, selectedPtr, enabled)
+                    }
+                } else {
+                    clicked = ImGui.MenuItem(label, nil, selectedPtr, enabled)
                 }
-                if ImGui.MenuItem(label, shortcutCStr, selectedPtr, enabled) {
+                if clicked {
                     action?()
                 }
             }

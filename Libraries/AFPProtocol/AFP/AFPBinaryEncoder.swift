@@ -63,11 +63,12 @@ public enum AFPBinaryEncoder {
         return result
     }
 
-    /// Encode a fixed-length password (8 bytes, null-padded)
+    /// Encode a fixed-length password (8 bytes MacRoman, null-padded)
     /// - Parameter password: The password string
     /// - Returns: 8-byte password data
     public static func encodePassword(_ password: String) -> Data {
-        var passBytes = Array(password.prefix(8).utf8)
+        let encoded = MacRomanCodec.encodeWithReplacement(password)
+        var passBytes = Array(encoded.prefix(8))
         while passBytes.count < 8 {
             passBytes.append(0)
         }

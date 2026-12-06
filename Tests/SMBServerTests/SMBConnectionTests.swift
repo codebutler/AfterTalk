@@ -310,7 +310,9 @@ import Testing
         let connection = SMBConnection(remoteAddress: "test", serverGuid: UUID())
         let session = await connection.createSession()
 
-        #expect(await session.sessionId == 1)
+        let sid = await session.sessionId
+        #expect(sid != 0)
+        #expect(sid != UInt64.max)
         #expect(await session.flags == .isGuest)
     }
 
@@ -328,9 +330,12 @@ import Testing
         let session2 = await connection.createSession()
         let session3 = await connection.createSession()
 
-        #expect(await session1.sessionId == 1)
-        #expect(await session2.sessionId == 2)
-        #expect(await session3.sessionId == 3)
+        let id1 = await session1.sessionId
+        let id2 = await session2.sessionId
+        let id3 = await session3.sessionId
+        let ids: Set<UInt64> = [id1, id2, id3]
+        #expect(ids.count == 3)
+        #expect(!ids.contains(0))
     }
 
     @Test func getSession() async {

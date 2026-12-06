@@ -45,25 +45,38 @@ import Testing
         #expect(!ResourceDecompression.isCompressed(data))
     }
 
-    // MARK: - parseHeader Tests for Type 8
+    // MARK: - parseHeader Tests for Type 8 (Classic Mac 18-byte header)
+
+    private func makeType8Header(
+        decompressedSize: UInt32,
+        decompressorID: Int16,
+        headerLength: UInt16 = 18,
+        workingBufferFrac: UInt8 = 0,
+        expansionSize: UInt8 = 0,
+        trailingBytes: Int = 0
+    ) -> Data {
+        var data = Data(count: Int(headerLength) + trailingBytes)
+        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72  // Magic
+        data[4] = UInt8((headerLength >> 8) & 0xFF)
+        data[5] = UInt8(headerLength & 0xFF)
+        data[6] = 0x08  // Header type = 8
+        data[7] = 0x00  // Flags
+        data[8] = UInt8((decompressedSize >> 24) & 0xFF)
+        data[9] = UInt8((decompressedSize >> 16) & 0xFF)
+        data[10] = UInt8((decompressedSize >> 8) & 0xFF)
+        data[11] = UInt8(decompressedSize & 0xFF)
+        data[12] = workingBufferFrac
+        data[13] = expansionSize
+        let idBits = UInt16(bitPattern: decompressorID)
+        data[14] = UInt8((idBits >> 8) & 0xFF)
+        data[15] = UInt8(idBits & 0xFF)
+        data[16] = 0x00
+        data[17] = 0x00
+        return data
+    }
 
     @Test func parseHeaderType8() {
-        // Type 8 header (12 bytes):
-        // Offset 0-3: Magic (A8 9F 65 72)
-        // Offset 4-5: Header length = 12 (0x000C)
-        // Offset 6: Header type = 8
-        // Offset 7: High byte of decompressed size
-        // Offset 8: Middle byte of decompressed size
-        // Offset 9: Low byte of decompressed size
-        // Offset 10: Reserved/attributes
-        // Offset 11: Decompressor ID
-        var data = Data(count: 20)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72  // Magic
-        data[4] = 0x00; data[5] = 0x0C  // Header length = 12
-        data[6] = 0x08                   // Header type = 8
-        data[7] = 0x00; data[8] = 0x10; data[9] = 0x00  // Decompressed size = 0x001000 = 4096
-        data[10] = 0x00                  // Attributes
-        data[11] = 0x00                  // Decompressor ID = 0
+        let data = makeType8Header(decompressedSize: 4096, decompressorID: 0, trailingBytes: 2)
 
         let header = ResourceDecompression.parseHeader(data)
 
@@ -71,17 +84,11 @@ import Testing
         #expect(header?.headerType == 8)
         #expect(header?.decompressorID == 0)
         #expect(header?.decompressedSize == 4096)
-        #expect(header?.dataOffset == 12)
+        #expect(header?.dataOffset == 18)
     }
 
     @Test func parseHeaderType8WithDecompressor1() {
-        var data = Data(count: 20)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        data[4] = 0x00; data[5] = 0x0C
-        data[6] = 0x08
-        data[7] = 0x00; data[8] = 0x08; data[9] = 0x00  // Decompressed size = 2048
-        data[10] = 0x00
-        data[11] = 0x01  // Decompressor ID = 1
+        let data = makeType8Header(decompressedSize: 2048, decompressorID: 1, trailingBytes: 2)
 
         let header = ResourceDecompression.parseHeader(data)
 
@@ -91,14 +98,7 @@ import Testing
     }
 
     @Test func parseHeaderType8WithNegativeDecompressorID() {
-        // Decompressor ID is a signed byte, test negative value
-        var data = Data(count: 20)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        data[4] = 0x00; data[5] = 0x0C
-        data[6] = 0x08
-        data[7] = 0x00; data[8] = 0x01; data[9] = 0x00
-        data[10] = 0x00
-        data[11] = 0xFF  // Decompressor ID = -1 (signed)
+        let data = makeType8Header(decompressedSize: 256, decompressorID: -1, trailingBytes: 2)
 
         let header = ResourceDecompression.parseHeader(data)
 
@@ -272,20 +272,13 @@ import Testing
     // MARK: - CompressedHeader Struct Tests
 
     @Test func compressedHeaderType8Fields() {
-        var data = Data(count: 20)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        data[4] = 0x00; data[5] = 0x0C
-        data[6] = 0x08
-        data[7] = 0x01; data[8] = 0x02; data[9] = 0x03  // 0x010203 = 66051
-        data[10] = 0x00
-        data[11] = 0x01
+        let data = makeType8Header(decompressedSize: 66051, decompressorID: 1, trailingBytes: 2)
 
         let header = ResourceDecompression.parseHeader(data)
 
         #expect(header != nil)
         #expect(header?.headerType == 8)
         #expect(header?.decompressedSize == 66051)
-        #expect(header?.workingBufferSize == 0)  // Type 8 doesn't have working buffer
         #expect(header?.param1 == 0)  // Type 8 doesn't have param1
         #expect(header?.param2 == 0)  // Type 8 doesn't have param2
     }
@@ -313,42 +306,43 @@ import Testing
         #expect(header?.param2 == 0xCD)
     }
 
-    // MARK: - Large Decompressed Size Tests
+    // MARK: - Large Decompressed Size & Security Bound Tests
 
     @Test func parseHeaderLargeDecompressedSizeType8() {
-        // Max 24-bit size = 0xFFFFFF = 16777215
-        var data = Data(count: 20)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        data[4] = 0x00; data[5] = 0x0C
-        data[6] = 0x08
-        data[7] = 0xFF; data[8] = 0xFF; data[9] = 0xFF  // Max 24-bit value
-        data[10] = 0x00
-        data[11] = 0x00
-
-        let header = ResourceDecompression.parseHeader(data)
-
+        // Maximum permitted decompressed size (16 MiB cap) succeeds; anything larger is rejected
+        let maxValid = UInt32(ResourceDecompression.maxDecompressedSize)
+        let validData = makeType8Header(decompressedSize: maxValid, decompressorID: 0)
+        let header = ResourceDecompression.parseHeader(validData)
         #expect(header != nil)
-        #expect(header?.decompressedSize == 16777215)
+        #expect(header?.decompressedSize == Int(maxValid))
+
+        let oversizedData = makeType8Header(decompressedSize: maxValid + 1, decompressorID: 0)
+        #expect(ResourceDecompression.parseHeader(oversizedData) == nil)
     }
 
     @Test func parseHeaderLargeDecompressedSizeType9() {
-        // Max 32-bit size = 0xFFFFFFFF
+        // Decompressed sizes exceeding maxDecompressedSize (e.g. 0x7FFFFFFF) must be rejected to prevent OOM
         var data = Data(count: 30)
         data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
         data[4] = 0x00; data[5] = 0x12
         data[6] = 0x09
         data[7] = 0x00
-        data[8] = 0x7F; data[9] = 0xFF; data[10] = 0xFF; data[11] = 0xFF  // Max positive int
+        data[8] = 0x7F; data[9] = 0xFF; data[10] = 0xFF; data[11] = 0xFF  // 2 GiB bomb
         data[12] = 0x00; data[13] = 0x02
         data[14] = 0x00
         data[15] = 0x00
         data[16] = 0x00
         data[17] = 0x00
 
-        let header = ResourceDecompression.parseHeader(data)
+        #expect(ResourceDecompression.parseHeader(data) == nil)
+    }
 
-        #expect(header != nil)
-        #expect(header?.decompressedSize == 0x7FFFFFFF)
+    @Test func parseHeaderRejectsHeaderLengthBeyondDataCount() {
+        // C1 regression: headerLength > data.count must return nil (not crash on data[header.dataOffset...])
+        var data = makeType8Header(decompressedSize: 16, decompressorID: 0)
+        data[4] = 0x01; data[5] = 0x00  // claims 256-byte header in 18-byte buffer
+        #expect(ResourceDecompression.parseHeader(data) == nil)
+        #expect(ResourceDecompression.decompress(data) == nil)
     }
 
     // MARK: - Data Extension Tests
@@ -387,17 +381,12 @@ import Testing
     // MARK: - Boundary Tests
 
     @Test func parseHeaderExactlyMinimumSizeType8() {
-        // Create exactly 12 bytes (minimum for type 8)
-        var data = Data(count: 12)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        data[4] = 0x00; data[5] = 0x0C  // Header length = 12
-        data[6] = 0x08
-        data[7] = 0x00; data[8] = 0x00; data[9] = 0x01
-        data[10] = 0x00
-        data[11] = 0x00
+        // Create exactly 18 bytes (minimum for Classic Mac Type 8)
+        let data = makeType8Header(decompressedSize: 1, decompressorID: 0)
 
         let header = ResourceDecompression.parseHeader(data)
         #expect(header != nil)
+        #expect(header?.dataOffset == 18)
     }
 
     @Test func parseHeaderExactlyMinimumSizeType9() {
@@ -420,22 +409,16 @@ import Testing
 
     @Test func parseHeaderWithExtraData() {
         // Header with lots of extra data after it
-        var data = Data(count: 100)
-        data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        data[4] = 0x00; data[5] = 0x0C
-        data[6] = 0x08
-        data[7] = 0x00; data[8] = 0x00; data[9] = 0x20
-        data[10] = 0x00
-        data[11] = 0x01
+        var data = makeType8Header(decompressedSize: 32, decompressorID: 1, trailingBytes: 82)
 
         // Fill rest with junk
-        for i in 12..<100 {
+        for i in 18..<100 {
             data[i] = UInt8(i & 0xFF)
         }
 
         let header = ResourceDecompression.parseHeader(data)
         #expect(header != nil)
-        #expect(header?.dataOffset == 12)  // Data starts at offset 12
+        #expect(header?.dataOffset == 18)  // Data starts at offset 18
     }
 
     // MARK: - System 2 (dcmp 2) Decompression Tests
@@ -835,9 +818,8 @@ import Testing
 
         let result = ResourceDecompression.decompress(data)
 
-        // Implementation returns empty data for invalid indices
-        #expect(result != nil)
-        #expect(result?.count == 0)
+        // Out-of-bounds table index must fail cleanly with nil instead of returning truncated data
+        #expect(result == nil)
     }
 
     @Test func system2InvalidTableIndexTagged() {
@@ -1033,15 +1015,8 @@ import Testing
 
         let result = ResourceDecompression.decompress(data)
 
-        // Should get partial output (first word only), then trimmed
-        // Output will be 2 bytes (from index 0), but expected 4
-        // Result depends on whether trimming happens
-        #expect(result != nil)
-        // The loop breaks when no more indices available, output is 2 bytes
-        // Then odd byte check (4 & 1 = 0, so no odd byte)
-        // Then trimming: 2 > 4 is false, so no trimming
-        // Final: 2 bytes
-        #expect(result?.count == 2)
+        // Premature EOF must return nil rather than silently returning truncated data
+        #expect(result == nil)
     }
 
     @Test func system2TaggedEOFDuringLookupIndex() {
@@ -1075,12 +1050,8 @@ import Testing
 
         let result = ResourceDecompression.decompress(data)
 
-        // The loop produces 2 bytes from index 0
-        // Then odd byte check: 3 & 1 = 1, tries to read odd byte
-        // But no byte available, so odd byte is not appended
-        // Output is 2 bytes, then trimmed to min(2, 3) = 2
-        #expect(result != nil)
-        #expect(result?.count == 2)
+        // Missing odd trailing byte must fail cleanly with nil instead of silently returning truncated data
+        #expect(result == nil)
     }
 
     @Test func system2CustomTableMaxSize() {
@@ -1122,23 +1093,31 @@ import Testing
 
     // MARK: - Helper Functions
 
-    /// Build a type 8 compressed resource with dcmp 0 or 1
+    /// Build a Classic Mac Type 8 (18-byte) compressed resource with dcmp 0 or 1
     private func buildType8Resource(decompressorID: Int8, decompressedSize: Int, compressedData: Data) -> Data {
-        var data = Data(count: 12)
+        var data = Data(count: 18)
         // Magic
         data[0] = 0xA8; data[1] = 0x9F; data[2] = 0x65; data[3] = 0x72
-        // Header length = 12
-        data[4] = 0x00; data[5] = 0x0C
-        // Header type = 8
+        // Header length = 18
+        data[4] = 0x00; data[5] = 0x12
+        // Header type = 8, flags = 0
         data[6] = 0x08
-        // Decompressed size (24-bit big-endian)
-        data[7] = UInt8((decompressedSize >> 16) & 0xFF)
-        data[8] = UInt8((decompressedSize >> 8) & 0xFF)
-        data[9] = UInt8(decompressedSize & 0xFF)
-        // Attributes
-        data[10] = 0x00
-        // Decompressor ID
-        data[11] = UInt8(bitPattern: decompressorID)
+        data[7] = 0x00
+        // Decompressed size (32-bit big-endian at bytes 8..11)
+        data[8] = UInt8((decompressedSize >> 24) & 0xFF)
+        data[9] = UInt8((decompressedSize >> 16) & 0xFF)
+        data[10] = UInt8((decompressedSize >> 8) & 0xFF)
+        data[11] = UInt8(decompressedSize & 0xFF)
+        // Working buffer fractional size + expansion buffer size
+        data[12] = 0x00
+        data[13] = 0x00
+        // Decompressor ID (16-bit signed big-endian at bytes 14..15)
+        let id16 = UInt16(bitPattern: Int16(decompressorID))
+        data[14] = UInt8((id16 >> 8) & 0xFF)
+        data[15] = UInt8(id16 & 0xFF)
+        // Reserved
+        data[16] = 0x00
+        data[17] = 0x00
         // Append compressed data
         data.append(compressedData)
         return data
@@ -1289,7 +1268,7 @@ import Testing
 
     @Test func system0ExtendedLiteralWords() {
         // Command 0x00 = extended literal, count follows
-        var bytes: [UInt8] = (0..<10).map { UInt8($0) }
+        let bytes: [UInt8] = (0..<10).map { UInt8($0) }
         var compressed = Data([0x00, 0x05])
         compressed.append(contentsOf: bytes)
         compressed.append(0xFF)
@@ -2774,25 +2753,6 @@ import Testing
 
         // bytesWritten = 170 (0xAA) is in range (0xA0, 0x2A0]
         // So we need to write 170 bytes first
-
-        var data2 = makeSystem3Header(decompressedSize: 173)
-        // We need multiple 63-byte streams. 170 = 63 + 63 + 44
-        // Stream 63: 00 1111111111 + 504 bits
-        // Stream 63: 00 1111111111 + 504 bits
-        // Stream 44: 44 = 32 + 12 = 32 + ((12-12)<<3) + 12 -> which=13, v=4
-        //   Actually: 44 = 32 + 12, and 32 = which=12, v=0 gives 32. So 44-32=12
-        //   12 = ((13-12)<<3) + 4 -> which=13, v=4
-        //   Bits: 1 11 1101 100 (10 bits)
-
-        // This is getting too complex for manual bit encoding.
-        // Let's just verify the function path is reachable with any valid input
-        // that produces bytesWritten in the right range.
-
-        // Simpler test: Create compressible pattern that decompresses correctly
-        // Using existing test patterns as guidance
-
-        // For coverage purposes, we can create a test that reaches the function
-        // even if we don't verify exact output values
 
         // Build compressed data for 200+ bytes using stream + backref pattern
         var data3 = makeSystem3Header(decompressedSize: 200)

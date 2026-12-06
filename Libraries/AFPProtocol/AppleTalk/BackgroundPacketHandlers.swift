@@ -125,6 +125,12 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
 
         // Use ASPPacketBuilder for session ID extraction (no code duplication)
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
+        let currentSession = await dispatcher.sessionID
+        guard reqSessionID == currentSession || currentSession == 0 else {
+            logger.trace("-> Ignoring CloseSession for mismatched session \(reqSessionID) (ours=\(currentSession))")
+            return .ignored
+        }
+
         let datagram = packet.datagram
         let serverNode = await dispatcher.serverNode
         let sourceSocket = dispatcher.sourceSocket
@@ -154,6 +160,71 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
             )
         } catch {
             logger.warning("CloseSession: Failed to send response: \(error)")
+        }
+
+        await dispatcher.handleServerCloseSession(sessionID: reqSessionID)
+        return .consumed
+    }
+}
+
+// MARK: - Attention Handler
+
+/// Handles ASP Attention requests (function 8) per Inside AppleTalk Ch. 11
+public struct AttentionHandler: BackgroundPacketHandler {
+    public init() {}
+
+    public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
+        guard let atpHeader = packet.atpHeader,
+              ATPPacketBuilder.functionType(from: atpHeader.control) == .request else {
+            return .ignored
+        }
+
+        let function = ASPPacketBuilder.functionCode(from: atpHeader.userBytes)
+        guard function == ASPPacketBuilder.FunctionCode.attention.rawValue else {
+            return .ignored
+        }
+
+        let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
+        let currentSession = await dispatcher.sessionID
+        guard reqSessionID == currentSession || currentSession == 0 else {
+            logger.trace("-> Ignoring Attention for mismatched session \(reqSessionID) (ours=\(currentSession))")
+            return .ignored
+        }
+
+        let attentionCode = ASPPacketBuilder.sequenceNumber(from: atpHeader.userBytes)
+        let flags = DSIResponseParser.AttentionFlags(rawValue: attentionCode)
+        for desc in DSIResponseParser.describeAttentionFlags(flags) {
+            logger.warning("ASP Attention (session \(reqSessionID)): \(desc)")
+        }
+
+        let datagram = packet.datagram
+        let serverNode = await dispatcher.serverNode
+        let sourceSocket = dispatcher.sourceSocket
+        let destNode = datagram.sourceNode != 0 ? datagram.sourceNode : serverNode
+
+        let destination = AppleTalkAddress(
+            network: datagram.sourceNet,
+            node: destNode,
+            socket: datagram.sourceSocket
+        )
+
+        // Acknowledge attention with an empty ATP TResp (EOM)
+        let response = buildATPResponse(
+            transactionID: atpHeader.transactionID,
+            userBytes: 0,
+            payload: Data(),
+            endOfMessage: true
+        )
+
+        do {
+            try await dispatcher.sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: ATPConstants.protocolType,
+                payload: response
+            )
+        } catch {
+            logger.warning("Attention: Failed to send acknowledgment: \(error)")
         }
 
         return .consumed

@@ -1,10 +1,55 @@
 // AFPServerTransport.swift
-// AfterTalkCLI
+// AFPServer
 //
 // Protocol definitions for AFP server transports (ASP/EtherTalk and DSI/TCP)
 
 import Foundation
 import AppleTalkCore
+import AFPProtocol
+
+/// Canonical AFP result code unified with AFPProtocol's AFPResultCode
+public typealias AFPServerResultCode = AFPResultCode
+
+/// Authentication configuration for AFP server sessions
+public struct AFPServerAuthConfig: Sendable {
+    /// Whether "No User Authent" (guest) login is permitted
+    public let allowGuest: Bool
+
+    /// Optional username -> password map for "Cleartxt Passwrd" UAM
+    public let users: [String: String]
+
+    public init(allowGuest: Bool = true, users: [String: String] = [:]) {
+        self.allowGuest = allowGuest
+        self.users = users
+    }
+
+    /// Supported UAM strings to advertise in FPGetSrvrInfo
+    public var advertisedUAMs: [String] {
+        var uams: [String] = []
+        if allowGuest {
+            uams.append("No User Authent")
+        }
+        if !users.isEmpty {
+            uams.append("Cleartxt Passwrd")
+        }
+        return uams
+    }
+
+    /// Verify Cleartxt Passwrd credentials using constant-time byte comparison
+    public func verify(username: String, password: String) -> Bool {
+        guard let expected = users[username] else { return false }
+        let lhs = Array(password.utf8)
+        let rhs = Array(expected.utf8)
+        let maxLen = max(lhs.count, rhs.count)
+        var diff: UInt8 = lhs.count == rhs.count ? 0 : 1
+        for i in 0..<maxLen {
+            let a: UInt8 = i < lhs.count ? lhs[i] : 0
+            let b: UInt8 = i < rhs.count ? rhs[i] : 0
+            diff |= a ^ b
+        }
+        return diff == 0
+    }
+}
 
 /// An incoming AFP command from a client
 public struct AFPIncomingCommand: Sendable {
@@ -83,57 +128,4 @@ public protocol AFPServerTransport: Sendable {
     /// Handle GetStatus request (doesn't require a session)
     /// Returns server info payload for the client
     func handleGetStatus() async throws -> Data
-}
-
-/// Common AFP result codes used by server responses
-public enum AFPServerResultCode: Int32 {
-    case noError = 0
-    case accessDenied = -5000
-    case authContinue = -5001
-    case badUAM = -5002
-    case badVersNum = -5003
-    case bitmapErr = -5004
-    case cantMove = -5005
-    case denyConflict = -5006
-    case dirNotEmpty = -5007
-    case diskFull = -5008
-    case eofErr = -5009
-    case fileBusy = -5010
-    case flatVol = -5011
-    case itemNotFound = -5012
-    case lockErr = -5013
-    case miscErr = -5014
-    case noMoreLocks = -5015
-    case noServer = -5016
-    case objectExists = -5017
-    case objectNotFound = -5018
-    case paramErr = -5019
-    case rangeNotLocked = -5020
-    case rangeOverlap = -5021
-    case sessClosed = -5022
-    case userNotAuth = -5023
-    case callNotSupported = -5024
-    case objectTypeErr = -5025
-    case tooManyFilesOpen = -5026
-    case serverGoingDown = -5027
-    case cantRename = -5028
-    case dirNotFound = -5029
-    case iconTypeErr = -5030
-    case volLocked = -5031
-    case objectLocked = -5032
-    case containsSharedErr = -5033
-    case idNotFound = -5034
-    case idExists = -5035
-    case diffVolErr = -5036
-    case catalogChanged = -5037
-    case sameObjectErr = -5038
-    case badIDErr = -5039
-    case pwdSameErr = -5040
-    case pwdTooShortErr = -5041
-    case pwdExpiredErr = -5042
-    case insideSharedErr = -5043
-    case insideTrashErr = -5044
-    case pwdNeedsChangeErr = -5045
-    case pwdPolicyErr = -5046
-    case diskQuotaExceeded = -5047
 }

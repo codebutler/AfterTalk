@@ -36,9 +36,35 @@ enum MetadataPreserver {
 import Foundation
 import Utilities
 
-// Stub for Linux - FinderInfo is macOS-specific
+// Cross-platform Linux fallback using AppleDouble (._filename) sidecars
 enum MetadataPreserver {
-    static func getFinderInfo(at path: String) -> FinderInfo? { nil }
-    static func setFinderInfo(_ info: FinderInfo, at path: String) {}
+    private static func appleDoubleURL(for path: String) -> URL {
+        let url = URL(fileURLWithPath: path)
+        return url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
+    }
+
+    static func getFinderInfo(at path: String) -> FinderInfo? {
+        guard let data = try? Data(contentsOf: appleDoubleURL(for: path)),
+              let parsed = AppleDouble.parse(data),
+              let fi = parsed.finderInfo,
+              fi.count == 32 else {
+            return nil
+        }
+        return FinderInfo(data: fi)
+    }
+
+    static func setFinderInfo(_ info: FinderInfo, at path: String) {
+        let sidecar = appleDoubleURL(for: path)
+        let existingRsrc = (try? Data(contentsOf: sidecar))
+            .flatMap { AppleDouble.parse($0) }?.resourceFork
+        let encoded = AppleDouble.build(finderInfo: info.data, resourceFork: existingRsrc)
+        try? encoded.write(to: sidecar, options: .atomic)
+    }
+
+    static func writeResourceFork(_ resourceFork: Data, at path: String, finderInfo: FinderInfo?) throws {
+        let sidecar = appleDoubleURL(for: path)
+        let encoded = AppleDouble.build(finderInfo: finderInfo?.data, resourceFork: resourceFork)
+        try encoded.write(to: sidecar, options: .atomic)
+    }
 }
 #endif

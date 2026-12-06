@@ -80,22 +80,22 @@ import Testing
 
     // MARK: - AFPVolumeSignature Tests
 
-    @Test func volumeSignatureFixed() {
-        #expect(AFPVolumeSignature.fixed.rawValue == 1)
+    @Test func volumeSignatureFlat() {
+        #expect(AFPVolumeSignature.flat.rawValue == 1)
     }
 
-    @Test func volumeSignatureFixedBoot() {
-        #expect(AFPVolumeSignature.fixedBoot.rawValue == 2)
+    @Test func volumeSignatureFixedDirectoryID() {
+        #expect(AFPVolumeSignature.fixedDirectoryID.rawValue == 2)
     }
 
-    @Test func volumeSignatureVariable() {
-        #expect(AFPVolumeSignature.variable.rawValue == 3)
+    @Test func volumeSignatureVariableDirectoryID() {
+        #expect(AFPVolumeSignature.variableDirectoryID.rawValue == 3)
     }
 
     @Test func volumeSignatureFromRawValue() {
-        #expect(AFPVolumeSignature(rawValue: 1) == .fixed)
-        #expect(AFPVolumeSignature(rawValue: 2) == .fixedBoot)
-        #expect(AFPVolumeSignature(rawValue: 3) == .variable)
+        #expect(AFPVolumeSignature(rawValue: 1) == .flat)
+        #expect(AFPVolumeSignature(rawValue: 2) == .fixedDirectoryID)
+        #expect(AFPVolumeSignature(rawValue: 3) == .variableDirectoryID)
         #expect(AFPVolumeSignature(rawValue: 0) == nil)
         #expect(AFPVolumeSignature(rawValue: 4) == nil)
     }
@@ -158,6 +158,7 @@ import Testing
         // These can be combined for label colors
         let labelColor = color1.union(color2)
         #expect(labelColor.rawValue == 0x0006)  // bits 1 and 2 set
+        #expect(labelColor.union(color3).rawValue == 0x000E)  // bits 1, 2, and 3 set
     }
 
     @Test func classicFinderFlagsFromRawValue() {
@@ -214,14 +215,14 @@ import Testing
     }
 
     @Test func uamNameTwoWayRandnum() {
-        #expect(UAMName.twoWayRandnum.rawValue == "2-Way Randnum")
+        #expect(UAMName.twoWayRandnum.rawValue == "2-Way Randnum exchange")
     }
 
     @Test func uamNameFromRawValue() {
         #expect(UAMName(rawValue: "No User Authent") == .noUserAuth)
         #expect(UAMName(rawValue: "Cleartxt Passwrd") == .cleartextPassword)
         #expect(UAMName(rawValue: "Randnum Exchange") == .randnumExchange)
-        #expect(UAMName(rawValue: "2-Way Randnum") == .twoWayRandnum)
+        #expect(UAMName(rawValue: "2-Way Randnum exchange") == .twoWayRandnum)
         #expect(UAMName(rawValue: "Unknown UAM") == nil)
     }
 
@@ -230,6 +231,6 @@ import Testing
         #expect(UAMName.noUserAuth.rawValue.count == 15)
         #expect(UAMName.cleartextPassword.rawValue.count == 16)
         #expect(UAMName.randnumExchange.rawValue.count == 16)
-        #expect(UAMName.twoWayRandnum.rawValue.count == 13)
+        #expect(UAMName.twoWayRandnum.rawValue.count == 22)
     }
 }

@@ -8,16 +8,16 @@ import AFPProtocol
 /// State for a single open Get Info window.
 @MainActor
 final class GetInfoEntry {
-    let item: AFPFileInfo
+    nonisolated let id: UInt32
+    var item: AFPFileInfo
     let session: BrowserSession
     @State var isOpen: Bool = true
     @State var editName: String
     @State var editType: String
     @State var editCreator: String
 
-    nonisolated var id: UInt32 { item.nodeID }
-
     init(item: AFPFileInfo, session: BrowserSession) {
+        self.id = item.nodeID
         self.item = item
         self.session = session
         self.editName = item.name
@@ -41,17 +41,18 @@ struct GetInfoDialog: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
             | ImGuiWindowFlags_NoScrollbar.rawValue
             | ImGuiWindowFlags_NoResize.rawValue
-        )) {
+        )) { [self] in
             // Track focus for Cmd+W
             OnWindowFocused { [self] in appState?._focusedGetInfo = entry }
 
             // Fill content area with Platinum dialog gray (#CCCCCC)
             // over the CDEF's default white content fill.
-            let winPos = ImGui.GetWindowPos()
-            let winSize = ImGui.GetWindowSize()
-            let dl = ImGui.GetWindowDrawList()!
-            let gray = ImGui.ColorConvertFloat4ToU32(ImVec4(0.80, 0.80, 0.80, 1.0))
-            dl.pointee.AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), gray)
+            DrawList(.window) { dl in
+                let winPos = UI.windowPos
+                let winSize = UI.windowSize
+                let gray = UI.colorU32(ImVec4(0.80, 0.80, 0.80, 1.0))
+                dl.pointee.AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), gray, 0, 0)
+            }
 
             Spacing()
 
@@ -60,7 +61,11 @@ struct GetInfoDialog: Screen {
             SameLine(spacing: 8)
             CursorOffsetY(6)
             SetNextItemWidth(-1)
-            InputText("##name_\(entry.id)", text: entry.$editName)
+            InputText("##name_\(entry.id)", text: entry.$editName,
+                      flags: Int32(ImGuiInputTextFlags_EnterReturnsTrue.rawValue))
+                .onDeactivatedAfterEdit { [self] in
+                    commitRenameIfNeeded()
+                }
 
             Spacing()
             Separator()
@@ -68,10 +73,8 @@ struct GetInfoDialog: Screen {
 
             // ── General Information ──
 
-            // Kind
             infoRow("Kind:", Formatters.kindString(for: item))
 
-            // Size
             if item.isDirectory {
                 if item.offspringCount > 0 {
                     infoRow("Size:", "\(item.offspringCount) items")
@@ -83,7 +86,6 @@ struct GetInfoDialog: Screen {
                 infoRow("Size:", "\(diskSize) (\(exactBytes) bytes)")
             }
 
-            // Where
             infoRow("Where:", "\(entry.session.volumeName):")
 
             Spacing()
@@ -96,7 +98,6 @@ struct GetInfoDialog: Screen {
                 infoRow("Modified:", Formatters.formatDate(date))
             }
 
-            // Version (n/a for most files)
             infoRow("Version:", "n/a")
 
             Spacing()
@@ -124,12 +125,13 @@ struct GetInfoDialog: Screen {
 
                 Spacing()
                 Button("Apply##\(entry.id)", size: ImVec2(80, 0)) { [self] in
-                    entry.session.setTypeCreator(item, type: entry.editType, creator: entry.editCreator)
+                    commitRenameIfNeeded()
+                    entry.session.setTypeCreator(entry.item, type: entry.editType, creator: entry.editCreator)
                 }
                 SameLine(spacing: 8)
                 Button("Detect##\(entry.id)", size: ImVec2(80, 0)) { [self] in
                     Task { @MainActor in
-                        if let detected = await entry.session.detectFileType(item) {
+                        if let detected = await entry.session.detectFileType(entry.item) {
                             entry.editType = detected.type
                             entry.editCreator = detected.creator
                         }
@@ -149,6 +151,17 @@ struct GetInfoDialog: Screen {
                 Text("Invisible")
             }
         }
+    }
+
+    private func commitRenameIfNeeded() {
+        let trimmed = entry.editName.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed != entry.item.name else {
+            entry.editName = entry.item.name
+            return
+        }
+        let oldItem = entry.item
+        entry.session.renameItem(oldItem, to: trimmed)
+        entry.item.name = trimmed
     }
 
     @UIBuilder private func infoRow(_ label: String, _ value: String) -> Void {

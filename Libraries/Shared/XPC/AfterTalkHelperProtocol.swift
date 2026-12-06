@@ -22,32 +22,32 @@ public let AfterTalkHelperServiceName = "com.codebutler.aftertalk.helper"
     ///   - serverNode: AppleTalk node number (ignored for TCP)
     ///   - serverSocket: AppleTalk socket number (ignored for TCP)
     ///   - reply: Callback with success flag and optional error message
-    func connect(transport: XPCNetworkTransport, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping (Bool, String?) -> Void)
+    func connect(transport: XPCNetworkTransport, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, reply: @escaping @Sendable (Bool, String?) -> Void)
 
     /// Disconnect from any active transport
     /// - Parameter reply: Callback when disconnect is complete
-    func disconnect(reply: @escaping () -> Void)
+    func disconnect(reply: @escaping @Sendable () -> Void)
 
     /// Get server status (FPGetSrvrInfo) without opening a session
     /// - Parameter reply: Callback with status payload or error message
-    func getServerStatus(reply: @escaping (Data?, String?) -> Void)
+    func getServerStatus(reply: @escaping @Sendable (Data?, String?) -> Void)
 
     /// Open the DSI session
     /// - Parameter reply: Callback with success flag and optional error message
-    func openSession(reply: @escaping (Bool, String?) -> Void)
+    func openSession(reply: @escaping @Sendable (Bool, String?) -> Void)
 
     /// Send an AFP command and receive the response
     /// - Parameters:
     ///   - commandData: The AFP command data
-    ///   - reply: Callback with response payload or error message
-    func sendAFPCommand(_ commandData: Data, reply: @escaping (Data?, String?) -> Void)
+    ///   - reply: Callback with response payload (including AFP error payloads such as -5001 challenge or -5009 EOF data), AFP error code (0 on success), and optional transport error message
+    func sendAFPCommand(_ commandData: Data, reply: @escaping @Sendable (Data?, Int32, String?) -> Void)
 
     /// Send an AFP write command with data payload
     /// - Parameters:
     ///   - commandData: The AFP command data (FPWrite header)
     ///   - writeData: The data to write
-    ///   - reply: Callback with response payload or error message
-    func sendAFPWrite(_ commandData: Data, writeData: Data, reply: @escaping (Data?, String?) -> Void)
+    ///   - reply: Callback with response payload, AFP error code (0 on success), and optional transport error message
+    func sendAFPWrite(_ commandData: Data, writeData: Data, reply: @escaping @Sendable (Data?, Int32, String?) -> Void)
 
     // MARK: - Connection Tracking
 
@@ -55,7 +55,7 @@ public let AfterTalkHelperServiceName = "com.codebutler.aftertalk.helper"
     /// - Parameters:
     ///   - username: The authenticated username
     ///   - reply: Callback when info is updated
-    func setConnectionInfo(username: String, reply: @escaping () -> Void)
+    func setConnectionInfo(username: String, reply: @escaping @Sendable () -> Void)
 
     // MARK: - Logging
 
@@ -78,20 +78,20 @@ public let AfterTalkHelperServiceName = "com.codebutler.aftertalk.helper"
     /// Returns all existing log entries, then sends new ones via didReceiveLogMessage callback
     /// The client must implement AfterTalkMonitorClientProtocol to receive new logs
     /// - Parameter reply: Callback with existing log entries array
-    func subscribeToLogs(reply: @escaping ([XPCLogMessage]) -> Void)
+    func subscribeToLogs(reply: @escaping @Sendable ([XPCLogMessage]) -> Void)
 
     /// Unsubscribe from log messages
-    func unsubscribeFromLogs(reply: @escaping () -> Void)
+    func unsubscribeFromLogs(reply: @escaping @Sendable () -> Void)
 
     // MARK: - Connection Monitoring
 
     /// Get current connection count (for status display)
     /// - Parameter reply: Callback with number of active connections
-    func getConnectionCount(reply: @escaping (Int) -> Void)
+    func getConnectionCount(reply: @escaping @Sendable (Int) -> Void)
 
     /// Get details of all active connections
     /// - Parameter reply: Callback with array of connection info objects
-    func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void)
+    func getActiveConnections(reply: @escaping @Sendable ([XPCConnectionInfo]) -> Void)
 
     // MARK: - Server Discovery
 
@@ -100,17 +100,17 @@ public let AfterTalkHelperServiceName = "com.codebutler.aftertalk.helper"
     ///   - transport: The transport configuration (EtherTalk or UDP - throws for TCP)
     ///   - timeout: Discovery timeout in seconds
     ///   - reply: Callback with array of discovered servers and optional error message
-    func discoverServers(transport: XPCNetworkTransport, timeout: Double, reply: @escaping ([XPCServerInfo], String?) -> Void)
+    func discoverServers(transport: XPCNetworkTransport, timeout: Double, reply: @escaping @Sendable ([XPCServerInfo], String?) -> Void)
 
     /// Subscribe to continuous server discovery updates
     /// - Parameters:
     ///   - transport: The transport configuration (EtherTalk or UDP - throws for TCP)
     ///   - reply: Callback with initial server list
-    func subscribeToServerDiscovery(transport: XPCNetworkTransport, reply: @escaping ([XPCServerInfo]) -> Void)
+    func subscribeToServerDiscovery(transport: XPCNetworkTransport, reply: @escaping @Sendable ([XPCServerInfo]) -> Void)
 
     /// Unsubscribe from server discovery updates
     /// - Parameter reply: Callback when unsubscribed
-    func unsubscribeFromServerDiscovery(reply: @escaping () -> Void)
+    func unsubscribeFromServerDiscovery(reply: @escaping @Sendable () -> Void)
 }
 
 // MARK: - Client Callback Protocols

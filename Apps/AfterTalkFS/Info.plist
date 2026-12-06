@@ -79,6 +79,8 @@
         <key>FSSupportedSchemes</key>
         <array>
             <string>aft</string>
+            <string>aft+at</string>
+            <string>aft+udp</string>
         </array>
 
         <key>FSSupportsBlockResources</key>

@@ -46,11 +46,11 @@ public enum AFPConstants {
     public static let enumerateMaxReplySize: UInt16 = 16384
 }
 
-/// AFP Volume Signatures
-public enum AFPVolumeSignature: UInt16 {
-    case fixed = 1      // Fixed volume
-    case fixedBoot = 2  // Fixed, bootable
-    case variable = 3   // Variable (e.g., floppy)
+/// AFP Volume Signatures (Inside AppleTalk Ch. 13, p. 13-11)
+public enum AFPVolumeSignature: UInt16, Sendable {
+    case flat = 1                 // Flat volume (no directory hierarchy)
+    case fixedDirectoryID = 2     // Fixed Directory ID (HFS)
+    case variableDirectoryID = 3  // Variable Directory ID
 }
 
 /// Classic Mac OS Finder Flags
@@ -78,11 +78,11 @@ public struct ClassicFinderFlags: OptionSet, Sendable {
 }
 
 /// Well-known AFP user authentication methods (UAMs)
-public enum UAMName: String {
+public enum UAMName: String, Sendable {
     case noUserAuth = "No User Authent"
     case cleartextPassword = "Cleartxt Passwrd"
     case randnumExchange = "Randnum Exchange"
-    case twoWayRandnum = "2-Way Randnum"
+    case twoWayRandnum = "2-Way Randnum exchange"
 
     // AFP 3.x UAMs (not supported in this implementation)
     // case dhcast128 = "DHCAST128"

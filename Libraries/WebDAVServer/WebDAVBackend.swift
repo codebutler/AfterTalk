@@ -86,11 +86,11 @@ public protocol WebDAVBackend: Sendable {
 // MARK: - Default Implementations
 
 public extension WebDAVBackend {
-    /// Default implementation: read entire file and slice
+    /// Default implementation: read entire file and slice safely
     func readFileRange(path: String, start: Int, end: Int) async throws -> Data {
         let data = try await readFile(path: path)
-        guard start < data.count else { return Data() }
+        guard start >= 0, end >= start, start < data.count else { return Data() }
         let actualEnd = min(end, data.count - 1)
-        return data[start...actualEnd]
+        return Data(data[start...actualEnd])
     }
 }

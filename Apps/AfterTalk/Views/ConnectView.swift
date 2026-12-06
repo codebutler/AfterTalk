@@ -4,8 +4,9 @@
 // Connection dialog for connecting to AFP servers
 
 import AFPProtocol
+import AppleTalkCore
 @preconcurrency import FSKit
-import NetFS
+import Shared
 import SwiftUI
 
 struct ConnectView: View {
@@ -14,6 +15,7 @@ struct ConnectView: View {
 
     @State private var serverAddress = ""
     @State private var port = "548"
+    @State private var appleTalkInterface: String? = nil
     @State private var username = ""
     @State private var password = ""
     @State private var connectAsGuest = true
@@ -128,14 +130,22 @@ struct ConnectView: View {
         .background(PlatinumColors.windowBackground)
         .frame(width: 480)
         .onAppear {
-            // Pre-populate from saved server if one was selected
+            // Pre-populate from saved server if one was selected (fetch password from Keychain)
             if let server = appState.serverToConnect {
                 serverAddress = server.host
                 port = String(server.port)
+                appleTalkInterface = server.appleTalkInterface
                 username = server.username
-                password = server.password
                 connectAsGuest = server.isGuestLogin
-                saveServer = false  // Already saved
+                if !server.isGuestLogin,
+                   let stored = KeychainService.loadPassword(serverKey: server.keychainServerKey, username: server.username) {
+                    password = stored
+                    savePassword = true
+                } else {
+                    password = ""
+                    savePassword = false
+                }
+                saveServer = false
             }
         }
         .onDisappear {
@@ -326,63 +336,85 @@ struct ConnectView: View {
         connectionError = nil
         connectionStage = .connecting
 
+        let hostValue = serverAddress
+        let portNum = UInt16(port) ?? 548
+        let iface = appleTalkInterface
+        let isGuest = connectAsGuest
+        let userValue = username
+        let passValue = password
+        let shouldSaveServer = saveServer
+        let shouldSavePassword = savePassword
+
         Task {
             do {
-                // Parse port
-                let portNum = UInt16(port) ?? 548
-
-                // Create client and connect
-                let client = AFPClient(host: serverAddress, port: portNum)
-                try await client.connect()
-
-                // Authenticate
-                if connectAsGuest {
-                    try await client.loginGuest()
+                let client: AFPClient
+                let keychainKey: String
+                if let iface = iface {
+                    let address = try AppleTalkAddressParser.parse(hostValue)
+                    let xpcNet = XPCNetworkTransport(.etherTalk(interface: iface))
+                    let transport = XPCTransport(
+                        xpcTransport: xpcNet,
+                        serverNet: address.network,
+                        serverNode: address.node,
+                        serverSocket: address.socket
+                    )
+                    client = AFPClient(transport: transport)
+                    keychainKey = "\(address.network).\(address.node).\(address.socket)"
                 } else {
-                    try await client.login(username: username, password: password)
+                    client = AFPClient(host: hostValue, port: portNum)
+                    keychainKey = "\(hostValue):\(portNum)"
                 }
 
-                // Get available volumes
-                let volumes = try await client.getVolumes()
-
-                // Extract actor-isolated properties before MainActor.run
-                let clientServerName = await client.serverName
-                let clientMachineType = await client.machineType
-
-                await MainActor.run {
-                    serverInfo = ServerConnectionInfo(
-                        serverName: clientServerName,
-                        machineType: clientMachineType
-                    )
-                    availableVolumes = volumes.map { $0.name }
-
-                    if availableVolumes.count == 1 {
-                        selectedVolume = availableVolumes.first
+                try await client.connect()
+                do {
+                    if isGuest {
+                        try await client.loginGuest()
+                    } else {
+                        try await client.login(username: userValue, password: passValue)
                     }
 
-                    isConnecting = false
-                    connectionStage = .selectVolume
-                }
+                    let volumes = try await client.getVolumes()
+                    let clientServerName = await client.serverName
+                    let clientMachineType = await client.machineType
+                    await client.disconnect()
 
-                // Save server if requested
-                if saveServer {
-                    let server = SavedServer(
-                        host: serverAddress,
-                        port: portNum,
-                        username: connectAsGuest ? "" : username,
-                        password: connectAsGuest ? "" : password,
-                        displayName: clientServerName
-                    )
+                    // Honor "Save password in Keychain" toggle strictly
+                    if !isGuest && !userValue.isEmpty {
+                        if shouldSavePassword {
+                            KeychainService.savePassword(passValue, serverKey: keychainKey, username: userValue)
+                        } else {
+                            KeychainService.deletePassword(serverKey: keychainKey, username: userValue)
+                        }
+                    }
+
                     await MainActor.run {
-                        appState.addSavedServer(server)
+                        serverInfo = ServerConnectionInfo(
+                            serverName: clientServerName,
+                            machineType: clientMachineType
+                        )
+                        availableVolumes = volumes.map { $0.name }
+                        if availableVolumes.count == 1 {
+                            selectedVolume = availableVolumes.first
+                        }
+                        isConnecting = false
+                        connectionStage = .selectVolume
+
+                        if shouldSaveServer {
+                            let server = SavedServer(
+                                host: hostValue,
+                                port: portNum,
+                                username: isGuest ? "" : userValue,
+                                appleTalkInterface: iface,
+                                displayName: clientServerName
+                            )
+                            appState.addSavedServer(server)
+                        }
                     }
+                } catch {
+                    await client.disconnect()
+                    throw error
                 }
-
-                // Disconnect for now - we'll reconnect when mounting
-                await client.disconnect()
-
             } catch {
-                print("Connection error: \(error)")
                 await MainActor.run {
                     connectionError = error.localizedDescription
                     isConnecting = false
@@ -398,58 +430,71 @@ struct ConnectView: View {
         isConnecting = true
         connectionStage = .connecting
 
+        let hostValue = serverAddress
+        let portNum = UInt16(port) ?? 548
+        let iface = appleTalkInterface
+        let isGuest = connectAsGuest
+        let userValue = username
+        let passValue = password
+        let keepPasswordInKeychain = savePassword
+
         Task {
             do {
-                // Build CSAFP URL (custom scheme for our FSKit extension)
-                let portNum = UInt16(port) ?? 548
                 var urlComponents = URLComponents()
-                urlComponents.scheme = "aft"  // Our custom scheme registered with FSKit
-                urlComponents.host = serverAddress
-                if portNum != 548 {
-                    urlComponents.port = Int(portNum)
+                let keychainKey: String
+
+                if let iface = iface {
+                    let address = try AppleTalkAddressParser.parse(hostValue)
+                    let addrStr = "\(address.network).\(address.node).\(address.socket)"
+                    urlComponents.scheme = "aft+at"
+                    urlComponents.host = iface
+                    urlComponents.path = "/\(addrStr)/\(volumeName)"
+                    keychainKey = addrStr
+                } else {
+                    urlComponents.scheme = "aft"
+                    urlComponents.host = hostValue
+                    if portNum != 548 {
+                        urlComponents.port = Int(portNum)
+                    }
+                    urlComponents.path = "/\(volumeName)"
+                    keychainKey = "\(hostValue):\(portNum)"
                 }
-                if !connectAsGuest && !username.isEmpty {
-                    urlComponents.user = username
+
+                if !isGuest && !userValue.isEmpty {
+                    urlComponents.user = userValue
+                    // Store password in Keychain so AfterTalkFS retrieves it securely without exposing it in Process.arguments
+                    if !passValue.isEmpty {
+                        KeychainService.savePassword(passValue, serverKey: keychainKey, username: userValue)
+                    }
                 }
-                urlComponents.path = "/\(volumeName)"
 
                 guard let aftURL = urlComponents.url else {
-                    throw NSError(
-                        domain: "AfterTalk", code: 1,
-                        userInfo: [
-                            NSLocalizedDescriptionKey: "Invalid server URL"
-                        ])
+                    throw MountError.invalidURL
                 }
 
-                // Try FSKit mount via URL opening
-                // This should trigger our FSKit extension if properly registered
-                let mounted = try await mountViaFSKitURL(aftURL, password: password)
+                let mounted: Bool
+                do {
+                    mounted = try await mountViaFSKitURL(aftURL, volumeName: volumeName)
+                } catch {
+                    if !isGuest && !keepPasswordInKeychain {
+                        KeychainService.deletePassword(serverKey: keychainKey, username: userValue)
+                    }
+                    throw error
+                }
+
+                if !isGuest && !keepPasswordInKeychain {
+                    // Remove ephemeral credential once mount handshake has completed
+                    KeychainService.deletePassword(serverKey: keychainKey, username: userValue)
+                }
 
                 if mounted {
-                    // FSKit mount succeeded - volume should appear in Finder
                     await MainActor.run {
                         dismiss()
                     }
                 } else {
-                    // FSKit not available - show error with registration help
-                    throw NSError(
-                        domain: "AfterTalk",
-                        code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey: """
-                                FSKit extension not registered for aft:// scheme.
-
-                                Try:
-                                1. Quit and relaunch the app
-                                2. Check System Settings > Privacy & Security > Extensions
-                                3. Run: pluginkit -m -v | grep aftertalk
-                                """
-                        ]
-                    )
+                    throw MountError.mountFailed("FSKit extension not registered for \(aftURL.scheme ?? "aft"):// scheme.")
                 }
-
             } catch {
-                print("Mount error: \(error)")
                 await MainActor.run {
                     connectionError = error.localizedDescription
                     isConnecting = false
@@ -459,49 +504,70 @@ struct ConnectView: View {
         }
     }
 
-    /// Mount via FSKit using the mount command
-    /// Returns true on success, throws on failure
-    private func mountViaFSKitURL(_ url: URL, password: String) async throws -> Bool {
-        // Build URL with credentials for mount command
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        if !password.isEmpty {
-            components.password = password
+    /// Sanitize volume name for mount directory creation (prevents path traversal)
+    private func sanitizedMountDirectoryName(_ raw: String) -> String {
+        let filtered = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if filtered.isEmpty || filtered == "." || filtered == ".." {
+            return "AFPVolume"
         }
-        guard let mountURL = components.url else {
-            throw MountError.invalidURL
-        }
+        return filtered
+    }
 
-        // Create mount point using volume name
-        let volumeName = url.lastPathComponent.isEmpty ? "AFPVolume" : url.lastPathComponent
-        let mountPoint = "/tmp/aftertalk-\(volumeName)"
+    /// Mount via FSKit using /sbin/mount asynchronously off the main thread in a private 0700 directory
+    private func mountViaFSKitURL(_ mountURL: URL, volumeName: String) async throws -> Bool {
+        let safeName = sanitizedMountDirectoryName(volumeName)
+        let mountsRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AfterTalk/Mounts", isDirectory: true)
 
-        // Ensure mount point directory exists
         try FileManager.default.createDirectory(
-            atPath: mountPoint,
-            withIntermediateDirectories: true
+            at: mountsRoot,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
 
-        // Run: mount -F -t aft <url> <mountpoint>
-        let process = Process()
-        process.executableURL = URL(filePath: "/sbin/mount")
-        process.arguments = ["-F", "-t", "aft", mountURL.absoluteString, mountPoint]
+        let mountPointURL = mountsRoot.appendingPathComponent("\(safeName)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: mountPointURL,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
 
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
+        let (status, errorOutput) = try await runMountProcess(url: mountURL, mountPoint: mountPointURL.path)
 
-        try process.run()
-        process.waitUntilExit()
-
-        if process.terminationStatus == 0 {
-            // Refresh mounted volumes list
+        if status == 0 {
             await MainActor.run {
                 appState.refreshMountedVolumes()
             }
             return true
         } else {
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            let errorMessage = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown error"
-            throw MountError.mountFailed(errorMessage)
+            try? FileManager.default.removeItem(at: mountPointURL)
+            throw MountError.mountFailed(errorOutput.isEmpty ? "Unknown error (exit \(status))" : errorOutput)
+        }
+    }
+
+    private func runMountProcess(url: URL, mountPoint: String) async throws -> (Int32, String) {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(filePath: "/sbin/mount")
+            process.arguments = ["-F", "-t", "aft", url.absoluteString, mountPoint]
+
+            let errorPipe = Pipe()
+            process.standardError = errorPipe
+
+            process.terminationHandler = { proc in
+                let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
+                let msg = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                continuation.resume(returning: (proc.terminationStatus, msg))
+            }
+
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: error)
+            }
         }
     }
 
@@ -517,88 +583,6 @@ struct ConnectView: View {
                 return "Mount failed: \(message)"
             }
         }
-    }
-
-    /// Mount a volume using NetFS framework
-    /// This is the standard macOS API for mounting network volumes
-    /// Returns the mount point URL on success
-    private func mountViaFSKit(url: URL, volumeName: String, password: String) async throws -> URL {
-        // Use NetFSMountURLSync - the standard macOS network mount API
-        // This will route to the appropriate filesystem handler (including FSKit extensions)
-
-        var mountPoints: Unmanaged<CFArray>?
-
-        // Build open options
-        let openOptions = NSMutableDictionary()
-        if connectAsGuest {
-            openOptions[kNetFSUseGuestKey] = true
-        }
-
-        // Build mount options
-        let mountOptions = NSMutableDictionary()
-        // kNetFSSoftMountKey defaults to true if not set
-
-        // Call NetFSMountURLSync
-        let result = NetFSMountURLSync(
-            url as CFURL,
-            nil,  // Use default mount path (system will choose /Volumes/volumeName)
-            connectAsGuest ? nil : username as CFString?,
-            password.isEmpty ? nil : password as CFString,
-            openOptions,
-            mountOptions,
-            &mountPoints
-        )
-
-        if result != 0 {
-            // Convert error code to description
-            let errorDescription: String
-            switch result {
-            case ENETFSPWDNEEDSCHANGE:
-                errorDescription = "Password needs to be changed"
-            case ENETFSPWDPOLICY:
-                errorDescription = "Password policy violation"
-            case ENETFSACCOUNTRESTRICTED:
-                errorDescription = "Account is restricted"
-            case ENETFSNOSHARESAVAIL:
-                errorDescription = "No shares available"
-            case ENETFSNOAUTHMECHSUPP:
-                errorDescription = "No supported authentication mechanism"
-            case ENETFSNOPROTOVERSSUPP:
-                errorDescription = "No supported protocol version"
-            case Int32(ENOENT):
-                errorDescription = "Mount point not found"
-            case Int32(EACCES):
-                errorDescription = "Access denied"
-            case Int32(ETIMEDOUT):
-                errorDescription = "Connection timed out"
-            default:
-                if result > 0 {
-                    // Positive = errno
-                    errorDescription = String(cString: strerror(result))
-                } else {
-                    // Negative = OSStatus
-                    errorDescription = "Error code: \(result)"
-                }
-            }
-
-            throw NSError(
-                domain: "NetFS",
-                code: Int(result),
-                userInfo: [NSLocalizedDescriptionKey: "Mount failed: \(errorDescription)"]
-            )
-        }
-
-        // Get the mount path from the result
-        guard let mountPointsArray = mountPoints?.takeRetainedValue() as? [String],
-              let mountPath = mountPointsArray.first else {
-            throw NSError(
-                domain: "AfterTalk",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Mount succeeded but no mount point returned"]
-            )
-        }
-
-        return URL(filePath: mountPath)
     }
 }
 

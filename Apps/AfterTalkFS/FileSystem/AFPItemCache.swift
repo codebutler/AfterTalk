@@ -1,32 +1,30 @@
 // AFPItemCache.swift
 // AfterTalkFS
 //
-// In-memory cache for AFP items (files and directories)
+// Bounded, thread-safe in-memory cache for AFP items (files and directories)
 
 import Foundation
 
-/// Thread-safe cache for AFP items
-/// Caches items by node ID and by parent+name for efficient lookup
+/// Thread-safe, bounded cache for AFP items
 final class AFPItemCache: @unchecked Sendable {
+    static let maxEntries = 10_000
+
     private let lock = NSLock()
 
-    /// Execute an operation while holding the lock
     private func withLock<T>(_ operation: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
         return operation()
     }
 
-    // Wrapper struct to store items with timestamp
     private struct CachedItem {
         let item: AFPItem
         let cachedAt: Date
+        let parentID: UInt32
+        let name: String
     }
 
-    // Primary index: node ID -> cached item
     private var byNodeID: [UInt32: CachedItem] = [:]
-
-    // Secondary index: parent ID + name -> node ID
     private var byParentAndName: [CacheKey: UInt32] = [:]
 
     private struct CacheKey: Hashable {
@@ -35,29 +33,20 @@ final class AFPItemCache: @unchecked Sendable {
 
         init(parentID: UInt32, name: String) {
             self.parentID = parentID
-            // Case-insensitive for HFS compatibility
             self.name = name.lowercased()
         }
     }
 
     // MARK: - Cache Operations
 
-    /// Cache an item
     func cache(_ item: AFPItem) {
-        withLock {
-            byNodeID[item.nodeID] = CachedItem(item: item, cachedAt: Date())
-
-            let key = CacheKey(parentID: item.parentDirectoryID, name: item.name)
-            byParentAndName[key] = item.nodeID
-        }
+        update(item)
     }
 
-    /// Get item by node ID
     func get(nodeID: UInt32) -> AFPItem? {
         withLock { byNodeID[nodeID]?.item }
     }
 
-    /// Get item by parent directory ID and name
     func get(parentID: UInt32, name: String) -> AFPItem? {
         withLock {
             let key = CacheKey(parentID: parentID, name: name)
@@ -68,17 +57,17 @@ final class AFPItemCache: @unchecked Sendable {
         }
     }
 
-    /// Remove item from cache by node ID
     func remove(nodeID: UInt32) {
         withLock {
             if let cached = byNodeID.removeValue(forKey: nodeID) {
-                let key = CacheKey(parentID: cached.item.parentDirectoryID, name: cached.item.name)
-                byParentAndName.removeValue(forKey: key)
+                let key = CacheKey(parentID: cached.parentID, name: cached.name)
+                if byParentAndName[key] == nodeID {
+                    byParentAndName.removeValue(forKey: key)
+                }
             }
         }
     }
 
-    /// Remove all items in a directory
     func removeChildren(of parentID: UInt32) {
         withLock {
             let keysToRemove = byParentAndName.keys.filter { $0.parentID == parentID }
@@ -90,7 +79,6 @@ final class AFPItemCache: @unchecked Sendable {
         }
     }
 
-    /// Clear entire cache
     func clear() {
         withLock {
             byNodeID.removeAll()
@@ -98,48 +86,71 @@ final class AFPItemCache: @unchecked Sendable {
         }
     }
 
-    /// Number of cached items
     var count: Int {
         withLock { byNodeID.count }
     }
 
-    /// Update an existing item (replaces if exists)
     func update(_ item: AFPItem) {
+        let snapParent = item.parentDirectoryID
+        let snapName = item.name
         withLock {
-            // Remove old entry if name changed
-            if let existing = byNodeID[item.nodeID], existing.item.name != item.name {
-                let oldKey = CacheKey(parentID: existing.item.parentDirectoryID, name: existing.item.name)
-                byParentAndName.removeValue(forKey: oldKey)
+            if let existing = byNodeID[item.nodeID] {
+                let oldKey = CacheKey(parentID: existing.parentID, name: existing.name)
+                let newKey = CacheKey(parentID: snapParent, name: snapName)
+                if oldKey != newKey, byParentAndName[oldKey] == item.nodeID {
+                    byParentAndName.removeValue(forKey: oldKey)
+                }
+            } else if byNodeID.count >= Self.maxEntries {
+                evictOldestLocked()
             }
 
-            byNodeID[item.nodeID] = CachedItem(item: item, cachedAt: Date())
-
-            let key = CacheKey(parentID: item.parentDirectoryID, name: item.name)
+            byNodeID[item.nodeID] = CachedItem(
+                item: item,
+                cachedAt: Date(),
+                parentID: snapParent,
+                name: snapName
+            )
+            let key = CacheKey(parentID: snapParent, name: snapName)
             byParentAndName[key] = item.nodeID
         }
     }
 
-    /// Check if a cached item is stale (older than maxAge)
+    private func evictOldestLocked() {
+        // Evict ~10% of oldest entries (never evict root nodeID 2)
+        let evictCount = max(1, Self.maxEntries / 10)
+        let candidates = byNodeID
+            .filter { $0.key != 2 }
+            .sorted { $0.value.cachedAt < $1.value.cachedAt }
+            .prefix(evictCount)
+        for (nodeID, cached) in candidates {
+            byNodeID.removeValue(forKey: nodeID)
+            let key = CacheKey(parentID: cached.parentID, name: cached.name)
+            if byParentAndName[key] == nodeID {
+                byParentAndName.removeValue(forKey: key)
+            }
+        }
+    }
+
     func isStale(_ nodeID: UInt32, maxAge: TimeInterval) -> Bool {
         withLock {
-            guard let cached = byNodeID[nodeID] else {
-                // Not in cache means it's "stale" (needs to be fetched)
-                return true
-            }
+            guard let cached = byNodeID[nodeID] else { return true }
             return Date().timeIntervalSince(cached.cachedAt) > maxAge
         }
     }
 
-    /// Invalidate cache entries older than a certain time
     func invalidateStale(olderThan age: TimeInterval) {
         withLock {
             let now = Date()
-            let staleNodeIDs = byNodeID.filter { now.timeIntervalSince($0.value.cachedAt) > age }.map { $0.key }
+            let staleNodeIDs = byNodeID
+                .filter { $0.key != 2 && now.timeIntervalSince($0.value.cachedAt) > age }
+                .map { $0.key }
 
             for nodeID in staleNodeIDs {
                 if let cached = byNodeID.removeValue(forKey: nodeID) {
-                    let key = CacheKey(parentID: cached.item.parentDirectoryID, name: cached.item.name)
-                    byParentAndName.removeValue(forKey: key)
+                    let key = CacheKey(parentID: cached.parentID, name: cached.name)
+                    if byParentAndName[key] == nodeID {
+                        byParentAndName.removeValue(forKey: key)
+                    }
                 }
             }
         }
@@ -153,7 +164,6 @@ extension AFPItemCache: CustomStringConvertible {
         withLock { "AFPItemCache(\(byNodeID.count) items)" }
     }
 
-    /// Debug: dump all cached items
     func debugDump() -> String {
         withLock {
             var lines: [String] = ["AFPItemCache contents:"]
@@ -161,7 +171,7 @@ extension AFPItemCache: CustomStringConvertible {
                 let item = cached.item
                 let type = item.isDirectory ? "D" : "F"
                 let age = Date().timeIntervalSince(cached.cachedAt)
-                lines.append("  [\(type)] \(nodeID): '\(item.name)' (parent: \(item.parentDirectoryID), age: \(String(format: "%.1fs", age)))")
+                lines.append("  [\(type)] \(nodeID): '\(cached.name)' (parent: \(cached.parentID), age: \(String(format: "%.1fs", age)))")
             }
             return lines.joined(separator: "\n")
         }

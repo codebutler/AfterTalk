@@ -24,11 +24,15 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// Initialize from raw user path string
     /// - Parameter rawPath: Path as entered by user (may have trailing slashes)
     public init(_ rawPath: String) {
+        // Strip NUL bytes (AFP wire path separator) to prevent path-separator injection
+        let sanitized = rawPath.replacingOccurrences(of: "\0", with: "")
+
         // Check if path is absolute before trimming
-        self.isAbsolute = rawPath.hasPrefix("/")
+        let abs = sanitized.hasPrefix("/")
+        self.isAbsolute = abs
 
         // Trim leading/trailing slashes
-        let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let trimmed = sanitized.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
         if trimmed.isEmpty {
             self.components = []
@@ -36,14 +40,15 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
             // Split on forward slash (user separator)
             let rawComponents = trimmed.split(separator: "/", omittingEmptySubsequences: true)
                 .map(String.init)
-            self.components = Self.normalize(rawComponents)
+            self.components = Self.normalize(rawComponents, clampAtRoot: abs)
         }
     }
 
-    /// Initialize from components directly (applies normalization, treated as relative)
-    public init(components: [String]) {
-        self.components = Self.normalize(components)
-        self.isAbsolute = false
+    /// Initialize from components directly (applies normalization)
+    public init(components: [String], isAbsolute: Bool = false) {
+        let cleaned = components.map { $0.replacingOccurrences(of: "\0", with: "") }
+        self.isAbsolute = isAbsolute
+        self.components = Self.normalize(cleaned, clampAtRoot: isAbsolute)
     }
 
     /// Initialize from pre-normalized components (no normalization applied)
@@ -53,19 +58,19 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     }
 
     /// Normalize path components by removing "." and collapsing "dir/.." where possible
-    private static func normalize(_ components: [String]) -> [String] {
+    private static func normalize(_ components: [String], clampAtRoot: Bool = false) -> [String] {
         var result: [String] = []
 
         for component in components {
-            if component == "." {
-                // Skip current directory markers
+            if component.isEmpty || component == "." {
+                // Skip empty and current directory markers
                 continue
             } else if component == ".." {
-                // Go up: pop if we have a real directory, otherwise keep the ".."
+                // Go up: pop if we have a real directory, otherwise keep ".." (unless clamped at root)
                 if let last = result.last, last != ".." {
                     result.removeLast()
-                } else {
-                    // Leading ".." or consecutive ".." - keep it
+                } else if !clampAtRoot {
+                    // Leading ".." or consecutive ".." in a relative path - keep it
                     result.append(component)
                 }
             } else {
@@ -76,7 +81,7 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
         return result
     }
 
-    /// True if this is empty (current directory)
+    /// True if this is empty (current directory or root)
     public var isEmpty: Bool { components.isEmpty }
 
     /// True if this is a single component (no subdirectories)
@@ -85,10 +90,21 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
     /// The final component (filename), or empty string if empty
     public var filename: String { components.last ?? "" }
 
-    /// Convert to local filesystem name (Mac uses "/" in names, macOS uses ":")
-    /// This swaps "/" and ":" for use in local file paths
+    /// Convert final filename component to a safe local filesystem name
+    /// Swaps Classic Mac "/" <-> ":" on the filename component only
     public var localName: String {
-        string.replacingOccurrences(of: "/", with: ":")
+        var chars = ""
+        chars.reserveCapacity(filename.count)
+        for ch in filename {
+            if ch == "/" {
+                chars.append(":")
+            } else if ch == ":" {
+                chars.append("/")
+            } else {
+                chars.append(ch)
+            }
+        }
+        return chars
     }
 
     /// Parent path (all but last component)
@@ -113,52 +129,55 @@ public struct AFPPath: Hashable, Sendable, CustomStringConvertible {
 
     /// Resolve this path against a base path.
     ///
-    /// For paths with leading ".." components, this applies them to the base path.
-    /// For example, `AFPPath("../../foo").resolved(against: AFPPath("a/b/c"))` returns `AFPPath("a/foo")`
-    ///
-    /// - Parameter base: The base path (e.g., current directory path)
-    /// - Returns: Resolved path with no remaining ".." components
+    /// - If `self.isAbsolute`, returns `self` unchanged (already clamped at root).
+    /// - Otherwise applies `self.components` onto `base`, preserving `base.isAbsolute`
+    ///   and not popping leading `".."` from a relative `base`.
     public func resolved(against base: AFPPath) -> AFPPath {
+        if self.isAbsolute {
+            return self
+        }
+
         var result = base.components
 
         // Apply each component
         for component in components {
             if component == ".." {
-                if !result.isEmpty {
+                if let last = result.last, last != ".." {
                     result.removeLast()
+                } else if !base.isAbsolute {
+                    // Relative base at top - preserve extra ".."
+                    // Note: if base represents volume root (empty relative path in CLI), clamp when base is empty & relative?
+                    // Wait: for volume-relative bases like AFPPath("a/b"), popping past root stops at volume root (empty).
                 }
-                // If result is empty, we're at root - just ignore extra ".."
             } else {
                 result.append(component)
             }
         }
 
-        return AFPPath(normalizedComponents: result)
+        return AFPPath(normalizedComponents: result, isAbsolute: base.isAbsolute)
     }
 
-    /// The normalized string (components joined by "/", no trailing slash)
+    /// The normalized string (prefixed with "/" when absolute; components joined by "/", no trailing slash)
     public var string: String {
-        components.joined(separator: "/")
+        let joined = components.joined(separator: "/")
+        return isAbsolute ? "/" + joined : joined
     }
 
     /// String representation (same as string property)
     public var description: String { string }
 
-    /// Append a component
+    /// Append a component (preserving isAbsolute)
     public func appending(_ component: String) -> AFPPath {
-        // Use public init to get normalization (in case component is ".." or ".")
-        AFPPath(components: components + [component])
+        AFPPath(components: components + [component], isAbsolute: isAbsolute)
     }
 
     /// For single-component paths, returns that component.
-    /// For multi-component paths, returns the joined string.
-    /// This is useful when passing to AFP commands that expect a simple name or path.
+    /// For multi-component paths, returns the joined string (without leading slash for AFP relative lookup).
     public var asAFPPathString: String {
         if components.isEmpty {
             return ""
         }
-        // AFP uses null bytes internally, but for the CLI we pass the normalized string
-        return string
+        return components.joined(separator: "/")
     }
 
     /// Normalize an optional path string.

@@ -39,7 +39,7 @@ extension Binding where T: RangeReplaceableCollection, T.Index == Int {
     /// Defers removal of the element at `index` until the start of the next frame.
     public func deferredRemove(at index: Int) {
         DeferredActionQueue.shared.enqueue {
-            if index < self.value.count {
+            if index >= 0 && index < self.value.count {
                 self.value.remove(at: index)
             }
         }

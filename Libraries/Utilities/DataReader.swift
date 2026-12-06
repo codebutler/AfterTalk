@@ -21,12 +21,17 @@ import Foundation
 /// A helper struct for reading binary data with automatic offset tracking
 ///
 /// - Note: This struct is deprecated. Use `BinaryParsing` (swift-binary-parsing) instead.
-@available(*, deprecated, message: "Use BinaryParsing (swift-binary-parsing) instead for safer, more efficient parsing")
-public struct DataReader {
+public struct DataReader: Sendable {
     private let data: Data
     public private(set) var offset: Int = 0
 
+    @available(*, deprecated, message: "Use BinaryParsing (swift-binary-parsing) instead for safer, more efficient parsing")
     public init(data: Data) {
+        self.data = data
+    }
+
+    /// Internal initializer for unit tests covering the deprecated DataReader implementation without triggering deprecation warnings.
+    internal init(forTesting data: Data) {
         self.data = data
     }
 
@@ -39,18 +44,19 @@ public struct DataReader {
     }
 
     public var remainingData: Data {
-        guard offset < data.count else { return Data() }
-        return data.subdata(in: offset..<data.count)
+        guard offset >= 0 && offset < data.count else { return Data() }
+        let start = data.startIndex + offset
+        return Data(data[start..<data.endIndex])
     }
 
     // MARK: - Reading Primitives
 
     public mutating func readUInt8() throws -> UInt8 {
-        guard offset + 1 <= data.count else {
+        guard offset >= 0, data.count - offset >= 1 else {
             throw DataReaderError.insufficientData(needed: 1, available: remaining)
         }
         defer { offset += 1 }
-        return data[offset]
+        return data[data.startIndex + offset]
     }
 
     public mutating func readInt8() throws -> Int8 {
@@ -58,11 +64,12 @@ public struct DataReader {
     }
 
     public mutating func readUInt16() throws -> UInt16 {
-        guard offset + 2 <= data.count else {
+        guard offset >= 0, data.count - offset >= 2 else {
             throw DataReaderError.insufficientData(needed: 2, available: remaining)
         }
         defer { offset += 2 }
-        return UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+        let base = data.startIndex + offset
+        return UInt16(data[base]) << 8 | UInt16(data[base + 1])
     }
 
     public mutating func readInt16() throws -> Int16 {
@@ -70,14 +77,15 @@ public struct DataReader {
     }
 
     public mutating func readUInt32() throws -> UInt32 {
-        guard offset + 4 <= data.count else {
+        guard offset >= 0, data.count - offset >= 4 else {
             throw DataReaderError.insufficientData(needed: 4, available: remaining)
         }
         defer { offset += 4 }
-        return UInt32(data[offset]) << 24 |
-               UInt32(data[offset + 1]) << 16 |
-               UInt32(data[offset + 2]) << 8 |
-               UInt32(data[offset + 3])
+        let base = data.startIndex + offset
+        return UInt32(data[base]) << 24 |
+               UInt32(data[base + 1]) << 16 |
+               UInt32(data[base + 2]) << 8 |
+               UInt32(data[base + 3])
     }
 
     public mutating func readInt32() throws -> Int32 {
@@ -85,18 +93,19 @@ public struct DataReader {
     }
 
     public mutating func readUInt64() throws -> UInt64 {
-        guard offset + 8 <= data.count else {
+        guard offset >= 0, data.count - offset >= 8 else {
             throw DataReaderError.insufficientData(needed: 8, available: remaining)
         }
         defer { offset += 8 }
-        return UInt64(data[offset]) << 56 |
-               UInt64(data[offset + 1]) << 48 |
-               UInt64(data[offset + 2]) << 40 |
-               UInt64(data[offset + 3]) << 32 |
-               UInt64(data[offset + 4]) << 24 |
-               UInt64(data[offset + 5]) << 16 |
-               UInt64(data[offset + 6]) << 8 |
-               UInt64(data[offset + 7])
+        let base = data.startIndex + offset
+        return UInt64(data[base]) << 56 |
+               UInt64(data[base + 1]) << 48 |
+               UInt64(data[base + 2]) << 40 |
+               UInt64(data[base + 3]) << 32 |
+               UInt64(data[base + 4]) << 24 |
+               UInt64(data[base + 5]) << 16 |
+               UInt64(data[base + 6]) << 8 |
+               UInt64(data[base + 7])
     }
 
     public mutating func readInt64() throws -> Int64 {
@@ -109,11 +118,12 @@ public struct DataReader {
         guard count >= 0 else {
             throw DataReaderError.invalidLength(count)
         }
-        guard offset + count <= data.count else {
+        guard offset >= 0, count <= data.count - offset else {
             throw DataReaderError.insufficientData(needed: count, available: remaining)
         }
         defer { offset += count }
-        return data.subdata(in: offset..<(offset + count))
+        let start = data.startIndex + offset
+        return Data(data[start..<(start + count)])
     }
 
     public mutating func readBytes(count: Int) throws -> [UInt8] {
@@ -128,6 +138,12 @@ public struct DataReader {
         guard length > 0 else { return "" }
 
         let stringData = try readData(count: length)
+        if encoding == .macOSRoman {
+            guard let string = MacRomanCodec.decode(stringData) else {
+                throw DataReaderError.invalidString(encoding: encoding)
+            }
+            return string
+        }
         guard let string = String(data: stringData, encoding: encoding) else {
             throw DataReaderError.invalidString(encoding: encoding)
         }
@@ -150,7 +166,7 @@ public struct DataReader {
         var count = 0
 
         while offset < data.count && count < maxLength {
-            let byte = data[offset]
+            let byte = data[data.startIndex + offset]
             offset += 1
             count += 1
 
@@ -160,6 +176,12 @@ public struct DataReader {
             bytes.append(byte)
         }
 
+        if encoding == .macOSRoman {
+            guard let string = MacRomanCodec.decode(bytes) else {
+                throw DataReaderError.invalidString(encoding: encoding)
+            }
+            return string
+        }
         guard let string = String(bytes: bytes, encoding: encoding) else {
             throw DataReaderError.invalidString(encoding: encoding)
         }
@@ -188,13 +210,17 @@ public struct DataReader {
     // MARK: - Navigation
 
     public mutating func skip(_ count: Int) throws {
-        guard offset + count <= data.count else {
+        guard count >= 0 else {
+            throw DataReaderError.invalidLength(count)
+        }
+        guard count <= data.count - offset else {
             throw DataReaderError.insufficientData(needed: count, available: remaining)
         }
         offset += count
     }
 
     public mutating func align(to boundary: Int) {
+        guard boundary > 0 else { return }
         let remainder = offset % boundary
         if remainder != 0 {
             offset += boundary - remainder
@@ -209,15 +235,15 @@ public struct DataReader {
     }
 
     public func peek(at peekOffset: Int = 0) -> UInt8? {
-        let targetOffset = offset + peekOffset
-        guard targetOffset >= 0 && targetOffset < data.count else { return nil }
-        return data[targetOffset]
+        let (targetOffset, overflow) = offset.addingReportingOverflow(peekOffset)
+        guard !overflow && targetOffset >= 0 && targetOffset < data.count else { return nil }
+        return data[data.startIndex + targetOffset]
     }
 }
 
 // MARK: - Errors
 
-public enum DataReaderError: Error, LocalizedError {
+public enum DataReaderError: Error, LocalizedError, Sendable {
     case insufficientData(needed: Int, available: Int)
     case invalidLength(Int)
     case invalidString(encoding: String.Encoding)
@@ -240,54 +266,74 @@ public enum DataReaderError: Error, LocalizedError {
 // MARK: - Data Extensions
 
 public extension Data {
-    /// Read a big-endian UInt16 at the specified offset
+    /// Read a byte at a 0-based relative offset (safe on Data slices with startIndex != 0)
+    func byte(at offset: Int) -> UInt8? {
+        guard offset >= 0, offset < count else { return nil }
+        return self[startIndex + offset]
+    }
+
+    /// Return a rebased subdata slice at a 0-based relative range (safe on Data slices)
+    func safeSubdata(offset: Int, length: Int) -> Data? {
+        guard offset >= 0, length >= 0, offset <= count, length <= count - offset else {
+            return nil
+        }
+        let start = startIndex + offset
+        return Data(self[start..<(start + length)])
+    }
+
+    /// Read a big-endian UInt16 at the specified offset (slice-safe)
     func readUInt16(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
+        guard offset >= 0, count - offset >= 2 else { return 0 }
+        let base = startIndex + offset
+        return UInt16(self[base]) << 8 | UInt16(self[base + 1])
     }
 
-    /// Read a big-endian UInt32 at the specified offset
+    /// Read a big-endian UInt32 at the specified offset (slice-safe)
     func readUInt32(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
+        guard offset >= 0, count - offset >= 4 else { return 0 }
+        let base = startIndex + offset
+        return UInt32(self[base]) << 24 |
+               UInt32(self[base + 1]) << 16 |
+               UInt32(self[base + 2]) << 8 |
+               UInt32(self[base + 3])
     }
 
-    /// Read a big-endian Int64 at the specified offset
+    /// Read a big-endian Int64 at the specified offset (slice-safe)
     func readInt64(at offset: Int) -> Int64 {
-        guard offset + 8 <= count else { return 0 }
-        return Int64(self[offset]) << 56 |
-               Int64(self[offset + 1]) << 48 |
-               Int64(self[offset + 2]) << 40 |
-               Int64(self[offset + 3]) << 32 |
-               Int64(self[offset + 4]) << 24 |
-               Int64(self[offset + 5]) << 16 |
-               Int64(self[offset + 6]) << 8 |
-               Int64(self[offset + 7])
+        guard offset >= 0, count - offset >= 8 else { return 0 }
+        let base = startIndex + offset
+        return Int64(self[base]) << 56 |
+               Int64(self[base + 1]) << 48 |
+               Int64(self[base + 2]) << 40 |
+               Int64(self[base + 3]) << 32 |
+               Int64(self[base + 4]) << 24 |
+               Int64(self[base + 5]) << 16 |
+               Int64(self[base + 6]) << 8 |
+               Int64(self[base + 7])
     }
 
-    /// Read a little-endian UInt64 at the specified offset (for SMB protocol)
+    /// Read a little-endian UInt64 at the specified offset (for SMB protocol, slice-safe)
     func readUInt64LE(at offset: Int) -> UInt64 {
-        guard offset + 8 <= count else { return 0 }
-        return UInt64(self[offset]) |
-               UInt64(self[offset + 1]) << 8 |
-               UInt64(self[offset + 2]) << 16 |
-               UInt64(self[offset + 3]) << 24 |
-               UInt64(self[offset + 4]) << 32 |
-               UInt64(self[offset + 5]) << 40 |
-               UInt64(self[offset + 6]) << 48 |
-               UInt64(self[offset + 7]) << 56
+        guard offset >= 0, count - offset >= 8 else { return 0 }
+        let base = startIndex + offset
+        return UInt64(self[base]) |
+               UInt64(self[base + 1]) << 8 |
+               UInt64(self[base + 2]) << 16 |
+               UInt64(self[base + 3]) << 24 |
+               UInt64(self[base + 4]) << 32 |
+               UInt64(self[base + 5]) << 40 |
+               UInt64(self[base + 6]) << 48 |
+               UInt64(self[base + 7]) << 56
     }
 
-    /// Read a little-endian UInt32 at the specified offset (for SMB protocol)
+    /// Read a little-endian UInt32 at the specified offset (for SMB protocol, slice-safe)
     func readUInt32LE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) |
-               UInt32(self[offset + 1]) << 8 |
-               UInt32(self[offset + 2]) << 16 |
-               UInt32(self[offset + 3]) << 24
+        guard offset >= 0, count - offset >= 4 else { return 0 }
+        let base = startIndex + offset
+        return UInt32(self[base]) |
+               UInt32(self[base + 1]) << 8 |
+               UInt32(self[base + 2]) << 16 |
+               UInt32(self[base + 3]) << 24
     }
 
     /// Hex string representation for debugging
@@ -303,9 +349,15 @@ public extension Data {
     func hexString(maxBytes: Int? = nil) -> String {
         let bytes: Data
         let truncated: Bool
-        if let max = maxBytes, count > max {
-            bytes = prefix(max)
-            truncated = true
+        if let max = maxBytes {
+            let clamped = Swift.max(0, max)
+            if count > clamped {
+                bytes = prefix(clamped)
+                truncated = true
+            } else {
+                bytes = self
+                truncated = false
+            }
         } else {
             bytes = self
             truncated = false

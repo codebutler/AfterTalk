@@ -22,7 +22,9 @@ public struct TreeNode: UIComponent {
     public func render() {
         if ImGui.TreeNodeEx(label, flags) {
             children()
-            ImGui.TreePop()
+            if (flags & ImGuiTreeNodeFlags(ImGuiTreeNodeFlags_NoTreePushOnOpen.rawValue)) == 0 {
+                ImGui.TreePop()
+            }
         }
     }
 }
@@ -68,7 +70,7 @@ public struct CollapsingHeader: UIComponent {
 
     public func render() {
         let isOpen: Bool
-        if var visible {
+        if let visible {
             isOpen = visible.withUnsafeMutablePointer { ptr in
                 ImGui.CollapsingHeader(label, ptr, flags)
             }

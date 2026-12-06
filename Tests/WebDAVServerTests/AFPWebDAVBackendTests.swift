@@ -1571,15 +1571,6 @@ import Foundation
             resourceForkLength: 0
         )
 
-        // Source file params
-        let srcFileParams = MockAFPTransport.makeFileDirParamsResponse(
-            name: "src.txt",
-            isDirectory: false,
-            nodeID: 200,
-            dataForkLength: 5,
-            resourceForkLength: 0
-        )
-
         // Resolve dir2 (parent of dest)
         let dir2Params = MockAFPTransport.makeFileDirParamsResponse(
             name: "dir2",
@@ -1589,56 +1580,34 @@ import Foundation
             resourceForkLength: 0
         )
 
-        // Cross-directory move uses copy+delete:
-        // 1. readFile resolves dir1, gets src.txt info
-        // 2. writeFile resolves dir2, checks dst.txt (fails), creates file
-        // 3. delete uses cached dir1
+        // Cross-directory move within same volume uses native FPMoveAndRename (command 23):
+        // 1. Resolve dir1
+        // 2. Resolve dir2
+        // 3. Check if dst.txt exists -> -5018 (not found)
         let getParamsCounter = CallCounter()
         await transport.setDynamicCommandHandler(34) { _ in
             getParamsCounter.increment()
             switch getParamsCounter.count {
             case 1:
-                return .success(dir1Params)  // Resolve dir1 for readFile
+                return .success(dir1Params)
             case 2:
-                return .success(srcFileParams)  // Get source file info
+                return .success(dir2Params)
             case 3:
-                return .success(dir2Params)  // Resolve dir2 for writeFile
-            case 4:
-                return .failure(AFPError.afpError(code: -5018))  // Dest doesn't exist
+                return .failure(AFPError.afpError(code: -5018))
             default:
-                return .success(dir1Params)  // Fallback
+                return .failure(AFPError.afpError(code: -5018))
             }
         }
 
-        // Open fork for read
-        let openForkResponse = MockAFPTransport.makeOpenForkResponse(forkRefNum: 1)
-        await transport.setCommandResponse(26, result: .success(openForkResponse))
-
-        // Read file content
-        let fileContent = Data("Hello".utf8)
-        await transport.setCommandResponse(27, result: .success(fileContent))
-
-        // Close fork
-        await transport.setCommandResponse(4, result: .success(Data()))
-
-        // Create file (FPCreateFile = 7)
-        await transport.setCommandResponse(7, result: .success(Data()))
-
-        // Write response
-        var writeResponse = Data()
-        writeResponse.append(contentsOf: withUnsafeBytes(of: Int32(5).bigEndian) { Array($0) })
-        await transport.setWriteResponse(33, result: .success(writeResponse))
-
-        // Flush fork (FPFlushFork = 11)
-        await transport.setCommandResponse(11, result: .success(Data()))
-
-        // Delete source
-        await transport.setCommandResponse(8, result: .success(Data()))
+        // FPMoveAndRename (command 23)
+        await transport.setCommandResponse(23, result: .success(Data()))
 
         try await backend.connect(username: nil, password: nil)
 
         let created = try await backend.move(from: "/TestVol/dir1/src.txt", to: "/TestVol/dir2/dst.txt", overwrite: false)
         #expect(created == true)
+        #expect(await transport.wasCommandSent(23))
+        #expect(await transport.wasCommandSent(8) == false)
     }
 
     // MARK: - AppleDouble Write Tests
@@ -2043,7 +2012,7 @@ import Foundation
         }
     }
 
-    @Test func afpBackendCopyDirectoryThrowsBadRequest() async throws {
+    @Test func afpBackendCopyDirectoryRecursivelyCopiesContents() async throws {
         let (backend, transport) = await createBackend()
         await setupMockTransport(transport)
 
@@ -2051,7 +2020,6 @@ import Foundation
             MockAFPTransport.makeOpenVolResponse(volumeID: 1, name: "TestVol")
         ))
 
-        // Source is a directory
         let dirParams = MockAFPTransport.makeFileDirParamsResponse(
             name: "srcDir",
             isDirectory: true,
@@ -2059,14 +2027,30 @@ import Foundation
             dataForkLength: 0,
             resourceForkLength: 0
         )
-        await transport.setCommandResponse(34, result: .success(dirParams))
+
+        let getParamsCounter = CallCounter()
+        await transport.setDynamicCommandHandler(34) { _ in
+            getParamsCounter.increment()
+            if getParamsCounter.count == 1 {
+                return .success(dirParams)  // Source directory exists
+            } else {
+                return .failure(AFPError.afpError(code: -5018))  // Dest doesn't exist
+            }
+        }
+
+        // FPCreateDir (command 6) returns 4-byte new directory ID
+        var createDirResponse = Data()
+        createDirResponse.append(contentsOf: withUnsafeBytes(of: UInt32(200).bigEndian) { Array($0) })
+        await transport.setCommandResponse(6, result: .success(createDirResponse))
+
+        // FPEnumerate (command 9) returns kFPObjectNotFound (-5018) for empty directory
+        await transport.setCommandResponse(9, result: .failure(AFPError.afpError(code: -5018)))
 
         try await backend.connect(username: nil, password: nil)
 
-        // Copying a directory should throw (readFile on directory)
-        await #expect(throws: WebDAVError.self) {
-            _ = try await backend.copy(from: "/TestVol/srcDir", to: "/TestVol/destDir", overwrite: true)
-        }
+        let created = try await backend.copy(from: "/TestVol/srcDir", to: "/TestVol/destDir", overwrite: true)
+        #expect(created == true)
+        #expect(await transport.wasCommandSent(6))
     }
 
     // MARK: - Move Same Directory No Overwrite Destination Exists

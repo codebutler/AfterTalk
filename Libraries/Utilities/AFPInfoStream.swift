@@ -29,7 +29,7 @@ public struct AFPInfoStream: Sendable {
     /// AFP node/file ID
     public let fileID: UInt32
 
-    /// Backup time in HFS+ date format (seconds since Jan 1, 2000)
+    /// Backup time in AFP date format (seconds since Jan 1, 2000 00:00:00 UTC)
     public let backupTime: UInt32
 
     /// FinderInfo data (32 bytes)
@@ -51,12 +51,12 @@ public struct AFPInfoStream: Sendable {
         self.backupTime = backupTime
         self.proDOSInfo = proDOSInfo
 
-        // Normalize FinderInfo to exactly 32 bytes
+        // Normalize FinderInfo to exactly 32 bytes (rebased so startIndex == 0)
         if let fi = finderInfo {
             if fi.count >= 32 {
-                self.finderInfo = fi.prefix(32)
+                self.finderInfo = Data(fi.prefix(32))
             } else {
-                var padded = fi
+                var padded = Data(fi)
                 padded.append(Data(count: 32 - fi.count))
                 self.finderInfo = padded
             }
@@ -65,22 +65,37 @@ public struct AFPInfoStream: Sendable {
         }
     }
 
-    /// Parse an AFP_AfpInfo stream from raw data
+    /// Parse an AFP_AfpInfo stream from raw data (slice-safe)
     /// - Parameter data: The raw 60-byte stream data
     /// - Returns: Parsed AFPInfoStream, or nil if data is invalid
     public init?(parsing data: Data) {
         guard data.count >= Self.size else { return nil }
 
-        // Verify magic
-        guard data[0] == 0x41, data[1] == 0x46, data[2] == 0x50, data[3] == 0x00 else {
+        // Verify magic "AFP\0"
+        guard data.byte(at: 0) == 0x41,
+              data.byte(at: 1) == 0x46,
+              data.byte(at: 2) == 0x50,
+              data.byte(at: 3) == 0x00 else {
+            return nil
+        }
+
+        // Verify version 0x00010000
+        guard data.byte(at: 4) == Self.version[0],
+              data.byte(at: 5) == Self.version[1],
+              data.byte(at: 6) == Self.version[2],
+              data.byte(at: 7) == Self.version[3] else {
+            return nil
+        }
+
+        guard let fi = data.safeSubdata(offset: 16, length: 32) else {
             return nil
         }
 
         // Parse fields
-        self.fileID = data.readUInt32BE(at: 8)
-        self.backupTime = data.readUInt32BE(at: 12)
-        self.finderInfo = data.subdata(in: 16..<48)
-        self.proDOSInfo = data.readUInt16BE(at: 48)
+        self.fileID = data.readUInt32(at: 8)
+        self.backupTime = data.readUInt32(at: 12)
+        self.finderInfo = fi
+        self.proDOSInfo = data.readUInt16(at: 48)
     }
 
     // MARK: - Serialization
@@ -111,22 +126,5 @@ public struct AFPInfoStream: Sendable {
         data.append(Data(count: 10))
 
         return data
-    }
-}
-
-// MARK: - Data Extension Helpers
-
-private extension Data {
-    func readUInt32BE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
-    }
-
-    func readUInt16BE(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
     }
 }

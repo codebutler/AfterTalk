@@ -65,4 +65,12 @@ extern "C"
 #endif
 void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
 
+// Zero sensitive memory (e.g. password buffers) in a way the compiler will not elide.
+static inline void CImGui_SecureZero(void* ptr, size_t len) {
+    volatile unsigned char* p = (volatile unsigned char*)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
 #endif /* CIMGUI_H */

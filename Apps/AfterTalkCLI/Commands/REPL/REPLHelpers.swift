@@ -4,6 +4,11 @@
 // Shared formatting utilities for REPL commands
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - Formatting Helpers
 
@@ -13,8 +18,7 @@ enum REPLHelpers {
         isatty(STDOUT_FILENO) != 0
     }
 
-    /// Construct path to macOS resource fork for a file
-    /// macOS stores resource forks at path/..namedfork/rsrc
+    /// Construct path to macOS resource fork for a file (macOS only)
     static func resourceForkPath(for filePath: String) -> String {
         filePath + "/..namedfork/rsrc"
     }
@@ -76,17 +80,28 @@ extension String {
         return String(repeating: pad, count: toPad) + self
     }
 
-    /// Sanitize a filename for terminal display by escaping control characters.
-    /// Classic Mac filenames can contain CR (Icon^M), which wreaks havoc on column alignment.
+    /// Sanitize untrusted remote strings for terminal display by escaping C0/C1 control characters
+    /// (including ESC and 8-bit CSI 0x9B) and Unicode bidirectional override/isolate controls.
     func sanitizedForDisplay() -> String {
         var result = ""
+        result.reserveCapacity(self.count)
         for scalar in self.unicodeScalars {
             let value = scalar.value
-            if value < 0x20 || value == 0x7F {
-                // Control character: show as ^X (e.g., ^M for CR, ^@ for NUL)
-                let letter = value < 0x20 ? Character(UnicodeScalar(value + 0x40)!) : "?"
+            if value < 0x20 {
+                // C0 control character: show as ^X (e.g., ^M for CR, ^[ for ESC)
+                let letter = Character(UnicodeScalar(value + 0x40)!)
                 result.append("^")
                 result.append(letter)
+            } else if value == 0x7F {
+                result.append("^?")
+            } else if (0x80...0x9F).contains(value) {
+                // C1 control characters (including 0x9B 8-bit CSI)
+                result.append(String(format: "\\x%02X", value))
+            } else if (0x202A...0x202E).contains(value) ||
+                      (0x2066...0x2069).contains(value) ||
+                      value == 0x200E || value == 0x200F || value == 0x061C {
+                // Unicode bidi control / spoofing characters
+                result.append(String(format: "\\u{%04X}", value))
             } else {
                 result.append(Character(scalar))
             }

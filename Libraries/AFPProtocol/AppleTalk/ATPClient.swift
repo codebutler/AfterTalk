@@ -44,6 +44,7 @@ actor ATPClient {
         var retryState = ATPRetryState(policy: retryPolicy)
 
         while case .retry(let timeout, let attempt, let isFinal) = retryState.evaluateRetry() {
+            try Task.checkCancellation()
             let retryInfo = attempt > 0 ? " (retry \(attempt))" : ""
             let finalInfo = isFinal ? " (final attempt)" : ""
             logger.debug("TX: DDP type=3(ATP) dst=\(destination.node):\(destination.socket) src=\(sourceSocket)\(retryInfo)\(finalInfo)")
@@ -106,19 +107,20 @@ actor ATPClient {
     func sendResponse(
         destination: AppleTalkAddress,
         transactionID: UInt16,
+        sequenceNumber: UInt8 = 0,
         userBytes: UInt32,
         payload: Data,
         endOfMessage: Bool = true
     ) async throws {
         // Use ATPPacketBuilder for response construction (no code duplication)
         let control = ATPPacketBuilder.responseControlByte(endOfMessage: endOfMessage)
-        let header = ATPPacketBuilder.header(control: control, bitmapOrSeq: 0, transactionID: transactionID, userBytes: userBytes)
+        let header = ATPPacketBuilder.header(control: control, bitmapOrSeq: sequenceNumber, transactionID: transactionID, userBytes: userBytes)
         var packet = Data()
         packet.append(header)
         packet.append(payload)
 
         // Detailed logging for debugging WriteContinue response
-        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
+        logger.debug("TX TResp: dst=\(destination.network).\(destination.node):\(destination.socket) ctrl=0x\(String(format: "%02X", control)) seq=\(sequenceNumber) TID=0x\(String(format: "%04X", transactionID)) ub=0x\(String(format: "%08X", userBytes))")
         logger.debug("  ATP header: \(header.hexString())")
         logger.debug("  payload (\(payload.count) bytes): \(payload.hexString(maxBytes: 40))")
 

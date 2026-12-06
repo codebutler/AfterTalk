@@ -175,13 +175,9 @@ public struct AFPCommandBuilder {
         }
     }
 
-    /// Write a fixed-length password (8 bytes, null-padded)
+    /// Write a fixed-length password (8 bytes MacRoman, null-padded)
     mutating func writePassword(_ password: String) {
-        var passBytes = Array(password.prefix(8).utf8)
-        while passBytes.count < 8 {
-            passBytes.append(0)
-        }
-        writeBytes(passBytes)
+        data.append(AFPBinaryEncoder.encodePassword(password))
     }
 
     // MARK: - Padding
@@ -424,6 +420,24 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
+    /// FPMoveAndRename (cmd 23) - Move and/or rename a file or directory within the same volume
+    static func moveAndRename(volumeID: UInt16,
+                              sourceDirectoryID: UInt32,
+                              destDirectoryID: UInt32,
+                              sourcePath: String,
+                              destPath: String = "",
+                              newName: String) -> Data {
+        var cmd = AFPCommandBuilder(command: .moveAndRename)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(sourceDirectoryID)
+        cmd.writeUInt32(destDirectoryID)
+        cmd.writePathname(sourcePath, type: .longName)
+        cmd.writePathname(destPath, type: .longName)
+        cmd.writePathname(newName, type: .longName)
+        cmd.padToEven()
+        return cmd.build()
+    }
+
     /// FPSetFileDirParms - Set file or directory parameters (e.g., FinderInfo, timestamps)
     /// Parameters must be written in bitmap order: creationDate, modificationDate, backupDate, finderInfo
     static func setFileDirParams(volumeID: UInt16,
@@ -537,32 +551,34 @@ extension AFPCommandBuilder {
     }
 
     /// FPSetForkParms - Set fork parameters (e.g., fork length for truncation)
-    /// Bitmap: 0x0200 = DataForkLen (32-bit), 0x0800 = ExtDataForkLen (64-bit)
-    static func setForkParams(forkRefNum: UInt16, dataForkLength: Int64) -> Data {
+    /// Data fork bitmaps: 0x0200 = DataForkLen (32-bit), 0x0800 = ExtDataForkLen (64-bit)
+    /// Resource fork bitmaps: 0x0400 = RsrcForkLen (32-bit), 0x4000 = ExtRsrcForkLen (64-bit)
+    static func setForkParams(forkRefNum: UInt16, dataForkLength: Int64, resourceFork: Bool = false) -> Data {
         var cmd = AFPCommandBuilder(command: .setForkParams)
         cmd.writeUInt16(forkRefNum)
 
+        let clampedLength = max(Int64(0), dataForkLength)
         // Use 32-bit length for Classic Mac compatibility (AFP 2.x)
         // Only use 64-bit if length exceeds 32-bit max
-        if dataForkLength <= Int64(Int32.max) {
-            cmd.writeUInt16(0x0200)  // Bitmap: DataForkLen (32-bit)
-            cmd.writeInt32(Int32(truncatingIfNeeded: dataForkLength))
+        if clampedLength <= Int64(Int32.max) {
+            cmd.writeUInt16(resourceFork ? 0x0400 : 0x0200)
+            cmd.writeInt32(Int32(clampedLength))
         } else {
-            cmd.writeUInt16(0x0800)  // Bitmap: ExtDataForkLen (64-bit)
-            cmd.writeInt64(dataForkLength)
+            cmd.writeUInt16(resourceFork ? 0x4000 : 0x0800)
+            cmd.writeInt64(clampedLength)
         }
         return cmd.build()
     }
 
     // MARK: - Byte Range Lock
 
-    /// FPByteRangeLock - Lock a range of bytes in a fork
+    /// FPByteRangeLock - Lock or unlock a range of bytes in a fork
     /// Note: FPByteRangeLock has Flags byte immediately after command (no padding)
+    /// Per Inside AppleTalk Ch. 13: bit 0 (0x01) = Unlock (0=lock, 1=unlock), bit 7 (0x80) = StartEndFlag (0=from start, 1=from end)
     static func byteRangeLock(forkRefNum: UInt16,
                                offset: Int32,
                                length: Int32,
                                flags: UInt8 = 0) -> Data {
-        // Flags: 0x01 = start from end, 0x80 = unlock
         var cmd = AFPCommandBuilder(commandRaw: .byteRangeLock)
         cmd.writeUInt8(flags)
         cmd.writeUInt16(forkRefNum)
@@ -627,143 +643,42 @@ extension AFPCommandBuilder {
     }
 }
 
-// MARK: - Response Parsers
+// MARK: - Response Parsers (delegating to canonical AFPBinaryDecoder)
 
 extension AFPCommandBuilder {
 
     /// Parse FPGetSrvrParms response - returns list of volume names
     static func parseServerParams(data: Data) throws -> (serverTime: Date, volumes: [(name: String, hasPassword: Bool)]) {
-        try data.withParserSpan { input in
-            let serverTime = try Date(parsingAFPTimestamp: &input)
-            let volumeCount = try UInt8(parsing: &input)
-
-            var volumes: [(name: String, hasPassword: Bool)] = []
-            for _ in 0..<volumeCount {
-                let flags = try UInt8(parsing: &input)
-                let hasPassword = (flags & 0x01) != 0
-                let name = try String(parsingMacRomanPascal: &input)
-                volumes.append((name: name, hasPassword: hasPassword))
-            }
-
-            return (serverTime: serverTime, volumes: volumes)
-        }
+        let result = try AFPBinaryDecoder.parseServerParams(data)
+        return (serverTime: result.serverTime, volumes: result.volumes)
     }
 
     /// Parse FPOpenVol response - returns volume ID and parameters
     static func parseOpenVolume(data: Data, bitmap: VolumeBitmap) throws -> AFPVolumeInfo {
-        try data.withParserSpan { input in
-            var info = AFPVolumeInfo()
-
-            // Position after bitmap for offset calculations
-            let paramsStart = 2
-
-            let returnedBitmap = VolumeBitmap(rawValue: try UInt16(parsingBigEndian: &input))
-
-            // Read fixed fields in bit order
-            if returnedBitmap.contains(.attributes) {
-                info.attributes = AFPVolumeInfo.VolumeAttributes(rawValue: try UInt16(parsingBigEndian: &input))
-            }
-            if returnedBitmap.contains(.signature) {
-                info.signature = try UInt16(parsingBigEndian: &input)
-            }
-            if returnedBitmap.contains(.creationDate) {
-                info.creationDate = try Date(parsingAFPTimestamp: &input)
-            }
-            if returnedBitmap.contains(.modificationDate) {
-                info.modificationDate = try Date(parsingAFPTimestamp: &input)
-            }
-            if returnedBitmap.contains(.backupDate) {
-                info.backupDate = try Date(parsingAFPTimestamp: &input)
-            }
-            if returnedBitmap.contains(.volumeID) {
-                info.volumeID = try UInt16(parsingBigEndian: &input)
-            }
-            if returnedBitmap.contains(.bytesFree) {
-                info.freeBytes = UInt64(try UInt32(parsingBigEndian: &input))
-            }
-            if returnedBitmap.contains(.bytesTotal) {
-                info.totalBytes = UInt64(try UInt32(parsingBigEndian: &input))
-            }
-            if returnedBitmap.contains(.blockSize) {
-                info.blockSize = try UInt32(parsingBigEndian: &input)
-            }
-
-            // Variable-length field: name offset followed by actual data
-            var nameOffset: UInt16 = 0
-            if returnedBitmap.contains(.name) {
-                nameOffset = try UInt16(parsingBigEndian: &input)
-            }
-
-            // Now read the name at offset position or current position
-            if returnedBitmap.contains(.name) {
-                if nameOffset > 0 && nameOffset != 0xFFFF {
-                    // Use offset relative to params start - seek to that position
-                    input = try input.seeking(toAbsoluteOffset: paramsStart + Int(nameOffset))
-                }
-                // If offset is 0 or 0xFFFF, name is at current position (after fixed fields)
-                info.name = try String(parsingMacRomanPascal: &input)
-            }
-
-            return info
-        }
+        return try AFPBinaryDecoder.parseOpenVolume(data, bitmap: bitmap)
     }
 
     /// Parse FPOpenFork response - returns fork reference number
     static func parseOpenFork(data: Data) throws -> (forkRefNum: UInt16, forkLength: Int64) {
-        try data.withParserSpan { input in
-            let bitmap = try UInt16(parsingBigEndian: &input)
-            let forkRefNum = try UInt16(parsingBigEndian: &input)
-
-            // Data fork length if requested and available
-            var forkLength: Int64 = 0
-            if bitmap & 0x0001 != 0 && input.count >= 4 {
-                forkLength = Int64(try UInt32(parsingBigEndian: &input))
-            }
-
-            return (forkRefNum: forkRefNum, forkLength: forkLength)
-        }
+        let result = try AFPBinaryDecoder.parseOpenFork(data)
+        return (forkRefNum: result.forkRefNum, forkLength: result.forkLength)
     }
 
     /// Parse FPOpenDT response - returns desktop database reference number
     static func parseOpenDT(data: Data) throws -> UInt16 {
-        try data.withParserSpan { input in
-            return try UInt16(parsingBigEndian: &input)
-        }
+        return try AFPBinaryDecoder.parseOpenDT(data)
     }
 
     /// Parse FPGetIcon response - returns actual icon data
-    /// Response format: ActualLength (2 bytes) + IconBitmap (variable)
     static func parseGetIcon(data: Data) throws -> Data {
-        // The response is just the icon bitmap data directly
-        // ActualLength is implicit from the response data size
-        return data
+        return AFPBinaryDecoder.parseGetIcon(data)
     }
 
     /// Icon info returned by FPGetIconInfo
-    public struct IconInfo: Sendable {
-        public let iconTag: UInt32      // Unique identifier for this icon registration
-        public let fileType: Utilities.FourCharCode  // File type this icon is for
-        public let iconType: UInt8      // Icon type (1-6)
-        public let iconSize: UInt16     // Size of the icon data
-    }
+    public typealias IconInfo = AFPBinaryDecoder.IconInfo
 
     /// Parse FPGetIconInfo response - returns icon metadata
-    /// Response format: IconTag (4) + FileType (4) + IconType (1) + Pad (1) + Size (2)
     public static func parseGetIconInfo(data: Data) throws -> IconInfo {
-        try data.withParserSpan { input in
-            let iconTag = try UInt32(parsingBigEndian: &input)
-            let fileTypeData = try Data(parsing: &input, byteCount: 4)
-            let fileType = Utilities.FourCharCode(data: fileTypeData)
-            let iconType = try UInt8(parsing: &input)
-            _ = try UInt8(parsing: &input)  // Pad
-            let iconSize = try UInt16(parsingBigEndian: &input)
-
-            return IconInfo(
-                iconTag: iconTag,
-                fileType: fileType,
-                iconType: iconType,
-                iconSize: iconSize
-            )
-        }
+        return try AFPBinaryDecoder.parseGetIconInfo(data)
     }
 }

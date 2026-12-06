@@ -9,7 +9,7 @@ import Foundation
 // MARK: - Custom Error for MacRoman Decoding
 
 /// Error thrown when MacRoman string decoding fails
-public struct MacRomanDecodingError: Error {
+public struct MacRomanDecodingError: Error, Sendable {
     public init() {}
 }
 
@@ -26,7 +26,7 @@ extension String {
             return
         }
         let data = try Data(parsing: &input, byteCount: Int(length))
-        guard let str = String(data: data, encoding: .macOSRoman) else {
+        guard let str = MacRomanCodec.decode(data) else {
             throw MacRomanDecodingError()
         }
         self = str
@@ -45,7 +45,7 @@ extension String {
             count += 1
         }
 
-        guard let str = String(data: Data(bytes), encoding: .macOSRoman) else {
+        guard let str = MacRomanCodec.decode(bytes) else {
             throw MacRomanDecodingError()
         }
         self = str

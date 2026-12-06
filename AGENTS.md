@@ -123,8 +123,15 @@ aft [--log-level debug] <command> [subcommand] [options]
 - `talk` - AppleTalk network operations
   - `discover` - Discover servers via NBP
   - `resolve <address>` - Resolve AppleTalk address to MAC via AARP
-- `afp` - AFP operations
-  - `connect` - Connect to an AFP server
+- `afp` - AFP client & server operations
+  - `connect` - Connect to an AFP server (supports `--password-stdin` or `AFTERTALK_PASSWORD`)
+  - `serve` - Serve a local directory over EtherTalk/ASP AFP 2.x (`Libraries/AFPServer`)
+- `smb` - SMB2/3 proxy server exposing an AFP share
+- `webdav` - WebDAV server exposing an AFP share
+
+**Additional macOS targets:**
+- `AfterTalkGUI` - Classic Mac OS Platinum Finder/Chooser GUI (`SwiftImGui` + Metal)
+- `AfterTalk` / `AfterTalkFS` / `AfterTalkHelper` - Native macOS SwiftUI app, FSKit extension, and privileged XPC helper daemon (XcodeGen via `project.yml`)
 
 ---
 
@@ -136,7 +143,7 @@ The `aft` CLI supports three transport protocols:
 AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
 
 ```bash
-.build/debug/aft afp connect --host 192.168.180.103 --user eric --pass password
+.build/debug/aft afp connect --host <server-ip> --user <username> --password-stdin
 ```
 
 **Status**: Fully working
@@ -151,7 +158,7 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 
 # Connect using discovered address
 .build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address-from-discover> --user eric --pass password
+  --host <address-from-discover> --user <username> --password-stdin
 ```
 
 **Status**: Fully working
@@ -162,17 +169,17 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 AppleTalk tunneled over UDP, used with the AfterTalkDriver on Classic Mac.
 
 ```bash
-.build/debug/aft afp connect --transport udp --host 0.226.251 --user eric --pass password
+.build/debug/aft afp connect --transport udp --host 0.226.251 --user <username> --password-stdin
 ```
 
 **Status**: Experimental, not verified since I/O refactoring.
 
 ### Test Servers
 
-| Server | Transport | Credentials |
-|--------|-----------|-------------|
-| Mac7 | EtherTalk | eric / password |
-| Mac9 | EtherTalk, TCP | User / password |
+| Server | Transport | Notes |
+|--------|-----------|-------|
+| Mac7 | EtherTalk | Local test VM (supply credentials via `AFTERTALK_PASSWORD` or `--password-stdin`) |
+| Mac9 | EtherTalk, TCP | Local test VM (supply credentials via `AFTERTALK_PASSWORD` or `--password-stdin`) |
 
 ### Common Test Commands
 
@@ -183,16 +190,16 @@ AppleTalk tunneled over UDP, used with the AfterTalkDriver on Classic Mac.
 # Test connection with directory listing (redirect output!)
 .build/debug/aft --log-level debug afp connect \
   --transport ethertalk --interface vmenet0 \
-  --host <address> --user eric --pass password --command "ls" \
+  --host <address> --user <username> --command "ls" \
   > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
 
 # Test file operations
 .build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address> --user eric --pass password \
+  --host <address> --user <username> \
   --command "get SomeFile.txt /tmp/downloaded.txt"
 
 .build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address> --user eric --pass password \
+  --host <address> --user <username> \
   --command "put /tmp/local.txt RemoteFile.txt"
 ```
 
@@ -252,8 +259,8 @@ The extension UUID changes with each build. Mount will fail with "File system na
 mkdir -p /tmp/afpmount
 # NOTE: If you get "Stale NFS file handle", use a different path (e.g., /tmp/afp2)
 
-# Connect directly to AFP server (helper daemon handles the connection)
-mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afpmount
+# Connect directly to AFP server (helper daemon handles the connection; credentials read from Keychain)
+mount -F -t aft "aft://<username>@<server-ip>:548/" /tmp/afpmount
 open /tmp/afpmount
 umount /tmp/afpmount
 ```
@@ -348,7 +355,7 @@ sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
 # 5. Toggle extension in System Settings → General → Login Items & Extensions → File System Extensions
 
 # 6. Test mount
-mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afptest
+mount -F -t aft "aft://<username>@<server-ip>:548/" /tmp/afptest
 ```
 
 ### FSKit Implementation Notes
@@ -452,7 +459,7 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 
 The UDP tunnel driver uses a hybrid architecture:
 
-**CFM Application** (`AfterTalkDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'CSUP'`
+**CFM Application** (`AfterTalkDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'ATUP'`
 
 **ATLK/DRVR Driver** (`AfterTalkDriver/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
 

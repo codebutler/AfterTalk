@@ -23,6 +23,26 @@ enum ViewMode {
     case list
 }
 
+enum BrowserTransferError: LocalizedError {
+    case invalidRemoteName(String)
+    case pathEscape(String)
+    case maxDepthExceeded
+    case fileTooLarge(Int64)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidRemoteName(let name):
+            return "Refused unsafe remote filename: \(name)"
+        case .pathEscape(let name):
+            return "Refused path escaping destination directory: \(name)"
+        case .maxDepthExceeded:
+            return "Directory nesting depth limit exceeded"
+        case .fileTooLarge(let size):
+            return "File exceeds AFP 2.x 2 GB fork limit (\(size) bytes)"
+        }
+    }
+}
+
 /// Manages state for one open volume/folder browser window
 @MainActor
 final class BrowserSession: Identifiable {
@@ -31,9 +51,12 @@ final class BrowserSession: Identifiable {
     let volumeID: UInt16
     let volumeName: String
     let serverName: String
+    let ownsVolume: Bool
 
     @State var currentDirectoryID: UInt32 = 2  // Root
     @State var pathComponents: [String] = []
+    /// Full unfiltered items for the current directory (so toggling Show Invisible Files works without re-fetching)
+    private var allItems: [AFPFileInfo] = []
     @State var items: [AFPFileInfo] = []
     @State var isLoading: Bool = false
     @State var error: String = ""
@@ -56,6 +79,9 @@ final class BrowserSession: Identifiable {
     var lastWindowRect: (top: Int16, left: Int16, bottom: Int16, right: Int16)?
     /// Pending save task (debounced)
     var windowRectSaveTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
+    private var transferTask: Task<Void, Never>?
 
     // Navigation history for "back"
     var directoryStack: [(directoryID: UInt32, pathComponents: [String])] = []
@@ -99,46 +125,76 @@ final class BrowserSession: Identifiable {
     /// Icon texture cache for this volume
     lazy var iconCache = IconTextureCache(client: client, volumeID: volumeID)
 
-    init(client: AFPClient, volumeID: UInt16, volumeName: String, serverName: String) {
+    init(client: AFPClient, volumeID: UInt16, volumeName: String, serverName: String, ownsVolume: Bool = false) {
         self.client = client
         self.volumeID = volumeID
         self.volumeName = volumeName
         self.serverName = serverName
+        self.ownsVolume = ownsVolume
+    }
+
+    /// Cleanly cancel background tasks, close Desktop Database, and optionally close the AFP volume.
+    func close(closeVolume: Bool) async {
+        loadTask?.cancel()
+        loadTask = nil
+        windowRectSaveTask?.cancel()
+        windowRectSaveTask = nil
+        transferTask?.cancel()
+        transferTask = nil
+
+        await iconCache.close()
+        if closeVolume {
+            try? await client.closeVolume(volumeID)
+        }
     }
 
     func loadDirectory() async throws {
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        let targetDirID = currentDirectoryID
+
         isLoading = true
         error = ""
-        iconCache.currentDirectoryID = currentDirectoryID
+        iconCache.currentDirectoryID = targetDirID
         do {
             let contents = try await client.enumerate(
                 volumeID: volumeID,
-                directoryID: currentDirectoryID
+                directoryID: targetDirID
             )
+            guard gen == loadGeneration else { return }
+
+            allItems = contents
             items = sortItems(contents)
+            selectedIndices = selectedIndices.filter { $0 >= 0 && $0 < items.count }
 
             // Fetch the directory's own FinderInfo (window rect, scroll pos)
-            // Always fetch fresh — the rect may have been updated by a previous session.
             if let dirInfo = try? await client.getFileDirParams(
                 volumeID: volumeID,
-                directoryID: currentDirectoryID,
+                directoryID: targetDirID,
                 path: ""
-            ) {
+            ), gen == loadGeneration {
                 directoryFinderInfo = dirInfo.finderInfo
             }
 
             // Also fetch volume info for status bar
-            volumeInfo = try? await client.getVolumeParams(volumeID)
+            if let vInfo = try? await client.getVolumeParams(volumeID), gen == loadGeneration {
+                volumeInfo = vInfo
+            }
+        } catch is CancellationError {
+            return
         } catch {
-            self.error = error.localizedDescription
+            if gen == loadGeneration {
+                self.error = error.localizedDescription
+            }
         }
-        isLoading = false
+        if gen == loadGeneration {
+            isLoading = false
+        }
     }
 
     func navigateInto(_ item: AFPFileInfo) {
         guard item.isDirectory else { return }
 
-        // Push current state onto stack
         directoryStack.append((
             directoryID: currentDirectoryID,
             pathComponents: pathComponents
@@ -147,8 +203,13 @@ final class BrowserSession: Identifiable {
         currentDirectoryID = item.nodeID
         pathComponents.append(item.name)
         selectedIndices.removeAll()
+        draggingIndex = -1
+        mouseDownIndex = -1
+        marqueeActive = false
+        marqueeMouseDown = false
 
-        Task { @MainActor in
+        loadTask?.cancel()
+        loadTask = Task { @MainActor in
             try? await loadDirectory()
         }
     }
@@ -159,24 +220,30 @@ final class BrowserSession: Identifiable {
         currentDirectoryID = previous.directoryID
         pathComponents = previous.pathComponents
         selectedIndices.removeAll()
+        draggingIndex = -1
+        mouseDownIndex = -1
+        marqueeActive = false
+        marqueeMouseDown = false
 
-        Task { @MainActor in
+        loadTask?.cancel()
+        loadTask = Task { @MainActor in
             try? await loadDirectory()
         }
     }
 
     func refresh() {
-        Task { @MainActor in
+        loadTask?.cancel()
+        loadTask = Task { @MainActor in
             try? await loadDirectory()
         }
     }
 
-    func sortItems(_ items: [AFPFileInfo]) -> [AFPFileInfo] {
+    func sortItems(_ source: [AFPFileInfo]) -> [AFPFileInfo] {
         let filtered: [AFPFileInfo]
         if showInvisibleFiles {
-            filtered = items
+            filtered = source
         } else {
-            filtered = items.filter { item in
+            filtered = source.filter { item in
                 if item.attributes.contains(.invisible) { return false }
                 if item.finderInfo?.finderFlags.contains(.isInvisible) == true { return false }
                 if item.isSystemFolder { return false }
@@ -209,22 +276,29 @@ final class BrowserSession: Identifiable {
     }
 
     func resort() {
-        items = sortItems(items)
+        let source = allItems.isEmpty ? items : allItems
+        items = sortItems(source)
+        selectedIndices = selectedIndices.filter { $0 >= 0 && $0 < items.count }
     }
 
     // MARK: - Window Rect Persistence
+
+    static func clampInt16(_ value: Float) -> Int16 {
+        guard value.isFinite else { return 0 }
+        let clamped = max(Float(Int16.min), min(Float(Int16.max), value))
+        return Int16(clamped)
+    }
 
     /// Update the window rect from the current ImGui window position/size.
     /// Debounces the save — waits 0.5s after the last change before writing to the server.
     func updateWindowRect(pos: ImVec2, size: ImVec2) {
         let newRect = (
-            top: Int16(pos.y),
-            left: Int16(pos.x),
-            bottom: Int16(pos.y + size.y),
-            right: Int16(pos.x + size.x)
+            top: Self.clampInt16(pos.y),
+            left: Self.clampInt16(pos.x),
+            bottom: Self.clampInt16(pos.y + size.y),
+            right: Self.clampInt16(pos.x + size.x)
         )
 
-        // Skip if unchanged
         if let last = lastWindowRect,
            last.top == newRect.top && last.left == newRect.left &&
            last.bottom == newRect.bottom && last.right == newRect.right {
@@ -232,19 +306,18 @@ final class BrowserSession: Identifiable {
         }
         lastWindowRect = newRect
 
-        // Update the local FinderInfo
         directoryFinderInfo?.windowRect = newRect
 
-        // Debounce: cancel previous save, schedule a new one
+        let targetDirID = currentDirectoryID
         windowRectSaveTask?.cancel()
         windowRectSaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, targetDirID == currentDirectoryID else { return }
             guard var fi = directoryFinderInfo else { return }
             fi.windowRect = newRect
             try? await client.setFileDirParams(
                 volumeID: volumeID,
-                directoryID: currentDirectoryID,
+                directoryID: targetDirID,
                 path: "",
                 finderInfo: fi
             )
@@ -260,13 +333,17 @@ final class BrowserSession: Identifiable {
     @State var newFolderName: String = ""
     @State var renameName: String = ""
     @State var operationError: String = ""
+    @State var isOperationRunning: Bool = false
+    @State var shouldCloseActiveModal: Bool = false
 
     /// State for text viewer / resource viewer / type editing
     @State var showTextViewer: Bool = false
     @State var showResourceViewer: Bool = false
     @State var textViewerContent: String = ""
+    @State var textViewerFileName: String = ""
     @State var resourceViewerData: Data = Data()
     @State var resourceViewerFileName: String = ""
+    private(set) var resourceViewerHexDump: String = ""
 
     /// State for file transfers
     @State var isTransferring: Bool = false
@@ -279,233 +356,428 @@ final class BrowserSession: Identifiable {
         return items[idx]
     }
 
+    func setResourceViewer(data: Data, fileName: String) {
+        resourceViewerData = data
+        resourceViewerFileName = fileName
+        resourceViewerHexDump = Self.buildHexDump(data)
+        showResourceViewer = true
+    }
+
+    private static func buildHexDump(_ data: Data) -> String {
+        let displaySize = min(data.count, 4096)
+        var lines: [String] = []
+        lines.reserveCapacity((displaySize + 15) / 16)
+
+        var offset = 0
+        while offset < displaySize {
+            let lineEnd = min(offset + 16, displaySize)
+            let lineBytes = data[offset..<lineEnd]
+
+            var line = String(format: "%04X: ", offset)
+
+            for (i, byte) in lineBytes.enumerated() {
+                line += String(format: "%02X ", byte)
+                if i == 7 { line += " " }
+            }
+
+            let missing = 16 - lineBytes.count
+            if missing > 0 {
+                for i in 0..<missing {
+                    line += "   "
+                    if lineBytes.count + i == 7 { line += " " }
+                }
+            }
+
+            line += " "
+            for byte in lineBytes {
+                if byte >= 0x20 && byte <= 0x7E {
+                    line += String(UnicodeScalar(byte))
+                } else {
+                    line += "."
+                }
+            }
+
+            lines.append(line)
+            offset += 16
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
     func createFolder(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !isOperationRunning else { return }
+        isOperationRunning = true
+        operationError = ""
+        let targetDirID = currentDirectoryID
         Task { @MainActor in
             do {
                 _ = try await client.createDirectory(
                     volumeID: volumeID,
-                    directoryID: currentDirectoryID,
-                    name: name
+                    directoryID: targetDirID,
+                    name: trimmed
                 )
+                shouldCloseActiveModal = true
                 try await loadDirectory()
             } catch {
                 operationError = error.localizedDescription
             }
+            isOperationRunning = false
         }
     }
 
     func deleteItem(_ item: AFPFileInfo) {
+        guard !isOperationRunning else { return }
+        isOperationRunning = true
+        operationError = ""
+        let targetDirID = currentDirectoryID
         Task { @MainActor in
             do {
                 try await client.delete(
                     volumeID: volumeID,
-                    directoryID: currentDirectoryID,
+                    directoryID: targetDirID,
                     path: item.name
                 )
+                shouldCloseActiveModal = true
                 try await loadDirectory()
             } catch {
                 operationError = error.localizedDescription
             }
+            isOperationRunning = false
         }
     }
 
     func renameItem(_ item: AFPFileInfo, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed != item.name, !isOperationRunning else { return }
+        isOperationRunning = true
+        operationError = ""
+        let targetDirID = currentDirectoryID
         Task { @MainActor in
             do {
                 try await client.rename(
                     volumeID: volumeID,
-                    directoryID: currentDirectoryID,
+                    directoryID: targetDirID,
                     oldPath: item.name,
-                    newName: newName
+                    newName: trimmed
                 )
+                shouldCloseActiveModal = true
                 try await loadDirectory()
             } catch {
                 operationError = error.localizedDescription
             }
+            isOperationRunning = false
         }
     }
 
+    // MARK: - Safe Local Path Resolution
+
+    nonisolated private static func resolveSafeDownloadURL(
+        canonicalRootPath: String,
+        parentURL: URL,
+        remoteName: String
+    ) throws -> URL {
+        // Reject empty names, dot segments, NUL bytes, and path separators
+        guard !remoteName.isEmpty,
+              remoteName != ".",
+              remoteName != "..",
+              !remoteName.contains("\0"),
+              !remoteName.contains("/"),
+              !remoteName.contains("\\") else {
+            throw BrowserTransferError.invalidRemoteName(remoteName)
+        }
+
+        let candidate = parentURL.appendingPathComponent(remoteName, isDirectory: false)
+        let resolvedPath = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+        let requiredPrefix = canonicalRootPath.hasSuffix("/") ? canonicalRootPath : canonicalRootPath + "/"
+        guard resolvedPath.hasPrefix(requiredPrefix) else {
+            throw BrowserTransferError.pathEscape(remoteName)
+        }
+        return candidate
+    }
+
+    // MARK: - Streaming Transfers (Off MainActor)
+
     func downloadItem(_ item: AFPFileInfo, to localURL: URL) {
-        guard !item.isDirectory else { return }
+        guard !item.isDirectory, !isTransferring else { return }
         isTransferring = true
+        operationError = ""
         transferFileName = item.name
         transferProgress = 0
 
-        Task { @MainActor in
+        let client = self.client
+        let volumeID = self.volumeID
+        let directoryID = self.currentDirectoryID
+        let onProgress: @Sendable (Float) -> Void = { [weak self] progress in
+            Task { @MainActor in
+                self?.transferProgress = progress
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                // Download data fork
-                let forkRef = try await client.openFork(
+                try await Self.downloadSingleFile(
+                    client: client,
                     volumeID: volumeID,
-                    directoryID: currentDirectoryID,
-                    path: item.name,
-                    resourceFork: false,
-                    accessMode: .readOnly
+                    directoryID: directoryID,
+                    item: item,
+                    to: localURL,
+                    onProgress: onProgress
                 )
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
 
-                var data = Data()
+    nonisolated private static func downloadSingleFile(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        item: AFPFileInfo,
+        to localURL: URL,
+        onProgress: (@Sendable (Float) -> Void)?
+    ) async throws {
+        guard item.dataForkLength >= 0, item.dataForkLength <= Int64(Int32.max) else {
+            throw BrowserTransferError.fileTooLarge(item.dataForkLength)
+        }
+        guard item.resourceForkLength >= 0, item.resourceForkLength <= Int64(Int32.max) else {
+            throw BrowserTransferError.fileTooLarge(item.resourceForkLength)
+        }
+
+        let totalSize = Int32(item.dataForkLength)
+        let resTotalSize = Int32(item.resourceForkLength)
+        let totalBothForks = Int64(totalSize) + Int64(resTotalSize)
+        let chunkSize: Int32 = 65536
+
+        // Stream data fork directly to a temporary file and atomically move into place
+        let tempURL = localURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(localURL.lastPathComponent).afttmp.\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+
+        let fileHandle = try FileHandle(forWritingTo: tempURL)
+        do {
+            let forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: item.name,
+                resourceFork: false,
+                accessMode: .readOnly
+            )
+            do {
                 var offset: Int32 = 0
-                let totalSize = Int32(item.dataForkLength)
-                let totalBothForks = Int32(item.dataForkLength + item.resourceForkLength)
-                let chunkSize: Int32 = 65536
-
                 while offset < totalSize {
+                    try Task.checkCancellation()
                     let toRead = min(chunkSize, totalSize - offset)
                     let chunk = try await client.read(
                         forkRefNum: forkRef,
                         offset: offset,
                         length: toRead
                     )
-                    data.append(chunk)
-                    offset += Int32(chunk.count)
-                    transferProgress = totalBothForks > 0 ? Float(offset) / Float(totalBothForks) : 1.0
                     if chunk.isEmpty { break }
-                }
-                try await client.closeFork(forkRef)
-                try data.write(to: localURL)
-
-                // Download resource fork if present
-                if item.resourceForkLength > 0 {
-                    let resForkRef = try await client.openFork(
-                        volumeID: volumeID,
-                        directoryID: currentDirectoryID,
-                        path: item.name,
-                        resourceFork: true,
-                        accessMode: .readOnly
-                    )
-
-                    var resData = Data()
-                    var resOffset: Int32 = 0
-                    let resTotalSize = Int32(item.resourceForkLength)
-
-                    while resOffset < resTotalSize {
-                        let toRead = min(chunkSize, resTotalSize - resOffset)
-                        let chunk = try await client.read(
-                            forkRefNum: resForkRef,
-                            offset: resOffset,
-                            length: toRead
-                        )
-                        resData.append(chunk)
-                        resOffset += Int32(chunk.count)
-                        transferProgress = totalBothForks > 0
-                            ? Float(totalSize + resOffset) / Float(totalBothForks)
-                            : 1.0
-                        if chunk.isEmpty { break }
-                    }
-                    try await client.closeFork(resForkRef)
-
-                    // Save resource fork as xattr
-                    if !resData.isEmpty {
-                        let path = localURL.path
-                        resData.withUnsafeBytes { ptr in
-                            _ = setxattr(path, "com.apple.ResourceFork", ptr.baseAddress, ptr.count, 0, 0)
-                        }
+                    try fileHandle.write(contentsOf: chunk)
+                    offset += Int32(chunk.count)
+                    if let onProgress {
+                        let frac = totalBothForks > 0 ? Float(offset) / Float(totalBothForks) : 1.0
+                        onProgress(frac)
                     }
                 }
-
-                // Save FinderInfo as xattr
-                if let finderInfo = item.finderInfo {
-                    let fiData = finderInfo.data
-                    if fiData.count == 32 {
-                        let path = localURL.path
-                        fiData.withUnsafeBytes { ptr in
-                            _ = setxattr(path, "com.apple.FinderInfo", ptr.baseAddress, ptr.count, 0, 0)
-                        }
-                    }
-                }
+                try? await client.closeFork(forkRef)
             } catch {
-                operationError = error.localizedDescription
+                try? await client.closeFork(forkRef)
+                throw error
             }
-            isTransferring = false
+            try fileHandle.close()
+        } catch {
+            try? fileHandle.close()
+            throw error
         }
+
+        // Download resource fork if present
+        if resTotalSize > 0 {
+            let resForkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: item.name,
+                resourceFork: true,
+                accessMode: .readOnly
+            )
+            var resData = Data()
+            resData.reserveCapacity(Int(resTotalSize))
+            do {
+                var resOffset: Int32 = 0
+                while resOffset < resTotalSize {
+                    try Task.checkCancellation()
+                    let toRead = min(chunkSize, resTotalSize - resOffset)
+                    let chunk = try await client.read(
+                        forkRefNum: resForkRef,
+                        offset: resOffset,
+                        length: toRead
+                    )
+                    if chunk.isEmpty { break }
+                    resData.append(chunk)
+                    resOffset += Int32(chunk.count)
+                    if let onProgress {
+                        let frac = totalBothForks > 0
+                            ? Float(Int64(totalSize) + Int64(resOffset)) / Float(totalBothForks)
+                            : 1.0
+                        onProgress(frac)
+                    }
+                }
+                try? await client.closeFork(resForkRef)
+            } catch {
+                try? await client.closeFork(resForkRef)
+                throw error
+            }
+
+            if !resData.isEmpty {
+                let path = tempURL.path
+                resData.withUnsafeBytes { ptr in
+                    _ = setxattr(path, "com.apple.ResourceFork", ptr.baseAddress, ptr.count, 0, 0)
+                }
+            }
+        }
+
+        // Save FinderInfo as xattr
+        if let finderInfo = item.finderInfo {
+            let fiData = finderInfo.data
+            if fiData.count == 32 {
+                let path = tempURL.path
+                fiData.withUnsafeBytes { ptr in
+                    _ = setxattr(path, "com.apple.FinderInfo", ptr.baseAddress, ptr.count, 0, 0)
+                }
+            }
+        }
+
+        if FileManager.default.fileExists(atPath: localURL.path) {
+            try FileManager.default.removeItem(at: localURL)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: localURL)
     }
 
     func uploadFile(from localURL: URL) {
+        guard !isTransferring else { return }
         let fileName = localURL.lastPathComponent
         isTransferring = true
+        operationError = ""
         transferFileName = fileName
         transferProgress = 0
 
-        Task { @MainActor in
+        let client = self.client
+        let volumeID = self.volumeID
+        let directoryID = self.currentDirectoryID
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let data = try Data(contentsOf: localURL)
-
-                try await client.createFile(
-                    volumeID: volumeID,
-                    directoryID: currentDirectoryID,
-                    name: fileName
-                )
-
-                // Upload data fork
-                let forkRef = try await client.openFork(
-                    volumeID: volumeID,
-                    directoryID: currentDirectoryID,
-                    path: fileName,
-                    resourceFork: false,
-                    accessMode: .write
-                )
+                let attrs = try FileManager.default.attributesOfItem(atPath: localURL.path)
+                let fileSize64 = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                guard fileSize64 >= 0, fileSize64 <= Int64(Int32.max) else {
+                    throw BrowserTransferError.fileTooLarge(fileSize64)
+                }
 
                 // Read resource fork xattr from local file (for total progress calculation)
                 let localPath = localURL.path
                 let resData: Data? = {
                     let size = getxattr(localPath, "com.apple.ResourceFork", nil, 0, 0, 0)
-                    guard size > 0 else { return nil }
+                    guard size > 0, size <= Int(Int32.max) else { return nil }
                     var buffer = Data(count: size)
                     let read = buffer.withUnsafeMutableBytes { ptr in
                         getxattr(localPath, "com.apple.ResourceFork", ptr.baseAddress, ptr.count, 0, 0)
                     }
                     guard read > 0 else { return nil }
-                    return buffer
+                    return read < size ? buffer.prefix(read) : buffer
                 }()
 
-                let totalSize = Int32(data.count)
-                let totalBothForks = Int32(data.count + (resData?.count ?? 0))
-                var offset: Int32 = 0
+                try await client.createFile(
+                    volumeID: volumeID,
+                    directoryID: directoryID,
+                    name: fileName
+                )
+
+                let totalSize = Int32(fileSize64)
+                let totalBothForks = Int64(totalSize) + Int64(resData?.count ?? 0)
                 let chunkSize = 65536
 
-                while offset < totalSize {
-                    let end = min(Int(offset) + chunkSize, data.count)
-                    let chunk = data.subdata(in: Int(offset)..<end)
-                    _ = try await client.write(
-                        forkRefNum: forkRef,
-                        offset: offset,
-                        data: chunk
-                    )
-                    offset += Int32(chunk.count)
-                    transferProgress = totalBothForks > 0 ? Float(offset) / Float(totalBothForks) : 1.0
-                }
+                // Stream data fork off-MainActor
+                let fileHandle = try FileHandle(forReadingFrom: localURL)
+                defer { try? fileHandle.close() }
 
-                try await client.flushFork(forkRef)
-                try await client.closeFork(forkRef)
+                let forkRef = try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: directoryID,
+                    path: fileName,
+                    resourceFork: false,
+                    accessMode: .write
+                )
+                do {
+                    var offset: Int32 = 0
+                    while offset < totalSize {
+                        try Task.checkCancellation()
+                        guard let chunk = try fileHandle.read(upToCount: chunkSize), !chunk.isEmpty else {
+                            break
+                        }
+                        _ = try await client.write(
+                            forkRefNum: forkRef,
+                            offset: offset,
+                            data: chunk
+                        )
+                        offset += Int32(chunk.count)
+                        let frac = totalBothForks > 0 ? Float(offset) / Float(totalBothForks) : 1.0
+                        await MainActor.run { [weak self] in
+                            self?.transferProgress = frac
+                        }
+                    }
+                    try await client.flushFork(forkRef)
+                    try? await client.closeFork(forkRef)
+                } catch {
+                    try? await client.closeFork(forkRef)
+                    throw error
+                }
 
                 // Upload resource fork if present in xattr
                 if let resData = resData, !resData.isEmpty {
                     let resForkRef = try await client.openFork(
                         volumeID: volumeID,
-                        directoryID: currentDirectoryID,
+                        directoryID: directoryID,
                         path: fileName,
                         resourceFork: true,
                         accessMode: .write
                     )
-
-                    var resOffset: Int32 = 0
-                    let resTotalSize = Int32(resData.count)
-
-                    while resOffset < resTotalSize {
-                        let end = min(Int(resOffset) + chunkSize, resData.count)
-                        let chunk = resData.subdata(in: Int(resOffset)..<end)
-                        _ = try await client.write(
-                            forkRefNum: resForkRef,
-                            offset: resOffset,
-                            data: chunk
-                        )
-                        resOffset += Int32(chunk.count)
-                        transferProgress = totalBothForks > 0
-                            ? Float(totalSize + resOffset) / Float(totalBothForks)
-                            : 1.0
+                    do {
+                        var resOffset: Int32 = 0
+                        let resTotalSize = Int32(resData.count)
+                        while resOffset < resTotalSize {
+                            try Task.checkCancellation()
+                            let end = min(Int(resOffset) + chunkSize, resData.count)
+                            let chunk = resData.subdata(in: Int(resOffset)..<end)
+                            _ = try await client.write(
+                                forkRefNum: resForkRef,
+                                offset: resOffset,
+                                data: chunk
+                            )
+                            resOffset += Int32(chunk.count)
+                            let frac = totalBothForks > 0
+                                ? Float(Int64(totalSize) + Int64(resOffset)) / Float(totalBothForks)
+                                : 1.0
+                            await MainActor.run { [weak self] in
+                                self?.transferProgress = frac
+                            }
+                        }
+                        try await client.flushFork(resForkRef)
+                        try? await client.closeFork(resForkRef)
+                    } catch {
+                        try? await client.closeFork(resForkRef)
+                        throw error
                     }
-
-                    try await client.flushFork(resForkRef)
-                    try await client.closeFork(resForkRef)
                 }
 
                 // Read FinderInfo xattr and set on remote file
@@ -519,49 +791,99 @@ final class BrowserSession: Identifiable {
                         let finderInfo = FinderInfo(data: fiBuffer)
                         try await client.setFileDirParams(
                             volumeID: volumeID,
-                            directoryID: currentDirectoryID,
+                            directoryID: directoryID,
                             path: fileName,
                             finderInfo: finderInfo
                         )
                     }
                 }
 
-                try await loadDirectory()
+                await MainActor.run { [weak self] in
+                    self?.refresh()
+                }
             } catch {
-                operationError = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                }
             }
-            isTransferring = false
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
         }
     }
 
     // MARK: - Recursive Directory Download
 
     func downloadDirectory(_ item: AFPFileInfo, to localURL: URL) {
-        guard item.isDirectory else { return }
+        guard item.isDirectory, !isTransferring else { return }
         isTransferring = true
+        operationError = ""
         transferFileName = item.name
         transferProgress = 0
 
-        Task { @MainActor in
-            do {
-                // Count total files first for progress
-                let totalFiles = try await countFiles(directoryID: item.nodeID)
-                var filesCompleted = 0
+        let client = self.client
+        let volumeID = self.volumeID
+        let onStatus: @Sendable (String, Float) -> Void = { [weak self] name, progress in
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferProgress = progress
+            }
+        }
 
-                try await downloadDirectoryRecursive(
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
+                let canonicalRoot = localURL.standardizedFileURL.resolvingSymlinksInPath().path
+
+                var countVisited: Set<UInt32> = [item.nodeID]
+                let totalFiles = try await Self.countFiles(
+                    client: client,
+                    volumeID: volumeID,
                     directoryID: item.nodeID,
+                    depth: 0,
+                    visited: &countVisited
+                )
+
+                var filesCompleted = 0
+                var dlVisited: Set<UInt32> = [item.nodeID]
+                try await Self.downloadDirectoryRecursive(
+                    client: client,
+                    volumeID: volumeID,
+                    directoryID: item.nodeID,
+                    canonicalRoot: canonicalRoot,
                     to: localURL,
+                    depth: 0,
+                    visited: &dlVisited,
                     totalFiles: totalFiles,
-                    filesCompleted: &filesCompleted
+                    filesCompleted: &filesCompleted,
+                    onStatus: onStatus
                 )
             } catch {
-                operationError = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                }
             }
-            isTransferring = false
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
         }
     }
 
-    private func countFiles(directoryID: UInt32) async throws -> Int {
+    nonisolated private static let maxRecursionDepth = 64
+
+    nonisolated private static func countFiles(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        depth: Int,
+        visited: inout Set<UInt32>
+    ) async throws -> Int {
+        guard depth < maxRecursionDepth else {
+            throw BrowserTransferError.maxDepthExceeded
+        }
+        try Task.checkCancellation()
         let contents = try await client.enumerate(
             volumeID: volumeID,
             directoryID: directoryID
@@ -569,7 +891,14 @@ final class BrowserSession: Identifiable {
         var count = 0
         for item in contents {
             if item.isDirectory {
-                count += try await countFiles(directoryID: item.nodeID)
+                guard visited.insert(item.nodeID).inserted else { continue }
+                count += try await countFiles(
+                    client: client,
+                    volumeID: volumeID,
+                    directoryID: item.nodeID,
+                    depth: depth + 1,
+                    visited: &visited
+                )
             } else {
                 count += 1
             }
@@ -577,13 +906,22 @@ final class BrowserSession: Identifiable {
         return count
     }
 
-    private func downloadDirectoryRecursive(
+    nonisolated private static func downloadDirectoryRecursive(
+        client: AFPClient,
+        volumeID: UInt16,
         directoryID: UInt32,
+        canonicalRoot: String,
         to localURL: URL,
+        depth: Int,
+        visited: inout Set<UInt32>,
         totalFiles: Int,
-        filesCompleted: inout Int
+        filesCompleted: inout Int,
+        onStatus: @Sendable (String, Float) -> Void
     ) async throws {
-        // Create local directory
+        guard depth < maxRecursionDepth else {
+            throw BrowserTransferError.maxDepthExceeded
+        }
+        try Task.checkCancellation()
         try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
 
         let contents = try await client.enumerate(
@@ -592,94 +930,39 @@ final class BrowserSession: Identifiable {
         )
 
         for item in contents {
-            let itemURL = localURL.appendingPathComponent(item.name)
+            try Task.checkCancellation()
+            let itemURL = try resolveSafeDownloadURL(
+                canonicalRootPath: canonicalRoot,
+                parentURL: localURL,
+                remoteName: item.name
+            )
 
             if item.isDirectory {
+                guard visited.insert(item.nodeID).inserted else { continue }
                 try await downloadDirectoryRecursive(
+                    client: client,
+                    volumeID: volumeID,
                     directoryID: item.nodeID,
+                    canonicalRoot: canonicalRoot,
                     to: itemURL,
+                    depth: depth + 1,
+                    visited: &visited,
                     totalFiles: totalFiles,
-                    filesCompleted: &filesCompleted
+                    filesCompleted: &filesCompleted,
+                    onStatus: onStatus
                 )
             } else {
-                transferFileName = item.name
-
-                // Download data fork
-                let forkRef = try await client.openFork(
+                onStatus(item.name, totalFiles > 0 ? Float(filesCompleted) / Float(totalFiles) : 0)
+                try await downloadSingleFile(
+                    client: client,
                     volumeID: volumeID,
                     directoryID: directoryID,
-                    path: item.name,
-                    resourceFork: false,
-                    accessMode: .readOnly
+                    item: item,
+                    to: itemURL,
+                    onProgress: nil
                 )
-
-                var data = Data()
-                var offset: Int32 = 0
-                let fileSize = Int32(item.dataForkLength)
-                let chunkSize: Int32 = 65536
-
-                while offset < fileSize {
-                    let toRead = min(chunkSize, fileSize - offset)
-                    let chunk = try await client.read(
-                        forkRefNum: forkRef,
-                        offset: offset,
-                        length: toRead
-                    )
-                    data.append(chunk)
-                    offset += Int32(chunk.count)
-                    if chunk.isEmpty { break }
-                }
-                try await client.closeFork(forkRef)
-                try data.write(to: itemURL)
-
-                // Download resource fork if present
-                if item.resourceForkLength > 0 {
-                    let resForkRef = try await client.openFork(
-                        volumeID: volumeID,
-                        directoryID: directoryID,
-                        path: item.name,
-                        resourceFork: true,
-                        accessMode: .readOnly
-                    )
-
-                    var resData = Data()
-                    var resOffset: Int32 = 0
-                    let resTotalSize = Int32(item.resourceForkLength)
-
-                    while resOffset < resTotalSize {
-                        let toRead = min(chunkSize, resTotalSize - resOffset)
-                        let chunk = try await client.read(
-                            forkRefNum: resForkRef,
-                            offset: resOffset,
-                            length: toRead
-                        )
-                        resData.append(chunk)
-                        resOffset += Int32(chunk.count)
-                        if chunk.isEmpty { break }
-                    }
-                    try await client.closeFork(resForkRef)
-
-                    if !resData.isEmpty {
-                        let path = itemURL.path
-                        resData.withUnsafeBytes { ptr in
-                            _ = setxattr(path, "com.apple.ResourceFork", ptr.baseAddress, ptr.count, 0, 0)
-                        }
-                    }
-                }
-
-                // Save FinderInfo as xattr
-                if let finderInfo = item.finderInfo {
-                    let fiData = finderInfo.data
-                    if fiData.count == 32 {
-                        let path = itemURL.path
-                        fiData.withUnsafeBytes { ptr in
-                            _ = setxattr(path, "com.apple.FinderInfo", ptr.baseAddress, ptr.count, 0, 0)
-                        }
-                    }
-                }
-
                 filesCompleted += 1
-                transferProgress = totalFiles > 0 ? Float(filesCompleted) / Float(totalFiles) : 1.0
+                onStatus(item.name, totalFiles > 0 ? Float(filesCompleted) / Float(totalFiles) : 1.0)
             }
         }
     }
@@ -698,14 +981,18 @@ final class BrowserSession: Identifiable {
                 resourceFork: false,
                 accessMode: .readOnly
             )
-
-            let toRead = min(Int32(length), Int32(item.dataForkLength))
-            let data = toRead > 0
-                ? try await client.read(forkRefNum: forkRef, offset: 0, length: toRead)
-                : Data()
-
-            try await client.closeFork(forkRef)
-            return data
+            do {
+                let capped = min(Int64(max(0, length)), max(0, item.dataForkLength))
+                let toRead = Int32(min(capped, Int64(Int32.max)))
+                let data = toRead > 0
+                    ? try await client.read(forkRefNum: forkRef, offset: 0, length: toRead)
+                    : Data()
+                try? await client.closeFork(forkRef)
+                return data
+            } catch {
+                try? await client.closeFork(forkRef)
+                throw error
+            }
         } catch {
             return nil
         }
@@ -718,7 +1005,6 @@ final class BrowserSession: Identifiable {
         guard let data = await readFileHead(item, length: 1024) else { return nil }
         guard !data.isEmpty else { return nil }
 
-        // Check magic number signatures
         if data.count >= 4 {
             let first4 = String(data: data.prefix(4), encoding: .ascii) ?? ""
 
@@ -728,33 +1014,24 @@ final class BrowserSession: Identifiable {
             if first4.hasPrefix("GIF8") {
                 return (type: "GIFf", creator: "ogle")
             }
-
-            // PNG: 0x89 0x50 0x4E 0x47
             if data[0] == 0x89, data[1] == 0x50, data[2] == 0x4E, data[3] == 0x47 {
                 return (type: "PNGf", creator: "ogle")
             }
-
             if first4.hasPrefix("SITD") || first4.hasPrefix("SIT!") {
                 return (type: "SITD", creator: "SIT!")
             }
         }
 
-        // JPEG: 0xFF 0xD8
         if data.count >= 2, data[0] == 0xFF, data[1] == 0xD8 {
             return (type: "JPEG", creator: "ogle")
         }
-
-        // BMP: "BM"
         if data.count >= 2, data[0] == 0x42, data[1] == 0x4D {
             return (type: "BMPf", creator: "ogle")
         }
-
-        // Check for text: "(This file" prefix or printable ASCII
         if let str = String(data: data.prefix(10), encoding: .ascii), str.hasPrefix("(This file") {
             return (type: "TEXT", creator: "ttxt")
         }
 
-        // Check if the content is mostly printable ASCII
         let printableCount = data.prefix(256).filter { byte in
             (byte >= 0x20 && byte <= 0x7E) || byte == 0x0A || byte == 0x0D || byte == 0x09
         }.count
@@ -769,6 +1046,7 @@ final class BrowserSession: Identifiable {
     // MARK: - Type/Creator Setting
 
     func setTypeCreator(_ item: AFPFileInfo, type: String, creator: String) {
+        let targetDirID = currentDirectoryID
         Task { @MainActor in
             do {
                 var fi = item.finderInfo ?? FinderInfo()
@@ -776,7 +1054,7 @@ final class BrowserSession: Identifiable {
                 fi.creator = Utilities.FourCharCode(creator)
                 try await client.setFileDirParams(
                     volumeID: volumeID,
-                    directoryID: currentDirectoryID,
+                    directoryID: targetDirID,
                     path: item.name,
                     finderInfo: fi
                 )

@@ -57,10 +57,19 @@ struct AFPDateConverterTests {
         let negativeSeconds: UInt32 = UInt32(bitPattern: Int32(-31536000))  // ~-1 year
         let date = AFPDateConverter.fromAFPTimestamp(negativeSeconds)
 
-        // Should be around 1999
-        let calendar = Calendar(identifier: .gregorian)
+        // Should be 1999 in UTC (AFP epoch is 2000-01-01 00:00:00 UTC)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let year = calendar.component(.year, from: date)
         #expect(year == 1999)
+    }
+
+    @Test("Clamp extreme dates instead of trapping Int32 overflow")
+    func clampExtremeDates() {
+        let distantFuture = Date.distantFuture
+        let distantPast = Date.distantPast
+        #expect(Int32(bitPattern: AFPDateConverter.toAFPTimestamp(distantFuture)) == Int32.max)
+        #expect(Int32(bitPattern: AFPDateConverter.toAFPTimestamp(distantPast)) == Int32.min)
     }
 
     // MARK: - To Timestamp Tests

@@ -13,9 +13,10 @@ struct TextViewerDialog: Screen {
 
     @UIBuilder var body: Void {
         if session.showTextViewer {
+            let title = session.textViewerFileName.isEmpty ? "Text" : session.textViewerFileName
             SetNextWindowSize(ImVec2(450, 350))
                 .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-            Window("\(session.selectedItem?.name ?? "Text")###textviewer_\(session.id)",
+            Window("\(title)###textviewer_\(session.id)",
                    open: session.$showTextViewer,
                    flags: ImGuiWindowFlags(ImGuiWindowFlags_NoCollapse.rawValue)) {
                 Child("##textcontent", size: ImVec2(-1, -1),

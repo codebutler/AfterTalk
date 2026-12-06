@@ -44,7 +44,11 @@ struct AfterTalkScene: Scene {
                     FileBrowserScreen(session: session, appState: state).render()
                 }
             }
-            state.browserSessions.removeAll { !$0.isOpen }
+            let closedSessions = state.browserSessions.filter { !$0.isOpen }
+            if !closedSessions.isEmpty {
+                state.browserSessions.removeAll { !$0.isOpen }
+                state.handleClosedSessions(closedSessions)
+            }
 
             // Render Get Info windows (independent of browser sessions)
             for entry in state.getInfoWindows {
@@ -126,6 +130,7 @@ MainActor.assumeIsolated {
                       let item = session.selectedItem else { return }
                 Task { @MainActor in
                     if let data = await session.readFileHead(item) {
+                        session.textViewerFileName = item.name
                         session.textViewerContent = (String(data: data, encoding: .utf8)
                             ?? String(data: data, encoding: .macOSRoman)
                             ?? "(binary data, \(data.count) bytes)")
@@ -138,21 +143,18 @@ MainActor.assumeIsolated {
             NativeMenuItem("View Resources", isEnabled: hasFileSelection) {
                 guard let session = appState.focusedSession,
                       let item = session.selectedItem else { return }
+                let targetDirID = session.currentDirectoryID
                 Task { @MainActor in
-                    let forkRef = try? await session.client.openFork(
+                    guard let forkRef = try? await session.client.openFork(
                         volumeID: session.volumeID,
-                        directoryID: session.currentDirectoryID,
+                        directoryID: targetDirID,
                         path: item.name,
                         resourceFork: true,
                         accessMode: .readOnly
-                    )
-                    if let forkRef = forkRef {
-                        let data = (try? await session.client.read(forkRefNum: forkRef, offset: 0, length: 4096)) ?? Data()
-                        try? await session.client.closeFork(forkRef)
-                        session.resourceViewerData = data
-                        session.resourceViewerFileName = item.name
-                        session.showResourceViewer = true
-                    }
+                    ) else { return }
+                    let data = (try? await session.client.read(forkRefNum: forkRef, offset: 0, length: 4096)) ?? Data()
+                    try? await session.client.closeFork(forkRef)
+                    session.setResourceViewer(data: data, fileName: item.name)
                 }
             }
             NativeMenuSeparator()

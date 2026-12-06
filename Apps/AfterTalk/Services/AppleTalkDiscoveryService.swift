@@ -45,6 +45,7 @@ class AppleTalkDiscoveryService: ObservableObject {
     // MARK: - Private State
 
     private var discoveryTask: Task<Void, Never>?
+    private var statusQueryTasks: [String: Task<Void, Never>] = [:]
     private var io: AppleTalkDatagramIO?
 
     /// Servers currently being queried for GetStatus
@@ -114,6 +115,12 @@ class AppleTalkDiscoveryService: ObservableObject {
         logger.info("Stopping discovery")
         discoveryTask?.cancel()
         discoveryTask = nil
+
+        for (_, task) in statusQueryTasks {
+            task.cancel()
+        }
+        statusQueryTasks.removeAll()
+        pendingStatusQueries.removeAll()
 
         await io?.close()
         io = nil
@@ -205,7 +212,7 @@ class AppleTalkDiscoveryService: ObservableObject {
                             // Query GetStatus for new servers to get TCP addresses
                             if isNewServer && !pendingStatusQueries.contains(key) {
                                 pendingStatusQueries.insert(key)
-                                Task {
+                                let statusTask = Task {
                                     let tcpAddresses = await self.fetchTCPAddresses(
                                         serverAddress: AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket),
                                         localNode: localAddress.node,
@@ -213,15 +220,20 @@ class AppleTalkDiscoveryService: ObservableObject {
                                     )
                                     await MainActor.run {
                                         self.pendingStatusQueries.remove(key)
+                                        self.statusQueryTasks.removeValue(forKey: key)
                                         if var existing = servers[key] {
                                             existing.tcpAddresses = tcpAddresses
                                             servers[key] = existing
                                         }
                                     }
                                 }
+                                statusQueryTasks[key] = statusTask
                             }
                         }
                     }
+                } else {
+                    // Pace polling when no packet is queued to prevent 100% CPU busy-spin
+                    try await Task.sleep(nanoseconds: 10_000_000)
                 }
 
                 // Update published state every 0.5 seconds
@@ -270,26 +282,25 @@ class AppleTalkDiscoveryService: ObservableObject {
         localNode: UInt8,
         interface: String
     ) async -> [String] {
+        let statusIO = LocalAppleTalkService()
+        var dispatcher: AppleTalkPacketDispatcher?
         do {
-            // Create a separate I/O channel for GetStatus
-            let statusIO = LocalAppleTalkService()
             try await statusIO.open(interface: interface, promiscuous: true)
-            defer { Task { await statusIO.close() } }
-
             try await statusIO.setLocalAddress(network: serverAddress.network, node: localNode)
 
-            // Create dispatcher and ASP client
-            let sourceSocket: UInt8 = 0x21  // Different socket than NBP
-            let dispatcher = AppleTalkPacketDispatcher(io: statusIO, sourceSocket: sourceSocket)
-            await dispatcher.setLocalNode(localNode)
-            await dispatcher.setServerNode(serverAddress.node)
-            await dispatcher.start()
-            defer { Task { await dispatcher.stop() } }
+            let sourceSocket: UInt8 = 0x21
+            let packetDispatcher = AppleTalkPacketDispatcher(io: statusIO, sourceSocket: sourceSocket)
+            dispatcher = packetDispatcher
+            await packetDispatcher.setLocalNode(localNode)
+            await packetDispatcher.setServerNode(serverAddress.node)
+            await packetDispatcher.start()
 
-            let aspClient = ASPClient(dispatcher: dispatcher, serverSLS: serverAddress, sourceSocket: sourceSocket)
+            let aspClient = ASPClient(dispatcher: packetDispatcher, serverSLS: serverAddress, sourceSocket: sourceSocket)
             let statusData = try await aspClient.getStatus()
 
-            // Parse server info to extract TCP addresses
+            await packetDispatcher.stop()
+            await statusIO.close()
+
             let info = try AFPServerInfo(data: statusData)
             return info.networkAddresses.compactMap { addr -> String? in
                 switch addr {
@@ -305,6 +316,10 @@ class AppleTalkDiscoveryService: ObservableObject {
                 }
             }
         } catch {
+            if let d = dispatcher {
+                await d.stop()
+            }
+            await statusIO.close()
             logger.debug("GetStatus failed for \(serverAddress.network).\(serverAddress.node).\(serverAddress.socket): \(error.localizedDescription)")
             return []
         }

@@ -177,7 +177,7 @@ import Foundation
             message: "test"
         )
 
-        #expect(message is NSObject)
+        #expect(message.isKind(of: NSObject.self))
     }
 
     // MARK: - Edge Cases

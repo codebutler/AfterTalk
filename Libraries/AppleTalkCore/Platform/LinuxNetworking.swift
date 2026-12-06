@@ -36,6 +36,15 @@ public enum LinuxPlatformServices: PlatformServices {
     /// Get the MAC address for the specified network interface.
     /// Reads from /sys/class/net/<interface>/address.
     public static func macAddress(for interface: String) throws -> [UInt8] {
+        // Prevent path traversal via crafted interface names
+        guard !interface.isEmpty,
+              interface != ".",
+              interface != "..",
+              !interface.contains("/"),
+              !interface.contains("\0"),
+              !interface.contains("..") else {
+            throw PlatformNetworkingError.interfaceNotFound(interface)
+        }
         let path = "/sys/class/net/\(interface)/address"
         guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
             throw PlatformNetworkingError.interfaceNotFound(interface)
@@ -56,17 +65,21 @@ public enum LinuxPlatformServices: PlatformServices {
     }
 
     /// Get the interface used by the system's default route.
-    /// Reads from /proc/net/route - default route has destination "00000000".
+    /// Reads from /proc/net/route - default route has destination "00000000", mask "00000000", and RTF_UP flag.
     public static func defaultRouteInterface() -> String? {
         guard let contents = try? String(contentsOfFile: "/proc/net/route", encoding: .utf8) else {
             return nil
         }
 
-        // Format: Iface Destination Gateway Flags ...
-        // Default route has Destination = 00000000
+        // Format: Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
+        // Default route has Destination = 00000000, Mask = 00000000, Flags & RTF_UP (0x1) != 0
         for line in contents.split(separator: "\n").dropFirst() {  // skip header
-            let fields = line.split(separator: "\t")
-            if fields.count >= 2 && fields[1] == "00000000" {
+            let fields = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
+            if fields.count >= 8,
+               fields[1] == "00000000",
+               fields[7] == "00000000",
+               let flags = UInt32(fields[3], radix: 16),
+               (flags & 0x0001) != 0 {
                 return String(fields[0])
             }
         }

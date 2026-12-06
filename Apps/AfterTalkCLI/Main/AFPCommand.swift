@@ -23,9 +23,17 @@ struct GlobalOptions: ParsableArguments {
             help: "Separate receive interface for standalone mode (e.g., pktap)")
     var receiveInterface: String?
 
-    /// The service factory for this session (created once, used everywhere)
-    var serviceFactory: ServiceFactory {
-        createServiceFactory(mode: mode, receiveInterface: receiveInterface)
+    /// Create the service factory for this session (throws on unsupported platform modes)
+    func makeServiceFactory() throws -> ServiceFactory {
+        try createServiceFactory(mode: mode, receiveInterface: receiveInterface)
+    }
+
+    func validate() throws {
+        #if !os(macOS)
+        if mode == .xpc {
+            throw ValidationError("--mode xpc is only supported on macOS; use --mode standalone on Linux.")
+        }
+        #endif
     }
 
     func configureLogging() {

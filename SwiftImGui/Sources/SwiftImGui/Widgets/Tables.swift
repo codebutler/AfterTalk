@@ -197,3 +197,24 @@ public struct TableSetBgColor: UIComponent {
         return copy
     }
 }
+
+/// Checks `ImGui::TableGetSortSpecs` and invokes the handler when sort specs are dirty.
+public struct OnTableSortSpecs: UIComponent {
+    private let handler: (UInt32, Bool) -> Void
+
+    public init(_ handler: @escaping (UInt32, Bool) -> Void) {
+        self.handler = handler
+    }
+
+    public func render() {
+        guard let sortSpecs = ImGui.TableGetSortSpecs() else { return }
+        if sortSpecs.pointee.SpecsDirty {
+            if sortSpecs.pointee.SpecsCount > 0, let specs = sortSpecs.pointee.Specs {
+                let spec = specs.pointee
+                let ascending = spec.SortDirection == ImGuiSortDirection_Ascending
+                handler(spec.ColumnUserID, ascending)
+            }
+            sortSpecs.pointee.SpecsDirty = false
+        }
+    }
+}

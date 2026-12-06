@@ -79,12 +79,13 @@ public struct InputFloat2: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.InputFloat2(label, ptr, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.InputFloat2(label, buf.baseAddress, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1])
             onChange?()
         }
     }
@@ -120,12 +121,13 @@ public struct InputFloat3: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.InputFloat3(label, ptr, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.InputFloat3(label, buf.baseAddress, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -161,12 +163,13 @@ public struct InputFloat4: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.InputFloat4(label, ptr, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.InputFloat4(label, buf.baseAddress, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }
@@ -239,12 +242,13 @@ public struct InputInt2: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.InputInt2(label, ptr, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.InputInt2(label, buf.baseAddress, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1])
             onChange?()
         }
     }
@@ -274,12 +278,13 @@ public struct InputInt3: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.InputInt3(label, ptr, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.InputInt3(label, buf.baseAddress, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -309,12 +314,13 @@ public struct InputInt4: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.InputInt4(label, ptr, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.InputInt4(label, buf.baseAddress, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }

@@ -1,4 +1,48 @@
 import CImGui
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Allocates a temporary C buffer of at least 1 byte, copies `string` truncated on a
+/// valid UTF-8 boundary, invokes `body`, and securely zeroes the buffer before freeing.
+private func withUTF8InputBuffer<R>(
+    _ string: String,
+    bufferSize: Int,
+    _ body: (UnsafeMutablePointer<CChar>, Int) -> R
+) -> R {
+    let safeSize = max(1, bufferSize)
+    let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: safeSize)
+    defer {
+        CImGui_SecureZero(buffer, safeSize)
+        buffer.deallocate()
+    }
+
+    buffer.initialize(repeating: 0, count: safeSize)
+    let maxBytes = safeSize - 1
+    if maxBytes > 0 {
+        let utf8 = string.utf8
+        var copyCount = min(utf8.count, maxBytes)
+        // Walk back from any UTF-8 continuation byte (0b10xxxxxx) to avoid splitting a character
+        if copyCount < utf8.count {
+            let bytes = Array(utf8.prefix(copyCount + 1))
+            while copyCount > 0 && (bytes[copyCount] & 0xC0) == 0x80 {
+                copyCount -= 1
+            }
+        }
+        if copyCount > 0 {
+            let prefixBytes = Array(utf8.prefix(copyCount))
+            prefixBytes.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                memcpy(buffer, base, copyCount)
+            }
+        }
+        buffer[copyCount] = 0
+    }
+
+    return body(buffer, safeSize)
+}
 
 // MARK: - InputText
 
@@ -123,29 +167,21 @@ public struct InputText: UIComponent {
 
     public func render() {
         let currentValue = text.value
-        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
-        defer { buffer.deallocate() }
-
-        // Zero the buffer and copy the current string in.
-        buffer.initialize(repeating: 0, count: bufferSize)
-        currentValue.withCString { src in
-            let len = min(strlen(src), bufferSize - 1)
-            buffer.update(from: src, count: len)
-        }
-
-        let changed: Bool
-        if let callback = callback {
-            let context = InputTextCallbackContext(callback)
-            let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
-            changed = withExtendedLifetime(context) {
-                ImGui.InputText(label, buffer, bufferSize, flags, inputTextTrampoline, userDataPtr)
+        let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
+            let changed: Bool
+            if let callback = callback {
+                let context = InputTextCallbackContext(callback)
+                let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
+                changed = withExtendedLifetime(context) {
+                    ImGui.InputText(label, buffer, safeSize, flags, inputTextTrampoline, userDataPtr)
+                }
+            } else {
+                changed = ImGui.InputText(label, buffer, safeSize, flags, nil, nil)
             }
-        } else {
-            changed = ImGui.InputText(label, buffer, bufferSize, flags, nil, nil)
+            return (changed, changed ? String(cString: buffer) : nil)
         }
 
-        if changed {
-            let newValue = String(cString: buffer)
+        if result.0, let newValue = result.1 {
             text.value = newValue
             onChange?(newValue)
         }
@@ -206,28 +242,21 @@ public struct InputTextMultiline: UIComponent {
 
     public func render() {
         let currentValue = text.value
-        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
-        defer { buffer.deallocate() }
-
-        buffer.initialize(repeating: 0, count: bufferSize)
-        currentValue.withCString { src in
-            let len = min(strlen(src), bufferSize - 1)
-            buffer.update(from: src, count: len)
-        }
-
-        let changed: Bool
-        if let callback = callback {
-            let context = InputTextCallbackContext(callback)
-            let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
-            changed = withExtendedLifetime(context) {
-                ImGui.InputTextMultiline(label, buffer, bufferSize, size, flags, inputTextTrampoline, userDataPtr)
+        let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
+            let changed: Bool
+            if let callback = callback {
+                let context = InputTextCallbackContext(callback)
+                let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
+                changed = withExtendedLifetime(context) {
+                    ImGui.InputTextMultiline(label, buffer, safeSize, size, flags, inputTextTrampoline, userDataPtr)
+                }
+            } else {
+                changed = ImGui.InputTextMultiline(label, buffer, safeSize, size, flags, nil, nil)
             }
-        } else {
-            changed = ImGui.InputTextMultiline(label, buffer, bufferSize, size, flags, nil, nil)
+            return (changed, changed ? String(cString: buffer) : nil)
         }
 
-        if changed {
-            let newValue = String(cString: buffer)
+        if result.0, let newValue = result.1 {
             text.value = newValue
             onChange?(newValue)
         }
@@ -283,28 +312,21 @@ public struct InputTextWithHint: UIComponent {
 
     public func render() {
         let currentValue = text.value
-        let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: bufferSize)
-        defer { buffer.deallocate() }
-
-        buffer.initialize(repeating: 0, count: bufferSize)
-        currentValue.withCString { src in
-            let len = min(strlen(src), bufferSize - 1)
-            buffer.update(from: src, count: len)
-        }
-
-        let changed: Bool
-        if let callback = callback {
-            let context = InputTextCallbackContext(callback)
-            let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
-            changed = withExtendedLifetime(context) {
-                ImGui.InputTextWithHint(label, hint, buffer, bufferSize, flags, inputTextTrampoline, userDataPtr)
+        let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
+            let changed: Bool
+            if let callback = callback {
+                let context = InputTextCallbackContext(callback)
+                let userDataPtr = Unmanaged.passUnretained(context).toOpaque()
+                changed = withExtendedLifetime(context) {
+                    ImGui.InputTextWithHint(label, hint, buffer, safeSize, flags, inputTextTrampoline, userDataPtr)
+                }
+            } else {
+                changed = ImGui.InputTextWithHint(label, hint, buffer, safeSize, flags, nil, nil)
             }
-        } else {
-            changed = ImGui.InputTextWithHint(label, hint, buffer, bufferSize, flags, nil, nil)
+            return (changed, changed ? String(cString: buffer) : nil)
         }
 
-        if changed {
-            let newValue = String(cString: buffer)
+        if result.0, let newValue = result.1 {
             text.value = newValue
             onChange?(newValue)
         }

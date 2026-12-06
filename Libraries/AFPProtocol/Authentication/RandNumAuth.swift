@@ -48,7 +48,12 @@ enum RandNumAuth {
 
         // Use PasswordKeyPreparer for key preparation (no duplication)
         // For 2-Way Randnum, shift each byte left per AFP 2.1 spec
-        let keyData = PasswordKeyPreparer.prepareKey(password, shiftLeft: shiftKey)
+        var keyData = PasswordKeyPreparer.prepareKey(password, shiftLeft: shiftKey)
+        defer {
+            _ = keyData.withUnsafeMutableBytes { buf in
+                buf.initializeMemory(as: UInt8.self, repeating: 0)
+            }
+        }
 
         // Use DESEncryptor for encryption (no duplication)
         do {
@@ -65,24 +70,25 @@ enum RandNumAuth {
 
     /// Session state for 2-Way Randnum Exchange
     /// Holds the client's random challenge that the server must also encrypt
-    class TwoWaySession {
+    final class TwoWaySession: Sendable {
         let clientChallenge: Data
 
         init() {
-            // Generate 8 random bytes for client challenge
+            // Generate 8 cryptographically secure random bytes for client challenge
             var bytes = [UInt8](repeating: 0, count: 8)
+            var filled = false
             #if canImport(Security)
-            _ = SecRandomCopyBytes(kSecRandomDefault, 8, &bytes)
-            #else
-            // Linux fallback: read from /dev/urandom
-            if let urandom = FileHandle(forReadingAtPath: "/dev/urandom") {
-                let data = urandom.readData(ofLength: 8)
-                if data.count == 8 {
-                    bytes = Array(data)
-                }
-                urandom.closeFile()
+            if SecRandomCopyBytes(kSecRandomDefault, 8, &bytes) == errSecSuccess {
+                filled = true
             }
             #endif
+            if !filled {
+                // SystemRandomNumberGenerator uses arc4random_buf on Darwin / getrandom(2) on Linux
+                var rng = SystemRandomNumberGenerator()
+                for i in 0..<8 {
+                    bytes[i] = UInt8.random(in: 0...255, using: &rng)
+                }
+            }
             self.clientChallenge = Data(bytes)
         }
     }
@@ -125,6 +131,11 @@ enum RandNumAuth {
             shiftKey: true
         )
 
-        return serverResponse == expected
+        // Constant-time comparison
+        var diff: UInt8 = 0
+        for i in 0..<8 {
+            diff |= serverResponse[serverResponse.startIndex + i] ^ expected[expected.startIndex + i]
+        }
+        return diff == 0
     }
 }

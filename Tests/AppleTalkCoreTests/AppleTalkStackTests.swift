@@ -473,20 +473,18 @@ import Testing
     }
 
     @Test func etherTalkFramerParseInvalidSNAP() {
-        // Frame with wrong DSAP/SSAP/control
+        // Frame with wrong DSAP/SSAP/control must be rejected (no brute-force scanning)
         var frame = Data()
         frame.append(contentsOf: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])  // Destination
         frame.append(contentsOf: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05])  // Source
-        frame.append(contentsOf: [0x00, 0x08])  // Length
-        frame.append(contentsOf: [0xBB, 0xBB, 0x00])  // Wrong DSAP/SSAP
+        frame.append(contentsOf: [0x00, 0x0A])  // Length (8 SNAP + 2 payload)
+        frame.append(contentsOf: [0xBB, 0xBB, 0x00])  // Wrong DSAP/SSAP/Control
         frame.append(contentsOf: [0x08, 0x00, 0x07])  // OUI
         frame.append(contentsOf: [0x80, 0x9B])  // PID
         frame.append(contentsOf: [0xDE, 0xAD])  // Payload
 
         let parsed = EtherTalkFramer.parse(frame)
-        // Invalid SNAP is still parsed but marked as non-AppleTalk
-        #expect(parsed != nil)
-        #expect(parsed?.isAppleTalk == true)  // Parser still accepts as AppleTalk despite wrong DSAP/SSAP
+        #expect(parsed == nil)
     }
 
     @Test func etherTalkFramerParseUnknownProtocol() {
@@ -494,7 +492,7 @@ import Testing
         var frame = Data()
         frame.append(contentsOf: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
         frame.append(contentsOf: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
-        frame.append(contentsOf: [0x00, 0x08])  // Length
+        frame.append(contentsOf: [0x00, 0x0A])  // Length
         frame.append(contentsOf: [0xAA, 0xAA, 0x03])  // SNAP header
         frame.append(contentsOf: [0x00, 0x00, 0x00])  // Unknown OUI
         frame.append(contentsOf: [0x12, 0x34])  // Unknown PID
@@ -504,14 +502,13 @@ import Testing
         #expect(parsed == nil)
     }
 
-    @Test func etherTalkFramerFindSNAPPayloadInLargerFrame() {
-        // Frame with extra data before SNAP header (simulating encapsulation)
+    @Test func etherTalkFramerParseVLANTaggedSNAP() {
+        // Valid 802.1Q VLAN-tagged (0x8100) 802.3+SNAP AppleTalk frame
         var frame = Data()
         frame.append(contentsOf: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])  // Destination
         frame.append(contentsOf: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05])  // Source
-        frame.append(contentsOf: [0x00, 0x20])  // Length (enough for SNAP + extra)
-        frame.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Padding before SNAP
-        // Now the SNAP header
+        frame.append(contentsOf: [0x81, 0x00, 0x00, 0x0A])  // 802.1Q VLAN 10
+        frame.append(contentsOf: [0x00, 0x0C])  // 802.3 length = 8 SNAP + 4 payload
         frame.append(EtherTalkConstants.dsap)
         frame.append(EtherTalkConstants.ssap)
         frame.append(EtherTalkConstants.control)
@@ -524,40 +521,33 @@ import Testing
 
         #expect(parsed != nil)
         #expect(parsed?.isAppleTalk == true)
+        #expect(parsed?.payload == Data([0xDE, 0xAD, 0xBE, 0xEF]))
     }
 
-    @Test func etherTalkFramerFindSequenceAppleTalk() {
-        // Frame where only the OUI+PID sequence can be found
+    @Test func etherTalkFramerRejectsArbitraryPayloadOUI() {
+        // Non-AppleTalk frame whose payload happens to contain OUI+PID bytes must NOT be misparsed
         var frame = Data()
-        frame.append(contentsOf: [UInt8](repeating: 0, count: 14))  // Ethernet header placeholder
-        frame.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Some junk
-        // AppleTalk OUI + PID without proper SNAP header
+        frame.append(contentsOf: [UInt8](repeating: 0, count: 14))
+        frame.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
         frame.append(contentsOf: EtherTalkConstants.appleTalkOUI)
         frame.append(UInt8((EtherTalkConstants.appleTalkPID >> 8) & 0xFF))
         frame.append(UInt8(EtherTalkConstants.appleTalkPID & 0xFF))
         frame.append(contentsOf: [0xDE, 0xAD, 0xBE, 0xEF])
 
-        let parsed = EtherTalkFramer.parse(frame)
-
-        #expect(parsed != nil)
-        #expect(parsed?.isAppleTalk == true)
+        #expect(EtherTalkFramer.parse(frame) == nil)
     }
 
-    @Test func etherTalkFramerFindSequenceAARP() {
-        // Frame where only the AARP OUI+PID sequence can be found
+    @Test func etherTalkFramerRejectsArbitraryPayloadAARPOUI() {
+        // Non-AARP frame whose payload happens to contain AARP OUI+PID bytes must NOT be misparsed
         var frame = Data()
         frame.append(contentsOf: [UInt8](repeating: 0, count: 14))
         frame.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
-        // AARP OUI + PID
         frame.append(contentsOf: EtherTalkConstants.aarpOUI)
         frame.append(UInt8((EtherTalkConstants.aarpPID >> 8) & 0xFF))
         frame.append(UInt8(EtherTalkConstants.aarpPID & 0xFF))
         frame.append(contentsOf: [0x01, 0x02, 0x03, 0x04])
 
-        let parsed = EtherTalkFramer.parse(frame)
-
-        #expect(parsed != nil)
-        #expect(parsed?.isAppleTalk == false)
+        #expect(EtherTalkFramer.parse(frame) == nil)
     }
 
     @Test func etherTalkFramerEmptyPayload() {
@@ -981,12 +971,20 @@ import Testing
 
     @Test func aarpHelperParseExactly28Bytes() {
         var data = Data(count: 28)
-        data[6] = 0x00
-        data[7] = 0x01  // Function = 1
+        data[0] = 0x00; data[1] = 0x01  // hwType = Ethernet (1)
+        data[2] = 0x80; data[3] = 0x9B  // protoType = AppleTalk (0x809B)
+        data[4] = 0x06                  // hwLen = 6
+        data[5] = 0x04                  // protoLen = 4
+        data[6] = 0x00; data[7] = 0x01  // Function = 1 (Request)
 
         let parsed = AARPHelper.parse(data)
         #expect(parsed != nil)
         #expect(parsed?.function == 1)
+
+        // Invalid hwType / protoType / function must be rejected
+        var invalid = Data(count: 28)
+        invalid[7] = 0x01
+        #expect(AARPHelper.parse(invalid) == nil)
     }
 
     @Test func aarpHelperRoundTrip() {
@@ -1182,33 +1180,25 @@ import Testing
 
     @Test func etherTalkFramerFindSequenceAppleTalkAtEndOfFrame() {
         // Test the findSequence fallback path where AppleTalk OUI+PID is at very end
+        // Non-SNAP frame containing OUI+PID bytes at end must be rejected
         var frame = Data()
         frame.append(contentsOf: [UInt8](repeating: 0, count: 20))
-        // Add AppleTalk OUI + PID at end with no payload space
         frame.append(contentsOf: EtherTalkConstants.appleTalkOUI)
         frame.append(UInt8((EtherTalkConstants.appleTalkPID >> 8) & 0xFF))
         frame.append(UInt8(EtherTalkConstants.appleTalkPID & 0xFF))
-        // payloadStart = index + 5, and if that equals frame.count, payload is empty
 
-        let parsed = EtherTalkFramer.parse(frame)
-        // Should succeed with empty payload
-        #expect(parsed != nil)
-        #expect(parsed?.isAppleTalk == true)
-        #expect(parsed?.payload.isEmpty == true)
+        #expect(EtherTalkFramer.parse(frame) == nil)
     }
 
     @Test func etherTalkFramerFindSequenceAARPAtEndOfFrame() {
-        // Same for AARP
+        // Non-SNAP frame containing AARP OUI+PID bytes at end must be rejected
         var frame = Data()
         frame.append(contentsOf: [UInt8](repeating: 0, count: 20))
         frame.append(contentsOf: EtherTalkConstants.aarpOUI)
         frame.append(UInt8((EtherTalkConstants.aarpPID >> 8) & 0xFF))
         frame.append(UInt8(EtherTalkConstants.aarpPID & 0xFF))
 
-        let parsed = EtherTalkFramer.parse(frame)
-        #expect(parsed != nil)
-        #expect(parsed?.isAppleTalk == false)
-        #expect(parsed?.payload.isEmpty == true)
+        #expect(EtherTalkFramer.parse(frame) == nil)
     }
 
     @Test func ddpHelperParseWithLapType1ExplicitShort() {
@@ -1489,21 +1479,23 @@ import Testing
             source: src,
             protocolType: 0x02,
             payload: payload,
-            hopCount: 63
+            hopCount: 15
         )
 
+        // Inside AppleTalk Ch. 4: hop count is 4 bits (0..15) and top 2 bits must be 0
         let lengthWord = UInt16(ddp[0]) << 8 | UInt16(ddp[1])
-        let hopCount = (lengthWord >> 10) & 0x3F
-        #expect(hopCount == 63)
+        #expect((lengthWord & 0xC000) == 0)
+        let hopCount = (lengthWord >> 10) & 0x0F
+        #expect(hopCount == 15)
     }
 
     @Test func ddpHelperBuildLongHeaderHopCountMasked() {
-        // Test that hop count is properly masked (only 6 bits used)
+        // Test that hop count is masked to 4 bits (0x0F) and top 2 bits remain zero
         let dest = AppleTalkAddress(network: 100, node: 50, socket: 25)
         let src = AppleTalkAddress(network: 200, node: 60, socket: 30)
         let payload = Data()
 
-        // Pass 0xFF (255), should be masked to 0x3F (63)
+        // Pass 0xFF (255), should be masked to 0x0F (15)
         let ddp = DDPHelper.buildLongHeader(
             destination: dest,
             source: src,
@@ -1513,8 +1505,9 @@ import Testing
         )
 
         let lengthWord = UInt16(ddp[0]) << 8 | UInt16(ddp[1])
-        let hopCount = (lengthWord >> 10) & 0x3F
-        #expect(hopCount == 63)  // 0xFF & 0x3F = 63
+        #expect((lengthWord & 0xC000) == 0)
+        let hopCount = (lengthWord >> 10) & 0x0F
+        #expect(hopCount == 15)  // 0xFF & 0x0F = 15
     }
 
     @Test func ddpHelperBuildShortHeaderEmptyPayload() {
@@ -1571,15 +1564,15 @@ import Testing
     @Test func aarpCacheLookupAfterOverwrite() {
         let cache = AARPCache()
         let address1 = AppleTalkAddress(network: 100, node: 50, socket: 25)
-        let address2 = AppleTalkAddress(network: 100, node: 50, socket: 26)  // Different socket
+        let address2 = AppleTalkAddress(network: 100, node: 50, socket: 26)  // Same node, different socket
         let mac1 = MacAddress(bytes: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
         let mac2 = MacAddress(bytes: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF])
 
         cache.update(address1, mac: mac1)
         cache.update(address2, mac: mac2)
 
-        // Both should exist independently
-        #expect(cache.mac(for: address1) == mac1)
+        // AARP maps (network, node) -> MAC independent of socket, so mac2 overwrites mac1
+        #expect(cache.mac(for: address1) == mac2)
         #expect(cache.mac(for: address2) == mac2)
     }
 

@@ -1,13 +1,18 @@
-# Dockerfile for testing Linux build of AfterTalk
+# Dockerfile for building and testing AfterTalk on Linux
 # Usage: docker build -t aftertalk-linux-test .
 
-FROM swift:6.0
+FROM swift:6.2
 
 WORKDIR /app
 
-# Copy source files
-COPY . .
+# Copy package manifests first to leverage Docker layer caching
+COPY Package.swift Package.resolved ./
+RUN swift package resolve
 
-# Build the project
-# The exit 0 ensures we can see all errors even if build fails
-RUN swift build 2>&1; exit 0
+# Copy source and test files
+COPY Libraries/ ./Libraries/
+COPY Apps/AfterTalkCLI/ ./Apps/AfterTalkCLI/
+COPY Tests/ ./Tests/
+
+# Build and run the full test suite (fails the build if any test fails)
+RUN swift build && swift test

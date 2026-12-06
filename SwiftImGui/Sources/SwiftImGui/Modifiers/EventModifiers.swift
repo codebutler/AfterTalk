@@ -5,10 +5,11 @@ extension UIComponent {
     public func tooltip(_ text: String) -> ModifiedComponent {
         modifier(
             after: {
-                if ImGui.IsItemHovered() {
-                    ImGui.BeginTooltip()
-                    ImGui.TextUnformatted(text)
-                    ImGui.EndTooltip()
+                if ImGui.IsItemHovered(0) {
+                    if ImGui.BeginTooltip() {
+                        ImGui.TextUnformatted(text, nil)
+                        ImGui.EndTooltip()
+                    }
                 }
             }
         )
@@ -18,10 +19,11 @@ extension UIComponent {
     public func tooltip(@UIBuilder content: @escaping () -> Void) -> ModifiedComponent {
         modifier(
             after: {
-                if ImGui.IsItemHovered() {
-                    ImGui.BeginTooltip()
-                    content()
-                    ImGui.EndTooltip()
+                if ImGui.IsItemHovered(0) {
+                    if ImGui.BeginTooltip() {
+                        content()
+                        ImGui.EndTooltip()
+                    }
                 }
             }
         )

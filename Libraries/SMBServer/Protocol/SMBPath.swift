@@ -41,6 +41,44 @@ public struct SMBPath: Hashable, Sendable, CustomStringConvertible {
         self.streamName = streamName
     }
 
+    /// Validate that an SMB path contains no traversal components (`.`, `..`) or NUL bytes.
+    /// - Throws: `NTStatus.objectNameInvalid` if any component is invalid.
+    public func validate() throws {
+        for component in components {
+            if component == "." || component == ".." || component.contains("\0") {
+                throw NTStatus.objectNameInvalid
+            }
+        }
+        if let stream = streamName, stream.contains("\0") || stream.contains("\\") {
+            throw NTStatus.objectNameInvalid
+        }
+    }
+
+    /// Initialize and validate a raw SMB path string, rejecting `.`, `..`, and NUL characters.
+    public static func validated(_ rawPath: String) throws -> SMBPath {
+        if rawPath.contains("\0") {
+            throw NTStatus.objectNameInvalid
+        }
+        let path = SMBPath(rawPath)
+        try path.validate()
+        return path
+    }
+
+    /// Returns whether the final component is an AppleDouble metadata filename (`._<name>`).
+    public var isAppleDouble: Bool {
+        guard let last = components.last else { return false }
+        return last.hasPrefix("._") && last.count > 2
+    }
+
+    /// For an AppleDouble path (`[dir, "._foo/bar"]`), returns the base file's `SMBPath` (`[dir, "foo/bar"]`)
+    /// without splitting on forward slashes (preserving Classic Mac `/` in filenames).
+    public var appleDoubleBasePath: SMBPath? {
+        guard isAppleDouble, let last = components.last else { return nil }
+        let baseName = String(last.dropFirst(2))
+        guard !baseName.isEmpty && baseName != "." && baseName != ".." else { return nil }
+        return SMBPath(components: Array(components.dropLast()) + [baseName], streamName: nil)
+    }
+
     /// True if this is the root path (no components)
     public var isRoot: Bool { components.isEmpty }
 

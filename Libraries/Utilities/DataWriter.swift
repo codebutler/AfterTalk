@@ -6,11 +6,11 @@
 import Foundation
 
 /// A helper struct for building binary data with big-endian byte order
-struct DataWriter {
+struct DataWriter: Sendable {
     private(set) var data: Data
 
     init(capacity: Int = 256) {
-        data = Data(capacity: capacity)
+        data = Data(capacity: max(0, capacity))
     }
 
     var count: Int {
@@ -73,6 +73,7 @@ struct DataWriter {
     }
 
     mutating func writeRepeating(_ byte: UInt8, count: Int) {
+        guard count > 0 else { return }
         data.append(contentsOf: [UInt8](repeating: byte, count: count))
     }
 
@@ -80,7 +81,14 @@ struct DataWriter {
 
     /// Write a Pascal-style string (length byte followed by string data)
     mutating func writePascalString(_ string: String, encoding: String.Encoding = .utf8) {
-        let stringData = string.data(using: encoding) ?? Data()
+        let stringData: Data
+        if encoding == .macOSRoman {
+            stringData = MacRomanCodec.encode(string) ?? Data()
+        } else if encoding == .utf8 {
+            stringData = Self.truncateUTF8(string, maxBytes: 255)
+        } else {
+            stringData = string.data(using: encoding) ?? Data()
+        }
         let length = min(stringData.count, 255)
         writeUInt8(UInt8(length))
         data.append(stringData.prefix(length))
@@ -88,12 +96,21 @@ struct DataWriter {
 
     /// Write a Pascal-style string with MacRoman encoding
     mutating func writeMacRomanPascalString(_ string: String) {
-        writePascalString(string, encoding: .macOSRoman)
+        let encoded = MacRomanCodec.encode(string) ?? MacRomanCodec.encodeWithReplacement(string)
+        let length = min(encoded.count, 255)
+        writeUInt8(UInt8(length))
+        data.append(encoded.prefix(length))
     }
 
     /// Write a null-terminated string
     mutating func writeNullTerminatedString(_ string: String, encoding: String.Encoding = .utf8) {
-        if let stringData = string.data(using: encoding) {
+        let stringData: Data?
+        if encoding == .macOSRoman {
+            stringData = MacRomanCodec.encode(string)
+        } else {
+            stringData = string.data(using: encoding)
+        }
+        if let stringData = stringData {
             data.append(stringData)
         }
         data.append(0)
@@ -101,9 +118,17 @@ struct DataWriter {
 
     /// Write a fixed-length string, null-padded
     mutating func writeFixedString(_ string: String, length: Int, encoding: String.Encoding = .utf8) {
-        var stringData = string.data(using: encoding) ?? Data()
+        guard length > 0 else { return }
+        var stringData: Data
+        if encoding == .macOSRoman {
+            stringData = MacRomanCodec.encode(string) ?? Data()
+        } else if encoding == .utf8 {
+            stringData = Self.truncateUTF8(string, maxBytes: length)
+        } else {
+            stringData = string.data(using: encoding) ?? Data()
+        }
         if stringData.count > length {
-            stringData = stringData.prefix(length)
+            stringData = Data(stringData.prefix(length))
         }
         data.append(stringData)
         // Pad with nulls
@@ -115,15 +140,29 @@ struct DataWriter {
 
     /// Write a UTF-8 string with encoding hint and 2-byte length prefix (AFP 3.0+ style)
     mutating func writeUTF8String(_ string: String, hint: UInt32 = 0x08000103) {
-        let stringData = string.data(using: .utf8) ?? Data()
+        let stringData = Self.truncateUTF8(string, maxBytes: Int(UInt16.max))
         writeUInt32(hint)
         writeUInt16(UInt16(stringData.count))
         data.append(stringData)
     }
 
+    private static func truncateUTF8(_ string: String, maxBytes: Int) -> Data {
+        guard maxBytes > 0 else { return Data() }
+        let full = Data(string.utf8)
+        if full.count <= maxBytes { return full }
+        var result = Data(capacity: maxBytes)
+        for char in string {
+            let charBytes = char.utf8
+            if result.count + charBytes.count > maxBytes { break }
+            result.append(contentsOf: charBytes)
+        }
+        return result
+    }
+
     // MARK: - Padding & Alignment
 
     mutating func pad(to boundary: Int) {
+        guard boundary > 0 else { return }
         let remainder = data.count % boundary
         if remainder != 0 {
             let padding = boundary - remainder

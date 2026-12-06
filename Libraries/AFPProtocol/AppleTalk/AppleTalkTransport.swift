@@ -41,10 +41,11 @@ public actor AppleTalkTransport: AFPTransport {
         await dispatcher.setLocalNode(localAddress.node)
         await dispatcher.setServerNode(serverSLS.node)
 
-        // Register background handlers for AEP, Tickle, and CloseSession
+        // Register background handlers for AEP, Tickle, CloseSession, and Attention
         await dispatcher.registerBackgroundHandler(AEPHandler())
         await dispatcher.registerBackgroundHandler(TickleHandler())
         await dispatcher.registerBackgroundHandler(CloseSessionHandler())
+        await dispatcher.registerBackgroundHandler(AttentionHandler())
 
         // Start the dispatcher's read loop
         await dispatcher.start()
@@ -59,11 +60,9 @@ public actor AppleTalkTransport: AFPTransport {
     }
 
     public func disconnect() async {
-        // For AppleTalk, disconnect() before session is opened is a no-op
-        // (DSI needs reconnect after GetStatus, but AppleTalk doesn't)
-        guard hasSession else { return }
+        guard isConnected || io != nil || dispatcher != nil || aspClient != nil else { return }
 
-        if let aspClient {
+        if hasSession, let aspClient {
             try? await aspClient.closeSession()
         }
         if let dispatcher {

@@ -251,13 +251,13 @@ func makeFileInfo(
     }
 
     @Test func lockedResponse() {
-        let response = WebDAVResponse.locked(lockTokens: ["token1", "token2"])
+        let response = WebDAVResponse.locked(lockedHrefs: ["/locked/file1.txt", "/locked/file2.txt"])
         #expect(response.status.code == 423)
         #expect(response.body != nil)
         let bodyString = String(buffer: response.body!)
         #expect(bodyString.contains("lock-token-submitted"))
-        #expect(bodyString.contains("token1"))
-        #expect(bodyString.contains("token2"))
+        #expect(bodyString.contains("/locked/file1.txt"))
+        #expect(bodyString.contains("/locked/file2.txt"))
     }
 
     @Test func failedDependencyResponse() {
@@ -1756,8 +1756,8 @@ func makeFileInfo(
         )
         let response = await handler.handle(request: request, body: body)
 
-        // LOCK with invalid body still creates lock with default parameters
-        #expect(response.status == .created)
+        // Malformed XML in LOCK body must be rejected with 400 Bad Request (RFC 4918)
+        #expect(response.status == .badRequest)
     }
 }
 
@@ -2157,8 +2157,9 @@ extension String {
         #expect(response.status == .notFound)
     }
 
-    @Test func afpErrorObjectNotFoundCode5019() async {
+    @Test func afpErrorParamErrCode5019() async {
         let backend = TrackingWebDAVBackend()
+        // -5019 is kFPParamErr -> 400 Bad Request (objectNotFound is -5018)
         backend.deleteError = AFPError.afpError(code: -5019)
 
         let handler = WebDAVHandler(backend: backend)
@@ -2170,7 +2171,7 @@ extension String {
         )
         let response = await handler.handle(request: request, body: ByteBuffer())
 
-        #expect(response.status == .notFound)
+        #expect(response.status == .badRequest)
     }
 
     @Test func afpErrorGenericCode() async {
@@ -2256,8 +2257,9 @@ extension String {
         )
         let response = await handler.handle(request: request, body: ByteBuffer())
 
-        // Invalid range should fall back to full file
-        #expect(response.status == .ok)
+        // Unsatisfiable range returns 416 Range Not Satisfiable (RFC 9110 §15.5.17)
+        #expect(response.status == .rangeNotSatisfiable)
+        #expect(response.headers.first { $0.0 == "Content-Range" }?.1 == "bytes */10")
     }
 
     @Test func rangeEndGreaterThanStart() async {
@@ -2279,8 +2281,9 @@ extension String {
         )
         let response = await handler.handle(request: request, body: ByteBuffer())
 
-        // Invalid range falls back to full file
-        #expect(response.status == .ok)
+        // Unsatisfiable range (start > end) returns 416 Range Not Satisfiable
+        #expect(response.status == .rangeNotSatisfiable)
+        #expect(response.headers.first { $0.0 == "Content-Range" }?.1 == "bytes */10")
     }
 
     @Test func rangeWithInvalidNumbers() async {
@@ -2544,9 +2547,9 @@ extension String {
 
     @Test func directoryListingEmptyPath() async {
         let backend = TrackingWebDAVBackend()
-        backend.fileInfos[""] = makeFileInfo(href: "", isDirectory: true)
-        backend.listPropertiesResults[""] = [
-            makeFileInfo(href: "", displayName: "", isDirectory: true)
+        backend.fileInfos["/"] = makeFileInfo(href: "/", isDirectory: true)
+        backend.listPropertiesResults["/"] = [
+            makeFileInfo(href: "/", displayName: "", isDirectory: true)
         ]
 
         let handler = WebDAVHandler(backend: backend)
@@ -3332,7 +3335,7 @@ extension String {
             headers: [("Authorization", basicAuth(username: "u", password: "p"))]
         )
         let lockResponse = await handler.handle(request: lockRequest, body: lockBody)
-        var lockToken = lockResponse.headers.first { $0.0 == "Lock-Token" }!.1
+        let lockToken = lockResponse.headers.first { $0.0 == "Lock-Token" }!.1
 
         // UNLOCK with brackets in token
         let unlockRequest = makeRequest(
@@ -3474,7 +3477,7 @@ extension String {
 
     @Test func headDirectoryWithTrailingSlash() async {
         let backend = TrackingWebDAVBackend()
-        backend.fileInfos["/folder/"] = makeFileInfo(href: "/folder/", isDirectory: true)
+        backend.fileInfos["/folder"] = makeFileInfo(href: "/folder", isDirectory: true)
 
         let handler = WebDAVHandler(backend: backend)
 
@@ -3486,7 +3489,7 @@ extension String {
         let response = await handler.handle(request: request, body: ByteBuffer())
 
         #expect(response.status == .ok)
-        // No Content-Location needed when already has trailing slash
+        // No Content-Location needed when request URI already has trailing slash
         let contentLocation = response.headers.first { $0.0 == "Content-Location" }?.1
         #expect(contentLocation == nil)
     }
@@ -3548,9 +3551,9 @@ extension String {
 
     @Test func getDirectoryWithTrailingSlash() async {
         let backend = TrackingWebDAVBackend()
-        backend.fileInfos["/folder/"] = makeFileInfo(href: "/folder/", isDirectory: true)
-        backend.listPropertiesResults["/folder/"] = [
-            makeFileInfo(href: "/folder/", displayName: "folder", isDirectory: true)
+        backend.fileInfos["/folder"] = makeFileInfo(href: "/folder", isDirectory: true)
+        backend.listPropertiesResults["/folder"] = [
+            makeFileInfo(href: "/folder", displayName: "folder", isDirectory: true)
         ]
 
         let handler = WebDAVHandler(backend: backend)
@@ -3563,7 +3566,7 @@ extension String {
         let response = await handler.handle(request: request, body: ByteBuffer())
 
         #expect(response.status == .ok)
-        // No Content-Location header when path already has trailing slash
+        // No Content-Location header when request URI already has trailing slash
         let contentLocation = response.headers.first { $0.0 == "Content-Location" }?.1
         #expect(contentLocation == nil)
     }
@@ -3662,7 +3665,7 @@ extension String {
         )
         let response = await handler.handle(request: request, body: ByteBuffer())
 
-        // Invalid range falls back to full file
+        // Invalid syntax (no hyphen) falls back to full file
         #expect(response.status == .ok)
         #expect(String(buffer: response.body!) == content)
     }
@@ -3781,7 +3784,7 @@ extension String {
         backend.fileInfos["/test.txt"] = makeFileInfo(href: "/test.txt", size: 100)
 
         // Make setAppleExtendedAttribute throw an error
-        class FailingBackend: TrackingWebDAVBackend {
+        final class FailingBackend: TrackingWebDAVBackend, @unchecked Sendable {
             override func setAppleExtendedAttribute(path: String, name: String, value: Data) async throws {
                 throw WebDAVError.conflict
             }
@@ -4164,9 +4167,7 @@ extension String {
 
     @Test func afpErrorNonMatchingPattern() async {
         // Test AFPError that doesn't match the .afpError pattern
-        let backend = TrackingWebDAVBackend()
-
-        class ErrorBackend: TrackingWebDAVBackend {
+        final class ErrorBackend: TrackingWebDAVBackend, @unchecked Sendable {
             override func delete(path: String) async throws {
                 // Throw an AFPError that isn't the afpError case
                 throw AFPError.protocolError("test error")

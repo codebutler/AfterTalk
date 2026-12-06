@@ -405,8 +405,15 @@ public enum TwoWayAuthVerifier {
         clientChallenge: Data,
         key: Data
     ) throws -> Bool {
+        guard serverResponse.count == 8 else { return false }
         // Server should have encrypted our challenge with the same key
         let expected = try DESEncryptor.encrypt(clientChallenge, key: key)
-        return serverResponse == expected
+        guard expected.count == 8 else { return false }
+        // Constant-time comparison
+        var diff: UInt8 = 0
+        for i in 0..<8 {
+            diff |= serverResponse[serverResponse.startIndex + i] ^ expected[expected.startIndex + i]
+        }
+        return diff == 0
     }
 }

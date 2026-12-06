@@ -41,10 +41,20 @@ public struct VStack: UIComponent {
 
     public func render() {
         ImGui.BeginGroup()
+        LayoutStack.pushVerticalScope()
+        if let spacing {
+            let current = ImGui.GetStyle().pointee.ItemSpacing
+            ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_ItemSpacing.rawValue), ImVec2(current.x, spacing))
+        }
+        defer {
+            if spacing != nil {
+                ImGui.PopStyleVar(1)
+            }
+            LayoutStack.pop()
+            ImGui.EndGroup()
+        }
 
         content()
-
-        ImGui.EndGroup()
     }
 
     // MARK: - Modifiers

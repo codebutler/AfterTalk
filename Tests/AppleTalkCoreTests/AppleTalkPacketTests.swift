@@ -1,7 +1,6 @@
 import Foundation
 import Testing
 @testable import AppleTalkCore
-@testable import AfterTalkCLI
 
 @Suite(.serialized) struct AppleTalkPacketTests {
     @Test func nbpLookupPacketBuild() {
@@ -41,7 +40,9 @@ import Testing
 
     @Test func ddpShortHeaderBuild() {
         let payload = Data([0x01, 0x02, 0x03])
-        let ddp = DDPBuilder.buildShortHeader(destinationSocket: 2, sourceSocket: 4, protocolType: 0x02, payload: payload)
+        let dst = AppleTalkAddress(network: 0, node: 1, socket: 2)
+        let src = AppleTalkAddress(network: 0, node: 2, socket: 4)
+        let ddp = DDPHelper.buildShortHeader(destination: dst, source: src, protocolType: 0x02, payload: payload)
         #expect(ddp.count == 5 + payload.count)
         #expect(ddp[2] == 2)
         #expect(ddp[3] == 4)
@@ -49,20 +50,20 @@ import Testing
     }
 
     @Test func etherTalkFrameRoundTrip() {
-        let src = MacAddress([0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
-        let dst = MacAddress([0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
+        let src = MacAddress(bytes: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
+        let dst = MacAddress(bytes: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
         let payload = Data([0xDE, 0xAD, 0xBE, 0xEF])
-        let frame = EtherTalkFraming.buildAppleTalkFrame(destination: dst, source: src, payload: payload)
-        let parsed = EtherTalkFraming.parseEtherTalkPayload(frame)
+        let frame = EtherTalkFramer.buildAppleTalkFrame(destination: dst, source: src, payload: payload)
+        let parsed = EtherTalkFramer.parse(frame)
         #expect(parsed != nil)
         #expect(parsed?.isAppleTalk ?? false)
         #expect(parsed?.payload.prefix(4) == payload)
     }
 
     @Test func aarpProbeFormat() {
-        let mac = MacAddress([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
+        let mac = MacAddress(bytes: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
         let proto = [UInt8(0), 0, 0, 0x01]
-        let data = AARPBuilder.probe(sourceMac: mac, protocolAddress: proto)
+        let data = AARPHelper.buildProbe(sourceMac: mac, sourceProto: proto)
         #expect(data.count == 28)
         #expect(data[6] == 0x00)
         #expect(data[7] == 0x03)
@@ -155,13 +156,15 @@ import Testing
 
     @Test func ddpShortHeaderMinimal() {
         let payload = Data()
-        let ddp = DDPBuilder.buildShortHeader(destinationSocket: 0, sourceSocket: 0, protocolType: 0, payload: payload)
+        let zero = AppleTalkAddress(network: 0, node: 0, socket: 0)
+        let ddp = DDPHelper.buildShortHeader(destination: zero, source: zero, protocolType: 0, payload: payload)
         #expect(ddp.count == 5)
     }
 
     @Test func ddpShortHeaderMaxSocket() {
         let payload = Data([0xFF])
-        let ddp = DDPBuilder.buildShortHeader(destinationSocket: 255, sourceSocket: 255, protocolType: 255, payload: payload)
+        let maxAddr = AppleTalkAddress(network: 0, node: 0, socket: 255)
+        let ddp = DDPHelper.buildShortHeader(destination: maxAddr, source: maxAddr, protocolType: 255, payload: payload)
         #expect(ddp.count == 6)
         #expect(ddp[2] == 255)
         #expect(ddp[3] == 255)
@@ -172,15 +175,15 @@ import Testing
 
     @Test func etherTalkFrameTooShort() {
         let shortFrame = Data([0x01, 0x02, 0x03])
-        let parsed = EtherTalkFraming.parseEtherTalkPayload(shortFrame)
+        let parsed = EtherTalkFramer.parse(shortFrame)
         #expect(parsed == nil)
     }
 
     @Test func etherTalkFrameEmptyPayload() {
-        let src = MacAddress([0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
-        let dst = MacAddress([0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
+        let src = MacAddress(bytes: [0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
+        let dst = MacAddress(bytes: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
         let payload = Data()
-        let frame = EtherTalkFraming.buildAppleTalkFrame(destination: dst, source: src, payload: payload)
+        let frame = EtherTalkFramer.buildAppleTalkFrame(destination: dst, source: src, payload: payload)
         #expect(frame.count >= 22)  // 6+6+2+8 = 22 min for 802.3/SNAP
     }
 

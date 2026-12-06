@@ -88,13 +88,14 @@ struct RandNumAuthTests {
     func differentPasswordsDifferentOutputs() throws {
         let challenge = Data([0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0])
 
+        // AFP Randnum keys are 8 bytes; passwords differing within the first 8 bytes must differ
         let result1 = try RandNumAuth.encryptChallenge(
             challenge: challenge,
-            password: "password1"
+            password: "pass1234"
         )
         let result2 = try RandNumAuth.encryptChallenge(
             challenge: challenge,
-            password: "password2"
+            password: "pass5678"
         )
 
         #expect(result1 != result2)

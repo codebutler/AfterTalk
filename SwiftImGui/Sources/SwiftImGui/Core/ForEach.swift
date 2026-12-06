@@ -22,7 +22,7 @@ public struct ForEach<T: Identifiable>: UIComponent {
                 set: { self.binding.value[index] = $0 }
             )
 
-            ImGui.PushID(Int32(item.id.hashValue))
+            ImGui.PushID(Int32(truncatingIfNeeded: item.id.hashValue))
             content(itemBinding)
             ImGui.PopID()
         }
@@ -44,7 +44,7 @@ public struct ForEachValue<T: Identifiable>: UIComponent {
 
     public func render() {
         for item in data {
-            ImGui.PushID(Int32(item.id.hashValue))
+            ImGui.PushID(Int32(truncatingIfNeeded: item.id.hashValue))
             content(item)
             ImGui.PopID()
         }
@@ -66,7 +66,7 @@ public struct ForEachIndex: UIComponent {
 
     public func render() {
         for index in range {
-            ImGui.PushID(Int32(index))
+            ImGui.PushID(Int32(truncatingIfNeeded: index))
             content(index)
             ImGui.PopID()
         }

@@ -41,12 +41,14 @@ public struct KeyboardShortcut: UIComponent {
 
         let io = ImGui.GetIO()
 
-        // Check modifier keys
-        if modifiers.contains(.command) && !io.pointee.KeySuper { return }
-        if !modifiers.contains(.command) && io.pointee.KeySuper { return }
-        if modifiers.contains(.shift) && !io.pointee.KeyShift { return }
-        if modifiers.contains(.alt) && !io.pointee.KeyAlt { return }
-        if modifiers.contains(.ctrl) && !io.pointee.KeyCtrl { return }
+        // Do not steal keys while a text input widget is actively consuming keyboard input
+        if io.pointee.WantTextInput { return }
+
+        // Require exact match across all modifier keys
+        if modifiers.contains(.command) != io.pointee.KeySuper { return }
+        if modifiers.contains(.shift)   != io.pointee.KeyShift { return }
+        if modifiers.contains(.alt)     != io.pointee.KeyAlt   { return }
+        if modifiers.contains(.ctrl)    != io.pointee.KeyCtrl  { return }
 
         if ImGui.IsKeyPressed(key, false) {
             action()
