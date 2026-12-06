@@ -14,7 +14,7 @@ public enum AppleTalkAddressAcquirer {
         probeCount: Int = 10,
         probeIntervalSeconds: Double = 0.01,
         maxCandidateAttempts: Int = 10,
-        networkRange: ClosedRange<UInt16> = startupNetworkRange
+        networkRange: ClosedRange<UInt16> = 0xFF00...0xFF00
     ) async throws -> AppleTalkAddress {
         guard let frameIO = io as? AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)

@@ -1007,7 +1007,7 @@ import Testing
         // Test properties with different prefix styles to hit group 4 matching
         let xml = """
         <?xml version="1.0" encoding="utf-8" ?>
-        <D:propfind xmlns:D="DAV:" xmlns:c="http://custom.org/">
+        <D:propfind xmlns:D="DAV:" xmlns:c="http://custom.org/" xmlns:d="http://other.org/">
             <D:prop>
                 <c:customProperty/>
                 <d:anotherProp/>
