@@ -57,6 +57,7 @@ public struct InputText: UIComponent {
     private var bufferSize: Int
     private var flags: ImGuiInputTextFlags
     private var onChange: ((String) -> Void)?
+    private var onSubmit: (() -> Void)?
     private var callback: ((InputTextCallbackData) -> Int32)?
 
     /// Creates a single-line text input.
@@ -85,6 +86,11 @@ public struct InputText: UIComponent {
     /// Called when the text value changes.
     public func onChange(_ handler: @escaping (String) -> Void) -> InputText {
         var copy = self; copy.onChange = handler; return copy
+    }
+
+    /// Called when the user presses Enter/Return while this input is focused.
+    public func onSubmit(_ handler: @escaping () -> Void) -> InputText {
+        var copy = self; copy.onSubmit = handler; return copy
     }
 
     /// Sets a raw callback that is invoked by ImGui during text input processing.
@@ -185,6 +191,11 @@ public struct InputText: UIComponent {
             text.value = newValue
             onChange?(newValue)
         }
+        if let onSubmit,
+           (ImGui.IsItemFocused() || ImGui.IsItemDeactivatedAfterEdit()),
+           (ImGui.IsKeyPressed(ImGuiKey_Enter, false) || ImGui.IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+            onSubmit()
+        }
     }
 }
 
@@ -273,6 +284,7 @@ public struct InputTextWithHint: UIComponent {
     private var bufferSize: Int
     private var flags: ImGuiInputTextFlags
     private var onChange: ((String) -> Void)?
+    private var onSubmit: (() -> Void)?
     private var callback: ((InputTextCallbackData) -> Int32)?
 
     /// Creates a single-line text input with a hint.
@@ -305,6 +317,11 @@ public struct InputTextWithHint: UIComponent {
         var copy = self; copy.onChange = handler; return copy
     }
 
+    /// Called when the user presses Enter/Return while this input is focused.
+    public func onSubmit(_ handler: @escaping () -> Void) -> InputTextWithHint {
+        var copy = self; copy.onSubmit = handler; return copy
+    }
+
     /// Sets a raw callback that is invoked by ImGui during text input processing.
     public func callback(_ handler: @escaping (InputTextCallbackData) -> Int32) -> InputTextWithHint {
         var copy = self; copy.callback = handler; return copy
@@ -329,6 +346,11 @@ public struct InputTextWithHint: UIComponent {
         if result.0, let newValue = result.1 {
             text.value = newValue
             onChange?(newValue)
+        }
+        if let onSubmit,
+           (ImGui.IsItemFocused() || ImGui.IsItemDeactivatedAfterEdit()),
+           (ImGui.IsKeyPressed(ImGuiKey_Enter, false) || ImGui.IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+            onSubmit()
         }
     }
 }

@@ -475,6 +475,26 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
+    /// FPSetFileParms (30) / FPSetDirParms (29) - Set or clear file/directory attributes (bitmap bit 0).
+    /// Per Inside AppleTalk Ch. 13 (pp. 13-136, 13-139), bit 15 (0x8000) sets specified bits when 1 and clears them when 0.
+    static func setAttributes(volumeID: UInt16,
+                              directoryID: UInt32,
+                              path: String,
+                              isDirectory: Bool,
+                              attributes: AFPFileInfo.FileAttributes,
+                              set: Bool) -> Data {
+        var cmd = AFPCommandBuilder(command: isDirectory ? .setDirParams : .setFileParams)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(FileBitmap.attributes.rawValue)
+        cmd.writePathname(path, type: .longName)
+        cmd.padToEven()
+        let mask = attributes.rawValue & ~AFPFileInfo.FileAttributes.setClear.rawValue
+        let wireValue: UInt16 = set ? (mask | AFPFileInfo.FileAttributes.setClear.rawValue) : mask
+        cmd.writeUInt16(wireValue)
+        return cmd.build()
+    }
+
     // MARK: - Fork Commands
 
     /// FPOpenFork - Open a file fork for reading/writing

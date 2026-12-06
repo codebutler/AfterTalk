@@ -38,45 +38,53 @@ public struct NativeMenu: NativeMenuElement {
 public struct NativeMenuItem: NativeMenuElement {
     public let title: String
     public let shortcut: String
+    let modifiers: NSEvent.ModifierFlags?
     let isChecked: (() -> Bool)?
     let isEnabled: (() -> Bool)?
-    private let actionProvider: (NativeMenuController) -> (target: AnyObject?, action: Selector)
+    private let actionProvider: (NativeMenuController, Bool) -> (target: AnyObject?, action: Selector, trampoline: MenuActionTarget?)
 
     /// Creates a menu item with a closure action.
-    public init(_ title: String, shortcut: String = "", isEnabled: (() -> Bool)? = nil, action closure: @escaping () -> Void) {
+    public init(_ title: String, shortcut: String = "", modifiers: NSEvent.ModifierFlags? = nil, isEnabled: (() -> Bool)? = nil, action closure: @escaping () -> Void) {
         self.title = title
         self.shortcut = shortcut
+        self.modifiers = modifiers
         self.isChecked = nil
         self.isEnabled = isEnabled
-        self.actionProvider = { controller in
+        self.actionProvider = { controller, isDynamic in
             let trampoline = MenuActionTarget(closure)
-            controller.retainTrampoline(trampoline)
-            return (trampoline, #selector(MenuActionTarget.invoke))
+            if !isDynamic {
+                controller.retainTrampoline(trampoline)
+            }
+            return (trampoline, #selector(MenuActionTarget.invoke), trampoline)
         }
     }
 
     /// Creates a toggling menu item that shows a checkmark reflecting `isChecked`.
     /// The action closure should toggle the underlying state.
-    public init(_ title: String, shortcut: String = "", isEnabled: (() -> Bool)? = nil, isChecked: @escaping () -> Bool, action closure: @escaping () -> Void) {
+    public init(_ title: String, shortcut: String = "", modifiers: NSEvent.ModifierFlags? = nil, isEnabled: (() -> Bool)? = nil, isChecked: @escaping () -> Bool, action closure: @escaping () -> Void) {
         self.title = title
         self.shortcut = shortcut
+        self.modifiers = modifiers
         self.isChecked = isChecked
         self.isEnabled = isEnabled
-        self.actionProvider = { controller in
+        self.actionProvider = { controller, isDynamic in
             let trampoline = MenuActionTarget(closure)
-            controller.retainTrampoline(trampoline)
-            return (trampoline, #selector(MenuActionTarget.invoke))
+            if !isDynamic {
+                controller.retainTrampoline(trampoline)
+            }
+            return (trampoline, #selector(MenuActionTarget.invoke), trampoline)
         }
     }
 
     /// Creates a menu item with a selector action (uses the responder chain).
-    public init(_ title: String, shortcut: String = "", action selector: Selector) {
+    public init(_ title: String, shortcut: String = "", modifiers: NSEvent.ModifierFlags? = nil, action selector: Selector) {
         self.title = title
         self.shortcut = shortcut
+        self.modifiers = modifiers
         self.isChecked = nil
         self.isEnabled = nil
-        self.actionProvider = { _ in
-            return (nil, selector)
+        self.actionProvider = { _, _ in
+            return (nil, selector, nil)
         }
     }
 
@@ -84,19 +92,44 @@ public struct NativeMenuItem: NativeMenuElement {
         fatalError("Use makeNSMenuItem(controller:) instead")
     }
 
-    func makeNSMenuItem(controller: NativeMenuController) -> NSMenuItem {
-        let (target, action) = actionProvider(controller)
+    func makeNSMenuItem(controller: NativeMenuController, isDynamic: Bool = false, dynamicTrampolines: inout [MenuActionTarget]) -> NSMenuItem {
+        let (target, action, trampoline) = actionProvider(controller, isDynamic)
+        if isDynamic, let trampoline {
+            dynamicTrampolines.append(trampoline)
+        }
         let item = NSMenuItem(title: title, action: action, keyEquivalent: shortcut)
+        if let modifiers {
+            item.keyEquivalentModifierMask = modifiers
+        }
         item.target = target
         if let isChecked {
             item.state = isChecked() ? .on : .off
-            controller.trackCheckedItem(item, isChecked: isChecked)
+            if !isDynamic {
+                controller.trackCheckedItem(item, isChecked: isChecked)
+            }
         }
         if let isEnabled {
             item.isEnabled = isEnabled()
-            controller.trackEnabledItem(item, isEnabled: isEnabled)
+            if !isDynamic {
+                controller.trackEnabledItem(item, isEnabled: isEnabled)
+            }
         }
         return item
+    }
+}
+
+// MARK: - NativeMenuDynamic
+
+/// A dynamic section of menu items rebuilt each time its parent menu opens.
+public struct NativeMenuDynamic: NativeMenuElement {
+    let builder: () -> [NativeMenuElement]
+
+    public init(@NativeMenuBuilder content: @escaping () -> [NativeMenuElement]) {
+        self.builder = content
+    }
+
+    public func makeNSMenuItem() -> NSMenuItem {
+        fatalError("NativeMenuDynamic must be used inside a NativeMenu")
     }
 }
 
@@ -161,9 +194,24 @@ final class MenuActionTarget: NSObject {
 /// Materializes a tree of `NativeMenuElement` values into an `NSMenu` and
 /// retains any closure trampolines for the lifetime of the menu bar.
 public final class NativeMenuController: NSObject, NSMenuDelegate {
+    private final class DynamicSection {
+        weak var menu: NSMenu?
+        let anchor: NSMenuItem
+        let builder: () -> [NativeMenuElement]
+        var items: [NSMenuItem] = []
+        var trampolines: [MenuActionTarget] = []
+
+        init(menu: NSMenu, anchor: NSMenuItem, builder: @escaping () -> [NativeMenuElement]) {
+            self.menu = menu
+            self.anchor = anchor
+            self.builder = builder
+        }
+    }
+
     private var trampolines: [MenuActionTarget] = []
     private var checkedItems: [(item: NSMenuItem, isChecked: () -> Bool)] = []
     private var enabledItems: [(item: NSMenuItem, isEnabled: () -> Bool)] = []
+    private var dynamicSections: [DynamicSection] = []
     public let mainMenu: NSMenu
 
     public init(menus: [NativeMenuElement]) {
@@ -224,8 +272,39 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
 
     // MARK: - NSMenuDelegate
 
-    /// Called when a menu is about to open. Updates checkmarks and enabled state.
+    /// Called when a menu is about to open. Updates dynamic sections, checkmarks, and enabled state.
     public func menuNeedsUpdate(_ menu: NSMenu) {
+        for section in dynamicSections where section.menu === menu {
+            for oldItem in section.items {
+                if menu.index(of: oldItem) != -1 {
+                    menu.removeItem(oldItem)
+                }
+            }
+            section.items.removeAll()
+            section.trampolines.removeAll()
+
+            let anchorIdx = menu.index(of: section.anchor)
+            guard anchorIdx != -1 else { continue }
+
+            var insertIdx = anchorIdx + 1
+            for element in section.builder() {
+                let nsItem: NSMenuItem
+                if let item = element as? NativeMenuItem {
+                    nsItem = item.makeNSMenuItem(
+                        controller: self,
+                        isDynamic: true,
+                        dynamicTrampolines: &section.trampolines
+                    )
+                } else if let nested = element as? NativeMenu {
+                    nsItem = materializeMenu(nested)
+                } else {
+                    nsItem = element.makeNSMenuItem()
+                }
+                menu.insertItem(nsItem, at: insertIdx)
+                section.items.append(nsItem)
+                insertIdx += 1
+            }
+        }
         for (item, isChecked) in checkedItems {
             item.state = isChecked() ? .on : .off
         }
@@ -240,9 +319,16 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
         let submenu = NSMenu(title: menu.title)
         submenu.delegate = self
         submenu.autoenablesItems = false
+        var unused: [MenuActionTarget] = []
         for child in menu.children {
             if let item = child as? NativeMenuItem {
-                submenu.addItem(item.makeNSMenuItem(controller: self))
+                submenu.addItem(item.makeNSMenuItem(controller: self, isDynamic: false, dynamicTrampolines: &unused))
+            } else if let dynamic = child as? NativeMenuDynamic {
+                let anchor = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                anchor.isHidden = true
+                anchor.isEnabled = false
+                submenu.addItem(anchor)
+                dynamicSections.append(DynamicSection(menu: submenu, anchor: anchor, builder: dynamic.builder))
             } else if let nested = child as? NativeMenu {
                 submenu.addItem(materializeMenu(nested))
             } else {

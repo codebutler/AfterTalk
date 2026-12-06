@@ -13,40 +13,68 @@ struct DeleteConfirmDialog: Screen {
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
-        SetNextWindowSize(ImVec2(300, 140))
+        SetNextWindowSize(ImVec2(330, 0))
             .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        PopupModal("Delete", flags: Int32(ImGuiWindowFlags_NoResize.rawValue)) { [self] in
+        PopupModal("Delete", flags: Int32(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )) { [self] in
             if session.shouldCloseActiveModal {
                 let _ = { session.shouldCloseActiveModal = false }()
                 CloseCurrentPopup()
             }
 
-            if let item = session.selectedItem {
+            let targets = session.selectedItems
+
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
+                session.operationError = ""
+                CloseCurrentPopup.now()
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInPopup: true) { [self] in
+                if !session.isOperationRunning && !targets.isEmpty {
+                    session.deleteItems(targets)
+                }
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), allowInPopup: true) { [self] in
+                if !session.isOperationRunning && !targets.isEmpty {
+                    session.deleteItems(targets)
+                }
+            }
+
+            if targets.count > 1 {
+                TextWrapped("Are you sure you want to permanently delete \(targets.count) selected items?")
+            } else if let item = targets.first {
                 let kind = item.isDirectory ? "folder" : "file"
-                TextWrapped("Are you sure you want to delete the \(kind) \"\(item.name)\"?")
+                if item.isDirectory {
+                    TextWrapped("Are you sure you want to permanently delete the \(kind) \"\(item.name)\" and all of its contents?")
+                } else {
+                    TextWrapped("Are you sure you want to permanently delete the \(kind) \"\(item.name)\"?")
+                }
             }
 
             if !session.operationError.isEmpty {
                 Spacing()
                 TextWrapped(session.operationError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1, 0.2, 0.2, 1))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
             }
 
             Spacing()
-            ContentRegion { avail in SetCursorPosX(avail.x - 160) }
+            Separator()
+            Spacing()
+            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 172)) }
 
-            Button("Cancel", size: ImVec2(75, 0)) { [self] in
+            Button("Cancel", size: ImVec2(76, 0)) { [self] in
                 session.operationError = ""
                 CloseCurrentPopup.now()
             }
-            SameLine(spacing: 8)
-            BeginDisabled(session.isOperationRunning) {
-                Button(session.isOperationRunning ? "..." : "Delete", size: ImVec2(75, 0)) { [self] in
-                    if let item = session.selectedItem {
-                        session.deleteItem(item)
-                    }
+            SameLine(spacing: 12)
+            BeginDisabled(session.isOperationRunning || targets.isEmpty) {
+                Button(session.isOperationRunning ? "..." : "Delete", size: ImVec2(76, 0)) { [self] in
+                    session.deleteItems(targets)
                 }
+                .isDefault(!session.isOperationRunning && !targets.isEmpty)
             }
+            Spacing()
         }
     }
 }

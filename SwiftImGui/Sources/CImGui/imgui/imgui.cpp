@@ -7486,12 +7486,15 @@ extern "C" void PlatinumSetColorScheme(
     style.Colors[ImGuiCol_TitleBg]          = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
     style.Colors[ImGuiCol_TitleBgActive]    = ImVec4(0.80f, 0.80f, 0.80f, 1.0f); // #CCCCCC
     style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-    // Selection colors from c4
+    // Selection & highlight colors from scheme
     float s4r = c4r/255.0f, s4g = c4g/255.0f, s4b = c4b/255.0f;
     float s3r = c3r/255.0f, s3g = c3g/255.0f, s3b = c3b/255.0f;
-    style.Colors[ImGuiCol_Header]        = ImVec4(s4r, s4g, s4b, 1.0f);
-    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(s3r, s3g, s3b, 1.0f);
-    style.Colors[ImGuiCol_HeaderActive]  = ImVec4(s4r, s4g, s4b, 1.0f);
+    float s1r = c1r/255.0f, s1g = c1g/255.0f, s1b = c1b/255.0f;
+    style.Colors[ImGuiCol_Header]         = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_HeaderHovered]  = ImVec4(s3r, s3g, s3b, 1.0f);
+    style.Colors[ImGuiCol_HeaderActive]   = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(s1r, s1g, s1b, 0.85f);
+    style.Colors[ImGuiCol_DragDropTarget] = ImVec4(s4r, s4g, s4b, 0.85f);
 }
 extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b) {
     *r = platinum_scheme_c4[0];

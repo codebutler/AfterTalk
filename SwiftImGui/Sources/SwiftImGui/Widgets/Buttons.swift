@@ -6,6 +6,7 @@ import CImGui
 public struct Button: UIComponent {
     private let label: String
     private var size: ImVec2
+    private var isDefaultButton: Bool = false
     private var action: (() -> Void)?
 
     public init(_ label: String, size: ImVec2 = ImVec2(0, 0), action: (() -> Void)? = nil) {
@@ -21,6 +22,13 @@ public struct Button: UIComponent {
         return copy
     }
 
+    /// Renders this button with the Mac OS 9 Platinum 3px default button ring (CDEF 23).
+    public func isDefault(_ isDefault: Bool = true) -> Button {
+        var copy = self
+        copy.isDefaultButton = isDefault
+        return copy
+    }
+
     /// Sets the action closure called when the button is clicked.
     public func onPress(_ action: @escaping () -> Void) -> Button {
         var copy = self
@@ -29,6 +37,9 @@ public struct Button: UIComponent {
     }
 
     public func render() {
+        if isDefaultButton {
+            PlatinumSetNextButtonDefault(true)
+        }
         if ImGui.Button(label, size) {
             action?()
         }

@@ -2,6 +2,7 @@
 #define CIMGUI_H
 
 #include "imgui.h"
+#include "platinum_cdef.h"
 #include <stdint.h>
 
 #if __APPLE__
@@ -64,6 +65,20 @@ extern uint8_t platinum_scheme_c4[3]; // darkest
 extern "C"
 #endif
 void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
+
+// Mark the next ImGui::Button as a Mac OS 9 Platinum default button (CDEF 23 3px ring).
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetNextButtonDefault(bool is_default);
+
+// Register a callback for OS file drag-and-drop onto macOS viewport windows.
+#ifdef __APPLE__
+#ifdef __cplusplus
+extern "C"
+#endif
+void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow));
+#endif
 
 // Zero sensitive memory (e.g. password buffers) in a way the compiler will not elide.
 static inline void CImGui_SecureZero(void* ptr, size_t len) {

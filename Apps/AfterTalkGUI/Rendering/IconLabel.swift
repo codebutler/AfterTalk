@@ -3,18 +3,20 @@
 //
 // Declarative component for rendering a centered filename label beneath
 // an icon — used in the icon view. Uses Geneva 9pt, allows text to extend
-// beyond the cell width (no truncation), and draws the selection highlight
-// manually so Selectable padding is eliminated.
+// beyond the cell width (no truncation), draws Classic Mac Finder Label
+// tint when unlabeled/labeled, and uses the active Platinum scheme highlight
+// when selected.
 
 import SwiftImGui
 import CImGui
 
-/// Renders a centered filename label with optional selection highlight.
+/// Renders a centered filename label with optional selection highlight and Finder label tint.
 @MainActor
 struct IconLabel: Screen {
     let name: String
     let isSelected: Bool
     let cellWidth: Float
+    var labelColorIndex: Int = 0
 
     @UIBuilder var body: Void {
         WithFont(AppFonts.geneva) { [self] in
@@ -32,11 +34,17 @@ struct IconLabel: Screen {
 
             DrawList(.window) { [self] drawList in
                 if isSelected {
-                    let highlightColor = UI.colorU32(ImGuiCol(ImGuiCol_Header.rawValue))
+                    let highlightColor = UI.platinumHighlightU32()
                     drawList.pointee.AddRectFilled(
-                        ImVec2(textX - 1, textY),
-                        ImVec2(textX + labelWidth + 1, textY + labelHeight),
+                        ImVec2(textX - 2, textY),
+                        ImVec2(textX + labelWidth + 2, textY + labelHeight),
                         highlightColor, 0, 0
+                    )
+                } else if let labelInfo = finderLabelInfo(for: labelColorIndex) {
+                    drawList.pointee.AddRectFilled(
+                        ImVec2(textX - 2, textY),
+                        ImVec2(textX + labelWidth + 2, textY + labelHeight),
+                        labelInfo.tintU32, 0, 0
                     )
                 }
 

@@ -575,6 +575,31 @@ public actor AFPClient {
         logger.debug("Set parameters (bitmap=\(bitmap.rawValue)) for '\(path)'")
     }
 
+    /// Set or clear file/directory attribute bits (e.g. writeInhibit/Locked, invisible)
+    /// using FPSetFileParms (for files) or FPSetDirParms (for directories).
+    public func setAttributes(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String,
+        isDirectory: Bool,
+        attributes: AFPFileInfo.FileAttributes,
+        set: Bool
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
+        let cmd = AFPCommandBuilder.setAttributes(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: path,
+            isDirectory: isDirectory,
+            attributes: attributes,
+            set: set
+        )
+
+        _ = try await transport.sendAFPCommand(cmd)
+        logger.debug("\(set ? "Set" : "Cleared") attributes (0x\(String(attributes.rawValue, radix: 16))) for '\(path)'")
+    }
+
     /// Create a directory
     public func createDirectory(
         volumeID: UInt16,

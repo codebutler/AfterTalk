@@ -1,7 +1,7 @@
 // FileBrowserScreen.swift
 // AfterTalkGUI
 //
-// Classic Finder-style file browser window
+// Classic Mac OS 9 Finder-style file browser window (Icon View & Expandable List View)
 
 import SwiftImGui
 import CImGui
@@ -14,21 +14,22 @@ struct FileBrowserScreen: Screen {
     var appState: AppState?
 
     @UIBuilder var body: Void {
-        // Don't render the window until we know the correct position.
-        // loadDirectory() fetches directoryFinderInfo which has the saved rect.
         if shouldSkipFrameForInitialPosition {
-            // Still loading — skip rendering this frame to avoid flicker
+            // Still loading initial directoryFinderInfo — skip frame to avoid flicker
         } else {
             applyInitialWindowPosition()
 
             Window(session.windowTitle + "###browser_\(session.id)",
                    open: session.$isOpen) { [self] in
-                OnWindowFocused { [self] in appState?._focusedSession = session }
+                OnWindowFocused { [self] in
+                    appState?._focusedSession = session
+                    appState?._focusedWindow = .browser(session)
+                }
                 OnWindowGeometry { [self] pos, size in session.updateWindowRect(pos: pos, size: size) }
 
                 renderStatusBar()
 
-                // Cancel ItemSpacing.y gap between status bar and content
+                // Cancel ItemSpacing.y gap between status bar and white Finder content area
                 CursorOffsetY(-UI.itemSpacing.y)
 
                 switch session.viewMode {
@@ -39,6 +40,7 @@ struct FileBrowserScreen: Screen {
                 }
 
                 renderKeyboardShortcuts()
+                handleTypeAheadIfFocused()
 
                 NewFolderDialog(session: session)
                 RenameDialog(session: session)
@@ -65,15 +67,15 @@ struct FileBrowserScreen: Screen {
         if !session.windowPositionApplied {
             if let rect = session.directoryFinderInfo?.windowRect,
                rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
-                let width = Float(rect.right - rect.left)
-                let height = Float(rect.bottom - rect.top)
+                let width = max(280, Float(rect.right - rect.left))
+                let height = max(200, Float(rect.bottom - rect.top))
                 SetNextWindowSize(ImVec2(width, height))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
                 SetNextWindowPos(ImVec2(Float(rect.left), Float(rect.top)))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
                 let _ = { session.windowPositionApplied = true }()
             } else {
-                SetNextWindowSize(ImVec2(500, 350))
+                SetNextWindowSize(ImVec2(520, 360))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
                 let _ = { session.windowPositionApplied = true }()
             }
@@ -84,26 +86,13 @@ struct FileBrowserScreen: Screen {
 
     private var iconGridView: IconGridView {
         IconGridView(session: session, actions: IconGridActions(
-            onOpenItem: { [self] item in
-                if item.isDirectory {
-                    if let appState = appState { openInNewWindow(item, appState: appState) }
-                } else {
-                    viewContents(item)
-                }
-            },
-            onContextMenu: { [self] item in
-                fileContextMenuItems(item: item)
-            },
-            isFolderOpen: { [self] item in
-                guard item.isDirectory, let appState = appState else { return false }
-                return appState.browserSessions.contains { s in
-                    s.isOpen && s.id != session.id && s.currentDirectoryID == item.nodeID
-                }
-            }
-        ))
+            onOpenItem: { [self] item in openItem(item) },
+            onContextMenu: { [self] item in fileContextMenuItems(item: item) },
+            isFolderOpen: { [self] item in isFolderOpen(item) }
+        ), appState: appState)
     }
 
-    // MARK: - Keyboard
+    // MARK: - Keyboard & Type-Ahead
 
     @UIBuilder private func renderKeyboardShortcuts() -> Void {
         KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in navigateArrow(dx: 0, dy: 1) }
@@ -112,20 +101,36 @@ struct FileBrowserScreen: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_LeftArrow.rawValue)) { [self] in navigateArrow(dx: -1, dy: 0) }
 
         KeyboardShortcut(ImGuiKey(ImGuiKey_A.rawValue), modifiers: .command) { [self] in
-            session.selectedIndices = Set(0..<session.items.count)
+            session.selectAll()
         }
-        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
-            if let item = session.selectedItem {
-                if item.isDirectory {
-                    if let appState = appState { openInNewWindow(item, appState: appState) }
-                } else { viewContents(item) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: .command) { [self] in
+            for item in session.selectedItems {
+                openItem(item)
             }
         }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), modifiers: .command) { [self] in
+            if let appState { session.openEnclosingFolder(appState: appState) }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: .command) { [self] in
+            session.refresh()
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_D.rawValue), modifiers: .command) { [self] in
+            let selected = session.selectedItems
+            if !selected.isEmpty { session.duplicateItems(selected) }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            if session.selectedItems.count == 1 {
+                session.showRenameDialog = true
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Backspace.rawValue), modifiers: .command) { [self] in
+            if !session.selectedItems.isEmpty { session.showDeleteDialog = true }
+        }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Delete.rawValue)) { [self] in
-            if session.selectedItem != nil { session.showDeleteDialog = true }
+            if !session.selectedItems.isEmpty { session.showDeleteDialog = true }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
-            if let item = session.selectedItem, let appState = appState {
+            if let item = session.selectedItem, let appState {
                 appState.openGetInfo(item: item, session: session)
             }
         }
@@ -134,39 +139,80 @@ struct FileBrowserScreen: Screen {
         }
     }
 
-    private func navigateArrow(dx: Int, dy: Int) {
-        let itemCount = session.items.count
-        guard itemCount > 0 else { return }
-        let curIdx = session.selectedIndices.max() ?? -1
-
-        if session.viewMode == .icon && !session.iconCenters.isEmpty {
-            if curIdx < 0 {
-                session.selectedIndices = [0]
-            } else {
-                session.selectedIndices = [iconGridView.findNearest(from: curIdx, centers: session.iconCenters, dx: dx, dy: dy)]
-            }
-        } else {
-            if dy > 0 && curIdx < itemCount - 1 {
-                session.selectedIndices = [curIdx + 1]
-            } else if dy < 0 {
-                if curIdx > 0 { session.selectedIndices = [curIdx - 1] }
-                else if session.selectedIndices.isEmpty { session.selectedIndices = [0] }
+    @UIBuilder private func handleTypeAheadIfFocused() -> Void {
+        if UI.isWindowActive {
+            let typed = UI.typedCharacters
+            if !typed.isEmpty {
+                let _ = { session.handleTypeAhead(typed) }()
             }
         }
     }
 
-    // MARK: - File Table
+    private func navigateArrow(dx: Int, dy: Int) {
+        if session.viewMode == .icon {
+            let itemCount = session.items.count
+            guard itemCount > 0 else { return }
+            let curIdx = session.selectedIndices.max() ?? -1
+            if !session.iconCenters.isEmpty {
+                if curIdx < 0 {
+                    session.selectedNodeIDs = [session.items[0].nodeID]
+                } else {
+                    let nextIdx = iconGridView.findNearest(from: curIdx, centers: session.iconCenters, dx: dx, dy: dy)
+                    session.selectedNodeIDs = [session.items[nextIdx].nodeID]
+                }
+            }
+            return
+        }
+
+        // List view navigation across expanded listRows
+        let rows = session.listRows
+        guard !rows.isEmpty else { return }
+
+        // Right/Left arrow expands/collapses selected folder (Classic Mac OS 9 List View!)
+        if dx != 0, let item = session.selectedItem, item.isDirectory {
+            let isExpanded = session.expandedFolders.contains(item.nodeID)
+            if dx > 0 && !isExpanded {
+                session.toggleFolderExpanded(item)
+                return
+            } else if dx < 0 && isExpanded {
+                session.toggleFolderExpanded(item)
+                return
+            }
+        }
+
+        let curRowIdx = rows.firstIndex(where: { session.selectedNodeIDs.contains($0.item.nodeID) }) ?? -1
+        if dy > 0 {
+            let next = min(rows.count - 1, curRowIdx + 1)
+            session.selectedNodeIDs = [rows[next].item.nodeID]
+        } else if dy < 0 {
+            let prev = curRowIdx > 0 ? curRowIdx - 1 : 0
+            session.selectedNodeIDs = [rows[prev].item.nodeID]
+        }
+    }
+
+    // MARK: - Expandable Classic Mac OS 9 List View
 
     @UIBuilder private func renderFileTable() -> Void {
         if session.isLoading {
-            TextDisabled("Loading...")
+            Child("##list_loading", size: ImVec2(-1, -1)) {
+                Spacing()
+                SetCursorPosX(12)
+                TextDisabled("Loading...")
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
         } else if !session.error.isEmpty {
-            TextWrapped(session.error)
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1, 0.2, 0.2, 1))
+            Child("##list_error", size: ImVec2(-1, -1)) {
+                Spacing()
+                SetCursorPosX(12)
+                TextWrapped(session.error)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
         } else {
-            let availHeight = max(1, UI.contentRegionAvail.y - 24)
+            let availHeight = max(1, UI.contentRegionAvail.y)
             let tableFlags = ImGuiTableFlags(
-                ImGuiTableFlags_Borders.rawValue |
+                ImGuiTableFlags_BordersInnerV.rawValue |
+                ImGuiTableFlags_BordersOuterH.rawValue |
                 ImGuiTableFlags_RowBg.rawValue |
                 ImGuiTableFlags_Sortable.rawValue |
                 ImGuiTableFlags_ScrollY.rawValue |
@@ -178,14 +224,14 @@ struct FileBrowserScreen: Screen {
                 TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
                     ImGuiTableColumnFlags_DefaultSort.rawValue |
                     ImGuiTableColumnFlags_PreferSortAscending.rawValue
-                ), userId: 0)
+                ), initWidthOrWeight: 0.44, userId: 0)
                 TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
                     ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                ), userId: 1)
-                TableSetupColumn("Kind", flags: 0, userId: 2)
+                ), initWidthOrWeight: 0.14, userId: 1)
+                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.20, userId: 2)
                 TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
                     ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                ), userId: 3)
+                ), initWidthOrWeight: 0.22, userId: 3)
                 TableSetupScrollFreeze(cols: 0, rows: 1)
                 TableHeadersRow()
 
@@ -198,15 +244,20 @@ struct FileBrowserScreen: Screen {
                     }
                 }
 
-                ForEachIndex(0..<session.items.count) { [self] i in
-                    renderFileTableRow(i: i, item: session.items[i])
+                let rows = session.listRows
+                ForEachIndex(0..<rows.count) { [self] i in
+                    renderFileTableRow(rowIndex: i, row: rows[i])
                 }
             }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.97, 0.97, 0.97, 1.0))
         }
     }
 
-    @UIBuilder private func renderFileTableRow(i: Int, item: AFPFileInfo) -> Void {
-        let isSelected = session.selectedIndices.contains(i)
+    @UIBuilder private func renderFileTableRow(rowIndex: Int, row: ListRow) -> Void {
+        let item = row.item
+        let isSelected = session.selectedNodeIDs.contains(item.nodeID)
         let highlightTextColor = ImVec4(1.0, 1.0, 1.0, 1.0)
         let selectableFlags = ImGuiSelectableFlags(
             ImGuiSelectableFlags_SpanAllColumns.rawValue |
@@ -218,11 +269,35 @@ struct FileBrowserScreen: Screen {
         if isSelected {
             TableSetBgColor(
                 target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                color: IM_COL32(0, 0, 153, 255)
+                color: UI.platinumHighlightU32()
+            )
+        } else if let labelInfo = finderLabelInfo(for: item.finderInfo?.finderFlags.labelColor ?? 0) {
+            TableSetBgColor(
+                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                color: labelInfo.tintU32
             )
         }
 
         TableNextColumn()
+
+        // Indentation for nested children inside expanded folders
+        if row.depth > 0 {
+            Dummy(size: ImVec2(Float(row.depth) * 16.0, 1))
+            SameLine(spacing: 0)
+        }
+
+        // Authentic Mac OS 9 CDEF 4 disclosure triangle for folders (spacer for files)
+        if item.isDirectory {
+            let isExpanded = session.expandedFolders.contains(item.nodeID)
+            DisclosureTriangle("tri_\(item.nodeID)", isOpen: isExpanded, size: 14) { [self] in
+                session.toggleFolderExpanded(item)
+            }
+            SameLine(spacing: 2)
+        } else {
+            Dummy(size: ImVec2(14, 14))
+            SameLine(spacing: 2)
+        }
+
         Icon(for: item, size: 14, cache: session.iconCache, transform: listIconTransform(item: item, isSelected: isSelected))
         SameLine(spacing: 4)
 
@@ -231,37 +306,35 @@ struct FileBrowserScreen: Screen {
             set: { _ in }
         )
 
+        let displayName = session.loadingFolders.contains(item.nodeID) ? "\(item.name) ..." : item.name
         if isSelected {
-            Selectable(item.name + "##\(i)", selected: selectedBinding, flags: selectableFlags) { [self] in
-                handleRowSelection(index: i)
+            Selectable(displayName + "##row_\(item.nodeID)_\(rowIndex)", selected: selectedBinding, flags: selectableFlags) { [self] in
+                handleRowSelection(item: item)
             }
             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
-            .onDoubleClicked { [self] in
-                handleRowOpen(item: item)
-            }
+            .onDoubleClicked { [self] in openItem(item) }
             .contextMenu { [self] in
-                let _ = { if !session.selectedIndices.contains(i) { session.selectedIndices = [i] } }()
+                let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 fileContextMenuItems(item: item)
             }
         } else {
-            Selectable(item.name + "##\(i)", selected: selectedBinding, flags: selectableFlags) { [self] in
-                handleRowSelection(index: i)
+            Selectable(displayName + "##row_\(item.nodeID)_\(rowIndex)", selected: selectedBinding, flags: selectableFlags) { [self] in
+                handleRowSelection(item: item)
             }
-            .onDoubleClicked { [self] in
-                handleRowOpen(item: item)
-            }
+            .onDoubleClicked { [self] in openItem(item) }
             .contextMenu { [self] in
-                let _ = { if !session.selectedIndices.contains(i) { session.selectedIndices = [i] } }()
+                let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 fileContextMenuItems(item: item)
             }
         }
 
         TableNextColumn()
         if item.isDirectory {
+            let countStr = item.offspringCount > 0 ? "\(item.offspringCount) items" : "--"
             if isSelected {
-                Text("--").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
+                Text(countStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
             } else {
-                TextDisabled("--")
+                TextDisabled(countStr)
             }
         } else {
             if isSelected {
@@ -289,32 +362,36 @@ struct FileBrowserScreen: Screen {
         }
     }
 
-    private func handleRowSelection(index i: Int) {
+    private func handleRowSelection(item: AFPFileInfo) {
         let io = UI.io
         if io.pointee.KeySuper || io.pointee.KeyShift {
-            if session.selectedIndices.contains(i) {
-                session.selectedIndices.remove(i)
+            if session.selectedNodeIDs.contains(item.nodeID) {
+                session.selectedNodeIDs.remove(item.nodeID)
             } else {
-                session.selectedIndices.insert(i)
+                session.selectedNodeIDs.insert(item.nodeID)
             }
         } else {
-            session.selectedIndices = [i]
+            session.selectedNodeIDs = [item.nodeID]
         }
     }
 
-    private func handleRowOpen(item: AFPFileInfo) {
+    private func openItem(_ item: AFPFileInfo) {
         if item.isDirectory {
-            if let appState = appState { openInNewWindow(item, appState: appState) }
+            if let appState { session.openFolderInNewWindow(item, appState: appState) }
         } else {
-            viewContents(item)
+            session.openContentViewer(for: item)
         }
     }
 
-    // MARK: - Status Bar
+    // MARK: - Status Bar (CDEF 21 Window Header)
 
     @UIBuilder private func renderStatusBar() -> Void {
         let itemCount = session.items.count
-        let itemText = itemCount == 1 ? "1 item" : "\(itemCount) items"
+        let selCount = session.selectedNodeIDs.count
+        let itemText: String = {
+            let base = itemCount == 1 ? "1 item" : "\(itemCount) items"
+            return selCount > 1 ? "\(selCount) of \(base) selected" : base
+        }()
         let statusText: String = if let volInfo = session.volumeInfo {
             "\(itemText), \(Formatters.formatSize(Int64(volInfo.freeBytes))) available"
         } else {
@@ -333,43 +410,33 @@ struct FileBrowserScreen: Screen {
     }
 
     private func isFolderOpen(_ item: AFPFileInfo) -> Bool {
-        guard item.isDirectory, let appState = appState else { return false }
+        guard item.isDirectory, let appState else { return false }
         return appState.browserSessions.contains { s in
-            s.isOpen && s.id != session.id && s.currentDirectoryID == item.nodeID
+            s.isOpen
+                && ObjectIdentifier(s.client) == ObjectIdentifier(session.client)
+                && s.volumeID == session.volumeID
+                && s.id != session.id
+                && s.currentDirectoryID == item.nodeID
         }
     }
 
-    private func viewContents(_ item: AFPFileInfo) {
-        Task { @MainActor in
-            if let data = await session.readFileHead(item) {
-                session.textViewerFileName = item.name
-                session.textViewerContent = (String(data: data, encoding: .utf8)
-                    ?? String(data: data, encoding: .macOSRoman)
-                    ?? "(binary data, \(data.count) bytes)")
-                    .replacingOccurrences(of: "\r\n", with: "\n")
-                    .replacingOccurrences(of: "\r", with: "\n")
-                session.showTextViewer = true
+    private func triggerDownload(items: [AFPFileInfo]) {
+        guard !items.isEmpty else { return }
+        if items.count == 1, let single = items.first, !single.isDirectory {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = single.name
+            panel.canCreateDirectories = true
+            if panel.runModal() == .OK, let url = panel.url {
+                session.downloadItem(single, to: url)
             }
-        }
-    }
-
-    private func triggerDownload(item: AFPFileInfo) {
-        if item.isDirectory {
+        } else {
             let panel = NSOpenPanel()
             panel.canChooseFiles = false
             panel.canChooseDirectories = true
             panel.canCreateDirectories = true
             panel.prompt = "Download Here"
             if panel.runModal() == .OK, let dirURL = panel.url {
-                let target = dirURL.appendingPathComponent(item.name, isDirectory: true)
-                session.downloadDirectory(item, to: target)
-            }
-        } else {
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = item.name
-            panel.canCreateDirectories = true
-            if panel.runModal() == .OK, let url = panel.url {
-                session.downloadItem(item, to: url)
+                session.downloadItems(items, to: dirURL)
             }
         }
     }
@@ -377,48 +444,43 @@ struct FileBrowserScreen: Screen {
     // MARK: - Context Menu
 
     @UIBuilder private func fileContextMenuItems(item: AFPFileInfo) -> Void {
+        let selected = session.selectedItems.isEmpty ? [item] : session.selectedItems
+        let isMulti = selected.count > 1
+
         MenuItem("Get Info") { [self] in
             appState?.openGetInfo(item: item, session: session)
         }
-        if item.isDirectory {
-            MenuItem("Open") { [self] in
-                if let appState = appState { openInNewWindow(item, appState: appState) }
-            }
-            MenuItem("Download Folder...", enabled: !session.isTransferring) { [self] in
-                triggerDownload(item: item)
-            }
-        } else {
-            MenuItem("View Contents") { [self] in viewContents(item) }
-            MenuItem("Download...", enabled: !session.isTransferring) { [self] in
-                triggerDownload(item: item)
+        if !isMulti {
+            if item.isDirectory {
+                MenuItem("Open") { [self] in openItem(item) }
+            } else {
+                MenuItem("View Contents") { [self] in session.openContentViewer(for: item) }
+                MenuItem("View Resources") { [self] in session.openResourceViewer(for: item) }
             }
         }
         Separator()
-        MenuItem("Rename...") { [self] in session.showRenameDialog = true }
-        MenuItem("Delete") { [self] in session.showDeleteDialog = true }
-    }
-
-    // MARK: - Open in New Window
-
-    private func openInNewWindow(_ item: AFPFileInfo, appState: AppState) {
-        guard item.isDirectory else { return }
-
-        if let existing = appState.browserSessions.first(where: {
-            $0.isOpen && $0.currentDirectoryID == item.nodeID && $0.id != session.id
-        }) {
-            SetWindowFocus.now("###browser_\(existing.id)")
-            return
+        MenuItem(isMulti ? "Download \(selected.count) Items..." : (item.isDirectory ? "Download Folder..." : "Download..."),
+                 enabled: !session.isTransferring) { [self] in
+            triggerDownload(items: selected)
         }
-
-        let newSession = BrowserSession(
-            client: session.client,
-            volumeID: session.volumeID,
-            volumeName: session.volumeName,
-            serverName: session.serverName
-        )
-        newSession.currentDirectoryID = item.nodeID
-        newSession.pathComponents = session.pathComponents + [item.name]
-        appState.browserSessions.append(newSession)
-        newSession.refresh()
+        MenuItem(isMulti ? "Duplicate \(selected.count) Items" : "Duplicate",
+                 enabled: !session.isTransferring) { [self] in
+            session.duplicateItems(selected)
+        }
+        MenuItem("Copy") { [self] in
+            appState?.fileClipboard = FileClipboard(
+                client: session.client,
+                volumeID: session.volumeID,
+                sourceDirectoryID: session.directoryID(for: item),
+                items: selected
+            )
+        }
+        Separator()
+        if !isMulti {
+            MenuItem("Rename...") { [self] in session.showRenameDialog = true }
+        }
+        MenuItem(isMulti ? "Delete \(selected.count) Items..." : "Delete...") { [self] in
+            session.showDeleteDialog = true
+        }
     }
 }

@@ -3190,10 +3190,33 @@ void ImGui::TableHeader(const char* label)
     const bool highlight = (table->HighlightColumnHeader == column_n);
     bool hovered, held;
     bool pressed = ButtonBehavior(bb, id, &hovered, &held, ImGuiButtonFlags_AllowOverlap);
-    if (held || hovered || highlight)
+    const bool is_platinum_hdr = (g.Style.FrameBorderSize > 0.0f);
+    if (is_platinum_hdr)
+    {
+        // Mac OS 9 Platinum beveled List View column header
+        const bool is_sorted_col = (column->SortOrder != -1);
+        const ImU32 fill_col = held ? IM_COL32(0xAA, 0xAA, 0xAA, 0xFF)
+                             : (is_sorted_col || highlight) ? IM_COL32(0xCC, 0xCC, 0xCC, 0xFF)
+                             : hovered ? IM_COL32(0xE6, 0xE6, 0xE6, 0xFF)
+                             : IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
+        TableSetBgColor(ImGuiTableBgTarget_CellBg, fill_col, table->CurrentColumn);
+
+        ImDrawList* dl = window->DrawList;
+        const ImU32 hi_col = held ? IM_COL32(0x77, 0x77, 0x77, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+        const ImU32 sh_col = held ? IM_COL32(0xDD, 0xDD, 0xDD, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF);
+        const ImU32 div_col = IM_COL32(0x66, 0x66, 0x66, 0xFF);
+        // Top & left highlight
+        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Min.y), ImVec2(cell_r.Max.x, cell_r.Min.y), hi_col);
+        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Min.y), ImVec2(cell_r.Min.x, cell_r.Max.y - 1.0f), hi_col);
+        // Bottom & right bevel shadow
+        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Max.y - 2.0f), ImVec2(cell_r.Max.x, cell_r.Max.y - 2.0f), sh_col);
+        dl->AddLine(ImVec2(cell_r.Max.x - 1.0f, cell_r.Min.y), ImVec2(cell_r.Max.x - 1.0f, cell_r.Max.y - 1.0f), sh_col);
+        // Crisp dark bottom separator
+        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Max.y - 1.0f), ImVec2(cell_r.Max.x, cell_r.Max.y - 1.0f), div_col);
+    }
+    else if (held || hovered || highlight)
     {
         const ImU32 col = GetColorU32(held ? ImGuiCol_HeaderActive : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
-        //RenderFrame(bb.Min, bb.Max, col, false, 0.0f);
         TableSetBgColor(ImGuiTableBgTarget_CellBg, col, table->CurrentColumn);
     }
     else

@@ -244,4 +244,70 @@ struct AFPClientAndFramingTests {
         #expect(vol.name == "Disk")
         #expect(vol.blockSize == 4096)
     }
+
+    @Test("AFPClient setAttributes sends FPSetFileParms (30) with Set/Clear bit 15 for files")
+    func clientSetFileAttributesWireFormat() async throws {
+        let transport = MockAFPTransport()
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+
+        let lockBits: AFPFileInfo.FileAttributes = [.writeInhibit, .renameInhibit, .deleteInhibit]
+        try await client.setAttributes(
+            volumeID: 1,
+            directoryID: 2,
+            path: "Note", // 4 bytes (even): cmd(1)+pad(1)+vol(2)+dir(4)+bitmap(2)+pathType(1)+len(1)+"Note"(4) = 16 (even)
+            isDirectory: false,
+            attributes: lockBits,
+            set: true
+        )
+        try await client.setAttributes(
+            volumeID: 1,
+            directoryID: 2,
+            path: "Note",
+            isDirectory: false,
+            attributes: lockBits,
+            set: false
+        )
+
+        let commands = await transport.sentCommands
+        #expect(commands.count == 2)
+
+        // Lock (set: true -> 0x8000 | 0x01A0 = 0x81A0)
+        let lockCmd = commands[0]
+        #expect(lockCmd.count == 18)
+        #expect(lockCmd[0] == AFPCommand.setFileParams.rawValue)
+        #expect(UInt16(lockCmd[8]) << 8 | UInt16(lockCmd[9]) == 0x0001)
+        #expect(UInt16(lockCmd[16]) << 8 | UInt16(lockCmd[17]) == 0x81A0)
+
+        // Unlock (set: false -> 0x01A0)
+        let unlockCmd = commands[1]
+        #expect(unlockCmd.count == 18)
+        #expect(unlockCmd[0] == AFPCommand.setFileParams.rawValue)
+        #expect(UInt16(unlockCmd[16]) << 8 | UInt16(unlockCmd[17]) == 0x01A0)
+    }
+
+    @Test("AFPClient setAttributes sends FPSetDirParms (29) with even-boundary padding for odd-length dir names")
+    func clientSetDirAttributesWireFormat() async throws {
+        let transport = MockAFPTransport()
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+
+        try await client.setAttributes(
+            volumeID: 1,
+            directoryID: 2,
+            path: "Dir", // 3 bytes (odd): 12 + 3 = 15 -> padded with 1 zero byte to 16
+            isDirectory: true,
+            attributes: .invisible,
+            set: true
+        )
+
+        let commands = await transport.sentCommands
+        #expect(commands.count == 1)
+        let cmd = commands[0]
+        #expect(cmd.count == 18)
+        #expect(cmd[0] == AFPCommand.setDirParams.rawValue)
+        #expect(UInt16(cmd[8]) << 8 | UInt16(cmd[9]) == 0x0001)
+        #expect(cmd[15] == 0x00) // even-boundary pad byte
+        #expect(UInt16(cmd[16]) << 8 | UInt16(cmd[17]) == 0x8001)
+    }
 }

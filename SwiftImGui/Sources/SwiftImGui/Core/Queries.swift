@@ -97,6 +97,50 @@ public enum UI {
         ImGui.ColorConvertFloat4ToU32(vec)
     }
 
+    /// Whether the current Platinum window is active/focused.
+    public static var isWindowActive: Bool {
+        PlatinumIsWindowActive()
+    }
+
+    /// Active Platinum scheme highlight/accent color as ImVec4.
+    public static var platinumHighlightColor: ImVec4 {
+        var r: UInt8 = 0x33
+        var g: UInt8 = 0x33
+        var b: UInt8 = 0x66
+        PlatinumGetHighlightColor(&r, &g, &b)
+        return ImVec4(Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0, 1.0)
+    }
+
+    /// Active Platinum scheme highlight/accent color packed as ImU32 with configurable alpha.
+    public static func platinumHighlightU32(alpha: UInt8 = 255) -> ImU32 {
+        var r: UInt8 = 0x33
+        var g: UInt8 = 0x33
+        var b: UInt8 = 0x66
+        PlatinumGetHighlightColor(&r, &g, &b)
+        return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(alpha) << 24)
+    }
+
+    /// Printable ASCII/Unicode characters typed this frame (empty when an InputText is focused).
+    public static var typedCharacters: String {
+        let io = ImGui.GetIO()
+        guard !io.pointee.WantTextInput,
+              !io.pointee.KeySuper,
+              !io.pointee.KeyCtrl,
+              !io.pointee.KeyAlt else {
+            return ""
+        }
+        let queue = io.pointee.InputQueueCharacters
+        guard queue.Size > 0, let data = queue.Data else { return "" }
+        var result = ""
+        for i in 0..<Int(queue.Size) {
+            let codepoint = UInt32(data[i])
+            if codepoint >= 0x20, let scalar = UnicodeScalar(codepoint) {
+                result.append(Character(scalar))
+            }
+        }
+        return result
+    }
+
     // MARK: - Text Measurement
 
     /// Calculate the size of text without rendering it.

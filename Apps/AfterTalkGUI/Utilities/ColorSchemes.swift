@@ -47,3 +47,45 @@ let platinumSchemes: [PlatinumScheme] = [
     PlatinumScheme(name: "Teal",          c0: (0x33,0x99,0x99), c1: (0x66,0xBB,0xBB), c2: (0x22,0x77,0x77), c3: (0x11,0x55,0x55), c4: (0x00,0x33,0x33)),
     PlatinumScheme(name: "Turquoise",     c0: (0x66,0xCC,0xCC), c1: (0x99,0xEE,0xEE), c2: (0x44,0xAA,0xAA), c3: (0x33,0x88,0x88), c4: (0x22,0x66,0x66)),
 ]
+
+// MARK: - Classic Mac OS 9 Finder Labels (FinderFlags bits 1-3, values 0-7)
+
+struct FinderLabelInfo {
+    let index: Int          // Value stored in FinderFlags.labelColor (0...7)
+    let name: String
+    let rgb: (UInt8, UInt8, UInt8)
+
+    var colorVec4: ImVec4 {
+        ImVec4(Float(rgb.0) / 255.0, Float(rgb.1) / 255.0, Float(rgb.2) / 255.0, 1.0)
+    }
+
+    var colorU32: ImU32 {
+        ImU32(rgb.0) | (ImU32(rgb.1) << 8) | (ImU32(rgb.2) << 16) | (ImU32(255) << 24)
+    }
+
+    /// Subtle tint for unselected icon/list label pill in Finder
+    var tintU32: ImU32 {
+        // Blend 28% label color with 72% white for crisp readability on black text
+        let r = UInt8((Int(rgb.0) * 28 + 255 * 72) / 100)
+        let g = UInt8((Int(rgb.1) * 28 + 255 * 72) / 100)
+        let b = UInt8((Int(rgb.2) * 28 + 255 * 72) / 100)
+        return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(255) << 24)
+    }
+}
+
+/// Ordered as shown in Classic Mac OS 9 Finder's Label menu (None, then 7 -> 1)
+let classicFinderLabels: [FinderLabelInfo] = [
+    FinderLabelInfo(index: 0, name: "None",        rgb: (0xDD, 0xDD, 0xDD)),
+    FinderLabelInfo(index: 7, name: "Essential",   rgb: (0xFF, 0x64, 0x02)),
+    FinderLabelInfo(index: 6, name: "Hot",         rgb: (0xDD, 0x09, 0x07)),
+    FinderLabelInfo(index: 5, name: "In Progress", rgb: (0xF2, 0x08, 0x84)),
+    FinderLabelInfo(index: 4, name: "Cool",        rgb: (0x02, 0xAB, 0xEA)),
+    FinderLabelInfo(index: 3, name: "Personal",    rgb: (0x00, 0x00, 0xD3)),
+    FinderLabelInfo(index: 2, name: "Project 1",   rgb: (0x00, 0x64, 0x12)),
+    FinderLabelInfo(index: 1, name: "Project 2",   rgb: (0x56, 0x2C, 0x05)),
+]
+
+func finderLabelInfo(for colorIndex: Int) -> FinderLabelInfo? {
+    guard colorIndex >= 1, colorIndex <= 7 else { return nil }
+    return classicFinderLabels.first { $0.index == colorIndex }
+}

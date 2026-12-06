@@ -15,30 +15,44 @@ public final class Application {
 
     public init() {}
 
+    /// Callback invoked on the main thread when files are dropped onto any app window from macOS Finder.
+    @MainActor public static var onDropFile: ((URL) -> Void)?
+
     /// Runs the main application loop with native macOS menus.
     /// This method does not return until the application exits.
     /// - Parameter onConfigure: Called after ImGui context and base font are
     ///   set up but before the render loop starts. Receives the DPI scale so
     ///   callers can load additional fonts at the correct pixel size.
+    /// - Parameter onWillTerminate: Called just before the application terminates.
     @MainActor
     public func run<S: Scene>(
         _ scene: S,
         onConfigure: ((Float) -> Void)? = nil,
+        onWillTerminate: (() -> Void)? = nil,
         @NativeMenuBuilder menus: () -> [NativeMenuElement]
     ) {
         let menuController = NativeMenuController(menus: menus())
-        run(scene, menuController: menuController, onConfigure: onConfigure)
+        run(scene, menuController: menuController, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
     /// This method does not return until the application exits.
     @MainActor
-    public func run<S: Scene>(_ scene: S, onConfigure: ((Float) -> Void)? = nil) {
-        run(scene, menuController: nil, onConfigure: onConfigure)
+    public func run<S: Scene>(
+        _ scene: S,
+        onConfigure: ((Float) -> Void)? = nil,
+        onWillTerminate: (() -> Void)? = nil
+    ) {
+        run(scene, menuController: nil, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
     }
 
     @MainActor
-    private func run<S: Scene>(_ scene: S, menuController: NativeMenuController?, onConfigure: ((Float) -> Void)?) {
+    private func run<S: Scene>(
+        _ scene: S,
+        menuController: NativeMenuController?,
+        onConfigure: ((Float) -> Void)?,
+        onWillTerminate: (() -> Void)?
+    ) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
@@ -125,52 +139,80 @@ public final class Application {
         }
 
         // Scale UI for Retina displays. Load fonts at native pixel size for
-        // crisp text, then set FontScaleDpi so ImGui maps back to logical size.
-        // ScaleAllSizes adjusts padding/spacing.
+        // crisp text, then set FontScaleDpi so ImGui maps back to logical points.
+        // All style dimensions below are in logical points (no ScaleAllSizes double-scaling).
         let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
         let style = ImGui.GetStyle()
         style.pointee.FontScaleDpi = 1.0 / dpiScale
-        style.pointee.ScaleAllSizes(dpiScale)
 
-        // Classic Mac OS Platinum appearance
+        // Classic Mac OS 9 Platinum appearance (all dimensions in logical points)
         style.pointee.WindowRounding = 0.0
-        style.pointee.WindowBorderSize = 1.0 // Triggers Platinum frame rendering in imgui.cpp
-        style.pointee.FrameBorderSize = 1.0 // Triggers Platinum control rendering in imgui_widgets.cpp
+        style.pointee.ChildRounding = 0.0
+        style.pointee.FrameRounding = 0.0
+        style.pointee.PopupRounding = 0.0
+        style.pointee.ScrollbarRounding = 0.0
+        style.pointee.GrabRounding = 0.0
+        style.pointee.TabRounding = 0.0
+        style.pointee.WindowBorderSize = 1.0 // Triggers Platinum WDEF 64 frame rendering
+        style.pointee.FrameBorderSize = 1.0  // Triggers Platinum CDEF control rendering
+        style.pointee.PopupBorderSize = 1.0
+        style.pointee.ChildBorderSize = 1.0
         style.pointee.WindowTitleAlign = ImVec2(0.5, 0.5) // Centered title
-        // Platinum frame: buttons align with inner frame edge (x=4 from window edge)
-        // titlebar_inset(2) + FramePadding.x = 4, so FramePadding.x = 2
-        style.pointee.FramePadding.x = 2.0
-        // Vertical frame padding for general widgets (Platinum titlebar height is computed
-        // independently in imgui.cpp based on Mac OS 9 proportions).
-        style.pointee.FramePadding.y = 3.0 * dpiScale
-        // Content padding inside the 6px Platinum frame border
-        style.pointee.WindowPadding = ImVec2(2.0 * dpiScale, 2.0 * dpiScale)
-        // Mac OS 9 scrollbar is 16px wide
+        // Platinum frame: titlebar_inset(2) + FramePadding.x = 4 → FramePadding.x = 2
+        style.pointee.FramePadding = ImVec2(2.0, 3.0)
+        style.pointee.WindowPadding = ImVec2(8.0, 6.0)
+        style.pointee.ItemSpacing = ImVec2(8.0, 4.0)
+        style.pointee.ItemInnerSpacing = ImVec2(4.0, 4.0)
+        style.pointee.CellPadding = ImVec2(6.0, 3.0)
+        // Mac OS 9 scrollbar is 16pt wide
         style.pointee.ScrollbarSize = 16.0
 
-        // Platinum base colors (scheme-independent)
+        // Complete Platinum base color palette (eliminates all dark ImGui defaults)
         withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in
             colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
-                colors[Int(ImGuiCol_Border.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_Text.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 1.0)
-                // Hide ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
-                colors[Int(ImGuiCol_NavCursor.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 0.0)
-                // Ensure no bright/red colors flash through from ImGui defaults
-                colors[Int(ImGuiCol_FrameBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_FrameBgHovered.rawValue)]    = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_FrameBgActive.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_Button.rawValue)]            = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ButtonHovered.rawValue)]     = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_ButtonActive.rawValue)]      = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_ScrollbarBg.rawValue)]       = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrab.rawValue)]     = ImVec4(0.73, 0.73, 0.73, 1.0)
+                colors[Int(ImGuiCol_Text.rawValue)]                 = ImVec4(0.0, 0.0, 0.0, 1.0)
+                colors[Int(ImGuiCol_TextDisabled.rawValue)]         = ImVec4(0.47, 0.47, 0.47, 1.0) // #777777
+                colors[Int(ImGuiCol_WindowBg.rawValue)]             = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD
+                colors[Int(ImGuiCol_ChildBg.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 0.0)
+                colors[Int(ImGuiCol_PopupBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD Platinum menu
+                colors[Int(ImGuiCol_Border.rawValue)]               = ImVec4(0.0, 0.0, 0.0, 1.0)
+                colors[Int(ImGuiCol_BorderShadow.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 0.0)
+                colors[Int(ImGuiCol_FrameBg.rawValue)]              = ImVec4(1.0, 1.0, 1.0, 1.0)
+                colors[Int(ImGuiCol_FrameBgHovered.rawValue)]       = ImVec4(0.96, 0.96, 0.96, 1.0)
+                colors[Int(ImGuiCol_FrameBgActive.rawValue)]        = ImVec4(0.93, 0.93, 0.93, 1.0)
+                colors[Int(ImGuiCol_TitleBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_TitleBgActive.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
+                colors[Int(ImGuiCol_TitleBgCollapsed.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_MenuBarBg.rawValue)]            = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_ScrollbarBg.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
+                colors[Int(ImGuiCol_ScrollbarGrab.rawValue)]        = ImVec4(0.73, 0.73, 0.73, 1.0)
                 colors[Int(ImGuiCol_ScrollbarGrabHovered.rawValue)] = ImVec4(0.67, 0.67, 0.67, 1.0)
                 colors[Int(ImGuiCol_ScrollbarGrabActive.rawValue)]  = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_CheckMark.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_SliderGrab.rawValue)]        = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_SliderGrabActive.rawValue)]  = ImVec4(0.40, 0.40, 0.40, 1.0)
-                colors[Int(ImGuiCol_Separator.rawValue)]         = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_DragDropTarget.rawValue)]    = ImVec4(0.0, 0.0, 0.6, 0.5)
+                colors[Int(ImGuiCol_CheckMark.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
+                colors[Int(ImGuiCol_SliderGrab.rawValue)]           = ImVec4(0.60, 0.60, 0.60, 1.0)
+                colors[Int(ImGuiCol_SliderGrabActive.rawValue)]     = ImVec4(0.40, 0.40, 0.40, 1.0)
+                colors[Int(ImGuiCol_Button.rawValue)]               = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_ButtonHovered.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
+                colors[Int(ImGuiCol_ButtonActive.rawValue)]         = ImVec4(0.60, 0.60, 0.60, 1.0)
+                colors[Int(ImGuiCol_Separator.rawValue)]            = ImVec4(0.73, 0.73, 0.73, 1.0)
+                colors[Int(ImGuiCol_SeparatorHovered.rawValue)]     = ImVec4(0.53, 0.53, 0.53, 1.0)
+                colors[Int(ImGuiCol_SeparatorActive.rawValue)]      = ImVec4(0.33, 0.33, 0.33, 1.0)
+                // WDEF 64 draws its own diagonal grow box — hide ImGui's resize triangle
+                colors[Int(ImGuiCol_ResizeGrip.rawValue)]           = ImVec4(0.0, 0.0, 0.0, 0.0)
+                colors[Int(ImGuiCol_ResizeGripHovered.rawValue)]    = ImVec4(0.0, 0.0, 0.0, 0.0)
+                colors[Int(ImGuiCol_ResizeGripActive.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.0)
+                colors[Int(ImGuiCol_Tab.rawValue)]                  = ImVec4(0.80, 0.80, 0.80, 1.0)
+                colors[Int(ImGuiCol_TabHovered.rawValue)]           = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_TabSelected.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
+                colors[Int(ImGuiCol_TableHeaderBg.rawValue)]        = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_TableBorderStrong.rawValue)]    = ImVec4(0.60, 0.60, 0.60, 1.0)
+                colors[Int(ImGuiCol_TableBorderLight.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
+                colors[Int(ImGuiCol_TableRowBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
+                colors[Int(ImGuiCol_TableRowBgAlt.rawValue)]        = ImVec4(0.97, 0.97, 0.97, 1.0)
+                colors[Int(ImGuiCol_ModalWindowDimBg.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.12)
+                // Hide ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
+                colors[Int(ImGuiCol_NavCursor.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 0.0)
+                colors[Int(ImGuiCol_DragDropTarget.rawValue)]       = ImVec4(0.20, 0.20, 0.40, 0.75)
             }
         }
 
@@ -188,6 +230,14 @@ public final class Application {
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
         ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(hostView).toOpaque())
+        ImGui_ImplOSX_Bridge_SetFileDropCallback { cPath, _ in
+            guard let cPath else { return }
+            let path = String(cString: cPath)
+            let url = URL(fileURLWithPath: path)
+            DispatchQueue.main.async {
+                Application.onDropFile?(url)
+            }
+        }
 
         // Let callers load additional fonts or configure ImGui.
         // Called after backend init so atlas builds (e.g. threshold) work.
@@ -265,7 +315,7 @@ public final class Application {
         RunLoop.current.add(renderTimer, forMode: .common)
 
         // Set up app delegate for quit handling
-        let appDelegate = AppDelegate(showsMainWindow: showsMainWindow)
+        let appDelegate = AppDelegate(showsMainWindow: showsMainWindow, onWillTerminate: onWillTerminate)
         app.delegate = appDelegate
 
         // Set native menu bar if provided
@@ -304,6 +354,13 @@ public final class Application {
         NSApplication.shared.terminate(nil)
     }
 
+    /// Brings all visible application windows to the front.
+    @MainActor
+    public static func bringAllWindowsToFront() {
+        NSApplication.shared.activate()
+        NSApplication.shared.arrangeInFront(nil)
+    }
+
     /// Cached C string pointer for the imgui.ini path, allocated once for the
     /// lifetime of the process. Uses ~/Library/Application Support/SwiftImGui/.
     private static let cachedIniFilePath: UnsafePointer<CChar>? = {
@@ -331,13 +388,19 @@ public final class Application {
 
 private class AppDelegate: NSObject, NSApplicationDelegate {
     var showsMainWindow: Bool
+    var onWillTerminate: (() -> Void)?
 
-    init(showsMainWindow: Bool = true) {
+    init(showsMainWindow: Bool = true, onWillTerminate: (() -> Void)? = nil) {
         self.showsMainWindow = showsMainWindow
+        self.onWillTerminate = onWillTerminate
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return showsMainWindow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 }
 

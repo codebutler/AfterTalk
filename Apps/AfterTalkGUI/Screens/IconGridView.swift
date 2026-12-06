@@ -1,12 +1,14 @@
 // IconGridView.swift
 // AfterTalkGUI
 //
-// Icon grid view — handles freeform and auto-grid icon layout, drag-and-drop
-// icon repositioning, marquee (rubber-band) selection, and per-icon rendering.
+// Icon grid view — handles freeform and auto-grid icon layout, multi-icon
+// drag-and-drop repositioning, drag-into-folder & cross-window moves,
+// marquee (rubber-band) selection, and per-icon rendering on white Finder canvas.
 
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import Utilities
 
 /// Callbacks for icon grid actions that bubble up to the parent screen.
 @MainActor
@@ -20,6 +22,7 @@ struct IconGridActions {
 struct IconGridView: Screen {
     let session: BrowserSession
     let actions: IconGridActions
+    var appState: AppState?
 
     private let iconSize: Float = 32
     private let cellWidth: Float = 90
@@ -27,10 +30,20 @@ struct IconGridView: Screen {
 
     @UIBuilder var body: Void {
         if session.isLoading {
-            TextDisabled("Loading...")
+            Child("##icon_loading", size: ImVec2(-1, -1)) {
+                Spacing()
+                SetCursorPosX(12)
+                TextDisabled("Loading...")
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
         } else if !session.error.isEmpty {
-            TextWrapped(session.error)
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1, 0.2, 0.2, 1))
+            Child("##icon_error", size: ImVec2(-1, -1)) {
+                Spacing()
+                SetCursorPosX(12)
+                TextWrapped(session.error)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
         } else {
             let availHeight = UI.contentRegionAvail.y
 
@@ -54,9 +67,9 @@ struct IconGridView: Screen {
     // MARK: - Drag State Machine
 
     private func updateDragState() {
-        // Clamp stale indices if items array reloaded mid-drag
         if session.draggingIndex >= session.items.count {
             session.draggingIndex = -1
+            session.dragHoverFolderIndex = -1
         }
         if session.mouseDownIndex >= session.items.count {
             session.mouseDownIndex = -1
@@ -70,11 +83,25 @@ struct IconGridView: Screen {
             let dy = mousePos.y - session.mouseDownPos.y
             if dx * dx + dy * dy > 16 {
                 session.draggingIndex = session.mouseDownIndex
-                if !session.selectedIndices.contains(session.mouseDownIndex) {
-                    session.selectedIndices = [session.mouseDownIndex]
+                let clickedNodeID = session.items[session.mouseDownIndex].nodeID
+                if !session.selectedNodeIDs.contains(clickedNodeID) {
+                    session.selectedNodeIDs = [clickedNodeID]
                 }
                 session.dragOffset = ImVec2(cellWidth / 2, cellHeight / 2)
+                appState?.activeDrag = ActiveDragPayload(
+                    sourceSession: session,
+                    sourceDirectoryID: session.currentDirectoryID,
+                    items: session.selectedItems
+                )
             }
+        }
+
+        // Update hovered folder target during active drag
+        if session.draggingIndex >= 0 && mouseDown {
+            let mousePos = UI.mousePos
+            session.dragHoverFolderIndex = findHoveredFolderIndex(at: mousePos)
+        } else if !mouseDown {
+            session.dragHoverFolderIndex = -1
         }
 
         if !mouseDown && session.mouseDownIndex >= 0 && session.draggingIndex < 0 {
@@ -94,6 +121,20 @@ struct IconGridView: Screen {
             session.marqueeActive = false
             session.marqueeMouseDown = false
         }
+    }
+
+    private func findHoveredFolderIndex(at mousePos: ImVec2) -> Int {
+        let count = min(session.iconCenters.count, session.items.count)
+        for i in 0..<count {
+            let item = session.items[i]
+            guard item.isDirectory, !session.selectedNodeIDs.contains(item.nodeID) else { continue }
+            let c = session.iconCenters[i]
+            let cellOrigin = ImVec2(c.x - cellWidth / 2, c.y - cellHeight / 2)
+            if hitTestIconCell(mousePos: mousePos, cellScreenPos: cellOrigin, item: item) {
+                return i
+            }
+        }
+        return -1
     }
 
     // MARK: - Freeform Layout
@@ -135,35 +176,50 @@ struct IconGridView: Screen {
             Dummy(size: ImVec2(bounds.width, bounds.height))
             let _ = { session.iconCenters = Array(repeating: ImVec2(0, 0), count: session.items.count) }()
 
-            let selected = session.selectedIndices
+            let selectedIDs = session.selectedNodeIDs
             let dragging = session.draggingIndex
-
-            ForEachIndex(0..<session.items.count) { [self] i in
-                if !selected.contains(i) && dragging != i {
-                    let pos = session.items[i].finderInfo?.location ?? (v: 0, h: 0)
-                    SetCursorPos(ImVec2(Float(pos.h) - bounds.offsetH, Float(pos.v) - bounds.offsetV))
-                    renderIconCell(i: i, item: session.items[i])
-                }
-            }
-            ForEachIndex(0..<session.items.count) { [self] i in
-                if selected.contains(i) && dragging != i {
-                    let pos = session.items[i].finderInfo?.location ?? (v: 0, h: 0)
-                    SetCursorPos(ImVec2(Float(pos.h) - bounds.offsetH, Float(pos.v) - bounds.offsetV))
-                    renderIconCell(i: i, item: session.items[i])
-                }
-            }
-            if dragging >= 0 && dragging < session.items.count {
+            let dragDelta: ImVec2 = {
+                guard dragging >= 0 && dragging < session.items.count else { return ImVec2(0, 0) }
+                let anchorPos = session.items[dragging].finderInfo?.location ?? (v: 0, h: 0)
+                let anchorLocalX = Float(anchorPos.h) - bounds.offsetH
+                let anchorLocalY = Float(anchorPos.v) - bounds.offsetV
                 let mousePos = UI.mousePos
-                let localX = mousePos.x - originScreen.x - session.dragOffset.x
-                let localY = mousePos.y - originScreen.y - session.dragOffset.y
-                SetCursorPos(ImVec2(max(0, localX), max(0, localY)))
-                renderIconCell(i: dragging, item: session.items[dragging])
+                let targetX = mousePos.x - originScreen.x - session.dragOffset.x
+                let targetY = mousePos.y - originScreen.y - session.dragOffset.y
+                return ImVec2(targetX - anchorLocalX, targetY - anchorLocalY)
+            }()
+
+            // Unselected items first
+            ForEachIndex(0..<session.items.count) { [self] i in
+                let item = session.items[i]
+                if !selectedIDs.contains(item.nodeID) {
+                    let pos = item.finderInfo?.location ?? (v: 0, h: 0)
+                    SetCursorPos(ImVec2(Float(pos.h) - bounds.offsetH, Float(pos.v) - bounds.offsetV))
+                    renderIconCell(i: i, item: item)
+                }
+            }
+            // Selected items on top (move together if dragging)
+            ForEachIndex(0..<session.items.count) { [self] i in
+                let item = session.items[i]
+                if selectedIDs.contains(item.nodeID) {
+                    let pos = item.finderInfo?.location ?? (v: 0, h: 0)
+                    let baseX = Float(pos.h) - bounds.offsetH
+                    let baseY = Float(pos.v) - bounds.offsetV
+                    if dragging >= 0 {
+                        SetCursorPos(ImVec2(max(0, baseX + dragDelta.x), max(0, baseY + dragDelta.y)))
+                    } else {
+                        SetCursorPos(ImVec2(baseX, baseY))
+                    }
+                    renderIconCell(i: i, item: item)
+                }
             }
 
             let _ = handleEmptySpaceClick()
             renderMarquee()
+            renderCrossWindowDropHighlight()
             let _ = handleDragEnd(offsetH: bounds.offsetH, offsetV: bounds.offsetV, originScreen: originScreen)
         }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }
 
     // MARK: - Grid Layout
@@ -188,76 +244,81 @@ struct IconGridView: Screen {
             Dummy(size: ImVec2(availWidth, Float(totalRows) * cellHeight))
             let _ = { session.iconCenters = Array(repeating: ImVec2(0, 0), count: session.items.count) }()
 
-            let selected = session.selectedIndices
+            let selectedIDs = session.selectedNodeIDs
             let dragging = session.draggingIndex
+            let dragDelta: ImVec2 = {
+                guard dragging >= 0 && dragging < session.items.count else { return ImVec2(0, 0) }
+                let anchorCol = dragging % columns
+                let anchorRow = dragging / columns
+                let anchorLocalX = Float(anchorCol) * cellWidth
+                let anchorLocalY = Float(anchorRow) * cellHeight
+                let mousePos = UI.mousePos
+                let targetX = mousePos.x - originScreen.x - session.dragOffset.x
+                let targetY = mousePos.y - originScreen.y - session.dragOffset.y
+                return ImVec2(targetX - anchorLocalX, targetY - anchorLocalY)
+            }()
 
             ForEachIndex(0..<session.items.count) { [self] i in
-                if !selected.contains(i) && dragging != i {
+                let item = session.items[i]
+                if !selectedIDs.contains(item.nodeID) {
                     let row = i / columns
                     let col = i % columns
                     SetCursorPos(ImVec2(Float(col) * cellWidth, Float(row) * cellHeight))
-                    renderIconCell(i: i, item: session.items[i])
+                    renderIconCell(i: i, item: item)
                 }
             }
             ForEachIndex(0..<session.items.count) { [self] i in
-                if selected.contains(i) && dragging != i {
+                let item = session.items[i]
+                if selectedIDs.contains(item.nodeID) {
                     let row = i / columns
                     let col = i % columns
-                    SetCursorPos(ImVec2(Float(col) * cellWidth, Float(row) * cellHeight))
-                    renderIconCell(i: i, item: session.items[i])
+                    let baseX = Float(col) * cellWidth
+                    let baseY = Float(row) * cellHeight
+                    if dragging >= 0 {
+                        SetCursorPos(ImVec2(max(0, baseX + dragDelta.x), max(0, baseY + dragDelta.y)))
+                    } else {
+                        SetCursorPos(ImVec2(baseX, baseY))
+                    }
+                    renderIconCell(i: i, item: item)
                 }
-            }
-            if dragging >= 0 && dragging < session.items.count {
-                let mousePos = UI.mousePos
-                let localX = mousePos.x - originScreen.x - session.dragOffset.x
-                let localY = mousePos.y - originScreen.y - session.dragOffset.y
-                SetCursorPos(ImVec2(max(0, localX), max(0, localY)))
-                renderIconCell(i: dragging, item: session.items[dragging])
             }
 
             let _ = handleEmptySpaceClick()
             renderMarquee()
+            renderCrossWindowDropHighlight()
             let _ = handleGridDragEnd(columns: columns, originScreen: originScreen)
         }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }
 
-    private func handleGridDragEnd(columns: Int, originScreen: ImVec2) {
-        let dragIdx = session.draggingIndex
-        guard dragIdx >= 0, dragIdx < session.items.count,
-              !UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else {
-            return
+    @UIBuilder private func renderCrossWindowDropHighlight() -> Void {
+        if let drag = appState?.activeDrag,
+           drag.sourceSession !== session,
+           ObjectIdentifier(drag.sourceSession.client) == ObjectIdentifier(session.client),
+           drag.sourceSession.volumeID == session.volumeID,
+           drag.sourceDirectoryID != session.currentDirectoryID,
+           let rect = session.lastScreenRect {
+            let m = UI.mousePos
+            if m.x >= rect.minX && m.x <= rect.maxX && m.y >= rect.minY && m.y <= rect.maxY {
+                let winPos = UI.windowPos
+                let winSize = UI.windowSize
+                DrawList(.window) { dl in
+                    dl.pointee.AddRect(
+                        ImVec2(winPos.x + 1, winPos.y + 1),
+                        ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
+                        UI.platinumHighlightU32(alpha: 220), 0, 0, 2.0
+                    )
+                }
+            }
         }
-
-        let mousePos = UI.mousePos
-        let newX = mousePos.x - originScreen.x - session.dragOffset.x
-        let newY = mousePos.y - originScreen.y - session.dragOffset.y
-
-        for j in 0..<session.items.count {
-            let r = j / columns
-            let c = j % columns
-            session.items[j].finderInfo?.location = (
-                v: BrowserSession.clampInt16(Float(r) * cellHeight + 8),
-                h: BrowserSession.clampInt16(Float(c) * cellWidth + 8)
-            )
-        }
-        session.items[dragIdx].finderInfo?.location = (
-            v: BrowserSession.clampInt16(max(0, newY)),
-            h: BrowserSession.clampInt16(max(0, newX))
-        )
-        saveIconPosition(index: dragIdx)
-        session.draggingIndex = -1
-        session.mouseDownIndex = -1
-        session.iconPositionOverrides.removeAll()
     }
 
     // MARK: - Hit Testing
 
-    /// Test whether a click position hits the icon image (non-transparent pixels) or the label text.
     private func hitTestIconCell(mousePos: ImVec2, cellScreenPos: ImVec2, item: AFPFileInfo) -> Bool {
         let localX = mousePos.x - cellScreenPos.x
         let localY = mousePos.y - cellScreenPos.y
 
-        // Check icon image area (32x32, centered horizontally)
         let iconX = (cellWidth - iconSize) / 2
         if localX >= iconX && localX < iconX + iconSize
             && localY >= 0 && localY < iconSize {
@@ -274,7 +335,6 @@ struct IconGridView: Screen {
             return true
         }
 
-        // Check label area (below icon, centered text)
         let labelY = iconSize - 4
         if localY >= labelY {
             let nameSize = UI.calcTextSize(item.name, font: AppFonts.geneva)
@@ -288,7 +348,6 @@ struct IconGridView: Screen {
         return false
     }
 
-    /// Test whether a marquee rectangle overlaps any non-transparent icon pixels or the label text.
     private func marqueeHitTestItem(
         marqueeMin: ImVec2, marqueeMax: ImVec2,
         cellScreenPos: ImVec2, item: AFPFileInfo
@@ -324,7 +383,6 @@ struct IconGridView: Screen {
             }
         }
 
-        // Check label area
         let labelScreenY = cellScreenPos.y + iconSize - 4
         let nameSize = UI.calcTextSize(item.name, font: AppFonts.geneva)
         let labelScreenX = cellScreenPos.x + (cellWidth - nameSize.x) / 2
@@ -338,15 +396,16 @@ struct IconGridView: Screen {
 
     // MARK: - Icon Cell
 
-    private func iconTransform(item: AFPFileInfo, isSelected: Bool) -> IconTransform {
+    private func iconTransform(item: AFPFileInfo, isSelected: Bool, isDropTarget: Bool) -> IconTransform {
         var t: IconTransform = []
         if actions.isFolderOpen(item) { t.insert(.open) }
-        if isSelected { t.insert(.selected) }
+        if isSelected || isDropTarget { t.insert(.selected) }
         return t
     }
 
     @UIBuilder private func renderIconCell(i: Int, item: AFPFileInfo) -> Void {
-        let isSelected = session.selectedIndices.contains(i)
+        let isSelected = session.selectedNodeIDs.contains(item.nodeID)
+        let isDropTarget = (session.dragHoverFolderIndex == i)
         let cellScreenPos = UI.cursorScreenPos
         let _ = {
             if i < session.iconCenters.count {
@@ -359,11 +418,21 @@ struct IconGridView: Screen {
 
         let cursorStart = UI.cursorPos
 
-        TapArea("icon_\(i)", size: ImVec2(cellWidth, cellHeight)) { [self] in
+        TapArea("icon_\(item.nodeID)", size: ImVec2(cellWidth, cellHeight)) { [self] in
             Group {
                 SetCursorPosX(cursorStart.x + (cellWidth - iconSize) / 2)
-                Icon(for: item, size: iconSize, cache: session.iconCache, transform: iconTransform(item: item, isSelected: isSelected))
-                IconLabel(name: item.name, isSelected: isSelected, cellWidth: cellWidth)
+                Icon(
+                    for: item,
+                    size: iconSize,
+                    cache: session.iconCache,
+                    transform: iconTransform(item: item, isSelected: isSelected, isDropTarget: isDropTarget)
+                )
+                IconLabel(
+                    name: item.name,
+                    isSelected: isSelected || isDropTarget,
+                    cellWidth: cellWidth,
+                    labelColorIndex: item.finderInfo?.finderFlags.labelColor ?? 0
+                )
             }
         }
         .onMouseDown { [self] in
@@ -371,9 +440,9 @@ struct IconGridView: Screen {
             guard hitTestIconCell(mousePos: mousePos, cellScreenPos: cellScreenPos, item: item) else {
                 let io = UI.io
                 if io.pointee.KeySuper || io.pointee.KeyShift {
-                    session.preMarqueeSelection = session.selectedIndices
+                    session.preMarqueeSelection = session.selectedNodeIDs
                 } else {
-                    session.selectedIndices.removeAll()
+                    session.selectedNodeIDs.removeAll()
                     session.preMarqueeSelection = []
                 }
                 session.marqueeStart = mousePos
@@ -384,13 +453,13 @@ struct IconGridView: Screen {
             session.mouseDownPos = mousePos
             let io = UI.io
             if io.pointee.KeySuper || io.pointee.KeyShift {
-                if session.selectedIndices.contains(i) {
-                    session.selectedIndices.remove(i)
+                if session.selectedNodeIDs.contains(item.nodeID) {
+                    session.selectedNodeIDs.remove(item.nodeID)
                 } else {
-                    session.selectedIndices.insert(i)
+                    session.selectedNodeIDs.insert(item.nodeID)
                 }
-            } else {
-                session.selectedIndices = [i]
+            } else if !session.selectedNodeIDs.contains(item.nodeID) {
+                session.selectedNodeIDs = [item.nodeID]
             }
         }
         .onDoubleTap { [self] in
@@ -399,14 +468,13 @@ struct IconGridView: Screen {
         }
         .onRightClick { [self] in
             guard hitTestIconCell(mousePos: UI.mousePos, cellScreenPos: cellScreenPos, item: item) else { return }
-            if !session.selectedIndices.contains(i) {
-                session.selectedIndices = [i]
+            if !session.selectedNodeIDs.contains(item.nodeID) {
+                session.selectedNodeIDs = [item.nodeID]
             }
-            OpenPopup.now("##iconctx_\(i)")
+            OpenPopup.now("##iconctx_\(item.nodeID)")
         }
 
-        // Context menu popup — rendered inside @UIBuilder!
-        Popup("##iconctx_\(i)") { [self] in
+        Popup("##iconctx_\(item.nodeID)") { [self] in
             actions.onContextMenu(item)
         }
     }
@@ -422,9 +490,9 @@ struct IconGridView: Screen {
 
         let io = UI.io
         if io.pointee.KeySuper || io.pointee.KeyShift {
-            session.preMarqueeSelection = session.selectedIndices
+            session.preMarqueeSelection = session.selectedNodeIDs
         } else {
-            session.selectedIndices.removeAll()
+            session.selectedNodeIDs.removeAll()
             session.preMarqueeSelection = []
         }
         session.marqueeStart = UI.mousePos
@@ -442,11 +510,11 @@ struct IconGridView: Screen {
             DrawList(.window) { drawList in
                 drawList.pointee.AddRectFilled(
                     ImVec2(minX, minY), ImVec2(maxX, maxY),
-                    IM_COL32(0, 0, 153, 30), 0, 0
+                    UI.platinumHighlightU32(alpha: 38), 0, 0
                 )
                 drawList.pointee.AddRect(
                     ImVec2(minX, minY), ImVec2(maxX, maxY),
-                    IM_COL32(0, 0, 153, 180), 0, 0, 1
+                    UI.platinumHighlightU32(alpha: 190), 0, 0, 1
                 )
             }
 
@@ -470,13 +538,99 @@ struct IconGridView: Screen {
                 marqueeMin: mMin, marqueeMax: mMax,
                 cellScreenPos: cellTopLeft, item: session.items[i]
             ) {
-                newSelection.insert(i)
+                newSelection.insert(session.items[i].nodeID)
             }
         }
-        session.selectedIndices = newSelection
+        session.selectedNodeIDs = newSelection
     }
 
-    // MARK: - Drag End
+    // MARK: - Drag End (Folder Drop, Cross-Window Drop, or Multi-Icon Reposition)
+
+    private func tryHandleDropIntoTarget(mousePos: ImVec2) -> Bool {
+        let draggedItems = session.selectedItems
+        guard !draggedItems.isEmpty else { return false }
+
+        // 1. Drop onto another open Finder window on the same server & volume
+        if let appState {
+            for target in appState.browserSessions where target.isOpen && target !== session {
+                guard ObjectIdentifier(target.client) == ObjectIdentifier(session.client),
+                      target.volumeID == session.volumeID,
+                      target.currentDirectoryID != session.currentDirectoryID,
+                      let rect = target.lastScreenRect else { continue }
+                if mousePos.x >= rect.minX && mousePos.x <= rect.maxX
+                    && mousePos.y >= rect.minY && mousePos.y <= rect.maxY {
+                    target.moveItems(
+                        draggedItems,
+                        from: session.currentDirectoryID,
+                        to: target.currentDirectoryID,
+                        sourceSession: session
+                    )
+                    return true
+                }
+            }
+        }
+
+        // 2. Drop onto a folder icon in this window
+        let folderIdx = findHoveredFolderIndex(at: mousePos)
+        if folderIdx >= 0 && folderIdx < session.items.count {
+            let destFolder = session.items[folderIdx]
+            session.moveItems(
+                draggedItems,
+                from: session.currentDirectoryID,
+                to: destFolder.nodeID,
+                sourceSession: session
+            )
+            return true
+        }
+
+        return false
+    }
+
+    private func handleGridDragEnd(columns: Int, originScreen: ImVec2) {
+        let dragIdx = session.draggingIndex
+        guard dragIdx >= 0, dragIdx < session.items.count,
+              !UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else {
+            return
+        }
+
+        let mousePos = UI.mousePos
+        defer {
+            session.draggingIndex = -1
+            session.dragHoverFolderIndex = -1
+            session.mouseDownIndex = -1
+            session.iconPositionOverrides.removeAll()
+            appState?.activeDrag = nil
+        }
+
+        if tryHandleDropIntoTarget(mousePos: mousePos) {
+            return
+        }
+
+        let anchorCol = dragIdx % columns
+        let anchorRow = dragIdx / columns
+        let deltaX = (mousePos.x - originScreen.x - session.dragOffset.x) - Float(anchorCol) * cellWidth
+        let deltaY = (mousePos.y - originScreen.y - session.dragOffset.y) - Float(anchorRow) * cellHeight
+
+        var indicesToSave: [Int] = []
+        for j in 0..<session.items.count {
+            let r = j / columns
+            let c = j % columns
+            var fi = session.items[j].finderInfo ?? FinderInfo(isDirectory: session.items[j].isDirectory)
+            if session.selectedNodeIDs.contains(session.items[j].nodeID) {
+                let newX = max(8, Float(c) * cellWidth + 8 + deltaX)
+                let newY = max(8, Float(r) * cellHeight + 8 + deltaY)
+                fi.location = (v: BrowserSession.clampInt16(newY), h: BrowserSession.clampInt16(newX))
+                indicesToSave.append(j)
+            } else {
+                fi.location = (
+                    v: BrowserSession.clampInt16(Float(r) * cellHeight + 8),
+                    h: BrowserSession.clampInt16(Float(c) * cellWidth + 8)
+                )
+            }
+            session.items[j].finderInfo = fi
+        }
+        saveIconPositions(indices: indicesToSave)
+    }
 
     private func handleDragEnd(offsetH: Float, offsetV: Float, originScreen: ImVec2) {
         let dragIdx = session.draggingIndex
@@ -484,32 +638,53 @@ struct IconGridView: Screen {
         guard !UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) else { return }
 
         let mousePos = UI.mousePos
-        let localX = mousePos.x - originScreen.x - session.dragOffset.x
-        let localY = mousePos.y - originScreen.y - session.dragOffset.y
+        defer {
+            session.draggingIndex = -1
+            session.dragHoverFolderIndex = -1
+            session.mouseDownIndex = -1
+            session.iconPositionOverrides.removeAll()
+            appState?.activeDrag = nil
+        }
 
-        let finderH = BrowserSession.clampInt16(max(0, localX + offsetH))
-        let finderV = BrowserSession.clampInt16(max(0, localY + offsetV))
-        session.items[dragIdx].finderInfo?.location = (v: finderV, h: finderH)
+        if tryHandleDropIntoTarget(mousePos: mousePos) {
+            return
+        }
 
-        saveIconPosition(index: dragIdx)
-        session.draggingIndex = -1
-        session.mouseDownIndex = -1
-        session.iconPositionOverrides.removeAll()
+        let anchorPos = session.items[dragIdx].finderInfo?.location ?? (v: 0, h: 0)
+        let anchorLocalX = Float(anchorPos.h) - offsetH
+        let anchorLocalY = Float(anchorPos.v) - offsetV
+        let deltaX = (mousePos.x - originScreen.x - session.dragOffset.x) - anchorLocalX
+        let deltaY = (mousePos.y - originScreen.y - session.dragOffset.y) - anchorLocalY
+
+        var indicesToSave: [Int] = []
+        for j in 0..<session.items.count where session.selectedNodeIDs.contains(session.items[j].nodeID) {
+            var fi = session.items[j].finderInfo ?? FinderInfo(isDirectory: session.items[j].isDirectory)
+            let newH = max(0, Float(fi.location.h) + deltaX)
+            let newV = max(0, Float(fi.location.v) + deltaY)
+            fi.location = (v: BrowserSession.clampInt16(newV), h: BrowserSession.clampInt16(newH))
+            session.items[j].finderInfo = fi
+            indicesToSave.append(j)
+        }
+        saveIconPositions(indices: indicesToSave)
     }
 
-    private func saveIconPosition(index: Int) {
-        guard index >= 0, index < session.items.count else { return }
-        let item = session.items[index]
-        guard let fi = item.finderInfo else { return }
+    private func saveIconPositions(indices: [Int]) {
         let targetDirID = session.currentDirectoryID
+        let payload: [(name: String, fi: FinderInfo)] = indices.compactMap { idx in
+            guard idx >= 0, idx < session.items.count, let fi = session.items[idx].finderInfo else { return nil }
+            return (session.items[idx].name, fi)
+        }
+        guard !payload.isEmpty else { return }
 
         Task { @MainActor in
-            try? await session.client.setFileDirParams(
-                volumeID: session.volumeID,
-                directoryID: targetDirID,
-                path: item.name,
-                finderInfo: fi
-            )
+            for entry in payload {
+                try? await session.client.setFileDirParams(
+                    volumeID: session.volumeID,
+                    directoryID: targetDirID,
+                    path: entry.name,
+                    finderInfo: entry.fi
+                )
+            }
         }
     }
 
