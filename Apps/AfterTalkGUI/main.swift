@@ -106,10 +106,10 @@ MainActor.assumeIsolated {
     }
     let canOpenParent: () -> Bool = { appState.focusedSession?.canOpenEnclosingFolder == true }
     let canPasteFiles: () -> Bool = {
-        appState.focusedSession != nil && appState.fileClipboard != nil && !UI.io.pointee.WantTextInput
+        appState.focusedSession != nil && appState.fileClipboard != nil && !UI.isWantTextInput
     }
     let canCopyFiles: () -> Bool = {
-        !(appState.focusedSession?.selectedItems.isEmpty ?? true) && !UI.io.pointee.WantTextInput
+        !(appState.focusedSession?.selectedItems.isEmpty ?? true) && !UI.isWantTextInput
     }
 
     let upArrowShortcut = String(UnicodeScalar(NSUpArrowFunctionKey)!)
@@ -122,6 +122,7 @@ MainActor.assumeIsolated {
         onConfigure: { dpiScale in
             AppFonts.load(dpiScale: dpiScale)
             appState.applyCurrentScheme()
+            ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
             appState.disconnectAll()
@@ -216,9 +217,9 @@ MainActor.assumeIsolated {
         NativeMenu("Edit") {
             NativeMenuItem("Cut", shortcut: "x", action: #selector(NSText.cut(_:)))
             NativeMenuItem("Copy", shortcut: "c", isEnabled: {
-                canCopyFiles() || UI.io.pointee.WantTextInput
+                canCopyFiles() || UI.isWantTextInput
             }) {
-                if UI.io.pointee.WantTextInput {
+                if UI.isWantTextInput {
                     NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
                 } else if let session = appState.focusedSession, !session.selectedItems.isEmpty {
                     let first = session.selectedItems[0]
@@ -231,18 +232,18 @@ MainActor.assumeIsolated {
                 }
             }
             NativeMenuItem("Paste", shortcut: "v", isEnabled: {
-                canPasteFiles() || UI.io.pointee.WantTextInput
+                canPasteFiles() || UI.isWantTextInput
             }) {
-                if UI.io.pointee.WantTextInput {
+                if UI.isWantTextInput {
                     NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
                 } else if let session = appState.focusedSession, let clip = appState.fileClipboard {
                     session.pasteItems(from: clip)
                 }
             }
             NativeMenuItem("Select All", shortcut: "a", isEnabled: {
-                hasBrowser() || UI.io.pointee.WantTextInput
+                hasBrowser() || UI.isWantTextInput
             }) {
-                if UI.io.pointee.WantTextInput {
+                if UI.isWantTextInput {
                     NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
                 } else {
                     appState.focusedSession?.selectAll()

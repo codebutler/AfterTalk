@@ -45,6 +45,13 @@ public enum UI {
         UnsafePointer(ImGui.GetIO())
     }
 
+    /// Safely returns whether an ImGui text input widget currently wants keyboard input.
+    /// Returns `false` if no ImGui context is active yet (e.g. during menu initialization).
+    public static var isWantTextInput: Bool {
+        guard ImGui.GetCurrentContext() != nil else { return false }
+        return ImGui.GetIO().pointee.WantTextInput
+    }
+
     // MARK: - Layout Queries
 
     /// Available content region size.

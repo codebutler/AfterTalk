@@ -7571,7 +7571,7 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
             window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + 2, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
             window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
             window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + ct), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
-            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + ct + 1), ImVec2(p.x + s.x - 2, p.y + s.y - 2), PLATINUM_WHITE);
+            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + ct + 1), ImVec2(p.x + s.x - 2, p.y + s.y - 2), GetColorU32(ImGuiCol_WindowBg));
             return;
         }
 
@@ -7625,8 +7625,8 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
             window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 7), ImVec2(p.x + s.x - 6, p.y + s.y - 6), PLATINUM_BLACK); // bottom
             window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 7, p.y + ct + 3), ImVec2(p.x + s.x - 6, p.y + s.y - 7), PLATINUM_BLACK); // right
 
-            // === Step 11: Content fill (white) ===
-            window->DrawList->AddRectFilled(ImVec2(p.x + 6, p.y + ct + 3), ImVec2(p.x + s.x - 7, p.y + s.y - 7), PLATINUM_WHITE);
+            // === Step 11: Content fill (respects ImGuiCol_WindowBg: #DDDDDD for dialogs, #FFFFFF for white children) ===
+            window->DrawList->AddRectFilled(ImVec2(p.x + 6, p.y + ct + 3), ImVec2(p.x + s.x - 7, p.y + s.y - 7), GetColorU32(ImGuiCol_WindowBg));
 
             // === Step 12: Grow Box (resize grip) at bottom-right corner ===
             // Only draw if window is resizable

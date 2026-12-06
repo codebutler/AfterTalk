@@ -864,7 +864,8 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     ImVec2 pos = window->DC.CursorPos;
     if ((flags & ImGuiButtonFlags_AlignTextBaseLine) && style.FramePadding.y < window->DC.CurrLineTextBaseOffset) // Try to vertically align buttons that are smaller/have no padding so that text baseline matches (bit hacky, since it shouldn't be a flag)
         pos.y += window->DC.CurrLineTextBaseOffset - style.FramePadding.y;
-    ImVec2 size = CalcItemSize(size_arg, label_size.x + style.FramePadding.x * 2.0f, label_size.y + style.FramePadding.y * 2.0f);
+    const float btn_pad_x = PLATINUM_STYLE ? ImMax(style.FramePadding.x, 10.0f) : style.FramePadding.x;
+    ImVec2 size = CalcItemSize(size_arg, label_size.x + btn_pad_x * 2.0f, label_size.y + style.FramePadding.y * 2.0f);
 
     const ImRect bb(pos, pos + size);
     ItemSize(size, style.FramePadding.y);
@@ -2511,7 +2512,8 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
         if (preview_value != NULL && !(flags & ImGuiComboFlags_NoPreview))
         {
             ImGui::PushStyleColor(ImGuiCol_Text, text_col);
-            RenderTextClipped(bb.Min + style.FramePadding, ImVec2(value_x2, bb.Max.y), preview_value, NULL, NULL);
+            const float combo_pad_x = ImMax(style.FramePadding.x, 8.0f);
+            RenderTextClipped(ImVec2(bb.Min.x + combo_pad_x, bb.Min.y + style.FramePadding.y), ImVec2(value_x2 - 2.0f, bb.Max.y), preview_value, NULL, NULL);
             ImGui::PopStyleColor();
         }
         if (label_size.x > 0)

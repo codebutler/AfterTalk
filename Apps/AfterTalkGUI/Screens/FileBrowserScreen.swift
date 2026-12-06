@@ -75,7 +75,7 @@ struct FileBrowserScreen: Screen {
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
                 let _ = { session.windowPositionApplied = true }()
             } else {
-                SetNextWindowSize(ImVec2(520, 360))
+                SetNextWindowSize(ImVec2(580, 360))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
                 let _ = { session.windowPositionApplied = true }()
             }
@@ -213,6 +213,7 @@ struct FileBrowserScreen: Screen {
             let tableFlags = ImGuiTableFlags(
                 ImGuiTableFlags_BordersInnerV.rawValue |
                 ImGuiTableFlags_BordersOuterH.rawValue |
+                ImGuiTableFlags_PadOuterX.rawValue |
                 ImGuiTableFlags_RowBg.rawValue |
                 ImGuiTableFlags_Sortable.rawValue |
                 ImGuiTableFlags_ScrollY.rawValue |
@@ -224,14 +225,14 @@ struct FileBrowserScreen: Screen {
                 TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
                     ImGuiTableColumnFlags_DefaultSort.rawValue |
                     ImGuiTableColumnFlags_PreferSortAscending.rawValue
-                ), initWidthOrWeight: 0.44, userId: 0)
+                ), initWidthOrWeight: 0.37, userId: 0)
                 TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
                     ImGuiTableColumnFlags_PreferSortDescending.rawValue
                 ), initWidthOrWeight: 0.14, userId: 1)
-                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.20, userId: 2)
+                TableSetupColumn("Kind", flags: 0, initWidthOrWeight: 0.22, userId: 2)
                 TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
                     ImGuiTableColumnFlags_PreferSortDescending.rawValue
-                ), initWidthOrWeight: 0.22, userId: 3)
+                ), initWidthOrWeight: 0.27, userId: 3)
                 TableSetupScrollFreeze(cols: 0, rows: 1)
                 TableHeadersRow()
 

@@ -58,11 +58,11 @@ struct GetInfoDialog: Screen {
     let entry: GetInfoEntry
     var appState: AppState?
 
-    private let labelCol: Float = 86
+    private let labelCol: Float = 116
 
     @UIBuilder var body: Void {
         let item = entry.item
-        SetNextWindowContentSize(ImVec2(310, 0))
+        SetNextWindowContentSize(ImVec2(344, 0))
         Window("\(item.name) Info###getinfo_\(entry.windowID)", open: entry.$isOpen, flags: ImGuiWindowFlags(
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
             | ImGuiWindowFlags_NoScrollbar.rawValue
@@ -75,14 +75,6 @@ struct GetInfoDialog: Screen {
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) { [self] in
                 entry.isOpen = false
-            }
-
-            // Fill content area with Classic Mac OS 9 Platinum dialog gray (#DDDDDD)
-            DrawList(.window) { dl in
-                let winPos = UI.windowPos
-                let winSize = UI.windowSize
-                let gray = UI.colorU32(ImVec4(0.87, 0.87, 0.87, 1.0))
-                dl.pointee.AddRectFilled(winPos, ImVec2(winPos.x + winSize.x, winPos.y + winSize.y), gray, 0, 0)
             }
 
             Spacing()

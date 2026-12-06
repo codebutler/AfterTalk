@@ -44,7 +44,7 @@ struct TextViewerDialog: Screen {
         }
         Separator()
 
-        Child("##imagecontent", size: ImVec2(-1, -1),
+        Child("##imagecontent", size: ImVec2(-1, max(80, UI.contentRegionAvail.y - 16)),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
             ContentRegion { avail in
                 let imgW = max(1, session.textViewerImageSize.x)
@@ -86,7 +86,7 @@ struct TextViewerDialog: Screen {
         }
         Separator()
 
-        Child("##textcontent", size: ImVec2(-1, -1),
+        Child("##textcontent", size: ImVec2(-1, max(80, UI.contentRegionAvail.y - 16)),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
             TextWrapped(session.textViewerContent)
             if session.textViewerIsTruncated {

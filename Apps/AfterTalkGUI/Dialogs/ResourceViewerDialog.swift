@@ -54,7 +54,7 @@ struct ResourceViewerDialog: Screen {
             let typesWidth: Float = 110
             let listWidth: Float = 175
             let previewWidth = max(160, avail.x - typesWidth - listWidth - 16)
-            let paneHeight = max(120, avail.y)
+            let paneHeight = max(120, avail.y - 16)
 
             // Column 1: Resource Types (e.g. 'vers', 'ICN#', 'STR#')
             Child("##rsrc_types", size: ImVec2(typesWidth, paneHeight),

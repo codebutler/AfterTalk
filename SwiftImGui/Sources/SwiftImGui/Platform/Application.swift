@@ -2,6 +2,7 @@ import CImGui
 
 #if os(macOS)
 import AppKit
+import ImageIO
 import Metal
 import MetalKit
 
@@ -18,6 +19,16 @@ public final class Application {
     /// Callback invoked on the main thread when files are dropped onto any app window from macOS Finder.
     @MainActor public static var onDropFile: ((URL) -> Void)?
 
+    /// Pending offscreen Metal snapshot request (captured cleanly after the next rendered frame).
+    @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
+
+    /// Request a crisp Retina PNG snapshot of currently visible ImGui viewport windows.
+    /// Pass `focusedOnly: true` to capture only the active/frontmost viewport window.
+    @MainActor
+    public static func requestSnapshot(to url: URL, focusedOnly: Bool = false, completion: (() -> Void)? = nil) {
+        pendingSnapshot = (url, focusedOnly, completion)
+    }
+
     /// Runs the main application loop with native macOS menus.
     /// This method does not return until the application exits.
     /// - Parameter onConfigure: Called after ImGui context and base font are
@@ -31,8 +42,8 @@ public final class Application {
         onWillTerminate: (() -> Void)? = nil,
         @NativeMenuBuilder menus: () -> [NativeMenuElement]
     ) {
-        let menuController = NativeMenuController(menus: menus())
-        run(scene, menuController: menuController, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
+        let menuElements = menus()
+        run(scene, menuElements: menuElements, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
@@ -43,13 +54,13 @@ public final class Application {
         onConfigure: ((Float) -> Void)? = nil,
         onWillTerminate: (() -> Void)? = nil
     ) {
-        run(scene, menuController: nil, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
+        run(scene, menuElements: nil, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
     }
 
     @MainActor
     private func run<S: Scene>(
         _ scene: S,
-        menuController: NativeMenuController?,
+        menuElements: [NativeMenuElement]?,
         onConfigure: ((Float) -> Void)?,
         onWillTerminate: (() -> Void)?
     ) {
@@ -310,6 +321,18 @@ public final class Application {
 
                 ImGui.UpdatePlatformWindows()
                 ImGui.RenderPlatformWindowsDefault()
+
+                if let req = Application.pendingSnapshot {
+                    Application.pendingSnapshot = nil
+                    Application.captureViewportsPNG(
+                        device: device,
+                        commandQueue: commandQueue,
+                        dpiScale: dpiScale,
+                        focusedOnly: req.focusedOnly,
+                        to: req.url
+                    )
+                    req.completion?()
+                }
             }
         }
         RunLoop.current.add(renderTimer, forMode: .common)
@@ -318,7 +341,8 @@ public final class Application {
         let appDelegate = AppDelegate(showsMainWindow: showsMainWindow, onWillTerminate: onWillTerminate)
         app.delegate = appDelegate
 
-        // Set native menu bar if provided
+        // Set native menu bar if provided (materialized after ImGui context exists)
+        let menuController = menuElements.map { NativeMenuController(menus: $0) }
         if let menuController = menuController {
             app.mainMenu = menuController.mainMenu
         }
@@ -359,6 +383,164 @@ public final class Application {
     public static func bringAllWindowsToFront() {
         NSApplication.shared.activate()
         NSApplication.shared.arrangeInFront(nil)
+    }
+
+    /// Renders all visible ImGui viewports offscreen via Metal and saves a composited Retina PNG.
+    @MainActor
+    private static func captureViewportsPNG(
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        dpiScale: Float,
+        focusedOnly: Bool,
+        to url: URL
+    ) {
+        let scale = max(1.0, dpiScale)
+        let platformIO = ImGui.GetPlatformIO()
+        let vpVector = platformIO.pointee.Viewports
+        guard vpVector.Size > 0, let vpData = vpVector.Data else { return }
+
+        struct CapturedViewport {
+            let image: CGImage
+            let pos: ImVec2
+            let size: ImVec2
+            let isFocused: Bool
+        }
+
+        var captured: [CapturedViewport] = []
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bgraBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+
+        for i in 0..<Int(vpVector.Size) {
+            guard let vp = vpData[i] else { continue }
+            let sz = vp.pointee.Size
+            guard sz.x > 4, sz.y > 4,
+                  let drawData = vp.pointee.DrawData,
+                  drawData.pointee.CmdListsCount > 0 else { continue }
+            let isFocused = (vp.pointee.PlatformHandle != nil)
+                && (Unmanaged<NSWindow>.fromOpaque(vp.pointee.PlatformHandle!).takeUnretainedValue().isKeyWindow)
+
+            let pixelW = max(1, Int(roundf(sz.x * scale)))
+            let pixelH = max(1, Int(roundf(sz.y * scale)))
+
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: pixelW,
+                height: pixelH,
+                mipmapped: false
+            )
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .shared
+            guard let tex = device.makeTexture(descriptor: desc) else { continue }
+
+            let rpd = MTLRenderPassDescriptor()
+            rpd.colorAttachments[0].texture = tex
+            rpd.colorAttachments[0].loadAction = .clear
+            rpd.colorAttachments[0].storeAction = .store
+            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+            let savedScale = drawData.pointee.FramebufferScale
+            drawData.pointee.FramebufferScale = ImVec2(scale, scale)
+
+            guard let cmdBuf = commandQueue.makeCommandBuffer(),
+                  let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+                drawData.pointee.FramebufferScale = savedScale
+                continue
+            }
+
+            ImGui_ImplMetal_Bridge_RenderDrawData(
+                drawData,
+                Unmanaged.passUnretained(cmdBuf as MTLCommandBuffer).toOpaque(),
+                Unmanaged.passUnretained(encoder as MTLRenderCommandEncoder).toOpaque()
+            )
+            encoder.endEncoding()
+            cmdBuf.commit()
+            cmdBuf.waitUntilCompleted()
+            drawData.pointee.FramebufferScale = savedScale
+
+            let bytesPerRow = pixelW * 4
+            var bytes = Data(count: bytesPerRow * pixelH)
+            bytes.withUnsafeMutableBytes { ptr in
+                guard let base = ptr.baseAddress else { return }
+                tex.getBytes(base, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, pixelW, pixelH), mipmapLevel: 0)
+            }
+
+            guard let provider = CGDataProvider(data: bytes as CFData),
+                  let cgImage = CGImage(
+                      width: pixelW, height: pixelH,
+                      bitsPerComponent: 8, bitsPerPixel: 32,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bgraBitmapInfo,
+                      provider: provider,
+                      decode: nil,
+                      shouldInterpolate: false,
+                      intent: .defaultIntent
+                  ) else { continue }
+
+            captured.append(CapturedViewport(image: cgImage, pos: vp.pointee.Pos, size: sz, isFocused: isFocused))
+        }
+
+        if focusedOnly {
+            if let focused = captured.last(where: { $0.isFocused }) {
+                captured = [focused]
+            } else if let last = captured.last {
+                captured = [last]
+            }
+        }
+
+        guard !captured.isEmpty else { return }
+
+        var minX: Float = .greatestFiniteMagnitude
+        var minY: Float = .greatestFiniteMagnitude
+        var maxX: Float = -.greatestFiniteMagnitude
+        var maxY: Float = -.greatestFiniteMagnitude
+        for c in captured {
+            minX = min(minX, c.pos.x)
+            minY = min(minY, c.pos.y)
+            maxX = max(maxX, c.pos.x + c.size.x)
+            maxY = max(maxY, c.pos.y + c.size.y)
+        }
+
+        let padPts: Float = 28
+        let canvasW = Int(ceilf((maxX - minX + padPts * 2) * scale))
+        let canvasH = Int(ceilf((maxY - minY + padPts * 2) * scale))
+        guard canvasW > 0, canvasH > 0 else { return }
+
+        let outBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        guard let ctx = CGContext(
+            data: nil, width: canvasW, height: canvasH,
+            bitsPerComponent: 8, bytesPerRow: canvasW * 4,
+            space: colorSpace, bitmapInfo: outBitmapInfo.rawValue
+        ) else { return }
+
+        // Subtle Classic Mac OS 9 Platinum desktop backdrop (#666699)
+        ctx.setFillColor(CGColor(red: 0.40, green: 0.40, blue: 0.60, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+
+        let shadowColor = CGColor(red: 0, green: 0, blue: 0, alpha: 0.42)
+        for c in captured {
+            let x = CGFloat((c.pos.x - minX + padPts) * scale)
+            let w = CGFloat(c.size.x * scale)
+            let h = CGFloat(c.size.y * scale)
+            let yFromTop = CGFloat((c.pos.y - minY + padPts) * scale)
+            let y = CGFloat(canvasH) - yFromTop - h
+
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: CGFloat(-5.0 * scale)),
+                blur: CGFloat(14.0 * scale),
+                color: shadowColor
+            )
+            ctx.draw(c.image, in: CGRect(x: x, y: y, width: w, height: h))
+            ctx.restoreGState()
+        }
+
+        guard let finalImage = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+            return
+        }
+        CGImageDestinationAddImage(dest, finalImage, nil)
+        CGImageDestinationFinalize(dest)
     }
 
     /// Cached C string pointer for the imgui.ini path, allocated once for the

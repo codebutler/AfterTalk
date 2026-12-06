@@ -14,9 +14,13 @@ struct ChooserScreen: Screen {
 
     @UIBuilder var body: Void {
         let _ = state.autoStartDiscoveryIfNeeded()
-        SetNextWindowSize(ImVec2(500, 395))
-            .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-        Window("Chooser", open: state.hasOpenBrowser ? state.$showChooser : nil) { [self] in
+        SetNextWindowSize(ImVec2(480, 0))
+            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
+        Window("Chooser", open: state.hasOpenBrowser ? state.$showChooser : nil, flags: ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_NoCollapse.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .chooser }
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
@@ -141,20 +145,14 @@ struct ChooserScreen: Screen {
 
     @UIBuilder private func renderButtons() -> Void {
         Checkbox("Read Only", value: state.$readOnlyMode)
-        SameLine(spacing: 16)
-
-        ContentRegion { avail in
-            let rightX = avail.x - 90
-            if rightX > UI.cursorPos.x {
-                SetCursorPosX(rightX)
+        SameLine(offsetFromStartX: max(140, UI.windowSize.x - 102))
+        BeginDisabled(!canConnect) { [self] in
+            Button("OK", size: ImVec2(80, 0)) {
+                handleConnect()
             }
-            BeginDisabled(!canConnect) { [self] in
-                Button("OK", size: ImVec2(80, 0)) {
-                    handleConnect()
-                }
-                .isDefault(canConnect)
-            }
+            .isDefault(canConnect)
         }
+        Spacing()
     }
 
     private var canConnect: Bool {

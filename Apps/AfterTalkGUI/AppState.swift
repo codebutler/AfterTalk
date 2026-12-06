@@ -107,7 +107,7 @@ final class AppState {
     @State var selectedInterfaceIndex: Int32 = 0
     @State var readOnlyMode: Bool = false
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
-    private var hasAutoStartedDiscovery: Bool = false
+    var hasAutoStartedDiscovery: Bool = false
 
     // MARK: - Login State
 
