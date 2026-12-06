@@ -31,12 +31,13 @@ public struct StatusBar: UIComponent {
 
         let isActive = PlatinumIsWindowActive()
 
-        // Render authentic Mac OS 9 CDEF 21 Window Header (variant 0 = 4-sided header bar)
+        // Share the top, left, and right 1px black frame lines with WDEF 64's inner black content border
+        // so the CDEF 21 header sits flush inside the window frame with zero overlap and no double border.
         platinum_draw_window_header(
             drawList,
-            Int32(regionMin.x),
-            Int32(regionMin.y),
-            Int32(regionMax.x),
+            Int32(regionMin.x) - 1,
+            Int32(regionMin.y) - 1,
+            Int32(regionMax.x) + 1,
             Int32(regionMax.y),
             isActive,
             0
@@ -44,7 +45,7 @@ public struct StatusBar: UIComponent {
 
         // Centered text (black when window active, #777777 when inactive)
         let textX = regionMin.x + (availWidth - textSize.x) / 2
-        let textY = regionMin.y + (height - textSize.y) / 2
+        let textY = regionMin.y + (height - 1 - textSize.y) / 2
         let textColor: ImU32 = isActive
             ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
             : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)

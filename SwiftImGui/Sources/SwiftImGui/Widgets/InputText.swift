@@ -173,6 +173,9 @@ public struct InputText: UIComponent {
 
     public func render() {
         let currentValue = text.value
+        let padY = ImGui.GetStyle().pointee.FramePadding.y
+        ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(5.0, padY))
+        defer { ImGui.PopStyleVar(1) }
         let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
             let changed: Bool
             if let callback = callback {
@@ -253,6 +256,9 @@ public struct InputTextMultiline: UIComponent {
 
     public func render() {
         let currentValue = text.value
+        let padY = ImGui.GetStyle().pointee.FramePadding.y
+        ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(5.0, padY))
+        defer { ImGui.PopStyleVar(1) }
         let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
             let changed: Bool
             if let callback = callback {
@@ -329,6 +335,9 @@ public struct InputTextWithHint: UIComponent {
 
     public func render() {
         let currentValue = text.value
+        let padY = ImGui.GetStyle().pointee.FramePadding.y
+        ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(5.0, padY))
+        defer { ImGui.PopStyleVar(1) }
         let result: (Bool, String?) = withUTF8InputBuffer(currentValue, bufferSize: bufferSize) { buffer, safeSize in
             let changed: Bool
             if let callback = callback {

@@ -25,7 +25,7 @@ struct ProgressDialog: Screen {
 
                 Text(session.transferFileName)
                 Spacing()
-                ProgressBar(fraction: session.transferProgress, size: ImVec2(-1, 0))
+                ProgressBar(fraction: session.transferProgress, size: ImVec2(-1, 16), overlay: "")
                 Spacing()
 
                 let statsText: String = {
@@ -42,7 +42,7 @@ struct ProgressDialog: Screen {
                 }()
 
                 TextDisabled(statsText)
-                SameLine(offsetFromStartX: 340 - 94)
+                SameLine(offsetFromStartX: max(180, UI.windowSize.x - 94))
                 Button("Stop", size: ImVec2(78, 0)) { [self] in
                     session.cancelTransfer()
                 }

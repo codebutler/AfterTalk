@@ -215,6 +215,62 @@ enum ScreenshotCapture {
         await snap("06-text-viewer-bondi.png", in: outputDir, focusedOnly: true)
         session.closeContentViewer()
 
+        // Extra visual audit shots when AFTERTALK_AUDIT_ALL=1
+        if ProcessInfo.processInfo.environment["AFTERTALK_AUDIT_ALL"] == "1" {
+            appState.selectScheme(10) // Lavender
+
+            // 7. Login dialog
+            appState.loginMode = 1
+            appState.username = "eric"
+            appState.password = "secret123"
+            appState.savePassword = true
+            appState.loginServer = ServerSelection(name: "PowerMac G4", transport: .tcp(host: "192.168.1.42", port: 548))
+            SetWindowFocus.now("###login_dialog")
+            await waitFrames(300)
+            await snap("07-login.png", in: outputDir, focusedOnly: true)
+            appState.loginServer = nil
+
+            // 8. Volume Select dialog
+            appState.volumeSelectState = VolumeSelectState(
+                client: client,
+                serverName: "PowerMac G4",
+                machineType: "Macintosh",
+                selection: ServerSelection(name: "PowerMac G4", transport: .tcp(host: "192.168.1.42", port: 548)),
+                volumes: [("Macintosh HD", false), ("Classic Archive", false), ("Private Drop Box", true)],
+                selectedVolumeIndex: 0,
+                volumePassword: ""
+            )
+            SetWindowFocus.now("###volume_select")
+            await waitFrames(300)
+            await snap("08-volume-select.png", in: outputDir, focusedOnly: true)
+            appState.volumeSelectState = nil
+
+            // 9. Progress dialog (CDEF 5 progress bar in Bondi scheme)
+            appState.selectScheme(3) // Bondi
+            session.isTransferring = true
+            session.transferStatusLabel = "Downloading..."
+            session.transferFileName = "Mac OS 9.2.2 Universal.img"
+            session.transferProgress = 0.64
+            session.transferBytesDone = 412_876_800
+            session.transferBytesTotal = 645_120_000
+            session.transferRateBytesPerSec = 8_420_000
+            SetWindowFocus.now("###progress_\(session.id)")
+            await waitFrames(300)
+            await snap("09-progress.png", in: outputDir, focusedOnly: true)
+            session.isTransferring = false
+
+            // 10. Error Alert dialog (Stop sign + default OK button ring)
+            appState.selectScheme(10) // Lavender
+            appState.showError(
+                title: "The connection could not be made.",
+                message: "The AFP server \"Quadra 840AV\" did not respond on EtherTalk interface en0."
+            )
+            SetWindowFocus.now("###error_alert")
+            await waitFrames(300)
+            await snap("10-error-alert.png", in: outputDir, focusedOnly: true)
+            appState.showErrorAlert = false
+        }
+
         // Restore Lavender scheme before exiting
         appState.selectScheme(10)
         await waitFrames(150)

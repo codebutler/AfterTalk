@@ -1212,11 +1212,23 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
             //   idx 3: #6666CC  idx 4: #333399  idx 5: #000088
             //   idx 6: #000055  idx 7: #000000
             if (active && fill_width > 4 && track_height > 4) {
-                ImU32 c1 = qd_color_to_imu32(C5_CLUT_1);
-                ImU32 c2 = qd_color_to_imu32(C5_CLUT_2);
-                ImU32 c3 = qd_color_to_imu32(C5_CLUT_3);
-                ImU32 c4 = qd_color_to_imu32(C5_CLUT_4);
-                ImU32 c6 = qd_color_to_imu32(C5_CLUT_6);
+                ImU32 c1, c2, c3, c4, c6;
+                if (is_colored) {
+                    c1 = IM_COL32(
+                        std::min(255, (int)platinum_scheme_c1[0] + 0x22),
+                        std::min(255, (int)platinum_scheme_c1[1] + 0x22),
+                        std::min(255, (int)platinum_scheme_c1[2] + 0x22), 255);
+                    c2 = IM_COL32(platinum_scheme_c1[0], platinum_scheme_c1[1], platinum_scheme_c1[2], 255);
+                    c3 = IM_COL32(platinum_scheme_c2[0], platinum_scheme_c2[1], platinum_scheme_c2[2], 255);
+                    c4 = IM_COL32(platinum_scheme_c3[0], platinum_scheme_c3[1], platinum_scheme_c3[2], 255);
+                    c6 = IM_COL32(platinum_scheme_c4[0], platinum_scheme_c4[1], platinum_scheme_c4[2], 255);
+                } else {
+                    c1 = qd_color_to_imu32(C5_CLUT_1);
+                    c2 = qd_color_to_imu32(C5_CLUT_2);
+                    c3 = qd_color_to_imu32(C5_CLUT_3);
+                    c4 = qd_color_to_imu32(C5_CLUT_4);
+                    c6 = qd_color_to_imu32(C5_CLUT_6);
+                }
                 ImU32 col_white = qd_color_to_imu32(C5_WHITE);
 
                 // CLUT index 3 (#6666CC): left+top outer frame — 0x0da0

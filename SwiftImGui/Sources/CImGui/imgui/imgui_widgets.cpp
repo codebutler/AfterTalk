@@ -1866,9 +1866,9 @@ bool ImGui::RadioButton(const char* label, bool active)
         ImVec2 glyph_pos(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y);
         PlatinumRenderGlyph(window->DrawList, glyph_pos, scale, glyph, 12, 12);
 
-        // Label
+        // Label (aligned cleanly past the centered 12px radio glyph)
         if (label_size.x > 0.0f)
-            RenderText(ImVec2(check_bb.Min.x + native_sz + style.ItemInnerSpacing.x, check_bb.Min.y + style.FramePadding.y), label);
+            RenderText(ImVec2(glyph_pos.x + native_sz + style.ItemInnerSpacing.x + 2.0f, check_bb.Min.y + style.FramePadding.y), label);
 
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
         return pressed;

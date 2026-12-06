@@ -209,7 +209,8 @@ struct FileBrowserScreen: Screen {
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
         } else {
-            let availHeight = max(1, UI.contentRegionAvail.y)
+            // Reserve 15pt at bottom so WDEF 64's Platinum bottom bar & diagonal grow box stay unobstructed
+            let availHeight = max(1, UI.contentRegionAvail.y - 15)
             let tableFlags = ImGuiTableFlags(
                 ImGuiTableFlags_BordersInnerV.rawValue |
                 ImGuiTableFlags_BordersOuterH.rawValue |
