@@ -86,7 +86,14 @@ public struct SelectableList: UIComponent {
 
                 // Render custom content on the same line as the selectable
                 ImGui.SameLine(0, 0)
+                let invertText = !disabled && (isSelected || itemHovered)
+                if invertText {
+                    ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                }
                 content(i)
+                if invertText {
+                    ImGui.PopStyleColor(1)
+                }
 
                 if disabled {
                     ImGui.PopStyleColor(1)

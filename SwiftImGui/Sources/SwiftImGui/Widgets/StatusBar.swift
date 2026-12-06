@@ -1,6 +1,10 @@
 import CImGui
 
-/// A horizontal status bar with centered text and a bottom separator line.
+/// A Mac OS 9 Platinum window header / status bar (CDEF 21) with centered text.
+///
+/// Renders the authentic beveled Platinum window header (`#DDDDDD` fill, top/left white
+/// highlight, bottom/right `#AAAAAA` shadow, crisp black frame when active, flat `#555555`
+/// frame + `#777777` text when inactive).
 ///
 /// ```swift
 /// StatusBar("5 items, 2.3 MB available")
@@ -17,22 +21,34 @@ public struct StatusBar: UIComponent {
     public func render() {
         let textSize = ImGui.CalcTextSize(text, nil, false, 0)
         let regionMin = ImGui.GetCursorScreenPos()
-        let availWidth = ImGui.GetContentRegionAvail().x
+        let availWidth = max(1, ImGui.GetContentRegionAvail().x)
         let regionMax = ImVec2(regionMin.x + availWidth, regionMin.y + height)
 
-        let drawList = ImGui.GetWindowDrawList()!
+        guard let drawList = ImGui.GetWindowDrawList() else {
+            ImGui.Dummy(ImVec2(availWidth, height))
+            return
+        }
 
-        // Separator line at bottom
-        drawList.pointee.AddLine(
-            ImVec2(regionMin.x, regionMax.y),
-            ImVec2(regionMax.x, regionMax.y),
-            ImGui.GetColorU32(ImGuiCol(ImGuiCol_Separator.rawValue), 1.0), 1
+        let isActive = PlatinumIsWindowActive()
+
+        // Share the top, left, and right 1px black frame lines with WDEF 64's inner black content border
+        // so the CDEF 21 header sits flush inside the window frame with zero overlap and no double border.
+        platinum_draw_window_header(
+            drawList,
+            Int32(regionMin.x) - 1,
+            Int32(regionMin.y) - 1,
+            Int32(regionMax.x) + 1,
+            Int32(regionMax.y),
+            isActive,
+            0
         )
 
-        // Centered text
+        // Centered text (black when window active, #777777 when inactive)
         let textX = regionMin.x + (availWidth - textSize.x) / 2
-        let textY = regionMin.y + (height - textSize.y) / 2
-        let textColor = ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
+        let textY = regionMin.y + (height - 1 - textSize.y) / 2
+        let textColor: ImU32 = isActive
+            ? ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue), 1.0)
+            : ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue), 1.0)
         drawList.pointee.AddText(nil, 0, ImVec2(textX, textY), textColor, text, nil)
 
         // Advance cursor

@@ -13,18 +13,38 @@ struct ChooserScreen: Screen {
     let state: AppState
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(480, 340))
-            .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-        Window("Chooser") {
-            ContentRegion { avail in
-                let leftWidth: Float = 80
+        let _ = state.autoStartDiscoveryIfNeeded()
+        SetNextWindowSize(ImVec2(480, 0))
+            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
+        Window("Chooser", open: state.hasOpenBrowser ? state.$showChooser : nil, flags: ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_NoCollapse.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )) { [self] in
+            OnWindowFocused { [self] in state._focusedWindow = .chooser }
 
-                // Left panel: AppleShare icon
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+                if canConnect { handleConnect() }
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+                if canConnect { handleConnect() }
+            }
+            if state.hasOpenBrowser {
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    state.stopDiscovery()
+                    state.showChooser = false
+                }
+            }
+
+            ContentRegion { avail in
+                let leftWidth: Float = 86
+
+                // Left panel: AppleShare icon (white Platinum list box)
                 renderAppleShareIcon(width: leftWidth)
 
                 SameLine(spacing: 8)
 
-                // Right panel: Server list
+                // Right panel: Server list (white Platinum list box)
                 renderServerList(width: avail.x - leftWidth - 8)
 
                 Spacing()
@@ -35,7 +55,7 @@ struct ChooserScreen: Screen {
                     Spacing()
                 }
 
-                // Transport controls (already declarative)
+                // Transport controls
                 renderTransportControls()
 
                 Spacing()
@@ -49,13 +69,13 @@ struct ChooserScreen: Screen {
                 if !state.discoveryError.isEmpty {
                     Spacing()
                     TextWrapped(state.discoveryError)
-                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1, 0.2, 0.2, 1))
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
                 }
             }
         }
     }
 
-    // MARK: - Transport Controls (declarative)
+    // MARK: - Transport Controls
 
     @UIBuilder private func renderTransportControls() -> Void {
         HStack(spacing: 8) {
@@ -91,9 +111,15 @@ struct ChooserScreen: Screen {
         HStack(spacing: 8) {
             Text("Server Address:")
             InputText("##tcp_host", text: state.$tcpHost)
+                .onSubmit { [self] in
+                    if canConnect { handleConnect() }
+                }
                 .itemWidth(200)
             Text("Port:")
             InputText("##tcp_port", text: state.$tcpPort)
+                .onSubmit { [self] in
+                    if canConnect { handleConnect() }
+                }
                 .itemWidth(60)
         }
     }
@@ -102,57 +128,61 @@ struct ChooserScreen: Screen {
         HStack(spacing: 8) {
             Text("UDP Address:")
             InputText("##udp_address", text: state.$udpAddress)
+                .onSubmit { [self] in
+                    if canConnect { handleConnect() }
+                }
                 .itemWidth(200)
             Text("Port:")
             InputText("##udp_port", text: state.$udpPort)
+                .onSubmit { [self] in
+                    if canConnect { handleConnect() }
+                }
                 .itemWidth(60)
         }
     }
 
-    // MARK: - Buttons (declarative)
+    // MARK: - Buttons
 
     @UIBuilder private func renderButtons() -> Void {
         Checkbox("Read Only", value: state.$readOnlyMode)
-        SameLine(spacing: 16)
-
-        ContentRegion { avail in
-            SetCursorPosX(avail.x - 80 * 2 - 8)
-            BeginDisabled(!canConnect) { [self] in
-                Button("OK", size: ImVec2(80, 0)) {
-                    handleConnect()
-                }
+        SameLine(offsetFromStartX: max(140, UI.windowSize.x - 102))
+        BeginDisabled(!canConnect) { [self] in
+            Button("OK", size: ImVec2(80, 0)) {
+                handleConnect()
             }
+            .isDefault(canConnect)
         }
+        Spacing()
     }
 
     private var canConnect: Bool {
         if state.transportMode == 0 {
             return state.selectedServerIndex >= 0 && state.selectedServerIndex < Int32(state.discoveredServers.count)
         } else if state.transportMode == 1 {
-            return !state.tcpHost.isEmpty
+            return !state.tcpHost.trimmingCharacters(in: .whitespaces).isEmpty
         } else {
-            return !state.udpAddress.isEmpty
+            return !state.udpAddress.trimmingCharacters(in: .whitespaces).isEmpty
         }
     }
 
-    // MARK: - Imperative Rendering (Selectable loops)
+    // MARK: - Panels
 
     @UIBuilder private func renderAppleShareIcon(width: Float) -> Void {
-        Child("##left_panel", size: ImVec2(width, 200),
+        Child("##left_panel", size: ImVec2(width, 165),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
-            SetCursorPosY(20)
-            // Center the 32px icon
+            SetCursorPosY(24)
             SetCursorPosX((width - 32) / 2)
             Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
             Spacing()
-            // Center the label (approximate — "AppleShare" is ~60px)
-            SetCursorPosX((width - 60) / 2)
+            let labelSize = UI.calcTextSize("AppleShare")
+            SetCursorPosX(max(4, (width - labelSize.x) / 2))
             Text("AppleShare")
         }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }
 
     @UIBuilder private func renderServerList(width: Float) -> Void {
-        Child("##right_panel", size: ImVec2(width, 200),
+        Child("##right_panel", size: ImVec2(width, 165),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
             Text("Select a file server:")
             Separator()
@@ -171,12 +201,27 @@ struct ChooserScreen: Screen {
                 Text(state.discoveredServers[i].displayName)
             }
             .rowDisabled { [self] i in state.discoveredServers[i].isUnavailable }
+            .onDoubleClick { [self] i in
+                state.selectedServerIndex = Int32(i)
+                if canConnect { handleConnect() }
+            }
         }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }
 
     @UIBuilder private func renderSavedServers() -> Void {
-        Text("Recent Servers:")
-        Child("##saved_servers", size: ImVec2(0, 24),
+        HStack(spacing: 8) {
+            Text("Recent Servers:")
+            if state.selectedSavedIndex >= 0 && state.selectedSavedIndex < Int32(state.savedServerStore.servers.count) {
+                SmallButton("Connect") { [self] in
+                    let saved = state.savedServerStore.servers[Int(state.selectedSavedIndex)]
+                    state.stopDiscovery()
+                    state.connectSavedServer(saved)
+                }
+            }
+        }
+        let listHeight = min(Float(max(1, state.savedServerStore.servers.count)) * 22.0 + 10.0, 76.0)
+        Child("##saved_servers", size: ImVec2(0, listHeight),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
             SelectableList(count: state.savedServerStore.servers.count, selection: state.$selectedSavedIndex) { [self] i in
                 let saved = state.savedServerStore.servers[i]
@@ -198,15 +243,7 @@ struct ChooserScreen: Screen {
                 }
             }
         }
-
-        if state.selectedSavedIndex >= 0 && state.selectedSavedIndex < Int32(state.savedServerStore.servers.count) {
-            SameLine(spacing: 8)
-            SmallButton("Connect") { [self] in
-                let saved = state.savedServerStore.servers[Int(state.selectedSavedIndex)]
-                state.stopDiscovery()
-                state.connectSavedServer(saved)
-            }
-        }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }
 
     // MARK: - Connection Logic
@@ -229,18 +266,19 @@ struct ChooserScreen: Screen {
                 name: server.displayName,
                 transport: .etherTalk(interface: interface, address: address))
         } else if state.transportMode == 1 {
-            let port = UInt16(state.tcpPort) ?? 548
+            let host = state.tcpHost.trimmingCharacters(in: .whitespaces)
+            let port = UInt16(state.tcpPort.trimmingCharacters(in: .whitespaces)) ?? 548
             selection = ServerSelection(
-                name: state.tcpHost,
-                transport: .tcp(host: state.tcpHost, port: port))
+                name: host,
+                transport: .tcp(host: host, port: port))
         } else {
-            let port = UInt16(state.udpPort) ?? 1029
+            let addr = state.udpAddress.trimmingCharacters(in: .whitespaces)
+            let port = UInt16(state.udpPort.trimmingCharacters(in: .whitespaces)) ?? 1029
             selection = ServerSelection(
-                name: "\(state.udpAddress):\(port)",
-                transport: .udp(address: state.udpAddress, port: port))
+                name: "\(addr):\(port)",
+                transport: .udp(address: addr, port: port))
         }
 
-        state.stopDiscovery()
-        state.screen = .login(server: selection)
+        state.beginLogin(for: selection)
     }
 }

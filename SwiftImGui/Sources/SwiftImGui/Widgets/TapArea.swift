@@ -125,6 +125,7 @@ public struct TapArea: UIComponent {
             content()
             ImGui.EndGroup()
             ImGui.SetCursorPos(afterPos)
+            ImGui.Dummy(ImVec2(0, 0))
         }
     }
 }

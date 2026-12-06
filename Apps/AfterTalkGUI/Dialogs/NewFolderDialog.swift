@@ -14,36 +14,55 @@ struct NewFolderDialog: Screen {
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
-        SetNextWindowSize(ImVec2(280, 145))
+        SetNextWindowSize(ImVec2(300, 0))
             .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        PopupModal("New Folder", flags: Int32(ImGuiWindowFlags_NoResize.rawValue)) { [self] in
+        PopupModal("New Folder", flags: Int32(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )) { [self] in
             if session.shouldCloseActiveModal {
                 let _ = { session.shouldCloseActiveModal = false }()
                 CloseCurrentPopup()
             }
 
-            Text("Name for new folder:")
-            SetNextItemWidth(-1)
-            InputText("##newfolder_name", text: session.$newFolderName)
-
-            if !session.operationError.isEmpty {
-                TextWrapped(session.operationError)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1, 0.2, 0.2, 1))
-            }
-
-            Spacing()
-            ContentRegion { avail in SetCursorPosX(avail.x - 160) }
-
-            Button("Cancel", size: ImVec2(75, 0)) { [self] in
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
                 session.operationError = ""
                 CloseCurrentPopup.now()
             }
-            SameLine(spacing: 8)
-            BeginDisabled(session.isOperationRunning || session.newFolderName.trimmingCharacters(in: .whitespaces).isEmpty) {
-                Button(session.isOperationRunning ? "..." : "Create", size: ImVec2(75, 0)) { [self] in
+
+            let canSubmit = !session.isOperationRunning
+                && !session.newFolderName.trimmingCharacters(in: .whitespaces).isEmpty
+
+            Text("Name for new folder:")
+            SetNextItemWidth(-1)
+            InputText("##newfolder_name", text: session.$newFolderName)
+                .onSubmit { [self] in
+                    if canSubmit { session.createFolder(name: session.newFolderName) }
+                }
+
+            if !session.operationError.isEmpty {
+                Spacing()
+                TextWrapped(session.operationError)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
+            }
+
+            Spacing()
+            Separator()
+            Spacing()
+            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 172)) }
+
+            Button("Cancel", size: ImVec2(76, 0)) { [self] in
+                session.operationError = ""
+                CloseCurrentPopup.now()
+            }
+            SameLine(spacing: 12)
+            BeginDisabled(!canSubmit) {
+                Button(session.isOperationRunning ? "..." : "Create", size: ImVec2(76, 0)) { [self] in
                     session.createFolder(name: session.newFolderName)
                 }
+                .isDefault(canSubmit)
             }
+            Spacing()
         }
     }
 }

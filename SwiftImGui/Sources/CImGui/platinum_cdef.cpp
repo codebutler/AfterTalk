@@ -925,26 +925,23 @@ extern "C" void platinum_draw_edit_text_frame(ImDrawList* dl, int left, int top,
     ImU32 col_white     = qd_color_to_imu32(C17_WHITE);
     ImU32 col_inactive  = qd_color_to_imu32(C17_FRAME_INACTIVE);
 
-    // Step 1: Draw focus ring (behind frame, 3px outset)
+    // Step 1: Draw focus ring (behind frame, 3px outset) — tracks active Platinum color scheme
     if (focused && active) {
-        ImU32 ring       = qd_color_to_imu32(C17_FOCUS_RING);
-        // ring_outer = tuple(min(255, c + 0x33) for c in ring)
-        // For (0x66, 0x66, 0xCC): min(255, 0x66+0x33)=0x99, min(255, 0x66+0x33)=0x99, min(255, 0xCC+0x33)=0xFF
-        // But Python uses the explicit FOCUS_RING_OUTER = (0x66, 0x99, 0xDD)
-        // Actually, the Python computes ring_outer dynamically from highlight_color:
-        //   ring_outer = tuple(min(255, c + 0x33) for c in ring)
-        // For default (0x66,0x66,0xCC): (0x99, 0x99, 0xFF)
-        // But there's ALSO FOCUS_RING_OUTER = (0x66, 0x99, 0xDD) defined but NOT used
-        // The code uses: ring_outer = tuple(min(255, c + 0x33) for c in ring)
-        // with ring = highlight_color or FOCUS_RING = (0x66, 0x66, 0xCC)
-        // So ring_outer = (0x99, 0x99, 0xFF)
-        ImU32 ring_outer = IM_COL32(0x99, 0x99, 0xFF, 255);
+        bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
+                           platinum_scheme_c0[1] != platinum_scheme_c0[2]);
+        uint8_t r = is_colored ? platinum_scheme_c2[0] : C17_FOCUS_RING.r;
+        uint8_t g = is_colored ? platinum_scheme_c2[1] : C17_FOCUS_RING.g;
+        uint8_t b = is_colored ? platinum_scheme_c2[2] : C17_FOCUS_RING.b;
+        ImU32 ring = IM_COL32(r, g, b, 255);
+        ImU32 ring_outer = IM_COL32(
+            std::min(255, (int)r + 0x33),
+            std::min(255, (int)g + 0x33),
+            std::min(255, (int)b + 0x33),
+            255
+        );
 
-        // draw.rectangle([left-3, top-3, right+2, bottom+2], outline=ring_outer)
         draw_outline_rect(dl, left - 3, top - 3, right + 2, bottom + 2, ring_outer);
-        // draw.rectangle([left-2, top-2, right+1, bottom+1], outline=ring)
         draw_outline_rect(dl, left - 2, top - 2, right + 1, bottom + 1, ring);
-        // draw.rectangle([left-1, top-1, right, bottom], outline=ring)
         draw_outline_rect(dl, left - 1, top - 1, right, bottom, ring);
     }
 
@@ -1215,11 +1212,23 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
             //   idx 3: #6666CC  idx 4: #333399  idx 5: #000088
             //   idx 6: #000055  idx 7: #000000
             if (active && fill_width > 4 && track_height > 4) {
-                ImU32 c1 = qd_color_to_imu32(C5_CLUT_1);
-                ImU32 c2 = qd_color_to_imu32(C5_CLUT_2);
-                ImU32 c3 = qd_color_to_imu32(C5_CLUT_3);
-                ImU32 c4 = qd_color_to_imu32(C5_CLUT_4);
-                ImU32 c6 = qd_color_to_imu32(C5_CLUT_6);
+                ImU32 c1, c2, c3, c4, c6;
+                if (is_colored) {
+                    c1 = IM_COL32(
+                        std::min(255, (int)platinum_scheme_c1[0] + 0x22),
+                        std::min(255, (int)platinum_scheme_c1[1] + 0x22),
+                        std::min(255, (int)platinum_scheme_c1[2] + 0x22), 255);
+                    c2 = IM_COL32(platinum_scheme_c1[0], platinum_scheme_c1[1], platinum_scheme_c1[2], 255);
+                    c3 = IM_COL32(platinum_scheme_c2[0], platinum_scheme_c2[1], platinum_scheme_c2[2], 255);
+                    c4 = IM_COL32(platinum_scheme_c3[0], platinum_scheme_c3[1], platinum_scheme_c3[2], 255);
+                    c6 = IM_COL32(platinum_scheme_c4[0], platinum_scheme_c4[1], platinum_scheme_c4[2], 255);
+                } else {
+                    c1 = qd_color_to_imu32(C5_CLUT_1);
+                    c2 = qd_color_to_imu32(C5_CLUT_2);
+                    c3 = qd_color_to_imu32(C5_CLUT_3);
+                    c4 = qd_color_to_imu32(C5_CLUT_4);
+                    c6 = qd_color_to_imu32(C5_CLUT_6);
+                }
                 ImU32 col_white = qd_color_to_imu32(C5_WHITE);
 
                 // CLUT index 3 (#6666CC): left+top outer frame — 0x0da0

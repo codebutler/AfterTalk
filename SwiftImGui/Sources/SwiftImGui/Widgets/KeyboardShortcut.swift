@@ -24,25 +24,37 @@ public struct KeyModifiers: OptionSet {
 public struct KeyboardShortcut: UIComponent {
     private let key: ImGuiKey
     private let modifiers: KeyModifiers
+    private let allowInPopup: Bool
+    private let allowInTextInput: Bool
     private let action: () -> Void
 
-    public init(_ key: ImGuiKey, modifiers: KeyModifiers = [], action: @escaping () -> Void) {
+    public init(
+        _ key: ImGuiKey,
+        modifiers: KeyModifiers = [],
+        allowInPopup: Bool = false,
+        allowInTextInput: Bool = false,
+        action: @escaping () -> Void
+    ) {
         self.key = key
         self.modifiers = modifiers
+        self.allowInPopup = allowInPopup
+        self.allowInTextInput = allowInTextInput
         self.action = action
     }
 
     public func render() {
-        // Only fire when the window is focused and no popup is open
-        guard ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)),
-              !ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue)) else {
+        // Only fire when the window is focused
+        guard ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)) else {
+            return
+        }
+        if !allowInPopup && ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue)) {
             return
         }
 
         let io = ImGui.GetIO()
 
-        // Do not steal keys while a text input widget is actively consuming keyboard input
-        if io.pointee.WantTextInput { return }
+        // Do not steal keys while a text input widget is actively consuming keyboard input unless explicitly allowed
+        if !allowInTextInput && io.pointee.WantTextInput { return }
 
         // Require exact match across all modifier keys
         if modifiers.contains(.command) != io.pointee.KeySuper { return }

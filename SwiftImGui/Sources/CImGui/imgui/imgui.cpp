@@ -7486,12 +7486,15 @@ extern "C" void PlatinumSetColorScheme(
     style.Colors[ImGuiCol_TitleBg]          = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
     style.Colors[ImGuiCol_TitleBgActive]    = ImVec4(0.80f, 0.80f, 0.80f, 1.0f); // #CCCCCC
     style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-    // Selection colors from c4
+    // Selection & highlight colors from scheme
     float s4r = c4r/255.0f, s4g = c4g/255.0f, s4b = c4b/255.0f;
     float s3r = c3r/255.0f, s3g = c3g/255.0f, s3b = c3b/255.0f;
-    style.Colors[ImGuiCol_Header]        = ImVec4(s4r, s4g, s4b, 1.0f);
-    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(s3r, s3g, s3b, 1.0f);
-    style.Colors[ImGuiCol_HeaderActive]  = ImVec4(s4r, s4g, s4b, 1.0f);
+    float s1r = c1r/255.0f, s1g = c1g/255.0f, s1b = c1b/255.0f;
+    style.Colors[ImGuiCol_Header]         = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_HeaderHovered]  = ImVec4(s3r, s3g, s3b, 1.0f);
+    style.Colors[ImGuiCol_HeaderActive]   = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(s1r, s1g, s1b, 0.85f);
+    style.Colors[ImGuiCol_DragDropTarget] = ImVec4(s4r, s4g, s4b, 0.85f);
 }
 extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b) {
     *r = platinum_scheme_c4[0];
@@ -7507,6 +7510,67 @@ static const ImU32 PLATINUM_TERMINATOR = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);      
 static const float PLATINUM_TITLEBAR_HEIGHT = 19.0f;
 static const int PLATINUM_STRIPE_COUNT = 6;
 static const float PLATINUM_WIDGET_SIZE = 13.0f;
+
+// Shared WDEF 64 diagonal Platinum Grow Box renderer (used in bottom-right scrollbar
+// corner of full-bleed child views like Finder Icon View).
+static void RenderPlatinumGrowBoxCorner(ImDrawList* dl, float sep_x, float sep_y, float cb_right, float cb_bottom, bool is_active)
+{
+    const float ix1 = sep_x + 1.0f;
+    const float iy1 = sep_y + 1.0f;
+    const float ix2 = cb_right;
+    const float iy2 = cb_bottom;
+
+    if (!is_active)
+    {
+        const ImU32 inactive_sep = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+        dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(cb_right + 1.0f, cb_bottom + 1.0f), PLATINUM_INACTIVE_GRAY);
+        dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(cb_right + 1.0f, sep_y + 1.0f), inactive_sep);
+        dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(sep_x + 1.0f, cb_bottom + 1.0f), inactive_sep);
+        return;
+    }
+
+    dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(cb_right + 1.0f, cb_bottom + 1.0f), PLATINUM_FRAME_FILL);
+    dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(cb_right + 1.0f, sep_y + 1.0f), PLATINUM_BLACK);
+    dl->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(sep_x + 1.0f, cb_bottom + 1.0f), PLATINUM_BLACK);
+
+    // Top & left white inner highlight
+    dl->AddRectFilled(ImVec2(ix1, iy1), ImVec2(ix1 + 1.0f, iy2 + 1.0f), PLATINUM_HIGHLIGHT);
+    dl->AddRectFilled(ImVec2(ix1, iy1), ImVec2(ix2 + 1.0f, iy1 + 1.0f), PLATINUM_HIGHLIGHT);
+
+    // 3 pairs of diagonal ridge lines (upper-right to lower-left)
+    const float ox = ix1 + 1.0f;
+    const float oy = iy1 + 1.0f;
+    for (int i = 0; i < 3; i++)
+    {
+        float hx_start = ox + 7.0f + i * 2.0f;
+        float hy_start = oy + 2.0f + i * 2.0f;
+        for (int step = 0; step < 6; step++)
+        {
+            dl->AddRectFilled(
+                ImVec2(hx_start - step, hy_start + step),
+                ImVec2(hx_start - step + 1.0f, hy_start + step + 1.0f),
+                PLATINUM_HIGHLIGHT);
+        }
+        dl->AddRectFilled(
+            ImVec2(hx_start + 1.0f, hy_start),
+            ImVec2(hx_start + 2.0f, hy_start + 1.0f),
+            PLATINUM_HIGHLIGHT);
+
+        float sx_start = ox + 8.0f + i * 2.0f;
+        float sy_start = oy + 3.0f + i * 2.0f;
+        for (int step = 0; step < 6; step++)
+        {
+            dl->AddRectFilled(
+                ImVec2(sx_start - step, sy_start + step),
+                ImVec2(sx_start - step + 1.0f, sy_start + step + 1.0f),
+                PLATINUM_STRIPE_DARK);
+        }
+        dl->AddRectFilled(
+            ImVec2(ox + 2.0f + i * 2.0f, oy + 8.0f + i * 2.0f),
+            ImVec2(ox + 3.0f + i * 2.0f, oy + 9.0f + i * 2.0f),
+            PLATINUM_TERMINATOR);
+    }
+}
 
 static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
 {
@@ -7568,7 +7632,7 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
             window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + 2, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
             window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
             window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + ct), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
-            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + ct + 1), ImVec2(p.x + s.x - 2, p.y + s.y - 2), PLATINUM_WHITE);
+            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + ct + 1), ImVec2(p.x + s.x - 2, p.y + s.y - 2), GetColorU32(ImGuiCol_WindowBg));
             return;
         }
 
@@ -7622,8 +7686,8 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
             window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 7), ImVec2(p.x + s.x - 6, p.y + s.y - 6), PLATINUM_BLACK); // bottom
             window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 7, p.y + ct + 3), ImVec2(p.x + s.x - 6, p.y + s.y - 7), PLATINUM_BLACK); // right
 
-            // === Step 11: Content fill (white) ===
-            window->DrawList->AddRectFilled(ImVec2(p.x + 6, p.y + ct + 3), ImVec2(p.x + s.x - 7, p.y + s.y - 7), PLATINUM_WHITE);
+            // === Step 11: Content fill (respects ImGuiCol_WindowBg: #DDDDDD for dialogs, #FFFFFF for white children) ===
+            window->DrawList->AddRectFilled(ImVec2(p.x + 6, p.y + ct + 3), ImVec2(p.x + s.x - 7, p.y + s.y - 7), GetColorU32(ImGuiCol_WindowBg));
 
             // === Step 12: Grow Box (resize grip) at bottom-right corner ===
             // Only draw if window is resizable
@@ -7891,6 +7955,47 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
             Scrollbar(ImGuiAxis_X);
         if (window->ScrollbarY)
             Scrollbar(ImGuiAxis_Y);
+
+        // If this is a child window with both scrollbars touching the bottom-right corner
+        // of a resizable Platinum root window (e.g. Finder Icon View), render the authentic
+        // WDEF 64 diagonal Platinum Grow Box in the scrollbar intersection corner.
+        if ((window->Flags & ImGuiWindowFlags_ChildWindow) && window->ScrollbarX && window->ScrollbarY)
+        {
+            ImGuiWindow* root = window->RootWindow;
+            if (root && root->WindowBorderSize > 0.0f
+                && !(root->Flags & ImGuiWindowFlags_NoTitleBar)
+                && !(root->Flags & ImGuiWindowFlags_NoResize))
+            {
+                const float child_right = window->Pos.x + window->Size.x;
+                const float child_bottom = window->Pos.y + window->Size.y;
+                const float root_inner_right = root->Pos.x + root->Size.x - 7.0f;
+                const float root_inner_bottom = root->Pos.y + root->Size.y - 7.0f;
+                if (ImFabs(child_right - root_inner_right) <= 2.5f && ImFabs(child_bottom - root_inner_bottom) <= 2.5f)
+                {
+                    // Exact WDEF 64 Step 12 coordinates (0px offset from parent grow box)
+                    const float sep_x = root->Pos.x + root->Size.x - 22.0f;
+                    const float sep_y = root->Pos.y + root->Size.y - 22.0f;
+                    const float cb_right = root->Pos.x + root->Size.x - 7.0f;
+                    const float cb_bottom = root->Pos.y + root->Size.y - 7.0f;
+                    const float fill_right = root->Pos.x + root->Size.x - 4.0f;
+                    const float fill_bottom = root->Pos.y + root->Size.y - 4.0f;
+                    const float inner_bevel_x = root->Pos.x + root->Size.x - 6.0f;
+                    const float inner_bevel_y = root->Pos.y + root->Size.y - 6.0f;
+                    const bool win_active = PlatinumIsWindowActive();
+
+                    window->DrawList->PushClipRect(ImVec2(sep_x, sep_y), ImVec2(fill_right + 1.0f, fill_bottom + 1.0f), false);
+                    if (win_active)
+                    {
+                        // Match WDEF 64 Step 12a + 12d seamless corner merge into frame bevel
+                        window->DrawList->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(fill_right + 1.0f, fill_bottom + 1.0f), PLATINUM_FRAME_FILL);
+                        window->DrawList->AddRectFilled(ImVec2(inner_bevel_x, sep_y), ImVec2(inner_bevel_x + 1.0f, sep_y + 2.0f), PLATINUM_HIGHLIGHT);
+                        window->DrawList->AddRectFilled(ImVec2(sep_x, inner_bevel_y), ImVec2(sep_x + 2.0f, inner_bevel_y + 1.0f), PLATINUM_HIGHLIGHT);
+                    }
+                    RenderPlatinumGrowBoxCorner(window->DrawList, sep_x, sep_y, cb_right, cb_bottom, win_active);
+                    window->DrawList->PopClipRect();
+                }
+            }
+        }
 
         // Render resize grips (after their input handling so we don't have a frame of latency)
         if (handle_borders_and_resize_grips && !(flags & ImGuiWindowFlags_NoResize))
@@ -8595,14 +8700,16 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Outer Decoration Sizes
         // (we need to clear ScrollbarSize immediately as CalcWindowAutoFitSize() needs it and can be called from other locations).
         const ImVec2 scrollbar_sizes_from_last_frame = window->ScrollbarSizes;
-        // Classic Mac OS Platinum frame: 6px border on sides/bottom
-        // (1px outer black + 1px highlight/shadow + 2px body + 1px shadow/highlight + 1px inner black)
+        // Classic Mac OS Platinum WDEF 64 frame geometry (matches Step 10-11 content rect):
+        //   Left:   p.x + 6        (1px outer black + 1px highlight + 2px body + 1px shadow + 1px inner black)
+        //   Top:    p.y + ct + 3   (titlebar + 1px frame + 1px inner shadow + 1px inner black)
+        //   Right:  p.x + s.x - 7  (1px inner black + 1px highlight + 2px body + 1px shadow + 2px outer black)
+        //   Bottom: p.y + s.y - 7  (1px inner black + 1px highlight + 2px body + 1px shadow + 2px outer black)
         const bool platinum_frame = (window->WindowBorderSize > 0.0f && !(flags & ImGuiWindowFlags_NoTitleBar) && !(flags & ImGuiWindowFlags_ChildWindow));
-        const float frame_border = platinum_frame ? 6.0f : 0.0f;
-        window->DecoOuterSizeX1 = frame_border;
-        window->DecoOuterSizeX2 = frame_border;
-        window->DecoOuterSizeY1 = window->TitleBarHeight + window->MenuBarHeight;
-        window->DecoOuterSizeY2 = frame_border;
+        window->DecoOuterSizeX1 = platinum_frame ? 6.0f : 0.0f;
+        window->DecoOuterSizeX2 = platinum_frame ? 7.0f : 0.0f;
+        window->DecoOuterSizeY1 = window->TitleBarHeight + window->MenuBarHeight + (platinum_frame ? 3.0f : 0.0f);
+        window->DecoOuterSizeY2 = platinum_frame ? 7.0f : 0.0f;
         window->ScrollbarSizes = ImVec2(0.0f, 0.0f);
 
         // Calculate auto-fit size, handle automatic resize

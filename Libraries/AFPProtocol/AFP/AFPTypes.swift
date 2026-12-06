@@ -318,6 +318,8 @@ public struct AFPVolumeInfo: Sendable {
     public var name: String = ""
     public var extendedAttributes: UInt16 = 0
 
+    public init() {}
+
     public struct VolumeAttributes: OptionSet, Sendable {
         public let rawValue: UInt16
 

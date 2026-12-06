@@ -141,6 +141,11 @@ static const ImU64          IM_U64_MAX = (2ULL * 9223372036854775807LL + 1);
 #include "../include/platinum_cdef.h"
 #include "../include/CImGui.h"
 
+static bool g_platinum_next_button_default = false;
+extern "C" void PlatinumSetNextButtonDefault(bool is_default) {
+    g_platinum_next_button_default = is_default;
+}
+
 // Button colors (CDEF 23)
 static const ImU32 PLT_BTN_FILL_NORMAL      = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
 static const ImU32 PLT_BTN_FILL_PRESSED     = IM_COL32(0x66, 0x66, 0x66, 0xFF);
@@ -844,6 +849,9 @@ bool ImGui::ButtonBehavior(const ImRect& bb, ImGuiID id, bool* out_hovered, bool
 
 bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags flags)
 {
+    const bool is_default_btn = g_platinum_next_button_default;
+    g_platinum_next_button_default = false;
+
     ImGuiWindow* window = GetCurrentWindow();
     if (window->SkipItems)
         return false;
@@ -856,7 +864,8 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     ImVec2 pos = window->DC.CursorPos;
     if ((flags & ImGuiButtonFlags_AlignTextBaseLine) && style.FramePadding.y < window->DC.CurrLineTextBaseOffset) // Try to vertically align buttons that are smaller/have no padding so that text baseline matches (bit hacky, since it shouldn't be a flag)
         pos.y += window->DC.CurrLineTextBaseOffset - style.FramePadding.y;
-    ImVec2 size = CalcItemSize(size_arg, label_size.x + style.FramePadding.x * 2.0f, label_size.y + style.FramePadding.y * 2.0f);
+    const float btn_pad_x = PLATINUM_STYLE ? ImMax(style.FramePadding.x, 10.0f) : style.FramePadding.x;
+    ImVec2 size = CalcItemSize(size_arg, label_size.x + btn_pad_x * 2.0f, label_size.y + style.FramePadding.y * 2.0f);
 
     const ImRect bb(pos, pos + size);
     ItemSize(size, style.FramePadding.y);
@@ -870,7 +879,6 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     if (PLATINUM_STYLE)
     {
         bool btn_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
-        bool is_default_btn = (g.NavId == id);
         platinum_draw_push_button(window->DrawList,
             (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y,
             btn_active, (held && hovered), is_default_btn);
@@ -1473,12 +1481,35 @@ bool ImGui::ScrollbarEx(const ImRect& bb_frame, ImGuiID id, ImGuiAxis axis, ImS6
         // Arrow pressed state for rendering (already computed above)
         int arrow_pressed = platinum_arrow_dir;
 
+        // Share outer 1px black scrollbar borders with WDEF 64's inner black window frame
+        // and the grow box separator lines so every edge sits flush with a single crisp 1px border.
+        int sb_left = (int)bb_frame.Min.x;
+        int sb_top = (int)bb_frame.Min.y;
+        int sb_right = (int)bb_frame.Max.x;
+        int sb_bottom = (int)bb_frame.Max.y;
+        bool flush_child = (window->Flags & ImGuiWindowFlags_ChildWindow) != 0 && window->WindowBorderSize == 0.0f;
+        if (axis == ImGuiAxis_Y)
+        {
+            if (flush_child) sb_top -= 1;
+            sb_right += 1;
+            if (window->ScrollbarX) sb_bottom += 1;
+        }
+        else
+        {
+            if (flush_child) sb_left -= 1;
+            if (window->ScrollbarY) sb_right += 1;
+            sb_bottom += 1;
+        }
+
+        if (flush_child)
+            window->DrawList->PushClipRect(ImVec2((float)sb_left, (float)sb_top), ImVec2((float)sb_right, (float)sb_bottom), false);
         platinum_draw_scrollbar(window->DrawList,
-            (int)bb_frame.Min.x, (int)bb_frame.Min.y,
-            (int)bb_frame.Max.x, (int)bb_frame.Max.y,
+            sb_left, sb_top, sb_right, sb_bottom,
             (axis == ImGuiAxis_Y) ? 0 : 1,
             grab_min_norm, grab_max_norm,
             scrollbar_active, held, arrow_pressed, window_focused);
+        if (flush_child)
+            window->DrawList->PopClipRect();
         return held;
     }
 
@@ -1858,9 +1889,9 @@ bool ImGui::RadioButton(const char* label, bool active)
         ImVec2 glyph_pos(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y);
         PlatinumRenderGlyph(window->DrawList, glyph_pos, scale, glyph, 12, 12);
 
-        // Label
+        // Label (aligned cleanly past the centered 12px radio glyph)
         if (label_size.x > 0.0f)
-            RenderText(ImVec2(check_bb.Min.x + native_sz + style.ItemInnerSpacing.x, check_bb.Min.y + style.FramePadding.y), label);
+            RenderText(ImVec2(glyph_pos.x + native_sz + style.ItemInnerSpacing.x + 2.0f, check_bb.Min.y + style.FramePadding.y), label);
 
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
         return pressed;
@@ -2504,7 +2535,8 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
         if (preview_value != NULL && !(flags & ImGuiComboFlags_NoPreview))
         {
             ImGui::PushStyleColor(ImGuiCol_Text, text_col);
-            RenderTextClipped(bb.Min + style.FramePadding, ImVec2(value_x2, bb.Max.y), preview_value, NULL, NULL);
+            const float combo_pad_x = ImMax(style.FramePadding.x, 8.0f);
+            RenderTextClipped(ImVec2(bb.Min.x + combo_pad_x, bb.Min.y + style.FramePadding.y), ImVec2(value_x2 - 2.0f, bb.Max.y), preview_value, NULL, NULL);
             ImGui::PopStyleColor();
         }
         if (label_size.x > 0)
@@ -2553,13 +2585,11 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
 
     g.NextWindowData.HasFlags = backup_next_window_data_flags;
 
-    // Platinum popup menu styling
+    // Platinum popup menu styling (matches Appearance Manager MDEF 0)
     if (PLATINUM_STYLE)
     {
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));              // White background
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.87f, 0.87f, 0.87f, 1.0f));            // #DDDDDD Platinum menu bg
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));                // Black border
-        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.4f, 0.8f, 1.0f));                // #3366CC selection
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.2f, 0.4f, 0.8f, 1.0f));          // Same for hover
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));                  // Black text
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2, 2));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
@@ -2571,7 +2601,7 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     if (PLATINUM_STYLE)
     {
         ImGui::PopStyleVar(3);
-        ImGui::PopStyleColor(5);
+        ImGui::PopStyleColor(3);
     }
 
     return result;
@@ -7687,7 +7717,7 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
                     platinum_draw_disclosure_triangle(window->DrawList,
                         (int)arrow_pos.x, (int)arrow_pos.y,
                         (int)(arrow_pos.x + g.FontSize), (int)(arrow_pos.y + g.FontSize),
-                        is_open, true, (held && hovered));
+                        is_open, PlatinumIsWindowActive(), (held && hovered));
                 }
                 else
                     RenderArrow(window->DrawList, ImVec2(text_pos.x - text_offset_x + padding.x, text_pos.y), text_col, is_open ? ((flags & ImGuiTreeNodeFlags_UpsideDownArrow) ? ImGuiDir_Up : ImGuiDir_Down) : ImGuiDir_Right, 1.0f);
@@ -7721,7 +7751,7 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
                     platinum_draw_disclosure_triangle(window->DrawList,
                         (int)arrow_pos.x, (int)arrow_pos.y,
                         (int)(arrow_pos.x + arrow_sz), (int)(arrow_pos.y + arrow_sz),
-                        is_open, true, (held && hovered));
+                        is_open, PlatinumIsWindowActive(), (held && hovered));
                 }
                 else
                     RenderArrow(window->DrawList, ImVec2(text_pos.x - text_offset_x + padding.x, text_pos.y + g.FontSize * 0.15f), text_col, is_open ? ((flags & ImGuiTreeNodeFlags_UpsideDownArrow) ? ImGuiDir_Up : ImGuiDir_Down) : ImGuiDir_Right, 0.70f);
@@ -8119,7 +8149,14 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
 
     // Text stays at the submission position. Alignment/clipping extents ignore SpanAllColumns.
     if (is_visible)
+    {
+        const bool platinum_invert = PLATINUM_STYLE && !disabled_item && !disabled_global && (hovered || selected || (flags & ImGuiSelectableFlags_Highlight));
+        if (platinum_invert)
+            PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         RenderTextClipped(pos, ImVec2(ImMin(pos.x + size.x, window->WorkRect.Max.x), pos.y + size.y), label, NULL, &label_size, style.SelectableTextAlign, &bb);
+        if (platinum_invert)
+            PopStyleColor();
+    }
 
     // Automatically close popups
     if (pressed && !auto_selected && (window->Flags & ImGuiWindowFlags_Popup) && !(flags & ImGuiSelectableFlags_NoAutoClosePopups) && (g.LastItemData.ItemFlags & ImGuiItemFlags_AutoClosePopups))
@@ -10139,18 +10176,23 @@ bool ImGui::MenuItemEx(const char* label, const char* icon, const char* shortcut
         pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
         if (g.LastItemData.StatusFlags & ImGuiItemStatusFlags_Visible)
         {
+            const bool platinum_hilite = PLATINUM_STYLE && enabled && ((g.LastItemData.StatusFlags & ImGuiItemStatusFlags_HoveredRect) != 0);
+            if (platinum_hilite)
+                PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
             RenderText(text_pos + ImVec2(offsets->OffsetLabel, 0.0f), label);
             if (icon_w > 0.0f)
                 RenderText(text_pos + ImVec2(offsets->OffsetIcon, 0.0f), icon);
             if (shortcut_w > 0.0f)
             {
-                PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+                PushStyleColor(ImGuiCol_Text, platinum_hilite ? ImVec4(1.0f, 1.0f, 1.0f, 0.9f) : style.Colors[ImGuiCol_TextDisabled]);
                 LogSetNextTextDecoration("(", ")");
                 RenderText(text_pos + ImVec2(offsets->OffsetShortcut + stretch_w, 0.0f), shortcut, NULL, false);
                 PopStyleColor();
             }
             if (selected)
                 RenderCheckMark(window->DrawList, text_pos + ImVec2(offsets->OffsetMark + stretch_w + g.FontSize * 0.40f, g.FontSize * 0.134f * 0.5f), GetColorU32(ImGuiCol_Text), g.FontSize * 0.866f);
+            if (platinum_hilite)
+                PopStyleColor();
         }
     }
     IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label, g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable | (selected ? ImGuiItemStatusFlags_Checked : 0));

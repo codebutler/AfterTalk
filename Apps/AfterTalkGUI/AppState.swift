@@ -1,21 +1,14 @@
 // AppState.swift
 // AfterTalkGUI
 //
-// Global application state
+// Global application state — supports multiple simultaneous AFP servers,
+// volumes, Finder browser windows, Get Info windows, and Chooser/Login flows.
 
 import Foundation
 import SwiftImGui
 import AFPProtocol
 import AppleTalkCore
 import Shared
-
-/// Which screen the app is currently showing
-enum AppScreen {
-    case chooser
-    case login(server: ServerSelection)
-    case volumeSelect(client: AFPClient)
-    case browsing
-}
 
 /// A server selected for connection
 struct ServerSelection {
@@ -29,12 +22,75 @@ struct ServerSelection {
     let transport: Transport
 }
 
+/// State for an open Volume Selection window bound to an authenticated AFPClient
+@MainActor
+final class VolumeSelectState {
+    let client: AFPClient
+    let serverName: String
+    let machineType: String
+    let selection: ServerSelection
+    @State var volumes: [(name: String, hasPassword: Bool)]
+    @State var selectedVolumeIndex: Int32
+    @State var volumePassword: String
+    @State var isLoadingVolumes: Bool = false
+    @State var error: String = ""
+    @State var isOpen: Bool = true
+
+    init(
+        client: AFPClient,
+        serverName: String,
+        machineType: String,
+        selection: ServerSelection,
+        volumes: [(name: String, hasPassword: Bool)],
+        selectedVolumeIndex: Int32,
+        volumePassword: String
+    ) {
+        self.client = client
+        self.serverName = serverName
+        self.machineType = machineType
+        self.selection = selection
+        self.volumes = volumes
+        self.selectedVolumeIndex = selectedVolumeIndex
+        self.volumePassword = volumePassword
+    }
+}
+
+/// Clipboard contents for server-side Copy / Paste between Finder windows
+@MainActor
+struct FileClipboard {
+    let client: AFPClient
+    let volumeID: UInt16
+    let sourceDirectoryID: UInt32
+    let items: [AFPFileInfo]
+}
+
+/// Active cross-window drag payload for dragging items across open Finder windows
+@MainActor
+struct ActiveDragPayload {
+    let sourceSession: BrowserSession
+    let sourceDirectoryID: UInt32
+    let items: [AFPFileInfo]
+}
+
+/// Tracks which top-level window was most recently focused (for Cmd+W)
+enum FocusedWindowKind {
+    case chooser
+    case login
+    case volumeSelect
+    case browser(BrowserSession)
+    case getInfo(GetInfoEntry)
+}
+
 /// Main application state container
 @MainActor
 final class AppState {
-    // MARK: - Screen Navigation
+    private static let schemeDefaultsKey = "AfterTalkGUI.PlatinumSchemeIndex"
 
-    @State var screen: AppScreen = .chooser
+    // MARK: - Window Visibility State
+
+    @State var showChooser: Bool = true
+    var loginServer: ServerSelection?
+    var volumeSelectState: VolumeSelectState?
 
     // MARK: - Chooser State
 
@@ -51,6 +107,7 @@ final class AppState {
     @State var selectedInterfaceIndex: Int32 = 0
     @State var readOnlyMode: Bool = false
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+    var hasAutoStartedDiscovery: Bool = false
 
     // MARK: - Login State
 
@@ -60,15 +117,12 @@ final class AppState {
     @State var savePassword: Bool = false
     @State var isConnecting: Bool = false
     @State var connectionError: String = ""
+    @State var errorAlertTitle: String = "The connection could not be made."
     @State var showErrorAlert: Bool = false
     @State var connectingServerName: String = ""
 
-    // MARK: - Volume Selection State
-
-    @State var volumes: [(name: String, hasPassword: Bool)] = []
-    @State var selectedVolumeIndex: Int32 = 0
-    @State var volumePassword: String = ""
-    @State var isLoadingVolumes: Bool = false
+    // Pending password remembered across Login -> VolumeSelect for Keychain save
+    private var pendingVolumePassword: String = ""
 
     // MARK: - Browser State
 
@@ -78,46 +132,123 @@ final class AppState {
 
     var getInfoWindows: [GetInfoEntry] = []
 
+    /// Clipboard & drag state
+    var fileClipboard: FileClipboard?
+    var activeDrag: ActiveDragPayload?
+
     /// Open a Get Info window for `item`, or focus the existing one.
     func openGetInfo(item: AFPFileInfo, session: BrowserSession) {
-        if let existing = getInfoWindows.first(where: { $0.id == item.nodeID && $0.isOpen }) {
-            SetWindowFocus.now("###getinfo_\(existing.id)")
+        if let existing = getInfoWindows.first(where: {
+            $0.id == item.nodeID && $0.session.volumeID == session.volumeID
+                && ObjectIdentifier($0.session.client) == ObjectIdentifier(session.client)
+                && $0.isOpen
+        }) {
+            existing.refreshFrom(item: item)
+            SetWindowFocus.now("###getinfo_\(existing.windowID)")
             return
         }
         getInfoWindows.append(GetInfoEntry(item: item, session: session))
     }
 
-    // MARK: - Focused Session (for global menu bar)
+    // MARK: - Focus Tracking (for global menu bar & Cmd+W)
 
-    /// The browser session whose window is currently focused (set during render)
     var focusedSession: BrowserSession? {
-        return _focusedSession ?? browserSessions.first
+        if let s = _focusedSession, s.isOpen {
+            return s
+        }
+        return browserSessions.first(where: { $0.isOpen })
     }
     var _focusedSession: BrowserSession?
-
-    /// The Get Info entry whose window is currently focused (set during render)
     var _focusedGetInfo: GetInfoEntry?
+    var _focusedWindow: FocusedWindowKind?
 
-    /// Close whichever window is currently focused (Get Info or browser)
+    var hasOpenBrowser: Bool {
+        browserSessions.contains(where: { $0.isOpen })
+    }
+
+    /// Close whichever window is currently focused
     func closeCurrentWindow() {
-        if let entry = _focusedGetInfo {
+        switch _focusedWindow {
+        case .getInfo(let entry):
             entry.isOpen = false
             _focusedGetInfo = nil
-        } else {
-            focusedSession?.isOpen = false
+            _focusedWindow = nil
+        case .browser(let session):
+            session.isOpen = false
+            if _focusedSession === session { _focusedSession = nil }
+            _focusedWindow = nil
+        case .volumeSelect:
+            dismissVolumeSelect()
+            _focusedWindow = nil
+        case .login:
+            cancelLogin()
+            _focusedWindow = nil
+        case .chooser:
+            if hasOpenBrowser {
+                stopDiscovery()
+                showChooser = false
+                _focusedWindow = nil
+            }
+        case nil:
+            if let entry = _focusedGetInfo {
+                entry.isOpen = false
+                _focusedGetInfo = nil
+            } else if let session = focusedSession {
+                session.isOpen = false
+            } else if volumeSelectState != nil {
+                dismissVolumeSelect()
+            } else if loginServer != nil {
+                cancelLogin()
+            }
         }
+    }
+
+    /// Show (or bring to front) the Chooser window without disturbing open Finder windows.
+    func openChooserWindow() {
+        showChooser = true
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        autoStartDiscoveryIfNeeded()
+        SetWindowFocus.now("Chooser")
+    }
+
+    /// Show a persistent Mac OS 9 Stop-sign error alert.
+    func showError(title: String = "An error occurred.", message: String) {
+        errorAlertTitle = title
+        connectionError = message
+        showErrorAlert = true
+    }
+
+    // MARK: - Color Scheme Persistence
+
+    init() {
+        if let stored = UserDefaults.standard.object(forKey: Self.schemeDefaultsKey) as? Int,
+           stored >= 0, stored < platinumSchemes.count {
+            currentSchemeIndex = stored
+        }
+    }
+
+    func selectScheme(_ index: Int) {
+        guard index >= 0, index < platinumSchemes.count else { return }
+        currentSchemeIndex = index
+        platinumSchemes[index].apply()
+        UserDefaults.standard.set(index, forKey: Self.schemeDefaultsKey)
+    }
+
+    func applyCurrentScheme() {
+        guard currentSchemeIndex >= 0, currentSchemeIndex < platinumSchemes.count else { return }
+        platinumSchemes[currentSchemeIndex].apply()
     }
 
     // MARK: - Saved Servers
 
     let savedServerStore = SavedServerStore()
     @State var selectedSavedIndex: Int32 = -1
-    var pendingServerSelection: ServerSelection?  // Stashed for saving after volume open
 
-    // MARK: - Active Connection
+    // MARK: - Active Connections (multi-server)
 
-    var activeClient: AFPClient?
-    var activeServerName: String = ""
+    private var managedClients: [ObjectIdentifier: AFPClient] = [:]
     private var connectTask: Task<Void, Never>?
     private var openVolumeTask: Task<Void, Never>?
 
@@ -133,6 +264,14 @@ final class AppState {
         if selectedInterfaceIndex < 0 || Int(selectedInterfaceIndex) >= availableInterfaces.count {
             selectedInterfaceIndex = 0
         }
+    }
+
+    func autoStartDiscoveryIfNeeded() {
+        guard !hasAutoStartedDiscovery else { return }
+        guard transportMode == 0, !isDiscovering else { return }
+        guard !availableInterfaces.isEmpty, availableInterfaces[0] != "(none)" else { return }
+        hasAutoStartedDiscovery = true
+        startDiscovery()
     }
 
     func startDiscovery() {
@@ -212,7 +351,6 @@ final class AppState {
                             }
                         }
                     } else {
-                        // Avoid busy-spinning when no packets are queued
                         try await Task.sleep(for: .milliseconds(10))
                     }
 
@@ -252,6 +390,39 @@ final class AppState {
     }
 
     // MARK: - Connection
+
+    func beginLogin(for selection: ServerSelection) {
+        stopDiscovery()
+        connectionError = ""
+        loginServer = selection
+        // Pre-populate username/mode if matching saved server exists
+        if let saved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) }) {
+            loginMode = saved.isGuest ? 0 : 1
+            username = saved.username
+            if saved.hasSavedPassword && !saved.isGuest {
+                password = GUIKeychain.loadLoginPassword(account: saved.key) ?? ""
+                pendingVolumePassword = GUIKeychain.loadVolumePassword(account: saved.key) ?? ""
+                savePassword = true
+            } else {
+                password = ""
+                pendingVolumePassword = ""
+                savePassword = false
+            }
+        }
+    }
+
+    func cancelLogin() {
+        connectTask?.cancel()
+        connectTask = nil
+        isConnecting = false
+        loginServer = nil
+        password = ""
+        pendingVolumePassword = ""
+        connectionError = ""
+        if !hasOpenBrowser && volumeSelectState == nil {
+            showChooser = true
+        }
+    }
 
     func connectToServer(_ selection: ServerSelection) {
         connectTask?.cancel()
@@ -304,33 +475,41 @@ final class AppState {
                     await client.setReadOnly(true)
                 }
 
-                // Close any previously active client before replacing
-                if let oldClient = activeClient {
-                    Task {
-                        await oldClient.disconnect()
-                    }
-                }
-
-                activeClient = client
-                activeServerName = selection.name
-                pendingServerSelection = selection
-
-                // Get volumes
+                // Get volumes & server metadata
                 let vols = try await client.getVolumes()
                 try Task.checkCancellation()
-                volumes = vols
-                selectedVolumeIndex = 0
 
-                // If a saved server had a last volume, pre-select it
+                let reportedName = await client.serverName
+                let resolvedServerName = (!reportedName.isEmpty && reportedName != "Unknown")
+                    ? reportedName
+                    : selection.name
+                let machineType = await client.machineType
+
+                var preselectedIdx: Int32 = 0
                 if let saved = savedServerStore.servers.first(where: { s in
                     self.matchesSavedServer(s, selection: selection)
                 }), !saved.lastVolume.isEmpty {
                     if let idx = vols.firstIndex(where: { $0.name == saved.lastVolume }) {
-                        selectedVolumeIndex = Int32(idx)
+                        preselectedIdx = Int32(idx)
                     }
                 }
 
-                screen = .volumeSelect(client: client)
+                // If another VolumeSelect window was open and unused, clean it up first
+                if let oldVolSelect = volumeSelectState {
+                    releaseClientIfUnused(oldVolSelect.client)
+                }
+
+                managedClients[ObjectIdentifier(client)] = client
+                loginServer = nil
+                volumeSelectState = VolumeSelectState(
+                    client: client,
+                    serverName: resolvedServerName,
+                    machineType: machineType,
+                    selection: selection,
+                    volumes: vols,
+                    selectedVolumeIndex: preselectedIdx,
+                    volumePassword: pendingVolumePassword
+                )
             } catch is CancellationError {
                 if let client = createdClient {
                     await client.disconnect()
@@ -339,68 +518,147 @@ final class AppState {
                 if let client = createdClient {
                     await client.disconnect()
                 }
-                connectionError = error.localizedDescription
-                showErrorAlert = true
+                showError(title: "The connection could not be made.", message: error.localizedDescription)
             }
             isConnecting = false
         }
     }
 
-    func openVolume() {
-        guard let client = activeClient else { return }
-        let volIndex = Int(selectedVolumeIndex)
-        guard volIndex >= 0, volIndex < volumes.count else { return }
-        let vol = volumes[volIndex]
+    func openVolume(keepDialogOpen: Bool = false) {
+        guard let vs = volumeSelectState else { return }
+        let volIndex = Int(vs.selectedVolumeIndex)
+        guard volIndex >= 0, volIndex < vs.volumes.count else { return }
+        let vol = vs.volumes[volIndex]
         let volName = vol.name
-        let volPass: String? = (vol.hasPassword && !volumePassword.isEmpty) ? volumePassword : nil
+        let volPass: String? = (vol.hasPassword && !vs.volumePassword.isEmpty) ? vs.volumePassword : nil
+
+        // If this volume is already open on this client, just focus it
+        if let existing = browserSessions.first(where: {
+            $0.isOpen && ObjectIdentifier($0.client) == ObjectIdentifier(vs.client)
+                && $0.volumeName == volName && $0.currentDirectoryID == 2
+        }) {
+            SetWindowFocus.now("###browser_\(existing.id)")
+            if !keepDialogOpen {
+                volumeSelectState = nil
+                showChooser = false
+            }
+            return
+        }
 
         openVolumeTask?.cancel()
-        isLoadingVolumes = true
-        connectionError = ""
-        openVolumeTask = Task { @MainActor in
+        vs.isLoadingVolumes = true
+        vs.error = ""
+        let client = vs.client
+        let serverName = vs.serverName
+        let selection = vs.selection
+
+        openVolumeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
                 let volumeID = try await client.openVolume(name: volName, password: volPass)
                 let session = BrowserSession(
                     client: client,
                     volumeID: volumeID,
                     volumeName: volName,
-                    serverName: activeServerName,
+                    serverName: serverName,
                     ownsVolume: true
                 )
+                session.onError = { [weak self] message in
+                    self?.showError(title: "The operation could not be completed.", message: message)
+                }
                 try await session.loadDirectory()
-                browserSessions.append(session)
+                self.browserSessions.append(session)
 
                 // Save server to history (Keychain only if user opted in)
-                if let selection = pendingServerSelection {
-                    saveServer(selection: selection, volumeName: volName)
-                }
+                self.saveServer(
+                    selection: selection,
+                    serverName: serverName,
+                    volumeName: volName,
+                    volumePassword: vs.volumePassword
+                )
 
                 // Clear passwords from memory once authenticated
-                password = ""
-                volumePassword = ""
-                screen = .browsing
+                if !keepDialogOpen {
+                    self.password = ""
+                    self.pendingVolumePassword = ""
+                    vs.volumePassword = ""
+                    self.volumeSelectState = nil
+                    self.showChooser = false
+                } else {
+                    vs.volumePassword = ""
+                }
             } catch is CancellationError {
                 // Ignore
             } catch {
-                connectionError = error.localizedDescription
-                showErrorAlert = true
+                vs.error = error.localizedDescription
+                self.showError(title: "The volume \"\(volName)\" could not be opened.", message: error.localizedDescription)
             }
-            isLoadingVolumes = false
+            vs.isLoadingVolumes = false
+        }
+    }
+
+    func dismissVolumeSelect() {
+        openVolumeTask?.cancel()
+        openVolumeTask = nil
+        if let vs = volumeSelectState {
+            let client = vs.client
+            vs.volumePassword = ""
+            volumeSelectState = nil
+            releaseClientIfUnused(client)
+        }
+        password = ""
+        pendingVolumePassword = ""
+        if !hasOpenBrowser && loginServer == nil {
+            showChooser = true
         }
     }
 
     func handleClosedSessions(_ closed: [BrowserSession]) {
         guard !closed.isEmpty else { return }
         for session in closed {
-            // Only close the AFP volume if no remaining open window shares the same volumeID
-            let stillOpenSameVolume = browserSessions.contains { $0.isOpen && $0.volumeID == session.volumeID }
-            Task {
+            let clientID = ObjectIdentifier(session.client)
+            // Only close the AFP volume if no remaining open window shares the same client + volumeID
+            let stillOpenSameVolume = browserSessions.contains {
+                $0.isOpen && ObjectIdentifier($0.client) == clientID && $0.volumeID == session.volumeID
+            }
+            // Close any Get Info windows belonging to this closed session
+            for entry in getInfoWindows where entry.session === session {
+                entry.isOpen = false
+            }
+            if _focusedSession === session {
+                _focusedSession = nil
+            }
+            if activeDrag?.sourceSession === session {
+                activeDrag = nil
+            }
+            Task { @MainActor in
                 await session.close(closeVolume: !stillOpenSameVolume)
+                self.releaseClientIfUnused(session.client)
             }
         }
     }
 
-    func goBackToChooser() {
+    private func releaseClientIfUnused(_ client: AFPClient) {
+        let clientID = ObjectIdentifier(client)
+        let usedByBrowser = browserSessions.contains {
+            $0.isOpen && ObjectIdentifier($0.client) == clientID
+        }
+        let usedByVolumeSelect = volumeSelectState.map {
+            ObjectIdentifier($0.client) == clientID
+        } ?? false
+        if !usedByBrowser && !usedByVolumeSelect {
+            managedClients.removeValue(forKey: clientID)
+            if let clip = fileClipboard, ObjectIdentifier(clip.client) == clientID {
+                fileClipboard = nil
+            }
+            Task {
+                await client.disconnect()
+            }
+        }
+    }
+
+    /// Cleanly close all open AFP volumes and disconnect all clients on app quit.
+    func disconnectAll() {
         stopDiscovery()
         connectTask?.cancel()
         connectTask = nil
@@ -408,42 +666,46 @@ final class AppState {
         openVolumeTask = nil
 
         let sessionsToClose = browserSessions
-        let clientToClose = activeClient
+        let clientsToClose = Array(managedClients.values)
         browserSessions = []
         getInfoWindows = []
+        volumeSelectState = nil
+        loginServer = nil
+        managedClients = [:]
         _focusedSession = nil
         _focusedGetInfo = nil
-        activeClient = nil
-        pendingServerSelection = nil
-        volumes = []
+        _focusedWindow = nil
+        fileClipboard = nil
+        activeDrag = nil
 
-        if !sessionsToClose.isEmpty || clientToClose != nil {
-            Task {
-                var closedVolumeIDs: Set<UInt16> = []
-                for session in sessionsToClose {
-                    let shouldCloseVol = closedVolumeIDs.insert(session.volumeID).inserted
-                    await session.close(closeVolume: shouldCloseVol)
-                }
-                if let client = clientToClose {
-                    await client.disconnect()
-                }
+        guard !sessionsToClose.isEmpty || !clientsToClose.isEmpty else { return }
+
+        // Run a brief bounded cleanup so AFP servers receive FPLogout cleanly before exit
+        let group = DispatchGroup()
+        group.enter()
+        Task.detached(priority: .userInitiated) {
+            var closedVolumes: Set<String> = []
+            for session in sessionsToClose {
+                let key = "\(ObjectIdentifier(session.client)):\(session.volumeID)"
+                let shouldCloseVol = closedVolumes.insert(key).inserted
+                await session.close(closeVolume: shouldCloseVol)
             }
+            for client in clientsToClose {
+                await client.disconnect()
+            }
+            group.leave()
         }
-
-        username = ""
-        password = ""
-        volumePassword = ""
-        savePassword = false
-        connectionError = ""
-        discoveryError = ""
-        selectedServerIndex = -1
-        selectedSavedIndex = -1
-        screen = .chooser
+        _ = group.wait(timeout: .now() + 1.5)
     }
 
     // MARK: - Saved Server Helpers
 
-    private func saveServer(selection: ServerSelection, volumeName: String) {
+    private func saveServer(
+        selection: ServerSelection,
+        serverName: String,
+        volumeName: String,
+        volumePassword: String
+    ) {
         let transportType: String
         let host: String
         let port: UInt16
@@ -469,7 +731,7 @@ final class AppState {
 
         let shouldSaveSecrets = savePassword && loginMode != 0
         let saved = SavedServer(
-            name: activeServerName,
+            name: serverName,
             transportType: transportType,
             host: host,
             port: port,
@@ -500,20 +762,18 @@ final class AppState {
 
     /// Restore fields from a saved server and initiate connection
     func connectSavedServer(_ saved: SavedServer) {
-        // Fill in login fields
         loginMode = saved.isGuest ? 0 : 1
         username = saved.username
         if saved.hasSavedPassword && !saved.isGuest {
             password = GUIKeychain.loadLoginPassword(account: saved.key) ?? ""
-            volumePassword = GUIKeychain.loadVolumePassword(account: saved.key) ?? ""
+            pendingVolumePassword = GUIKeychain.loadVolumePassword(account: saved.key) ?? ""
             savePassword = true
         } else {
             password = ""
-            volumePassword = ""
+            pendingVolumePassword = ""
             savePassword = false
         }
 
-        // Build selection with safe bounds validation
         let selection: ServerSelection
         switch saved.transportType {
         case "tcp":
@@ -527,8 +787,7 @@ final class AppState {
                   let net = UInt16(parts[0]),
                   let node = UInt8(parts[1]),
                   let sock = UInt8(parts[2]) else {
-                connectionError = "Invalid saved AppleTalk address: \(saved.host)"
-                showErrorAlert = true
+                showError(title: "Invalid Server Address", message: "Invalid saved AppleTalk address: \(saved.host)")
                 return
             }
             let addr = AppleTalkAddress(network: net, node: node, socket: sock)
@@ -536,8 +795,7 @@ final class AppState {
                 ? saved.interface!
                 : (availableInterfaces.first(where: { $0 != "(none)" }) ?? "")
             guard !iface.isEmpty else {
-                connectionError = "No Ethernet interface available for AppleTalk connection"
-                showErrorAlert = true
+                showError(title: "No Network Interface", message: "No Ethernet interface available for AppleTalk connection")
                 return
             }
             selection = ServerSelection(
@@ -555,7 +813,7 @@ final class AppState {
 
         // If registered user has no stored password, show LoginScreen so user can enter it
         if !saved.isGuest && password.isEmpty {
-            screen = .login(server: selection)
+            loginServer = selection
             return
         }
 

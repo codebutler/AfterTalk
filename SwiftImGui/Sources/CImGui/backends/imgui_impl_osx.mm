@@ -135,6 +135,13 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
  and GLFW:
   https://github.com/glfw/glfw/blob/b55a517ae0c7b5127dffa79a64f5406021bf9076/src/cocoa_window.m#L722-L723
  */
+static void (*g_FileDropCallback)(const char* path, void* userWindow) = nullptr;
+
+extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow))
+{
+    g_FileDropCallback = callback;
+}
+
 @interface KeyEventResponder: NSView<NSTextInputClient>
 @end
 
@@ -143,6 +150,45 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
     float _posX;
     float _posY;
     NSRect _imeRect;
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect
+{
+    self = [super initWithFrame:frameRect];
+    if (self)
+    {
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    }
+    return self;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
+{
+    if (!g_FileDropCallback)
+        return NSDragOperationNone;
+    NSPasteboard* pb = [sender draggingPasteboard];
+    if ([pb canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}])
+        return NSDragOperationCopy;
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
+{
+    if (!g_FileDropCallback)
+        return NO;
+    NSPasteboard* pb = [sender draggingPasteboard];
+    NSArray<NSURL*>* urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (!urls || urls.count == 0)
+        return NO;
+    if (self.window)
+        [self.window makeKeyAndOrderFront:nil];
+    for (NSURL* url in urls)
+    {
+        const char* path = url.path.UTF8String;
+        if (path)
+            g_FileDropCallback(path, (__bridge void*)self.window);
+    }
+    return YES;
 }
 
 - (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
