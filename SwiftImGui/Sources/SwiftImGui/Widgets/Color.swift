@@ -24,12 +24,13 @@ public struct ColorEdit3: UIComponent {
     }
 
     public func render() {
-        var v = color.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.ColorEdit3(label, ptr, flags)
+        let v = color.value
+        var arr: [Float] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.ColorEdit3(label, buf.baseAddress, flags)
         }
         if changed {
-            color.value = v
+            color.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -59,12 +60,13 @@ public struct ColorEdit4: UIComponent {
     }
 
     public func render() {
-        var v = color.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.ColorEdit4(label, ptr, flags)
+        let v = color.value
+        var arr: [Float] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.ColorEdit4(label, buf.baseAddress, flags)
         }
         if changed {
-            color.value = v
+            color.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }
@@ -94,12 +96,13 @@ public struct ColorPicker3: UIComponent {
     }
 
     public func render() {
-        var v = color.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.ColorPicker3(label, ptr, flags)
+        let v = color.value
+        var arr: [Float] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.ColorPicker3(label, buf.baseAddress, flags)
         }
         if changed {
-            color.value = v
+            color.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -135,21 +138,23 @@ public struct ColorPicker4: UIComponent {
     }
 
     public func render() {
-        var v = color.value
+        let v = color.value
+        var arr: [Float] = [v.0, v.1, v.2, v.3]
         let changed: Bool
-        if var ref = refColor {
-            changed = withUnsafeMutablePointer(to: &v.0) { colPtr in
-                withUnsafeMutablePointer(to: &ref.0) { refPtr in
-                    ImGui.ColorPicker4(label, colPtr, flags, refPtr)
+        if let ref = refColor {
+            let refArr: [Float] = [ref.0, ref.1, ref.2, ref.3]
+            changed = arr.withUnsafeMutableBufferPointer { colBuf in
+                refArr.withUnsafeBufferPointer { refBuf in
+                    ImGui.ColorPicker4(label, colBuf.baseAddress, flags, refBuf.baseAddress)
                 }
             }
         } else {
-            changed = withUnsafeMutablePointer(to: &v.0) { colPtr in
-                ImGui.ColorPicker4(label, colPtr, flags, nil)
+            changed = arr.withUnsafeMutableBufferPointer { colBuf in
+                ImGui.ColorPicker4(label, colBuf.baseAddress, flags, nil)
             }
         }
         if changed {
-            color.value = v
+            color.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }

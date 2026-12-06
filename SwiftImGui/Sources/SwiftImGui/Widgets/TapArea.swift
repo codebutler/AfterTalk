@@ -88,8 +88,11 @@ public struct TapArea: UIComponent {
         // Save cursor so we can render content at the same position.
         let cursorPos = ImGui.GetCursorPos()
 
+        // ImGui asserts InvisibleButton size must be non-zero.
+        let safeSize = ImVec2(max(size.x, 1), max(size.y, 1))
+
         // InvisibleButton handles hit testing, occlusion, and focus.
-        let clicked = ImGui.InvisibleButton(id, size, 0)
+        let clicked = ImGui.InvisibleButton(id, safeSize, 0)
 
         let hovered = ImGui.IsItemHovered(0)
         let rightClicked = hovered
@@ -116,10 +119,12 @@ public struct TapArea: UIComponent {
 
         // Rewind cursor and render content on top of the invisible button.
         if let content {
+            let afterPos = ImGui.GetCursorPos()
             ImGui.SetCursorPos(cursorPos)
+            ImGui.BeginGroup()
             content()
-            // Advance cursor past the region so subsequent items don't overlap.
-            ImGui.SetCursorPos(ImVec2(cursorPos.x, cursorPos.y + size.y))
+            ImGui.EndGroup()
+            ImGui.SetCursorPos(afterPos)
         }
     }
 }

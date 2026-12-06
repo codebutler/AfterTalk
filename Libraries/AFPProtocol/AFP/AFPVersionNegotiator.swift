@@ -9,21 +9,14 @@ import Foundation
 /// AFP version negotiation utilities
 public enum AFPVersionNegotiator {
 
-    /// Select the best AFP version supported by both client and server
+    /// Select the best AFP version supported by both client and server.
+    /// AfterTalk implements the AFP 2.x wire protocol (MacRoman paths, 32-bit fork I/O, FPEnumerate),
+    /// so we only negotiate AFP 2.0–2.2 even if the server also advertises AFP 3.x.
     /// - Parameter serverVersions: List of version strings advertised by server
     /// - Returns: Best matching version, or nil if no compatible version found
     public static func selectVersion(serverVersions: [String]) -> AFPVersion? {
-        // Prefer newer versions, but prioritize what both client and server support
-        // Classic Mac servers use "AFPVersion X.X" format
-        // Modern servers use "AFPX.X" format
-
-        // Check each version we support, from newest to oldest
+        // Classic Mac servers use "AFPVersion X.X" format; TCP/IP servers may use "AFPX.X"
         let clientVersions: [(AFPVersion, [String])] = [
-            (.afp34, ["AFP3.4"]),
-            (.afp33, ["AFP3.3"]),
-            (.afp32, ["AFP3.2"]),
-            (.afp31, ["AFP3.1"]),
-            (.afp30, ["AFP3.0"]),
             (.afp22, ["AFP2.2", "AFPVersion 2.2"]),
             (.afp21, ["AFP2.1", "AFPVersion 2.1"]),
             (.afp20, ["AFP2.0", "AFPVersion 2.0"])
@@ -101,24 +94,17 @@ public enum AFPVersionNegotiator {
         case tcp        // DSI over TCP/IP
     }
 
-    /// Get preferred authentication methods for a transport type
+    /// Get preferred authentication methods for a transport type.
+    /// Always prefers challenge-response UAMs (2-Way Randnum -> Randnum) over cleartext across all transports.
     /// - Parameter transport: The transport being used
     /// - Returns: Ordered list of preferred UAM names
     public static func preferredUAMs(for transport: TransportType) -> [String] {
         switch transport {
-        case .appleTalk:
-            // Over AppleTalk, prefer encrypted auth since traffic is visible
+        case .appleTalk, .tcp:
             return [
                 "2-Way Randnum exchange",
                 "Randnum Exchange",
                 "Cleartxt Passwrd"
-            ]
-        case .tcp:
-            // Over TCP (typically local or VPN), cleartext is fine and simpler
-            return [
-                "Cleartxt Passwrd",
-                "2-Way Randnum exchange",
-                "Randnum Exchange"
             ]
         }
     }

@@ -180,16 +180,15 @@ struct PlatinumEmptyRow: View {
 
 struct PlatinumDivider: View {
     @Binding var position: CGFloat
-    @State private var isDragging = false
+    @State private var dragStartPosition: CGFloat? = nil
+    @State private var isHovering = false
 
     var body: some View {
         ZStack {
-            // Background
             Rectangle()
                 .fill(PlatinumColors.windowBackground)
                 .frame(width: 6)
 
-            // 3D groove effect
             HStack(spacing: 0) {
                 Rectangle()
                     .fill(PlatinumColors.shadow)
@@ -202,17 +201,31 @@ struct PlatinumDivider: View {
         .frame(width: 6)
         .contentShape(Rectangle())
         .onHover { hovering in
-            if hovering {
+            if hovering && !isHovering {
+                isHovering = true
                 NSCursor.resizeLeftRight.push()
-            } else {
+            } else if !hovering && isHovering {
+                isHovering = false
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHovering {
+                isHovering = false
                 NSCursor.pop()
             }
         }
         .gesture(
             DragGesture()
                 .onChanged { value in
-                    let newWidth = position + value.translation.width
-                    position = max(150, min(400, newWidth))
+                    if dragStartPosition == nil {
+                        dragStartPosition = position
+                    }
+                    let base = dragStartPosition ?? position
+                    position = max(150, min(400, base + value.translation.width))
+                }
+                .onEnded { _ in
+                    dragStartPosition = nil
                 }
         )
     }
@@ -664,11 +677,11 @@ struct DiscoveredServerRow: View {
     }
 
     private func connectViaAppleTalk() {
-        // For AppleTalk, we'd need to implement EtherTalk mounting
-        // For now, show error or create a server entry with AppleTalk address
+        let iface = appState.discoveryService.selectedInterface ?? "en0"
         let savedServer = SavedServer(
             host: server.addressString,
-            port: 548,
+            port: 0,
+            appleTalkInterface: iface,
             displayName: "\(server.displayName) (AppleTalk)"
         )
         appState.serverToConnect = savedServer

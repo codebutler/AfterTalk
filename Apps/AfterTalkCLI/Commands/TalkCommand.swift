@@ -31,7 +31,7 @@ struct TalkCommand: AsyncParsableCommand {
         if let explicit = interface {
             return explicit
         }
-        return PlatformFactory.defaultEthernetInterface() ?? "en0"
+        return NetworkInterfaces.defaultEthernetInterface()
     }
 
     /// Create NetworkTransport from options
@@ -73,10 +73,12 @@ struct TalkCommand: AsyncParsableCommand {
 
             let transport = parent.resolveTransport()
 
+            let factory = try parent.root.globalOptions.makeServiceFactory()
+
             if watch {
-                try await runWatch(transport: transport)
+                try await runWatch(transport: transport, factory: factory)
             } else {
-                let servers = try await parent.root.globalOptions.serviceFactory.discoverServers(
+                let servers = try await factory.discoverServers(
                     transport: transport,
                     objectName: name == "=" ? nil : name,
                     zone: zone == "*" ? nil : zone,
@@ -87,14 +89,14 @@ struct TalkCommand: AsyncParsableCommand {
                     print("No AppleTalk servers found.")
                 } else {
                     for server in servers {
-                        print(server.displayName)
+                        print(server.displayName.sanitizedForDisplay())
                     }
                 }
             }
         }
 
-        private func runWatch(transport: NetworkTransport) async throws {
-            let stream = parent.root.globalOptions.serviceFactory.watchServers(transport: transport)
+        private func runWatch(transport: NetworkTransport, factory: ServiceFactory) async throws {
+            let stream = factory.watchServers(transport: transport)
 
             print("Watching for AppleTalk servers... (Ctrl+C to stop)\n")
 
@@ -105,7 +107,7 @@ struct TalkCommand: AsyncParsableCommand {
 
                 let sorted = servers.sorted { $0.displayName < $1.displayName }
                 for server in sorted {
-                    print(server.displayName)
+                    print(server.displayName.sanitizedForDisplay())
                 }
                 // Flush output buffer to ensure display updates immediately
                 try? FileHandle.standardOutput.synchronize()
@@ -136,7 +138,16 @@ struct TalkCommand: AsyncParsableCommand {
 
             let io = LocalAppleTalkService()
             try await io.open(interface: iface, promiscuous: true)
-            defer { Task { await io.close() } }
+            do {
+                try await runResolve(io: io, iface: iface)
+                await io.close()
+            } catch {
+                await io.close()
+                throw error
+            }
+        }
+
+        private func runResolve(io: LocalAppleTalkService, iface: String) async throws {
 
             // Determine if this is an NBP name or AppleTalk address
             let parsedAddress: AppleTalkAddress

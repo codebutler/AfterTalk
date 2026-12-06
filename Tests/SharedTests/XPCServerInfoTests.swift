@@ -287,7 +287,7 @@ import Foundation
             socket: 254
         )
 
-        #expect(info is NSObject)
+        #expect(info.isKind(of: NSObject.self))
     }
 
     // MARK: - Edge Cases

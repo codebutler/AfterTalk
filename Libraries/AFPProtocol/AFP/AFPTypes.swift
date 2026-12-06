@@ -101,14 +101,7 @@ public struct AFPServerInfo: Sendable {
 
     /// Find the best AFP version that both client and server support
     var bestSupportedVersion: AFPVersion {
-        // We prefer the newest version available
-        let clientVersions: [AFPVersion] = [.afp34, .afp33, .afp32, .afp31, .afp30, .afp22, .afp21, .afp20]
-        for version in clientVersions {
-            if afpVersions.contains(version.rawValue) {
-                return version
-            }
-        }
-        return .afp20  // Fallback for very old servers
+        return AFPVersionNegotiator.selectVersion(serverVersions: afpVersions) ?? .afp20
     }
 
     public init(data: Data) throws {
@@ -251,35 +244,59 @@ public struct AFPServerInfo: Sendable {
         }
         let addressData = try Data(parsing: &input, byteCount: Int(length) - 2)
 
+        // Per Apple Filing Protocol Specification (FPGetSrvrInfo Network Addresses):
+        // Tag 0x01: 4-byte IPv4 address (no port)
+        // Tag 0x02: 4-byte IPv4 address + 2-byte port
+        // Tag 0x03: 4-byte DDP address (net 2B + node 1B + socket 1B)
+        // Tag 0x04: DNS name
+        // Tag 0x05: SSH tunnel
+        // Tag 0x06: 16-byte IPv6 address (no port)
+        // Tag 0x07: 16-byte IPv6 address + 2-byte port
         switch tag {
-        case 0x01:  // IPv4 with port
+        case 0x01:  // IPv4 without port
             guard addressData.count >= 4 else {
                 throw AFPError.protocolError("Invalid IPv4 address: need at least 4 bytes, got \(addressData.count)")
             }
-            let ip = "\(addressData[0]).\(addressData[1]).\(addressData[2]).\(addressData[3])"
-            // Port is optional - only read if we have enough bytes
-            let port: UInt16? = addressData.count >= 6 ? addressData.readUInt16(at: 4) : nil
-            return .ip(ip, port)
-
-        case 0x02:  // IPv4 without port
-            guard addressData.count >= 4 else {
-                throw AFPError.protocolError("Invalid IPv4 address: need at least 4 bytes, got \(addressData.count)")
-            }
-            let ip = "\(addressData[0]).\(addressData[1]).\(addressData[2]).\(addressData[3])"
+            let b = addressData.startIndex
+            let ip = "\(addressData[b]).\(addressData[b + 1]).\(addressData[b + 2]).\(addressData[b + 3])"
             return .ip(ip, nil)
 
-        case 0x03:  // DNS name
+        case 0x02:  // IPv4 with port
+            guard addressData.count >= 6 else {
+                throw AFPError.protocolError("Invalid IPv4+port address: need 6 bytes, got \(addressData.count)")
+            }
+            let b = addressData.startIndex
+            let ip = "\(addressData[b]).\(addressData[b + 1]).\(addressData[b + 2]).\(addressData[b + 3])"
+            let port = addressData.readUInt16(at: 4)
+            return .ip(ip, port)
+
+        case 0x04:  // DNS name
             return .dns(String(data: addressData, encoding: .utf8) ?? "")
 
-        case 0x04:  // IPv6 with port
-            return .ipv6("", nil)  // Simplified
+        case 0x06:  // IPv6 without port (16 bytes)
+            guard addressData.count >= 16 else {
+                throw AFPError.protocolError("Invalid IPv6 address: need 16 bytes, got \(addressData.count)")
+            }
+            return .ipv6(formatIPv6(addressData), nil)
 
-        case 0x05:  // IPv6 without port
-            return .ipv6("", nil)  // Simplified
+        case 0x07:  // IPv6 with port (16 bytes + 2-byte port)
+            guard addressData.count >= 18 else {
+                throw AFPError.protocolError("Invalid IPv6+port address: need 18 bytes, got \(addressData.count)")
+            }
+            let port = addressData.readUInt16(at: 16)
+            return .ipv6(formatIPv6(addressData), port)
 
         default:
             return .unknown(tag, addressData)
         }
+    }
+
+    private static func formatIPv6(_ data: Data) -> String {
+        let groups = (0..<8).map { i -> String in
+            let word = data.readUInt16(at: i * 2)
+            return String(format: "%x", word)
+        }
+        return groups.joined(separator: ":")
     }
 }
 
@@ -423,7 +440,8 @@ public struct AFPFileInfo: Sendable {
         public static let renameInhibit = FileAttributes(rawValue: 0x0080)
         public static let deleteInhibit = FileAttributes(rawValue: 0x0100)
         public static let copyProtect = FileAttributes(rawValue: 0x0400)
-        public static let setCreator = FileAttributes(rawValue: 0x0800)
+        /// Bit 15: Set/Clear flag for FPSetFileParms / FPSetDirParms (1 = set bits, 0 = clear bits)
+        public static let setClear = FileAttributes(rawValue: 0x8000)
     }
 
     public struct UnixPermissions: Sendable {

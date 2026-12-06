@@ -66,8 +66,11 @@ void platinum_draw_disclosure_triangle(ImDrawList* dl, int left, int top, int ri
 void platinum_draw_slider(ImDrawList* dl, int left, int top, int right, int bottom,
                            float value, bool active, bool pressed, bool horizontal, int num_ticks);
 
-// CDEF 8 — Tab Pane (placeholder — P3)
+// CDEF 8 — Tab Pane & Tabs
 void platinum_draw_tab_pane(ImDrawList* dl, int left, int top, int right, int bottom, bool active);
+void platinum_draw_tabs(ImDrawList* dl, int left, int top, int right, int bottom,
+                        int num_tabs, int selected, bool active,
+                        bool is_small, const int* tab_widths);
 
 #ifdef __cplusplus
 }

@@ -75,12 +75,13 @@ public struct SliderFloat2: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.SliderFloat2(label, ptr, min, max, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.SliderFloat2(label, buf.baseAddress, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1])
             onChange?()
         }
     }
@@ -120,12 +121,13 @@ public struct SliderFloat3: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.SliderFloat3(label, ptr, min, max, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.SliderFloat3(label, buf.baseAddress, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -165,12 +167,13 @@ public struct SliderFloat4: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.SliderFloat4(label, ptr, min, max, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.SliderFloat4(label, buf.baseAddress, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }
@@ -292,12 +295,13 @@ public struct SliderInt2: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.SliderInt2(label, ptr, min, max, format, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.SliderInt2(label, buf.baseAddress, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1])
             onChange?()
         }
     }
@@ -337,12 +341,13 @@ public struct SliderInt3: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.SliderInt3(label, ptr, min, max, format, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.SliderInt3(label, buf.baseAddress, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -382,12 +387,13 @@ public struct SliderInt4: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.SliderInt4(label, ptr, min, max, format, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.SliderInt4(label, buf.baseAddress, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }

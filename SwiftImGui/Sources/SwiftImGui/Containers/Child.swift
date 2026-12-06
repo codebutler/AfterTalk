@@ -36,6 +36,8 @@ public struct Child: UIComponent {
         let visible = ImGui.BeginChild(id, size, childFlags, windowFlags)
 
         if visible {
+            LayoutStack.pushVerticalScope()
+            defer { LayoutStack.pop() }
             content()
         }
 

@@ -1,0 +1,247 @@
+// AFPClientAndFramingTests.swift
+// AfterTalk Tests
+//
+// Tests for AFPClient (using mock AFPTransport), DSIFramer safety, and ATPResponseAssembler bounds
+
+import Testing
+import Foundation
+@testable import AFPProtocol
+
+/// Scriptable mock transport for testing AFPClient protocol behavior without a live network
+actor MockAFPTransport: AFPTransport {
+    private(set) var connectCount = 0
+    private(set) var disconnectCount = 0
+    private(set) var openSessionCount = 0
+    private(set) var sentCommands: [Data] = []
+    private(set) var sentWrites: [(command: Data, data: Data)] = []
+
+    var statusResponse: Data
+    var commandHandler: (@Sendable (Data) throws -> Data)?
+    var writeHandler: (@Sendable (Data, Data) throws -> Data)?
+
+    init(statusResponse: Data = MockAFPTransport.defaultServerInfoPayload()) {
+        self.statusResponse = statusResponse
+    }
+
+    func connect() async throws {
+        connectCount += 1
+    }
+
+    func disconnect() async {
+        disconnectCount += 1
+    }
+
+    func getServerStatus() async throws -> Data {
+        statusResponse
+    }
+
+    func openSession() async throws {
+        openSessionCount += 1
+    }
+
+    func sendAFPCommand(_ commandData: Data) async throws -> Data {
+        sentCommands.append(commandData)
+        if let handler = commandHandler {
+            return try handler(commandData)
+        }
+        return Data()
+    }
+
+    func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
+        sentWrites.append((commandData, writeData))
+        if let handler = writeHandler {
+            return try handler(commandData, writeData)
+        }
+        return Data([0x00, 0x00, 0x00, UInt8(truncatingIfNeeded: writeData.count)])
+    }
+
+    func setCommandHandler(_ handler: @escaping @Sendable (Data) throws -> Data) {
+        self.commandHandler = handler
+    }
+
+    /// Build a minimal valid FPGetSrvrInfo response advertising AFP2.2 and both Cleartxt + 2-Way Randnum
+    static func defaultServerInfoPayload(
+        versions: [String] = ["AFP2.2"],
+        uams: [String] = ["Cleartxt Passwrd", "2-Way Randnum exchange"]
+    ) -> Data {
+        let serverName = "TestMac"
+        var body = Data()
+        let headerSize = 10 + 1 + serverName.utf8.count
+        let machineOffset = headerSize
+
+        var machineBuf = Data()
+        machineBuf.append(UInt8("Mac".utf8.count))
+        machineBuf.append(contentsOf: "Mac".utf8)
+
+        let versionsOffset = machineOffset + machineBuf.count
+        var versionsBuf = Data()
+        versionsBuf.append(UInt8(versions.count))
+        for v in versions {
+            versionsBuf.append(UInt8(v.utf8.count))
+            versionsBuf.append(contentsOf: v.utf8)
+        }
+
+        let uamsOffset = versionsOffset + versionsBuf.count
+        var uamsBuf = Data()
+        uamsBuf.append(UInt8(uams.count))
+        for u in uams {
+            uamsBuf.append(UInt8(u.utf8.count))
+            uamsBuf.append(contentsOf: u.utf8)
+        }
+
+        func appendUInt16(_ val: UInt16) {
+            body.append(UInt8((val >> 8) & 0xFF))
+            body.append(UInt8(val & 0xFF))
+        }
+
+        appendUInt16(UInt16(machineOffset))
+        appendUInt16(UInt16(versionsOffset))
+        appendUInt16(UInt16(uamsOffset))
+        appendUInt16(0)       // no icon
+        appendUInt16(0x0001)  // flags
+        body.append(UInt8(serverName.utf8.count))
+        body.append(contentsOf: serverName.utf8)
+        body.append(machineBuf)
+        body.append(versionsBuf)
+        body.append(uamsBuf)
+        return body
+    }
+}
+
+@Suite("AFPClient & Framing Regression Tests")
+struct AFPClientAndFramingTests {
+
+    @Test("DSIFramer rejects invalid flags byte")
+    func dsiFramerRejectsInvalidFlags() {
+        var framer = DSIFramer()
+        let packet = Data([
+            0x02,       // Invalid flags (must be 0x00 or 0x01)
+            0x02,       // DSICommand
+            0x00, 0x01, // Request ID
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        ])
+
+        #expect(throws: DSIFramer.FramingError.invalidHeader) {
+            _ = try framer.feed(packet)
+        }
+    }
+
+    @Test("DSIFramer rejects payload exceeding maximum size")
+    func dsiFramerRejectsOversizedPayload() {
+        var framer = DSIFramer()
+        let packet = Data([
+            0x01,       // Reply
+            0x02,       // DSICommand
+            0x00, 0x01, // Request ID
+            0x00, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00, // 32 MiB > 16 MiB cap
+            0x00, 0x00, 0x00, 0x00
+        ])
+
+        #expect(throws: DSIFramer.FramingError.payloadTooLarge(0x0200_0000)) {
+            _ = try framer.feed(packet)
+        }
+    }
+
+    @Test("ATPResponseAssembler drops sequence numbers >= 8")
+    func atpAssemblerDropsOutOfRangeSeq() {
+        var assembler = ATPResponseAssembler()
+        let assembled = assembler.addPacket(sequence: 8, data: Data([1, 2, 3]), isEOM: true)
+        #expect(assembled == nil)
+        #expect(!assembler.isComplete)
+    }
+
+    @Test("AFPClient moveAndRename encodes FPMoveAndRename (0x17) command")
+    func clientMoveAndRenameEncodesCommand() async throws {
+        let transport = MockAFPTransport()
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+
+        try await client.moveAndRename(
+            volumeID: 1,
+            sourceDirectoryID: 2,
+            destDirectoryID: 10,
+            sourcePath: "Old.txt",
+            destPath: "",
+            newName: "New.txt"
+        )
+
+        let commands = await transport.sentCommands
+        #expect(commands.count == 1)
+        #expect(commands[0].first == AFPCommand.moveAndRename.rawValue)
+    }
+
+    @Test("AFPClient setForkParams automatically uses resourceForkLen bitmap for resource forks")
+    func clientSetForkParamsAutoDetectsResourceFork() async throws {
+        let transport = MockAFPTransport()
+        await transport.setCommandHandler { cmd in
+            guard let opcode = cmd.first else { return Data() }
+            if opcode == AFPCommand.openFork.rawValue {
+                // bitmap(2) = 0x0400, forkRefNum(2) = 42, rsrcForkLen(4) = 128
+                return Data([0x04, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x80])
+            }
+            return Data()
+        }
+
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+
+        let forkRefNum = try await client.openFork(
+            volumeID: 1,
+            directoryID: 2,
+            path: "IconFile",
+            resourceFork: true,
+            accessMode: .readWrite
+        )
+        #expect(forkRefNum == 42)
+
+        try await client.setForkParams(forkRefNum, length: 0)
+
+        let commands = await transport.sentCommands
+        #expect(commands.count == 2)
+        let setForkCmd = commands[1]
+        // FPSetForkParms layout: cmd(1), pad(1), forkRefNum(2), bitmap(2), forkLen(4)
+        #expect(setForkCmd[0] == AFPCommand.setForkParams.rawValue)
+        let bitmap = UInt16(setForkCmd[4]) << 8 | UInt16(setForkCmd[5])
+        #expect(bitmap == 0x0400) // Resource fork length bit (not 0x0200 data fork bit)
+    }
+
+    @Test("AFPClient enumerate rejects malformed entryLength < 2 with protocolError")
+    func clientEnumerateHandlesMalformedEntryLength() async throws {
+        let transport = MockAFPTransport()
+        await transport.setCommandHandler { _ in
+            // fileBitmap(2)=0, dirBitmap(2)=0, reqCount(2)=1, entryLen(1)=0 (malformed!)
+            return Data([0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00])
+        }
+
+        let client = AFPClient(transport: transport)
+        try await client.connect()
+
+        await #expect(throws: AFPError.self) {
+            _ = try await client.enumerate(volumeID: 1, directoryID: 2)
+        }
+    }
+
+    @Test("AFPBinaryDecoder parseOpenVolume respects bit order (name bit 8 before blockSize bit 11)")
+    func parseOpenVolumeStrictBitOrder() throws {
+        // Bitmap: volID (0x0020) | name (0x0100) | blockSize (0x0800) = 0x0920
+        let bitmap: VolumeBitmap = [.volumeID, .name, .blockSize]
+        var data = Data()
+        data.append(contentsOf: [0x09, 0x20])  // Bitmap
+        data.append(contentsOf: [0x00, 0x03])  // Volume ID = 3
+        // Offset to volume name from start of reply parameters (after 2-byte bitmap):
+        // volID(2) + nameOffset(2) + blockSize(4) = 8 bytes
+        data.append(contentsOf: [0x00, 0x08])  // Name offset
+        data.append(contentsOf: [0x00, 0x00, 0x10, 0x00])  // Block size = 4096
+        // Pascal string "Disk" at offset 8
+        data.append(0x04)
+        data.append(contentsOf: "Disk".utf8)
+
+        let vol = try AFPBinaryDecoder.parseOpenVolume(data, bitmap: bitmap)
+        #expect(vol.volumeID == 3)
+        #expect(vol.name == "Disk")
+        #expect(vol.blockSize == 4096)
+    }
+}

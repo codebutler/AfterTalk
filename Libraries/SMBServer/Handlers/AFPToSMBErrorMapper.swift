@@ -13,27 +13,61 @@ public enum AFPToSMBErrorMapper {
     public static func map(_ error: AFPError) -> NTStatus {
         switch error {
         case .afpError(let code, _):
-            switch code {
-            case AFPResultCode.accessDenied.rawValue:
-                return .accessDenied
-            case AFPResultCode.objectNotFound.rawValue,
-                 AFPResultCode.paramErr.rawValue:
-                return .objectNameNotFound
-            case AFPResultCode.objectExists.rawValue:
-                return .objectNameCollision
-            case AFPResultCode.volLocked.rawValue:
-                return .accessDenied
-            case AFPResultCode.dirNotEmpty.rawValue:
-                return .directoryNotEmpty
-            default:
-                return .accessDenied
+            guard let resultCode = AFPResultCode(rawValue: code) else {
+                return .unsuccessful
             }
-        case .notConnected:
-            return .accessDenied
+            switch resultCode {
+            case .noError:
+                return .success
+            case .accessDenied, .userNotAuth, .authContinue:
+                return .accessDenied
+            case .objectNotFound, .itemNotFound, .idNotFound:
+                return .objectNameNotFound
+            case .dirNotFound:
+                return .objectPathNotFound
+            case .objectExists, .idExists:
+                return .objectNameCollision
+            case .dirNotEmpty:
+                return .directoryNotEmpty
+            case .diskFull:
+                return .diskFull
+            case .eofErr:
+                return .endOfFile
+            case .fileBusy, .denyConflict:
+                return .sharingViolation
+            case .lockErr, .rangeOverlap:
+                return .fileLockConflict
+            case .noMoreLocks:
+                return .lockNotGranted
+            case .rangeNotLocked:
+                return .rangeNotLocked
+            case .volLocked, .objectLocked:
+                return .mediaWriteProtected
+            case .objectTypeErr:
+                return .objectTypeMismatch
+            case .paramErr, .bitmapErr, .badIDErr:
+                return .invalidParameter
+            case .callNotSupported, .badUAM, .badVersNum:
+                return .notSupported
+            case .cantMove, .cantRename, .diffVolErr, .sameObjectErr:
+                return .cannotDelete
+            case .tooManyFilesOpen:
+                return .quotaExceeded
+            case .sessClsd, .serverGoingDown, .noServer:
+                return .connectionDisconnected
+            default:
+                return .unsuccessful
+            }
+        case .notConnected, .connectionFailed:
+            return .connectionDisconnected
         case .readOnlyMode:
-            return .accessDenied
-        default:
-            return .accessDenied
+            return .mediaWriteProtected
+        case .authenticationFailed:
+            return .logonFailure
+        case .unsupportedVersion, .unsupportedUAM:
+            return .notSupported
+        case .protocolError:
+            return .invalidNetworkResponse
         }
     }
 }

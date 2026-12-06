@@ -7,7 +7,8 @@ import Foundation
 
 #if os(macOS)
 /// NSSecureCoding wrapper for NetworkTransport to pass over XPC
-@objc public class XPCNetworkTransport: NSObject, NSSecureCoding {
+@objc(XPCNetworkTransport)
+public final class XPCNetworkTransport: NSObject, NSSecureCoding, @unchecked Sendable {
     /// The underlying transport enum
     public let transport: NetworkTransport
 
@@ -43,20 +44,23 @@ import Foundation
     }
 
     public required init?(coder: NSCoder) {
+        guard coder.containsValue(forKey: "case") else { return nil }
         let caseValue = coder.decodeInteger(forKey: "case")
         guard let caseID = CaseID(rawValue: caseValue) else { return nil }
 
         switch caseID {
         case .tcp:
-            guard let host = coder.decodeObject(of: NSString.self, forKey: "host") as String? else { return nil }
-            let port = UInt16(coder.decodeInteger(forKey: "port"))
+            guard let host = coder.decodeObject(of: NSString.self, forKey: "host") as String?,
+                  coder.containsValue(forKey: "port"),
+                  let port = UInt16(exactly: coder.decodeInteger(forKey: "port")) else { return nil }
             self.transport = .tcp(host: host, port: port)
         case .etherTalk:
             guard let interface = coder.decodeObject(of: NSString.self, forKey: "interface") as String? else { return nil }
             self.transport = .etherTalk(interface: interface)
         case .udp:
-            guard let bindAddress = coder.decodeObject(of: NSString.self, forKey: "bindAddress") as String? else { return nil }
-            let port = UInt16(coder.decodeInteger(forKey: "port"))
+            guard let bindAddress = coder.decodeObject(of: NSString.self, forKey: "bindAddress") as String?,
+                  coder.containsValue(forKey: "port"),
+                  let port = UInt16(exactly: coder.decodeInteger(forKey: "port")) else { return nil }
             self.transport = .udp(bindAddress: bindAddress, port: port)
         }
         super.init()

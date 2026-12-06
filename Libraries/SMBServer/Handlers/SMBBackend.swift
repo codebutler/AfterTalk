@@ -317,6 +317,35 @@ public protocol SMBBackend: Sendable {
         path: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [(name: String, size: UInt64)]
+
+    /// Whether this backend is read-only (defaults to false)
+    var isReadOnly: Bool { get async }
+
+    /// Truncate or extend an alternate data stream
+    func truncateStream(
+        path: SMBPath,
+        streamName: String,
+        newSize: UInt64,
+        tree: SMBTreeConnection
+    ) async throws
+
+    /// Release all open backend resources (called on server shutdown)
+    func closeAllResources() async
+}
+
+public extension SMBBackend {
+    var isReadOnly: Bool { false }
+
+    func truncateStream(
+        path: SMBPath,
+        streamName: String,
+        newSize: UInt64,
+        tree: SMBTreeConnection
+    ) async throws {
+        throw NTStatus.notSupported
+    }
+
+    func closeAllResources() async {}
 }
 
 /// Backward-compatible alias for ClassicMacMetadata
@@ -408,6 +437,9 @@ public actor MemoryBackend: SMBBackend {
         }
     }
 
+    /// Maximum in-memory file size (64 MiB) to guard against OOM in tests/test-mode
+    private static let maxInMemoryFileSize: Int = 64 * 1024 * 1024
+
     public func read(
         path smbPath: SMBPath,
         offset: UInt64,
@@ -416,18 +448,20 @@ public actor MemoryBackend: SMBBackend {
     ) async throws -> Data {
         let normalizedPath = smbPath.cacheKey
 
-        guard let file = files[normalizedPath], !file.isDirectory else {
+        guard let file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
         }
-
-        let startIndex = min(Int(offset), file.data.count)
-        let endIndex = min(startIndex + Int(length), file.data.count)
-
-        if startIndex >= file.data.count {
-            return Data()
+        guard !file.isDirectory else {
+            throw NTStatus.fileIsADirectory
         }
 
-        return file.data.subdata(in: startIndex..<endIndex)
+        guard offset < UInt64(file.data.count) else {
+            return Data()
+        }
+        let startIndex = Int(offset)
+        let maxReadable = file.data.count - startIndex
+        let readLen = min(Int(clamping: length), maxReadable)
+        return file.data.subdata(in: startIndex..<(startIndex + readLen))
     }
 
     public func write(
@@ -438,19 +472,25 @@ public actor MemoryBackend: SMBBackend {
     ) async throws -> UInt32 {
         let normalizedPath = smbPath.cacheKey
 
-        guard var file = files[normalizedPath], !file.isDirectory else {
+        guard var file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
         }
-
-        let startIndex = Int(offset)
-
-        // Extend file if necessary
-        if startIndex + data.count > file.data.count {
-            file.data.append(Data(count: startIndex + data.count - file.data.count))
+        guard !file.isDirectory else {
+            throw NTStatus.fileIsADirectory
         }
 
-        // Write data
-        file.data.replaceSubrange(startIndex..<(startIndex + data.count), with: data)
+        guard let startIndex = Int(exactly: offset),
+              startIndex >= 0,
+              data.count <= Self.maxInMemoryFileSize - startIndex else {
+            throw NTStatus.diskFull
+        }
+
+        let endIndex = startIndex + data.count
+        if endIndex > file.data.count {
+            file.data.append(Data(count: endIndex - file.data.count))
+        }
+
+        file.data.replaceSubrange(startIndex..<endIndex, with: data)
         file.modifiedAt = Date()
         files[normalizedPath] = file
 
@@ -504,8 +544,8 @@ public actor MemoryBackend: SMBBackend {
             let relativePath = String(filePath.dropFirst(prefix.count))
             guard !relativePath.contains("/") && !relativePath.isEmpty else { continue }
 
-            // Check pattern match (simplified - just support *)
-            if pattern != "*" && !relativePath.lowercased().contains(pattern.lowercased().replacingOccurrences(of: "*", with: "")) {
+            // Match SMB wildcard pattern
+            if pattern != "*" && !SMBPatternMatcher.matches(relativePath, pattern: pattern) {
                 continue
             }
 
@@ -519,7 +559,7 @@ public actor MemoryBackend: SMBBackend {
         }
 
         // Apply pagination based on startIndex
-        if startIndex >= allEntries.count {
+        guard startIndex >= 0, startIndex < allEntries.count, maxEntries > 0 else {
             return []
         }
 
@@ -597,22 +637,49 @@ public actor MemoryBackend: SMBBackend {
     ) async throws {
         let normalizedPath = smbPath.cacheKey
 
-        guard var file = files[normalizedPath], !file.isDirectory else {
+        guard var file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
+        }
+        guard !file.isDirectory else {
+            throw NTStatus.fileIsADirectory
+        }
+        guard let targetSize = Int(exactly: newSize), targetSize >= 0, targetSize <= Self.maxInMemoryFileSize else {
+            throw NTStatus.diskFull
         }
 
         let currentSize = file.data.count
-        let targetSize = Int(newSize)
-
         if targetSize < currentSize {
-            // Truncate
             file.data = file.data.prefix(targetSize)
         } else if targetSize > currentSize {
-            // Extend with zeros
             file.data.append(Data(count: targetSize - currentSize))
         }
-        // If equal, nothing to do
 
+        file.modifiedAt = Date()
+        files[normalizedPath] = file
+    }
+
+    public func truncateStream(
+        path smbPath: SMBPath,
+        streamName: String,
+        newSize: UInt64,
+        tree: SMBTreeConnection
+    ) async throws {
+        let normalizedPath = smbPath.cacheKey
+
+        guard var file = files[normalizedPath] else {
+            throw NTStatus.objectNameNotFound
+        }
+        guard let targetSize = Int(exactly: newSize), targetSize >= 0, targetSize <= Self.maxInMemoryFileSize else {
+            throw NTStatus.diskFull
+        }
+
+        var streamData = file.streams[streamName] ?? Data()
+        if targetSize < streamData.count {
+            streamData = streamData.prefix(targetSize)
+        } else if targetSize > streamData.count {
+            streamData.append(Data(count: targetSize - streamData.count))
+        }
+        file.streams[streamName] = streamData
         file.modifiedAt = Date()
         files[normalizedPath] = file
     }
@@ -697,14 +764,12 @@ public actor MemoryBackend: SMBBackend {
             throw NTStatus.objectNameNotFound
         }
 
-        let startIndex = min(Int(offset), streamData.count)
-        let endIndex = min(startIndex + Int(length), streamData.count)
-
-        if startIndex >= streamData.count {
+        guard offset < UInt64(streamData.count) else {
             return Data()
         }
-
-        return streamData.subdata(in: startIndex..<endIndex)
+        let startIndex = Int(offset)
+        let readLen = min(Int(clamping: length), streamData.count - startIndex)
+        return streamData.subdata(in: startIndex..<(startIndex + readLen))
     }
 
     public func writeStream(
@@ -719,17 +784,20 @@ public actor MemoryBackend: SMBBackend {
         guard var file = files[normalizedPath] else {
             throw NTStatus.objectNameNotFound
         }
-
-        var streamData = file.streams[streamName] ?? Data()
-        let startIndex = Int(offset)
-
-        // Extend stream if necessary
-        if startIndex + data.count > streamData.count {
-            streamData.append(Data(count: startIndex + data.count - streamData.count))
+        guard let startIndex = Int(exactly: offset),
+              startIndex >= 0,
+              data.count <= Self.maxInMemoryFileSize - startIndex else {
+            throw NTStatus.diskFull
         }
 
-        // Write data
-        streamData.replaceSubrange(startIndex..<(startIndex + data.count), with: data)
+        var streamData = file.streams[streamName] ?? Data()
+        let endIndex = startIndex + data.count
+
+        if endIndex > streamData.count {
+            streamData.append(Data(count: endIndex - streamData.count))
+        }
+
+        streamData.replaceSubrange(startIndex..<endIndex, with: data)
         file.streams[streamName] = streamData
         file.modifiedAt = Date()
         files[normalizedPath] = file

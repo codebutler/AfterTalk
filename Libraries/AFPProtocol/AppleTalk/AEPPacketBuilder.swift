@@ -56,14 +56,14 @@ public enum AEPPacketBuilder {
             return .invalid
         }
 
-        // Check function code
-        guard datagram.payload[0] == AEPConstants.echoRequest else {
+        // Check function code (slice-safe via startIndex)
+        guard datagram.payload[datagram.payload.startIndex] == AEPConstants.echoRequest else {
             return .notEchoRequest
         }
 
         // Extract echo data (everything after the function byte)
         let echoData = datagram.payload.count > 1
-            ? datagram.payload.subdata(in: 1..<datagram.payload.count)
+            ? Data(datagram.payload.dropFirst())
             : Data()
 
         return .echoRequest(echoData: echoData)
@@ -75,7 +75,7 @@ public enum AEPPacketBuilder {
     public static func isEchoRequest(_ datagram: AppleTalkDatagram) -> Bool {
         guard datagram.protocolType == AEPConstants.protocolType,
               datagram.payload.count >= AEPConstants.minimumPacketSize,
-              datagram.payload[0] == AEPConstants.echoRequest else {
+              datagram.payload[datagram.payload.startIndex] == AEPConstants.echoRequest else {
             return false
         }
         return true
@@ -108,12 +108,12 @@ public enum AEPPacketBuilder {
     /// - Returns: Complete reply payload, or nil if the request is invalid
     public static func buildReplyFromRequest(_ requestPayload: Data) -> Data? {
         guard requestPayload.count >= AEPConstants.minimumPacketSize,
-              requestPayload[0] == AEPConstants.echoRequest else {
+              requestPayload[requestPayload.startIndex] == AEPConstants.echoRequest else {
             return nil
         }
 
         let echoData = requestPayload.count > 1
-            ? requestPayload.subdata(in: 1..<requestPayload.count)
+            ? Data(requestPayload.dropFirst())
             : Data()
 
         return echoReplyPacket(echoData: echoData)
@@ -149,9 +149,9 @@ public enum AEPPacketBuilder {
             return nil
         }
 
-        let functionCode = payload[0]
+        let functionCode = payload[payload.startIndex]
         let echoData = payload.count > 1
-            ? payload.subdata(in: 1..<payload.count)
+            ? Data(payload.dropFirst())
             : Data()
 
         switch functionCode {

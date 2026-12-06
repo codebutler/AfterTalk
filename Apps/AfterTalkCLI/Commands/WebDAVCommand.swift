@@ -49,6 +49,9 @@ struct WebDAVCommand: AsyncParsableCommand {
         var localNode: UInt8 = 1
 
         // WebDAV server options
+        @Option(name: .long, help: "Host address to bind to (default: 127.0.0.1)")
+        var host: String = "127.0.0.1"
+
         @Option(name: [.customShort("p"), .long], help: "WebDAV server port")
         var port: UInt16 = 8080
 
@@ -70,7 +73,7 @@ struct WebDAVCommand: AsyncParsableCommand {
             let logger = Logger(label: "com.codebutler.aftertalk.webdav.cli")
 
             let transportMode = afpTransport.lowercased()
-            let factory = parent.root.globalOptions.serviceFactory
+            let factory = try parent.root.globalOptions.makeServiceFactory()
 
             // Create AFP client
             let afpClient: AFPClient
@@ -81,7 +84,7 @@ struct WebDAVCommand: AsyncParsableCommand {
                 }
                 let address = try AppleTalkAddressParser.parse(afpHost)
                 let networkTransport = NetworkTransport.etherTalk(interface: interfaceName)
-                let transport = factory.createTransport(
+                let transport = try factory.createTransport(
                     transport: networkTransport,
                     serverAddress: address,
                     localNode: localNode
@@ -89,7 +92,7 @@ struct WebDAVCommand: AsyncParsableCommand {
                 afpClient = AFPClient(transport: transport)
             } else {
                 let networkTransport = NetworkTransport.tcp(host: afpHost, port: afpPort)
-                let transport = factory.createTransport(
+                let transport = try factory.createTransport(
                     transport: networkTransport,
                     serverAddress: nil,
                     localNode: nil
@@ -105,6 +108,7 @@ struct WebDAVCommand: AsyncParsableCommand {
 
             // Create and configure WebDAV server
             var config = WebDAVServerConfig()
+            config.host = host
             config.port = port
 
             let webdavServer = WebDAVServer(config: config)

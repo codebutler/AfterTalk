@@ -1,57 +1,86 @@
 // DSStoreCache.swift
 // AfterTalkFS
 //
-// In-memory cache for .DS_Store files
-// Finder needs to read/write .DS_Store files, but we never create them on the remote AFP server.
-// Instead, we store them entirely in memory, keyed by the parent directory's node ID.
+// Bounded, atomic in-memory cache for .DS_Store files
 
 import Foundation
 
-/// Thread-safe in-memory cache for .DS_Store file data
-/// Each directory gets its own .DS_Store entry, keyed by parent directory node ID
+/// Thread-safe, bounded in-memory cache for .DS_Store file data
 actor DSStoreCache {
-    /// Key: parent directory node ID
-    /// Value: .DS_Store file data
-    private var cache: [UInt32: Data] = [:]
+    static let maxEntries = 512
+    static let maxEntryBytes = 4 * 1024 * 1024  // 4 MiB per .DS_Store
 
-    /// Get cached .DS_Store data for a directory
-    /// - Parameter parentNodeID: The directory's node ID
-    /// - Returns: The cached data, or nil if not present
+    private struct Entry {
+        var data: Data
+        var lastAccessed: Date
+    }
+
+    private var cache: [UInt32: Entry] = [:]
+
     func get(parentNodeID: UInt32) -> Data? {
-        return cache[parentNodeID]
+        guard var entry = cache[parentNodeID] else { return nil }
+        entry.lastAccessed = Date()
+        cache[parentNodeID] = entry
+        return entry.data
     }
 
-    /// Store .DS_Store data for a directory
-    /// - Parameters:
-    ///   - parentNodeID: The directory's node ID
-    ///   - data: The .DS_Store file data
     func set(parentNodeID: UInt32, data: Data) {
-        cache[parentNodeID] = data
+        let clamped = data.count > Self.maxEntryBytes ? Data(data.prefix(Self.maxEntryBytes)) : data
+        evictIfNeeded(excluding: parentNodeID)
+        cache[parentNodeID] = Entry(data: clamped, lastAccessed: Date())
     }
 
-    /// Remove .DS_Store data for a directory
-    /// - Parameter parentNodeID: The directory's node ID
+    /// Atomically write bytes at `offset` into a directory's .DS_Store entry.
+    /// Returns the new total size, or `nil` if the write would exceed `maxEntryBytes`.
+    func write(parentNodeID: UInt32, offset: Int, data: Data) -> Int? {
+        guard offset >= 0 else { return nil }
+        let (endOffset, overflow) = offset.addingReportingOverflow(data.count)
+        guard !overflow, endOffset <= Self.maxEntryBytes else { return nil }
+
+        var existing = cache[parentNodeID]?.data ?? Data()
+        if endOffset > existing.count {
+            existing.append(Data(count: endOffset - existing.count))
+        }
+        existing.replaceSubrange(offset..<endOffset, with: data)
+        evictIfNeeded(excluding: parentNodeID)
+        cache[parentNodeID] = Entry(data: existing, lastAccessed: Date())
+        return existing.count
+    }
+
+    /// Atomically truncate/extend a directory's .DS_Store entry to `newSize`.
+    func truncate(parentNodeID: UInt32, to newSize: Int) -> Int? {
+        guard newSize >= 0, newSize <= Self.maxEntryBytes else { return nil }
+        var existing = cache[parentNodeID]?.data ?? Data()
+        if newSize < existing.count {
+            existing = Data(existing.prefix(newSize))
+        } else if newSize > existing.count {
+            existing.append(Data(count: newSize - existing.count))
+        }
+        evictIfNeeded(excluding: parentNodeID)
+        cache[parentNodeID] = Entry(data: existing, lastAccessed: Date())
+        return existing.count
+    }
+
     func remove(parentNodeID: UInt32) {
         cache.removeValue(forKey: parentNodeID)
     }
 
-    /// Clear all cached .DS_Store data
-    /// Called on unmount or reconnect
     func clear() {
         cache.removeAll()
     }
 
-    /// Check if a .DS_Store exists for a directory
-    /// - Parameter parentNodeID: The directory's node ID
-    /// - Returns: True if cached data exists
     func exists(parentNodeID: UInt32) -> Bool {
-        return cache[parentNodeID] != nil
+        cache[parentNodeID] != nil
     }
 
-    /// Get the size of cached .DS_Store data
-    /// - Parameter parentNodeID: The directory's node ID
-    /// - Returns: Size in bytes, or 0 if not present
     func size(parentNodeID: UInt32) -> Int {
-        return cache[parentNodeID]?.count ?? 0
+        cache[parentNodeID]?.data.count ?? 0
+    }
+
+    private func evictIfNeeded(excluding key: UInt32) {
+        guard cache[key] == nil, cache.count >= Self.maxEntries else { return }
+        if let oldest = cache.min(by: { $0.value.lastAccessed < $1.value.lastAccessed })?.key {
+            cache.removeValue(forKey: oldest)
+        }
     }
 }

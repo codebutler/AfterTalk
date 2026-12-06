@@ -40,6 +40,9 @@ struct LoginScreen: Screen {
                 SetNextItemWidth(-1)
                 InputText("##password", text: state.$password,
                           flags: Int32(ImGuiInputTextFlags_Password.rawValue))
+
+                Spacing()
+                Checkbox("Save password in Keychain", value: state.$savePassword)
             }
 
             Spacing()

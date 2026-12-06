@@ -30,11 +30,17 @@ public actor SMBConnection {
     /// Server GUID
     public let serverGuid: UUID
 
+    /// Maximum active sessions permitted per connection
+    public static let maxSessionsPerConnection: Int = 64
+
     /// Sessions on this connection
     private var sessions: [UInt64: SMBSession] = [:]
 
-    /// Next session ID to assign
-    private var nextSessionId: UInt64 = 1
+    /// Negotiated security mode (for FSCTL_VALIDATE_NEGOTIATE_INFO)
+    public private(set) var negotiatedSecurityMode: SMB2SecurityMode = []
+
+    /// Negotiated server capabilities (for FSCTL_VALIDATE_NEGOTIATE_INFO)
+    public private(set) var negotiatedCapabilities: SMB2Capabilities = []
 
     /// Next message ID expected
     private var nextMessageId: UInt64 = 0
@@ -82,9 +88,15 @@ public actor SMBConnection {
         state = .negotiating
     }
 
-    /// Complete negotiation with a dialect
-    public func completeNegotiation(dialect: SMB2Dialect) {
+    /// Complete negotiation with a dialect, security mode, and capabilities
+    public func completeNegotiation(
+        dialect: SMB2Dialect,
+        securityMode: SMB2SecurityMode = [],
+        capabilities: SMB2Capabilities = []
+    ) {
         negotiatedDialect = dialect
+        negotiatedSecurityMode = securityMode
+        negotiatedCapabilities = capabilities
         state = .negotiated(dialect: dialect)
         logger.info("Negotiated SMB2 dialect: \(dialect)")
     }
@@ -125,15 +137,40 @@ public actor SMBConnection {
 
     // MARK: - Session Management
 
-    /// Create a new session
-    public func createSession(flags: SMB2SessionFlags = .isGuest) -> SMBSession {
-        let sessionId = nextSessionId
-        nextSessionId += 1
+    /// Create a new session with a cryptographically random 64-bit session ID
+    public func createSession(
+        flags: SMB2SessionFlags = .isGuest,
+        state: SMBSessionState = .valid,
+        pendingChallenge: Data? = nil
+    ) -> SMBSession {
+        // Evict oldest expired/inProgress session if at capacity
+        if sessions.count >= Self.maxSessionsPerConnection {
+            if let victimKey = sessions.keys.first {
+                sessions.removeValue(forKey: victimKey)
+            }
+        }
 
-        let session = SMBSession(sessionId: sessionId, flags: flags)
+        var sessionId: UInt64
+        repeat {
+            sessionId = NTLMAuth.generateSessionId()
+        } while sessions[sessionId] != nil
+
+        let session = SMBSession(
+            sessionId: sessionId,
+            flags: flags,
+            state: state,
+            pendingChallenge: pendingChallenge
+        )
         sessions[sessionId] = session
         logger.debug("Created session \(sessionId) for \(remoteAddress)")
         return session
+    }
+
+    /// Remove and return all sessions (used during connection teardown)
+    public func removeAllSessions() -> [SMBSession] {
+        let all = Array(sessions.values)
+        sessions.removeAll()
+        return all
     }
 
     /// Get a session by ID
@@ -221,13 +258,14 @@ public actor SMBSessionManager {
         return connections[connectionId]
     }
 
-    /// Remove a connection
-    public func removeConnection(_ connectionId: UUID) {
-        if let connection = connections.removeValue(forKey: connectionId) {
-            Task {
-                await connection.disconnect()
-            }
+    /// Remove a connection and mark it disconnected
+    @discardableResult
+    public func removeConnection(_ connectionId: UUID) async -> SMBConnection? {
+        guard let connection = connections.removeValue(forKey: connectionId) else {
+            return nil
         }
+        await connection.disconnect()
+        return connection
     }
 
     /// Get all connections

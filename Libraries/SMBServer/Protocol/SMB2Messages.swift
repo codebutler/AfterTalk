@@ -656,7 +656,7 @@ public struct SMB2OplockBreak: Sendable {
     /// Reserved (1 byte)
     public var reserved: UInt8 = 0
 
-    /// Reserved2 (6 bytes total: 4 + 2)
+    /// Reserved2 (4 bytes per MS-SMB2 2.2.23.1 / 2.2.24.1)
     public var reserved2: UInt32 = 0
 
     /// File ID for the file whose oplock is being broken

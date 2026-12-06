@@ -169,7 +169,10 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
         if (window.styleMask & NSWindowStyleMaskFullSizeContentView) // No title bar windows should be considered.
             contentRect = frame;
 
-        NSRect firstScreenFrame = NSScreen.screens[0].frame;
+        NSArray<NSScreen*>* screens = NSScreen.screens;
+        if (screens.count == 0)
+            return;
+        NSRect firstScreenFrame = screens[0].frame;
         _imeRect = NSMakeRect(_posX, _posY, 0, 0);
         _imeRect.origin.y = firstScreenFrame.size.height - _imeRect.size.height - _imeRect.origin.y; // Opposite of ConvertNSRect()
     }
@@ -478,9 +481,14 @@ bool ImGui_ImplOSX_Init(NSView* view)
     // Since we are already in ObjC land here, it is easy for us to add a clipboard handler using the NSPasteboard api.
     platform_io.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* str) -> void
     {
+        if (!str)
+            return;
+        NSString* nsStr = [NSString stringWithUTF8String:str];
+        if (!nsStr)
+            return;
         NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
         [pasteboard declareTypes:[NSArray arrayWithObject:NSPasteboardTypeString] owner:nil];
-        [pasteboard setString:[NSString stringWithUTF8String:str] forType:NSPasteboardTypeString];
+        [pasteboard setString:nsStr forType:NSPasteboardTypeString];
     };
 
     platform_io.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char*
@@ -936,7 +944,8 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
         if (event.type == NSEventTypeLeftMouseDown
             && (event.modifierFlags & NSEventModifierFlagControl)
             && (event.modifierFlags & NSEventModifierFlagCommand)
-            && event.window != nil)
+            && event.window != nil
+            && ImGui::FindViewportByPlatformHandle((__bridge void*)event.window) != nullptr)
         {
             dragWindow = event.window;
             dragStartMouseScreen = NSEvent.mouseLocation;
@@ -1013,7 +1022,10 @@ struct ImGui_ImplOSX_ViewportData
 
 static void ConvertNSRect(NSRect* r)
 {
-    NSRect firstScreenFrame = NSScreen.screens[0].frame;
+    NSArray<NSScreen*>* screens = NSScreen.screens;
+    if (screens.count == 0)
+        return;
+    NSRect firstScreenFrame = screens[0].frame;
     IM_ASSERT(firstScreenFrame.origin.x == 0 && firstScreenFrame.origin.y == 0);
     r->origin.y = firstScreenFrame.size.height - r->origin.y - r->size.height;
 }
@@ -1047,8 +1059,11 @@ static void ImGui_ImplOSX_CreateWindow(ImGuiViewport* viewport)
     window.hasShadow = YES;
 
     KeyEventResponder* view = [[KeyEventResponder alloc] initWithFrame:rect];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     if (floor(NSAppKitVersionNumber) > NSAppKitVersionNumber10_6 && ceil(NSAppKitVersionNumber) < NSAppKitVersionNumber10_15)
         [view setWantsBestResolutionOpenGLSurface:YES];
+#pragma clang diagnostic pop
 
     window.contentView = view;
 
@@ -1063,7 +1078,8 @@ static void ImGui_ImplOSX_DestroyWindow(ImGuiViewport* viewport)
     if (ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData)
     {
         NSWindow* window = vd->Window;
-        if (window != nil && vd->WindowOwned)
+        bool owned = vd->WindowOwned;
+        if (window != nil && owned)
         {
             window.contentView = nil;
             window.contentViewController = nil;
@@ -1071,6 +1087,10 @@ static void ImGui_ImplOSX_DestroyWindow(ImGuiViewport* viewport)
         }
         vd->Window = nil;
         IM_DELETE(vd);
+        if (owned && viewport->PlatformHandle != nullptr)
+        {
+            CFBridgingRelease(viewport->PlatformHandle);
+        }
     }
     viewport->PlatformUserData = viewport->PlatformHandle = viewport->PlatformHandleRaw = nullptr;
 }
@@ -1099,7 +1119,10 @@ static ImVec2 ImGui_ImplOSX_GetWindowPos(ImGuiViewport* viewport)
     if (window.styleMask & NSWindowStyleMaskFullSizeContentView) // No title bar windows should be considered.
         contentRect = frame;
 
-    NSRect firstScreenFrame = NSScreen.screens[0].frame;
+    NSArray<NSScreen*>* screens = NSScreen.screens;
+    if (screens.count == 0)
+        return ImVec2(frame.origin.x, frame.origin.y);
+    NSRect firstScreenFrame = screens[0].frame;
     return ImVec2(frame.origin.x, firstScreenFrame.size.height - frame.origin.y - contentRect.size.height);
 }
 
@@ -1176,7 +1199,8 @@ static void ImGui_ImplOSX_SetWindowTitle(ImGuiViewport* viewport, const char* ti
     ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
     IM_ASSERT(vd->Window != 0);
 
-    vd->Window.title = [NSString stringWithUTF8String:title];
+    NSString* nsTitle = title ? [NSString stringWithUTF8String:title] : nil;
+    vd->Window.title = nsTitle ? nsTitle : @"";
 }
 
 static void ImGui_ImplOSX_SetWindowAlpha(ImGuiViewport* viewport, float alpha)
@@ -1201,10 +1225,14 @@ static void ImGui_ImplOSX_UpdateMonitors()
     ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
     platform_io.Monitors.resize(0);
 
-    NSRect firstScreenFrame = NSScreen.screens[0].frame;
+    NSArray<NSScreen*>* screens = NSScreen.screens;
+    if (screens.count == 0)
+        return;
+
+    NSRect firstScreenFrame = screens[0].frame;
     IM_ASSERT(firstScreenFrame.origin.x == 0 && firstScreenFrame.origin.y == 0);
 
-    for (NSScreen* screen in NSScreen.screens)
+    for (NSScreen* screen in screens)
     {
         NSRect frame = screen.frame;
         NSRect visibleFrame = screen.visibleFrame;
@@ -1217,7 +1245,7 @@ static void ImGui_ImplOSX_UpdateMonitors()
         imgui_monitor.WorkPos = ImVec2(visibleFrame.origin.x, visibleFrame.origin.y);
         imgui_monitor.WorkSize = ImVec2(visibleFrame.size.width, visibleFrame.size.height);
         imgui_monitor.DpiScale = screen.backingScaleFactor;
-        imgui_monitor.PlatformHandle = (__bridge_retained void*)screen;
+        imgui_monitor.PlatformHandle = (__bridge void*)screen;
 
         platform_io.Monitors.push_back(imgui_monitor);
     }
@@ -1272,8 +1300,11 @@ static void ImGui_ImplOSX_ShutdownMultiViewportSupport()
         bd->Monitor = nullptr;
     }
     ImGuiViewport* main_viewport = ImGui::GetMainViewport();
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)main_viewport->PlatformUserData;
-    IM_DELETE(vd);
+    if (ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)main_viewport->PlatformUserData)
+    {
+        vd->Window = nil;
+        IM_DELETE(vd);
+    }
     main_viewport->PlatformUserData = nullptr;
     ImGui::DestroyPlatformWindows();
 }

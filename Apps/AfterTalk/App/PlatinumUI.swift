@@ -289,26 +289,31 @@ struct PlatinumToolbarButtonStyle: ButtonStyle {
 
 // MARK: - Window Accessor
 
-/// Gets access to the NSWindow to configure it
+/// Gets one-shot access to the NSWindow when attached (avoids re-running on every SwiftUI layout pass)
 struct WindowAccessor: NSViewRepresentable {
     let callback: (NSWindow) -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                callback(window)
+    final class ObserverView: NSView {
+        var callback: ((NSWindow) -> Void)?
+        private weak var configuredWindow: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window = self.window, window !== configuredWindow {
+                configuredWindow = window
+                callback?(window)
             }
         }
+    }
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.callback = callback
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            if let window = nsView.window {
-                callback(window)
-            }
-        }
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        nsView.callback = callback
     }
 }
 
@@ -370,9 +375,7 @@ struct PlatinumGroove: View {
 /// Inset border for content areas - creates sunken appearance
 struct PlatinumContentInset: View {
     var body: some View {
-        GeometryReader { geometry in
-            let size = geometry.size
-            Canvas { context, size in
+        Canvas { context, size in
                 // Top edge - dark (shadow)
                 var topEdge = Path()
                 topEdge.move(to: CGPoint(x: 0, y: 0.5))
@@ -391,12 +394,11 @@ struct PlatinumContentInset: View {
                 bottomEdge.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
                 context.stroke(bottomEdge, with: .color(Color.white), lineWidth: 1)
 
-                // Right edge - light (highlight)
-                var rightEdge = Path()
-                rightEdge.move(to: CGPoint(x: size.width - 0.5, y: 0))
-                rightEdge.addLine(to: CGPoint(x: size.width - 0.5, y: size.height))
-                context.stroke(rightEdge, with: .color(Color.white), lineWidth: 1)
-            }
+            // Right edge - light (highlight)
+            var rightEdge = Path()
+            rightEdge.move(to: CGPoint(x: size.width - 0.5, y: 0))
+            rightEdge.addLine(to: CGPoint(x: size.width - 0.5, y: size.height))
+            context.stroke(rightEdge, with: .color(Color.white), lineWidth: 1)
         }
     }
 }

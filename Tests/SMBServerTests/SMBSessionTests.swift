@@ -238,7 +238,7 @@ import Testing
         }()
 
         // Access via await
-        var flags = await session.flags
+        let flags = await session.flags
         #expect(flags == .isGuest)
     }
 }
@@ -1340,8 +1340,7 @@ import Testing
             await group.waitForAll()
         }
 
-        // Concurrent lock operations may have varying results due to timing
-        // Just verify we have some locks acquired
-        #expect(file.locks.count >= 1)
+        // Atomic lock acquisition must retain all 10 non-overlapping locks without lost updates
+        #expect(file.locks.count == 10)
     }
 }

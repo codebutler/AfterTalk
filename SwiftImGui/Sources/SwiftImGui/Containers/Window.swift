@@ -39,7 +39,7 @@ public struct Window: UIComponent {
 
     public func render() {
         let visible: Bool
-        if var open {
+        if let open {
             visible = open.withUnsafeMutablePointer { ptr in
                 ImGui.Begin(name, ptr, flags)
             }

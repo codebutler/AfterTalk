@@ -8,7 +8,17 @@ enum NetworkInterfaces {
     }
 
     static func defaultEthernetInterface() -> String {
-        PlatformFactory.defaultEthernetInterface() ?? "en0"
+        if let iface = PlatformFactory.defaultEthernetInterface() {
+            return iface
+        }
+        if let active = PlatformFactory.activeEthernetInterfaces().first {
+            return active
+        }
+        #if os(Linux)
+        return "eth0"
+        #else
+        return "en0"
+        #endif
     }
 
     static func macAddress(for interface: String) -> [UInt8]? {

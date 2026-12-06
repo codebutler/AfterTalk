@@ -7,7 +7,7 @@
 import Foundation
 
 /// Network transport types for AFP connections
-public enum NetworkTransport: Sendable, Equatable, Hashable, Codable {
+public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStringConvertible {
     /// AFP over TCP/DSI (port 548 default)
     case tcp(host: String, port: UInt16)
 
@@ -41,7 +41,7 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable {
 }
 
 /// Errors related to service factory operations
-public enum ServiceFactoryError: LocalizedError {
+public enum ServiceFactoryError: LocalizedError, Sendable {
     /// Discovery not supported for this transport (e.g., TCP)
     case discoveryNotSupported
 

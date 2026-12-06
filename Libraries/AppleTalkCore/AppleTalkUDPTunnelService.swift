@@ -29,6 +29,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
 
     private let defaultPort: UInt16
     private let stateless: Bool
+    private let clientIdleTimeout: TimeInterval = 300
     private var socketFD: Int32 = -1
     private var boundAddress: UInt32 = 0
     private var localAddress = AppleTalkAddress(network: 0x0001, node: 1, socket: 0)
@@ -41,6 +42,12 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         self.stateless = stateless
     }
 
+    deinit {
+        if socketFD != -1 {
+            platformClose(socketFD)
+        }
+    }
+
     public func open(interface: String, promiscuous: Bool) async throws {
         _ = promiscuous
         if socketFD != -1 {
@@ -49,23 +56,49 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
 
         let (bindAddress, bindPort) = parseBindSpec(interface, defaultPort: defaultPort)
+        let bindAddrValue: in_addr
+        if bindAddress == "0.0.0.0" || bindAddress.isEmpty {
+            bindAddrValue = in_addr(s_addr: INADDR_ANY)
+        } else if let parsedAddr = ipv4Address(bindAddress) {
+            bindAddrValue = parsedAddr
+        } else {
+            throw NSError(
+                domain: "AppleTalkCore",
+                code: Int(EINVAL),
+                userInfo: [NSLocalizedDescriptionKey: "Invalid IPv4 bind address: \(bindAddress)"]
+            )
+        }
+
         #if os(Linux)
         let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
         #else
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         #endif
         guard fd >= 0 else {
-            throw errnoError("Failed to create UDP socket")
+            let err = errno
+            throw errnoError("Failed to create UDP socket", code: err)
         }
 
         var yes: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+        if setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size)) < 0 {
+            logger.warning("SO_REUSEADDR failed: errno=\(errno)")
+        }
+        if setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size)) < 0 {
+            logger.warning("SO_REUSEPORT failed: errno=\(errno)")
+        }
         if stateless {
-            _ = setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+            if setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size)) < 0 {
+                let err = errno
+                platformClose(fd)
+                throw errnoError("Failed to enable SO_BROADCAST on UDP socket", code: err)
+            }
         }
         let flags = fcntl(fd, F_GETFL, 0)
-        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            let err = errno
+            platformClose(fd)
+            throw errnoError("Failed to set O_NONBLOCK on UDP socket", code: err)
+        }
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
@@ -73,7 +106,6 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
         addr.sin_port = hostToNetworkShort(bindPort)
-        let bindAddrValue = ipv4Address(bindAddress) ?? in_addr(s_addr: INADDR_ANY)
         addr.sin_addr = bindAddrValue
         var bindAddr = addr
         let bindResult = withUnsafePointer(to: &bindAddr) { ptr in
@@ -82,8 +114,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             }
         }
         guard bindResult == 0 else {
+            let err = errno
             platformClose(fd)
-            throw errnoError("Failed to bind UDP socket")
+            throw errnoError("Failed to bind UDP socket", code: err)
         }
 
         socketFD = fd
@@ -119,13 +152,26 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         payload: Data
     ) async throws {
         let ddpSource = AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: sourceSocket)
-        let ddp = DDPHelper.buildShortHeader(
-            destination: destination,
-            source: ddpSource,
-            protocolType: protocolType,
-            payload: payload
-        )
-        let lapType: UInt8 = 1  // LAP type 1 = short DDP header
+        let useLongHeader = destination.network != 0 || localAddress.network != 0
+        let ddp: Data
+        let lapType: UInt8
+        if useLongHeader {
+            ddp = DDPHelper.buildLongHeader(
+                destination: destination,
+                source: ddpSource,
+                protocolType: protocolType,
+                payload: payload
+            )
+            lapType = 2 // LAP type 2 = long DDP header
+        } else {
+            ddp = DDPHelper.buildShortHeader(
+                destination: destination,
+                source: ddpSource,
+                protocolType: protocolType,
+                payload: payload
+            )
+            lapType = 1 // LAP type 1 = short DDP header
+        }
         var packet = Data()
         // 4-byte header (matches AfterTalk UDP driver format)
         packet.append(0) // status
@@ -181,11 +227,12 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
 
         if bytesRead < 0 {
-            if errno == EAGAIN || errno == EWOULDBLOCK {
+            let err = errno
+            if err == EAGAIN || err == EWOULDBLOCK {
                 return nil
             }
-            logger.error("recvfrom error: \(errno) \(String(cString: strerror(errno)))")
-            throw errnoError("UDP recvfrom failed")
+            logger.error("recvfrom error: \(err) \(String(cString: strerror(err)))")
+            throw errnoError("UDP recvfrom failed", code: err)
         }
         if bytesRead == 0 {
             logger.trace("recvfrom returned 0 bytes")
@@ -211,8 +258,9 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             logger.trace("PARSE: packet too short (\(packet.count) bytes)")
             return nil
         }
-        let status = packet[0]
-        let command = packet[1]
+        let base = packet.startIndex
+        let status = packet[base]
+        let command = packet[base + 1]
         let now = Date()
 
         let cmdName: String
@@ -242,7 +290,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             return nil
         case AppleTalkUDPConstants.protocolENQ:
             if !stateless {
-                try handleENQ(endpoint: endpoint)
+                try handleENQ(endpoint: endpoint, now: now)
             }
             return nil
         case AppleTalkUDPConstants.protocolData:
@@ -256,7 +304,11 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let existing = clientsByEndpoint[endpoint]
         switch existing?.authState ?? .none {
         case .none:
-            let node = assignedNode(for: endpoint)
+            guard let node = assignedNode(for: endpoint, now: now) else {
+                logger.warning("UDP tunnel node pool exhausted; rejecting auth from \(formatIPAddress(endpoint.address))")
+                try? sendPacket(Data([1]), to: endpoint)
+                return nil
+            }
             let cookie = randomCookie()
             clientsByEndpoint[endpoint] = ClientState(authState: .challenged, assignedNode: node, cookie: cookie, lastSeen: now)
             endpointsByNode[node] = endpoint
@@ -269,6 +321,21 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             response.append(contentsOf: cookie)
             try? sendPacket(response, to: endpoint)
         case .challenged:
+            guard let client = existing else { return nil }
+            let cookieStart = packet.startIndex + AppleTalkUDPConstants.headerLength
+            let cookieEnd = cookieStart + AppleTalkUDPConstants.authCookieLength
+            guard packet.count >= AppleTalkUDPConstants.headerLength + AppleTalkUDPConstants.authCookieLength else {
+                logger.warning("UDP tunnel auth challenge response too short from \(formatIPAddress(endpoint.address))")
+                try? sendPacket(Data([1]), to: endpoint)
+                return nil
+            }
+            let providedCookie = Array(packet[cookieStart..<cookieEnd])
+            guard constantTimeEquals(providedCookie, client.cookie) else {
+                logger.warning("UDP tunnel auth cookie mismatch from \(formatIPAddress(endpoint.address))")
+                removeClient(endpoint: endpoint)
+                try? sendPacket(Data([1]), to: endpoint)
+                return nil
+            }
             clientsByEndpoint[endpoint]?.authState = .authed
             clientsByEndpoint[endpoint]?.lastSeen = now
             try? sendPacket(Data([0]), to: endpoint)
@@ -279,8 +346,11 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         return nil
     }
 
-    private func handleENQ(endpoint: Endpoint) throws {
-        let node = assignedNode(for: endpoint)
+    private func handleENQ(endpoint: Endpoint, now: Date) throws {
+        guard let node = assignedNode(for: endpoint, now: now) else {
+            logger.warning("UDP tunnel node pool exhausted; ignoring ENQ from \(formatIPAddress(endpoint.address))")
+            return
+        }
         var response = Data()
         response.append(0)
         response.append(UInt8(AppleTalkUDPConstants.protocolENQ))
@@ -299,22 +369,31 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             logger.trace("DATA: drop packet from bound address \(formatIPAddress(endpoint.address))")
             return nil
         }
+        var authenticatedClient: ClientState?
         if !stateless {
             guard let client = clientsByEndpoint[endpoint], client.authState == .authed else {
                 logger.trace("DATA: drop packet from unauthenticated endpoint \(formatIPAddress(endpoint.address))")
                 return nil
             }
+            authenticatedClient = client
         }
-        // RHA starts right after 4-byte header
+        // RHA starts right after 4-byte header (slice-safe)
+        let base = packet.startIndex
         let rhaOffset = AppleTalkUDPConstants.headerLength
-        let destNode = packet[rhaOffset]
-        let srcNode = packet[rhaOffset + 1]
-        let lapType = packet[rhaOffset + 2]
+        let destNode = packet[base + rhaOffset]
+        let srcNode = packet[base + rhaOffset + 1]
+        let lapType = packet[base + rhaOffset + 2]
 
-        // When bound to INADDR_ANY, accept packets even if the srcNode matches
-        // (the UDP bus can have multiple nodes using the same AppleTalk node ID).
+        // In stateful mode, reject spoofed source nodes to prevent hijacking other clients' node IDs
+        if let client = authenticatedClient {
+            guard srcNode == client.assignedNode else {
+                logger.warning("DATA: drop spoofed srcNode=\(srcNode) from endpoint assigned node=\(client.assignedNode)")
+                return nil
+            }
+            clientsByEndpoint[endpoint]?.lastSeen = now
+        }
 
-        let rhaSize = UInt16(packet[rhaOffset + 3]) << 8 | UInt16(packet[rhaOffset + 4])
+        let rhaSize = UInt16(packet[base + rhaOffset + 3]) << 8 | UInt16(packet[base + rhaOffset + 4])
         let ddpStart = rhaOffset + 5
         let ddpEnd = min(packet.count, ddpStart + Int(rhaSize))
 
@@ -328,13 +407,7 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             logger.trace("DATA: invalid DDP bounds")
             return nil
         }
-        let ddpPayload = packet.subdata(in: ddpStart..<ddpEnd)
-
-        if !stateless {
-            clientsByEndpoint[endpoint]?.lastSeen = now
-            clientsByEndpoint[endpoint]?.assignedNode = srcNode
-            endpointsByNode[srcNode] = endpoint
-        }
+        let ddpPayload = Data(packet[(base + ddpStart)..<(base + ddpEnd)])
 
         guard let ddp = DDPHelper.parse(ddpPayload, lapType: lapType) else {
             let ddpHex = ddpPayload.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " ")
@@ -343,8 +416,16 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         }
 
         logger.trace("DDP: src=\(ddp.source.network).\(ddp.source.node):\(ddp.source.socket) dst=\(ddp.destination.network).\(ddp.destination.node):\(ddp.destination.socket) type=\(ddp.protocolType) payload=\(ddp.payload.count)b")
-        let source = AppleTalkAddress(network: localAddress.network, node: srcNode, socket: ddp.source.socket)
-        let destination = AppleTalkAddress(network: localAddress.network, node: destNode, socket: ddp.destination.socket)
+        // Preserve Long DDP network/node addresses when lapType == 2; use RHA node + local network for Short DDP
+        let source: AppleTalkAddress
+        let destination: AppleTalkAddress
+        if lapType == 2 {
+            source = ddp.source
+            destination = ddp.destination
+        } else {
+            source = AppleTalkAddress(network: localAddress.network, node: srcNode, socket: ddp.source.socket)
+            destination = AppleTalkAddress(network: localAddress.network, node: destNode, socket: ddp.destination.socket)
+        }
         return AppleTalkDatagram(
             sourceNet: source.network,
             sourceNode: source.node,
@@ -357,18 +438,42 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         )
     }
 
-    private func assignedNode(for endpoint: Endpoint) -> UInt8 {
+    private func assignedNode(for endpoint: Endpoint, now: Date) -> UInt8? {
         if let existing = clientsByEndpoint[endpoint]?.assignedNode {
             return existing
         }
+        // Evict stale clients before scanning so abandoned nodes are reclaimed
+        pruneStaleClients(now: now)
+
         var candidate: UInt8 = 2
-        while endpointsByNode[candidate] != nil || candidate == localAddress.node {
+        for _ in 0..<253 {
+            if candidate != 0 && candidate != 0xFF && candidate != localAddress.node && endpointsByNode[candidate] == nil {
+                return candidate
+            }
             candidate &+= 1
             if candidate == 0 || candidate == 0xFF {
                 candidate = 2
             }
         }
-        return candidate
+        return nil
+    }
+
+    private func pruneStaleClients(now: Date) {
+        let staleEndpoints = clientsByEndpoint.compactMap { (endpoint, state) -> Endpoint? in
+            now.timeIntervalSince(state.lastSeen) > clientIdleTimeout ? endpoint : nil
+        }
+        for endpoint in staleEndpoints {
+            removeClient(endpoint: endpoint)
+        }
+    }
+
+    private func constantTimeEquals(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<lhs.count {
+            diff |= lhs[i] ^ rhs[i]
+        }
+        return diff == 0
     }
 
     private func updateClient(endpoint: Endpoint, now: Date) {
@@ -383,7 +488,6 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             endpointsByNode.removeValue(forKey: client.assignedNode)
         }
     }
-
 
     private func targetEndpointsStateless() -> [Endpoint] {
         if let busEndpoint {
@@ -426,7 +530,8 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
             }
         }
         if result < 0 {
-            throw errnoError("UDP sendto failed")
+            let err = errno
+            throw errnoError("UDP sendto failed", code: err)
         }
         let addrStr = formatIPAddress(endpoint.address)
         logger.debug("TX: \(packet.count) bytes to \(addrStr):\(endpoint.port)")
@@ -463,8 +568,8 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         (0..<AppleTalkUDPConstants.authCookieLength).map { _ in UInt8.random(in: 0...255) }
     }
 
-    private func errnoError(_ message: String) -> NSError {
-        NSError(domain: "AppleTalkCore", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "\(message): \(String(cString: strerror(errno)))"])
+    private func errnoError(_ message: String, code: Int32 = errno) -> NSError {
+        NSError(domain: "AppleTalkCore", code: Int(code), userInfo: [NSLocalizedDescriptionKey: "\(message): \(String(cString: strerror(code)))"])
     }
 
     private func hostToNetworkShort(_ value: UInt16) -> UInt16 {
@@ -489,26 +594,6 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         let b2 = (addr >> 8) & 0xFF
         let b3 = addr & 0xFF
         return "\(b0).\(b1).\(b2).\(b3)"
-    }
-
-    private func isLocalAddress(_ addr: UInt32) -> Bool {
-        // Check if address matches any local interface
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0 else { return false }
-        defer { freeifaddrs(ifaddr) }
-
-        var ptr = ifaddr
-        while let ifa = ptr {
-            if ifa.pointee.ifa_addr?.pointee.sa_family == sa_family_t(AF_INET) {
-                let sockaddr = ifa.pointee.ifa_addr!.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
-                let localAddr = networkToHostLong(sockaddr.sin_addr.s_addr)
-                if localAddr == addr {
-                    return true
-                }
-            }
-            ptr = ifa.pointee.ifa_next
-        }
-        return false
     }
 }
 

@@ -21,30 +21,44 @@ import ImageIO
 public enum MacIconParser {
 
     /// Parsed icon data
-    public struct MacIcon {
+    public struct MacIcon: Sendable {
         public let width: Int
         public let height: Int
         public let rgba: Data  // RGBA pixel data (width * height * 4 bytes)
 
+        public init(width: Int, height: Int, rgba: Data) {
+            self.width = width
+            self.height = height
+            self.rgba = rgba
+        }
+
         /// Convert to PNG data
         #if canImport(CoreGraphics)
         public func toPNG() -> Data? {
-            guard !rgba.isEmpty else { return nil }
+            guard width > 0, height > 0 else { return nil }
+            let (pixelCount, ov1) = width.multipliedReportingOverflow(by: height)
+            guard !ov1 else { return nil }
+            let (requiredBytes, ov2) = pixelCount.multipliedReportingOverflow(by: 4)
+            guard !ov2, rgba.count >= requiredBytes else { return nil }
 
             let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+            // Straight (non-premultiplied) alpha avoids premultiplied RGB channel artifacts
+            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
 
-            guard let context = CGContext(
-                data: UnsafeMutableRawPointer(mutating: (rgba as NSData).bytes),
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo.rawValue
-            ) else { return nil }
-
-            guard let cgImage = context.makeImage() else { return nil }
+            guard let provider = CGDataProvider(data: rgba as CFData),
+                  let cgImage = CGImage(
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bitsPerPixel: 32,
+                      bytesPerRow: width * 4,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo,
+                      provider: provider,
+                      decode: nil,
+                      shouldInterpolate: false,
+                      intent: .defaultIntent
+                  ) else { return nil }
 
             let mutableData = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(
@@ -78,28 +92,50 @@ public enum MacIconParser {
     public static let largeIcon4Bit = "icl4"   // 32x32 4-bit color
     public static let largeIcon8Bit = "icl8"   // 32x32 8-bit color
 
-    /// Extract the best available icon from a resource fork
+    /// Extract the best available icon from a resource fork (parses resource fork once and applies companion masks)
     /// Prefers small icons (16x16) and higher color depth
     public static func extractIcon(from resourceFork: Data) -> MacIcon? {
-        // Try small icons first (better for terminal), highest color depth first
-        if let icon = extractIcon(from: resourceFork, type: smallIcon8Bit) { return icon }
-        if let icon = extractIcon(from: resourceFork, type: smallIcon4Bit) { return icon }
-        if let icon = extractIcon(from: resourceFork, type: smallIcon1Bit) { return icon }
+        guard let resources = ResourceFork.parse(resourceFork) else { return nil }
+        let customResources = resources.filter { $0.id == customIconResourceID }
 
-        // Fall back to large icons
-        if let icon = extractIcon(from: resourceFork, type: largeIcon8Bit) { return icon }
-        if let icon = extractIcon(from: resourceFork, type: largeIcon4Bit) { return icon }
-        if let icon = extractIcon(from: resourceFork, type: largeIcon1Bit) { return icon }
+        func dataFor(_ type: String) -> Data? {
+            let code = FourCharCode(type)
+            return customResources.first { $0.type == code }?.data
+        }
+
+        let smallMask = dataFor(smallIcon1Bit)
+        if let d = dataFor(smallIcon8Bit), let icon = parseIcon(data: d, type: smallIcon8Bit, maskData: smallMask) { return icon }
+        if let d = dataFor(smallIcon4Bit), let icon = parseIcon(data: d, type: smallIcon4Bit, maskData: smallMask) { return icon }
+        if let d = smallMask, let icon = parseIcon(data: d, type: smallIcon1Bit) { return icon }
+
+        let largeMask = dataFor(largeIcon1Bit)
+        if let d = dataFor(largeIcon8Bit), let icon = parseIcon(data: d, type: largeIcon8Bit, maskData: largeMask) { return icon }
+        if let d = dataFor(largeIcon4Bit), let icon = parseIcon(data: d, type: largeIcon4Bit, maskData: largeMask) { return icon }
+        if let d = largeMask, let icon = parseIcon(data: d, type: largeIcon1Bit) { return icon }
 
         return nil
     }
 
-    /// Extract a specific icon type from a resource fork
+    /// Extract a specific icon type from a resource fork (applies companion ics#/ICN# mask if present)
     public static func extractIcon(from resourceFork: Data, type: String) -> MacIcon? {
-        guard let iconData = ResourceFork.getResource(from: resourceFork, type: type, id: customIconResourceID) else {
+        guard let resources = ResourceFork.parse(resourceFork) else { return nil }
+        let targetCode = FourCharCode(type)
+        guard let iconData = resources.first(where: { $0.type == targetCode && $0.id == customIconResourceID })?.data else {
             return nil
         }
-        return parseIcon(data: iconData, type: type)
+
+        let maskType: String?
+        switch type {
+        case smallIcon4Bit, smallIcon8Bit: maskType = smallIcon1Bit
+        case largeIcon4Bit, largeIcon8Bit: maskType = largeIcon1Bit
+        default: maskType = nil
+        }
+
+        let maskData: Data? = maskType.flatMap { mt in
+            let code = FourCharCode(mt)
+            return resources.first(where: { $0.type == code && $0.id == customIconResourceID })?.data
+        }
+        return parseIcon(data: iconData, type: type, maskData: maskData)
     }
 
     /// Parse raw icon data of a given type
@@ -157,6 +193,7 @@ public enum MacIconParser {
     private static func parseIcsHash(_ data: Data) -> MacIcon? {
         // 64 bytes: 32 bytes icon + 32 bytes mask
         guard data.count >= 64 else { return nil }
+        let base = data.startIndex
 
         let width = 16
         let height = 16
@@ -167,8 +204,8 @@ public enum MacIconParser {
                 let byteIndex = (y * 2) + (x / 8)
                 let bitIndex = 7 - (x % 8)
 
-                let iconByte = data[byteIndex]
-                let maskByte = data[32 + byteIndex]
+                let iconByte = data[base + byteIndex]
+                let maskByte = data[base + 32 + byteIndex]
 
                 let iconBit = (iconByte >> bitIndex) & 1
                 let maskBit = (maskByte >> bitIndex) & 1
@@ -199,6 +236,7 @@ public enum MacIconParser {
     private static func parseIcnHash(_ data: Data) -> MacIcon? {
         // 256 bytes: 128 bytes icon + 128 bytes mask
         guard data.count >= 256 else { return nil }
+        let base = data.startIndex
 
         let width = 32
         let height = 32
@@ -209,8 +247,8 @@ public enum MacIconParser {
                 let byteIndex = (y * 4) + (x / 8)
                 let bitIndex = 7 - (x % 8)
 
-                let iconByte = data[byteIndex]
-                let maskByte = data[128 + byteIndex]
+                let iconByte = data[base + byteIndex]
+                let maskByte = data[base + 128 + byteIndex]
 
                 let iconBit = (iconByte >> bitIndex) & 1
                 let maskBit = (maskByte >> bitIndex) & 1
@@ -244,37 +282,48 @@ public enum MacIconParser {
     private static func parseIcs4(_ data: Data, mask: Data?) -> MacIcon? {
         // 128 bytes = 16 * 16 * 4bits / 8
         guard data.count >= 128 else { return nil }
+        let base = data.startIndex
 
         let width = 16
         let height = 16
         var rgba = Data(count: width * height * 4)
 
         // Mask starts at offset 32 in ics# (second half of 64-byte resource)
-        let hasMask = mask != nil && mask!.count >= 64
+        let validMask = (mask != nil && mask!.count >= 64) ? mask : nil
+        let maskBase = validMask?.startIndex ?? 0
 
         for y in 0..<height {
             for x in 0..<width {
                 let byteIndex = (y * width + x) / 2
                 let isHighNibble = (x % 2) == 0
 
-                let byte = data[byteIndex]
+                let byte = data[base + byteIndex]
                 let colorIndex = isHighNibble ? (byte >> 4) : (byte & 0x0F)
 
                 let color = palette4Bit[Int(colorIndex)]
                 let pixelIndex = (y * width + x) * 4
 
-                rgba[pixelIndex] = color.r
-                rgba[pixelIndex + 1] = color.g
-                rgba[pixelIndex + 2] = color.b
-
                 // Apply mask if available
-                if hasMask {
-                    let maskByteIndex = 32 + (y * 2) + (x / 8)  // Mask starts at offset 32
+                if let m = validMask {
+                    let maskByteIndex = 32 + (y * 2) + (x / 8)
                     let bitIndex = 7 - (x % 8)
-                    let maskBit = (mask![maskByteIndex] >> bitIndex) & 1
-                    rgba[pixelIndex + 3] = maskBit == 1 ? 255 : 0
+                    let maskBit = (m[maskBase + maskByteIndex] >> bitIndex) & 1
+                    if maskBit == 1 {
+                        rgba[pixelIndex] = color.r
+                        rgba[pixelIndex + 1] = color.g
+                        rgba[pixelIndex + 2] = color.b
+                        rgba[pixelIndex + 3] = 255
+                    } else {
+                        rgba[pixelIndex] = 0
+                        rgba[pixelIndex + 1] = 0
+                        rgba[pixelIndex + 2] = 0
+                        rgba[pixelIndex + 3] = 0
+                    }
                 } else {
-                    rgba[pixelIndex + 3] = 255  // Fully opaque if no mask
+                    rgba[pixelIndex] = color.r
+                    rgba[pixelIndex + 1] = color.g
+                    rgba[pixelIndex + 2] = color.b
+                    rgba[pixelIndex + 3] = 255
                 }
             }
         }
@@ -289,37 +338,48 @@ public enum MacIconParser {
     private static func parseIcl4(_ data: Data, mask: Data?) -> MacIcon? {
         // 512 bytes = 32 * 32 * 4bits / 8
         guard data.count >= 512 else { return nil }
+        let base = data.startIndex
 
         let width = 32
         let height = 32
         var rgba = Data(count: width * height * 4)
 
         // Mask starts at offset 128 in ICN# (second half of 256-byte resource)
-        let hasMask = mask != nil && mask!.count >= 256
+        let validMask = (mask != nil && mask!.count >= 256) ? mask : nil
+        let maskBase = validMask?.startIndex ?? 0
 
         for y in 0..<height {
             for x in 0..<width {
                 let byteIndex = (y * width + x) / 2
                 let isHighNibble = (x % 2) == 0
 
-                let byte = data[byteIndex]
+                let byte = data[base + byteIndex]
                 let colorIndex = isHighNibble ? (byte >> 4) : (byte & 0x0F)
 
                 let color = palette4Bit[Int(colorIndex)]
                 let pixelIndex = (y * width + x) * 4
 
-                rgba[pixelIndex] = color.r
-                rgba[pixelIndex + 1] = color.g
-                rgba[pixelIndex + 2] = color.b
-
                 // Apply mask if available
-                if hasMask {
-                    let maskByteIndex = 128 + (y * 4) + (x / 8)  // Mask starts at offset 128
+                if let m = validMask {
+                    let maskByteIndex = 128 + (y * 4) + (x / 8)
                     let bitIndex = 7 - (x % 8)
-                    let maskBit = (mask![maskByteIndex] >> bitIndex) & 1
-                    rgba[pixelIndex + 3] = maskBit == 1 ? 255 : 0
+                    let maskBit = (m[maskBase + maskByteIndex] >> bitIndex) & 1
+                    if maskBit == 1 {
+                        rgba[pixelIndex] = color.r
+                        rgba[pixelIndex + 1] = color.g
+                        rgba[pixelIndex + 2] = color.b
+                        rgba[pixelIndex + 3] = 255
+                    } else {
+                        rgba[pixelIndex] = 0
+                        rgba[pixelIndex + 1] = 0
+                        rgba[pixelIndex + 2] = 0
+                        rgba[pixelIndex + 3] = 0
+                    }
                 } else {
-                    rgba[pixelIndex + 3] = 255  // Fully opaque if no mask
+                    rgba[pixelIndex] = color.r
+                    rgba[pixelIndex + 1] = color.g
+                    rgba[pixelIndex + 2] = color.b
+                    rgba[pixelIndex + 3] = 255
                 }
             }
         }
@@ -336,31 +396,42 @@ public enum MacIconParser {
     private static func parseIcs8(_ data: Data, mask: Data?) -> MacIcon? {
         // 256 bytes = 16 * 16
         guard data.count >= 256 else { return nil }
+        let base = data.startIndex
 
         let width = 16
         let height = 16
         var rgba = Data(count: width * height * 4)
 
         // Mask starts at offset 32 in ics# (second half of 64-byte resource)
-        let hasMask = mask != nil && mask!.count >= 64
+        let validMask = (mask != nil && mask!.count >= 64) ? mask : nil
+        let maskBase = validMask?.startIndex ?? 0
 
         for y in 0..<height {
             for x in 0..<width {
-                let colorIndex = Int(data[y * width + x])
+                let colorIndex = Int(data[base + y * width + x])
                 let color = palette8Bit[colorIndex]
                 let pixelIndex = (y * width + x) * 4
 
-                rgba[pixelIndex] = color.r
-                rgba[pixelIndex + 1] = color.g
-                rgba[pixelIndex + 2] = color.b
-
-                // Apply mask if available, otherwise use palette alpha (index 255 = transparent)
-                if hasMask {
-                    let maskByteIndex = 32 + (y * 2) + (x / 8)  // Mask starts at offset 32
+                // Apply mask if available, otherwise use palette alpha (all entries opaque in clut 8)
+                if let m = validMask {
+                    let maskByteIndex = 32 + (y * 2) + (x / 8)
                     let bitIndex = 7 - (x % 8)
-                    let maskBit = (mask![maskByteIndex] >> bitIndex) & 1
-                    rgba[pixelIndex + 3] = maskBit == 1 ? 255 : 0
+                    let maskBit = (m[maskBase + maskByteIndex] >> bitIndex) & 1
+                    if maskBit == 1 {
+                        rgba[pixelIndex] = color.r
+                        rgba[pixelIndex + 1] = color.g
+                        rgba[pixelIndex + 2] = color.b
+                        rgba[pixelIndex + 3] = 255
+                    } else {
+                        rgba[pixelIndex] = 0
+                        rgba[pixelIndex + 1] = 0
+                        rgba[pixelIndex + 2] = 0
+                        rgba[pixelIndex + 3] = 0
+                    }
                 } else {
+                    rgba[pixelIndex] = color.r
+                    rgba[pixelIndex + 1] = color.g
+                    rgba[pixelIndex + 2] = color.b
                     rgba[pixelIndex + 3] = color.a
                 }
             }
@@ -376,31 +447,42 @@ public enum MacIconParser {
     private static func parseIcl8(_ data: Data, mask: Data?) -> MacIcon? {
         // 1024 bytes = 32 * 32
         guard data.count >= 1024 else { return nil }
+        let base = data.startIndex
 
         let width = 32
         let height = 32
         var rgba = Data(count: width * height * 4)
 
         // Mask starts at offset 128 in ICN# (second half of 256-byte resource)
-        let hasMask = mask != nil && mask!.count >= 256
+        let validMask = (mask != nil && mask!.count >= 256) ? mask : nil
+        let maskBase = validMask?.startIndex ?? 0
 
         for y in 0..<height {
             for x in 0..<width {
-                let colorIndex = Int(data[y * width + x])
+                let colorIndex = Int(data[base + y * width + x])
                 let color = palette8Bit[colorIndex]
                 let pixelIndex = (y * width + x) * 4
 
-                rgba[pixelIndex] = color.r
-                rgba[pixelIndex + 1] = color.g
-                rgba[pixelIndex + 2] = color.b
-
-                // Apply mask if available, otherwise use palette alpha (index 255 = transparent)
-                if hasMask {
-                    let maskByteIndex = 128 + (y * 4) + (x / 8)  // Mask starts at offset 128
+                // Apply mask if available, otherwise use palette alpha (all entries opaque in clut 8)
+                if let m = validMask {
+                    let maskByteIndex = 128 + (y * 4) + (x / 8)
                     let bitIndex = 7 - (x % 8)
-                    let maskBit = (mask![maskByteIndex] >> bitIndex) & 1
-                    rgba[pixelIndex + 3] = maskBit == 1 ? 255 : 0
+                    let maskBit = (m[maskBase + maskByteIndex] >> bitIndex) & 1
+                    if maskBit == 1 {
+                        rgba[pixelIndex] = color.r
+                        rgba[pixelIndex + 1] = color.g
+                        rgba[pixelIndex + 2] = color.b
+                        rgba[pixelIndex + 3] = 255
+                    } else {
+                        rgba[pixelIndex] = 0
+                        rgba[pixelIndex + 1] = 0
+                        rgba[pixelIndex + 2] = 0
+                        rgba[pixelIndex + 3] = 0
+                    }
                 } else {
+                    rgba[pixelIndex] = color.r
+                    rgba[pixelIndex + 1] = color.g
+                    rgba[pixelIndex + 2] = color.b
                     rgba[pixelIndex + 3] = color.a
                 }
             }

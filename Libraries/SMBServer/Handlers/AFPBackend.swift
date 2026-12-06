@@ -37,25 +37,30 @@ public actor AFPBackend: SMBBackend {
     private var openVolumes: [String: UInt16] = [:]
 
     // Cache directory paths to their node IDs to avoid repeated lookups
-    // Key format: "VolumeName/path/to/dir"
+    // Key format: "<volumeID>:\0<component1>\0<component2>"
     private var dirIDCache: [String: (dirID: UInt32, timestamp: Date)] = [:]
     private let dirIDCacheTTL: TimeInterval = 60  // 60 seconds
+    private let dirIDCacheMaxEntries: Int = 2048
 
     // Default volume name (first volume opened)
     private var defaultVolumeName: String?
     private var defaultVolumeID: UInt16?
 
-    // AppleDouble caching now handled by appleDoubleHelper
-
-    // Buffer for AppleDouble writes - accumulates data until we have enough to parse
-    // Key: normalized path, Value: accumulated data
+    // Buffer for AppleDouble writes - bounded to prevent OOM
+    // Key: "<volumeID>:<path>", Value: accumulated data
     private var appleDoubleWriteBuffer: [String: Data] = [:]
+    private let maxAppleDoubleBufferBytes: Int = 16 * 1024 * 1024
+    private let maxAppleDoubleBufferedFiles: Int = 64
 
     // Cache open AFP fork references to avoid repeated open/close cycles
-    // Key: file path, Value: (forkRef, volumeID, dirID, filename, timestamp)
+    // Key: "<volumeID>:<path>", Value: (forkRef, volumeID, dirID, filename, timestamp)
     private var openForkCache: [String: (forkRef: UInt16, volumeID: UInt16, dirID: UInt32, filename: String, timestamp: Date)] = [:]
     private let openForkCacheMaxCount: Int = 10  // Max open forks to cache
     private let openForkCacheMaxAge: TimeInterval = 60  // Close forks after 1 minute idle
+
+    public var isReadOnly: Bool {
+        readOnly
+    }
 
     public init(client: AFPClient, readOnly: Bool = false) {
         self.client = client
@@ -85,7 +90,7 @@ public actor AFPBackend: SMBBackend {
         let volumes = try await client.getVolumes()
         if let firstVolume = volumes.first {
             let volumeID = try await client.openVolume(name: firstVolume.name)
-            openVolumes[firstVolume.name] = volumeID
+            openVolumes[firstVolume.name.lowercased()] = volumeID
             defaultVolumeName = firstVolume.name
             defaultVolumeID = volumeID
             logger.info("Opened default volume '\(firstVolume.name)' (ID: \(volumeID))")
@@ -95,24 +100,84 @@ public actor AFPBackend: SMBBackend {
         logger.info("Connected to AFP server\(readOnly ? " [read-only]" : "")")
     }
 
+    /// Close all cached open forks and clear pending buffers (called on shutdown)
+    public func closeAllResources() async {
+        let forks = Array(openForkCache.values)
+        openForkCache.removeAll()
+        appleDoubleWriteBuffer.removeAll()
+        dirIDCache.removeAll()
+        directoryCache.clear()
+        for fork in forks {
+            try? await client.closeFork(fork.forkRef)
+        }
+    }
+
     /// Check if connected
     public var connected: Bool {
         isConnected
     }
 
-    /// Get the default volume ID
-    private func getDefaultVolumeID() throws -> UInt16 {
-        guard let volumeID = defaultVolumeID else {
-            throw NTStatus.accessDenied
+    /// Resolve and lazily open the AFP volume corresponding to `tree.shareName`
+    private func resolveVolume(for tree: SMBTreeConnection) async throws -> (volumeID: UInt16, volumeName: String) {
+        let shareKey = tree.shareName.lowercased()
+        if let existing = openVolumes[shareKey] {
+            return (existing, tree.shareName)
         }
-        return volumeID
+        // Attempt to open the requested AFP volume on demand
+        if !tree.shareName.isEmpty && shareKey != "ipc$" {
+            do {
+                let volumes = try await client.getVolumes()
+                if let match = volumes.first(where: { $0.name.caseInsensitiveCompare(tree.shareName) == .orderedSame }) {
+                    let volumeID = try await client.openVolume(name: match.name)
+                    openVolumes[shareKey] = volumeID
+                    logger.info("Opened AFP volume '\(match.name)' for share '\(tree.shareName)' (ID: \(volumeID))")
+                    return (volumeID, match.name)
+                }
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
+            }
+            throw NTStatus.badNetworkName
+        }
+        guard let volumeID = defaultVolumeID, let volumeName = defaultVolumeName else {
+            throw NTStatus.badNetworkName
+        }
+        return (volumeID, volumeName)
     }
 
-    /// Resolve a multi-component path to (directoryID, filename)
-    /// AFP doesn't support multi-component paths directly, so we traverse directory by directory
-    private func resolvePath(_ path: SMBPath) async throws -> (volumeID: UInt16, directoryID: UInt32, filename: String) {
-        let volumeID = try getDefaultVolumeID()
-        let volumeName = defaultVolumeName ?? ""
+    private func forkCacheKey(volumeID: UInt16, path: SMBPath) -> String {
+        "\(volumeID):\(path.components.joined(separator: "\0"))"
+    }
+
+    private func dirCacheKey(volumeID: UInt16, components: [String]) -> String {
+        "\(volumeID):\0\(components.joined(separator: "\0"))"
+    }
+
+    private func cacheDirectoryID(volumeID: UInt16, components: [String], dirID: UInt32) {
+        let now = Date()
+        if dirIDCache.count >= dirIDCacheMaxEntries {
+            dirIDCache = dirIDCache.filter { now.timeIntervalSince($0.value.timestamp) <= dirIDCacheTTL }
+            if dirIDCache.count >= dirIDCacheMaxEntries {
+                let overflow = dirIDCache.count - dirIDCacheMaxEntries + 1
+                let oldest = dirIDCache.sorted { $0.value.timestamp < $1.value.timestamp }.prefix(overflow).map(\.key)
+                for key in oldest { dirIDCache.removeValue(forKey: key) }
+            }
+        }
+        dirIDCache[dirCacheKey(volumeID: volumeID, components: components)] = (dirID: dirID, timestamp: now)
+    }
+
+    private nonisolated func validateAFP32BitRange(offset: UInt64, length: UInt64 = 0) throws -> (offset: Int32, length: Int32) {
+        guard offset <= UInt64(Int32.max),
+              length <= UInt64(Int32.max),
+              offset + length <= UInt64(Int32.max) else {
+            throw NTStatus.invalidParameter
+        }
+        return (Int32(offset), Int32(length))
+    }
+
+    /// Resolve a multi-component path to (volumeID, directoryID, filename) within the tree's share volume
+    private func resolvePath(_ path: SMBPath, tree: SMBTreeConnection) async throws -> (volumeID: UInt16, directoryID: UInt32, filename: String) {
+        try path.validate()
+        let (volumeID, _) = try await resolveVolume(for: tree)
 
         let components = path.components
         if components.isEmpty {
@@ -120,54 +185,92 @@ public actor AFPBackend: SMBBackend {
         }
 
         if components.count == 1 {
-            // Single component - look up from root
             return (volumeID, 2, components[0])
         }
 
-        // Build the parent path (everything except the last component)
         let parentComponents = Array(components.dropLast())
-        let parentPath = parentComponents.joined(separator: "/")
-        let cacheKey = "\(volumeName)/\(parentPath)"
+        let fullParentKey = dirCacheKey(volumeID: volumeID, components: parentComponents)
 
-        // Check cache first
-        if let cached = dirIDCache[cacheKey] {
+        if let cached = dirIDCache[fullParentKey] {
             if Date().timeIntervalSince(cached.timestamp) > dirIDCacheTTL {
-                dirIDCache.removeValue(forKey: cacheKey)
+                dirIDCache.removeValue(forKey: fullParentKey)
             } else {
                 return (volumeID, cached.dirID, components.last!)
             }
         }
 
-        // Traverse to parent directory
-        var currentDirID: UInt32 = 2  // Start at root
-        var pathSoFar = ""
+        var currentDirID: UInt32 = 2
+        var prefixComponents: [String] = []
 
         for component in parentComponents {
-            pathSoFar = pathSoFar.isEmpty ? component : "\(pathSoFar)/\(component)"
-            let intermediateCacheKey = "\(volumeName)/\(pathSoFar)"
+            prefixComponents.append(component)
+            let intermediateKey = dirCacheKey(volumeID: volumeID, components: prefixComponents)
 
-            // Check cache for this intermediate path
-            if let cached = dirIDCache[intermediateCacheKey] {
+            if let cached = dirIDCache[intermediateKey] {
                 if Date().timeIntervalSince(cached.timestamp) > dirIDCacheTTL {
-                    dirIDCache.removeValue(forKey: intermediateCacheKey)
+                    dirIDCache.removeValue(forKey: intermediateKey)
                 } else {
                     currentDirID = cached.dirID
                     continue
                 }
             }
 
-            // Look up this directory
-            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: currentDirID, path: component)
+            let info: AFPFileInfo
+            do {
+                info = try await client.getFileDirParams(volumeID: volumeID, directoryID: currentDirID, path: component)
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
+            }
             guard info.isDirectory else {
-                throw NTStatus.objectNameNotFound
+                throw NTStatus.objectPathNotFound
             }
             currentDirID = info.nodeID
-
-            // Cache this directory
-            dirIDCache[intermediateCacheKey] = (dirID: currentDirID, timestamp: Date())
+            cacheDirectoryID(volumeID: volumeID, components: prefixComponents, dirID: currentDirID)
         }
 
         return (volumeID, currentDirID, components.last!)
+    }
+
+    /// Run a body with an open AFP fork and ALWAYS await flush/close before returning or rethrowing
+    private func withOpenFork<T>(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        filename: String,
+        resourceFork: Bool,
+        accessMode: ForkAccessMode,
+        flushOnClose: Bool,
+        body: (UInt16) async throws -> T
+    ) async throws -> T {
+        let forkRef: UInt16
+        do {
+            forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: filename,
+                resourceFork: resourceFork,
+                accessMode: accessMode
+            )
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
+
+        do {
+            let result = try await body(forkRef)
+            if flushOnClose {
+                try? await client.flushFork(forkRef)
+            }
+            try? await client.closeFork(forkRef)
+            return result
+        } catch {
+            if flushOnClose {
+                try? await client.flushFork(forkRef)
+            }
+            try? await client.closeFork(forkRef)
+            if let afpError = error as? AFPError {
+                throw AFPToSMBErrorMapper.map(afpError)
+            }
+            throw error
+        }
     }
 
     // MARK: - SMBBackend Protocol
@@ -183,25 +286,30 @@ public actor AFPBackend: SMBBackend {
         isDirectory: Bool,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
+        try smbPath.validate()
         let normalizedPath = smbPath.cacheKey
 
         // Block .DS_Store and other system files
-        if isBlockedPath(normalizedPath) {
+        if isBlockedPath(smbPath) {
             throw NTStatus.accessDenied
         }
 
-        // Handle AppleDouble paths - open and create operations are allowed
-        if ClassicMacPath.isAppleDouble(normalizedPath) {
-            let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
-            let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
-            let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
+        // Enforce read-only mode on mutating dispositions
+        if readOnly && disposition != .open {
+            throw NTStatus.mediaWriteProtected
+        }
 
-            // Check if base file exists
+        // Handle AppleDouble paths - preserve Classic Mac '/' in filenames using SMBPath directly
+        if let baseSmbPath = smbPath.appleDoubleBasePath {
+            let appleDoubleFilename = smbPath.filename
+
             var baseFileExists = false
             var baseFileInfo: AFPFileInfo?
+            var resolvedBase: (volumeID: UInt16, directoryID: UInt32, filename: String)?
             do {
-                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-                baseFileInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                let res = try await resolvePath(baseSmbPath, tree: tree)
+                resolvedBase = res
+                baseFileInfo = try await client.getFileDirParams(volumeID: res.volumeID, directoryID: res.directoryID, path: res.filename)
                 baseFileExists = true
             } catch {
                 baseFileExists = false
@@ -209,17 +317,14 @@ public actor AFPBackend: SMBBackend {
 
             switch disposition {
             case .open:
-                // Open existing AppleDouble - base file must exist
-                guard baseFileExists else {
+                guard baseFileExists, let res = resolvedBase else {
                     throw NTStatus.objectNameNotFound
                 }
-                // Use AppleDoubleHelper cache for file info
                 do {
-                    let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
                     guard let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
-                        volumeID: volumeID,
-                        directoryID: dirID,
-                        filename: filename
+                        volumeID: res.volumeID,
+                        directoryID: res.directoryID,
+                        filename: res.filename
                     ) else {
                         throw NTStatus.objectNameNotFound
                     }
@@ -232,21 +337,20 @@ public actor AFPBackend: SMBBackend {
                     )
                 } catch let error as NTStatus {
                     throw error
+                } catch let error as AFPError {
+                    throw AFPToSMBErrorMapper.map(error)
                 } catch {
                     throw NTStatus.objectNameNotFound
                 }
 
             case .create, .openIf, .overwrite, .overwriteIf, .supersede:
-                // For write operations, base file must exist (we write metadata TO the base file)
-                guard baseFileExists, let info = baseFileInfo else {
+                guard baseFileExists, let info = baseFileInfo, let res = resolvedBase else {
                     throw NTStatus.objectNameNotFound
                 }
 
-                // Clear any existing write buffer for this path
-                appleDoubleWriteBuffer.removeValue(forKey: normalizedPath)
+                let bufKey = forkCacheKey(volumeID: res.volumeID, path: smbPath)
+                appleDoubleWriteBuffer.removeValue(forKey: bufKey)
 
-                // Return synthesized info for the AppleDouble file
-                // Calculate expected size (will be updated during writes)
                 let currentSize = AppleDouble.calculatedSize(
                     finderInfoLength: 32,
                     resourceForkLength: Int64(info.resourceForkLength)
@@ -263,7 +367,8 @@ public actor AFPBackend: SMBBackend {
         }
 
         // Special case: root directory always exists
-        if normalizedPath.isEmpty {
+        if smbPath.isRoot {
+            _ = try await resolveVolume(for: tree)
             return SMBFileInfoResponse(
                 fileName: "",
                 isDirectory: true,
@@ -273,9 +378,8 @@ public actor AFPBackend: SMBBackend {
             )
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
 
-        // Check if file/directory exists (always fetch fresh metadata)
         var fileExists = false
         var existingInfo: AFPFileInfo?
 
@@ -283,79 +387,91 @@ public actor AFPBackend: SMBBackend {
             existingInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
             fileExists = true
         } catch let error as AFPError {
-            // Object not found is expected for create operations
-            if case .afpError(let code, _) = error {
-                if code == -5018 || code == -5019 {  // objectNotFound
-                    fileExists = false
-                } else {
-                    throw AFPToSMBErrorMapper.map(error)
-                }
+            if case .afpError(let code, _) = error,
+               code == AFPResultCode.objectNotFound.rawValue || code == AFPResultCode.itemNotFound.rawValue {
+                fileExists = false
             } else {
                 throw AFPToSMBErrorMapper.map(error)
             }
         }
 
-        // Handle disposition
-        switch disposition {
-        case .open:  // FILE_OPEN - must exist
-            guard fileExists, let info = existingInfo else {
-                throw NTStatus.objectNameNotFound
-            }
-            return mapAFPToSMB(info, path: normalizedPath)
-
-        case .create:  // FILE_CREATE - must not exist
-            guard !fileExists else {
-                throw NTStatus.objectNameCollision
-            }
-            if isDirectory {
-                _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
-            } else {
-                try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
-            }
-            let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            return mapAFPToSMB(newInfo, path: normalizedPath)
-
-        case .openIf:  // FILE_OPEN_IF - open if exists, create if not
-            if fileExists, let info = existingInfo {
+        do {
+            switch disposition {
+            case .open:
+                guard fileExists, let info = existingInfo else {
+                    throw NTStatus.objectNameNotFound
+                }
                 return mapAFPToSMB(info, path: normalizedPath)
-            }
-            if isDirectory {
-                _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
-            } else {
-                try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
-            }
-            let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            return mapAFPToSMB(newInfo, path: normalizedPath)
 
-        case .overwrite:  // FILE_OVERWRITE - must exist, truncate
-            guard fileExists else {
-                throw NTStatus.objectNameNotFound
-            }
-            // Delete and recreate to truncate
-            try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
-            try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
-            let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            return mapAFPToSMB(newInfo, path: normalizedPath)
+            case .create:
+                guard !fileExists else {
+                    throw NTStatus.objectNameCollision
+                }
+                if isDirectory {
+                    _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
+                } else {
+                    try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
+                }
+                directoryCache.invalidateDirectory(dirPath: smbPath.parent.cacheKey)
+                let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                return mapAFPToSMB(newInfo, path: normalizedPath)
 
-        case .overwriteIf:  // FILE_OVERWRITE_IF - create or truncate
-            if fileExists {
+            case .openIf:
+                if fileExists, let info = existingInfo {
+                    return mapAFPToSMB(info, path: normalizedPath)
+                }
+                if isDirectory {
+                    _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
+                } else {
+                    try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
+                }
+                directoryCache.invalidateDirectory(dirPath: smbPath.parent.cacheKey)
+                let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                return mapAFPToSMB(newInfo, path: normalizedPath)
+
+            case .overwrite:
+                guard fileExists else {
+                    throw NTStatus.objectNameNotFound
+                }
+                if let fork = openForkCache.removeValue(forKey: forkCacheKey(volumeID: volumeID, path: smbPath)) {
+                    try? await client.closeFork(fork.forkRef)
+                }
                 try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
-            }
-            try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
-            let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            return mapAFPToSMB(newInfo, path: normalizedPath)
-
-        case .supersede:  // FILE_SUPERSEDE - delete and recreate
-            if fileExists {
-                try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
-            }
-            if isDirectory {
-                _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
-            } else {
                 try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
+                directoryCache.invalidate(path: normalizedPath)
+                let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                return mapAFPToSMB(newInfo, path: normalizedPath)
+
+            case .overwriteIf:
+                if fileExists {
+                    if let fork = openForkCache.removeValue(forKey: forkCacheKey(volumeID: volumeID, path: smbPath)) {
+                        try? await client.closeFork(fork.forkRef)
+                    }
+                    try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
+                }
+                try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
+                directoryCache.invalidateDirectory(dirPath: smbPath.parent.cacheKey)
+                let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                return mapAFPToSMB(newInfo, path: normalizedPath)
+
+            case .supersede:
+                if fileExists {
+                    if let fork = openForkCache.removeValue(forKey: forkCacheKey(volumeID: volumeID, path: smbPath)) {
+                        try? await client.closeFork(fork.forkRef)
+                    }
+                    try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
+                }
+                if isDirectory {
+                    _ = try await client.createDirectory(volumeID: volumeID, directoryID: dirID, name: filename)
+                } else {
+                    try await client.createFile(volumeID: volumeID, directoryID: dirID, name: filename)
+                }
+                directoryCache.invalidateDirectory(dirPath: smbPath.parent.cacheKey)
+                let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+                return mapAFPToSMB(newInfo, path: normalizedPath)
             }
-            let newInfo = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            return mapAFPToSMB(newInfo, path: normalizedPath)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
         }
     }
 
@@ -363,24 +479,29 @@ public actor AFPBackend: SMBBackend {
         path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws {
-        let normalizedPath = smbPath.cacheKey
+        guard let (volumeID, _) = try? await resolveVolume(for: tree) else {
+            return
+        }
+        let cacheKey = forkCacheKey(volumeID: volumeID, path: smbPath)
 
         // Flush any pending AppleDouble writes
-        if ClassicMacPath.isAppleDouble(normalizedPath) {
-            if let buffer = appleDoubleWriteBuffer.removeValue(forKey: normalizedPath) {
-                // Try to commit any remaining buffered data
+        if smbPath.isAppleDouble {
+            if let buffer = appleDoubleWriteBuffer.removeValue(forKey: cacheKey) {
                 if let parsed = AppleDouble.parse(buffer) {
                     try await commitAppleDouble(
-                        normalizedPath: normalizedPath,
+                        smbPath: smbPath,
+                        tree: tree,
                         parsed: parsed
                     )
-                    logger.debug("Flushed AppleDouble write buffer on close for '\(normalizedPath)'")
+                    logger.debug("Flushed AppleDouble write buffer on close for '\(smbPath.description)'")
                 }
             }
         }
 
-        // AFP doesn't have an explicit close for files opened via getFileDirParams
-        // Forks are closed after each read/write operation
+        // Close any cached read fork for this file
+        if let fork = openForkCache.removeValue(forKey: cacheKey) {
+            try? await client.closeFork(fork.forkRef)
+        }
     }
 
     public func read(
@@ -389,80 +510,92 @@ public actor AFPBackend: SMBBackend {
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        let normalizedPath = smbPath.cacheKey
+        try smbPath.validate()
 
         // Handle AppleDouble reads - synthesize from AFP metadata via helper
-        if ClassicMacPath.isAppleDouble(normalizedPath) {
-            let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
-            let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
-            let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
+        if let baseSmbPath = smbPath.appleDoubleBasePath {
+            let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath, tree: tree)
 
-            // Use AppleDoubleHelper to read/synthesize (handles caching internally)
-            guard let appleDouble = try await appleDoubleHelper.readAppleDouble(
-                volumeID: volumeID,
-                directoryID: dirID,
-                filename: filename
-            ) else {
-                // File has no metadata - return empty
+            let appleDouble: Data?
+            do {
+                appleDouble = try await appleDoubleHelper.readAppleDouble(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    filename: filename
+                )
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
+            }
+
+            guard let data = appleDouble else {
                 throw NTStatus.objectNameNotFound
             }
 
-            // Return requested range
-            let start = min(Int(offset), appleDouble.count)
-            let end = min(start + Int(length), appleDouble.count)
-            return appleDouble.subdata(in: start..<end)
+            guard offset < UInt64(data.count) else {
+                return Data()
+            }
+            let start = Int(offset)
+            let readLen = min(Int(clamping: length), data.count - start)
+            return data.subdata(in: start..<(start + readLen))
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (afpOffset, afpLength) = try validateAFP32BitRange(offset: offset, length: UInt64(length))
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let cacheKey = forkCacheKey(volumeID: volumeID, path: smbPath)
 
         // Use cached fork reference to avoid repeated open/close cycles
-        // Check for cached open fork
         let forkRef: UInt16
-        if let cached = openForkCache[normalizedPath],
+        if let cached = openForkCache[cacheKey],
            Date().timeIntervalSince(cached.timestamp) < openForkCacheMaxAge {
             forkRef = cached.forkRef
-            logger.debug("Fork cache HIT: '\(normalizedPath)' forkRef=\(forkRef)")
+            var updated = cached
+            updated.timestamp = Date()
+            openForkCache[cacheKey] = updated
         } else {
-            // Close expired fork if exists
-            if let expired = openForkCache[normalizedPath] {
-                logger.debug("Fork cache EXPIRED: '\(normalizedPath)' closing forkRef=\(expired.forkRef)")
+            // Remove before awaiting close to avoid reentrancy double-close races
+            if let expired = openForkCache.removeValue(forKey: cacheKey) {
                 try? await client.closeFork(expired.forkRef)
-                openForkCache.removeValue(forKey: normalizedPath)
             }
 
-            // Evict oldest fork if at capacity
             if openForkCache.count >= openForkCacheMaxCount {
-                if let oldest = openForkCache.min(by: { $0.value.timestamp < $1.value.timestamp }) {
-                    logger.debug("Fork cache EVICT: '\(oldest.key)' closing forkRef=\(oldest.value.forkRef)")
-                    try? await client.closeFork(oldest.value.forkRef)
-                    openForkCache.removeValue(forKey: oldest.key)
+                if let oldestKey = openForkCache.min(by: { $0.value.timestamp < $1.value.timestamp })?.key,
+                   let oldest = openForkCache.removeValue(forKey: oldestKey) {
+                    try? await client.closeFork(oldest.forkRef)
                 }
             }
 
-            // Open new fork and cache it
-            forkRef = try await client.openFork(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                resourceFork: false,
-                accessMode: .read
+            do {
+                forkRef = try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: filename,
+                    resourceFork: false,
+                    accessMode: .read
+                )
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
+            }
+
+            // Re-check if a concurrent task already cached a fork while we awaited openFork
+            if let raced = openForkCache.removeValue(forKey: cacheKey) {
+                try? await client.closeFork(raced.forkRef)
+            }
+            openForkCache[cacheKey] = (forkRef: forkRef, volumeID: volumeID, dirID: dirID, filename: filename, timestamp: Date())
+        }
+
+        do {
+            return try await client.read(
+                forkRefNum: forkRef,
+                offset: afpOffset,
+                length: afpLength
             )
-            openForkCache[normalizedPath] = (forkRef: forkRef, volumeID: volumeID, dirID: dirID, filename: filename, timestamp: Date())
-            logger.debug("Fork cache MISS: '\(normalizedPath)' opened forkRef=\(forkRef)")
+        } catch let error as AFPError {
+            // Evict potentially stale fork on error
+            if let stale = openForkCache.removeValue(forKey: cacheKey) {
+                try? await client.closeFork(stale.forkRef)
+            }
+            throw AFPToSMBErrorMapper.map(error)
         }
-
-        // Update timestamp on access
-        if var cached = openForkCache[normalizedPath] {
-            cached.timestamp = Date()
-            openForkCache[normalizedPath] = cached
-        }
-
-        // Read data (AFPClient.read handles chunking internally for ATP transport limits)
-        return try await client.read(
-            forkRefNum: forkRef,
-            offset: Int32(truncatingIfNeeded: offset),
-            length: Int32(length)
-        )
     }
 
     public func write(
@@ -472,110 +605,109 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws -> UInt32 {
         guard !readOnly else {
-            throw NTStatus.accessDenied
+            throw NTStatus.mediaWriteProtected
         }
+        try smbPath.validate()
 
         let normalizedPath = smbPath.cacheKey
 
         // Block .DS_Store and other system files
-        if isBlockedPath(normalizedPath) {
+        if isBlockedPath(smbPath) {
             throw NTStatus.accessDenied
         }
 
         // Handle AppleDouble writes - buffer data and write to base file's metadata/resource fork
-        if ClassicMacPath.isAppleDouble(normalizedPath) {
+        if smbPath.isAppleDouble {
             return try await writeAppleDouble(
                 path: smbPath,
-                normalizedPath: normalizedPath,
                 offset: offset,
                 data: data,
                 tree: tree
             )
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        _ = try validateAFP32BitRange(offset: offset, length: UInt64(data.count))
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let cacheKey = forkCacheKey(volumeID: volumeID, path: smbPath)
 
-        // Open data fork for writing
-        let forkRef = try await client.openFork(
+        // Close any cached read fork before opening for write
+        if let cached = openForkCache.removeValue(forKey: cacheKey) {
+            try? await client.closeFork(cached.forkRef)
+        }
+
+        let totalWritten = try await withOpenFork(
             volumeID: volumeID,
             directoryID: dirID,
-            path: filename,
+            filename: filename,
             resourceFork: false,
-            accessMode: .write
-        )
+            accessMode: .write,
+            flushOnClose: true
+        ) { forkRef in
+            var currentOffset = offset
+            let chunkSize = AFPConstants.writeChunkSize
+            var written: UInt32 = 0
+            var remainingData = data
 
-        defer {
-            Task {
-                try? await client.flushFork(forkRef)
-                try? await client.closeFork(forkRef)
+            while !remainingData.isEmpty {
+                let writeSize = min(chunkSize, remainingData.count)
+                let chunk = remainingData.prefix(writeSize)
+                let (chunkOffset, _) = try validateAFP32BitRange(offset: currentOffset, length: UInt64(writeSize))
+
+                _ = try await client.write(
+                    forkRefNum: forkRef,
+                    offset: chunkOffset,
+                    data: Data(chunk)
+                )
+
+                currentOffset += UInt64(writeSize)
+                written += UInt32(writeSize)
+                remainingData = remainingData.dropFirst(writeSize)
             }
+            return written
         }
 
-        // Write in chunks for Classic Mac compatibility
-        var currentOffset = offset
-        let chunkSize = AFPConstants.writeChunkSize
-        var totalWritten: UInt32 = 0
-
-        var remainingData = data
-        while !remainingData.isEmpty {
-            let writeSize = min(chunkSize, remainingData.count)
-            let chunk = remainingData.prefix(writeSize)
-
-            _ = try await client.write(
-                forkRefNum: forkRef,
-                offset: Int32(truncatingIfNeeded: currentOffset),
-                data: Data(chunk)
-            )
-
-            currentOffset += UInt64(writeSize)
-            totalWritten += UInt32(writeSize)
-            remainingData = remainingData.dropFirst(writeSize)
-        }
-
-        // Invalidate caches since file changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
         directoryCache.invalidate(path: normalizedPath)
 
         return totalWritten
     }
 
-    /// Write AppleDouble data to base file's FinderInfo and resource fork
-    /// Buffers incoming data and commits when we have a complete AppleDouble structure
+    /// Write AppleDouble data to base file's FinderInfo and resource fork (bounded buffer)
     private func writeAppleDouble(
         path smbPath: SMBPath,
-        normalizedPath: String,
         offset: UInt64,
         data: Data,
         tree: SMBTreeConnection
     ) async throws -> UInt32 {
-        // Get or create buffer for this path
-        var buffer = appleDoubleWriteBuffer[normalizedPath] ?? Data()
+        let (volumeID, _) = try await resolveVolume(for: tree)
+        let bufKey = forkCacheKey(volumeID: volumeID, path: smbPath)
 
-        // Handle writes at different offsets
-        // Extend buffer if needed
-        let requiredSize = Int(offset) + data.count
+        guard let startOffset = Int(exactly: offset),
+              startOffset >= 0,
+              data.count <= maxAppleDoubleBufferBytes - startOffset else {
+            throw NTStatus.diskFull
+        }
+
+        if appleDoubleWriteBuffer[bufKey] == nil && appleDoubleWriteBuffer.count >= maxAppleDoubleBufferedFiles {
+            throw NTStatus.quotaExceeded
+        }
+
+        var buffer = appleDoubleWriteBuffer[bufKey] ?? Data()
+        let requiredSize = startOffset + data.count
         if buffer.count < requiredSize {
             buffer.append(Data(count: requiredSize - buffer.count))
         }
 
-        // Write data at offset
-        let startIndex = buffer.startIndex + Int(offset)
-        let endIndex = startIndex + data.count
-        buffer.replaceSubrange(startIndex..<endIndex, with: data)
+        let startIndex = buffer.startIndex + startOffset
+        buffer.replaceSubrange(startIndex..<(startIndex + data.count), with: data)
+        appleDoubleWriteBuffer[bufKey] = buffer
 
-        appleDoubleWriteBuffer[normalizedPath] = buffer
-
-        // Try to parse and commit if we have enough data
-        // AppleDouble minimum header is 26 bytes (magic + version + filler + numEntries)
-        if buffer.count >= 26 {
-            // Check if we have a valid AppleDouble header
-            if let parsed = AppleDouble.parse(buffer) {
-                // We have a complete AppleDouble - commit to AFP
-                try await commitAppleDouble(
-                    normalizedPath: normalizedPath,
-                    parsed: parsed
-                )
-            }
+        if buffer.count >= 26, let parsed = AppleDouble.parse(buffer) {
+            try await commitAppleDouble(
+                smbPath: smbPath,
+                tree: tree,
+                parsed: parsed
+            )
         }
 
         return UInt32(data.count)
@@ -583,77 +715,74 @@ public actor AFPBackend: SMBBackend {
 
     /// Commit parsed AppleDouble data to the base file's AFP metadata and resource fork
     private func commitAppleDouble(
-        normalizedPath: String,
+        smbPath: SMBPath,
+        tree: SMBTreeConnection,
         parsed: AppleDouble.ParsedData
     ) async throws {
-        let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
-        let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
-        let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
+        guard let baseSmbPath = smbPath.appleDoubleBasePath else {
+            throw NTStatus.objectNameInvalid
+        }
+        let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath, tree: tree)
 
-        // Write FinderInfo if present (32 bytes)
-        if let finderInfoData = parsed.finderInfo, finderInfoData.count >= 32 {
-            let finderInfo = FinderInfo(data: finderInfoData.prefix(32))
-            try await client.setFileDirParams(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                finderInfo: finderInfo
-            )
-            logger.debug("Wrote FinderInfo from AppleDouble for '\(basePath)'")
+        do {
+            if let finderInfoData = parsed.finderInfo, finderInfoData.count >= 32 {
+                let finderInfo = FinderInfo(data: finderInfoData.prefix(32))
+                try await client.setFileDirParams(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: filename,
+                    finderInfo: finderInfo
+                )
+            }
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
         }
 
-        // Write resource fork if present and non-empty
         if let resourceFork = parsed.resourceFork, !resourceFork.isEmpty {
-            let forkRef = try await client.openFork(
+            _ = try validateAFP32BitRange(offset: 0, length: UInt64(resourceFork.count))
+            try await withOpenFork(
                 volumeID: volumeID,
                 directoryID: dirID,
-                path: filename,
+                filename: filename,
                 resourceFork: true,
-                accessMode: .write
-            )
+                accessMode: .write,
+                flushOnClose: true
+            ) { forkRef in
+                try await client.setForkParams(forkRef, length: 0)
+                var currentOffset: UInt64 = 0
+                let chunkSize = AFPConstants.writeChunkSize
+                var remainingData = resourceFork
 
-            defer {
-                Task {
-                    try? await client.flushFork(forkRef)
-                    try? await client.closeFork(forkRef)
+                while !remainingData.isEmpty {
+                    let writeSize = min(chunkSize, remainingData.count)
+                    let chunk = remainingData.prefix(writeSize)
+                    let (chunkOffset, _) = try validateAFP32BitRange(offset: currentOffset, length: UInt64(writeSize))
+
+                    _ = try await client.write(
+                        forkRefNum: forkRef,
+                        offset: chunkOffset,
+                        data: Data(chunk)
+                    )
+
+                    currentOffset += UInt64(writeSize)
+                    remainingData = remainingData.dropFirst(writeSize)
                 }
             }
-
-            // Write resource fork in chunks
-            var currentOffset: UInt64 = 0
-            let chunkSize = AFPConstants.writeChunkSize
-            var remainingData = resourceFork
-
-            while !remainingData.isEmpty {
-                let writeSize = min(chunkSize, remainingData.count)
-                let chunk = remainingData.prefix(writeSize)
-
-                _ = try await client.write(
-                    forkRefNum: forkRef,
-                    offset: Int32(truncatingIfNeeded: currentOffset),
-                    data: Data(chunk)
-                )
-
-                currentOffset += UInt64(writeSize)
-                remainingData = remainingData.dropFirst(writeSize)
-            }
-
-            logger.debug("Wrote \(resourceFork.count) bytes to resource fork from AppleDouble for '\(basePath)'")
         }
 
-        // Invalidate caches for the base file since its metadata changed
-        await appleDoubleHelper.invalidateCache(path: basePath)
-        directoryCache.invalidate(path: basePath)
+        await appleDoubleHelper.invalidateCache(path: baseSmbPath.cacheKey)
+        directoryCache.invalidate(path: baseSmbPath.cacheKey)
     }
 
     public func getFileInfo(
         path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> SMBFileInfoResponse {
+        try smbPath.validate()
         let normalizedPath = smbPath.cacheKey
 
-        // Special case: root directory
-        if normalizedPath.isEmpty {
+        if smbPath.isRoot {
+            _ = try await resolveVolume(for: tree)
             return SMBFileInfoResponse(
                 fileName: "",
                 isDirectory: true,
@@ -663,22 +792,15 @@ public actor AFPBackend: SMBBackend {
             )
         }
 
-        // Handle AppleDouble paths - synthesize info from base file using cache
-        if ClassicMacPath.isAppleDouble(normalizedPath) {
-            let basePath = ClassicMacPath.basePathFromAppleDouble(normalizedPath)
-            let appleDoubleFilename = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
-
+        if let baseSmbPath = smbPath.appleDoubleBasePath {
+            let appleDoubleFilename = smbPath.filename
             do {
-                let baseSmbPath = SMBPath(components: basePath.isEmpty ? [] : basePath.split(separator: "/").map(String.init))
-                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-
-                // Use AppleDoubleHelper cache for file info
+                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath, tree: tree)
                 guard let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
                     volumeID: volumeID,
                     directoryID: dirID,
                     filename: filename
                 ) else {
-                    // File has no metadata - AppleDouble doesn't exist
                     throw NTStatus.objectNameNotFound
                 }
 
@@ -691,15 +813,20 @@ public actor AFPBackend: SMBBackend {
                 )
             } catch let error as NTStatus {
                 throw error
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
             } catch {
-                // Base file doesn't exist - AppleDouble doesn't exist either
                 throw NTStatus.objectNameNotFound
             }
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-        return mapAFPToSMB(info, path: normalizedPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        do {
+            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+            return mapAFPToSMB(info, path: normalizedPath)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
     }
 
     public func queryDirectory(
@@ -709,20 +836,20 @@ public actor AFPBackend: SMBBackend {
         maxEntries: Int,
         tree: SMBTreeConnection
     ) async throws -> [SMBDirectoryEntry] {
+        try smbPath.validate()
+        guard startIndex >= 0, maxEntries > 0 else { return [] }
+
         let normalizedPath = smbPath.cacheKey
 
-        // Handle AppleDouble pattern queries
-        // macOS Finder queries for "._*" patterns to find metadata files
+        // Handle AppleDouble pattern queries (only on startIndex == 0 to avoid infinite enumeration loops!)
         if pattern != "*" && ClassicMacPath.isAppleDouble(pattern) {
-            // For AppleDouble pattern queries, look up the base file using cache
-            let basePath = ClassicMacPath.basePathFromAppleDouble(pattern)
-            let fullBasePath = normalizedPath.isEmpty ? basePath : "\(normalizedPath)/\(basePath)"
-            let baseSmbPath = SMBPath(components: fullBasePath.isEmpty ? [] : fullBasePath.split(separator: "/").map(String.init))
+            guard startIndex == 0 else { return [] }
+            let baseFilename = String(pattern.dropFirst(2))
+            guard !baseFilename.isEmpty && baseFilename != "." && baseFilename != ".." else { return [] }
+            let baseSmbPath = smbPath.appending(baseFilename)
 
             do {
-                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath)
-
-                // Use AppleDoubleHelper cache for file info (includes nodeID)
+                let (volumeID, dirID, filename) = try await resolvePath(baseSmbPath, tree: tree)
                 if let fileInfo = try await appleDoubleHelper.getAppleDoubleFileInfo(
                     volumeID: volumeID,
                     directoryID: dirID,
@@ -730,7 +857,7 @@ public actor AFPBackend: SMBBackend {
                 ) {
                     return [SMBDirectoryEntry(
                         fileName: pattern,
-                        fileId: UInt64(fileInfo.nodeID) | 0x80000000,  // Mark as AppleDouble
+                        fileId: UInt64(fileInfo.nodeID) | 0x80000000,
                         isDirectory: false,
                         size: UInt64(fileInfo.size),
                         createdAt: fileInfo.creationDate,
@@ -743,17 +870,20 @@ public actor AFPBackend: SMBBackend {
             return []
         }
 
-        // Get directory ID
-        let volumeID = try getDefaultVolumeID()
-        var dirID: UInt32 = 2  // Root
+        let (volumeID, _) = try await resolveVolume(for: tree)
+        var dirID: UInt32 = 2
 
-        if !normalizedPath.isEmpty {
-            let (_, parentDirID, filename) = try await resolvePath(smbPath)
+        if !smbPath.isRoot {
+            let (_, parentDirID, filename) = try await resolvePath(smbPath, tree: tree)
             if filename.isEmpty {
                 dirID = parentDirID
             } else {
-                // Look up the directory to get its ID
-                let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: parentDirID, path: filename)
+                let info: AFPFileInfo
+                do {
+                    info = try await client.getFileDirParams(volumeID: volumeID, directoryID: parentDirID, path: filename)
+                } catch let error as AFPError {
+                    throw AFPToSMBErrorMapper.map(error)
+                }
                 guard info.isDirectory else {
                     throw NTStatus.notADirectory
                 }
@@ -761,86 +891,67 @@ public actor AFPBackend: SMBBackend {
             }
         }
 
-        // Optimization: if pattern is a specific filename (no wildcards), use cache or getFileDirParams
-        // instead of enumerating the entire directory. This avoids fetching all files just to
-        // return one.
+        // Optimization: specific filename (no wildcards). MUST guard startIndex == 0!
         let isSpecificFile = !pattern.isEmpty && pattern != "*" && !pattern.contains("*") && !pattern.contains("?")
 
         if isSpecificFile && pattern != "." && pattern != ".." {
-            // Check directory enumeration cache first
-            if let cached = directoryCache.getWithMtime(dirPath: normalizedPath, fileName: pattern) {
+            guard startIndex == 0 else { return [] }
+            let dirCacheNamespace = "\(volumeID):\(normalizedPath)"
+
+            if let cached = directoryCache.getWithMtime(dirPath: dirCacheNamespace, fileName: pattern) {
                 if !cached.isExpired {
-                    // Cache hit within TTL - return immediately
-                    logger.debug("DirCache HIT (fresh): \(normalizedPath)/\(pattern)")
                     return [cached.entry]
                 }
 
-                // TTL expired - fetch fresh mtime to validate
                 do {
                     let afpEntry = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: pattern)
                     let currentMtime = afpEntry.modificationDate ?? Self.epochDate
 
                     if currentMtime == cached.mtime {
-                        // mtime unchanged - refresh TTL and return cached
-                        logger.debug("DirCache HIT (mtime valid): \(normalizedPath)/\(pattern)")
-                        directoryCache.refreshTTL(dirPath: normalizedPath, fileName: pattern)
+                        directoryCache.refreshTTL(dirPath: dirCacheNamespace, fileName: pattern)
                         return [cached.entry]
                     }
 
-                    // mtime changed - update cache with fresh data
-                    logger.debug("DirCache STALE (mtime changed): \(normalizedPath)/\(pattern)")
                     let entry = buildSMBDirectoryEntry(from: afpEntry, pattern: pattern)
-                    directoryCache.update(dirPath: normalizedPath, fileName: pattern, entry: entry)
+                    directoryCache.update(dirPath: dirCacheNamespace, fileName: pattern, entry: entry)
 
-                    // Pre-populate directory ID cache for subdirectories
                     if afpEntry.isDirectory {
-                        let volumeName = defaultVolumeName ?? ""
                         let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
-                        let entryPath = normalizedPath.isEmpty ? (cleanName.isEmpty ? pattern : cleanName) : "\(normalizedPath)/\(cleanName.isEmpty ? pattern : cleanName)"
-                        let dirCacheKey = "\(volumeName)/\(entryPath)"
-                        dirIDCache[dirCacheKey] = (dirID: afpEntry.nodeID, timestamp: Date())
+                        let childName = cleanName.isEmpty ? pattern : cleanName
+                        cacheDirectoryID(volumeID: volumeID, components: smbPath.components + [childName], dirID: afpEntry.nodeID)
                     }
-
                     return [entry]
                 } catch {
-                    // File not found - remove from cache and return empty
-                    directoryCache.invalidate(path: normalizedPath.isEmpty ? pattern : "\(normalizedPath)/\(pattern)")
+                    directoryCache.invalidate(path: directoryCache.makeKey(dirPath: dirCacheNamespace, fileName: pattern))
                     return []
                 }
             }
 
-            // Cache miss - look up from AFP
-            logger.debug("DirCache MISS: \(normalizedPath)/\(pattern)")
             do {
                 let afpEntry = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: pattern)
                 let entry = buildSMBDirectoryEntry(from: afpEntry, pattern: pattern)
+                directoryCache.update(dirPath: dirCacheNamespace, fileName: pattern, entry: entry)
 
-                // Update cache with the fresh entry
-                directoryCache.update(dirPath: normalizedPath, fileName: pattern, entry: entry)
-
-                // Pre-populate directory ID cache for subdirectories
                 if afpEntry.isDirectory {
-                    let volumeName = defaultVolumeName ?? ""
                     let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
-                    let entryPath = normalizedPath.isEmpty ? (cleanName.isEmpty ? pattern : cleanName) : "\(normalizedPath)/\(cleanName.isEmpty ? pattern : cleanName)"
-                    let dirCacheKey = "\(volumeName)/\(entryPath)"
-                    dirIDCache[dirCacheKey] = (dirID: afpEntry.nodeID, timestamp: Date())
+                    let childName = cleanName.isEmpty ? pattern : cleanName
+                    cacheDirectoryID(volumeID: volumeID, components: smbPath.components + [childName], dirID: afpEntry.nodeID)
                 }
-
                 return [entry]
             } catch {
-                // File not found
                 return []
             }
         }
 
-        // Enumerate directory (for wildcard patterns or "*")
-        let entries = try await client.enumerate(volumeID: volumeID, directoryID: dirID)
+        let entries: [AFPFileInfo]
+        do {
+            entries = try await client.enumerate(volumeID: volumeID, directoryID: dirID)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
-        // Build result list
         var allEntries: [SMBDirectoryEntry] = []
 
-        // Only add . and .. entries when pattern is "*" or matches them
         if pattern == "*" || SMBPatternMatcher.matches(".", pattern: pattern) {
             allEntries.append(SMBDirectoryEntry(
                 fileName: ".",
@@ -862,23 +973,16 @@ public actor AFPBackend: SMBBackend {
             ))
         }
 
-        // Add actual entries
         for afpEntry in entries {
-            // Skip hidden control characters in filenames
             let cleanName = ClassicMacPath.sanitizeFilename(afpEntry.name)
             if cleanName.isEmpty { continue }
 
-            // Pattern matching (basic * wildcard support)
             if pattern != "*" && !SMBPatternMatcher.matches(cleanName, pattern: pattern) {
                 continue
             }
 
-            // Extract AAPL metadata from AFP file info
             let finderInfoData = afpEntry.finderInfo?.data ?? Data(count: 16)
             let resourceForkSize = UInt64(afpEntry.resourceForkLength)
-
-            // Calculate UNIX mode from AFP attributes
-            // Default: readable (0o444 for files, 0o555 for directories)
             let unixMode: UInt16 = afpEntry.isDirectory ? 0o755 : 0o644
 
             let entry = SMBDirectoryEntry(
@@ -894,28 +998,19 @@ public actor AFPBackend: SMBBackend {
             )
             allEntries.append(entry)
 
-            // Pre-populate directory ID cache for subdirectories
-            // This avoids getFileDirParams calls when navigating into these directories
             if afpEntry.isDirectory {
-                let volumeName = defaultVolumeName ?? ""
-                let entryPath = normalizedPath.isEmpty ? cleanName : "\(normalizedPath)/\(cleanName)"
-                let dirCacheKey = "\(volumeName)/\(entryPath)"
-                dirIDCache[dirCacheKey] = (dirID: afpEntry.nodeID, timestamp: Date())
+                cacheDirectoryID(volumeID: volumeID, components: smbPath.components + [cleanName], dirID: afpEntry.nodeID)
             }
         }
 
-        // Populate directory enumeration cache from wildcard enumeration
-        // This allows subsequent single-file QUERY_DIRECTORY calls to use cached data
         if pattern == "*" {
-            directoryCache.populate(dirPath: normalizedPath, entries: allEntries)
-            logger.debug("DirCache populated: \(allEntries.count - 2) entries for '\(normalizedPath.isEmpty ? "/" : normalizedPath)'")  // -2 for . and ..
+            directoryCache.populate(dirPath: "\(volumeID):\(normalizedPath)", entries: allEntries)
         }
 
-        // Apply pagination
-        let endIndex = min(startIndex + maxEntries, allEntries.count)
         if startIndex >= allEntries.count {
             return []
         }
+        let endIndex = min(startIndex + maxEntries, allEntries.count)
         return Array(allEntries[startIndex..<endIndex])
     }
 
@@ -924,22 +1019,30 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
+            throw NTStatus.mediaWriteProtected
+        }
+        try smbPath.validate()
+        guard !smbPath.isRoot else {
             throw NTStatus.accessDenied
         }
 
         let normalizedPath = smbPath.cacheKey
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let cacheKey = forkCacheKey(volumeID: volumeID, path: smbPath)
 
-        // Close any cached fork for this file before deleting
-        if let fork = openForkCache.removeValue(forKey: normalizedPath) {
+        if let fork = openForkCache.removeValue(forKey: cacheKey) {
             try? await client.closeFork(fork.forkRef)
         }
 
-        try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
+        do {
+            try await client.delete(volumeID: volumeID, directoryID: dirID, path: filename)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
-        // Invalidate caches for deleted file
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        directoryCache.invalidate(path: normalizedPath)
+        directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
+        dirIDCache.removeValue(forKey: dirCacheKey(volumeID: volumeID, components: smbPath.components))
     }
 
     public func rename(
@@ -948,30 +1051,52 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
-            throw NTStatus.accessDenied
+            throw NTStatus.mediaWriteProtected
+        }
+        try fromPath.validate()
+        try toPath.validate()
+        guard !fromPath.isRoot && !toPath.isRoot else {
+            throw NTStatus.invalidParameter
         }
 
-        let (volumeID, fromDirID, fromFilename) = try await resolvePath(fromPath)
+        let (volumeID, fromDirID, fromFilename) = try await resolvePath(fromPath, tree: tree)
+        let (toVolumeID, toDirID, toFilename) = try await resolvePath(toPath, tree: tree)
+        guard volumeID == toVolumeID else {
+            throw NTStatus.notSameDevice
+        }
 
-        // Close any cached fork for the source file before renaming
-        if let fork = openForkCache.removeValue(forKey: fromPath.cacheKey) {
+        let cacheKey = forkCacheKey(volumeID: volumeID, path: fromPath)
+        if let fork = openForkCache.removeValue(forKey: cacheKey) {
             try? await client.closeFork(fork.forkRef)
         }
 
-        // Get new name from destination path
-        let newName = toPath.filename
+        do {
+            if fromDirID == toDirID {
+                try await client.rename(
+                    volumeID: volumeID,
+                    directoryID: fromDirID,
+                    oldPath: fromFilename,
+                    newName: toFilename
+                )
+            } else {
+                try await client.moveAndRename(
+                    volumeID: volumeID,
+                    sourceDirectoryID: fromDirID,
+                    destDirectoryID: toDirID,
+                    sourcePath: fromFilename,
+                    destPath: "",
+                    newName: toFilename
+                )
+            }
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
-        try await client.rename(
-            volumeID: volumeID,
-            directoryID: fromDirID,
-            oldPath: fromFilename,
-            newName: newName
-        )
-
-        // Invalidate caches for renamed file (both old and new paths)
         await appleDoubleHelper.invalidateCache(path: fromPath.cacheKey)
-        directoryCache.invalidate(path: fromPath.cacheKey)
-        directoryCache.invalidate(path: toPath.cacheKey)
+        await appleDoubleHelper.invalidateCache(path: toPath.cacheKey)
+        directoryCache.invalidateDirectory(dirPath: "\(volumeID):\(fromPath.parent.cacheKey)")
+        directoryCache.invalidateDirectory(dirPath: "\(volumeID):\(toPath.parent.cacheKey)")
+        dirIDCache.removeValue(forKey: dirCacheKey(volumeID: volumeID, components: fromPath.components))
     }
 
     public func setFileInfo(
@@ -979,8 +1104,9 @@ public actor AFPBackend: SMBBackend {
         info: SMBFileInfoResponse,
         tree: SMBTreeConnection
     ) async throws {
-        // AFP setFileDirParams can set FinderInfo, dates, etc.
-        // For now, this is a no-op as we don't have the full mapping
+        guard !readOnly else {
+            throw NTStatus.mediaWriteProtected
+        }
         logger.debug("setFileInfo not fully implemented for path: \(smbPath.cacheKey)")
     }
 
@@ -991,34 +1117,34 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
-            throw NTStatus.accessDenied
+            throw NTStatus.mediaWriteProtected
         }
+        try smbPath.validate()
 
-        let normalizedPath = smbPath.cacheKey
-        if normalizedPath.isEmpty {
-            return  // Can't modify root timestamps
+        if smbPath.isRoot {
+            return
         }
-
-        // Skip if no timestamps to set
         guard creationTime != nil || modificationTime != nil else {
             return
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
 
-        try await client.setFileDirParams(
-            volumeID: volumeID,
-            directoryID: dirID,
-            path: filename,
-            creationDate: creationTime,
-            modificationDate: modificationTime
-        )
+        do {
+            try await client.setFileDirParams(
+                volumeID: volumeID,
+                directoryID: dirID,
+                path: filename,
+                creationDate: creationTime,
+                modificationDate: modificationTime
+            )
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
-        // Invalidate caches since file metadata changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        directoryCache.invalidate(path: normalizedPath)
-
-        logger.debug("Set timestamps for '\(normalizedPath)'")
+        directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
     }
 
     public func truncateFile(
@@ -1027,41 +1153,72 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
-            throw NTStatus.accessDenied
+            throw NTStatus.mediaWriteProtected
         }
+        try smbPath.validate()
+        let (validatedSize, _) = try validateAFP32BitRange(offset: newSize)
 
         let normalizedPath = smbPath.cacheKey
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let cacheKey = forkCacheKey(volumeID: volumeID, path: smbPath)
 
-        // Close any cached fork first (it might be open for reading)
-        if let fork = openForkCache.removeValue(forKey: normalizedPath) {
+        if let fork = openForkCache.removeValue(forKey: cacheKey) {
             try? await client.closeFork(fork.forkRef)
         }
 
-        // Open the data fork for writing
-        let forkRef = try await client.openFork(
+        try await withOpenFork(
             volumeID: volumeID,
             directoryID: dirID,
-            path: filename,
+            filename: filename,
             resourceFork: false,
-            accessMode: .write
-        )
-
-        defer {
-            Task {
-                try? await client.flushFork(forkRef)
-                try? await client.closeFork(forkRef)
-            }
+            accessMode: .write,
+            flushOnClose: true
+        ) { forkRef in
+            try await client.setForkParams(forkRef, length: Int64(validatedSize))
         }
 
-        // Use FPSetForkParms to set the fork length
-        try await client.setForkParams(forkRef, length: Int64(newSize))
-
-        logger.debug("Truncated '\(normalizedPath)' to \(newSize) bytes")
-
-        // Invalidate caches since file size changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        directoryCache.invalidate(path: normalizedPath)
+        directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
+    }
+
+    public func truncateStream(
+        path smbPath: SMBPath,
+        streamName: String,
+        newSize: UInt64,
+        tree: SMBTreeConnection
+    ) async throws {
+        guard !readOnly else {
+            throw NTStatus.mediaWriteProtected
+        }
+        try smbPath.validate()
+
+        if streamName == ClassicMacAttribute.afpInfoStream {
+            // AFP_AfpInfo is fixed 60 bytes; accept no-op truncates for Finder compatibility
+            return
+        }
+
+        guard streamName == ClassicMacAttribute.resourceForkStream ||
+              streamName == ClassicMacAttribute.resourceForkStreamAlt else {
+            throw NTStatus.objectNameNotFound
+        }
+
+        let (validatedSize, _) = try validateAFP32BitRange(offset: newSize)
+        let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+
+        try await withOpenFork(
+            volumeID: volumeID,
+            directoryID: dirID,
+            filename: filename,
+            resourceFork: true,
+            accessMode: .write,
+            flushOnClose: true
+        ) { forkRef in
+            try await client.setForkParams(forkRef, length: Int64(validatedSize))
+        }
+
+        await appleDoubleHelper.invalidateCache(path: normalizedPath)
+        directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
     }
 
     // MARK: - Extended Attributes (Classic Mac Metadata)
@@ -1071,14 +1228,18 @@ public actor AFPBackend: SMBBackend {
         name: String,
         tree: SMBTreeConnection
     ) async throws -> Data? {
-        let normalizedPath = smbPath.cacheKey
-
-        if normalizedPath.isEmpty {
-            return nil  // Root doesn't have extended attributes
+        try smbPath.validate()
+        if smbPath.isRoot {
+            return nil
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let info: AFPFileInfo
+        do {
+            info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
         switch name {
         case ClassicMacAttribute.finderInfo:
@@ -1095,11 +1256,12 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws {
         guard !readOnly else {
-            throw NTStatus.accessDenied
+            throw NTStatus.mediaWriteProtected
         }
+        try smbPath.validate()
 
         let normalizedPath = smbPath.cacheKey
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
 
         switch name {
         case ClassicMacAttribute.finderInfo:
@@ -1108,16 +1270,18 @@ public actor AFPBackend: SMBBackend {
                 return
             }
             let finderInfo = FinderInfo(data: value)
-            try await client.setFileDirParams(
-                volumeID: volumeID,
-                directoryID: dirID,
-                path: filename,
-                finderInfo: finderInfo
-            )
-            // Invalidate caches since FinderInfo changed
+            do {
+                try await client.setFileDirParams(
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    path: filename,
+                    finderInfo: finderInfo
+                )
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
+            }
             await appleDoubleHelper.invalidateCache(path: normalizedPath)
-            directoryCache.invalidate(path: normalizedPath)
-            logger.debug("Set FinderInfo for '\(normalizedPath)'")
+            directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
         default:
             logger.debug("Unsupported extended attribute: \(name)")
         }
@@ -1127,22 +1291,23 @@ public actor AFPBackend: SMBBackend {
         path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [String] {
-        let normalizedPath = smbPath.cacheKey
-
-        if normalizedPath.isEmpty {
+        try smbPath.validate()
+        if smbPath.isRoot {
             return []
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let info: AFPFileInfo
+        do {
+            info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
         var attrs: [String] = []
-
-        // Check if file has FinderInfo
         if let finderInfo = info.finderInfo, !finderInfo.data.allSatisfy({ $0 == 0 }) {
             attrs.append(ClassicMacAttribute.finderInfo)
         }
-
         return attrs
     }
 
@@ -1155,40 +1320,34 @@ public actor AFPBackend: SMBBackend {
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        // Handle AFP_AfpInfo stream - synthesize 60-byte metadata
+        try smbPath.validate()
+
         if streamName == ClassicMacAttribute.afpInfoStream {
             return try await readAfpInfoStream(path: smbPath, offset: offset, length: length, tree: tree)
         }
 
-        // Only support resource fork stream
         guard streamName == ClassicMacAttribute.resourceForkStream ||
               streamName == ClassicMacAttribute.resourceForkStreamAlt else {
             throw NTStatus.objectNameNotFound
         }
 
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (afpOffset, afpLength) = try validateAFP32BitRange(offset: offset, length: UInt64(length))
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
 
-        // Open resource fork
-        let forkRef = try await client.openFork(
+        return try await withOpenFork(
             volumeID: volumeID,
             directoryID: dirID,
-            path: filename,
+            filename: filename,
             resourceFork: true,
-            accessMode: .read
-        )
-
-        defer {
-            Task {
-                try? await client.closeFork(forkRef)
-            }
+            accessMode: .read,
+            flushOnClose: false
+        ) { forkRef in
+            try await client.read(
+                forkRefNum: forkRef,
+                offset: afpOffset,
+                length: afpLength
+            )
         }
-
-        // Read resource fork (AFPClient.read handles chunking internally for ATP transport limits)
-        return try await client.read(
-            forkRefNum: forkRef,
-            offset: Int32(truncatingIfNeeded: offset),
-            length: Int32(length)
-        )
     }
 
     /// Read AFP_AfpInfo stream - synthesize 60-byte metadata from FinderInfo
@@ -1198,24 +1357,27 @@ public actor AFPBackend: SMBBackend {
         length: UInt32,
         tree: SMBTreeConnection
     ) async throws -> Data {
-        // Fetch fresh file info
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let info: AFPFileInfo
+        do {
+            info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
-        // Build AFP_AfpInfo structure (60 bytes) using shared utility
         let afpInfoStream = AFPInfoStream(
             fileID: UInt32(info.nodeID),
             finderInfo: info.finderInfo?.data
         )
         let afpInfo = afpInfoStream.serialize()
 
-        // Return requested range
-        let start = min(Int(offset), afpInfo.count)
-        let end = min(start + Int(length), afpInfo.count)
-        return afpInfo.subdata(in: start..<end)
+        guard offset < UInt64(afpInfo.count) else {
+            return Data()
+        }
+        let start = Int(offset)
+        let readLen = min(Int(clamping: length), afpInfo.count - start)
+        return afpInfo.subdata(in: start..<(start + readLen))
     }
-
-    // buildAfpInfo replaced by AFPInfoStream from Utilities module
 
     public func writeStream(
         path smbPath: SMBPath,
@@ -1225,64 +1387,56 @@ public actor AFPBackend: SMBBackend {
         tree: SMBTreeConnection
     ) async throws -> UInt32 {
         guard !readOnly else {
-            throw NTStatus.accessDenied
+            throw NTStatus.mediaWriteProtected
         }
+        try smbPath.validate()
 
-        // Handle AFP_AfpInfo stream - parse and update FinderInfo
         if streamName == ClassicMacAttribute.afpInfoStream {
             return try await writeAfpInfoStream(path: smbPath, offset: offset, data: data, tree: tree)
         }
 
-        // Only support resource fork stream
         guard streamName == ClassicMacAttribute.resourceForkStream ||
               streamName == ClassicMacAttribute.resourceForkStreamAlt else {
             throw NTStatus.objectNameNotFound
         }
 
+        _ = try validateAFP32BitRange(offset: offset, length: UInt64(data.count))
         let normalizedPath = smbPath.cacheKey
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
 
-        // Open resource fork for writing
-        let forkRef = try await client.openFork(
+        let totalWritten = try await withOpenFork(
             volumeID: volumeID,
             directoryID: dirID,
-            path: filename,
+            filename: filename,
             resourceFork: true,
-            accessMode: .write
-        )
+            accessMode: .write,
+            flushOnClose: true
+        ) { forkRef in
+            var currentOffset = offset
+            let chunkSize = AFPConstants.writeChunkSize
+            var written: UInt32 = 0
+            var remainingData = data
 
-        defer {
-            Task {
-                try? await client.flushFork(forkRef)
-                try? await client.closeFork(forkRef)
+            while !remainingData.isEmpty {
+                let writeSize = min(chunkSize, remainingData.count)
+                let chunk = remainingData.prefix(writeSize)
+                let (chunkOffset, _) = try validateAFP32BitRange(offset: currentOffset, length: UInt64(writeSize))
+
+                _ = try await client.write(
+                    forkRefNum: forkRef,
+                    offset: chunkOffset,
+                    data: Data(chunk)
+                )
+
+                currentOffset += UInt64(writeSize)
+                written += UInt32(writeSize)
+                remainingData = remainingData.dropFirst(writeSize)
             }
+            return written
         }
 
-        // Write in chunks
-        var currentOffset = offset
-        let chunkSize = AFPConstants.writeChunkSize
-        var totalWritten: UInt32 = 0
-
-        var remainingData = data
-        while !remainingData.isEmpty {
-            let writeSize = min(chunkSize, remainingData.count)
-            let chunk = remainingData.prefix(writeSize)
-
-            _ = try await client.write(
-                forkRefNum: forkRef,
-                offset: Int32(truncatingIfNeeded: currentOffset),
-                data: Data(chunk)
-            )
-
-            currentOffset += UInt64(writeSize)
-            totalWritten += UInt32(writeSize)
-            remainingData = remainingData.dropFirst(writeSize)
-        }
-
-        // Invalidate caches since resource fork changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        directoryCache.invalidate(path: normalizedPath)
-
+        directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
         return totalWritten
     }
 
@@ -1293,23 +1447,24 @@ public actor AFPBackend: SMBBackend {
         data: Data,
         tree: SMBTreeConnection
     ) async throws -> UInt32 {
-        // AFP_AfpInfo is 60 bytes; we need at least the FinderInfo portion (offset 16, 32 bytes)
-        // For partial writes, we need to handle the offset
         guard data.count > 0 else {
             return 0
         }
+        guard offset <= 60 else {
+            return UInt32(data.count)
+        }
 
         let normalizedPath = smbPath.cacheKey
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
 
-        // Resolve path once (used for both reading existing info and writing)
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-
-        // Read existing AFP_AfpInfo if doing partial write
         var fullData: Data
         if offset > 0 || data.count < 60 {
-            // Get existing info to merge (fetch fresh metadata)
-            let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-            // Use AFPInfoStream to build the current state
+            let info: AFPFileInfo
+            do {
+                info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+            } catch let error as AFPError {
+                throw AFPToSMBErrorMapper.map(error)
+            }
             let currentStream = AFPInfoStream(
                 fileID: UInt32(info.nodeID),
                 finderInfo: info.finderInfo?.data
@@ -1319,7 +1474,6 @@ public actor AFPBackend: SMBBackend {
             fullData = Data(count: 60)
         }
 
-        // Apply the write at the specified offset
         let writeStart = Int(offset)
         let writeEnd = min(writeStart + data.count, 60)
         if writeStart < 60 {
@@ -1328,28 +1482,26 @@ public actor AFPBackend: SMBBackend {
             fullData.replaceSubrange(rangeStart..<rangeEnd, with: data.prefix(writeEnd - writeStart))
         }
 
-        // Extract FinderInfo from offset 16, 32 bytes
-        guard fullData.count >= 48 else {  // 16 + 32 = 48 minimum for FinderInfo
-            logger.warning("AFP_AfpInfo too short to contain FinderInfo: \(fullData.count) bytes")
+        guard fullData.count >= 48 else {
             return UInt32(data.count)
         }
 
         let finderInfoData = fullData.subdata(in: 16..<48)
         let finderInfo = FinderInfo(data: finderInfoData)
 
-        // Update FinderInfo on the AFP server
-        try await client.setFileDirParams(
-            volumeID: volumeID,
-            directoryID: dirID,
-            path: filename,
-            finderInfo: finderInfo
-        )
+        do {
+            try await client.setFileDirParams(
+                volumeID: volumeID,
+                directoryID: dirID,
+                path: filename,
+                finderInfo: finderInfo
+            )
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
 
-        // Invalidate caches since FinderInfo changed
         await appleDoubleHelper.invalidateCache(path: normalizedPath)
-        directoryCache.invalidate(path: normalizedPath)
-
-        logger.debug("Updated FinderInfo for '\(normalizedPath)' via AFP_AfpInfo stream")
+        directoryCache.invalidate(path: "\(volumeID):\(normalizedPath)")
         return UInt32(data.count)
     }
 
@@ -1357,44 +1509,36 @@ public actor AFPBackend: SMBBackend {
         path smbPath: SMBPath,
         tree: SMBTreeConnection
     ) async throws -> [(name: String, size: UInt64)] {
-        let normalizedPath = smbPath.cacheKey
-
-        if normalizedPath.isEmpty {
-            return []  // Root doesn't have streams
+        try smbPath.validate()
+        if smbPath.isRoot {
+            return []
         }
 
-        // Fetch fresh file info
-        let (volumeID, dirID, filename) = try await resolvePath(smbPath)
-        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
-
+        let (volumeID, dirID, filename) = try await resolvePath(smbPath, tree: tree)
+        let info: AFPFileInfo
+        do {
+            info = try await client.getFileDirParams(volumeID: volumeID, directoryID: dirID, path: filename)
+        } catch let error as AFPError {
+            throw AFPToSMBErrorMapper.map(error)
+        }
         return buildStreamInfo(from: info)
     }
 
     private nonisolated func buildStreamInfo(from info: AFPFileInfo) -> [(name: String, size: UInt64)] {
         var streams: [(name: String, size: UInt64)] = []
-
-        // Data fork (unnamed stream)
         streams.append((name: "::$DATA", size: UInt64(info.dataForkLength)))
-
-        // Resource fork (if present)
         if info.resourceForkLength > 0 {
             streams.append((name: ":\(ClassicMacAttribute.resourceForkStream):$DATA", size: UInt64(info.resourceForkLength)))
         }
-
-        // AFP_AfpInfo stream (always 60 bytes) - contains FinderInfo metadata
-        // macOS Finder uses this stream to access/modify FinderInfo
         streams.append((name: ":\(ClassicMacAttribute.afpInfoStream):$DATA", size: 60))
-
         return streams
     }
 
     // MARK: - Helpers
 
     /// Check if a path should be blocked (e.g., .DS_Store)
-    private nonisolated func isBlockedPath(_ path: String) -> Bool {
-        let filename = path.split(separator: "/").last.map(String.init) ?? path
-        let lowercased = filename.lowercased()
-        return lowercased == ".ds_store"
+    private nonisolated func isBlockedPath(_ path: SMBPath) -> Bool {
+        return path.filename.lowercased() == ".ds_store"
     }
 
     // MARK: - AppleDouble Path Helpers

@@ -1,5 +1,5 @@
 // AFPServerCore.swift
-// AfterTalkCLI
+// AFPServer
 //
 // Main AFP server orchestrator that coordinates transport, sessions, and volumes.
 
@@ -7,6 +7,7 @@ import Foundation
 import AppleTalkCore
 import Logging
 import AFPProtocol
+import Utilities
 
 /// Main AFP server actor
 public actor AFPServerCore {
@@ -15,25 +16,28 @@ public actor AFPServerCore {
     public let serverName: String
     private let transport: ASPServer
     private var volumes: [AFPServerVolume] = []
+    private let authConfig: AFPServerAuthConfig
     private var sessionHandlers: [UInt8: AFPSessionHandler] = [:]
 
     // Server configuration
     private let machineType = "AfterTalk"
     private let supportedVersions = ["AFPVersion 2.1", "AFPVersion 2.0"]
-    private let supportedUAMs = ["No User Authent"]  // Guest only for now
-    private let serverFlags: UInt16 = 0x0001  // SupportsCopyFile
+    // Do NOT advertise SupportsCopyFile (0x0001) until FPCopyFile is implemented
+    private let serverFlags: UInt16 = 0x0000
 
     private var isRunning = false
 
     public init(
         name: String,
         interface: String,
-        localNode: UInt8,
+        localNode: UInt8? = nil,
         network: UInt16 = 0xFF00,
-        volumes: [AFPServerVolume]
+        volumes: [AFPServerVolume],
+        authConfig: AFPServerAuthConfig = AFPServerAuthConfig()
     ) async throws {
         self.serverName = name
         self.volumes = volumes
+        self.authConfig = authConfig
 
         // Create ASP server transport (also handles NBP)
         self.transport = try await ASPServer(
@@ -43,7 +47,7 @@ public actor AFPServerCore {
             network: network
         )
 
-        logger.info("AFPServer '\(name)' initialized on \(network).\(localNode)")
+        logger.info("AFPServer '\(name)' initialized")
     }
 
     /// Start the AFP server
@@ -73,7 +77,8 @@ public actor AFPServerCore {
             let handler = AFPSessionHandler(
                 session: session,
                 serverName: serverName,
-                volumes: volumes
+                volumes: volumes,
+                authConfig: authConfig
             )
             sessionHandlers[session.sessionID] = handler
 
@@ -107,10 +112,9 @@ public actor AFPServerCore {
 
     /// Build the server info payload for GetStatus response
     /// Format matches AFPServerInfo parsing in AFPTypes.swift
-    private func buildServerInfo() -> Data {
+    public func buildServerInfo() -> Data {
         var data = Data()
 
-        // We'll calculate offsets as we build
         // Header structure:
         // [0-1]: Machine type offset
         // [2-3]: AFP versions offset
@@ -121,53 +125,40 @@ public actor AFPServerCore {
 
         let headerSize = 10
 
-        // Server name (Pascal string, MacRoman)
-        let serverNameBytes = serverName.data(using: .macOSRoman) ?? serverName.data(using: .utf8) ?? Data()
+        let serverNameBytes = MacRomanCodec.encodeWithReplacement(serverName)
         let serverNamePascal = Data([UInt8(min(serverNameBytes.count, 31))]) + serverNameBytes.prefix(31)
 
-        // Machine type (Pascal string)
-        let machineTypeBytes = machineType.data(using: .macOSRoman) ?? Data()
+        let machineTypeBytes = MacRomanCodec.encodeWithReplacement(machineType)
         let machineTypePascal = Data([UInt8(min(machineTypeBytes.count, 31))]) + machineTypeBytes.prefix(31)
 
-        // AFP versions (count + Pascal strings)
         var versionsData = Data([UInt8(supportedVersions.count)])
         for ver in supportedVersions {
-            let verBytes = ver.data(using: .macOSRoman) ?? Data()
+            let verBytes = MacRomanCodec.encodeWithReplacement(ver)
             versionsData.append(UInt8(min(verBytes.count, 31)))
             versionsData.append(verBytes.prefix(31))
         }
 
-        // UAM list (count + Pascal strings)
-        var uamData = Data([UInt8(supportedUAMs.count)])
-        for uam in supportedUAMs {
-            let uamBytes = uam.data(using: .macOSRoman) ?? Data()
+        let uams = authConfig.advertisedUAMs
+        var uamData = Data([UInt8(uams.count)])
+        for uam in uams {
+            let uamBytes = MacRomanCodec.encodeWithReplacement(uam)
             uamData.append(UInt8(min(uamBytes.count, 31)))
             uamData.append(uamBytes.prefix(31))
         }
 
-        // Calculate offsets
         let machineTypeOffset = UInt16(headerSize + serverNamePascal.count)
         let versionsOffset = machineTypeOffset + UInt16(machineTypePascal.count)
         let uamOffset = versionsOffset + UInt16(versionsData.count)
-        let volumeIconOffset: UInt16 = 0  // No icon
+        let volumeIconOffset: UInt16 = 0
 
-        // Build header
         data.append(contentsOf: machineTypeOffset.bigEndianBytes)
         data.append(contentsOf: versionsOffset.bigEndianBytes)
         data.append(contentsOf: uamOffset.bigEndianBytes)
         data.append(contentsOf: volumeIconOffset.bigEndianBytes)
         data.append(contentsOf: serverFlags.bigEndianBytes)
-
-        // Server name
         data.append(serverNamePascal)
-
-        // Machine type
         data.append(machineTypePascal)
-
-        // Versions
         data.append(versionsData)
-
-        // UAMs
         data.append(uamData)
 
         return data

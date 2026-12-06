@@ -2,22 +2,15 @@
 // AfterTalkGUI
 //
 // Declarative icon component — renders AFP file/folder icons using
-// cached textures or DrawList fallbacks.
+// cached textures or system icon fallbacks.
 
 import SwiftImGui
 import CImGui
 import AFPProtocol
 
 /// Displays a file or folder icon at the current cursor position.
-///
-/// Uses real AFP Desktop Database icons when available (via the
-/// texture cache), system icon textures as a second choice, and
-/// simple DrawList shape fallbacks as a last resort.
-///
-/// ```swift
-/// Icon(for: item, size: 32, cache: session.iconCache)
-/// ```
-struct Icon: UIComponent {
+@MainActor
+struct Icon: Screen {
     let item: AFPFileInfo
     let size: Float
     let cache: IconTextureCache?
@@ -30,9 +23,8 @@ struct Icon: UIComponent {
         self.transform = transform
     }
 
-    func render() {
-        MainActor.assumeIsolated {
-            _ = IconRenderer.drawIcon(for: item, size: size, cache: cache, transform: transform)
-        }
+    @UIBuilder var body: Void {
+        let resolved = IconRenderer.resolveTexture(for: item, size: size, cache: cache, transform: transform)
+        Image(textureID: resolved.textureID, size: ImVec2(size, size), tintColor: resolved.tint)
     }
 }

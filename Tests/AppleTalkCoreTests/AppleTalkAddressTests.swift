@@ -6,7 +6,6 @@
 import Foundation
 import Testing
 @testable import AppleTalkCore
-@testable import AfterTalkCLI
 
 @Suite(.serialized) struct AppleTalkAddressTests {
 

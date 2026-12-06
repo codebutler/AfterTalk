@@ -43,11 +43,10 @@ public final class Application {
         app.setActivationPolicy(.regular)
 
         // Create Metal device
-        guard let device = MTLCreateSystemDefaultDevice() else {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let commandQueue = device.makeCommandQueue() else {
             return
         }
-
-        let commandQueue = device.makeCommandQueue()!
 
         // Create ImGui context
         _ = ImGui.CreateContext(nil)
@@ -98,11 +97,11 @@ public final class Application {
             // ImGui windows fall outside the main viewport bounds and get
             // their own platform (OS-level) windows rendered by
             // RenderPlatformWindowsDefault().
-            let screen = NSScreen.main ?? NSScreen.screens[0]
+            let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 720)
             let offscreen = NSWindow(
                 contentRect: NSRect(
-                    x: screen.frame.midX,
-                    y: screen.frame.midY,
+                    x: screenFrame.midX,
+                    y: screenFrame.midY,
                     width: 1,
                     height: 1
                 ),
@@ -196,12 +195,20 @@ public final class Application {
 
         // Build a fallback render pass descriptor with the correct pixel format
         // for windowless mode (Metal backend reads pixel format during NewFrame).
-        let fallbackRPD: MTLRenderPassDescriptor = {
+        guard let fallbackTexture = device.makeTexture(descriptor: {
             let texDesc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
             texDesc.usage = .renderTarget
+            return texDesc
+        }()) else {
+            ImGui_ImplMetal_Bridge_Shutdown()
+            ImGui_ImplOSX_Bridge_Shutdown()
+            ImGui.DestroyContext(nil)
+            return
+        }
+        let fallbackRPD: MTLRenderPassDescriptor = {
             let rpd = MTLRenderPassDescriptor()
-            rpd.colorAttachments[0].texture = device.makeTexture(descriptor: texDesc)!
+            rpd.colorAttachments[0].texture = fallbackTexture
             rpd.colorAttachments[0].loadAction = .dontCare
             rpd.colorAttachments[0].storeAction = .dontCare
             return rpd
@@ -230,6 +237,7 @@ public final class Application {
         // Timer-driven render loop. Use NSTimer (via Timer) so it is
         // naturally integrated with NSApplication's run loop.
         let hasWindow = showsMainWindow
+        nonisolated(unsafe) let fallbackRPDRef = fallbackRPD
         let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak mtkView] _ in
             if hasWindow {
                 // Windowed: drive through MTKView (which calls the delegate)
@@ -242,7 +250,7 @@ public final class Application {
                 // Windowless: run ImGui frame directly, only viewport windows render
                 DeferredActionQueue.shared.flush()
 
-                ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPD).toOpaque())
+                ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPDRef).toOpaque())
                 ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
                 ImGui.NewFrame()
 
@@ -274,7 +282,7 @@ public final class Application {
             // first render tick. Activate after a short delay so that
             // AppKit brings the newly-created viewport windows to front.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                NSApp.activate(ignoringOtherApps: true)
+                NSApp.activate()
             }
         }
         app.run()
@@ -291,38 +299,33 @@ public final class Application {
     }
 
     /// Signals the application to quit after the current frame.
+    @MainActor
     public static func quit() {
         NSApplication.shared.terminate(nil)
     }
 
-    /// Returns a C string pointer for the imgui.ini path, stable for the
+    /// Cached C string pointer for the imgui.ini path, allocated once for the
     /// lifetime of the process. Uses ~/Library/Application Support/SwiftImGui/.
-    private static func iniFilePath() -> UnsafePointer<CChar> {
-        let dir = FileManager.default.urls(
+    private static let cachedIniFilePath: UnsafePointer<CChar>? = {
+        guard let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
-        ).first!.appendingPathComponent("SwiftImGui")
+        ).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("SwiftImGui")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("imgui.ini").path
-        // Allocate a permanent C string — never freed, lives for the process.
-        let cStr = UnsafeMutablePointer<CChar>.allocate(capacity: path.utf8.count + 1)
+        let utf8Count = path.utf8.count
+        let cStr = UnsafeMutablePointer<CChar>.allocate(capacity: utf8Count + 1)
         path.withCString { src in
-            cStr.initialize(from: src, count: path.utf8.count + 1)
+            cStr.initialize(from: src, count: utf8Count + 1)
         }
         return UnsafePointer(cStr)
-    }
-}
+    }()
 
-/// NSObject trampoline so Timer can call a closure via target/action.
-private class RenderTimerTarget: NSObject {
-    private let block: () -> Void
-
-    init(_ block: @escaping () -> Void) {
-        self.block = block
-    }
-
-    @objc func tick() {
-        block()
+    private static func iniFilePath() -> UnsafePointer<CChar>? {
+        cachedIniFilePath
     }
 }
 
@@ -409,6 +412,7 @@ import CSDL3
 public final class Application {
     /// Shared singleton instance.
     public static let shared = Application()
+    nonisolated(unsafe) private static var activeInstance: Application?
 
     private var window: OpaquePointer?
     private var glContext: SDL_GLContext?
@@ -421,6 +425,8 @@ public final class Application {
     @MainActor
     public func run<S: Scene>(_ scene: S) {
         guard setup() else { return }
+        Application.activeInstance = self
+        defer { Application.activeInstance = nil }
         running = true
 
         while running {
@@ -465,6 +471,7 @@ public final class Application {
 
     /// Signals the application to quit after the current frame.
     public static func quit() {
+        activeInstance?.running = false
         shared.running = false
     }
 

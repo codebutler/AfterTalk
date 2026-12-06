@@ -41,8 +41,14 @@ public actor AppleTalkPacketDispatcher {
     private var earlyResponses: [UInt16: ATPResponse] = [:]
 
     // Multi-packet response assembly using ATPResponseAssembler (no code duplication)
-    // Key: transactionID, Value: (userBytes, assembler)
-    private var responseAssemblers: [UInt16: (userBytes: UInt32, assembler: ATPResponseAssembler)] = [:]
+    // Key: transactionID, Value: (seq0UserBytes, fallbackUserBytes, assembler)
+    private struct AssemblerState {
+        var seq0UserBytes: UInt32?
+        var fallbackUserBytes: UInt32
+        var assembler: ATPResponseAssembler
+    }
+    private var responseAssemblers: [UInt16: AssemblerState] = [:]
+    private let maxActiveAssemblers = 128
 
     // For Write flow: AsyncStream continuations for event-driven WriteContinue delivery
     private var writeContinueContinuations: [UInt32: AsyncStream<WriteContinueRequest>.Continuation] = [:]
@@ -94,14 +100,34 @@ public actor AppleTalkPacketDispatcher {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
-        // Clear response assemblers
+        // Clear response assemblers and early responses
         responseAssemblers.removeAll()
+        earlyResponses.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
         }
         writeContinueContinuations.removeAll()
         logger.info("PacketDispatcher stopped")
+    }
+
+    /// Called by CloseSessionHandler when the server closes our ASP session
+    public func handleServerCloseSession(sessionID closedSessionID: UInt8) {
+        logger.info("Server closed ASP session \(closedSessionID); failing pending waiters")
+        for (_, task) in timeoutTasks {
+            task.cancel()
+        }
+        timeoutTasks.removeAll()
+        for (_, continuation) in responseWaiters {
+            continuation.resume(returning: nil)
+        }
+        responseWaiters.removeAll()
+        responseAssemblers.removeAll()
+        earlyResponses.removeAll()
+        for (_, continuation) in writeContinueContinuations {
+            continuation.finish()
+        }
+        writeContinueContinuations.removeAll()
     }
 
     /// Send a DDP packet
@@ -124,20 +150,31 @@ public actor AppleTalkPacketDispatcher {
         if let response = earlyResponses.removeValue(forKey: transactionID) {
             return response
         }
-        return await withCheckedContinuation { continuation in
-            responseWaiters[transactionID] = continuation
+        let clampedTimeout = max(0.0, min(timeoutSeconds, 3600.0))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Re-check earlyResponses in case it arrived before suspension
+                if let response = earlyResponses.removeValue(forKey: transactionID) {
+                    continuation.resume(returning: response)
+                    return
+                }
+                responseWaiters[transactionID] = continuation
 
-            // Set up timeout task (stored so we can cancel it when response arrives)
-            let timeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                await self?.timeoutResponse(transactionID: transactionID)
+                // Set up timeout task (stored so we can cancel it when response arrives)
+                let timeoutTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(clampedTimeout * 1_000_000_000))
+                    await self?.timeoutResponse(transactionID: transactionID)
+                }
+                timeoutTasks[transactionID] = timeoutTask
             }
-            timeoutTasks[transactionID] = timeoutTask
+        } onCancel: { [weak self] in
+            Task { await self?.timeoutResponse(transactionID: transactionID) }
         }
     }
 
     private func timeoutResponse(transactionID: UInt16) {
-        timeoutTasks.removeValue(forKey: transactionID)
+        timeoutTasks.removeValue(forKey: transactionID)?.cancel()
+        responseAssemblers.removeValue(forKey: transactionID)
         if let cont = responseWaiters.removeValue(forKey: transactionID) {
             cont.resume(returning: nil)
         }
@@ -199,12 +236,17 @@ public actor AppleTalkPacketDispatcher {
                 break
             }
         }
-        // Clean shutdown: cancel all pending waiters
+        // Clean shutdown: cancel timeout tasks and pending waiters
+        for (_, task) in timeoutTasks {
+            task.cancel()
+        }
+        timeoutTasks.removeAll()
         for (_, continuation) in responseWaiters {
             continuation.resume(returning: nil)
         }
         responseWaiters.removeAll()
         responseAssemblers.removeAll()
+        earlyResponses.removeAll()
         // Finish all WriteContinue streams
         for (_, continuation) in writeContinueContinuations {
             continuation.finish()
@@ -280,15 +322,34 @@ public actor AppleTalkPacketDispatcher {
             }
 
             // Multi-packet response - use ATPResponseAssembler (no code duplication)
+            // Per ATP/ASP spec: drop invalid sequence numbers (>= 8) and bound active assemblers
+            guard seq < 8 else {
+                logger.warning("Dropping ATP response with invalid sequence \(seq) for TID=0x\(String(format: "%04X", tid))")
+                return
+            }
+
             if responseAssemblers[tid] == nil {
-                responseAssemblers[tid] = (userBytes: header.userBytes, assembler: ATPResponseAssembler())
+                if responseAssemblers.count >= maxActiveAssemblers {
+                    // Evict an unsolicited entry (prefer one without an active waiter)
+                    if let evictKey = responseAssemblers.keys.first(where: { responseWaiters[$0] == nil }) ?? responseAssemblers.keys.first {
+                        responseAssemblers.removeValue(forKey: evictKey)
+                    }
+                }
+                responseAssemblers[tid] = AssemblerState(
+                    seq0UserBytes: seq == 0 ? header.userBytes : nil,
+                    fallbackUserBytes: header.userBytes,
+                    assembler: ATPResponseAssembler()
+                )
+            } else if seq == 0 {
+                // ASP result code is ALWAYS carried in sequence 0's userBytes, even if packets arrive out of order
+                responseAssemblers[tid]?.seq0UserBytes = header.userBytes
             }
 
             // Add packet to assembler and check if response is complete
             if let assembledPayload = responseAssemblers[tid]?.assembler.addPacket(sequence: seq, data: header.payload, isEOM: hasEOM) {
                 // Response complete - deliver
-                let userBytes = responseAssemblers[tid]?.userBytes ?? header.userBytes
-                responseAssemblers.removeValue(forKey: tid)
+                let state = responseAssemblers.removeValue(forKey: tid)
+                let userBytes = state?.seq0UserBytes ?? state?.fallbackUserBytes ?? header.userBytes
 
                 logger.trace("  -> Multi-packet complete: \(assembledPayload.count) bytes total")
 

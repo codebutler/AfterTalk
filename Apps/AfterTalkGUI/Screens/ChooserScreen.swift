@@ -190,8 +190,11 @@ struct ChooserScreen: Screen {
                 state.connectSavedServer(state.savedServerStore.servers[i])
             }
             .rowContextMenu { [self] i in
-                MenuItem("Remove from Recent") {
-                    state.savedServerStore.remove(at: i)
+                if i >= 0 && i < state.savedServerStore.servers.count {
+                    let savedKey = state.savedServerStore.servers[i].key
+                    MenuItem("Remove from Recent") {
+                        state.savedServerStore.deferredRemove(key: savedKey)
+                    }
                 }
             }
         }
@@ -212,8 +215,14 @@ struct ChooserScreen: Screen {
         let selection: ServerSelection
 
         if state.transportMode == 0 {
-            let server = state.discoveredServers[Int(state.selectedServerIndex)]
-            let interface = state.availableInterfaces[Int(state.selectedInterfaceIndex)]
+            let srvIdx = Int(state.selectedServerIndex)
+            let ifIdx = Int(state.selectedInterfaceIndex)
+            guard srvIdx >= 0 && srvIdx < state.discoveredServers.count,
+                  ifIdx >= 0 && ifIdx < state.availableInterfaces.count else {
+                return
+            }
+            let server = state.discoveredServers[srvIdx]
+            let interface = state.availableInterfaces[ifIdx]
             let address = AppleTalkAddress(
                 network: server.network, node: server.node, socket: server.socket)
             selection = ServerSelection(

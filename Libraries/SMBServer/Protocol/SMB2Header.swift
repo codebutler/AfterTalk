@@ -114,15 +114,23 @@ public struct SMB2Header: Sendable {
         self.signature = signature
     }
 
-    /// Create a response header from a request header
-    public static func response(to request: SMB2Header, status: NTStatus = .success) -> SMB2Header {
+    /// Create a response header from a request header (always clears request-only flags and zeroes signature)
+    public static func response(
+        to request: SMB2Header,
+        status: NTStatus = .success,
+        credits: UInt16 = 1
+    ) -> SMB2Header {
         var response = SMB2Header(command: request.command)
+        response.creditCharge = request.creditCharge
         response.status = status.rawValue
         response.flags = [.serverToRedir]
+        response.nextCommand = 0
         response.messageId = request.messageId
+        response.reserved = 0
         response.sessionId = request.sessionId
         response.treeId = request.treeId
-        response.credits = 1  // Grant at least 1 credit
+        response.credits = credits
+        response.signature = (0, 0)
         return response
     }
 }
@@ -206,7 +214,7 @@ public struct SMB2ShareFlags: OptionSet, Sendable {
         self.rawValue = rawValue
     }
 
-    public static let manualCaching = SMB2ShareFlags(rawValue: 0x00000000)
+    public static let manualCaching = SMB2ShareFlags([])
     public static let autoCaching = SMB2ShareFlags(rawValue: 0x00000010)
     public static let vdoCaching = SMB2ShareFlags(rawValue: 0x00000020)
     public static let noCaching = SMB2ShareFlags(rawValue: 0x00000030)

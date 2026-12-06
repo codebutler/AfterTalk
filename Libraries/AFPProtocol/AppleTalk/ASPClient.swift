@@ -37,6 +37,10 @@ public actor ASPClient {
         self.atpClient = ATPClient(dispatcher: dispatcher, sourceSocket: sourceSocket)
     }
 
+    deinit {
+        tickleTask?.cancel()
+    }
+
     func openSession() async throws {
         logger.debug("openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
@@ -82,6 +86,7 @@ public actor ASPClient {
     /// Start the tickle timer to keep the ASP session alive.
     /// Per ASP spec: tickle every 30 seconds, session times out after 2 minutes without any packets.
     private func startTickleTimer() {
+        tickleTask?.cancel()
         tickleTask = Task { [weak self] in
             // Send tickle every 30 seconds to keep session alive
             while !Task.isCancelled {
@@ -105,10 +110,11 @@ public actor ASPClient {
         tickleTask?.cancel()
         tickleTask = nil
 
-        guard let serverSSS else { return }
-        // Use ASPPacketBuilder for user bytes construction (no code duplication)
-        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: sequenceCounter.next())
-        _ = try await atpClient.sendRequest(destination: serverSSS, userBytes: userBytes, payload: Data(), exactlyOnce: false)
+        guard let sss = serverSSS else { return }
+        serverSSS = nil
+        // Per Inside AppleTalk Ch. 11: ASP CloseSession uses sequence number 0 (not command sequence)
+        let userBytes = ASPPacketBuilder.commandUserBytes(function: .closeSession, sessionID: sessionID, sequence: 0)
+        _ = try await atpClient.sendRequest(destination: sss, userBytes: userBytes, payload: Data(), exactlyOnce: false)
     }
 
     public func getStatus() async throws -> Data {
@@ -190,27 +196,30 @@ public actor ASPClient {
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-        defer {
-            Task { await dispatcher.endWriteCapture(sequence: sequence) }
+
+        do {
+            // Send command via ASP Command (function 2), not ASP Write (function 6)
+            let transactionID = try await atpClient.sendRequestWithoutWait(
+                destination: serverSSS,
+                userBytes: userBytes,
+                payload: commandBlock,  // Just the command, no CBSize prefix
+                exactlyOnce: true
+            )
+
+            logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
+
+            let result = try await handleWriteFlow(
+                transactionID: transactionID,
+                writeData: writeData,
+                serverSSS: serverSSS,
+                writeContinueStream: writeContinueStream
+            )
+            await dispatcher.endWriteCapture(sequence: sequence)
+            return result
+        } catch {
+            await dispatcher.endWriteCapture(sequence: sequence)
+            throw error
         }
-
-        // Send command via ASP Command (function 2), not ASP Write (function 6)
-        let transactionID = try await atpClient.sendRequestWithoutWait(
-            destination: serverSSS,
-            userBytes: userBytes,
-            payload: commandBlock,  // Just the command, no CBSize prefix
-            exactlyOnce: true
-        )
-
-        logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
-
-        // Handle WriteContinue responses via stream (event-driven)
-        return try await handleWriteFlow(
-            transactionID: transactionID,
-            writeData: writeData,
-            serverSSS: serverSSS,
-            writeContinueStream: writeContinueStream
-        )
     }
 
     /// Send ASP Write (function 6) WITHOUT the CBSize prefix - command block sent directly.
@@ -234,26 +243,30 @@ public actor ASPClient {
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-        defer {
-            Task { await dispatcher.endWriteCapture(sequence: sequence) }
+
+        do {
+            // Send command directly (no CBSize prefix) via ASP Write (function 6)
+            let transactionID = try await atpClient.sendRequestWithoutWait(
+                destination: serverSSS,
+                userBytes: userBytes,
+                payload: commandBlock,  // Command block directly, no size prefix
+                exactlyOnce: true
+            )
+
+            logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
+
+            let result = try await handleWriteFlow(
+                transactionID: transactionID,
+                writeData: writeData,
+                serverSSS: serverSSS,
+                writeContinueStream: writeContinueStream
+            )
+            await dispatcher.endWriteCapture(sequence: sequence)
+            return result
+        } catch {
+            await dispatcher.endWriteCapture(sequence: sequence)
+            throw error
         }
-
-        // Send command directly (no CBSize prefix) via ASP Write (function 6)
-        let transactionID = try await atpClient.sendRequestWithoutWait(
-            destination: serverSSS,
-            userBytes: userBytes,
-            payload: commandBlock,  // Command block directly, no size prefix
-            exactlyOnce: true
-        )
-
-        logger.debug("  Waiting for response on TID=0x\(String(format: "%04X", transactionID))")
-
-        return try await handleWriteFlow(
-            transactionID: transactionID,
-            writeData: writeData,
-            serverSSS: serverSSS,
-            writeContinueStream: writeContinueStream
-        )
     }
 
     func sendWrite(_ commandBlock: Data, writeData: Data) async throws -> ASPWriteResponse {
@@ -278,23 +291,27 @@ public actor ASPClient {
 
         // Get WriteContinue stream before sending (event-driven)
         let writeContinueStream = await dispatcher.writeContinueStream(sequence: sequence)
-        defer {
-            Task { await dispatcher.endWriteCapture(sequence: sequence) }
+
+        do {
+            let transactionID = try await atpClient.sendRequestWithoutWait(
+                destination: serverSSS,
+                userBytes: userBytes,
+                payload: requestPayload,
+                exactlyOnce: true
+            )
+
+            let result = try await handleWriteFlow(
+                transactionID: transactionID,
+                writeData: writeData,
+                serverSSS: serverSSS,
+                writeContinueStream: writeContinueStream
+            )
+            await dispatcher.endWriteCapture(sequence: sequence)
+            return result
+        } catch {
+            await dispatcher.endWriteCapture(sequence: sequence)
+            throw error
         }
-
-        let transactionID = try await atpClient.sendRequestWithoutWait(
-            destination: serverSSS,
-            userBytes: userBytes,
-            payload: requestPayload,
-            exactlyOnce: true
-        )
-
-        return try await handleWriteFlow(
-            transactionID: transactionID,
-            writeData: writeData,
-            serverSSS: serverSSS,
-            writeContinueStream: writeContinueStream
-        )
     }
 
     // MARK: - Command Serialization
@@ -339,56 +356,86 @@ private extension ASPClient {
         let state = WriteState()
         let dataSize = writeData.count
 
+        enum WriteFlowEvent: Sendable {
+            case finalResponse(ASPWriteResponse)
+            case timedOut
+            case streamEnded
+        }
+
         // Use TaskGroup to concurrently handle WriteContinue requests and wait for final response
-        return try await withThrowingTaskGroup(of: ASPWriteResponse?.self) { group in
+        return try await withThrowingTaskGroup(of: WriteFlowEvent.self) { group in
             // Task 1: Handle WriteContinue requests from the stream
             group.addTask {
                 for await request in writeContinueStream {
-                    // Use ASPWriteChunkCalculator for pure chunk calculation (no code duplication)
+                    // Cap single ATP WriteContinue response to max 8 packets * 578 bytes (4624 bytes)
+                    let maxATPResponseBytes = ATPPacketBuilder.maxUserData * 8
+                    let effectiveRequestedSize = min(request.bufferSize, maxATPResponseBytes)
+
                     guard let chunkResult = ASPWriteChunkCalculator.calculateChunk(
                         dataSize: dataSize,
                         currentOffset: await state.currentOffset(),
-                        requestedBufferSize: request.bufferSize
+                        requestedBufferSize: effectiveRequestedSize
                     ) else {
                         // No more data to send
                         continue
                     }
 
-                    let chunk = writeData.subdata(in: chunkResult.range)
+                    let base = writeData.startIndex
+                    let chunk = Data(writeData[(base + chunkResult.range.lowerBound)..<(base + chunkResult.range.upperBound)])
                     await state.advance(by: chunkResult.chunkSize)
                     let newOffset = await state.currentOffset()
 
                     self.logger.trace("Write: Responding to WriteContinue TID=0x\(String(format: "%04X", request.transactionID)) with \(chunkResult.chunkSize) bytes (offset now \(newOffset))")
 
-                    // Standard TResp with EOM for single-packet response
-                    try await self.atpClient.sendResponse(
-                        destination: request.destination,
-                        transactionID: request.transactionID,
-                        userBytes: 0,
-                        payload: chunk,
-                        endOfMessage: true
-                    )
+                    // Segment chunk across sequenced ATP TResp packets (max 578 bytes each, seq 0..7)
+                    let maxPacketPayload = ATPPacketBuilder.maxUserData
+                    var sentOffset = 0
+                    var seq: UInt8 = 0
+                    repeat {
+                        let remaining = chunk.count - sentOffset
+                        let packetLen = min(remaining, maxPacketPayload)
+                        let packetEnd = sentOffset + packetLen
+                        let isLast = (packetEnd >= chunk.count) || (seq == 7)
+                        let slice = Data(chunk[(chunk.startIndex + sentOffset)..<(chunk.startIndex + packetEnd)])
+
+                        try await self.atpClient.sendResponse(
+                            destination: request.destination,
+                            transactionID: request.transactionID,
+                            sequenceNumber: seq,
+                            userBytes: 0,
+                            payload: slice,
+                            endOfMessage: isLast
+                        )
+                        sentOffset = packetEnd
+                        seq &+= 1
+                    } while sentOffset < chunk.count && seq < 8
                 }
-                // Stream ended without getting final response
-                return nil
+                return .streamEnded
             }
 
             // Task 2: Wait for final response (with 4 second timeout)
             group.addTask {
                 guard let response = await self.dispatcher.waitForResponse(transactionID: transactionID, timeoutSeconds: 4.0) else {
-                    return nil
+                    return .timedOut
                 }
                 self.logger.debug("Write: Got final response resultCode=0x\(String(format: "%08X", response.userBytes))")
                 // Send TRel to release the XO transaction
                 try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
-                return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
+                return .finalResponse(ASPWriteResponse(resultCode: response.userBytes, payload: response.payload))
             }
 
-            // Wait for the first non-nil result (the final response)
-            for try await result in group {
-                if let response = result {
+            // Cancel the other task immediately as soon as we get a final response OR a timeout (no deadlock!)
+            for try await event in group {
+                switch event {
+                case .finalResponse(let response):
                     group.cancelAll()
                     return response
+                case .timedOut:
+                    group.cancelAll()
+                    throw AFPError.protocolError("ASP Write timeout.")
+                case .streamEnded:
+                    // Continue waiting for final response (or timeout) from Task 2
+                    continue
                 }
             }
 

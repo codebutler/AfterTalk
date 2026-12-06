@@ -70,15 +70,21 @@ struct AFPErrorMapperTests {
         #expect(errno == EACCES)
     }
 
+    @Test("Map deny conflict to EAGAIN")
+    func mapDenyConflictToEAGAIN() {
+        let errno = AFPErrorMapper.toPOSIXErrno(-5006)
+        #expect(errno == EAGAIN)
+    }
+
     @Test("Map directory not empty to ENOTEMPTY")
     func mapDirNotEmptyToENOTEMPTY() {
-        let errno = AFPErrorMapper.toPOSIXErrno(-5006)
+        let errno = AFPErrorMapper.toPOSIXErrno(-5007)
         #expect(errno == ENOTEMPTY)
     }
 
     @Test("Map disk full to ENOSPC")
     func mapDiskFullToENOSPC() {
-        let errno = AFPErrorMapper.toPOSIXErrno(-5007)
+        let errno = AFPErrorMapper.toPOSIXErrno(-5008)
         #expect(errno == ENOSPC)
     }
 
@@ -126,13 +132,13 @@ struct AFPErrorMapperTests {
 
     @Test("Map volume locked to EROFS")
     func mapVolumeLockedToEROFS() {
-        let errno = AFPErrorMapper.toPOSIXErrno(-5030)
+        let errno = AFPErrorMapper.toPOSIXErrno(-5031)
         #expect(errno == EROFS)
     }
 
     @Test("Map different volume to EXDEV")
     func mapDiffVolumeToEXDEV() {
-        let errno = AFPErrorMapper.toPOSIXErrno(-5035)
+        let errno = AFPErrorMapper.toPOSIXErrno(-5036)
         #expect(errno == EXDEV)
     }
 
@@ -154,11 +160,11 @@ struct AFPErrorMapperTests {
 
     @Test("Retryable error check")
     func isRetryable() {
+        #expect(AFPErrorMapper.isRetryable(-5006))   // Deny conflict
         #expect(AFPErrorMapper.isRetryable(-5010))   // File busy
         #expect(AFPErrorMapper.isRetryable(-5014))   // Misc error
-        #expect(AFPErrorMapper.isRetryable(-5047))   // Network slowed
-        #expect(AFPErrorMapper.isRetryable(-5048))   // Server busy
         #expect(!AFPErrorMapper.isRetryable(-5000))  // Access denied
+        #expect(!AFPErrorMapper.isRetryable(-5047))  // Already mounted
         #expect(!AFPErrorMapper.isRetryable(0))
     }
 

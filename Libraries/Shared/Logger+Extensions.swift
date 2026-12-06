@@ -18,14 +18,18 @@ public func debugHexDump(_ label: String, _ data: Data) {
 // MARK: - Data Logging Extension
 
 extension Data {
-    /// Format data as a hex dump for logging
+    /// Format data as a hex dump for logging (slice-safe, O(N))
     public func hexDump(bytesPerLine: Int = 16, maxLines: Int = 10) -> String {
+        guard bytesPerLine > 0, maxLines > 0, !isEmpty else { return "" }
+
         var result = ""
         var offset = 0
+        var lineCount = 0
 
-        while offset < count && result.components(separatedBy: "\n").count <= maxLines {
-            let lineStart = offset
-            let lineEnd = Swift.min(offset + bytesPerLine, count)
+        while offset < count && lineCount < maxLines {
+            let lineStart = startIndex + offset
+            let lineLen = Swift.min(bytesPerLine, count - offset)
+            let lineEnd = lineStart + lineLen
             let lineData = self[lineStart..<lineEnd]
 
             // Offset
@@ -37,8 +41,8 @@ extension Data {
             }
 
             // Padding if short line
-            if lineData.count < bytesPerLine {
-                result += String(repeating: "   ", count: bytesPerLine - lineData.count)
+            if lineLen < bytesPerLine {
+                result += String(repeating: "   ", count: bytesPerLine - lineLen)
             }
 
             // ASCII representation
@@ -52,7 +56,8 @@ extension Data {
             }
             result += "|\n"
 
-            offset += bytesPerLine
+            offset += lineLen
+            lineCount += 1
         }
 
         if offset < count {

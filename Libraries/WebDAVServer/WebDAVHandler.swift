@@ -61,13 +61,36 @@ struct WebDAVResponse: Sendable {
         WebDAVResponse(status: .preconditionFailed)
     }
 
-    static func locked(lockTokens: [String]) -> WebDAVResponse {
-        let tokensXML = lockTokens.map { "<D:href>\($0)</D:href>" }.joined()
+    static func rangeNotSatisfiable(totalSize: Int) -> WebDAVResponse {
+        WebDAVResponse(
+            status: .rangeNotSatisfiable,
+            headers: [("Content-Range", "bytes */\(totalSize)")]
+        )
+    }
+
+    static func insufficientStorage() -> WebDAVResponse {
+        WebDAVResponse(status: .init(statusCode: 507, reasonPhrase: "Insufficient Storage"))
+    }
+
+    static func payloadTooLarge() -> WebDAVResponse {
+        WebDAVResponse(status: .payloadTooLarge)
+    }
+
+    /// Build RFC 4918 423 Locked error body citing locked resource HREFs (NEVER leaking lock tokens!)
+    static func locked(lockedHrefs: [String]) -> WebDAVResponse {
+        let hrefsXML = lockedHrefs.map { href in
+            let escaped = href
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+            return "<D:href>\(escaped)</D:href>"
+        }.joined()
         let xml = """
         <?xml version="1.0" encoding="utf-8"?>
         <D:error xmlns:D="DAV:">
             <D:lock-token-submitted>
-                \(tokensXML)
+                \(hrefsXML)
             </D:lock-token-submitted>
         </D:error>
         """
@@ -136,99 +159,128 @@ struct WebDAVResponse: Sendable {
 actor WebDAVHandler {
     private let logger = Logger(label: "com.codebutler.aftertalk.webdav.handler")
     private let backend: WebDAVBackend
-    private let lockManager = WebDAVLockManager()
+    private let lockManager: WebDAVLockManager
     private let propertyManager = WebDAVPropertyManager()
     private let serverHost: String
 
-    init(backend: WebDAVBackend, serverHost: String = "localhost") {
+    // Reusable formatters isolated to this actor (avoids per-entry DateFormatter allocation)
+    private let httpDateFormatter: DateFormatter
+    private let iso8601Formatter: ISO8601DateFormatter
+
+    init(
+        backend: WebDAVBackend,
+        serverHost: String = "localhost",
+        lockManager: WebDAVLockManager = WebDAVLockManager()
+    ) {
         self.backend = backend
         self.serverHost = serverHost
+        self.lockManager = lockManager
+
+        let httpFmt = DateFormatter()
+        httpFmt.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        httpFmt.timeZone = TimeZone(identifier: "GMT")
+        httpFmt.locale = Locale(identifier: "en_US_POSIX")
+        self.httpDateFormatter = httpFmt
+
+        let isoFmt = ISO8601DateFormatter()
+        isoFmt.formatOptions = [.withInternetDateTime]
+        self.iso8601Formatter = isoFmt
     }
 
     func handle(request: HTTPRequestHead, body: ByteBuffer) async -> WebDAVResponse {
-        let path = decodePath(request.uri)
-        logger.info("\(request.method.rawValue) \(path)")
-
-        // Early filter for macOS metadata files that will never exist on Classic Mac.
-        // Finder probes for these on every volume, but System 7/8/9 predates all of them.
-        // Returning 404 immediately avoids hitting the slow AppleTalk/AFP stack.
-        if isMacOSMetadataPath(path) {
-            logger.info("Filtered macOS metadata: \(path)")
-            return .notFound()
+        // Canonicalize & validate path (splits before percent-decoding; rejects %00, ., .., %2F)
+        let path: String
+        do {
+            path = try WebDAVPath.canonicalizeURI(request.uri)
+        } catch {
+            return .badRequest(message: "Invalid request path")
         }
 
-        // Extract and validate HTTP Basic Auth credentials
+        logger.info("\(request.method.rawValue) \(path)")
+
+        // Authenticate FIRST before any filesystem probing or metadata filtering
         guard let credentials = extractBasicAuth(from: request) else {
             return .unauthorized(realm: "AfterTalk AFP")
         }
 
         do {
-            // Authenticate/connect to backend with credentials
             try await backend.ensureConnected(username: credentials.username, password: credentials.password)
+
+            // Filter macOS metadata probes AFTER authentication
+            if isMacOSMetadataPath(path) {
+                logger.debug("Filtered macOS metadata: \(path)")
+                return .notFound()
+            }
+
+            let rawPathPart = request.uri.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? request.uri
+            let hadTrailingSlash = rawPathPart.hasSuffix("/")
 
             switch request.method.rawValue {
             case "OPTIONS":
                 return handleOptions(path: path)
 
             case "GET":
-                return try await handleGet(path: path, request: request)
+                return try await handleGet(path: path, request: request, hadTrailingSlash: hadTrailingSlash)
 
             case "HEAD":
-                return try await handleHead(path: path)
+                return try await handleHead(path: path, hadTrailingSlash: hadTrailingSlash)
 
             case "PUT":
-                // Check lock access for write operations
-                let lockCheck = try await checkLockForWrite(path: path, request: request)
-                if let response = lockCheck { return response }
+                if let response = await checkLockForWrite(path: path, request: request) { return response }
                 return try await handlePut(path: path, body: body)
 
             case "DELETE":
-                let lockCheck = try await checkLockForWrite(path: path, request: request)
-                if let response = lockCheck { return response }
+                if let response = await checkLockForWrite(path: path, request: request, includeDescendants: true) {
+                    return response
+                }
                 let response = try await handleDelete(path: path)
-                // Clean up properties for deleted resource
                 await propertyManager.removeAllProperties(path: path)
+                await lockManager.removeLocksUnder(path: path)
                 return response
 
             case "MKCOL":
-                let lockCheck = try await checkLockForWrite(path: path, request: request)
-                if let response = lockCheck { return response }
+                if let response = await checkLockForWrite(path: path, request: request) { return response }
                 return try await handleMkcol(path: path, body: body)
 
             case "COPY":
                 let destination = request.headers.first(name: "Destination")
-                let overwrite = request.headers.first(name: "Overwrite") != "F"
+                let overwrite = request.headers.first(name: "Overwrite")?.uppercased() != "F"
                 let depth = parseDepth(request.headers.first(name: "Depth"))
-                // Validate destination host
                 if let destValidation = validateDestination(destination, request: request) {
                     return destValidation
                 }
-                // Check lock on destination
-                if let destPath = parseDestinationPath(destination) {
-                    let lockCheck = try await checkLockForWrite(path: destPath, request: request)
-                    if let response = lockCheck { return response }
+                guard let destPath = parseDestinationPath(destination) else {
+                    return .badRequest(message: "Missing or invalid Destination header")
                 }
-                return try await handleCopy(path: path, destination: destination, overwrite: overwrite, depth: depth)
+                if destPath.caseInsensitiveCompare(path) == .orderedSame {
+                    return .forbidden()
+                }
+                if let response = await checkLockForWrite(path: destPath, request: request, includeDescendants: true) {
+                    return response
+                }
+                return try await handleCopy(path: path, destPath: destPath, overwrite: overwrite, depth: depth)
 
             case "MOVE":
                 let destination = request.headers.first(name: "Destination")
-                let overwrite = request.headers.first(name: "Overwrite") != "F"
-                // Validate destination host
+                let overwrite = request.headers.first(name: "Overwrite")?.uppercased() != "F"
                 if let destValidation = validateDestination(destination, request: request) {
                     return destValidation
                 }
-                // Check locks on both source and destination
-                let lockCheck = try await checkLockForWrite(path: path, request: request)
-                if let response = lockCheck { return response }
-                if let destPath = parseDestinationPath(destination) {
-                    let destLockCheck = try await checkLockForWrite(path: destPath, request: request)
-                    if let response = destLockCheck { return response }
+                guard let destPath = parseDestinationPath(destination) else {
+                    return .badRequest(message: "Missing or invalid Destination header")
                 }
-                let response = try await handleMove(path: path, destination: destination, overwrite: overwrite)
-                // Move properties
-                if let destPath = parseDestinationPath(destination) {
-                    await propertyManager.moveProperties(from: path, to: destPath)
+                if destPath == path {
+                    return .forbidden()
                 }
+                if let response = await checkLockForWrite(path: path, request: request, includeDescendants: true) {
+                    return response
+                }
+                if let response = await checkLockForWrite(path: destPath, request: request, includeDescendants: true) {
+                    return response
+                }
+                let response = try await handleMove(path: path, destPath: destPath, overwrite: overwrite)
+                await propertyManager.moveProperties(from: path, to: destPath)
+                await lockManager.removeLocksUnder(path: path)
                 return response
 
             case "PROPFIND":
@@ -236,8 +288,7 @@ actor WebDAVHandler {
                 return try await handlePropfind(path: path, depth: depth, body: body)
 
             case "PROPPATCH":
-                let lockCheck = try await checkLockForWrite(path: path, request: request)
-                if let response = lockCheck { return response }
+                if let response = await checkLockForWrite(path: path, request: request) { return response }
                 return try await handleProppatch(path: path, body: body)
 
             case "LOCK":
@@ -254,48 +305,136 @@ actor WebDAVHandler {
             }
         } catch WebDAVError.notFound {
             return .notFound()
+        } catch WebDAVError.methodNotAllowed {
+            return .methodNotAllowed()
         } catch WebDAVError.conflict {
             return .conflict()
         } catch WebDAVError.preconditionFailed {
             return .preconditionFailed()
+        } catch WebDAVError.insufficientStorage {
+            return .insufficientStorage()
+        } catch WebDAVError.locked {
+            return .locked(lockedHrefs: [urlEncodePath(path)])
+        } catch WebDAVError.badRequest {
+            return .badRequest()
+        } catch WebDAVError.forbidden {
+            return .forbidden()
         } catch WebDAVError.unauthorized {
             return .unauthorized(realm: "AfterTalk AFP")
+        } catch WebDAVError.payloadTooLarge {
+            return .payloadTooLarge()
         } catch let error as AFPError {
-            // Convert AFP errors to HTTP status codes
-            if case .afpError(let code, _) = error {
-                switch code {
-                case -5018, -5019:  // Object not found / access denied
-                    logger.warning("AFP not found: \(path) (code: \(code))")
-                    return .notFound()
-                case -5000:  // Access denied
-                    return .forbidden()
-                default:
-                    logger.error("AFP error: \(code)")
-                    return .internalServerError()
-                }
-            }
-            logger.error("WebDAV error: \(error)")
-            return .internalServerError()
+            return mapAFPError(error, path: path)
         } catch {
             logger.error("WebDAV error: \(error)")
             return .internalServerError()
         }
     }
 
-    // MARK: - Lock Checking
-
-    /// Check if a write operation is allowed given the current lock state
-    /// Returns nil if access is allowed, or an error response if locked
-    private func checkLockForWrite(path: String, request: HTTPRequestHead) async throws -> WebDAVResponse? {
-        let submittedTokens = parseIfHeader(request.headers.first(name: "If"))
-        let result = await lockManager.checkLockAccess(path: path, submittedTokens: submittedTokens)
-
-        switch result {
-        case .unlocked, .accessGranted:
-            return nil
-        case .locked(let locks):
-            return .locked(lockTokens: locks.map { $0.token })
+    private func mapAFPError(_ error: AFPError, path: String) -> WebDAVResponse {
+        switch error {
+        case .afpError(let code, _):
+            switch AFPResultCode(rawValue: code) {
+            case .objectNotFound, .itemNotFound, .dirNotFound, .idNotFound:
+                return .notFound()
+            case .accessDenied, .volLocked, .objectLocked, .cantMove, .cantRename:
+                return .forbidden()
+            case .userNotAuth, .authContinue:
+                return .unauthorized(realm: "AfterTalk AFP")
+            case .objectExists, .idExists:
+                return .methodNotAllowed()
+            case .dirNotEmpty:
+                return .conflict()
+            case .diskFull:
+                return .insufficientStorage()
+            case .fileBusy, .denyConflict, .lockErr, .rangeOverlap:
+                return .locked(lockedHrefs: [urlEncodePath(path)])
+            case .paramErr, .bitmapErr, .objectTypeErr:
+                return .badRequest()
+            case .sessClsd, .serverGoingDown, .noServer:
+                return .badGateway()
+            default:
+                logger.error("AFP error: \(code)")
+                return .internalServerError()
+            }
+        case .authenticationFailed:
+            return .unauthorized(realm: "AfterTalk AFP")
+        case .readOnlyMode:
+            return .forbidden()
+        case .notConnected, .connectionFailed:
+            return .badGateway()
+        default:
+            logger.error("AFP error: \(error)")
+            return .internalServerError()
         }
+    }
+
+    // MARK: - Lock Checking (RFC 4918 Section 10.4)
+
+    /// Check if a write operation is allowed given the current lock state and `If` header.
+    /// Also checks AppleDouble sidecars (`._foo`) against the real file path (`/dir/foo`).
+    private func checkLockForWrite(
+        path: String,
+        request: HTTPRequestHead,
+        includeDescendants: Bool = false
+    ) async -> WebDAVResponse? {
+        let ifHeader = request.headers.first(name: "If")
+        let parsedIf = parseIfHeaderConditions(ifHeader, defaultPath: path)
+        let submittedTokens = parsedIf.allTokens
+
+        // Check lock on the target path itself
+        let primaryResult = await lockManager.checkLockAccess(
+            path: path,
+            submittedTokens: submittedTokens,
+            includeDescendants: includeDescendants
+        )
+        if case .locked(let locks) = primaryResult {
+            // RFC 4918: Emit locked resource HREFs, NEVER the secret lock tokens!
+            return .locked(lockedHrefs: locks.map { urlEncodePath($0.path) })
+        }
+
+        // Also check lock on the real file if writing to an AppleDouble sidecar (._foo)
+        let davPath = WebDAVPath(path)
+        if davPath.isAppleDouble {
+            let realResult = await lockManager.checkLockAccess(
+                path: davPath.realFilePath,
+                submittedTokens: submittedTokens,
+                includeDescendants: false
+            )
+            if case .locked(let locks) = realResult {
+                return .locked(lockedHrefs: locks.map { urlEncodePath($0.path) })
+            }
+        }
+
+        // If the client explicitly provided an `If` header with conditions, verify at least one clause holds
+        if let clauses = parsedIf.clauses, !clauses.isEmpty {
+            var anyClauseSatisfied = false
+            for clause in clauses {
+                var allTermsTrue = true
+                for term in clause.terms {
+                    let isLockedWithToken: Bool
+                    if let lock = await lockManager.getLock(token: term.token) {
+                        isLockedWithToken = lock.covers(normalizedPath: clause.targetPath)
+                    } else {
+                        isLockedWithToken = false
+                    }
+                    let termSatisfied = term.negated ? !isLockedWithToken : isLockedWithToken
+                    if !termSatisfied {
+                        allTermsTrue = false
+                        break
+                    }
+                }
+                if allTermsTrue {
+                    anyClauseSatisfied = true
+                    break
+                }
+            }
+            if !anyClauseSatisfied {
+                return .preconditionFailed()
+            }
+        }
+
+        return nil
     }
 
     // MARK: - Method Handlers
@@ -311,119 +450,133 @@ actor WebDAVHandler {
         )
     }
 
-    private func handleGet(path: String, request: HTTPRequestHead) async throws -> WebDAVResponse {
+    private func handleGet(path: String, request: HTTPRequestHead, hadTrailingSlash: Bool) async throws -> WebDAVResponse {
         let rangeHeader = request.headers.first(name: "Range")
-
         let info = try await backend.getInfo(path: path)
 
-        // For collections, could return directory listing or redirect
         if info.isDirectory {
-            // Return Content-Location for collection without trailing slash
             var headers: [(String, String)] = []
-            if !path.hasSuffix("/") {
-                headers.append(("Content-Location", path + "/"))
+            if !hadTrailingSlash && !path.hasSuffix("/") {
+                headers.append(("Content-Location", urlEncodePath(path) + "/"))
             }
-            // Return simple directory listing
             let entries = try await backend.listProperties(path: path, depth: 1)
             let html = buildDirectoryListing(path: path, entries: entries)
             var buffer = ByteBuffer()
             buffer.writeString(html)
             headers.append(("Content-Type", "text/html; charset=utf-8"))
+            headers.append(("Last-Modified", formatHTTPDate(info.modificationDate)))
+            headers.append(("ETag", formatETag(info.etag)))
             return WebDAVResponse(status: .ok, headers: headers, body: buffer)
         }
 
         let contentType = "application/octet-stream"
-        let totalSize = Int(info.size)
+        let totalSize = Int(clamping: info.size)
 
         // Handle Range request (RFC 7233)
-        if let rangeHeader = rangeHeader, let range = parseRangeHeader(rangeHeader, totalSize: totalSize) {
-            let (start, end) = range
-            logger.info("GET \(path) Range: \(rangeHeader) -> reading bytes \(start)-\(end)/\(totalSize)")
+        if let rangeHeader = rangeHeader {
+            switch parseRangeHeader(rangeHeader, totalSize: totalSize) {
+            case .valid(let start, let end):
+                let rangeData = try await backend.readFileRange(path: path, start: start, end: end)
+                var buffer = ByteBuffer()
+                buffer.writeBytes(rangeData)
 
-            // Use efficient range read - only fetches the requested bytes from AFP
-            let rangeData = try await backend.readFileRange(path: path, start: start, end: end)
+                let headers: [(String, String)] = [
+                    ("Content-Type", contentType),
+                    ("Content-Range", "bytes \(start)-\(end)/\(totalSize)"),
+                    ("Accept-Ranges", "bytes"),
+                    ("Last-Modified", formatHTTPDate(info.modificationDate)),
+                    ("ETag", formatETag(info.etag))
+                ]
+                return WebDAVResponse(
+                    status: .init(statusCode: 206, reasonPhrase: "Partial Content"),
+                    headers: headers,
+                    body: buffer
+                )
 
-            var buffer = ByteBuffer()
-            buffer.writeBytes(rangeData)
+            case .unsatisfiable:
+                return .rangeNotSatisfiable(totalSize: totalSize)
 
-            let headers: [(String, String)] = [
-                ("Content-Type", contentType),
-                ("Content-Range", "bytes \(start)-\(end)/\(totalSize)"),
-                ("Accept-Ranges", "bytes")
-            ]
-
-            return WebDAVResponse(
-                status: .init(statusCode: 206, reasonPhrase: "Partial Content"),
-                headers: headers,
-                body: buffer
-            )
-        }
-
-        // Full file response
-        // Log all headers for large files to understand why Finder is requesting them
-        if totalSize > 100_000 {
-            var headerStr = ""
-            for (name, value) in request.headers {
-                headerStr += "\(name): \(value), "
+            case .ignored:
+                break
             }
-            logger.warning("GET \(path) - LARGE FILE (\(totalSize) bytes) Headers: \(headerStr)")
-        } else {
-            logger.info("GET \(path) - reading full file (\(totalSize) bytes)")
         }
+
+        // Redact sensitive headers (Authorization, Cookie, Proxy-Authorization) before logging
+        if totalSize > 100_000 {
+            let redactedHeaders = request.headers.map { name, value -> String in
+                let lower = name.lowercased()
+                if lower == "authorization" || lower == "proxy-authorization" || lower == "cookie" {
+                    return "\(name): [REDACTED]"
+                }
+                return "\(name): \(value)"
+            }.joined(separator: ", ")
+            logger.debug("GET \(path) - large file (\(totalSize) bytes) Headers: \(redactedHeaders)")
+        }
+
         let data = try await backend.readFile(path: path)
         var buffer = ByteBuffer()
         buffer.writeBytes(data)
 
-        var headers: [(String, String)] = [
+        let headers: [(String, String)] = [
             ("Content-Type", contentType),
-            ("Accept-Ranges", "bytes")
+            ("Accept-Ranges", "bytes"),
+            ("Last-Modified", formatHTTPDate(info.modificationDate)),
+            ("ETag", formatETag(info.etag))
         ]
 
         return WebDAVResponse(status: .ok, headers: headers, body: buffer)
     }
 
-    /// Parse HTTP Range header (e.g., "bytes=147456-" or "bytes=0-1023")
-    /// Returns (start, end) byte positions, or nil if invalid
-    private func parseRangeHeader(_ header: String, totalSize: Int) -> (Int, Int)? {
-        // Format: "bytes=start-end" or "bytes=start-" or "bytes=-suffix"
-        guard header.hasPrefix("bytes=") else { return nil }
-        let rangeSpec = String(header.dropFirst("bytes=".count))
-
-        if rangeSpec.hasPrefix("-") {
-            // Suffix range: "-500" means last 500 bytes
-            guard let suffix = Int(rangeSpec.dropFirst()) else { return nil }
-            let start = max(0, totalSize - suffix)
-            return (start, totalSize - 1)
-        } else if rangeSpec.hasSuffix("-") {
-            // Open-ended range: "147456-" means from 147456 to end
-            guard let start = Int(rangeSpec.dropLast()) else { return nil }
-            guard start < totalSize else { return nil }
-            return (start, totalSize - 1)
-        } else if rangeSpec.contains("-") {
-            // Explicit range: "0-1023"
-            let parts = rangeSpec.split(separator: "-")
-            guard parts.count == 2,
-                  let start = Int(parts[0]),
-                  let end = Int(parts[1]) else { return nil }
-            guard start <= end, start < totalSize else { return nil }
-            return (start, min(end, totalSize - 1))
-        }
-
-        return nil
+    private enum RangeParseResult {
+        case valid(start: Int, end: Int)
+        case unsatisfiable
+        case ignored
     }
 
-    private func handleHead(path: String) async throws -> WebDAVResponse {
+    /// Parse HTTP Range header per RFC 9110 §14.1.2:
+    /// - Syntactically invalid specs are `.ignored` (serve full 200 OK).
+    /// - Syntactically valid but unsatisfiable specs return `.unsatisfiable` (416).
+    private func parseRangeHeader(_ header: String, totalSize: Int) -> RangeParseResult {
+        guard header.hasPrefix("bytes=") else { return .ignored }
+        let rangeSpec = String(header.dropFirst("bytes=".count)).trimmingCharacters(in: .whitespaces)
+        // Multi-range not supported; ignore and return full entity
+        if rangeSpec.contains(",") { return .ignored }
+
+        if rangeSpec.hasPrefix("-") {
+            guard let suffix = Int(rangeSpec.dropFirst()), suffix >= 0 else { return .ignored }
+            guard totalSize > 0, suffix > 0 else { return .unsatisfiable }
+            let start = max(0, totalSize - suffix)
+            return .valid(start: start, end: totalSize - 1)
+        } else if rangeSpec.hasSuffix("-") {
+            guard let start = Int(rangeSpec.dropLast()), start >= 0 else { return .ignored }
+            guard totalSize > 0, start < totalSize else { return .unsatisfiable }
+            return .valid(start: start, end: totalSize - 1)
+        } else if rangeSpec.contains("-") {
+            let parts = rangeSpec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let start = Int(parts[0]),
+                  let end = Int(parts[1]),
+                  start >= 0,
+                  end >= 0 else { return .ignored }
+            guard totalSize > 0, start <= end, start < totalSize else { return .unsatisfiable }
+            return .valid(start: start, end: min(end, totalSize - 1))
+        }
+
+        return .ignored
+    }
+
+    private func handleHead(path: String, hadTrailingSlash: Bool) async throws -> WebDAVResponse {
         let info = try await backend.getInfo(path: path)
         var headers = [
             ("Content-Length", "\(info.size)"),
             ("Content-Type", info.isDirectory ? "httpd/unix-directory" : "application/octet-stream"),
             ("Last-Modified", formatHTTPDate(info.modificationDate)),
-            ("ETag", "\"\(info.etag)\"")
+            ("ETag", formatETag(info.etag)),
+            ("Accept-Ranges", "bytes")
         ]
 
-        // Add Content-Location for collections without trailing slash
-        if info.isDirectory && !path.hasSuffix("/") {
-            headers.append(("Content-Location", path + "/"))
+        if info.isDirectory && !hadTrailingSlash && !path.hasSuffix("/") {
+            headers.append(("Content-Location", urlEncodePath(path) + "/"))
         }
 
         return WebDAVResponse(status: .ok, headers: headers)
@@ -441,7 +594,6 @@ actor WebDAVHandler {
     }
 
     private func handleMkcol(path: String, body: ByteBuffer) async throws -> WebDAVResponse {
-        // RFC 4918: MKCOL with body must return 415 if not supported
         if body.readableBytes > 0 {
             return .unsupportedMediaType()
         }
@@ -449,38 +601,34 @@ actor WebDAVHandler {
         return .created()
     }
 
-    private func handleCopy(path: String, destination: String?, overwrite: Bool, depth: Int) async throws -> WebDAVResponse {
-        guard let destPath = parseDestinationPath(destination) else {
-            return .badRequest(message: "Missing or invalid Destination header")
-        }
-
-        // Check if source is a collection and depth is 0 (shallow copy)
+    private func handleCopy(path: String, destPath: String, overwrite: Bool, depth: Int) async throws -> WebDAVResponse {
         let sourceInfo = try await backend.getInfo(path: path)
         if sourceInfo.isDirectory && depth == 0 {
-            // Shallow copy - just create the collection, don't copy contents
             let created = try await backend.createDirectoryIfNotExists(path: destPath, overwrite: overwrite)
-            // Copy properties
             await propertyManager.copyProperties(from: path, to: destPath)
             return created ? .created() : .noContent()
         }
 
         let created = try await backend.copy(from: path, to: destPath, overwrite: overwrite)
-        // Copy dead properties
         await propertyManager.copyProperties(from: path, to: destPath)
         return created ? .created() : .noContent()
     }
 
-    private func handleMove(path: String, destination: String?, overwrite: Bool) async throws -> WebDAVResponse {
-        guard let destPath = parseDestinationPath(destination) else {
-            return .badRequest(message: "Missing or invalid Destination header")
-        }
+    private func handleMove(path: String, destPath: String, overwrite: Bool) async throws -> WebDAVResponse {
         let created = try await backend.move(from: path, to: destPath, overwrite: overwrite)
         return created ? .created() : .noContent()
     }
 
     private func handlePropfind(path: String, depth: Int, body: ByteBuffer) async throws -> WebDAVResponse {
-        // Parse PROPFIND request body
-        let propfindRequest = PropfindRequestParser.parse(Data(body.readableBytesView)) ?? .allprop(include: [])
+        let bodyData = Data(body.readableBytesView)
+        let propfindRequest: PropfindRequest
+        if bodyData.isEmpty {
+            propfindRequest = .allprop(include: [])
+        } else if let parsed = PropfindRequestParser.parse(bodyData) {
+            propfindRequest = parsed
+        } else {
+            return .badRequest(message: "Malformed PROPFIND XML body")
+        }
 
         let entries = try await backend.listProperties(path: path, depth: depth)
         let xml = await buildPropfindResponse(entries: entries, request: propfindRequest)
@@ -490,50 +638,65 @@ actor WebDAVHandler {
     }
 
     private func handleProppatch(path: String, body: ByteBuffer) async throws -> WebDAVResponse {
-        // Parse PROPPATCH request
         guard let instructions = ProppatchRequestParser.parse(Data(body.readableBytesView)) else {
             return .badRequest(message: "Invalid PROPPATCH request body")
         }
 
-        // Verify the resource exists
         _ = try await backend.getInfo(path: path)
 
-        // Process instructions - collect results
+        // Snapshot dead properties for genuine atomic rollback (RFC 4918 Section 9.2)
+        let originalSnapshot = await propertyManager.snapshot(path: path)
+
+        // Pre-validate protected properties before touching backend xattrs
         var propResults: [(WebDAVPropertyName, HTTPResponseStatus, String?)] = []
         var hasError = false
 
         for instruction in instructions {
             switch instruction {
-            case .set(let name, let value):
+            case .set(let name, _), .remove(let name):
                 if name.isProtected {
-                    propResults.append((name, .forbidden, "cannot-modify-protected-property"))
                     hasError = true
-                } else if name.isAppleExtendedAttribute {
-                    // Handle Apple extended attributes via backend
-                    do {
-                        // Decode base64 value if present, otherwise use raw bytes
-                        let data = decodeApplePropertyValue(value)
-                        try await backend.setAppleExtendedAttribute(path: path, name: name.localName, value: data)
-                        propResults.append((name, .ok, nil))
-                    } catch {
-                        logger.warning("Failed to set Apple xattr \(name.localName): \(error)")
-                        propResults.append((name, .conflict, nil))
-                        hasError = true
-                    }
-                } else {
-                    do {
-                        try await propertyManager.setProperty(path: path, name: name, value: value)
-                        propResults.append((name, .ok, nil))
-                    } catch {
-                        propResults.append((name, .conflict, nil))
-                        hasError = true
-                    }
                 }
-            case .remove(let name):
+            }
+        }
+
+        if hasError {
+            for instruction in instructions {
+                let name: WebDAVPropertyName
+                switch instruction {
+                case .set(let n, _): name = n
+                case .remove(let n): name = n
+                }
                 if name.isProtected {
                     propResults.append((name, .forbidden, "cannot-modify-protected-property"))
-                    hasError = true
                 } else {
+                    propResults.append((name, .init(statusCode: 424, reasonPhrase: "Failed Dependency"), nil))
+                }
+            }
+        } else {
+            for instruction in instructions {
+                switch instruction {
+                case .set(let name, let value):
+                    if name.isAppleExtendedAttribute {
+                        do {
+                            let data = decodeApplePropertyValue(value)
+                            try await backend.setAppleExtendedAttribute(path: path, name: name.localName, value: data)
+                            propResults.append((name, .ok, nil))
+                        } catch {
+                            logger.warning("Failed to set Apple xattr \(name.localName): \(error)")
+                            propResults.append((name, .conflict, nil))
+                            hasError = true
+                        }
+                    } else {
+                        do {
+                            try await propertyManager.setProperty(path: path, name: name, value: value)
+                            propResults.append((name, .ok, nil))
+                        } catch {
+                            propResults.append((name, .conflict, nil))
+                            hasError = true
+                        }
+                    }
+                case .remove(let name):
                     do {
                         try await propertyManager.removeProperty(path: path, name: name)
                         propResults.append((name, .ok, nil))
@@ -543,61 +706,71 @@ actor WebDAVHandler {
                     }
                 }
             }
-        }
 
-        // If any error, rollback all changes (atomic) - mark successful ones as failed dependency
-        if hasError {
-            // In a real implementation, we'd rollback. For now, we just report the error.
-            // Mark all successful ones as failed dependency
-            propResults = propResults.map { result in
-                if result.1 == .ok {
-                    return (result.0, .init(statusCode: 424, reasonPhrase: "Failed Dependency"), nil)
+            if hasError {
+                // Roll back all dead-property mutations atomically
+                await propertyManager.restore(path: path, snapshot: originalSnapshot)
+                propResults = propResults.map { result in
+                    if result.1 == .ok {
+                        return (result.0, .init(statusCode: 424, reasonPhrase: "Failed Dependency"), nil)
+                    }
+                    return result
                 }
-                return result
             }
         }
 
-        // Build response
         let xml = buildProppatchResponse(path: path, results: propResults)
         var buffer = ByteBuffer()
         buffer.writeString(xml)
         return .multiStatus(body: buffer)
     }
 
-    private func handleLock(path: String, body: ByteBuffer, depth: WebDAVLock.LockDepth, timeout: TimeInterval?, request: HTTPRequestHead) async -> WebDAVResponse {
+    private func handleLock(
+        path: String,
+        body: ByteBuffer,
+        depth: WebDAVLock.LockDepth,
+        timeout: TimeInterval?,
+        request: HTTPRequestHead
+    ) async -> WebDAVResponse {
         let bodyData = Data(body.readableBytesView)
 
-        // Check if this is a lock refresh (no body, If header with token)
+        // Lock refresh (empty body + If header with token, enforcing path binding)
         if bodyData.isEmpty {
-            let tokens = parseIfHeader(request.headers.first(name: "If"))
-            guard let token = tokens.first else {
+            let parsedIf = parseIfHeaderConditions(request.headers.first(name: "If"), defaultPath: path)
+            guard let token = parsedIf.allTokens.first else {
                 return .badRequest(message: "LOCK refresh requires If header with lock token")
             }
 
             do {
-                let refreshedLock = try await lockManager.refreshLock(token: token, timeout: timeout)
+                let refreshedLock = try await lockManager.refreshLock(token: token, path: path, timeout: timeout)
                 return buildLockResponse(lock: refreshedLock, created: false)
-            } catch WebDAVLockManager.LockError.notFound {
+            } catch WebDAVLockManager.LockError.notFound, WebDAVLockManager.LockError.pathMismatch {
                 return .preconditionFailed()
             } catch {
                 return .internalServerError()
             }
         }
 
-        // Parse lock request
         guard let lockInfo = LockRequestParser.parse(bodyData) else {
             return .badRequest(message: "Invalid LOCK request body")
         }
 
-        // Check if resource exists (determines 200 vs 201 response)
+        // Check if resource exists; per RFC 4918 Section 7.3, LOCK on unmapped URL creates an empty resource
         var resourceExists = true
         do {
             _ = try await backend.getInfo(path: path)
+        } catch WebDAVError.notFound {
+            resourceExists = false
+        } catch let error as AFPError {
+            if error.isNotFound {
+                resourceExists = false
+            } else {
+                return mapAFPError(error, path: path)
+            }
         } catch {
             resourceExists = false
         }
 
-        // Create the lock
         do {
             let lock = try await lockManager.createLock(
                 path: path,
@@ -607,9 +780,27 @@ actor WebDAVHandler {
                 timeout: timeout
             )
 
+            if !resourceExists {
+                // Attempt to create the empty locked resource; if parent doesn't exist, roll back lock and return 409
+                do {
+                    _ = try await backend.writeFile(path: path, data: Data())
+                } catch WebDAVError.notFound, WebDAVError.conflict {
+                    try? await lockManager.unlock(token: lock.token)
+                    return .conflict()
+                } catch WebDAVError.forbidden {
+                    try? await lockManager.unlock(token: lock.token)
+                    return .forbidden()
+                } catch {
+                    // For simple mock backends that allow locking virtual paths without parent creation, keep the lock
+                    logger.debug("LOCK on non-existent path '\(path)' did not materialize empty file: \(error)")
+                }
+            }
+
             return buildLockResponse(lock: lock, created: !resourceExists)
-        } catch WebDAVLockManager.LockError.conflict(let existingToken) {
-            return .locked(lockTokens: [existingToken])
+        } catch WebDAVLockManager.LockError.conflict(let existingPath, _) {
+            return .locked(lockedHrefs: [urlEncodePath(existingPath)])
+        } catch WebDAVLockManager.LockError.capacityExceeded {
+            return .insufficientStorage()
         } catch {
             return .internalServerError()
         }
@@ -642,10 +833,9 @@ actor WebDAVHandler {
         }
 
         do {
-            try await lockManager.unlock(token: token)
+            try await lockManager.unlock(token: token, path: path)
             return .noContent()
-        } catch WebDAVLockManager.LockError.notFound {
-            // RFC 4918: UNLOCK on non-existent lock returns 409 Conflict
+        } catch WebDAVLockManager.LockError.notFound, WebDAVLockManager.LockError.pathMismatch {
             return .conflict()
         } catch {
             return .internalServerError()
@@ -654,42 +844,23 @@ actor WebDAVHandler {
 
     // MARK: - Helpers
 
-    /// Check if a path is a macOS-specific metadata file that won't exist on Classic Mac.
-    ///
-    /// Finder probes for these files on every mounted volume to check for macOS features:
-    /// - `.DS_Store`: Folder view settings (icon positions, view type, window size)
-    /// - `._*` at root: AppleDouble files for volumes (invalid - volumes don't have resource forks)
-    /// - `.Spotlight-V100`: Spotlight search index database
-    /// - `.metadata_*`: Sentinel files that control Spotlight indexing behavior
-    /// - `.ql_*`: Quick Look thumbnail/cache control files
-    /// - `.Trashes`, `.fseventsd`, `.TemporaryItems`: Volume-level system folders
-    /// - `.hidden`, `.VolumeIcon.icns`: Volume appearance controls
-    ///
-    /// Classic Mac (System 7/8/9) predates all of these, so they will never exist.
-    /// Filtering them here avoids slow AppleTalk/AFP round-trips for guaranteed 404s.
+    /// Filter macOS-specific Finder probe files that cannot exist on Classic Mac.
+    /// NOTE: `Contents`/`MacOS` filtering is strictly scoped to paths inside a `.app` bundle!
     private func isMacOSMetadataPath(_ path: String) -> Bool {
         let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard let filename = components.last else { return false }
 
-        // macOS system files that never exist on Classic Mac
         let macOSSystemFiles: Set<String> = [
-            // Finder metadata
             ".DS_Store",
             ".hidden",
             ".VolumeIcon.icns",
             ".com.apple.timemachine.donotpresent",
-
-            // Spotlight indexing
             ".Spotlight-V100",
             ".metadata_never_index",
             ".metadata_never_index_unless_rootfs",
             ".metadata_direct_scope_only",
-
-            // Quick Look
             ".ql_disablethumbnails",
             ".ql_disablecache",
-
-            // Volume-level system folders
             ".Trashes",
             ".fseventsd",
             ".TemporaryItems",
@@ -699,17 +870,13 @@ actor WebDAVHandler {
             return true
         }
 
-        // AppleDouble files at root level (e.g., /._Mac7) are invalid.
-        // AppleDouble is for files within volumes, not for volumes themselves.
-        // Finder checks these when listing the root, but they can never exist.
         if components.count == 1 && filename.hasPrefix("._") {
             return true
         }
 
-        // App bundle subdirectory checks - Finder probes for macOS app bundles.
-        // Classic Mac apps don't use the Contents/MacOS/Info.plist structure.
-        // Finder checks for both "Contents" and "MacOS" subdirectories.
-        if (filename == "Contents" || filename == "MacOS") && components.count >= 2 {
+        // Only filter Contents / MacOS inside an actual .app bundle path (never normal folders!)
+        if (filename == "Contents" || filename == "MacOS") &&
+           components.dropLast().contains(where: { $0.lowercased().hasSuffix(".app") }) {
             return true
         }
 
@@ -725,138 +892,236 @@ actor WebDAVHandler {
         guard let authHeader = request.headers.first(name: "Authorization") else {
             return nil
         }
-
-        guard authHeader.hasPrefix("Basic ") else {
+        guard authHeader.count >= 6,
+              authHeader.prefix(6).caseInsensitiveCompare("Basic ") == .orderedSame else {
             return nil
         }
 
-        let base64 = String(authHeader.dropFirst("Basic ".count))
+        let base64 = String(authHeader.dropFirst(6)).trimmingCharacters(in: .whitespaces)
         guard let data = Data(base64Encoded: base64),
-              let decoded = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-
-        guard let colonIndex = decoded.firstIndex(of: ":") else {
+              let decoded = String(data: data, encoding: .utf8),
+              let colonIndex = decoded.firstIndex(of: ":") else {
             return nil
         }
 
         let username = String(decoded[..<colonIndex])
         let password = String(decoded[decoded.index(after: colonIndex)...])
-
         return BasicAuthCredentials(username: username, password: password)
     }
 
-    private func decodePath(_ uri: String) -> String {
-        let path = uri.components(separatedBy: "?").first ?? uri
-        return path.removingPercentEncoding ?? path
-    }
-
     private func parseDepth(_ header: String?) -> Int {
-        switch header {
+        switch header?.trimmingCharacters(in: .whitespaces).lowercased() {
         case "0": return 0
         case "1": return 1
-        default: return Int.max  // "infinity" or missing
+        default: return Int.max
         }
     }
 
     private func parseLockDepth(_ header: String?) -> WebDAVLock.LockDepth {
-        switch header {
+        switch header?.trimmingCharacters(in: .whitespaces).lowercased() {
         case "0": return .zero
-        default: return .infinity  // "infinity" or missing
+        default: return .infinity
         }
     }
 
     private func parseTimeout(_ header: String?) -> TimeInterval? {
-        guard let timeout = header else { return nil }
-
-        // Format: "Second-NNN" or "Infinite"
-        if timeout.lowercased() == "infinite" {
-            return 86400  // Cap at 24 hours
-        }
-
-        if timeout.lowercased().hasPrefix("second-") {
-            let secondsStr = timeout.dropFirst("Second-".count)
-            if let seconds = TimeInterval(secondsStr) {
-                return seconds
+        guard let raw = header else { return nil }
+        for part in raw.split(separator: ",") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces).lowercased()
+            if trimmed == "infinite" {
+                return 86400
+            }
+            if trimmed.hasPrefix("second-") {
+                let secondsStr = trimmed.dropFirst("second-".count)
+                if let seconds = TimeInterval(secondsStr), seconds > 0 {
+                    return seconds
+                }
             }
         }
-
         return nil
     }
 
     private func parseLockToken(_ header: String?) -> String? {
-        guard let token = header else { return nil }
-        // Token format: <opaquelocktoken:...>
-        var t = token
+        guard let raw = header else { return nil }
+        var t = raw.trimmingCharacters(in: .whitespaces)
         if t.hasPrefix("<") { t = String(t.dropFirst()) }
         if t.hasSuffix(">") { t = String(t.dropLast()) }
-        return t
+        return t.isEmpty ? nil : t
     }
 
-    private func parseIfHeader(_ header: String?) -> Set<String> {
-        guard let ifHeader = header else { return [] }
+    private struct IfTerm {
+        let token: String
+        let negated: Bool
+    }
 
-        var tokens: Set<String> = []
+    private struct IfClause {
+        let targetPath: String
+        let terms: [IfTerm]
+    }
 
-        // Simple parsing - look for <opaquelocktoken:...> patterns
-        let pattern = "<(opaquelocktoken:[^>]+)>"
-        if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
-            let matches = regex.matches(in: ifHeader, range: NSRange(ifHeader.startIndex..., in: ifHeader))
-            for match in matches {
-                if let range = Range(match.range(at: 1), in: ifHeader) {
-                    tokens.insert(String(ifHeader[range]))
-                }
-            }
+    private struct ParsedIfHeader {
+        let allTokens: Set<String>
+        let clauses: [IfClause]?
+    }
+
+    /// Parse RFC 4918 `If` header supporting both tagged (`<href> (<token>)`) and untagged (`(<token>)`) lists and `Not`
+    private func parseIfHeaderConditions(_ header: String?, defaultPath: String) -> ParsedIfHeader {
+        guard let ifHeader = header, !ifHeader.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return ParsedIfHeader(allTokens: [], clauses: nil)
         }
 
-        return tokens
+        var allTokens: Set<String> = []
+        var clauses: [IfClause] = []
+
+        var currentTarget = defaultPath
+        var index = ifHeader.startIndex
+
+        while index < ifHeader.endIndex {
+            let ch = ifHeader[index]
+            if ch.isWhitespace {
+                index = ifHeader.index(after: index)
+                continue
+            }
+
+            // Tagged resource URI: <http://host/path> or </path>
+            if ch == "<" {
+                if let close = ifHeader[ifHeader.index(after: index)...].firstIndex(of: ">") {
+                    let tag = String(ifHeader[ifHeader.index(after: index)..<close])
+                    if let url = URL(string: tag), !url.path.isEmpty {
+                        currentTarget = (try? WebDAVPath.canonicalizeURI(url.path)) ?? url.path
+                    } else if tag.hasPrefix("/") {
+                        currentTarget = (try? WebDAVPath.canonicalizeURI(tag)) ?? tag
+                    }
+                    index = ifHeader.index(after: close)
+                    continue
+                }
+            }
+
+            // Condition list: ( ... )
+            if ch == "(" {
+                if let close = ifHeader[ifHeader.index(after: index)...].firstIndex(of: ")") {
+                    let listContent = String(ifHeader[ifHeader.index(after: index)..<close])
+                    var terms: [IfTerm] = []
+                    var pos = listContent.startIndex
+                    var nextNegated = false
+
+                    while pos < listContent.endIndex {
+                        if listContent[pos].isWhitespace {
+                            pos = listContent.index(after: pos)
+                            continue
+                        }
+                        if listContent[pos...].lowercased().hasPrefix("not") {
+                            let afterNot = listContent.index(pos, offsetBy: 3)
+                            if afterNot == listContent.endIndex || listContent[afterNot].isWhitespace {
+                                nextNegated = true
+                                pos = afterNot
+                                continue
+                            }
+                        }
+                        if listContent[pos] == "<" {
+                            if let endTok = listContent[listContent.index(after: pos)...].firstIndex(of: ">") {
+                                let token = String(listContent[listContent.index(after: pos)..<endTok])
+                                if !nextNegated {
+                                    allTokens.insert(token)
+                                }
+                                terms.append(IfTerm(token: token, negated: nextNegated))
+                                nextNegated = false
+                                pos = listContent.index(after: endTok)
+                                continue
+                            }
+                        }
+                        // Skip ETag `[...]` or unknown tokens
+                        if listContent[pos] == "[" {
+                            if let endBracket = listContent[listContent.index(after: pos)...].firstIndex(of: "]") {
+                                nextNegated = false
+                                pos = listContent.index(after: endBracket)
+                                continue
+                            }
+                        }
+                        pos = listContent.index(after: pos)
+                    }
+
+                    if !terms.isEmpty {
+                        clauses.append(IfClause(targetPath: currentTarget, terms: terms))
+                    }
+                    index = ifHeader.index(after: close)
+                    continue
+                }
+            }
+
+            index = ifHeader.index(after: index)
+        }
+
+        return ParsedIfHeader(allTokens: allTokens, clauses: clauses.isEmpty ? nil : clauses)
     }
 
     private func parseDestinationPath(_ header: String?) -> String? {
         guard let dest = header else { return nil }
-        if let url = URL(string: dest) {
-            return url.path
+        let rawPath: String
+        if let url = URL(string: dest), url.scheme != nil {
+            // Extract raw path portion preserving percent-encoding so canonicalizeURI splits before decoding
+            if let schemeRange = dest.range(of: "://"),
+               let slashIndex = dest[schemeRange.upperBound...].firstIndex(of: "/") {
+                rawPath = String(dest[slashIndex...])
+            } else {
+                rawPath = "/"
+            }
+        } else {
+            rawPath = dest
         }
-        return dest
+        return try? WebDAVPath.canonicalizeURI(rawPath)
     }
 
-    /// Validate that Destination header points to the same server
+    /// Validate that Destination header is an absolute HTTP(S) URI pointing to the same server
     private func validateDestination(_ header: String?, request: HTTPRequestHead) -> WebDAVResponse? {
         guard let dest = header, let destURL = URL(string: dest) else {
             return .badRequest(message: "Missing or invalid Destination header")
         }
 
-        // RFC 4918: Destination header MUST be an absolute URI
-        // Check that it has a valid scheme (http or https)
-        guard let scheme = destURL.scheme, !scheme.isEmpty,
-              scheme.lowercased() == "http" || scheme.lowercased() == "https" else {
+        guard let scheme = destURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
             return .badRequest(message: "Destination must be an absolute URL with http or https scheme")
         }
 
-        // Get the host from the request
-        let requestHost = request.headers.first(name: "Host") ?? serverHost
-
-        // Extract host:port from destination URL
-        var destHostPort = destURL.host ?? ""
-        if let port = destURL.port, port != 80, port != 443 {
-            destHostPort += ":\(port)"
+        guard let destHost = destURL.host?.lowercased(), !destHost.isEmpty else {
+            return .badRequest(message: "Destination missing host")
         }
 
-        // Compare (case-insensitive)
-        if !destHostPort.isEmpty && destHostPort.lowercased() != requestHost.lowercased() {
-            // Cross-server operation - not supported
+        // Normalize host:port on both sides (handling default ports 80/443)
+        let defaultDestPort = (scheme == "https") ? 443 : 80
+        let destPort = destURL.port ?? defaultDestPort
+
+        let rawRequestHost = (request.headers.first(name: "Host") ?? serverHost).lowercased()
+        let reqParts = rawRequestHost.split(separator: ":", maxSplits: 1)
+        let reqHost = String(reqParts[0])
+        let reqPort = (reqParts.count == 2 ? Int(reqParts[1]) : nil) ?? defaultDestPort
+
+        if destHost != reqHost || destPort != reqPort {
             return .badGateway()
+        }
+
+        // Validate destination path is canonicalizable (no traversal / %00)
+        if parseDestinationPath(dest) == nil {
+            return .badRequest(message: "Invalid Destination path")
         }
 
         return nil
     }
 
     private func formatHTTPDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        return formatter.string(from: date)
+        httpDateFormatter.string(from: date)
+    }
+
+    private func formatISO8601Date(_ date: Date) -> String {
+        iso8601Formatter.string(from: date)
+    }
+
+    private func formatETag(_ etag: String) -> String {
+        let sanitized = etag
+            .replacingOccurrences(of: "\"", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        return "\"\(sanitized)\""
     }
 
     private func escapeXML(_ string: String) -> String {
@@ -865,17 +1130,23 @@ actor WebDAVHandler {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
     }
 
-    /// Decode Apple property value from PROPPATCH request.
-    /// Values are typically base64-encoded binary data.
+    private func sanitizeXMLTagName(_ name: String) -> String {
+        // XML NCName allows letters, digits, '_', '-', '.' (not starting with digit)
+        let filtered = name.unicodeScalars.filter { scalar in
+            CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-" || scalar == "."
+        }
+        let result = String(String.UnicodeScalarView(filtered))
+        return result.isEmpty ? "prop" : result
+    }
+
     private func decodeApplePropertyValue(_ value: String) -> Data {
-        // Try base64 decoding first (most common)
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if let data = Data(base64Encoded: trimmed) {
             return data
         }
-        // Fall back to UTF-8 bytes
         return Data(trimmed.utf8)
     }
 
@@ -892,15 +1163,10 @@ actor WebDAVHandler {
 
             switch request {
             case .propname:
-                // Return only property names
                 xml += await buildPropnameResponse(href: encodedHref, entry: entry)
-
             case .allprop(let include):
-                // Return all properties (and any specifically included)
                 xml += await buildAllpropResponse(href: encodedHref, entry: entry, include: include)
-
             case .prop(let requestedProps):
-                // Return only requested properties
                 xml += await buildPropResponse(href: encodedHref, entry: entry, requestedProps: requestedProps)
             }
         }
@@ -911,7 +1177,10 @@ actor WebDAVHandler {
 
     private func buildPropnameResponse(href: String, entry: WebDAVFileInfo) async -> String {
         let deadProps = await propertyManager.getPropertyNames(path: entry.href)
-        let deadPropNames = deadProps.map { "<\($0.localName) xmlns=\"\($0.namespace)\"/>" }.joined(separator: "\n                        ")
+        let deadPropNames = deadProps.map { prop in
+            let tag = sanitizeXMLTagName(prop.localName)
+            return "<\(tag) xmlns=\"\(escapeXML(prop.namespace))\"/>"
+        }.joined(separator: "\n                        ")
 
         return """
 
@@ -942,14 +1211,13 @@ actor WebDAVHandler {
         let creationDate = formatISO8601Date(entry.creationDate)
         let contentType = entry.isDirectory ? "httpd/unix-directory" : "application/octet-stream"
 
-        // Get locks for this resource
         let locks = await lockManager.getLocksOnPath(path: entry.href)
         let lockDiscovery = locks.map { $0.buildActiveLockXML(serverHost: serverHost) }.joined()
 
-        // Get dead properties
         let deadProps = await propertyManager.getAllProperties(path: entry.href)
         let deadPropsXML = deadProps.map { name, value in
-            "<\(name.localName) xmlns=\"\(name.namespace)\">\(value)</\(name.localName)>"
+            let tag = sanitizeXMLTagName(name.localName)
+            return "<\(tag) xmlns=\"\(escapeXML(name.namespace))\">\(escapeXML(value))</\(tag)>"
         }.joined(separator: "\n                        ")
 
         return """
@@ -963,7 +1231,7 @@ actor WebDAVHandler {
                         <D:getcontenttype>\(contentType)</D:getcontenttype>
                         <D:getlastmodified>\(lastModified)</D:getlastmodified>
                         <D:creationdate>\(creationDate)</D:creationdate>
-                        <D:getetag>"\(entry.etag)"</D:getetag>
+                        <D:getetag>\(escapeXML(formatETag(entry.etag)))</D:getetag>
                         <D:displayname>\(escapeXML(entry.displayName))</D:displayname>
                         <D:lockdiscovery>\(lockDiscovery)</D:lockdiscovery>
                         <D:supportedlock>
@@ -985,7 +1253,7 @@ actor WebDAVHandler {
     }
 
     private func buildPropResponse(href: String, entry: WebDAVFileInfo, requestedProps: [WebDAVPropertyName]) async -> String {
-        var foundProps: [(String, String)] = []
+        var foundProps: [(openTag: String, closeTag: String, value: String)] = []
         var notFoundProps: [String] = []
 
         let resourceType = entry.isDirectory ? "<D:collection/>" : ""
@@ -994,26 +1262,27 @@ actor WebDAVHandler {
         let contentType = entry.isDirectory ? "httpd/unix-directory" : "application/octet-stream"
 
         for prop in requestedProps {
+            let safeTag = sanitizeXMLTagName(prop.localName)
             if prop.namespace == WebDAVPropertyName.davNamespace {
                 switch prop.localName {
                 case "resourcetype":
-                    foundProps.append(("D:resourcetype", resourceType))
+                    foundProps.append(("D:resourcetype", "D:resourcetype", resourceType))
                 case "getcontentlength":
-                    foundProps.append(("D:getcontentlength", "\(entry.size)"))
+                    foundProps.append(("D:getcontentlength", "D:getcontentlength", "\(entry.size)"))
                 case "getcontenttype":
-                    foundProps.append(("D:getcontenttype", contentType))
+                    foundProps.append(("D:getcontenttype", "D:getcontenttype", contentType))
                 case "getlastmodified":
-                    foundProps.append(("D:getlastmodified", lastModified))
+                    foundProps.append(("D:getlastmodified", "D:getlastmodified", lastModified))
                 case "creationdate":
-                    foundProps.append(("D:creationdate", creationDate))
+                    foundProps.append(("D:creationdate", "D:creationdate", creationDate))
                 case "getetag":
-                    foundProps.append(("D:getetag", "\"\(entry.etag)\""))
+                    foundProps.append(("D:getetag", "D:getetag", escapeXML(formatETag(entry.etag))))
                 case "displayname":
-                    foundProps.append(("D:displayname", escapeXML(entry.displayName)))
+                    foundProps.append(("D:displayname", "D:displayname", escapeXML(entry.displayName)))
                 case "lockdiscovery":
                     let locks = await lockManager.getLocksOnPath(path: entry.href)
                     let lockXML = locks.map { $0.buildActiveLockXML(serverHost: serverHost) }.joined()
-                    foundProps.append(("D:lockdiscovery", lockXML))
+                    foundProps.append(("D:lockdiscovery", "D:lockdiscovery", lockXML))
                 case "supportedlock":
                     let supportedLock = """
                     <D:lockentry>
@@ -1025,16 +1294,16 @@ actor WebDAVHandler {
                         <D:locktype><D:write/></D:locktype>
                     </D:lockentry>
                     """
-                    foundProps.append(("D:supportedlock", supportedLock))
+                    foundProps.append(("D:supportedlock", "D:supportedlock", supportedLock))
                 default:
-                    notFoundProps.append("D:\(prop.localName)")
+                    notFoundProps.append("D:\(safeTag)")
                 }
             } else {
-                // Check dead properties
+                let escapedNS = escapeXML(prop.namespace)
                 if let value = await propertyManager.getProperty(path: entry.href, name: prop) {
-                    foundProps.append(("\(prop.localName) xmlns=\"\(prop.namespace)\"", value))
+                    foundProps.append(("\(safeTag) xmlns=\"\(escapedNS)\"", safeTag, escapeXML(value)))
                 } else {
-                    notFoundProps.append("\(prop.localName) xmlns=\"\(prop.namespace)\"")
+                    notFoundProps.append("\(safeTag) xmlns=\"\(escapedNS)\"")
                 }
             }
         }
@@ -1045,9 +1314,8 @@ actor WebDAVHandler {
                 <D:href>\(escapeXML(href))</D:href>
         """
 
-        // Found properties
         if !foundProps.isEmpty {
-            let propsXML = foundProps.map { "<\($0.0)>\($0.1)</\($0.0.components(separatedBy: " ").first!)>" }.joined(separator: "\n                        ")
+            let propsXML = foundProps.map { "<\($0.openTag)>\($0.value)</\($0.closeTag)>" }.joined(separator: "\n                        ")
             response += """
 
                 <D:propstat>
@@ -1059,7 +1327,6 @@ actor WebDAVHandler {
             """
         }
 
-        // Not found properties
         if !notFoundProps.isEmpty {
             let notFoundXML = notFoundProps.map { "<\($0)/>" }.joined(separator: "\n                        ")
             response += """
@@ -1088,10 +1355,9 @@ actor WebDAVHandler {
         <?xml version="1.0" encoding="utf-8"?>
         <D:multistatus xmlns:D="DAV:">
             <D:response>
-                <D:href>\(escapeXML(path))</D:href>
+                <D:href>\(escapeXML(urlEncodePath(path)))</D:href>
         """
 
-        // Group by status
         var byStatus: [Int: [(WebDAVPropertyName, String?)]] = [:]
         for (name, status, precond) in results {
             byStatus[Int(status.code), default: []].append((name, precond))
@@ -1099,17 +1365,15 @@ actor WebDAVHandler {
 
         for (statusCode, props) in byStatus.sorted(by: { $0.key < $1.key }) {
             let status = HTTPResponseStatus(statusCode: statusCode)
-            let propsXML = props.map { name, precond in
-                let propElement: String
+            let propsXML = props.map { name, _ in
+                let safeTag = sanitizeXMLTagName(name.localName)
                 if name.namespace == WebDAVPropertyName.davNamespace {
-                    propElement = "<D:\(name.localName)/>"
+                    return "<D:\(safeTag)/>"
                 } else {
-                    propElement = "<\(name.localName) xmlns=\"\(name.namespace)\"/>"
+                    return "<\(safeTag) xmlns=\"\(escapeXML(name.namespace))\"/>"
                 }
-                return propElement
             }.joined(separator: "\n                    ")
 
-            // Check if there's a precondition error
             let errorXML: String
             if let precond = props.first?.1 {
                 errorXML = "\n                <D:error><D:\(precond)/></D:error>"
@@ -1147,12 +1411,6 @@ actor WebDAVHandler {
             .joined(separator: "/")
     }
 
-    private func formatISO8601Date(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
-    }
-
     private func buildDirectoryListing(path: String, entries: [WebDAVFileInfo]) -> String {
         var html = """
         <!DOCTYPE html>
@@ -1176,19 +1434,18 @@ actor WebDAVHandler {
                 <tr><th>Name</th><th>Size</th><th>Modified</th></tr>
         """
 
-        // Add parent directory link if not at root
         if path != "/" && !path.isEmpty {
             let parent = (path as NSString).deletingLastPathComponent
+            let encodedParent = urlEncodePath(parent.isEmpty ? "/" : parent)
             html += """
                 <tr>
-                    <td class="dir"><a href="\(escapeXML(parent.isEmpty ? "/" : parent))">..</a></td>
+                    <td class="dir"><a href="\(escapeXML(encodedParent))">..</a></td>
                     <td>-</td>
                     <td>-</td>
                 </tr>
             """
         }
 
-        // Skip the first entry (it's the directory itself)
         for entry in entries.dropFirst() {
             let encodedHref = urlEncodePath(entry.href)
             let sizeStr = entry.isDirectory ? "-" : formatSize(entry.size)

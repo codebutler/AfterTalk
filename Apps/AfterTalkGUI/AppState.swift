@@ -57,6 +57,7 @@ final class AppState {
     @State var loginMode: Int32 = 1  // 0 = Guest, 1 = Registered User
     @State var username: String = ""
     @State var password: String = ""
+    @State var savePassword: Bool = false
     @State var isConnecting: Bool = false
     @State var connectionError: String = ""
     @State var showErrorAlert: Bool = false
@@ -117,6 +118,8 @@ final class AppState {
 
     var activeClient: AFPClient?
     var activeServerName: String = ""
+    private var connectTask: Task<Void, Never>?
+    private var openVolumeTask: Task<Void, Never>?
 
     // MARK: - Discovery
 
@@ -127,6 +130,9 @@ final class AppState {
         if availableInterfaces.isEmpty {
             availableInterfaces = ["(none)"]
         }
+        if selectedInterfaceIndex < 0 || Int(selectedInterfaceIndex) >= availableInterfaces.count {
+            selectedInterfaceIndex = 0
+        }
     }
 
     func startDiscovery() {
@@ -136,15 +142,22 @@ final class AppState {
             return
         }
 
-        let interface = availableInterfaces[Int(selectedInterfaceIndex)]
+        let ifaceIdx = Int(selectedInterfaceIndex)
+        guard ifaceIdx >= 0 && ifaceIdx < availableInterfaces.count else {
+            discoveryError = "No valid network interface selected"
+            return
+        }
+        let interface = availableInterfaces[ifaceIdx]
         isDiscovering = true
         discoveryError = ""
         discoveredServers = []
 
         discoveryTask = Task { @MainActor in
+            let io = LocalAppleTalkService()
+            var isOpen = false
             do {
-                let io = LocalAppleTalkService()
                 try await io.open(interface: interface, promiscuous: true)
+                isOpen = true
 
                 let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
                 try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
@@ -198,12 +211,14 @@ final class AppState {
                                 servers[key] = server
                             }
                         }
+                    } else {
+                        // Avoid busy-spinning when no packets are queued
+                        try await Task.sleep(for: .milliseconds(10))
                     }
 
                     // Update state every 0.5 seconds
                     if Date().timeIntervalSince(lastUpdate) >= 0.5 {
                         let now = Date()
-                        // Remove servers not seen in 30 seconds
                         for (key, server) in servers {
                             if now.timeIntervalSince(server.lastSeen) >= 30.0 {
                                 servers.removeValue(forKey: key)
@@ -217,12 +232,14 @@ final class AppState {
                         lastUpdate = now
                     }
                 }
-
-                await io.close()
             } catch is CancellationError {
                 // Normal cancellation
             } catch {
                 self.discoveryError = error.localizedDescription
+            }
+
+            if isOpen {
+                await io.close()
             }
             self.isDiscovering = false
         }
@@ -237,12 +254,19 @@ final class AppState {
     // MARK: - Connection
 
     func connectToServer(_ selection: ServerSelection) {
+        connectTask?.cancel()
         isConnecting = true
         connectionError = ""
         showErrorAlert = false
         connectingServerName = selection.name
 
-        Task { @MainActor in
+        let currentLoginMode = loginMode
+        let currentUsername = username
+        let currentPassword = password
+        let currentReadOnly = readOnlyMode
+
+        connectTask = Task { @MainActor in
+            var createdClient: AFPClient?
             do {
                 let transport: AFPTransport
                 switch selection.transport {
@@ -265,16 +289,26 @@ final class AppState {
                 }
 
                 let client = AFPClient(transport: transport)
+                createdClient = client
                 try await client.connect()
+                try Task.checkCancellation()
 
-                if loginMode == 0 {
+                if currentLoginMode == 0 {
                     try await client.loginGuest()
                 } else {
-                    try await client.login(username: username, password: password)
+                    try await client.login(username: currentUsername, password: currentPassword)
+                }
+                try Task.checkCancellation()
+
+                if currentReadOnly {
+                    await client.setReadOnly(true)
                 }
 
-                if readOnlyMode {
-                    await client.setReadOnly(true)
+                // Close any previously active client before replacing
+                if let oldClient = activeClient {
+                    Task {
+                        await oldClient.disconnect()
+                    }
                 }
 
                 activeClient = client
@@ -283,6 +317,7 @@ final class AppState {
 
                 // Get volumes
                 let vols = try await client.getVolumes()
+                try Task.checkCancellation()
                 volumes = vols
                 selectedVolumeIndex = 0
 
@@ -296,7 +331,14 @@ final class AppState {
                 }
 
                 screen = .volumeSelect(client: client)
+            } catch is CancellationError {
+                if let client = createdClient {
+                    await client.disconnect()
+                }
             } catch {
+                if let client = createdClient {
+                    await client.disconnect()
+                }
                 connectionError = error.localizedDescription
                 showErrorAlert = true
             }
@@ -308,39 +350,90 @@ final class AppState {
         guard let client = activeClient else { return }
         let volIndex = Int(selectedVolumeIndex)
         guard volIndex >= 0, volIndex < volumes.count else { return }
-        let volName = volumes[volIndex].name
+        let vol = volumes[volIndex]
+        let volName = vol.name
+        let volPass: String? = (vol.hasPassword && !volumePassword.isEmpty) ? volumePassword : nil
 
+        openVolumeTask?.cancel()
         isLoadingVolumes = true
-        Task { @MainActor in
+        connectionError = ""
+        openVolumeTask = Task { @MainActor in
             do {
-                let volumeID = try await client.openVolume(name: volName)
+                let volumeID = try await client.openVolume(name: volName, password: volPass)
                 let session = BrowserSession(
                     client: client,
                     volumeID: volumeID,
                     volumeName: volName,
-                    serverName: activeServerName
+                    serverName: activeServerName,
+                    ownsVolume: true
                 )
                 try await session.loadDirectory()
                 browserSessions.append(session)
 
-                // Save server to history
+                // Save server to history (Keychain only if user opted in)
                 if let selection = pendingServerSelection {
                     saveServer(selection: selection, volumeName: volName)
                 }
 
+                // Clear passwords from memory once authenticated
+                password = ""
+                volumePassword = ""
                 screen = .browsing
+            } catch is CancellationError {
+                // Ignore
             } catch {
                 connectionError = error.localizedDescription
+                showErrorAlert = true
             }
             isLoadingVolumes = false
         }
     }
 
+    func handleClosedSessions(_ closed: [BrowserSession]) {
+        guard !closed.isEmpty else { return }
+        for session in closed {
+            // Only close the AFP volume if no remaining open window shares the same volumeID
+            let stillOpenSameVolume = browserSessions.contains { $0.isOpen && $0.volumeID == session.volumeID }
+            Task {
+                await session.close(closeVolume: !stillOpenSameVolume)
+            }
+        }
+    }
+
     func goBackToChooser() {
         stopDiscovery()
+        connectTask?.cancel()
+        connectTask = nil
+        openVolumeTask?.cancel()
+        openVolumeTask = nil
+
+        let sessionsToClose = browserSessions
+        let clientToClose = activeClient
+        browserSessions = []
+        getInfoWindows = []
+        _focusedSession = nil
+        _focusedGetInfo = nil
         activeClient = nil
+        pendingServerSelection = nil
+        volumes = []
+
+        if !sessionsToClose.isEmpty || clientToClose != nil {
+            Task {
+                var closedVolumeIDs: Set<UInt16> = []
+                for session in sessionsToClose {
+                    let shouldCloseVol = closedVolumeIDs.insert(session.volumeID).inserted
+                    await session.close(closeVolume: shouldCloseVol)
+                }
+                if let client = clientToClose {
+                    await client.disconnect()
+                }
+            }
+        }
+
         username = ""
         password = ""
+        volumePassword = ""
+        savePassword = false
         connectionError = ""
         discoveryError = ""
         selectedServerIndex = -1
@@ -374,6 +467,7 @@ final class AppState {
             iface = nil
         }
 
+        let shouldSaveSecrets = savePassword && loginMode != 0
         let saved = SavedServer(
             name: activeServerName,
             transportType: transportType,
@@ -382,12 +476,15 @@ final class AppState {
             interface: iface,
             isGuest: loginMode == 0,
             username: username,
-            password: password,
             lastVolume: volumeName,
-            volumePassword: volumePassword,
+            hasSavedPassword: shouldSaveSecrets,
             lastConnected: Date()
         )
-        savedServerStore.save(server: saved)
+        savedServerStore.save(
+            server: saved,
+            password: shouldSaveSecrets ? password : nil,
+            volumePassword: shouldSaveSecrets ? volumePassword : nil
+        )
     }
 
     func matchesSavedServer(_ saved: SavedServer, selection: ServerSelection) -> Bool {
@@ -406,10 +503,17 @@ final class AppState {
         // Fill in login fields
         loginMode = saved.isGuest ? 0 : 1
         username = saved.username
-        password = saved.password
-        volumePassword = saved.volumePassword
+        if saved.hasSavedPassword && !saved.isGuest {
+            password = GUIKeychain.loadLoginPassword(account: saved.key) ?? ""
+            volumePassword = GUIKeychain.loadVolumePassword(account: saved.key) ?? ""
+            savePassword = true
+        } else {
+            password = ""
+            volumePassword = ""
+            savePassword = false
+        }
 
-        // Build selection
+        // Build selection with safe bounds validation
         let selection: ServerSelection
         switch saved.transportType {
         case "tcp":
@@ -418,12 +522,27 @@ final class AppState {
                 transport: .tcp(host: saved.host, port: saved.port)
             )
         case "ethertalk":
-            let parts = saved.host.split(separator: ".").compactMap { UInt16($0) }
-            guard parts.count == 3 else { return }
-            let addr = AppleTalkAddress(network: parts[0], node: UInt8(parts[1]), socket: UInt8(parts[2]))
+            let parts = saved.host.split(separator: ".")
+            guard parts.count == 3,
+                  let net = UInt16(parts[0]),
+                  let node = UInt8(parts[1]),
+                  let sock = UInt8(parts[2]) else {
+                connectionError = "Invalid saved AppleTalk address: \(saved.host)"
+                showErrorAlert = true
+                return
+            }
+            let addr = AppleTalkAddress(network: net, node: node, socket: sock)
+            let iface = (saved.interface?.isEmpty == false)
+                ? saved.interface!
+                : (availableInterfaces.first(where: { $0 != "(none)" }) ?? "")
+            guard !iface.isEmpty else {
+                connectionError = "No Ethernet interface available for AppleTalk connection"
+                showErrorAlert = true
+                return
+            }
             selection = ServerSelection(
                 name: saved.name,
-                transport: .etherTalk(interface: saved.interface ?? "", address: addr)
+                transport: .etherTalk(interface: iface, address: addr)
             )
         case "udp":
             selection = ServerSelection(
@@ -431,6 +550,12 @@ final class AppState {
                 transport: .udp(address: saved.host, port: saved.port)
             )
         default:
+            return
+        }
+
+        // If registered user has no stored password, show LoginScreen so user can enter it
+        if !saved.isGuest && password.isEmpty {
+            screen = .login(server: selection)
             return
         }
 

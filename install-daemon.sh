@@ -1,57 +1,84 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-echo "=== AfterTalk Daemon Installer ==="
+CONFIG="${1:-Debug}"
+if [[ "$CONFIG" != "Debug" && "$CONFIG" != "Release" ]]; then
+    echo "Usage: $0 [Debug|Release]" >&2
+    exit 1
+fi
+
+DERIVED_DATA="$(mktemp -d /tmp/aftertalk-build.XXXXXX)"
+cleanup() {
+    rm -rf "$DERIVED_DATA"
+}
+trap cleanup EXIT
+
+echo "=== AfterTalk Daemon Installer ($CONFIG) ==="
 echo
 
-# Build
-echo "Building AfterTalk..."
-xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug build | tail -5
+# Build into a deterministic DerivedData directory
+echo "Building AfterTalk ($CONFIG)..."
+xcodebuild \
+    -project AfterTalk.xcodeproj \
+    -scheme AfterTalk \
+    -configuration "$CONFIG" \
+    -derivedDataPath "$DERIVED_DATA" \
+    build | tail -10
 
-# Find build output
-BUILD_DIR=$(find ~/Library/Developer/Xcode/DerivedData -name "AfterTalk-*" -type d 2>/dev/null | head -1)
-if [[ -z "$BUILD_DIR" ]]; then
-    echo "ERROR: Build directory not found"
-    exit 1
-fi
-APP_PATH="$BUILD_DIR/Build/Products/Debug/AfterTalk.app"
+APP_PATH="$DERIVED_DATA/Build/Products/$CONFIG/AfterTalk.app"
+HELPER_SRC="$APP_PATH/Contents/XPCServices/AfterTalkHelper.xpc/Contents/MacOS/AfterTalkHelper"
+HELPER_DST="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
+PLIST_SRC="Apps/AfterTalkHelper/com.codebutler.aftertalk.helper.plist"
+PLIST_DST="/Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist"
+
 if [[ ! -d "$APP_PATH" ]]; then
-    echo "ERROR: Built app not found at $APP_PATH"
+    echo "ERROR: Built app not found at $APP_PATH" >&2
     exit 1
 fi
+if [[ ! -f "$HELPER_SRC" ]]; then
+    echo "ERROR: Helper binary not found at $HELPER_SRC" >&2
+    exit 1
+fi
+
 echo "Built app: $APP_PATH"
 
 # Install app
 echo
 echo "Installing to /Applications..."
-rm -rf /Applications/AfterTalk.app
-cp -R "$APP_PATH" /Applications/
+sudo rm -rf /Applications/AfterTalk.app
+sudo cp -R "$APP_PATH" /Applications/
+sudo chown -R root:wheel /Applications/AfterTalk.app
 echo "Installed /Applications/AfterTalk.app"
 
-# Unload old agent if exists
+# Remove legacy user LaunchAgent if present
 echo
 echo "Removing old launchd agent (if any)..."
-launchctl unload ~/Library/LaunchAgents/com.codebutler.aftertalk.helper.plist 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/com.codebutler.aftertalk.helper" 2>/dev/null || true
 rm -f ~/Library/LaunchAgents/com.codebutler.aftertalk.helper.plist
 
-# Unload old daemon if exists
-echo "Removing old launchd daemon (if any)..."
-sudo launchctl unload /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist 2>/dev/null || true
+# Unload existing system daemon if running
+echo "Unloading existing launchd daemon (if any)..."
+sudo launchctl bootout system/com.codebutler.aftertalk.helper 2>/dev/null || true
 
-# Install daemon
+# Install root-owned privileged helper binary (prevents non-root tampering)
 echo
-echo "Installing launchd daemon..."
-sudo cp Apps/AfterTalkHelper/com.codebutler.aftertalk.helper.plist /Library/LaunchDaemons/
-sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
-echo "Daemon installed"
+echo "Installing privileged helper binary to $HELPER_DST..."
+sudo mkdir -p /Library/PrivilegedHelperTools
+sudo install -o root -g wheel -m 0755 "$HELPER_SRC" "$HELPER_DST"
+
+# Install launchd plist with strict root:wheel 0644 permissions
+echo "Installing launchd daemon plist..."
+sudo install -o root -g wheel -m 0644 "$PLIST_SRC" "$PLIST_DST"
+sudo launchctl bootstrap system "$PLIST_DST"
+echo "Daemon installed and bootstrapped"
 
 # Verify
 echo
 echo "Verifying daemon is running..."
-if sudo launchctl list | grep -q aftertalk; then
+if sudo launchctl print system/com.codebutler.aftertalk.helper >/dev/null 2>&1; then
     echo "SUCCESS: Daemon is registered"
 else
-    echo "WARNING: Daemon not found in launchctl list"
+    echo "WARNING: Daemon not found in launchctl" >&2
 fi
 
 # Reset FSKit
@@ -59,13 +86,14 @@ echo
 echo "Resetting FSKit..."
 sudo pkill -9 fskitd 2>/dev/null || true
 pkill -9 fskit_agent 2>/dev/null || true
+pluginkit -a /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex || true
 
 echo
 echo "=== Installation Complete ==="
 echo
-echo "IMPORTANT: You must toggle the FSKit extension off then on in:"
+echo "IMPORTANT: Toggle the FSKit extension off then on in:"
 echo "  System Settings > General > Login Items & Extensions > File System Extensions"
 echo
 echo "Test with:"
 echo "  mkdir -p /tmp/afptest"
-echo "  mount -F -t aft \"aft://User:password@192.168.1.100:548/\" /tmp/afptest"
+echo "  mount -F -t aft \"aft://<user>@<host>:548/\" /tmp/afptest"

@@ -891,18 +891,18 @@ final class CLIState: @unchecked Sendable {
         let semaphore = DispatchSemaphore(value: 0)
         let currentDirID = self.currentDirectoryID
 
-        Task { [_client] in
+        Task.detached { [_client] in
             do {
                 let items = try await _client.enumerate(volumeID: volID, directoryID: dirID)
-                container.value = items
+                container.set(items)
             } catch {
-                container.value = []
+                container.set([])
             }
             semaphore.signal()
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        let result = container.value ?? []
+        let result = container.get() ?? []
 
         // Cache if it's the current directory
         if dirID == currentDirID {
@@ -918,14 +918,14 @@ final class CLIState: @unchecked Sendable {
         let container = ResultContainer<AFPFileInfo>()
         let semaphore = DispatchSemaphore(value: 0)
 
-        Task { [_client] in
+        Task.detached { [_client] in
             do {
                 let info = try await _client.getFileDirParams(
                     volumeID: volumeID,
                     directoryID: dirID,
                     path: name
                 )
-                container.value = info
+                container.set(info)
             } catch {
                 // Ignore errors
             }
@@ -933,13 +933,26 @@ final class CLIState: @unchecked Sendable {
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        return container.value
+        return container.get()
     }
 }
 
-/// Thread-safe container for passing results from async tasks
-private final class ResultContainer<T>: @unchecked Sendable {
-    var value: T?
+/// Thread-safe lock-protected container for passing results from async tasks
+private final class ResultContainer<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: T?
+
+    func set(_ value: T?) {
+        lock.lock()
+        storage = value
+        lock.unlock()
+    }
+
+    func get() -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
 }
 
 // MARK: - Errors
@@ -949,6 +962,7 @@ enum CLIError: Error, LocalizedError {
     case notADirectory(String)
     case isADirectory(String)
     case fileNotFound(String)
+    case commandFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -960,6 +974,8 @@ enum CLIError: Error, LocalizedError {
             return "Is a directory: \(path)"
         case .fileNotFound(let path):
             return "File not found: \(path)"
+        case .commandFailed(let message):
+            return message
         }
     }
 }

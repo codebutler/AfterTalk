@@ -151,9 +151,11 @@ struct DESEncryptorTests {
 
         // Client encrypts server challenge
         let clientResponse = try DESEncryptor.encrypt(serverChallenge, key: key)
+        #expect(clientResponse.count == 8)
 
         // Server encrypts client challenge
         let serverResponse = try DESEncryptor.encrypt(clientChallenge, key: key)
+        #expect(clientResponse != serverResponse)
 
         // Verify using TwoWayAuthVerifier
         let isValid = try TwoWayAuthVerifier.verifyResponse(
@@ -163,6 +165,17 @@ struct DESEncryptorTests {
         )
 
         #expect(isValid)
+    }
+
+    @Test("NIST FIPS 46-3 DES known test vector")
+    func nistStandardDESTestVector() throws {
+        // Key: 0x133457799BBCDFF1, Plaintext: 0x0123456789ABCDEF -> Ciphertext: 0x85E813540F0AB405
+        let key = Data([0x13, 0x34, 0x57, 0x79, 0x9B, 0xBC, 0xDF, 0xF1])
+        let plaintext = Data([0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF])
+        let expected = Data([0x85, 0xE8, 0x13, 0x54, 0x0F, 0x0A, 0xB4, 0x05])
+
+        let ciphertext = try DESEncryptor.encrypt(plaintext, key: key)
+        #expect(ciphertext == expected)
     }
 }
 

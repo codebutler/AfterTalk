@@ -15,7 +15,7 @@ import Testing
         let config = WebDAVServerConfig()
 
         #expect(config.port == 8080)
-        #expect(config.host == "0.0.0.0")
+        #expect(config.host == "127.0.0.1")
     }
 
     @Test func customConfig() {
@@ -29,7 +29,7 @@ import Testing
         let config = WebDAVServerConfig(port: 443)
 
         #expect(config.port == 443)
-        #expect(config.host == "0.0.0.0")  // Default host
+        #expect(config.host == "127.0.0.1")  // Default host (loopback)
     }
 
     @Test func configWithCustomHost() {
@@ -145,18 +145,13 @@ import Testing
 
     @Test func serverCreationWithDefaultConfig() async {
         let server = WebDAVServer()
-
-        // Server should be created successfully
-        // We can't easily test internal state, but creation should not throw
-        #expect(true)
+        _ = server
     }
 
     @Test func serverCreationWithCustomConfig() async {
         let config = WebDAVServerConfig(port: 9999, host: "127.0.0.1")
         let server = WebDAVServer(config: config)
-
-        // Server should be created with custom config
-        #expect(true)
+        _ = server
     }
 }
 

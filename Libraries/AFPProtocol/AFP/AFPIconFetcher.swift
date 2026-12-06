@@ -82,8 +82,7 @@ public enum AFPIconFetcher {
 
         // 2. Desktop Database (files only — folders don't have type/creator)
         if !item.isDirectory, let fi = item.finderInfo, let dtRef = dtRefNum {
-            let typeStr = fi.fileType.stringValue
-            if !typeStr.trimmingCharacters(in: .whitespaces).isEmpty, typeStr != "\0\0\0\0" {
+            if fi.fileType.value != 0 && fi.creator.value != 0 {
                 if let iconData = await fetchFromDesktopDB(
                     client: client, dtRefNum: dtRef, creator: fi.creator, fileType: fi.fileType
                 ) {

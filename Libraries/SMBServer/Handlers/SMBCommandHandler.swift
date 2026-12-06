@@ -20,14 +20,30 @@ public struct SMBCommandResult: Sendable {
     /// File ID created/used by this command (for related operations in compound requests)
     public let fileId: SMB2FileId?
 
+    /// Session ID created/used by this command (for related operations in compound requests)
+    public let sessionId: UInt64?
+
+    /// Tree ID created/used by this command (for related operations in compound requests)
+    public let treeId: UInt32?
+
     /// If true, no response should be sent for this command (e.g., CANCEL per MS-SMB2 3.3.5.16)
     public let suppressResponse: Bool
 
-    public init(header: SMB2Header, body: Data, asyncId: UInt64? = nil, fileId: SMB2FileId? = nil, suppressResponse: Bool = false) {
+    public init(
+        header: SMB2Header,
+        body: Data,
+        asyncId: UInt64? = nil,
+        fileId: SMB2FileId? = nil,
+        sessionId: UInt64? = nil,
+        treeId: UInt32? = nil,
+        suppressResponse: Bool = false
+    ) {
         self.header = header
         self.body = body
         self.asyncId = asyncId
         self.fileId = fileId
+        self.sessionId = sessionId
+        self.treeId = treeId
         self.suppressResponse = suppressResponse
     }
 }
@@ -56,20 +72,61 @@ public struct SMBCommandContext: Sendable {
 
 /// Main command handler that dispatches to specific handlers
 public actor SMBCommandHandler {
+    /// Maximum number of commands permitted in a single compound request
+    public static let maxCompoundCommands: Int = 64
+
     private let sessionManager: SMBSessionManager
     private let logger: Logger
+    private var authConfiguration: SMBAuthConfiguration
 
     /// Backend for file operations
     private var backend: SMBBackend?
 
-    public init(sessionManager: SMBSessionManager, logger: Logger? = nil) {
+    public init(
+        sessionManager: SMBSessionManager,
+        authConfiguration: SMBAuthConfiguration = .guest,
+        logger: Logger? = nil
+    ) {
         self.sessionManager = sessionManager
+        self.authConfiguration = authConfiguration
         self.logger = logger ?? Logger(label: "com.codebutler.aftertalk.smb.handler")
     }
 
     /// Set the backend for file operations
     public func setBackend(_ backend: SMBBackend) {
         self.backend = backend
+    }
+
+    /// Update authentication configuration
+    public func setAuthConfiguration(_ config: SMBAuthConfiguration) {
+        self.authConfiguration = config
+    }
+
+    /// Close all backend resources associated with open files on a disconnecting connection
+    public func cleanupConnection(_ connection: SMBConnection) async {
+        let sessions = await connection.removeAllSessions()
+        for session in sessions {
+            await cleanupSession(session)
+        }
+    }
+
+    private func cleanupSession(_ session: SMBSession) async {
+        let sessionId = session.sessionId
+        await session.markExpired()
+        let trees = await session.removeAllTreeConnections()
+        for tree in trees {
+            await cleanupTree(tree, sessionId: sessionId)
+        }
+    }
+
+    private func cleanupTree(_ tree: SMBTreeConnection, sessionId: UInt64) async {
+        let openFiles = tree.removeAllOpenFiles()
+        for openFile in openFiles {
+            openFile.releaseAllLocks(forSession: sessionId)
+            if !openFile.isPipe, let backend = backend {
+                try? await backend.close(path: SMBPath(openFile.path), tree: tree)
+            }
+        }
     }
 
     /// Handle an incoming SMB message (SMB1 or SMB2), including compound requests
@@ -81,7 +138,6 @@ public actor SMBCommandHandler {
             }
 
             if protocolId == SMB1_PROTOCOL_ID {
-                // SMB1 negotiate - respond with SMB2 negotiate response to upgrade
                 return try await handleSMB1Negotiate(data: data, connection: connection)
             }
         }
@@ -89,19 +145,73 @@ public actor SMBCommandHandler {
         // Process all commands in the message (compound requests)
         var results: [SMBCommandResult] = []
         var offset = 0
-        let remoteAddr = await connection.remoteAddress
+        let remoteAddr = connection.remoteAddress
 
-        // Track file ID for related operations in compound requests
+        // Track state for related operations in compound requests (MS-SMB2 3.3.5.2.7.2)
         var previousFileId: SMB2FileId? = nil
+        var previousSessionId: UInt64? = nil
+        var previousTreeId: UInt32? = nil
+        var previousFailedStatus: NTStatus? = nil
+        var commandCount = 0
 
         while offset < data.count {
-            // Extract the data for this command
-            let commandData = data.subdata(in: offset..<data.count)
-            let decoder = SMB2Decoder(data: commandData)
-            let header = try decoder.decodeHeader()
+            commandCount += 1
+            guard commandCount <= Self.maxCompoundCommands else {
+                throw NTStatus.invalidParameter
+            }
+
+            // Peek NextCommand to slice zero-copy without O(N^2) buffer duplication
+            guard data.count - offset >= SMB2_HEADER_SIZE else {
+                throw SMB2DecoderError.insufficientData(expected: SMB2_HEADER_SIZE, available: data.count - offset)
+            }
+            let rawNextCommand = data.withUnsafeBytes { ptr -> UInt32 in
+                UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: offset + 20, as: UInt32.self))
+            }
+
+            let commandEnd: Int
+            if rawNextCommand != 0 {
+                // Per MS-SMB2 3.3.5.2.7: NextCommand must be >= 64, 8-byte aligned, and within message bounds
+                guard rawNextCommand >= UInt32(SMB2_HEADER_SIZE),
+                      (rawNextCommand % 8) == 0,
+                      let nextOffset = Int(exactly: rawNextCommand),
+                      nextOffset <= data.count - offset else {
+                    throw NTStatus.invalidParameter
+                }
+                commandEnd = offset + nextOffset
+            } else {
+                commandEnd = data.count
+            }
+
+            let sliceStart = data.startIndex + offset
+            let sliceEnd = data.startIndex + commandEnd
+            let commandSlice = data[sliceStart..<sliceEnd]
+            let decoder = SMB2Decoder(data: commandSlice)
+            var header = try decoder.decodeHeader()
 
             let isRelated = header.flags.contains(.relatedOperations)
-            logger.info("Received \(header.command) from \(remoteAddr), messageId=\(header.messageId), sessionId=\(header.sessionId), treeId=\(header.treeId), nextCommand=\(header.nextCommand), related=\(isRelated)")
+            logger.debug("Received \(header.command) from \(remoteAddr), messageId=\(header.messageId), sessionId=\(header.sessionId), treeId=\(header.treeId), nextCommand=\(header.nextCommand), related=\(isRelated)")
+
+            // Per MS-SMB2 3.3.5.2.7.2: First command in compound MUST NOT have RELATED_OPERATIONS set
+            if commandCount == 1 && isRelated {
+                let ctx = SMBCommandContext(connection: connection, sessionId: header.sessionId, treeId: header.treeId, logger: logger)
+                results.append(buildErrorResponse(header: header, status: .invalidParameter, context: ctx))
+                previousFailedStatus = .invalidParameter
+                if rawNextCommand == 0 { break }
+                offset = commandEnd
+                continue
+            }
+
+            // Inherit SessionId / TreeId for related compound commands
+            if isRelated {
+                if header.sessionId == UInt64.max, let prevSid = previousSessionId {
+                    header.sessionId = prevSid
+                }
+                if header.treeId == UInt32.max, let prevTid = previousTreeId {
+                    header.treeId = prevTid
+                }
+            } else {
+                previousFailedStatus = nil
+            }
 
             let context = SMBCommandContext(
                 connection: connection,
@@ -111,31 +221,55 @@ public actor SMBCommandHandler {
             )
 
             let result: SMBCommandResult
-            do {
-                result = try await dispatchCommand(
-                    header: header,
-                    decoder: decoder,
-                    context: context,
-                    previousFileId: isRelated ? previousFileId : nil
-                )
-            } catch let error as NTStatus {
-                logger.info("Command \(header.command) returned error: \(error)")
-                result = buildErrorResponse(header: header, status: error, context: context)
-            } catch {
-                logger.error("Command handler error: \(error)")
-                result = buildErrorResponse(header: header, status: .internalError, context: context)
+            if isRelated, let priorError = previousFailedStatus {
+                // Per MS-SMB2 3.3.5.2.7.2: If prior related request failed, fail subsequent related requests
+                result = buildErrorResponse(header: header, status: priorError, context: context)
+            } else {
+                do {
+                    result = try await dispatchCommand(
+                        header: header,
+                        decoder: decoder,
+                        context: context,
+                        previousFileId: isRelated ? previousFileId : nil
+                    )
+                    if NTStatus(rawValue: result.header.status)?.isError == true {
+                        previousFailedStatus = NTStatus(rawValue: result.header.status) ?? .unsuccessful
+                    } else {
+                        previousFailedStatus = nil
+                    }
+                } catch let error as NTStatus {
+                    logger.debug("Command \(header.command) returned error: \(error)")
+                    result = buildErrorResponse(header: header, status: error, context: context)
+                    previousFailedStatus = error
+                } catch is SMB2DecoderError {
+                    result = buildErrorResponse(header: header, status: .invalidParameter, context: context)
+                    previousFailedStatus = .invalidParameter
+                } catch {
+                    logger.error("Command handler error: \(error)")
+                    result = buildErrorResponse(header: header, status: .internalError, context: context)
+                    previousFailedStatus = .internalError
+                }
             }
 
-            // Track file ID for subsequent related commands
+            // Track IDs for subsequent related commands
             if let fileId = result.fileId {
                 previousFileId = fileId
+            }
+            if let sid = result.sessionId {
+                previousSessionId = sid
+            } else if header.sessionId != 0 && header.sessionId != UInt64.max {
+                previousSessionId = header.sessionId
+            }
+            if let tid = result.treeId {
+                previousTreeId = tid
+            } else if header.treeId != 0 && header.treeId != UInt32.max {
+                previousTreeId = header.treeId
             }
 
             results.append(result)
 
-            // Move to next command if this is a compound request
-            if header.nextCommand != 0 {
-                offset += Int(header.nextCommand)
+            if rawNextCommand != 0 {
+                offset = commandEnd
             } else {
                 break
             }
@@ -143,35 +277,26 @@ public actor SMBCommandHandler {
 
         // Filter out suppressed responses (e.g., CANCEL per MS-SMB2 3.3.5.16)
         let respondableResults = results.filter { !$0.suppressResponse }
-
-        // If all responses are suppressed, return empty data
         if respondableResults.isEmpty {
             return Data()
         }
 
-        // Build compound response if multiple commands
         if respondableResults.count == 1 {
-            // Single command - simple encoding
             let encoder = SMB2Encoder()
             encoder.encodeHeader(respondableResults[0].header)
             encoder.writeData(respondableResults[0].body)
             return encoder.finish()
         }
 
-        // Multiple commands - compound response
-        // Each response must be 8-byte aligned, and nextCommand must be set
+        // Compound response: 8-byte aligned entries with NextCommand set on all but last
         var responseData = Data()
         for (index, result) in respondableResults.enumerated() {
             let encoder = SMB2Encoder()
-
-            // For compound responses, set nextCommand except for the last response
             var responseHeader = result.header
-            let headerSize = 64  // SMB2 header is 64 bytes
             let bodySize = result.body.count
 
             if index < respondableResults.count - 1 {
-                // Calculate next command offset (must be 8-byte aligned)
-                let responseSize = headerSize + bodySize
+                let responseSize = SMB2_HEADER_SIZE + bodySize
                 let alignedSize = (responseSize + 7) & ~7
                 responseHeader.nextCommand = UInt32(alignedSize)
 
@@ -179,14 +304,12 @@ public actor SMBCommandHandler {
                 encoder.writeData(result.body)
 
                 var encodedResponse = encoder.finish()
-                // Pad to 8-byte alignment
                 let padding = alignedSize - responseSize
                 if padding > 0 {
                     encodedResponse.append(contentsOf: [UInt8](repeating: 0, count: padding))
                 }
                 responseData.append(encodedResponse)
             } else {
-                // Last response - nextCommand = 0
                 responseHeader.nextCommand = 0
                 encoder.encodeHeader(responseHeader)
                 encoder.writeData(result.body)
@@ -194,7 +317,6 @@ public actor SMBCommandHandler {
             }
         }
 
-        logger.debug("Compound response: \(respondableResults.count) commands, \(responseData.count) bytes")
         return responseData
     }
 
@@ -208,77 +330,65 @@ public actor SMBCommandHandler {
         switch header.command {
         case .negotiate:
             return try await handleNegotiate(header: header, decoder: decoder, context: context)
-
         case .sessionSetup:
             return try await handleSessionSetup(header: header, decoder: decoder, context: context)
-
         case .logoff:
             return try await handleLogoff(header: header, decoder: decoder, context: context)
-
         case .treeConnect:
             return try await handleTreeConnect(header: header, decoder: decoder, context: context)
-
         case .treeDisconnect:
             return try await handleTreeDisconnect(header: header, decoder: decoder, context: context)
-
         case .create:
             return try await handleCreate(header: header, decoder: decoder, context: context)
-
         case .close:
             return try await handleClose(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .flush:
             return try await handleFlush(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .read:
             return try await handleRead(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .write:
             return try await handleWrite(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .lock:
-            return try await handleLock(header: header, decoder: decoder, context: context)
-
+            return try await handleLock(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
         case .ioctl:
             return try await handleIoctl(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .cancel:
             return try await handleCancel(header: header, decoder: decoder, context: context)
-
         case .echo:
             return try await handleEcho(header: header, decoder: decoder, context: context)
-
         case .queryDirectory:
             return try await handleQueryDirectory(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .changeNotify:
             return try await handleChangeNotify(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .queryInfo:
             return try await handleQueryInfo(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .setInfo:
             return try await handleSetInfo(header: header, decoder: decoder, context: context, previousFileId: previousFileId)
-
         case .oplockBreak:
             return try await handleOplockBreak(header: header, decoder: decoder, context: context)
-
         case .serverToClientNotification:
-            logger.warning("SERVER_TO_CLIENT_NOTIFICATION: unexpected")
             throw NTStatus.invalidParameter
         }
     }
 
-    /// Build an error response
+    /// Require an active, authenticated (state == .valid) session
+    private func requireValidSession(header: SMB2Header, connection: SMBConnection) async throws -> SMBSession {
+        guard let session = await connection.getSession(header.sessionId) else {
+            throw NTStatus.userSessionDeleted
+        }
+        guard await session.isValid else {
+            throw NTStatus.userSessionDeleted
+        }
+        return session
+    }
+
+    /// Build a clean SMB2 error response (zeroes signature and clears request flags)
     private func buildErrorResponse(
         header: SMB2Header,
         status: NTStatus,
         context: SMBCommandContext
     ) -> SMBCommandResult {
-        var responseHeader = header
-        responseHeader.flags.insert(.serverToRedir)
-        responseHeader.status = status.rawValue
-        responseHeader.credits = 1
+        let responseHeader = SMB2Header.response(to: header, status: status, credits: 1)
 
         let encoder = SMB2Encoder()
         encoder.encodeErrorResponse(SMB2ErrorResponse())
@@ -288,50 +398,36 @@ public actor SMBCommandHandler {
 
     // MARK: - SMB1 Handling
 
-    /// Handle SMB1 negotiate request by responding with SMB2 negotiate response
-    /// This is how modern SMB servers upgrade clients from SMB1 to SMB2/3
     private func handleSMB1Negotiate(data: Data, connection: SMBConnection) async throws -> Data {
-        // SMB1 header is 32 bytes after the 4-byte protocol ID
-        // We only need to verify this is a negotiate command (0x72) and respond with SMB2
         guard data.count >= 36 else {
             throw SMB2DecoderError.insufficientData(expected: 36, available: data.count)
         }
 
-        // SMB1 header: ProtocolID(4) + Command(1) + ...
-        // Command is at offset 4
-        let command = data[4]
+        let command = data[data.startIndex + 4]
         guard command == 0x72 else {  // SMB_COM_NEGOTIATE
-            logger.warning("Received non-negotiate SMB1 command: 0x\(String(command, radix: 16))")
             throw NTStatus.invalidParameter
         }
 
-        logger.info("Received SMB1 negotiate, responding with SMB2 negotiate")
-
-        // Begin negotiation on the connection
         await connection.beginNegotiation()
 
-        // Use wildcard dialect (0x02FF) to trigger client to send SMB2 NEGOTIATE
-        // This allows negotiation of SMB 3.0+ which supports AAPL extensions
         let selectedDialect = SMB2Dialect.wildcard
-
-        // Build SMB2 negotiate response
         let response = SMB2NegotiateResponse(
-            securityMode: .signingEnabled,
+            securityMode: [],
             dialectRevision: selectedDialect,
-            serverGuid: await sessionManager.serverGuid,
+            serverGuid: sessionManager.serverGuid,
             capabilities: [],
-            maxTransactSize: await connection.maxTransactSize,
-            maxReadSize: await connection.maxReadSize,
-            maxWriteSize: await connection.maxWriteSize,
-            securityBuffer: Data()  // No SPNEGO, using guest auth
+            maxTransactSize: connection.maxTransactSize,
+            maxReadSize: connection.maxReadSize,
+            maxWriteSize: connection.maxWriteSize,
+            securityBuffer: Data()
         )
 
-        // SMB2 response header - messageId 0 for first response
         var responseHeader = SMB2Header(command: .negotiate)
         responseHeader.flags = .serverToRedir
         responseHeader.status = NTStatus.success.rawValue
         responseHeader.messageId = 0
         responseHeader.credits = 1
+        responseHeader.signature = (0, 0)
 
         let encoder = SMB2Encoder()
         encoder.encodeHeader(responseHeader)
@@ -349,43 +445,42 @@ public actor SMBCommandHandler {
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeNegotiateRequest()
 
-        logger.info("NEGOTIATE: dialects=\(request.dialects.map { String(format: "0x%04X", $0.rawValue) })")
-
         await context.connection.beginNegotiation()
 
-        // Select the highest dialect we support
-        // SMB 3.0.2 supports AAPL extensions for macOS Finder
-        // SMB 3.1.1 requires preauth contexts which we don't implement yet
-        var selectedDialect: SMB2Dialect = .smb202
+        var selectedDialect: SMB2Dialect? = nil
         for dialect in [SMB2Dialect.smb302, SMB2Dialect.smb300, SMB2Dialect.smb210, SMB2Dialect.smb202] {
             if request.dialects.contains(dialect) {
                 selectedDialect = dialect
                 break
             }
         }
+        guard let dialect = selectedDialect else {
+            throw NTStatus.notSupported
+        }
 
-        await context.connection.completeNegotiation(dialect: selectedDialect)
-        logger.info("NEGOTIATE: selected dialect \(selectedDialect)")
+        // Do not claim signingEnabled unless SMB2 message signing is implemented and enforced
+        let securityMode: SMB2SecurityMode = []
+        let capabilities: SMB2Capabilities = []
 
-        // Build response
-        var response = SMB2NegotiateResponse(
-            securityMode: .signingEnabled,
-            dialectRevision: selectedDialect,
-            serverGuid: await sessionManager.serverGuid,
-            capabilities: [],
-            maxTransactSize: await context.connection.maxTransactSize,
-            maxReadSize: await context.connection.maxReadSize,
-            maxWriteSize: await context.connection.maxWriteSize,
-            securityBuffer: Data()  // No SPNEGO, using guest auth
+        await context.connection.completeNegotiation(
+            dialect: dialect,
+            securityMode: securityMode,
+            capabilities: capabilities
         )
 
-        // Clear security buffer for guest mode
-        response.securityBuffer = Data()
+        let response = SMB2NegotiateResponse(
+            securityMode: securityMode,
+            dialectRevision: dialect,
+            serverGuid: sessionManager.serverGuid,
+            capabilities: capabilities,
+            maxTransactSize: context.connection.maxTransactSize,
+            maxReadSize: context.connection.maxReadSize,
+            maxWriteSize: context.connection.maxWriteSize,
+            securityBuffer: Data()
+        )
 
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 64  // Grant more credits
+        let grantedCredits = max(UInt16(1), min(max(header.credits, 1), 64))
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: grantedCredits)
 
         let encoder = SMB2Encoder()
         encoder.encodeNegotiateResponse(response)
@@ -399,145 +494,145 @@ public actor SMBCommandHandler {
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeSessionSetupRequest()
-
-        // Log the security buffer for debugging
-        if !request.securityBuffer.isEmpty {
-            logger.debug("SESSION_SETUP: securityBuffer (\(request.securityBuffer.count) bytes): \(request.securityBuffer.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " "))")
-        }
-
-        // Check if this is an NTLMSSP message
         let ntlmsspResult = parseNTLMSSP(data: request.securityBuffer)
 
         switch ntlmsspResult {
         case .negotiate(let isRawNTLMSSP):
-            // Client sent NTLMSSP_NEGOTIATE - respond with challenge
-            logger.info("SESSION_SETUP: NTLMSSP_NEGOTIATE received (raw=\(isRawNTLMSSP)), sending challenge")
-
             await context.connection.beginSessionSetup()
 
-            // Create a temporary session for the authentication process
-            let session = await context.connection.createSession(flags: [])
+            // Create session in .inProgress state with a fresh CSPRNG server challenge
+            let serverChallenge = NTLMAuth.generateServerChallenge()
+            let session = await context.connection.createSession(
+                flags: [],
+                state: .inProgress,
+                pendingChallenge: serverChallenge
+            )
 
-            // Build NTLMSSP_CHALLENGE response
-            let challengeToken = buildNTLMSSPChallenge()
-            logger.debug("NTLMSSP_CHALLENGE (\(challengeToken.count) bytes): \(challengeToken.map { String(format: "%02x", $0) }.joined(separator: " "))")
+            let challengeToken = NTLMAuth.buildChallengeMessage(
+                serverChallenge: serverChallenge,
+                serverName: sessionManager.serverName
+            )
 
-            // If client sent raw NTLMSSP, respond with raw NTLMSSP; otherwise wrap in SPNEGO
-            let securityBuffer: Data
-            if isRawNTLMSSP {
-                securityBuffer = challengeToken
-                logger.debug("Sending raw NTLMSSP response (\(securityBuffer.count) bytes)")
-            } else {
-                securityBuffer = wrapInSPNEGO(ntlmsspToken: challengeToken, isComplete: false)
-                logger.debug("SPNEGO response (\(securityBuffer.count) bytes): \(securityBuffer.prefix(100).map { String(format: "%02x", $0) }.joined(separator: " "))")
-            }
+            let securityBuffer: Data = isRawNTLMSSP
+                ? challengeToken
+                : wrapInSPNEGO(ntlmsspToken: challengeToken, isComplete: false)
 
             let response = SMB2SessionSetupResponse(sessionFlags: [], securityBuffer: securityBuffer)
-            let sessionId = await session.sessionId
-            logger.debug("SessionSetup response: status=MORE_PROCESSING_REQUIRED, sessionId=\(sessionId), securityBuffer=\(securityBuffer.count) bytes")
-
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.moreProcessingRequired.rawValue
-            responseHeader.sessionId = await session.sessionId
-            responseHeader.credits = 1
+            var responseHeader = SMB2Header.response(to: header, status: .moreProcessingRequired, credits: 1)
+            responseHeader.sessionId = session.sessionId
 
             let encoder = SMB2Encoder()
             encoder.encodeSessionSetupResponse(response)
+            return SMBCommandResult(
+                header: responseHeader,
+                body: encoder.finish(),
+                sessionId: session.sessionId
+            )
 
-            let responseData = encoder.finish()
-            logger.debug("Full SESSION_SETUP response (\(responseData.count) bytes): \(responseData.prefix(80).map { String(format: "%02x", $0) }.joined(separator: " "))...")
-
-            return SMBCommandResult(header: responseHeader, body: responseData)
-
-        case .auth(let isRawNTLMSSP):
-            // Client sent NTLMSSP_AUTH - accept as guest
-            logger.info("SESSION_SETUP: NTLMSSP_AUTH received (raw=\(isRawNTLMSSP)), accepting as guest")
-
-            // Get existing session or create new one
-            let session: SMBSession
-            if let existing = await context.connection.getSession(header.sessionId) {
-                session = existing
-            } else {
-                session = await context.connection.createSession(flags: .isGuest)
+        case .auth(let isRawNTLMSSP, let ntlmPayload):
+            guard let session = await context.connection.getSession(header.sessionId),
+                  let challenge = await session.pendingChallenge else {
+                throw NTStatus.logonFailure
             }
 
+            let sessionFlags: SMB2SessionFlags
+            let authenticatedUser: String?
+
+            switch authConfiguration {
+            case .credentials(let expectedUser, let expectedPass):
+                guard let authMsg = NTLMAuth.parseAuthenticateMessage(ntlmPayload),
+                      NTLMAuth.verifyNTLMv2(
+                        message: authMsg,
+                        serverChallenge: challenge,
+                        expectedUsername: expectedUser,
+                        expectedPassword: expectedPass
+                      ) else {
+                    _ = await context.connection.removeSession(header.sessionId)
+                    await session.markExpired()
+                    throw NTStatus.logonFailure
+                }
+                sessionFlags = []
+                authenticatedUser = authMsg.username
+
+            case .guest:
+                sessionFlags = .isGuest
+                authenticatedUser = NTLMAuth.parseAuthenticateMessage(ntlmPayload)?.username
+            }
+
+            await session.markValid(flags: sessionFlags, username: authenticatedUser)
             await context.connection.markAuthenticated()
 
-            // Build success response with empty security buffer
-            let spnegoResponse = wrapInSPNEGO(ntlmsspToken: Data(), isComplete: true)
-            let response = SMB2SessionSetupResponse(sessionFlags: .isGuest, securityBuffer: spnegoResponse)
+            // Match client's framing (raw NTLMSSP gets empty buffer; SPNEGO gets accept-completed)
+            let securityBuffer: Data = isRawNTLMSSP
+                ? Data()
+                : wrapInSPNEGO(ntlmsspToken: Data(), isComplete: true)
 
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.sessionId = await session.sessionId
-            responseHeader.credits = 1
+            let response = SMB2SessionSetupResponse(sessionFlags: sessionFlags, securityBuffer: securityBuffer)
+            var responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
+            responseHeader.sessionId = session.sessionId
 
             let encoder = SMB2Encoder()
             encoder.encodeSessionSetupResponse(response)
-
-            return SMBCommandResult(header: responseHeader, body: encoder.finish())
+            return SMBCommandResult(
+                header: responseHeader,
+                body: encoder.finish(),
+                sessionId: session.sessionId
+            )
 
         case .unknown:
-            // Unknown or empty - try simple guest authentication
-            logger.info("SESSION_SETUP: No NTLMSSP, attempting simple guest auth")
+            // Only allow empty/guest SESSION_SETUP when explicitly running in guest mode
+            guard case .guest = authConfiguration else {
+                throw NTStatus.logonFailure
+            }
 
             await context.connection.beginSessionSetup()
-            let session = await context.connection.createSession(flags: .isGuest)
+            let session = await context.connection.createSession(flags: .isGuest, state: .valid)
             await context.connection.markAuthenticated()
 
             let response = SMB2SessionSetupResponse(sessionFlags: .isGuest, securityBuffer: Data())
-
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.sessionId = await session.sessionId
-            responseHeader.credits = 1
+            var responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
+            responseHeader.sessionId = session.sessionId
 
             let encoder = SMB2Encoder()
             encoder.encodeSessionSetupResponse(response)
-
-            return SMBCommandResult(header: responseHeader, body: encoder.finish())
+            return SMBCommandResult(
+                header: responseHeader,
+                body: encoder.finish(),
+                sessionId: session.sessionId
+            )
         }
     }
 
     // MARK: - NTLMSSP Helpers
 
     private enum NTLMSSPMessageType {
-        case negotiate(isRaw: Bool)  // isRaw = true if not wrapped in SPNEGO
-        case auth(isRaw: Bool)
+        case negotiate(isRaw: Bool)
+        case auth(isRaw: Bool, payload: Data)
         case unknown
     }
 
-    /// Parse NTLMSSP message from security buffer (may be wrapped in SPNEGO)
     private func parseNTLMSSP(data: Data) -> NTLMSSPMessageType {
         guard data.count >= 8 else { return .unknown }
+        let sig = Data(NTLMAuth.signature)
 
-        // Look for NTLMSSP signature either directly or inside SPNEGO
-        let ntlmsspSignature: [UInt8] = [0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x00] // "NTLMSSP\0"
-
-        // Check if it starts with SPNEGO (ASN.1 SEQUENCE or APPLICATION)
-        if data[0] == 0x60 || data[0] == 0xA0 || data[0] == 0xA1 {
-            // SPNEGO wrapper - look for NTLMSSP inside
-            if let range = data.range(of: Data(ntlmsspSignature)) {
+        if data[data.startIndex] == 0x60 || data[data.startIndex] == 0xA0 || data[data.startIndex] == 0xA1 {
+            if let range = data.range(of: sig) {
                 let msgTypeOffset = range.upperBound
-                if msgTypeOffset + 4 <= data.count {
+                if msgTypeOffset + 4 <= data.endIndex {
                     let msgType = data[msgTypeOffset]
                     switch msgType {
                     case 1: return .negotiate(isRaw: false)
-                    case 3: return .auth(isRaw: false)
+                    case 3: return .auth(isRaw: false, payload: Data(data[range.lowerBound..<data.endIndex]))
                     default: return .unknown
                     }
                 }
             }
-        } else if data.prefix(8) == Data(ntlmsspSignature) {
-            // Direct NTLMSSP (no SPNEGO wrapper)
+        } else if data.prefix(8) == sig {
             if data.count >= 12 {
-                let msgType = data[8]
+                let msgType = data[data.startIndex + 8]
                 switch msgType {
                 case 1: return .negotiate(isRaw: true)
-                case 3: return .auth(isRaw: true)
+                case 3: return .auth(isRaw: true, payload: data)
                 default: return .unknown
                 }
             }
@@ -546,138 +641,51 @@ public actor SMBCommandHandler {
         return .unknown
     }
 
-    /// Build an NTLMSSP_CHALLENGE message for anonymous authentication
-    private func buildNTLMSSPChallenge() -> Data {
-        var challenge = Data()
-
-        // NTLMSSP signature
-        challenge.append(contentsOf: [0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x00])
-
-        // Message type: NTLMSSP_CHALLENGE (2)
-        challenge.append(contentsOf: withUnsafeBytes(of: UInt32(2).littleEndian) { Array($0) })
-
-        // Target name: "WORKGROUP" in UTF-16LE
-        let targetName = "WORKGROUP".data(using: .utf16LittleEndian)!
-
-        // Fixed header: 56 bytes (includes 8-byte Version field when NTLMSSP_NEGOTIATE_VERSION set)
-        let headerSize: UInt32 = 56
-        let targetNameOffset: UInt32 = headerSize
-        challenge.append(contentsOf: withUnsafeBytes(of: UInt16(targetName.count).littleEndian) { Array($0) })  // TargetNameLen
-        challenge.append(contentsOf: withUnsafeBytes(of: UInt16(targetName.count).littleEndian) { Array($0) })  // TargetNameMaxLen
-        challenge.append(contentsOf: withUnsafeBytes(of: targetNameOffset.littleEndian) { Array($0) })  // TargetNameOffset
-
-        // Negotiate flags - compatible with client flags
-        // NTLMSSP_NEGOTIATE_KEY_EXCH (0x40000000) | NTLMSSP_NEGOTIATE_128 (0x20000000) |
-        // NTLMSSP_NEGOTIATE_VERSION (0x02000000) | NTLMSSP_NEGOTIATE_TARGET_INFO (0x00800000) |
-        // NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY (0x00080000) |
-        // NTLMSSP_TARGET_TYPE_SERVER (0x00020000) | NTLMSSP_NEGOTIATE_ALWAYS_SIGN (0x00008000) |
-        // NTLMSSP_NEGOTIATE_NTLM (0x00000200) | NTLMSSP_REQUEST_TARGET (0x00000004) |
-        // NTLMSSP_NEGOTIATE_UNICODE (0x00000001)
-        let flags: UInt32 = 0x628A8215
-        challenge.append(contentsOf: withUnsafeBytes(of: flags.littleEndian) { Array($0) })
-
-        // Server challenge (8 bytes)
-        challenge.append(contentsOf: [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF])
-
-        // Reserved (8 bytes)
-        challenge.append(contentsOf: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
-
-        // Target info fields
-        var targetInfo = Data()
-        // MsvAvNbDomainName (type 2)
-        targetInfo.append(contentsOf: withUnsafeBytes(of: UInt16(2).littleEndian) { Array($0) })
-        targetInfo.append(contentsOf: withUnsafeBytes(of: UInt16(targetName.count).littleEndian) { Array($0) })
-        targetInfo.append(targetName)
-        // MsvAvEOL (type 0, length 0)
-        targetInfo.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
-
-        let targetInfoOffset = targetNameOffset + UInt32(targetName.count)
-        challenge.append(contentsOf: withUnsafeBytes(of: UInt16(targetInfo.count).littleEndian) { Array($0) })  // TargetInfoLen
-        challenge.append(contentsOf: withUnsafeBytes(of: UInt16(targetInfo.count).littleEndian) { Array($0) })  // TargetInfoMaxLen
-        challenge.append(contentsOf: withUnsafeBytes(of: targetInfoOffset.littleEndian) { Array($0) })  // TargetInfoOffset
-
-        // Version field (8 bytes) - REQUIRED when NTLMSSP_NEGOTIATE_VERSION is set
-        // ProductMajorVersion(1), ProductMinorVersion(1), ProductBuild(2), Reserved(3), NTLMRevisionCurrent(1)
-        challenge.append(0x06)  // Major version 6 (Vista/Server 2008)
-        challenge.append(0x01)  // Minor version 1 (7/Server 2008 R2)
-        challenge.append(contentsOf: withUnsafeBytes(of: UInt16(7600).littleEndian) { Array($0) })  // Build 7600
-        challenge.append(contentsOf: [0x00, 0x00, 0x00])  // Reserved
-        challenge.append(0x0F)  // NTLMSSP_REVISION_W2K3 = 0x0F
-
-        // Append variable data (payload)
-        challenge.append(targetName)
-        challenge.append(targetInfo)
-
-        return challenge
-    }
-
-    /// Wrap NTLMSSP token in SPNEGO
     private func wrapInSPNEGO(ntlmsspToken: Data, isComplete: Bool) -> Data {
         if ntlmsspToken.isEmpty && isComplete {
-            // For final success response, return minimal SPNEGO accept-completed
-            // negTokenResp: [1] SEQUENCE { negResult [0] accept-completed (0) }
             return Data([
-                0xA1, 0x07,  // [1] context tag, length 7
-                0x30, 0x05,  // SEQUENCE, length 5
-                0xA0, 0x03,  // [0] (negResult), length 3
-                0x0A, 0x01, 0x00  // ENUMERATED, length 1, value 0 (accept-completed)
+                0xA1, 0x07,
+                0x30, 0x05,
+                0xA0, 0x03,
+                0x0A, 0x01, 0x00
             ])
         }
 
-        // NTLMSSP OID: 1.3.6.1.4.1.311.2.2.10 encoded as ASN.1
         let ntlmsspOID: [UInt8] = [0x06, 0x0A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0A]
-
-        // For challenge response, wrap in negTokenResp with accept-incomplete
-        // negTokenResp ::= [1] SEQUENCE {
-        //   negResult [0] ENUMERATED (1 = accept-incomplete)
-        //   supportedMech [1] OID (NTLMSSP)
-        //   responseToken [2] OCTET STRING (NTLMSSP token)
-        // }
-
-        var spnego = Data()
-
-        // Build from inside out - first calculate responseToken
         let tokenLength = ntlmsspToken.count
 
-        // responseToken: [2] OCTET STRING
         var responseToken = Data()
-        responseToken.append(0xA2)  // [2] context tag
-        appendASN1Length(to: &responseToken, length: tokenLength + 2 + asn1LengthSize(tokenLength))
-        responseToken.append(0x04)  // OCTET STRING
+        responseToken.append(0xA2)
+        appendASN1Length(to: &responseToken, length: tokenLength + 1 + asn1LengthSize(tokenLength))
+        responseToken.append(0x04)
         appendASN1Length(to: &responseToken, length: tokenLength)
         responseToken.append(ntlmsspToken)
 
-        // supportedMech: [1] OID
         var supportedMech = Data()
-        supportedMech.append(0xA1)  // [1] context tag
+        supportedMech.append(0xA1)
         supportedMech.append(UInt8(ntlmsspOID.count))
         supportedMech.append(contentsOf: ntlmsspOID)
 
-        // negResult: [0] ENUMERATED 1 (accept-incomplete)
         let negResult: [UInt8] = [0xA0, 0x03, 0x0A, 0x01, 0x01]
-
-        // SEQUENCE content
         let sequenceContent = Data(negResult) + supportedMech + responseToken
         let sequenceLength = sequenceContent.count
 
-        // Build the complete SPNEGO token
-        spnego.append(0xA1)  // [1] context tag for negTokenResp
-        appendASN1Length(to: &spnego, length: sequenceLength + 2 + asn1LengthSize(sequenceLength))
-        spnego.append(0x30)  // SEQUENCE
+        var spnego = Data()
+        spnego.append(0xA1)
+        appendASN1Length(to: &spnego, length: sequenceLength + 1 + asn1LengthSize(sequenceLength))
+        spnego.append(0x30)
         appendASN1Length(to: &spnego, length: sequenceLength)
         spnego.append(sequenceContent)
 
         return spnego
     }
 
-    /// Calculate ASN.1 length encoding size
     private func asn1LengthSize(_ length: Int) -> Int {
         if length < 128 { return 1 }
         if length < 256 { return 2 }
         return 3
     }
 
-    /// Append ASN.1 length encoding to data
     private func appendASN1Length(to data: inout Data, length: Int) {
         if length < 128 {
             data.append(UInt8(length))
@@ -696,21 +704,16 @@ public actor SMBCommandHandler {
         decoder: SMB2Decoder,
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
-        let _ = try decoder.decodeLogoffRequest()
+        _ = try decoder.decodeLogoffRequest()
 
-        logger.info("LOGOFF: session=\(header.sessionId)")
+        guard let session = await context.connection.removeSession(header.sessionId) else {
+            throw NTStatus.userSessionDeleted
+        }
+        await cleanupSession(session)
 
-        // Remove the session
-        _ = await context.connection.removeSession(header.sessionId)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeLogoffResponse(SMB2LogoffResponse())
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
@@ -720,43 +723,54 @@ public actor SMBCommandHandler {
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeTreeConnectRequest()
-
-        // Parse the UNC path: \\server\share
         let shareName = parseShareName(from: request.path)
-        logger.info("TREE_CONNECT: path=\(request.path) share=\(shareName)")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
+        let session = try await requireValidSession(header: header, connection: context.connection)
+
+        let isIPC = shareName.uppercased() == "IPC$"
+        var canonicalShareName = shareName
+        var readOnlyShare = false
+
+        if !isIPC {
+            guard !shareName.isEmpty else {
+                throw NTStatus.badNetworkName
+            }
+            if let backend = backend {
+                let shares = try await backend.listShares()
+                guard let matched = shares.first(where: { $0.name.caseInsensitiveCompare(shareName) == .orderedSame }) else {
+                    throw NTStatus.badNetworkName
+                }
+                canonicalShareName = matched.name
+                readOnlyShare = await backend.isReadOnly
+            }
         }
 
-        // Add tree connection
-        let treeConnection = await session.addTreeConnection(shareName: shareName)
+        let maximalAccess: UInt32 = readOnlyShare ? 0x001200A9 : 0x001F01FF
+        let treeConnection = await session.addTreeConnection(
+            shareName: canonicalShareName,
+            shareType: isIPC ? .pipe : .disk,
+            maximalAccess: maximalAccess
+        )
 
-        // Determine share type - IPC$ is a named pipe share, others are disk
-        let isIPC = shareName.uppercased() == "IPC$"
-
-        // Share flags for disk shares - enable caching and access-based enumeration
         let shareFlags: SMB2ShareFlags = isIPC ? [] : [.manualCaching]
-
         let response = SMB2TreeConnectResponse(
             shareType: isIPC ? .pipe : .disk,
             shareFlags: shareFlags,
             capabilities: [],
-            maximalAccess: 0x001F01FF  // Full access
+            maximalAccess: maximalAccess
         )
 
-        logger.debug("TREE_CONNECT response: shareType=\(isIPC ? "pipe" : "disk"), flags=\(shareFlags.rawValue), access=0x001F01FF")
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
+        let grantedCredits = max(UInt16(1), min(max(header.credits, 1), 64))
+        var responseHeader = SMB2Header.response(to: header, status: .success, credits: grantedCredits)
         responseHeader.treeId = treeConnection.treeId
-        responseHeader.credits = 64  // Grant more credits for client operations
 
         let encoder = SMB2Encoder()
         encoder.encodeTreeConnectResponse(response)
-
-        return SMBCommandResult(header: responseHeader, body: encoder.finish())
+        return SMBCommandResult(
+            header: responseHeader,
+            body: encoder.finish(),
+            treeId: treeConnection.treeId
+        )
     }
 
     private func handleTreeDisconnect(
@@ -764,22 +778,17 @@ public actor SMBCommandHandler {
         decoder: SMB2Decoder,
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
-        let _ = try decoder.decodeTreeDisconnectRequest()
+        _ = try decoder.decodeTreeDisconnectRequest()
 
-        logger.info("TREE_DISCONNECT: tree=\(header.treeId)")
-
-        if let session = await context.connection.getSession(header.sessionId) {
-            _ = await session.removeTreeConnection(header.treeId)
+        let session = try await requireValidSession(header: header, connection: context.connection)
+        guard let tree = await session.removeTreeConnection(header.treeId) else {
+            throw NTStatus.networkNameDeleted
         }
+        await cleanupTree(tree, sessionId: session.sessionId)
 
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeTreeDisconnectResponse(SMB2TreeDisconnectResponse())
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
@@ -789,49 +798,40 @@ public actor SMBCommandHandler {
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeCreateRequest()
-
-        let fileName = request.name.isEmpty ? "" : request.name
-        logger.info("CREATE: name=\(fileName) disposition=\(request.createDisposition) ctxOffset=\(request.createContextsOffset) ctxLen=\(request.createContextsLength)")
+        let fileName = request.name
 
         // Parse CREATE contexts if present
         var aaplRequest: AAPLServerQueryRequest?
-
         if request.createContextsLength > 0 && request.createContextsOffset > 0 {
-            logger.info("CREATE: parsing contexts at offset \(request.createContextsOffset), length \(request.createContextsLength)")
             do {
                 let contexts = try decoder.decodeCreateContexts(
                     contextOffset: request.createContextsOffset,
                     contextLength: request.createContextsLength
                 )
-                logger.info("CREATE: parsed \(contexts.count) contexts: \(contexts.map { $0.name })")
-
-                // Look for AAPL context
-                for ctx in contexts {
-                    if ctx.name == SMB2_CREATE_TAG_AAPL {
-                        aaplRequest = try decoder.decodeAAPLServerQuery(data: ctx.data)
-                        logger.info("CREATE: AAPL context found, requestBitmap=\(aaplRequest!.requestBitmap.rawValue), clientCaps=\(aaplRequest!.clientCapabilities.rawValue)")
-                        break
-                    }
+                for ctx in contexts where ctx.name == SMB2_CREATE_TAG_AAPL {
+                    aaplRequest = try decoder.decodeAAPLServerQuery(data: ctx.data)
+                    break
                 }
             } catch {
                 logger.warning("Failed to parse CREATE contexts: \(error)")
             }
         }
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
 
-        // IPC$ is for named pipes
+        // IPC$ named pipes
         if tree.shareName.uppercased() == "IPC$" {
-            // Support srvsvc for share enumeration
-            if fileName.lowercased() == "srvsvc" {
-                logger.debug("CREATE on IPC$ (named pipe): srvsvc - opening pipe")
-                let openFile = tree.addOpenFile(path: fileName, isDirectory: false, isPipe: true)
+            let trimmedPipe = fileName.trimmingCharacters(in: CharacterSet(charactersIn: "\\"))
+            if trimmedPipe.lowercased() == "srvsvc" {
+                let openFile = tree.addOpenFile(
+                    path: trimmedPipe,
+                    isDirectory: false,
+                    isPipe: true,
+                    desiredAccess: request.desiredAccess
+                )
 
                 let response = SMB2CreateResponse(
                     createAction: SMB2CreateAction.opened.rawValue,
@@ -841,60 +841,74 @@ public actor SMBCommandHandler {
                     changeTime: 0,
                     allocationSize: 4096,
                     endOfFile: 0,
-                    fileAttributes: 0x80,  // Normal
+                    fileAttributes: 0x80,
                     fileId: openFile.fileId
                 )
 
-                var responseHeader = header
-                responseHeader.flags = .serverToRedir
-                responseHeader.status = NTStatus.success.rawValue
-                responseHeader.credits = 1
-
+                let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
                 let encoder = SMB2Encoder()
                 encoder.encodeCreateResponse(response)
                 return SMBCommandResult(header: responseHeader, body: encoder.finish(), fileId: openFile.fileId)
             }
-
-            logger.debug("CREATE on IPC$ (named pipe): \(fileName) - not supported")
             throw NTStatus.notSupported
         }
 
-        // Check if backend is available
         guard let backend = backend else {
             throw NTStatus.notSupported
         }
 
-        // Parse stream name from path (e.g., "file.txt:AFP_Resource:$DATA")
-        let (basePath, streamName) = parseStreamPath(fileName)
-        logger.info("CREATE: basePath=\(basePath) stream=\(streamName ?? "nil")")
+        // Parse & validate path (rejects `.`, `..`, and NUL bytes)
+        let validatedPath = try SMBPath.validated(fileName)
+        let basePath = validatedPath.withoutStream
+        let streamName = validatedPath.streamName
+
+        // Enforce DesiredAccess & read-only mode
+        let readOnly = await backend.isReadOnly
+        let desiredMask = SMBAccessMask(rawValue: request.desiredAccess)
+        let isWriteDesired = !desiredMask.intersection([.writeData, .appendData, .writeAttributes, .writeEA, .delete, .genericWrite, .genericAll]).isEmpty
+        let disposition = SMB2CreateDisposition(rawValue: request.createDisposition) ?? .open
+        let isDeleteOnClose = (request.createOptions & 0x1000) != 0
+
+        if readOnly && (isWriteDesired || disposition != .open || isDeleteOnClose) {
+            throw NTStatus.mediaWriteProtected
+        }
 
         // Handle stream opens
         if let streamName = streamName {
-            // Streams cannot be on directories
-            let isDirectoryRequest = (request.createOptions & 0x0001) != 0  // FILE_DIRECTORY_FILE
+            let isDirectoryRequest = (request.createOptions & 0x0001) != 0
             if isDirectoryRequest {
                 throw NTStatus.invalidParameter
             }
 
-            // Verify base file exists
-            let fileInfo = try await backend.getFileInfo(path: SMBPath(basePath), tree: tree)
+            let fileInfo = try await backend.getFileInfo(path: basePath, tree: tree)
             if fileInfo.isDirectory {
                 throw NTStatus.invalidParameter
             }
 
-            // Get stream size from backend
-            let streams = try await backend.getStreamInfo(path: SMBPath(basePath), tree: tree)
-            let streamSize = streams.first { $0.name == streamName }?.size ?? 0
-            let allocationSize = (streamSize + 4095) & ~4095  // Round up to 4K
+            // Match backend stream names formatted as ":\(streamName):$DATA" or exact streamName
+            let streams = try await backend.getStreamInfo(path: basePath, tree: tree)
+            let qualifiedName = ":\(streamName):$DATA"
+            let matchedStream = streams.first {
+                $0.name.caseInsensitiveCompare(qualifiedName) == .orderedSame ||
+                $0.name.caseInsensitiveCompare(streamName) == .orderedSame
+            }
+            if matchedStream == nil && disposition == .open {
+                throw NTStatus.objectNameNotFound
+            }
+            let streamSize = matchedStream?.size ?? 0
+            let allocationSize = (streamSize + 4095) & ~4095
 
-            // Grant oplock for caching - at least Level II (read caching)
-            let grantedOplock: UInt8 = min(request.requestedOplockLevel, 0x01)  // Grant up to Level II
-
-            // Create open file handle for the stream, tracking granted oplock level
-            let openFile = tree.addOpenFile(path: basePath, streamName: streamName, isDirectory: false, oplockLevel: grantedOplock)
+            let grantedOplock = grantOplockLevel(requested: request.requestedOplockLevel, isDirectory: false)
+            let openFile = tree.addOpenFile(
+                path: basePath.cacheKey,
+                streamName: streamName,
+                isDirectory: false,
+                oplockLevel: grantedOplock,
+                desiredAccess: request.desiredAccess == 0 ? 0x001F01FF : request.desiredAccess
+            )
 
             var response = SMB2CreateResponse(
-                createAction: SMB2CreateAction.opened.rawValue,
+                createAction: matchedStream == nil ? SMB2CreateAction.created.rawValue : SMB2CreateAction.opened.rawValue,
                 creationTime: fileInfo.creationTime,
                 lastAccessTime: fileInfo.lastAccessTime,
                 lastWriteTime: fileInfo.lastWriteTime,
@@ -906,38 +920,59 @@ public actor SMBCommandHandler {
             )
             response.oplockLevel = grantedOplock
 
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.credits = 1
-
+            let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
             let encoder = SMB2Encoder()
             encoder.encodeCreateResponse(response)
             return SMBCommandResult(header: responseHeader, body: encoder.finish(), fileId: openFile.fileId)
         }
 
-        // Determine if this should be a directory
-        let isDirectoryRequest = (request.createOptions & 0x0001) != 0  // FILE_DIRECTORY_FILE
+        let isDirectoryRequest = (request.createOptions & 0x0001) != 0
+        let isNonDirectoryRequest = (request.createOptions & 0x0040) != 0
 
-        // Get file info from backend
-        let disposition = SMB2CreateDisposition(rawValue: request.createDisposition) ?? .open
+        let existedBefore: Bool
+        if disposition == .openIf || disposition == .overwriteIf || disposition == .supersede {
+            existedBefore = (try? await backend.getFileInfo(path: basePath, tree: tree)) != nil
+        } else {
+            existedBefore = (disposition == .open || disposition == .overwrite)
+        }
+
         let fileInfo = try await backend.create(
-            path: SMBPath(basePath),
+            path: basePath,
             disposition: disposition,
             isDirectory: isDirectoryRequest,
             tree: tree
         )
 
-        // Grant oplock for caching - at least Level II (read caching) so Finder can cache
-        // Level II (0x01) = shared read caching, safe for our read-mostly workload
-        let grantedOplock: UInt8 = min(request.requestedOplockLevel, 0x01)  // Grant up to Level II
+        if isDirectoryRequest && !fileInfo.isDirectory {
+            throw NTStatus.notADirectory
+        }
+        if isNonDirectoryRequest && fileInfo.isDirectory {
+            throw NTStatus.fileIsADirectory
+        }
 
-        // Create open file handle, tracking granted oplock level
-        let openFile = tree.addOpenFile(path: basePath, isDirectory: fileInfo.isDirectory, oplockLevel: grantedOplock)
+        let createAction: SMB2CreateAction
+        switch disposition {
+        case .open: createAction = .opened
+        case .create: createAction = .created
+        case .openIf: createAction = existedBefore ? .opened : .created
+        case .overwrite: createAction = .overwritten
+        case .overwriteIf: createAction = existedBefore ? .overwritten : .created
+        case .supersede: createAction = existedBefore ? .superseded : .created
+        }
 
-        // Build response
+        let grantedOplock = grantOplockLevel(requested: request.requestedOplockLevel, isDirectory: fileInfo.isDirectory)
+        let openFile = tree.addOpenFile(
+            path: basePath.cacheKey,
+            isDirectory: fileInfo.isDirectory,
+            oplockLevel: grantedOplock,
+            desiredAccess: request.desiredAccess == 0 ? 0x001F01FF : request.desiredAccess
+        )
+        if isDeleteOnClose {
+            openFile.deleteOnClose = true
+        }
+
         var response = SMB2CreateResponse(
-            createAction: SMB2CreateAction.opened.rawValue,
+            createAction: createAction.rawValue,
             creationTime: fileInfo.creationTime,
             lastAccessTime: fileInfo.lastAccessTime,
             lastWriteTime: fileInfo.lastWriteTime,
@@ -949,21 +984,12 @@ public actor SMBCommandHandler {
         )
         response.oplockLevel = grantedOplock
 
-        // Handle AAPL extension response
         var aaplResponseData: Data?
         if let aaplReq = aaplRequest {
-            // Build AAPL response with our server capabilities
-            // - supportsReadDirAttr: efficient directory listings with inline metadata
-            // - supportsOSXCopyfile: enables named streams for resource forks (AFP_Resource)
-            // - unixBased: we support Unix-style permissions
-            // Without supportsOSXCopyfile, Finder falls back to AppleDouble (._*) files
             let serverCaps: AAPLServerCaps = [.supportsReadDirAttr, .supportsOSXCopyfile, .unixBased]
             let volumeCaps: AAPLVolumeCaps = []
 
-            var aaplResponse = AAPLServerQueryResponse(
-                replyBitmap: aaplReq.requestBitmap
-            )
-
+            var aaplResponse = AAPLServerQueryResponse(replyBitmap: aaplReq.requestBitmap)
             if aaplReq.requestBitmap.contains(.serverCaps) {
                 aaplResponse.serverCapabilities = serverCaps
             }
@@ -974,59 +1000,51 @@ public actor SMBCommandHandler {
                 aaplResponse.modelString = "AfterTalk"
             }
 
-            // Mark connection as AAPL-negotiated
             await context.connection.setAAPLNegotiated(
                 serverCaps: serverCaps,
                 clientCaps: aaplReq.clientCapabilities
             )
 
-            // Encode AAPL response
             let responseEncoder = SMB2Encoder()
             aaplResponseData = responseEncoder.encodeAAPLServerQueryResponse(aaplResponse)
-
-            logger.info("CREATE: AAPL response, serverCaps=\(serverCaps.rawValue), replyBitmap=\(aaplResponse.replyBitmap.rawValue)")
         }
 
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
 
-        // If AAPL response needed, we need to update the response with context info
         if let aaplData = aaplResponseData {
-            // Build CREATE context for AAPL response
             var aaplContext = SMB2CreateContext(name: SMB2_CREATE_TAG_AAPL, data: aaplData)
-            aaplContext.next = 0  // Last context
+            aaplContext.next = 0
 
-            // Calculate where context will be placed
-            // CREATE response is 89 bytes (structureSize), context follows after padding to 8-byte boundary
-            let responseBodySize = 88  // CREATE response body without context
+            let responseBodySize = 88
             let paddedSize = (responseBodySize + 7) & ~7
             let contextOffset = UInt32(SMB2_HEADER_SIZE + paddedSize)
 
-            // Encode context first to get its size
             let contextEncoder = SMB2Encoder()
             contextEncoder.encodeCreateContext(aaplContext)
             let contextData = contextEncoder.finish()
 
-            // Update response with context info
             response.createContextsOffset = contextOffset
             response.createContextsLength = UInt32(contextData.count)
 
             encoder.encodeCreateResponse(response)
-
-            // Pad to 8-byte boundary
             encoder.pad(to: 8)
-
-            // Append context
             encoder.writeData(contextData)
         } else {
             encoder.encodeCreateResponse(response)
         }
 
         return SMBCommandResult(header: responseHeader, body: encoder.finish(), fileId: openFile.fileId)
+    }
+
+    /// Compute granted oplock level per MS-SMB2 3.3.5.9 (never grant oplocks on directories or unnegotiated leases)
+    private func grantOplockLevel(requested: UInt8, isDirectory: Bool) -> UInt8 {
+        guard !isDirectory else { return SMB2OplockLevel.none.rawValue }
+        if requested == SMB2OplockLevel.lease.rawValue {
+            // Lease requests without lease context response must fall back to NONE
+            return SMB2OplockLevel.none.rawValue
+        }
+        return min(requested, SMB2OplockLevel.levelII.rawValue)
     }
 
     private func handleClose(
@@ -1036,45 +1054,50 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeCloseRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("CLOSE: fileId=\(fileId) (request=\(request.fileId), previous=\(String(describing: previousFileId)))")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
 
-        // Get the open file to check delete-on-close flag before removing
-        if let openFile = tree.getOpenFile(fileId), openFile.deleteOnClose {
-            // Delete the file from the backend
+        guard let openFile = tree.removeOpenFile(fileId) else {
+            throw NTStatus.fileClosed
+        }
+
+        openFile.releaseAllLocks(forSession: session.sessionId)
+
+        var closeResponse = SMB2CloseResponse()
+        let wantPostQuery = (request.flags & 0x0001) != 0
+
+        if !openFile.isPipe, let backend = backend {
             let smbPath = SMBPath(openFile.path)
-            if let backend = backend {
+
+            if wantPostQuery, let info = try? await backend.getFileInfo(path: smbPath, tree: tree) {
+                closeResponse.flags = 0x0001
+                closeResponse.creationTime = info.creationTime
+                closeResponse.lastAccessTime = info.lastAccessTime
+                closeResponse.lastWriteTime = info.lastWriteTime
+                closeResponse.changeTime = info.changeTime
+                closeResponse.allocationSize = info.allocationSize
+                closeResponse.endOfFile = info.endOfFile
+                closeResponse.fileAttributes = info.fileAttributes
+            }
+
+            try? await backend.close(path: smbPath, tree: tree)
+
+            if openFile.deleteOnClose {
                 do {
                     try await backend.delete(path: smbPath, tree: tree)
-                    logger.debug("CLOSE: Deleted file on close: '\(openFile.path)'")
                 } catch {
-                    // Log but don't fail the close - file might already be deleted
                     logger.warning("CLOSE: Failed to delete on close '\(openFile.path)': \(error)")
                 }
             }
         }
 
-        // Remove the open file
-        _ = tree.removeOpenFile(fileId)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
-        encoder.encodeCloseResponse(SMB2CloseResponse())
-
+        encoder.encodeCloseResponse(closeResponse)
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
@@ -1084,17 +1107,20 @@ public actor SMBCommandHandler {
         context: SMBCommandContext,
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
-        let _ = try decoder.decodeFlushRequest()
-        // Note: Flush doesn't use file ID in our implementation
+        let request = try decoder.decodeFlushRequest()
+        let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
 
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
+        let session = try await requireValidSession(header: header, connection: context.connection)
+        guard let tree = await session.getTreeConnection(header.treeId) else {
+            throw NTStatus.networkNameDeleted
+        }
+        guard tree.getOpenFile(fileId) != nil else {
+            throw NTStatus.fileClosed
+        }
 
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeFlushResponse(SMB2FlushResponse())
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
@@ -1105,86 +1131,71 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeReadRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("READ: offset=\(request.offset) length=\(request.length) fileId=\(fileId)")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
         guard let openFile = tree.getOpenFile(fileId) else {
-            throw NTStatus.fileInvalidFileId
+            throw NTStatus.fileClosed
         }
 
-        // Handle named pipe reads
         if openFile.isPipe {
-            guard let pipeData = openFile.pipeData else {
-                // No response data available yet
+            guard let pipeData = openFile.pipeData, !pipeData.isEmpty else {
                 throw NTStatus.pipeEmpty
             }
 
-            // Return the stored response
-            let data = pipeData
-            openFile.pipeData = nil  // Consume the response
-            logger.debug("READ from pipe: returning \(data.count) bytes")
+            let maxLen = request.length == 0 ? pipeData.count : min(Int(clamping: request.length), pipeData.count)
+            let chunk = Data(pipeData.prefix(maxLen))
+            let remaining = pipeData.count - maxLen
+            openFile.pipeData = remaining > 0 ? Data(pipeData.dropFirst(maxLen)) : nil
 
-            let response = SMB2ReadResponse(data: data)
+            var response = SMB2ReadResponse(data: chunk)
+            response.dataRemaining = UInt32(remaining)
 
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.credits = 1
-
+            let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
             let encoder = SMB2Encoder()
             encoder.encodeReadResponse(response)
-
             return SMBCommandResult(header: responseHeader, body: encoder.finish())
+        }
+
+        // Enforce byte-range lock checks
+        guard openFile.canRead(offset: request.offset, length: UInt64(request.length), sessionId: session.sessionId) else {
+            throw NTStatus.fileLockConflict
         }
 
         guard let backend = backend else {
             throw NTStatus.notSupported
         }
 
-        // Read from stream or data fork based on openFile.streamName
+        let clampedLength = min(request.length, context.connection.maxReadSize)
         let data: Data
         if let streamName = openFile.streamName {
             data = try await backend.readStream(
                 path: SMBPath(openFile.path),
                 streamName: streamName,
                 offset: request.offset,
-                length: request.length,
+                length: clampedLength,
                 tree: tree
             )
         } else {
             data = try await backend.read(
                 path: SMBPath(openFile.path),
                 offset: request.offset,
-                length: request.length,
+                length: clampedLength,
                 tree: tree
             )
         }
 
-        // Per MS-SMB2 section 2.2.20: If 0 bytes returned, must return STATUS_END_OF_FILE
         if data.isEmpty {
             throw NTStatus.endOfFile
         }
 
         let response = SMB2ReadResponse(data: data)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeReadResponse(response)
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
@@ -1195,56 +1206,39 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeWriteRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("WRITE: offset=\(request.offset) length=\(request.length) fileId=\(fileId)")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
         guard let openFile = tree.getOpenFile(fileId) else {
-            throw NTStatus.fileInvalidFileId
+            throw NTStatus.fileClosed
         }
 
-        // Handle named pipe writes
         if openFile.isPipe {
-            // This is an RPC request to the srvsvc pipe
-            // Build the NetShareEnumAll response
-            let shares: [SMBShareInfo]
-            if let backend = backend {
-                shares = try await backend.listShares()
-            } else {
-                shares = []
-            }
-
-            let rpcResponse = buildNetShareEnumAllResponse(shares: shares, requestData: request.data)
+            let rpcResponse = try await handleSRVSvcRPC(requestData: request.data)
             openFile.pipeData = rpcResponse
-            logger.debug("WRITE to pipe: stored \(rpcResponse.count) bytes for READ")
 
             let response = SMB2WriteResponse(count: UInt32(request.data.count))
-
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.credits = 1
-
+            let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
             let encoder = SMB2Encoder()
             encoder.encodeWriteResponse(response)
-
             return SMBCommandResult(header: responseHeader, body: encoder.finish())
         }
 
         guard let backend = backend else {
             throw NTStatus.notSupported
         }
+        if await backend.isReadOnly {
+            throw NTStatus.mediaWriteProtected
+        }
 
-        // Write to stream or data fork based on openFile.streamName
+        // Enforce byte-range lock checks
+        guard openFile.canWrite(offset: request.offset, length: UInt64(request.data.count), sessionId: session.sessionId) else {
+            throw NTStatus.fileLockConflict
+        }
+
         let bytesWritten: UInt32
         if let streamName = openFile.streamName {
             bytesWritten = try await backend.writeStream(
@@ -1264,332 +1258,333 @@ public actor SMBCommandHandler {
         }
 
         let response = SMB2WriteResponse(count: bytesWritten)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeWriteResponse(response)
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
-    /// Build a DCE/RPC Bind_Ack response
+    // MARK: - Unified DCE/RPC (srvsvc) Handler
+
+    /// Unified DCE/RPC handler used by both WRITE+READ and FSCTL_PIPE_TRANSACT
+    private func handleSRVSvcRPC(requestData: Data) async throws -> Data {
+        guard requestData.count >= 16 else {
+            throw NTStatus.invalidParameter
+        }
+        let rpcPacketType = requestData[requestData.startIndex + 2]
+        switch rpcPacketType {
+        case 0x0B: // Bind
+            return buildDCERPCBindAck(requestData: requestData)
+        case 0x00: // Request
+            let shares: [SMBShareInfo]
+            if let backend = backend {
+                shares = try await backend.listShares()
+            } else {
+                shares = []
+            }
+            return buildSRVSvcResponse(shares: shares, requestData: requestData)
+        default:
+            throw NTStatus.notSupported
+        }
+    }
+
+    /// Build a DCE/RPC Bind_Ack response supporting multi-context Bind requests per [MS-RPCE]
     private func buildDCERPCBindAck(requestData: Data) -> Data {
-        // Parse call ID from request (bytes 12-15)
         var callId: UInt32 = 1
         if requestData.count >= 16 {
             callId = requestData.withUnsafeBytes { ptr -> UInt32 in
-                ptr.loadUnaligned(fromByteOffset: 12, as: UInt32.self)
+                UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
             }
         }
 
-        var response = Data()
+        // Parse requested presentation contexts (offset 24: p_context_list_t.n_context_elem)
+        // NDR 2.0 transfer syntax UUID: 8a885d04-1ceb-11c9-9fe8-08002b104860
+        let ndr2UUID: [UInt8] = [
+            0x04, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11,
+            0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60
+        ]
 
-        // DCE/RPC Bind_Ack Header
+        var contextResults: [(accepted: Bool, syntax: [UInt8], version: UInt32)] = []
+        if requestData.count >= 28 {
+            let numContexts = Int(requestData[requestData.startIndex + 24])
+            var cursor = 28
+            for _ in 0..<min(numContexts, 16) {
+                guard cursor + 4 <= requestData.count else { break }
+                let numTransferSyntaxes = Int(requestData[requestData.startIndex + cursor + 2])
+                cursor += 4
+                // Skip abstract syntax (16B UUID + 4B version = 20 bytes)
+                guard cursor + 20 <= requestData.count else { break }
+                cursor += 20
+                var acceptedNDR = false
+                for _ in 0..<numTransferSyntaxes {
+                    guard cursor + 20 <= requestData.count else { break }
+                    let uuidStart = requestData.startIndex + cursor
+                    let uuidBytes = Array(requestData[uuidStart..<(uuidStart + 16)])
+                    if uuidBytes == ndr2UUID {
+                        acceptedNDR = true
+                    }
+                    cursor += 20
+                }
+                contextResults.append((accepted: acceptedNDR, syntax: ndr2UUID, version: 2))
+            }
+        }
+        if contextResults.isEmpty {
+            contextResults.append((accepted: true, syntax: ndr2UUID, version: 2))
+        }
+
+        var response = Data()
         response.append(0x05)  // Version 5
         response.append(0x00)  // Version minor 0
-        response.append(0x0C)  // Bind_Ack packet type
+        response.append(0x0C)  // Bind_Ack
         response.append(0x03)  // Flags: first + last fragment
+        response.append(contentsOf: [0x10, 0x00, 0x00, 0x00]) // Little-endian NDR
 
-        // Data representation (little-endian, ASCII, IEEE float)
-        response.append(contentsOf: [0x10, 0x00, 0x00, 0x00])
-
-        // Frag length - will be filled in at the end
         let fragLengthOffset = response.count
-        response.append(contentsOf: [0x00, 0x00])  // Placeholder
+        response.append(contentsOf: [0x00, 0x00]) // Frag length placeholder
+        response.append(contentsOf: [0x00, 0x00]) // Auth length
+        response.append(contentsOf: withUnsafeBytes(of: callId.littleEndian) { Array($0) })
 
-        response.append(contentsOf: [0x00, 0x00])  // Auth length
-        response.append(contentsOf: withUnsafeBytes(of: callId.littleEndian) { Array($0) })  // Call ID
-
-        // Max transmit frag
         response.append(contentsOf: withUnsafeBytes(of: UInt16(4280).littleEndian) { Array($0) })
-        // Max receive frag
         response.append(contentsOf: withUnsafeBytes(of: UInt16(4280).littleEndian) { Array($0) })
-        // Association group
-        response.append(contentsOf: [0x01, 0x00, 0x00, 0x00])
+        response.append(contentsOf: [0x01, 0x00, 0x00, 0x00]) // Association group
 
-        // Secondary address (port string) - "\\PIPE\\srvsvc" null terminated
         let portString = "\\PIPE\\srvsvc\0"
         let portData = portString.data(using: .ascii) ?? Data()
         response.append(contentsOf: withUnsafeBytes(of: UInt16(portData.count).littleEndian) { Array($0) })
         response.append(portData)
+        while response.count % 4 != 0 { response.append(0x00) }
 
-        // Align to 4 bytes
-        while response.count % 4 != 0 {
-            response.append(0x00)
+        // Number of results
+        response.append(UInt8(contextResults.count))
+        response.append(contentsOf: [0x00, 0x00, 0x00])
+
+        for item in contextResults {
+            if item.accepted {
+                response.append(contentsOf: [0x00, 0x00]) // acceptance
+                response.append(contentsOf: [0x00, 0x00]) // reason: not specified
+                response.append(contentsOf: item.syntax)
+                response.append(contentsOf: withUnsafeBytes(of: item.version.littleEndian) { Array($0) })
+            } else {
+                response.append(contentsOf: [0x02, 0x00]) // provider_rejection
+                response.append(contentsOf: [0x02, 0x00]) // proposed_transfer_syntaxes_not_supported
+                response.append(contentsOf: [UInt8](repeating: 0, count: 20))
+            }
         }
 
-        // Number of results (1 context)
-        response.append(0x01)
-        response.append(0x00)
-        response.append(0x00)
-        response.append(0x00)
-
-        // Context result - acceptance
-        response.append(contentsOf: [0x00, 0x00])  // Result: acceptance
-        response.append(contentsOf: [0x00, 0x00])  // Reason: not specified
-
-        // Transfer syntax (NDR)
-        // UUID: 8a885d04-1ceb-11c9-9fe8-08002b104860
-        response.append(contentsOf: [0x04, 0x5d, 0x88, 0x8a])
-        response.append(contentsOf: [0xeb, 0x1c])
-        response.append(contentsOf: [0xc9, 0x11])
-        response.append(contentsOf: [0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60])
-        // Version 2.0
-        response.append(contentsOf: [0x02, 0x00, 0x00, 0x00])
-
-        // Fill in frag length
         let fragLength = UInt16(response.count)
         response[fragLengthOffset] = UInt8(fragLength & 0xFF)
         response[fragLengthOffset + 1] = UInt8((fragLength >> 8) & 0xFF)
+        return response
+    }
+
+    /// Build a DCE/RPC srvsvc response (supports opnum 15 NetShareEnumAll levels 0 & 1)
+    private func buildSRVSvcResponse(shares: [SMBShareInfo], requestData: Data) -> Data {
+        var callId: UInt32 = 1
+        var opnum: UInt16 = 15
+        if requestData.count >= 24 {
+            callId = requestData.withUnsafeBytes { ptr -> UInt32 in
+                UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: 12, as: UInt32.self))
+            }
+            opnum = requestData.withUnsafeBytes { ptr -> UInt16 in
+                UInt16(littleEndian: ptr.loadUnaligned(fromByteOffset: 22, as: UInt16.self))
+            }
+        }
+
+        // Only opnum 15 (NetShareEnumAll) is implemented; return DCE/RPC Fault (nca_op_rng_error) otherwise
+        if opnum != 15 {
+            var fault = Data()
+            fault.append(contentsOf: [0x05, 0x00, 0x03, 0x03]) // v5.0 Fault, first+last
+            fault.append(contentsOf: [0x10, 0x00, 0x00, 0x00])
+            fault.append(contentsOf: withUnsafeBytes(of: UInt16(32).littleEndian) { Array($0) })
+            fault.append(contentsOf: [0x00, 0x00])
+            fault.append(contentsOf: withUnsafeBytes(of: callId.littleEndian) { Array($0) })
+            fault.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) }) // alloc hint
+            fault.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // ctx + cancel
+            fault.append(contentsOf: withUnsafeBytes(of: UInt32(0x1C010002).littleEndian) { Array($0) }) // nca_op_rng_error
+            fault.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
+            return fault
+        }
+
+        // Parse requested Level from NetShareEnumAll stub if present (after ServerUnc conformant string)
+        var requestedLevel: UInt32 = 1
+        if requestData.count >= 28 {
+            var cursor = 24
+            let serverPtr = requestData.withUnsafeBytes { ptr -> UInt32 in
+                UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: cursor, as: UInt32.self))
+            }
+            cursor += 4
+            if serverPtr != 0 && cursor + 12 <= requestData.count {
+                let actualCount = Int(requestData.withUnsafeBytes { ptr -> UInt32 in
+                    UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: cursor + 8, as: UInt32.self))
+                })
+                cursor += 12 + actualCount * 2
+                cursor = (cursor + 3) & ~3
+            }
+            if cursor + 4 <= requestData.count {
+                let lvl = requestData.withUnsafeBytes { ptr -> UInt32 in
+                    UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: cursor, as: UInt32.self))
+                }
+                if lvl == 0 || lvl == 1 {
+                    requestedLevel = lvl
+                }
+            }
+        }
+
+        var response = Data()
+        response.append(0x05)  // Version 5
+        response.append(0x00)  // Version minor 0
+        response.append(0x02)  // Response
+        response.append(0x03)  // Flags: first + last fragment
+        response.append(contentsOf: [0x10, 0x00, 0x00, 0x00])
+
+        let fragLengthOffset = response.count
+        response.append(contentsOf: [0x00, 0x00])
+        response.append(contentsOf: [0x00, 0x00])
+        response.append(contentsOf: withUnsafeBytes(of: callId.littleEndian) { Array($0) })
+
+        let allocHintOffset = response.count
+        response.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
+        response.append(contentsOf: [0x00, 0x00])
+        response.append(contentsOf: [0x00, 0x00])
+
+        let stubStart = response.count
+
+        // InfoStruct: Level + SwitchValue + Container pointer
+        response.append(contentsOf: withUnsafeBytes(of: requestedLevel.littleEndian) { Array($0) })
+        response.append(contentsOf: withUnsafeBytes(of: requestedLevel.littleEndian) { Array($0) })
+        response.append(contentsOf: withUnsafeBytes(of: UInt32(0x00020000).littleEndian) { Array($0) })
+
+        let shareCount = UInt32(shares.count)
+        response.append(contentsOf: withUnsafeBytes(of: shareCount.littleEndian) { Array($0) })
+
+        if shares.isEmpty {
+            response.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
+        } else {
+            response.append(contentsOf: withUnsafeBytes(of: UInt32(0x00020004).littleEndian) { Array($0) })
+            response.append(contentsOf: withUnsafeBytes(of: shareCount.littleEndian) { Array($0) })
+
+            for (index, share) in shares.enumerated() {
+                response.append(contentsOf: withUnsafeBytes(of: UInt32(0x00020008 + UInt32(index) * 8).littleEndian) { Array($0) })
+                if requestedLevel == 1 {
+                    let stype: UInt32
+                    switch share.type {
+                    case .disk: stype = 0x00000000      // STYPE_DISKTREE
+                    case .print: stype = 0x00000001     // STYPE_PRINTQ
+                    case .pipe: stype = 0x80000003      // STYPE_IPC | STYPE_SPECIAL
+                    }
+                    response.append(contentsOf: withUnsafeBytes(of: stype.littleEndian) { Array($0) })
+                    response.append(contentsOf: withUnsafeBytes(of: UInt32(0x0002000C + UInt32(index) * 8).littleEndian) { Array($0) })
+                }
+            }
+
+            for share in shares {
+                appendNDRUTF16String(share.name, to: &response)
+                if requestedLevel == 1 {
+                    appendNDRUTF16String(share.remark ?? "", to: &response)
+                }
+            }
+        }
+
+        response.append(contentsOf: withUnsafeBytes(of: shareCount.littleEndian) { Array($0) })
+        response.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // ResumeHandle NULL
+        response.append(contentsOf: [0x00, 0x00, 0x00, 0x00]) // ERROR_SUCCESS
+
+        let fragLength = UInt16(clamping: response.count)
+        response[fragLengthOffset] = UInt8(fragLength & 0xFF)
+        response[fragLengthOffset + 1] = UInt8((fragLength >> 8) & 0xFF)
+
+        let stubSize = UInt32(response.count - stubStart)
+        let stubBytes = withUnsafeBytes(of: stubSize.littleEndian) { Array($0) }
+        for i in 0..<4 { response[allocHintOffset + i] = stubBytes[i] }
 
         return response
     }
 
-    /// Build a minimal DCE/RPC NetShareEnumAll response
-    private func buildNetShareEnumAllResponse(shares: [SMBShareInfo], requestData: Data) -> Data {
-        // Parse call ID from request DCE/RPC header (bytes 12-15)
-        var callId: UInt32 = 1
-        if requestData.count >= 16 {
-            callId = requestData.withUnsafeBytes { ptr -> UInt32 in
-                ptr.loadUnaligned(fromByteOffset: 12, as: UInt32.self)
-            }
+    /// Encode a null-terminated UTF-16LE conformant varying string using UTF-16 code unit count (not Character count!)
+    private func appendNDRUTF16String(_ string: String, to buffer: inout Data) {
+        let codeUnitCount = UInt32(string.utf16.count + 1)
+        buffer.append(contentsOf: withUnsafeBytes(of: codeUnitCount.littleEndian) { Array($0) }) // MaxCount
+        buffer.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })     // Offset
+        buffer.append(contentsOf: withUnsafeBytes(of: codeUnitCount.littleEndian) { Array($0) }) // ActualCount
+        for unit in string.utf16 {
+            buffer.append(UInt8(unit & 0xFF))
+            buffer.append(UInt8((unit >> 8) & 0xFF))
         }
-
-        // Build the response
-        var response = Data()
-
-        // DCE/RPC Response Header (24 bytes)
-        response.append(0x05)  // Version 5
-        response.append(0x00)  // Version minor 0
-        response.append(0x02)  // Response packet type
-        response.append(0x03)  // Flags: first + last fragment
-        response.append(contentsOf: [0x10, 0x00, 0x00, 0x00])  // Data representation (little-endian)
-
-        // Frag length - will be filled in at the end
-        let fragLengthOffset = response.count
-        response.append(contentsOf: [0x00, 0x00])  // Placeholder for frag length
-
-        response.append(contentsOf: [0x00, 0x00])  // Auth length (0)
-        response.append(contentsOf: withUnsafeBytes(of: callId.littleEndian) { Array($0) })  // Call ID
-
-        // Allocation hint (will fill in later)
-        let allocHintOffset = response.count
-        response.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Placeholder
-
-        response.append(contentsOf: [0x00, 0x00])  // Context ID
-        response.append(contentsOf: [0x00, 0x00])  // Cancel count + reserved
-
-        // NetShareEnumAll Response Stub Data
-        let stubStart = response.count
-
-        // Level (1 = SHARE_INFO_1)
-        response.append(contentsOf: withUnsafeBytes(of: UInt32(1).littleEndian) { Array($0) })
-
-        // SHARE_ENUM_STRUCT
-        response.append(contentsOf: withUnsafeBytes(of: UInt32(1).littleEndian) { Array($0) })  // Level
-
-        // SHARE_INFO_1_CONTAINER pointer
-        response.append(contentsOf: withUnsafeBytes(of: UInt32(0x00020000).littleEndian) { Array($0) })  // Referent ID
-
-        // SHARE_INFO_1_CONTAINER
-        let shareCount = UInt32(shares.count)
-        response.append(contentsOf: withUnsafeBytes(of: shareCount.littleEndian) { Array($0) })  // EntriesRead
-
-        // Pointer to share array
-        if shares.isEmpty {
-            response.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // NULL pointer
-        } else {
-            response.append(contentsOf: withUnsafeBytes(of: UInt32(0x00020004).littleEndian) { Array($0) })  // Referent ID
+        buffer.append(contentsOf: [0x00, 0x00]) // NUL terminator
+        while buffer.count % 4 != 0 {
+            buffer.append(0x00)
         }
-
-        // Share array (conformant array)
-        if !shares.isEmpty {
-            response.append(contentsOf: withUnsafeBytes(of: shareCount.littleEndian) { Array($0) })  // Max count
-
-            // First pass: SHARE_INFO_1 structures (pointers to names)
-            for (index, _) in shares.enumerated() {
-                // shi1_netname pointer (unique ID for each)
-                response.append(contentsOf: withUnsafeBytes(of: UInt32(0x00020008 + UInt32(index) * 8).littleEndian) { Array($0) })
-                // shi1_type (0 = STYPE_DISKTREE for disk share)
-                response.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })
-                // shi1_remark pointer
-                response.append(contentsOf: withUnsafeBytes(of: UInt32(0x0002000C + UInt32(index) * 8).littleEndian) { Array($0) })
-            }
-
-            // Second pass: actual strings (as conformant varying strings)
-            for share in shares {
-                // Share name (wide string)
-                let nameData = (share.name + "\0").data(using: .utf16LittleEndian) ?? Data()
-                let nameLen = UInt32(share.name.count + 1)
-                response.append(contentsOf: withUnsafeBytes(of: nameLen.littleEndian) { Array($0) })  // Max count
-                response.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })  // Offset
-                response.append(contentsOf: withUnsafeBytes(of: nameLen.littleEndian) { Array($0) })  // Actual count
-                response.append(nameData)
-
-                // Align to 4 bytes
-                while response.count % 4 != 0 {
-                    response.append(0x00)
-                }
-
-                // Remark (empty string)
-                let remarkLen: UInt32 = 1
-                response.append(contentsOf: withUnsafeBytes(of: remarkLen.littleEndian) { Array($0) })  // Max count
-                response.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })  // Offset
-                response.append(contentsOf: withUnsafeBytes(of: remarkLen.littleEndian) { Array($0) })  // Actual count
-                response.append(contentsOf: [0x00, 0x00])  // Empty null-terminated wide string
-
-                // Align to 4 bytes
-                while response.count % 4 != 0 {
-                    response.append(0x00)
-                }
-            }
-        }
-
-        // TotalEntries
-        response.append(contentsOf: withUnsafeBytes(of: shareCount.littleEndian) { Array($0) })
-
-        // ResumeHandle pointer (NULL)
-        response.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
-
-        // Windows error code (ERROR_SUCCESS = 0)
-        response.append(contentsOf: [0x00, 0x00, 0x00, 0x00])
-
-        // Fill in frag length
-        let fragLength = UInt16(response.count)
-        response[fragLengthOffset] = UInt8(fragLength & 0xFF)
-        response[fragLengthOffset + 1] = UInt8((fragLength >> 8) & 0xFF)
-
-        // Fill in allocation hint (stub data size)
-        let stubSize = UInt32(response.count - stubStart)
-        let stubBytes = withUnsafeBytes(of: stubSize.littleEndian) { Array($0) }
-        response[allocHintOffset] = stubBytes[0]
-        response[allocHintOffset + 1] = stubBytes[1]
-        response[allocHintOffset + 2] = stubBytes[2]
-        response[allocHintOffset + 3] = stubBytes[3]
-
-        return response
     }
 
     private func handleLock(
         header: SMB2Header,
         decoder: SMB2Decoder,
-        context: SMBCommandContext
+        context: SMBCommandContext,
+        previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeLockRequest()
-        logger.debug("LOCK: fileId=\(request.fileId) lockCount=\(request.lockCount)")
+        let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
 
-        // Validate session
-        guard let session = await context.connection.getSession(context.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
-        // Get tree connection
-        guard let tree = await session.getTreeConnection(context.treeId) else {
+        let session = try await requireValidSession(header: header, connection: context.connection)
+        guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
-        // Get open file
-        guard let openFile = tree.getOpenFile(request.fileId) else {
-            throw NTStatus.fileInvalid
+        guard let openFile = tree.getOpenFile(fileId) else {
+            throw NTStatus.fileClosed
         }
 
-        // Process each lock element
-        for lockElement in request.locks {
-            let isUnlock = lockElement.flags.contains(.unlock)
-            let isShared = lockElement.flags.contains(.sharedLock)
-            let failImmediately = lockElement.flags.contains(.failImmediately)
+        // Track acquired locks in this request so we roll back cleanly on partial failure
+        var acquiredInThisRequest: [ByteRangeLock] = []
 
-            logger.debug("LOCK element: offset=\(lockElement.offset) length=\(lockElement.length) flags=\(lockElement.flags.rawValue) unlock=\(isUnlock) shared=\(isShared)")
+        do {
+            for lockElement in request.locks {
+                let isUnlock = lockElement.flags.contains(.unlock)
+                let isShared = lockElement.flags.contains(.sharedLock)
 
-            if isUnlock {
-                // Release the lock
-                let released = openFile.releaseLock(
-                    offset: lockElement.offset,
-                    length: lockElement.length,
-                    sessionId: context.sessionId
-                )
-                if !released {
-                    // Lock not found - return error
-                    logger.warning("LOCK: unlock failed - lock not found at offset=\(lockElement.offset) length=\(lockElement.length)")
-                    throw NTStatus.rangeNotLocked
-                }
-                logger.debug("LOCK: released lock at offset=\(lockElement.offset) length=\(lockElement.length)")
-            } else {
-                // Acquire the lock
-                let newLock = ByteRangeLock(
-                    offset: lockElement.offset,
-                    length: lockElement.length,
-                    isShared: isShared,
-                    sessionId: context.sessionId
-                )
-
-                if let conflict = openFile.acquireLock(newLock) {
-                    // Lock conflict
-                    logger.debug("LOCK: conflict with existing lock at offset=\(conflict.offset) length=\(conflict.length) sessionId=\(conflict.sessionId)")
-
-                    // If fail immediately is set (or we don't support blocking), return immediately
-                    // For now, we don't support blocking locks - always fail immediately
-                    if failImmediately || true {
+                if isUnlock {
+                    let released = openFile.releaseLock(
+                        offset: lockElement.offset,
+                        length: lockElement.length,
+                        sessionId: session.sessionId
+                    )
+                    if !released {
+                        throw NTStatus.rangeNotLocked
+                    }
+                } else {
+                    let newLock = ByteRangeLock(
+                        offset: lockElement.offset,
+                        length: lockElement.length,
+                        isShared: isShared,
+                        sessionId: session.sessionId
+                    )
+                    if openFile.acquireLock(newLock) != nil {
                         throw NTStatus.lockNotGranted
                     }
-                    // Future: could implement blocking by returning STATUS_PENDING and using async notification
+                    acquiredInThisRequest.append(newLock)
                 }
-                logger.debug("LOCK: acquired lock at offset=\(lockElement.offset) length=\(lockElement.length) shared=\(isShared)")
             }
+        } catch {
+            // Roll back locks acquired earlier in this request
+            for lock in acquiredInThisRequest {
+                _ = openFile.releaseLock(offset: lock.offset, length: lock.length, sessionId: lock.sessionId)
+            }
+            throw error
         }
 
-        // All locks processed successfully
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeLockResponse(SMB2LockResponse())
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
-    /// Handle SMB2 CANCEL request
-    ///
-    /// Per MS-SMB2 section 3.3.5.16, the server MUST NOT send a response to a CANCEL request.
-    /// The MessageId (or AsyncId for async operations) in the header identifies the request to cancel.
-    ///
-    /// Current implementation is minimal - it acknowledges the cancel but doesn't track pending operations.
-    /// Full implementation would require tracking pending async operations (e.g., CHANGE_NOTIFY)
-    /// and cancelling them when a matching CANCEL is received.
     private func handleCancel(
         header: SMB2Header,
         decoder: SMB2Decoder,
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
-        let _ = try decoder.decodeCancelRequest()
-
-        // Check if this is an async cancel (flags contain ASYNC_COMMAND)
-        let isAsync = header.flags.contains(.asyncCommand)
-
-        if isAsync {
-            // For async cancellation, the AsyncId in the header identifies the operation to cancel
-            // The AsyncId would be stored in the reserved/asyncId field for async headers
-            logger.info("CANCEL: async cancel requested, asyncId=\(header.reserved)")
-            // TODO: Look up and cancel the pending async operation by AsyncId
-        } else {
-            // For sync cancellation, the MessageId identifies the operation to cancel
-            logger.info("CANCEL: sync cancel requested, messageId=\(header.messageId)")
-            // TODO: Look up and cancel the pending operation by MessageId
-        }
-
-        // Per MS-SMB2 3.3.5.16: "The server MUST NOT send a response to a received SMB2 CANCEL Request."
-        // Return a result with suppressResponse=true to indicate no response should be sent
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 0
-
+        _ = try decoder.decodeCancelRequest()
+        // Per MS-SMB2 3.3.5.16: The server MUST NOT send a response to a CANCEL request.
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 0)
         return SMBCommandResult(header: responseHeader, body: Data(), suppressResponse: true)
     }
 
@@ -1598,16 +1593,10 @@ public actor SMBCommandHandler {
         decoder: SMB2Decoder,
         context: SMBCommandContext
     ) async throws -> SMBCommandResult {
-        let _ = try decoder.decodeEchoRequest()
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        _ = try decoder.decodeEchoRequest()
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeEchoResponse(SMB2EchoResponse())
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
@@ -1618,80 +1607,62 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeQueryDirectoryRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("QUERY_DIRECTORY: pattern=\(request.fileName) class=\(request.fileInformationClass) flags=\(request.flags) fileId=\(fileId)")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
         guard let openFile = tree.getOpenFile(fileId) else {
-            throw NTStatus.fileInvalidFileId
+            throw NTStatus.fileClosed
         }
-
         guard let backend = backend else {
             throw NTStatus.notSupported
         }
 
-        // Check if we need to restart the scan
-        let restartScan = (request.flags & 0x01) != 0
-        if restartScan {
+        let flags = SMB2QueryDirectoryFlags(rawValue: request.flags)
+        if flags.contains(.restartScans) || flags.contains(.reopen) {
             openFile.enumerationIndex = 0
+            openFile.enumerationPattern = request.fileName
+        } else if openFile.enumerationPattern == nil {
             openFile.enumerationPattern = request.fileName
         }
 
-        // Get directory entries from backend
+        let maxEntries = flags.contains(.returnSingleEntry) ? 1 : 100
         let entries = try await backend.queryDirectory(
             path: SMBPath(openFile.path),
             pattern: openFile.enumerationPattern ?? request.fileName,
             startIndex: openFile.enumerationIndex,
-            maxEntries: 100,
+            maxEntries: maxEntries,
             tree: tree
         )
 
-        logger.debug("QUERY_DIRECTORY: path='\(openFile.path)' startIndex=\(openFile.enumerationIndex) entries=\(entries.count)")
-
         if entries.isEmpty {
-            logger.debug("QUERY_DIRECTORY: returning noMoreFiles")
             throw NTStatus.noMoreFiles
         }
 
-        // Update enumeration index
-        openFile.enumerationIndex += entries.count
-
-        // Check if AAPL extension is negotiated for inline metadata
         let aaplEnabled = await context.connection.supportsReadDirAttr
-
-        // Encode directory entries
-        let outputBuffer = encodeDirectoryEntries(
+        let (outputBuffer, encodedCount) = try encodeDirectoryEntries(
             entries: entries,
             infoClass: request.fileInformationClass,
             maxSize: request.outputBufferLength,
             aaplEnabled: aaplEnabled
         )
 
+        if encodedCount == 0 {
+            throw NTStatus.bufferTooSmall
+        }
+
+        // Advance enumerationIndex ONLY by the number of entries actually written to the response buffer
+        openFile.enumerationIndex += encodedCount
+
         let response = SMB2QueryDirectoryResponse(outputBuffer: outputBuffer)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeQueryDirectoryResponse(response)
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
-    /// Handle SMB2 CHANGE_NOTIFY request
-    /// For now, this implements a simple version that immediately returns an empty buffer.
-    /// A more complete implementation would track watchers and notify on file changes.
     private func handleChangeNotify(
         header: SMB2Header,
         decoder: SMB2Decoder,
@@ -1699,45 +1670,18 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeChangeNotifyRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
 
-        logger.debug("CHANGE_NOTIFY: fileId=\(fileId) flags=\(request.flags.rawValue) filter=\(request.completionFilter.rawValue) outputBufLen=\(request.outputBufferLength)")
-
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
-        guard let openFile = tree.getOpenFile(fileId) else {
-            throw NTStatus.fileInvalidFileId
+        guard tree.getOpenFile(fileId) != nil else {
+            throw NTStatus.fileClosed
         }
 
-        logger.debug("CHANGE_NOTIFY: watching directory '\(openFile.path)' watchTree=\(request.flags.contains(.watchTree))")
-
-        // Simple implementation: immediately return an empty buffer (no changes detected)
-        // This satisfies the protocol requirements but won't trigger automatic refreshes.
-        // A full implementation would:
-        // 1. Register a watcher on the directory
-        // 2. Pend the request (don't respond immediately)
-        // 3. When a file change occurs, send the response with FILE_NOTIFY_INFORMATION
-        // 4. Handle CANCEL requests to clean up pending watchers
-
-        let response = SMB2ChangeNotifyResponse(outputBuffer: Data())
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
-        let encoder = SMB2Encoder()
-        encoder.encodeChangeNotifyResponse(response)
-
-        return SMBCommandResult(header: responseHeader, body: encoder.finish())
+        // Return STATUS_NOT_SUPPORTED per MS-SMB2 so clients do not spin tight-polling on empty immediate responses
+        throw NTStatus.notSupported
     }
 
     private func handleQueryInfo(
@@ -1747,74 +1691,71 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeQueryInfoRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("QUERY_INFO: infoType=\(request.infoType) class=\(request.fileInfoClass) fileId=\(fileId)")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
         guard let openFile = tree.getOpenFile(fileId) else {
-            throw NTStatus.fileInvalidFileId
+            throw NTStatus.fileClosed
         }
-
         guard let backend = backend else {
             throw NTStatus.notSupported
         }
 
         let outputBuffer: Data
         if request.infoType == SMB2InfoType.file.rawValue {
-            // Handle FileStreamInformation specially - needs stream info from backend
             if request.fileInfoClass == SMB2FileInfoClass.streamInformation.rawValue {
                 let streams = try await backend.getStreamInfo(path: SMBPath(openFile.path), tree: tree)
-
-                // Convert to encoder format with allocation sizes
                 let streamData = streams.map { stream -> (name: String, size: UInt64, allocationSize: UInt64) in
-                    let allocSize = (stream.size + 4095) & ~4095  // Round up to 4K
+                    let allocSize = (stream.size + 4095) & ~4095
                     return (name: stream.name, size: stream.size, allocationSize: allocSize)
                 }
-
                 let encoder = SMB2Encoder()
                 encoder.encodeFileStreamInfo(streams: streamData)
                 outputBuffer = encoder.finish()
             } else {
-                // Other file information classes
-                let fileInfo = try await backend.getFileInfo(path: SMBPath(openFile.path), tree: tree)
+                var fileInfo = try await backend.getFileInfo(path: SMBPath(openFile.path), tree: tree)
+                // Stream-aware QUERY_INFO: substitute stream size when handle targets an alternate data stream
+                if let streamName = openFile.streamName {
+                    let streams = try await backend.getStreamInfo(path: SMBPath(openFile.path), tree: tree)
+                    let qualified = ":\(streamName):$DATA"
+                    let streamSize = streams.first {
+                        $0.name.caseInsensitiveCompare(qualified) == .orderedSame ||
+                        $0.name.caseInsensitiveCompare(streamName) == .orderedSame
+                    }?.size ?? 0
+                    fileInfo = SMBFileInfoResponse(
+                        fileName: fileInfo.fileName,
+                        isDirectory: false,
+                        size: streamSize,
+                        createdAt: SMBFileInfoResponse.fileTimeToDate(fileInfo.creationTime) ?? Date(timeIntervalSince1970: 0),
+                        modifiedAt: SMBFileInfoResponse.fileTimeToDate(fileInfo.lastWriteTime) ?? Date(timeIntervalSince1970: 0)
+                    )
+                }
                 outputBuffer = encodeFileInfo(
                     fileInfo: fileInfo,
-                    infoClass: request.fileInfoClass
+                    infoClass: request.fileInfoClass,
+                    deletePending: openFile.deleteOnClose
                 )
             }
         } else if request.infoType == SMB2InfoType.filesystem.rawValue {
-            // Filesystem information
-            outputBuffer = encodeFilesystemInfo(
-                infoClass: request.fileInfoClass,
-                tree: tree
-            )
+            outputBuffer = encodeFilesystemInfo(infoClass: request.fileInfoClass, tree: tree)
         } else {
             throw NTStatus.invalidInfoClass
         }
 
+        if request.outputBufferLength > 0 && UInt64(outputBuffer.count) > UInt64(request.outputBufferLength) {
+            throw NTStatus.bufferTooSmall
+        }
+
         let response = SMB2QueryInfoResponse(outputBuffer: outputBuffer)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeQueryInfoResponse(response)
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
-    // FileInfoClass values for SET_INFO
     private let FileBasicInformation: UInt8 = 0x04
     private let FileRenameInformation: UInt8 = 0x0A
     private let FileDispositionInformation: UInt8 = 0x0D
@@ -1827,138 +1768,111 @@ public actor SMBCommandHandler {
         previousFileId: SMB2FileId? = nil
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeSetInfoRequest()
-
-        // Use previousFileId for related operations in compound requests
         let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-        logger.debug("SET_INFO: infoType=\(request.infoType) class=\(request.fileInfoClass) fileId=\(fileId) bufLen=\(request.buffer.count)")
 
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
         guard let openFile = tree.getOpenFile(fileId) else {
-            throw NTStatus.invalidHandle
+            throw NTStatus.fileClosed
         }
-
-        // Only handle file info type (0x01)
         guard request.infoType == SMB2InfoType.file.rawValue else {
             throw NTStatus.invalidInfoClass
+        }
+        guard let backend = backend else {
+            throw NTStatus.accessDenied
+        }
+        if await backend.isReadOnly {
+            throw NTStatus.mediaWriteProtected
         }
 
         let buffer = request.buffer
 
-        guard let backend = backend else {
-            throw NTStatus.accessDenied
-        }
-
         switch request.fileInfoClass {
         case FileBasicInformation:
-            // FileBasicInformation: Set timestamps and attributes
-            // Format: CreationTime(8), LastAccessTime(8), LastWriteTime(8), ChangeTime(8), FileAttributes(4)
             guard buffer.count >= 36 else {
                 throw NTStatus.infoLengthMismatch
             }
-
             let creationTime = buffer.readUInt64LE(at: 0)
-            let lastAccessTime = buffer.readUInt64LE(at: 8)
             let lastWriteTime = buffer.readUInt64LE(at: 16)
-            // changeTime at offset 24 (we don't use it separately)
-            // attributes at offset 32 (we don't modify attributes for now)
-
-            // Convert FILETIME to Date (0 or -1 means don't change)
             let creationDate = SMBFileInfoResponse.fileTimeToDate(creationTime)
             let modificationDate = SMBFileInfoResponse.fileTimeToDate(lastWriteTime)
 
-            // We ignore lastAccessTime for Classic Mac systems (no concept of access time)
-            _ = lastAccessTime
-
             if creationDate != nil || modificationDate != nil {
-                let smbPath = SMBPath(openFile.path)
                 try await backend.setFileTimestamps(
-                    path: smbPath,
+                    path: SMBPath(openFile.path),
                     creationTime: creationDate,
                     modificationTime: modificationDate,
                     tree: tree
                 )
             }
-            logger.debug("SET_INFO: FileBasicInformation for '\(openFile.path)'")
 
         case FileDispositionInformation:
-            // FileDispositionInformation: Mark for delete on close
-            // Format: DeletePending (1 byte)
             guard buffer.count >= 1 else {
                 throw NTStatus.infoLengthMismatch
             }
-
-            let deletePending = buffer[0] != 0
-            openFile.deleteOnClose = deletePending
-            logger.debug("SET_INFO: FileDispositionInformation deleteOnClose=\(deletePending) for '\(openFile.path)'")
+            openFile.deleteOnClose = buffer[buffer.startIndex] != 0
 
         case FileRenameInformation:
-            // FileRenameInformation: Rename file
-            // Format: ReplaceIfExists(1), Reserved(7), RootDirectory(8), FileNameLength(4), FileName(var)
             guard buffer.count >= 20 else {
                 throw NTStatus.infoLengthMismatch
             }
-
-            // let replaceIfExists = buffer[0] != 0  // We ignore this for now
-            // RootDirectory at offset 8 (8 bytes) - we only support same-directory renames
             let fileNameLength = buffer.readUInt32LE(at: 16)
-
-            guard buffer.count >= 20 + Int(fileNameLength) else {
+            guard let nameBytesLen = Int(exactly: fileNameLength),
+                  nameBytesLen > 0,
+                  nameBytesLen <= buffer.count - 20 else {
                 throw NTStatus.infoLengthMismatch
             }
-
-            // Parse UTF-16LE filename
-            let fileNameData = buffer.subdata(in: 20..<(20 + Int(fileNameLength)))
-            guard let newFileName = String(data: fileNameData, encoding: .utf16LittleEndian) else {
+            let nameStart = buffer.startIndex + 20
+            let fileNameData = Data(buffer[nameStart..<(nameStart + nameBytesLen)])
+            guard let rawNewName = String(data: fileNameData, encoding: .utf16LittleEndian) else {
                 throw NTStatus.invalidParameter
             }
-
-            // Build new path (same directory, new name)
+            let cleanedNewName = rawNewName.replacingOccurrences(of: "\0", with: "")
             let oldPath = SMBPath(openFile.path)
-            let newPath = SMBPath(components: oldPath.parent.components + [newFileName])
+
+            // FileRenameInformation FileName is share-relative when it contains '\' or starts with '\';
+            // otherwise treat as a new name in the same directory.
+            let newPath: SMBPath
+            if cleanedNewName.contains("\\") {
+                newPath = try SMBPath.validated(cleanedNewName)
+            } else {
+                let candidate = SMBPath(components: oldPath.parent.components + [cleanedNewName])
+                try candidate.validate()
+                newPath = candidate
+            }
+            guard !newPath.isRoot else {
+                throw NTStatus.objectNameInvalid
+            }
 
             try await backend.rename(oldPath: oldPath, newPath: newPath, tree: tree)
-            logger.debug("SET_INFO: FileRenameInformation '\(openFile.path)' -> '\(newPath.cacheKey)'")
 
         case FileEndOfFileInformation:
-            // FileEndOfFileInformation: Truncate/extend file
-            // Format: EndOfFile (8 bytes)
             guard buffer.count >= 8 else {
                 throw NTStatus.infoLengthMismatch
             }
-
             let endOfFile = buffer.readUInt64LE(at: 0)
             let smbPath = SMBPath(openFile.path)
-            try await backend.truncateFile(path: smbPath, newSize: endOfFile, tree: tree)
-            logger.debug("SET_INFO: FileEndOfFileInformation size=\(endOfFile) for '\(openFile.path)'")
+            if let streamName = openFile.streamName {
+                try await backend.truncateStream(path: smbPath, streamName: streamName, newSize: endOfFile, tree: tree)
+            } else {
+                try await backend.truncateFile(path: smbPath, newSize: endOfFile, tree: tree)
+            }
 
         default:
-            // Unknown info class - log and succeed silently for compatibility
-            logger.warning("SET_INFO: Unhandled fileInfoClass=\(request.fileInfoClass) for '\(openFile.path)'")
+            logger.debug("SET_INFO: Unhandled fileInfoClass=\(request.fileInfoClass) for '\(openFile.path)'")
         }
 
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeSetInfoResponse(SMB2SetInfoResponse())
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 
-    /// FSCTL_PIPE_TRANSACT - combined write/read for named pipes
     private let FSCTL_PIPE_TRANSACT: UInt32 = 0x0011C017
-
-    /// FSCTL_SRV_ENUMERATE_SNAPSHOTS - enumerate VSS snapshots
     private let FSCTL_SRV_ENUMERATE_SNAPSHOTS: UInt32 = 0x00140078
+    private let FSCTL_VALIDATE_NEGOTIATE_INFO: UInt32 = 0x00140204
 
     private func handleIoctl(
         header: SMB2Header,
@@ -1968,164 +1882,222 @@ public actor SMBCommandHandler {
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeIoctlRequest()
 
-        logger.debug("IOCTL: ctlCode=0x\(String(request.ctlCode, radix: 16))")
-
-        // Handle FSCTL_PIPE_TRANSACT for named pipes (used for RPC)
-        if request.ctlCode == FSCTL_PIPE_TRANSACT {
-            guard let session = await context.connection.getSession(header.sessionId) else {
-                throw NTStatus.userSessionDeleted
-            }
-
-            guard let tree = await session.getTreeConnection(header.treeId) else {
-                throw NTStatus.networkNameDeleted
-            }
-
-            // Use previousFileId for related operations in compound requests
-            let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
-            guard let openFile = tree.getOpenFile(fileId), openFile.isPipe else {
-                throw NTStatus.invalidHandle
-            }
-
-            let inputHex = request.inputBuffer.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
-            logger.debug("FSCTL_PIPE_TRANSACT on pipe '\(openFile.path)': input=\(request.inputBuffer.count) bytes: \(inputHex)...")
-
-            // Parse DCE/RPC packet type (byte 2)
-            guard request.inputBuffer.count >= 3 else {
-                throw NTStatus.invalidParameter
-            }
-            let rpcPacketType = request.inputBuffer[2]
-            logger.debug("DCE/RPC version=\(request.inputBuffer[0]).\(request.inputBuffer[1]) packet type: 0x\(String(rpcPacketType, radix: 16))")
-
-            let rpcResponse: Data
-            if rpcPacketType == 0x0B {
-                // Bind request - respond with Bind_Ack
-                rpcResponse = buildDCERPCBindAck(requestData: request.inputBuffer)
-                let outputHex = rpcResponse.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
-                logger.debug("FSCTL_PIPE_TRANSACT: returning Bind_Ack (\(rpcResponse.count) bytes): \(outputHex)...")
-            } else if rpcPacketType == 0x00 {
-                // Request - respond with NetShareEnumAll
-                let shares: [SMBShareInfo]
-                if let backend = backend {
-                    shares = try await backend.listShares()
-                } else {
-                    shares = []
-                }
-                rpcResponse = buildNetShareEnumAllResponse(shares: shares, requestData: request.inputBuffer)
-                let outputHex = rpcResponse.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
-                logger.debug("FSCTL_PIPE_TRANSACT: returning NetShareEnumAll (\(rpcResponse.count) bytes): \(outputHex)...")
-            } else {
-                logger.warning("Unknown DCE/RPC packet type: 0x\(String(rpcPacketType, radix: 16))")
-                throw NTStatus.notSupported
-            }
-
-            var response = SMB2IoctlResponse(
-                ctlCode: request.ctlCode,
-                fileId: request.fileId,
-                outputBuffer: rpcResponse
-            )
-            response.flags = request.flags
-
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.credits = 1
-
-            let encoder = SMB2Encoder()
-            encoder.encodeIoctlResponse(response)
-
-            return SMBCommandResult(header: responseHeader, body: encoder.finish())
+        // Require authenticated session and valid tree for ALL IOCTL control codes
+        let session = try await requireValidSession(header: header, connection: context.connection)
+        guard let tree = await session.getTreeConnection(header.treeId) else {
+            throw NTStatus.networkNameDeleted
         }
 
-        // Handle FSCTL_SRV_ENUMERATE_SNAPSHOTS - return empty snapshot list
-        if request.ctlCode == FSCTL_SRV_ENUMERATE_SNAPSHOTS {
-            logger.debug("FSCTL_SRV_ENUMERATE_SNAPSHOTS: returning empty snapshot list")
+        if request.ctlCode == FSCTL_VALIDATE_NEGOTIATE_INFO {
+            // Per MS-SMB2 3.3.5.15.12: Return negotiated capabilities, serverGuid, securityMode, dialect
+            guard let dialect = await context.connection.negotiatedDialect else {
+                throw NTStatus.notSupported
+            }
+            let caps = await context.connection.negotiatedCapabilities
+            let secMode = await context.connection.negotiatedSecurityMode
 
-            // Response: NumberOfSnapShots (4) + NumberOfSnapShotsReturned (4) + SnapShotArraySize (4)
-            var outputBuffer = Data(count: 12)
-            outputBuffer[0...3] = Data([0, 0, 0, 0])  // NumberOfSnapShots = 0
-            outputBuffer[4...7] = Data([0, 0, 0, 0])  // NumberOfSnapShotsReturned = 0
-            outputBuffer[8...11] = Data([0, 0, 0, 0]) // SnapShotArraySize = 0
+            let outEncoder = SMB2Encoder()
+            outEncoder.writeUInt32(caps.rawValue)
+            outEncoder.writeUUID(sessionManager.serverGuid)
+            outEncoder.writeUInt16(secMode.rawValue)
+            outEncoder.writeUInt16(dialect.rawValue)
+            let outputBuffer = outEncoder.finish()
+
+            if request.maxOutputResponse > 0 && UInt64(outputBuffer.count) > UInt64(request.maxOutputResponse) {
+                throw NTStatus.bufferTooSmall
+            }
 
             let response = SMB2IoctlResponse(
                 ctlCode: request.ctlCode,
                 fileId: request.fileId,
                 outputBuffer: outputBuffer
             )
-
-            var responseHeader = header
-            responseHeader.flags = .serverToRedir
-            responseHeader.status = NTStatus.success.rawValue
-            responseHeader.credits = 1
-
+            let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
             let encoder = SMB2Encoder()
             encoder.encodeIoctlResponse(response)
-
             return SMBCommandResult(header: responseHeader, body: encoder.finish())
         }
 
-        // Most IOCTLs are not supported in our minimal implementation
-        logger.debug("IOCTL 0x\(String(request.ctlCode, radix: 16)): not supported")
+        if request.ctlCode == FSCTL_PIPE_TRANSACT {
+            let fileId = (request.fileId == .invalid && previousFileId != nil) ? previousFileId! : request.fileId
+            guard let openFile = tree.getOpenFile(fileId), openFile.isPipe else {
+                throw NTStatus.invalidHandle
+            }
+
+            let rpcResponse = try await handleSRVSvcRPC(requestData: request.inputBuffer)
+            let boundedOutput: Data
+            if request.maxOutputResponse > 0 && UInt64(rpcResponse.count) > UInt64(request.maxOutputResponse) {
+                boundedOutput = Data(rpcResponse.prefix(Int(request.maxOutputResponse)))
+            } else {
+                boundedOutput = rpcResponse
+            }
+
+            let response = SMB2IoctlResponse(
+                ctlCode: request.ctlCode,
+                fileId: fileId,
+                outputBuffer: boundedOutput
+            )
+            let status: NTStatus = boundedOutput.count < rpcResponse.count ? .bufferOverflow : .success
+            let responseHeader = SMB2Header.response(to: header, status: status, credits: 1)
+            let encoder = SMB2Encoder()
+            encoder.encodeIoctlResponse(response)
+            return SMBCommandResult(header: responseHeader, body: encoder.finish())
+        }
+
+        if request.ctlCode == FSCTL_SRV_ENUMERATE_SNAPSHOTS {
+            let outputBuffer = Data(count: 12)
+            let response = SMB2IoctlResponse(
+                ctlCode: request.ctlCode,
+                fileId: request.fileId,
+                outputBuffer: outputBuffer
+            )
+            let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
+            let encoder = SMB2Encoder()
+            encoder.encodeIoctlResponse(response)
+            return SMBCommandResult(header: responseHeader, body: encoder.finish())
+        }
+
         throw NTStatus.notSupported
     }
 
     // MARK: - Helpers
 
-    /// Parse SMB stream path: "file.txt:AFP_Resource:$DATA" -> ("file.txt", "AFP_Resource")
-    private func parseStreamPath(_ path: String) -> (basePath: String, streamName: String?) {
-        guard !path.isEmpty, let colonIndex = path.firstIndex(of: ":") else {
-            return (path, nil)
-        }
-        let basePath = String(path[..<colonIndex])
-        var streamPart = String(path[path.index(after: colonIndex)...])
-
-        // Remove :$DATA suffix if present
-        if streamPart.hasSuffix(":$DATA") {
-            streamPart = String(streamPart.dropLast(6))
-        }
-        if streamPart.isEmpty { return (basePath, nil) }
-
-        // Normalize common stream names
-        switch streamPart.lowercased() {
-        case "afp_resource", "com.apple.resourcefork":
-            return (basePath, "AFP_Resource")
-        case "afp_afpinfo", "com.apple.finderinfo":
-            return (basePath, "AFP_AfpInfo")
-        default:
-            return (basePath, streamPart)
-        }
-    }
-
     private func parseShareName(from path: String) -> String {
-        // Path is in UNC format: \\server\share
         let components = path.replacingOccurrences(of: "\\", with: "/")
             .split(separator: "/")
             .map(String.init)
 
-        // Return the share name (second component after server)
         if components.count >= 2 {
             return components[1]
         }
         return path
     }
 
+    /// Encode directory entries according to the requested SMB2DirectoryInfoClass,
+    /// properly truncating overflowing entries and returning the exact count encoded.
     private func encodeDirectoryEntries(
         entries: [SMBDirectoryEntry],
         infoClass: UInt8,
         maxSize: UInt32,
         aaplEnabled: Bool = false
-    ) -> Data {
+    ) throws -> (data: Data, count: Int) {
+        guard let dirClass = SMB2DirectoryInfoClass(rawValue: infoClass) else {
+            throw NTStatus.invalidInfoClass
+        }
+
         let encoder = SMB2Encoder()
-        var remainingSize = Int(maxSize)
+        let limit = maxSize == 0 ? Int.max : Int(clamping: maxSize)
         var previousEntryStart: Int? = nil
+        var encodedCount = 0
 
         for (index, entry) in entries.enumerated() {
-            let entryStart = encoder.count
+            // If we already encoded an entry, pad the previous entry to 8 bytes before starting the next
+            let prePadCount = encoder.count
+            if let prevStart = previousEntryStart {
+                encoder.pad(to: 8)
+                if encoder.count > limit {
+                    encoder.truncate(to: prePadCount)
+                    break
+                }
+                let entryStart = encoder.count
+                encodeSingleDirectoryEntry(entry, index: UInt32(index), dirClass: dirClass, aaplEnabled: aaplEnabled, into: encoder)
+                if encoder.count > limit {
+                    // Roll back both the overflowing entry and the trailing padding on previous entry
+                    encoder.truncate(to: prePadCount)
+                    break
+                }
+                encoder.patchUInt32(at: prevStart, value: UInt32(entryStart - prevStart))
+                previousEntryStart = entryStart
+                encodedCount += 1
+            } else {
+                let entryStart = encoder.count
+                encodeSingleDirectoryEntry(entry, index: UInt32(index), dirClass: dirClass, aaplEnabled: aaplEnabled, into: encoder)
+                if encoder.count > limit {
+                    encoder.truncate(to: entryStart)
+                    break
+                }
+                previousEntryStart = entryStart
+                encodedCount += 1
+            }
+        }
 
-            // Encode based on info class
-            // When AAPL is enabled, use repurposed fields for inline metadata
+        return (encoder.finish(), encodedCount)
+    }
+
+    private func encodeSingleDirectoryEntry(
+        _ entry: SMBDirectoryEntry,
+        index: UInt32,
+        dirClass: SMB2DirectoryInfoClass,
+        aaplEnabled: Bool,
+        into encoder: SMB2Encoder
+    ) {
+        switch dirClass {
+        case .directoryInformation:
+            encoder.encodeFileDirectoryInfo(
+                nextEntryOffset: 0,
+                fileIndex: index,
+                creationTime: entry.creationTime,
+                lastAccessTime: entry.lastAccessTime,
+                lastWriteTime: entry.lastWriteTime,
+                changeTime: entry.changeTime,
+                endOfFile: entry.endOfFile,
+                allocationSize: entry.allocationSize,
+                fileAttributes: entry.fileAttributes,
+                fileName: entry.fileName
+            )
+        case .fullDirectoryInformation:
+            encoder.encodeFileFullDirInfo(
+                nextEntryOffset: 0,
+                fileIndex: index,
+                creationTime: entry.creationTime,
+                lastAccessTime: entry.lastAccessTime,
+                lastWriteTime: entry.lastWriteTime,
+                changeTime: entry.changeTime,
+                endOfFile: entry.endOfFile,
+                allocationSize: entry.allocationSize,
+                fileAttributes: entry.fileAttributes,
+                eaSize: 0,
+                fileName: entry.fileName
+            )
+        case .bothDirectoryInformation:
+            encoder.encodeFileBothDirInfoNoId(
+                nextEntryOffset: 0,
+                fileIndex: index,
+                creationTime: entry.creationTime,
+                lastAccessTime: entry.lastAccessTime,
+                lastWriteTime: entry.lastWriteTime,
+                changeTime: entry.changeTime,
+                endOfFile: entry.endOfFile,
+                allocationSize: entry.allocationSize,
+                fileAttributes: entry.fileAttributes,
+                eaSize: 0,
+                fileName: entry.fileName
+            )
+        case .namesInformation:
+            encoder.encodeFileNamesInfo(
+                nextEntryOffset: 0,
+                fileIndex: index,
+                fileName: entry.fileName
+            )
+        case .idFullDirectoryInformation:
+            encoder.encodeFileIdFullDirInfo(
+                nextEntryOffset: 0,
+                fileIndex: index,
+                creationTime: entry.creationTime,
+                lastAccessTime: entry.lastAccessTime,
+                lastWriteTime: entry.lastWriteTime,
+                changeTime: entry.changeTime,
+                endOfFile: entry.endOfFile,
+                allocationSize: entry.allocationSize,
+                fileAttributes: entry.fileAttributes,
+                eaSize: 0,
+                fileId: entry.fileId,
+                fileName: entry.fileName
+            )
+        case .idBothDirectoryInformation:
             encoder.encodeFileBothDirInfo(
-                nextEntryOffset: 0,  // Will be patched for non-last entries
-                fileIndex: UInt32(index),
+                nextEntryOffset: 0,
+                fileIndex: index,
                 creationTime: entry.creationTime,
                 lastAccessTime: entry.lastAccessTime,
                 lastWriteTime: entry.lastWriteTime,
@@ -2142,32 +2114,10 @@ public actor SMBCommandHandler {
                 unixMode: entry.unixMode,
                 maxAccess: entry.maxAccess
             )
-
-            let entrySize = encoder.count - entryStart
-
-            // Check if we exceeded max size
-            if entrySize > remainingSize {
-                // Remove this entry and stop
-                break
-            }
-            remainingSize -= entrySize
-
-            // Pad to 8-byte boundary
-            encoder.pad(to: 8)
-
-            // Patch the previous entry's nextEntryOffset to point to this entry
-            if let prevStart = previousEntryStart {
-                let nextOffset = UInt32(entryStart - prevStart)
-                encoder.patchUInt32(at: prevStart, value: nextOffset)
-            }
-
-            previousEntryStart = entryStart
         }
-
-        return encoder.finish()
     }
 
-    private func encodeFileInfo(fileInfo: SMBFileInfoResponse, infoClass: UInt8) -> Data {
+    private func encodeFileInfo(fileInfo: SMBFileInfoResponse, infoClass: UInt8, deletePending: Bool = false) -> Data {
         let encoder = SMB2Encoder()
 
         switch infoClass {
@@ -2185,7 +2135,7 @@ public actor SMBCommandHandler {
                 allocationSize: fileInfo.allocationSize,
                 endOfFile: fileInfo.endOfFile,
                 numberOfLinks: 1,
-                deletePending: false,
+                deletePending: deletePending,
                 isDirectory: fileInfo.isDirectory
             )
 
@@ -2210,7 +2160,7 @@ public actor SMBCommandHandler {
                 allocationSize: fileInfo.allocationSize,
                 endOfFile: fileInfo.endOfFile,
                 numberOfLinks: 1,
-                deletePending: false,
+                deletePending: deletePending,
                 isDirectory: fileInfo.isDirectory,
                 fileId: 0,
                 eaSize: 0,
@@ -2222,7 +2172,6 @@ public actor SMBCommandHandler {
             )
 
         default:
-            // Return basic info as fallback
             encoder.encodeFileBasicInfo(
                 creationTime: fileInfo.creationTime,
                 lastAccessTime: fileInfo.lastAccessTime,
@@ -2248,17 +2197,14 @@ public actor SMBCommandHandler {
             )
 
         case SMB2FSInfoClass.sizeInformation.rawValue:
-            // Report 100GB total, 50GB free
             encoder.encodeFSSizeInfo(
-                totalAllocationUnits: 25_600_000,  // 100GB in 4K units
-                availableAllocationUnits: 12_800_000,  // 50GB in 4K units
+                totalAllocationUnits: 25_600_000,
+                availableAllocationUnits: 12_800_000,
                 sectorsPerAllocationUnit: 8,
                 bytesPerSector: 512
             )
 
         case SMB2FSInfoClass.attributeInformation.rawValue:
-            // FILE_CASE_SENSITIVE_SEARCH (0x01) + FILE_CASE_PRESERVED_NAMES (0x02) + FILE_NAMED_STREAMS (0x00040000)
-            // FILE_NAMED_STREAMS is required for Finder to use stream syntax instead of AppleDouble
             encoder.encodeFSAttributeInfo(
                 fileSystemAttributes: 0x00040003,
                 maximumComponentNameLength: 255,
@@ -2267,12 +2213,11 @@ public actor SMBCommandHandler {
 
         case SMB2FSInfoClass.deviceInformation.rawValue:
             encoder.encodeFSDeviceInfo(
-                deviceType: 0x07,  // FILE_DEVICE_DISK
-                characteristics: 0x20  // FILE_DEVICE_IS_MOUNTED
+                deviceType: 0x07,
+                characteristics: 0x20
             )
 
         default:
-            // Return size info as fallback
             encoder.encodeFSSizeInfo(
                 totalAllocationUnits: 25_600_000,
                 availableAllocationUnits: 12_800_000,
@@ -2286,13 +2231,6 @@ public actor SMBCommandHandler {
 
     // MARK: - OPLOCK_BREAK
 
-    /// Handle OPLOCK_BREAK acknowledgment from client
-    /// MS-SMB2 Section 3.3.5.22
-    ///
-    /// This is called when a client acknowledges an oplock break notification we sent.
-    /// In our minimal implementation, we don't actually send oplock break notifications
-    /// (we never forcibly break an oplock), but we still need to handle the case where
-    /// a client sends an acknowledgment for an oplock level change.
     private func handleOplockBreak(
         header: SMB2Header,
         decoder: SMB2Decoder,
@@ -2300,65 +2238,40 @@ public actor SMBCommandHandler {
     ) async throws -> SMBCommandResult {
         let request = try decoder.decodeOplockBreakAcknowledgment()
 
-        logger.debug("OPLOCK_BREAK: acknowledgment received, fileId=\(request.fileId), requestedLevel=\(request.oplockLevel)")
-
-        guard let session = await context.connection.getSession(header.sessionId) else {
-            throw NTStatus.userSessionDeleted
-        }
-
+        let session = try await requireValidSession(header: header, connection: context.connection)
         guard let tree = await session.getTreeConnection(header.treeId) else {
             throw NTStatus.networkNameDeleted
         }
-
         guard let openFile = tree.getOpenFile(request.fileId) else {
-            throw NTStatus.invalidHandle
+            throw NTStatus.fileClosed
         }
 
-        // Validate the requested oplock level transition
-        // Per MS-SMB2, the only valid transitions are:
-        // - Batch/Exclusive -> Level II or None
-        // - Level II -> None
         let currentLevel = openFile.oplockLevel
         let requestedLevel = request.oplockLevel
 
-        // Validate the transition is a downgrade (not an upgrade)
         let isValidTransition: Bool
         switch currentLevel {
         case SMB2OplockLevel.batch.rawValue, SMB2OplockLevel.exclusive.rawValue:
-            // Can downgrade to Level II or None
             isValidTransition = requestedLevel == SMB2OplockLevel.levelII.rawValue ||
                                requestedLevel == SMB2OplockLevel.none.rawValue
         case SMB2OplockLevel.levelII.rawValue:
-            // Can only downgrade to None
             isValidTransition = requestedLevel == SMB2OplockLevel.none.rawValue
         case SMB2OplockLevel.none.rawValue:
-            // Already at None - accept but it's a no-op
             isValidTransition = requestedLevel == SMB2OplockLevel.none.rawValue
         default:
-            // Unknown current level - be permissive
             isValidTransition = true
         }
 
         if !isValidTransition {
-            logger.warning("OPLOCK_BREAK: invalid oplock transition from \(currentLevel) to \(requestedLevel)")
             throw NTStatus.invalidOplockProtocol
         }
 
-        // Update the tracked oplock level
         openFile.oplockLevel = requestedLevel
-        logger.debug("OPLOCK_BREAK: oplock level changed from \(currentLevel) to \(requestedLevel) for '\(openFile.path)'")
 
-        // Build response (echoes back the new oplock level)
         let response = SMB2OplockBreak(oplockLevel: requestedLevel, fileId: request.fileId)
-
-        var responseHeader = header
-        responseHeader.flags = .serverToRedir
-        responseHeader.status = NTStatus.success.rawValue
-        responseHeader.credits = 1
-
+        let responseHeader = SMB2Header.response(to: header, status: .success, credits: 1)
         let encoder = SMB2Encoder()
         encoder.encodeOplockBreakResponse(response)
-
         return SMBCommandResult(header: responseHeader, body: encoder.finish())
     }
 }

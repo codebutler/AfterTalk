@@ -38,6 +38,8 @@ public actor DSISession: AFPTransport {
 
     // Pending request tracking
     private var pendingRequests: [UInt16: CheckedContinuation<DSIResponse, Error>] = [:]
+    private var requestTimeoutTasks: [UInt16: Task<Void, Never>] = [:]
+    private let requestTimeoutSeconds: TimeInterval = 30.0
 
     // Server info
     private let host: String
@@ -45,6 +47,7 @@ public actor DSISession: AFPTransport {
     private let unixSocketPath: String?
 
     // Session parameters negotiated during open
+    private var serverRequestQuantum: UInt32 = 65536
     private var serverAttentionQuantum: UInt32 = 1024
     private var serverSessionID: UInt32 = 0
 
@@ -58,8 +61,7 @@ public actor DSISession: AFPTransport {
     // NIO event loop group
     private let eventLoopGroup: EventLoopGroup
 
-    // Buffer for incoming data
-    private var receiveBuffer = Data()
+    // Channel handler
     private var receiveHandler: DSIReceiveHandler?
 
     /// Response from a DSI command
@@ -106,12 +108,19 @@ public actor DSISession: AFPTransport {
         #endif
         logger.info("Connecting to \(self.host):\(self.port)")
 
-        // Create receive handler that will forward packets to us
-        let handler = DSIReceiveHandler { [weak self] header, payload in
-            Task {
-                await self?.handleIncomingPacket(header: header, payload: payload)
+        // Create receive handler that will forward packets and connection/framing errors to us
+        let handler = DSIReceiveHandler(
+            onPacket: { [weak self] header, payload in
+                Task {
+                    await self?.handleIncomingPacket(header: header, payload: payload)
+                }
+            },
+            onError: { [weak self] error in
+                Task {
+                    await self?.handleConnectionError(error)
+                }
             }
-        }
+        )
         self.receiveHandler = handler
 
         // Configure and connect using NIO
@@ -165,16 +174,20 @@ public actor DSISession: AFPTransport {
         let options = DSIPacketBuilder.openSessionOptions(requestedQuantum: 1024)
 
         let response = try await sendCommand(.openSession, payload: options)
+        if response.errorCode != 0 {
+            throw AFPError(code: response.errorCode, payload: response.payload)
+        }
 
         // Parse response options using the response parser
         let result = DSIResponseParser.parseOpenSessionResponse(response.payload)
+        serverRequestQuantum = result.serverQuantum
         serverAttentionQuantum = result.attentionQuantum
         serverSessionID = result.sessionID
 
         // Start tickle timer to keep connection alive
         startTickleTimer()
 
-        logger.info("DSI session established, attention quantum: \(self.serverAttentionQuantum)")
+        logger.info("DSI session established, request quantum: \(self.serverRequestQuantum), attention quantum: \(self.serverAttentionQuantum)")
     }
 
     /// Disconnect from the server
@@ -200,11 +213,8 @@ public actor DSISession: AFPTransport {
         channel = nil
         isConnected = false
 
-        // Cancel pending requests
-        for (_, continuation) in pendingRequests {
-            continuation.resume(throwing: DSIError.connectionClosed)
-        }
-        pendingRequests.removeAll()
+        // Cancel pending request timeouts and fail pending requests
+        failAllPendingRequests(with: DSIError.connectionClosed)
 
         // Reset request ID for fresh connection
         requestID = 0
@@ -237,7 +247,7 @@ public actor DSISession: AFPTransport {
         )
 
         if response.errorCode != 0 {
-            throw AFPError(code: response.errorCode)
+            throw AFPError(code: response.errorCode, payload: response.payload)
         }
 
         return response.payload
@@ -246,6 +256,9 @@ public actor DSISession: AFPTransport {
     /// Get server status (FPGetSrvrInfo) without opening a session
     public func getServerStatus() async throws -> Data {
         let response = try await sendCommand(.getStatus, payload: Data())
+        if response.errorCode != 0 {
+            throw AFPError(code: response.errorCode, payload: response.payload)
+        }
         return response.payload
     }
 
@@ -272,22 +285,24 @@ public actor DSISession: AFPTransport {
 
     // MARK: - Request Serialization
 
-    /// Wait until no other request is in flight
+    /// Wait until no other request is in flight (baton-passing prevents concurrent wakeups)
     private func acquireRequestSlot() async {
         if requestInFlight {
             await withCheckedContinuation { continuation in
                 waitingRequests.append(continuation)
             }
+        } else {
+            requestInFlight = true
         }
-        requestInFlight = true
     }
 
-    /// Signal that the current request is complete
+    /// Signal that the current request is complete (passes baton directly to next waiter)
     private func releaseRequestSlot() {
-        requestInFlight = false
         if !waitingRequests.isEmpty {
             let next = waitingRequests.removeFirst()
             next.resume()
+        } else {
+            requestInFlight = false
         }
     }
 
@@ -310,6 +325,12 @@ public actor DSISession: AFPTransport {
         }
     }
 
+    private func isCredentialBearingCommand(_ command: DSICommand, payload: Data) -> Bool {
+        guard command == .command, let afpCode = payload.first else { return false }
+        // FPLogin (18), FPLoginCont (19), FPOpenVol (24 - may contain volume password), FPChangePassword (36)
+        return afpCode == 18 || afpCode == 19 || afpCode == 24 || afpCode == 36
+    }
+
     private func sendCommandInternal(
         _ command: DSICommand,
         payload: Data,
@@ -318,6 +339,7 @@ public actor DSISession: AFPTransport {
         guard isConnected, let channel = channel else {
             throw DSIError.notConnected
         }
+        try Task.checkCancellation()
 
         let reqID = nextRequestID()
 
@@ -332,22 +354,39 @@ public actor DSISession: AFPTransport {
         packet.append(payload)
 
         logger.trace("Sending DSI \(command) request \(reqID), \(payload.count) bytes")
-        debugHexDump("DSI SEND \(command)", packet)
+        if isCredentialBearingCommand(command, payload: payload) {
+            logger.trace("DSI SEND \(command): <redacted credential payload, \(payload.count) bytes>")
+        } else {
+            debugHexDump("DSI SEND \(command)", packet)
+        }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            // Register pending request before sending
-            pendingRequests[reqID] = continuation
+        let timeoutNs = UInt64(requestTimeoutSeconds * 1_000_000_000)
 
-            var buffer = channel.allocator.buffer(capacity: packet.count)
-            buffer.writeBytes(packet)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                // Register pending request before sending
+                pendingRequests[reqID] = continuation
 
-            channel.writeAndFlush(buffer).whenFailure { [weak self] error in
-                Task {
-                    await self?.removePendingRequest(reqID)
+                // Start per-request timeout task
+                requestTimeoutTasks[reqID] = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: timeoutNs)
+                    await self?.failPendingRequest(reqID, error: DSIError.timeout)
                 }
-                continuation.resume(throwing: error)
+
+                var buffer = channel.allocator.buffer(capacity: packet.count)
+                buffer.writeBytes(packet)
+
+                // Always route write failures back through the actor so continuation is resumed AT MOST ONCE
+                channel.writeAndFlush(buffer).whenFailure { [weak self] error in
+                    Task {
+                        await self?.failPendingRequest(reqID, error: error)
+                    }
+                }
             }
-            // Response will come through handleIncomingPacket
+        } onCancel: { [weak self] in
+            Task {
+                await self?.failPendingRequest(reqID, error: CancellationError())
+            }
         }
     }
 
@@ -357,18 +396,35 @@ public actor DSISession: AFPTransport {
         return requestID
     }
 
-    private func removePendingRequest(_ id: UInt16) {
-        pendingRequests.removeValue(forKey: id)
+    private func failPendingRequest(_ id: UInt16, error: Error) {
+        requestTimeoutTasks.removeValue(forKey: id)?.cancel()
+        if let continuation = pendingRequests.removeValue(forKey: id) {
+            continuation.resume(throwing: error)
+        }
+    }
+
+    private func failAllPendingRequests(with error: Error) {
+        for (_, task) in requestTimeoutTasks {
+            task.cancel()
+        }
+        requestTimeoutTasks.removeAll()
+
+        for (reqID, continuation) in pendingRequests {
+            logger.debug("DSI: Failing pending request \(reqID) with error: \(error)")
+            continuation.resume(throwing: error)
+        }
+        pendingRequests.removeAll()
     }
 
     // MARK: - Incoming Packet Handling
 
     private func handleIncomingPacket(header: DSIHeader, payload: Data) async {
-        logger.trace("Received DSI \(header.command) response \(header.requestID)")
+        logger.trace("Received DSI \(header.command) (\(header.isReply ? "reply" : "request")) id=\(header.requestID)")
 
         switch header.command {
         case .tickle:
-            // Server sent tickle - respond immediately (fire-and-forget, no response expected)
+            // Only respond to server tickle REQUESTS (flags == 0x00), never replies
+            guard header.isRequest else { return }
             do {
                 try await sendTickle()
                 logger.debug("Responded to server tickle")
@@ -386,7 +442,12 @@ public actor DSISession: AFPTransport {
             await handleConnectionError(DSIError.sessionClosed)
 
         default:
-            // Response to our request
+            // Only match pending requests for DSI replies (flags == 0x01)
+            guard header.isReply else {
+                logger.warning("Ignoring unexpected DSI request command \(header.command) id=\(header.requestID)")
+                return
+            }
+            requestTimeoutTasks.removeValue(forKey: header.requestID)?.cancel()
             if let continuation = pendingRequests.removeValue(forKey: header.requestID) {
                 let response = DSIResponse(
                     requestID: header.requestID,
@@ -415,36 +476,37 @@ public actor DSISession: AFPTransport {
     }
 
     private func handleConnectionError(_ error: Error) async {
-        logger.critical("DSI handleConnectionError: \(error) (pending requests: \(pendingRequests.count))")
+        logger.error("DSI handleConnectionError: \(error) (pending requests: \(pendingRequests.count))")
         isConnected = false
 
-        // Cancel pending requests
-        for (reqID, continuation) in pendingRequests {
-            logger.critical("DSI: Cancelling pending request \(reqID) with error: \(error)")
-            continuation.resume(throwing: error)
-        }
-        pendingRequests.removeAll()
+        tickleTask?.cancel()
+        tickleTask = nil
+
+        failAllPendingRequests(with: error)
 
         try? await channel?.close()
-        logger.critical("DSI handleConnectionError: Channel closed")
+        channel = nil
     }
 
     // MARK: - Tickle Timer
 
     private func startTickleTimer() {
-        tickleTask = Task {
+        tickleTask?.cancel()
+        tickleTask = Task { [weak self] in
             // Send tickle every 15 seconds to keep connection alive
             // Mac OS 9 AFP servers have ~30 second idle timeout, so 15s gives us margin
-            while !Task.isCancelled && isConnected {
+            while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)  // 15 seconds
 
                 if Task.isCancelled { break }
+                guard let self else { break }
+                guard await self.isConnected else { break }
 
                 do {
-                    try await sendTickle()
-                    logger.debug("Sent tickle (fire-and-forget)")
+                    try await self.sendTickle()
+                    self.logger.debug("Sent tickle (fire-and-forget)")
                 } catch {
-                    logger.warning("Tickle failed: \(error)")
+                    self.logger.warning("Tickle failed: \(error)")
                 }
             }
         }
@@ -460,9 +522,14 @@ private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendabl
 
     private var framer = DSIFramer()
     private let onPacket: @Sendable (DSIHeader, Data) -> Void
+    private let onError: @Sendable (Error) -> Void
 
-    init(onPacket: @escaping @Sendable (DSIHeader, Data) -> Void) {
+    init(
+        onPacket: @escaping @Sendable (DSIHeader, Data) -> Void,
+        onError: @escaping @Sendable (Error) -> Void
+    ) {
         self.onPacket = onPacket
+        self.onError = onError
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -490,17 +557,19 @@ private final class DSIReceiveHandler: ChannelInboundHandler, @unchecked Sendabl
                 onPacket(packet.header, packet.payload)
             }
         } catch {
-            // Invalid header - framer already cleared buffer
-            // Connection will likely fail on next operation
+            // Invalid or oversized header - close channel and notify session immediately
+            onError(DSIError.invalidHeader)
+            context.close(promise: nil)
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        // Connection closed
+        onError(DSIError.connectionClosed)
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        onError(error)
         context.close(promise: nil)
     }
 }

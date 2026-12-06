@@ -39,6 +39,12 @@ public struct HStack: UIComponent {
     }
 
     public func render() {
+        ImGui.BeginGroup()
+        LayoutStack.pushHStack(spacing: spacing)
+        defer {
+            LayoutStack.pop()
+            ImGui.EndGroup()
+        }
         content()
     }
 

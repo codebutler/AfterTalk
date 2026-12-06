@@ -51,17 +51,50 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
         conn.resume()
         defer { conn.invalidate() }
 
-        guard let proxy = conn.remoteObjectProxy as? AfterTalkMonitorProtocol else {
-            throw AppleTalkDiscoveryError.notAvailable("AfterTalkHelper XPC service unavailable")
-        }
-
+        let lock = NSLock()
         return try await withCheckedThrowingContinuation { continuation in
+            final class OnceFlag: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                func claim() -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    if done { return false }
+                    done = true
+                    return true
+                }
+            }
+            let once = OnceFlag()
+            _ = lock
+
+            let proxyObj = conn.remoteObjectProxyWithErrorHandler { xpcError in
+                if once.claim() {
+                    continuation.resume(throwing: AppleTalkDiscoveryError.notAvailable(xpcError.localizedDescription))
+                }
+            }
+
+            guard let proxy = proxyObj as? AfterTalkMonitorProtocol else {
+                if once.claim() {
+                    continuation.resume(throwing: AppleTalkDiscoveryError.notAvailable("AfterTalkHelper XPC service unavailable"))
+                }
+                return
+            }
+
             proxy.discoverServers(transport: xpcTransport, timeout: timeout) { servers, error in
+                guard once.claim() else { return }
                 if let error = error {
                     continuation.resume(throwing: AppleTalkDiscoveryError.notAvailable(error))
                 } else {
-                    let result = servers.map { info in
-                        AppleTalkServer(
+                    let result = servers.compactMap { info -> AppleTalkServer? in
+                        if let nameFilter = objectName, nameFilter != "=",
+                           info.name.caseInsensitiveCompare(nameFilter) != .orderedSame {
+                            return nil
+                        }
+                        if let zoneFilter = zone, zoneFilter != "*",
+                           info.nbpZone.caseInsensitiveCompare(zoneFilter) != .orderedSame {
+                            return nil
+                        }
+                        return AppleTalkServer(
                             object: info.name,
                             type: info.type,
                             zone: info.nbpZone,
@@ -86,17 +119,16 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
         transport: NetworkTransport,
         serverAddress: AppleTalkAddress?,
         localNode: UInt8?
-    ) -> AFPTransport {
+    ) throws -> AFPTransport {
         let xpcTransport = XPCNetworkTransport(transport)
 
         switch transport {
         case .tcp:
-            // TCP via XPC - no server address needed
             return XPCTransport(xpcTransport: xpcTransport, serverNet: 0, serverNode: 0, serverSocket: 0)
 
         case .etherTalk, .udp:
             guard let serverAddress = serverAddress else {
-                fatalError("AppleTalk transport requires serverAddress")
+                throw ServiceFactoryError.transportCreationFailed("AppleTalk transport requires serverAddress")
             }
             return XPCTransport(
                 xpcTransport: xpcTransport,

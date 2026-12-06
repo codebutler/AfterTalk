@@ -76,6 +76,7 @@ static void push_verb(const QDGrafPort* port, int verb,
 static void draw_span(QDGrafPort* port, int y, int x_left, int x_right,
                       int mode, const QDPattern* pattern, QDColor fg, QDColor bk)
 {
+    if (!port || !port->draw_list || !pattern) return;
     if (x_left >= x_right) return;
 
     ImDrawList* dl = port->draw_list;
@@ -274,9 +275,20 @@ static void bump_oval(QDOvalState* state, int vert, int32_t* out_left, int32_t* 
     int32_t right_edge = state->right_edge;
     int32_t one_half   = state->one_half;
 
+    // Guard against degenerate ovals (odd_bump <= 0) where square never advances,
+    // which would otherwise spin forever in the expand/contract loops.
+    if (odd_bump <= 0) {
+        state->rsq_y_sq = rsq_y_sq - 4 * (oval_y + 1);
+        *out_left  = left_edge >> 16;
+        *out_right = right_edge >> 16;
+        return;
+    }
+
     // Expand: while upper 32 bits of SQUARE < RSQYSQ
     // CMP.L D1,D2 compares high 32 bits of 64-bit SQUARE
-    while ((int32_t)(square >> 32) < rsq_y_sq) {
+    int guard = 0;
+    const int kMaxOvalSteps = 65536;
+    while ((int32_t)(square >> 32) < rsq_y_sq && guard++ < kMaxOvalSteps) {
         right_edge += one_half;
         left_edge  -= one_half;
         square     += odd_num;
@@ -284,7 +296,8 @@ static void bump_oval(QDOvalState* state, int vert, int32_t* out_left, int32_t* 
     }
 
     // Contract: while upper 32 bits of SQUARE > RSQYSQ
-    while ((int32_t)(square >> 32) > rsq_y_sq) {
+    guard = 0;
+    while ((int32_t)(square >> 32) > rsq_y_sq && guard++ < kMaxOvalSteps) {
         odd_num -= odd_bump;
         square  -= odd_num;
         right_edge -= one_half;
@@ -314,15 +327,33 @@ static void draw_arc(QDGrafPort* port, QDRect rect, bool hollow,
                      int16_t oval_width, int16_t oval_height,
                      int mode, const QDPattern* pattern, QDColor fg, QDColor bk)
 {
+    if (!port || !port->draw_list) return;
     if (rect.left >= rect.right || rect.top >= rect.bottom) return;
     if (port->pn_vis < 0) return;
+
+    int dst_width  = rect.right - rect.left;
+    int dst_height = rect.bottom - rect.top;
+    if (oval_width < 0) oval_width = 0;
+    if (oval_height < 0) oval_height = 0;
+    if (oval_width > dst_width) oval_width = (int16_t)dst_width;
+    if (oval_height > dst_height) oval_height = (int16_t)dst_height;
+
+    // Degenerate zero-radius roundrect: fall back to standard rect rendering
+    if (oval_width == 0 || oval_height == 0) {
+        if (hollow) {
+            fr_rect(port, rect);
+        } else {
+            draw_rect_inner(port, rect, mode, pattern, fg, bk);
+        }
+        return;
+    }
 
     // Init outer oval
     QDOvalState outer = init_oval(rect, oval_width, oval_height);
 
     // Compute skip zone (straight-edge region of roundrect)
     int skip_top = outer.oval_top + (oval_height >> 1);  // ASR #1
-    int skip_bot = skip_top + (rect.bottom - rect.top) - oval_height;
+    int skip_bot = skip_top + dst_height - oval_height;
 
     // Init inner oval if hollow (for frame)
     QDOvalState inner;

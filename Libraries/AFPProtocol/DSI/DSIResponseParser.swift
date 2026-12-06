@@ -14,10 +14,12 @@ public enum DSIResponseParser {
 
     /// Result from parsing an OpenSession response
     public struct OpenSessionResult: Sendable, Equatable {
+        public let serverQuantum: UInt32
         public let attentionQuantum: UInt32
         public let sessionID: UInt32
 
-        public init(attentionQuantum: UInt32, sessionID: UInt32) {
+        public init(serverQuantum: UInt32 = 65536, attentionQuantum: UInt32, sessionID: UInt32) {
+            self.serverQuantum = serverQuantum
             self.attentionQuantum = attentionQuantum
             self.sessionID = sessionID
         }
@@ -27,49 +29,58 @@ public enum DSIResponseParser {
     /// - Parameter payload: Response payload data
     /// - Returns: Parsed session parameters
     public static func parseOpenSessionResponse(_ payload: Data) -> OpenSessionResult {
+        var serverQuantum: UInt32 = 65536  // Default per DSI spec
         var attentionQuantum: UInt32 = 1024  // Default
         var sessionID: UInt32 = 0
 
-        do {
-            try payload.withParserSpan { input in
-                while !input.isEmpty {
-                    guard let optionType = try? UInt8(parsing: &input),
-                          let optionLength = try? UInt8(parsing: &input) else {
-                        break
-                    }
+        payload.withParserSpan { input in
+            while !input.isEmpty {
+                guard let optionType = try? UInt8(parsing: &input),
+                      let optionLength = try? UInt8(parsing: &input) else {
+                    break
+                }
 
-                    switch optionType {
-                    case 0x01:  // Attention Quantum
-                        if optionLength == 4 {
-                            attentionQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 1024
-                        } else {
-                            // Skip unknown length
-                            _ = try? Data(parsing: &input, byteCount: Int(optionLength))
-                        }
-                    case 0x02:  // Server Session ID (AFP 3.1+)
-                        if optionLength == 4 {
-                            sessionID = (try? UInt32(parsingBigEndian: &input)) ?? 0
-                        } else {
-                            _ = try? Data(parsing: &input, byteCount: Int(optionLength))
-                        }
-                    default:
-                        // Skip unknown options
-                        if input.count >= Int(optionLength) {
-                            _ = try? Data(parsing: &input, byteCount: Int(optionLength))
-                        }
+                // Truncated TLV option: break immediately instead of looping forever
+                guard input.count >= Int(optionLength) else {
+                    break
+                }
+
+                switch optionType {
+                case 0x00:  // Server Request Quantum (per DSI spec)
+                    if optionLength == 4 {
+                        serverQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 65536
+                    } else {
+                        _ = try? Data(parsing: &input, byteCount: Int(optionLength))
                     }
+                case 0x01:  // Attention Quantum
+                    if optionLength == 4 {
+                        attentionQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 1024
+                    } else {
+                        _ = try? Data(parsing: &input, byteCount: Int(optionLength))
+                    }
+                case 0x02:  // Server Session ID (AFP 3.1+)
+                    if optionLength == 4 {
+                        sessionID = (try? UInt32(parsingBigEndian: &input)) ?? 0
+                    } else {
+                        _ = try? Data(parsing: &input, byteCount: Int(optionLength))
+                    }
+                default:
+                    // Skip unknown options
+                    _ = try? Data(parsing: &input, byteCount: Int(optionLength))
                 }
             }
-        } catch {
-            // Return defaults on parse error
         }
 
-        return OpenSessionResult(attentionQuantum: attentionQuantum, sessionID: sessionID)
+        return OpenSessionResult(
+            serverQuantum: serverQuantum,
+            attentionQuantum: attentionQuantum,
+            sessionID: sessionID
+        )
     }
 
     // MARK: - Attention Flags
 
-    /// Attention flags from DSIAttention packets
+    /// Attention flags from DSIAttention packets (AFP spec: upper 4 bits are flags, lower 12 bits are countdown/status)
     public struct AttentionFlags: OptionSet, Sendable {
         public let rawValue: UInt16
 
@@ -77,20 +88,25 @@ public enum DSIResponseParser {
             self.rawValue = rawValue
         }
 
-        /// Server is shutting down
+        /// Bit 15: Server is shutting down
         public static let serverShutdown = AttentionFlags(rawValue: 0x8000)
-        /// Server is going down for maintenance
+        /// Bit 14: Server crash / unexpected shutdown
         public static let serverCrash = AttentionFlags(rawValue: 0x4000)
-        /// Server has a message for the user
+        /// Bit 13: Server has a message for the user (fetch via FPGetSrvrMsg)
         public static let serverMessage = AttentionFlags(rawValue: 0x2000)
-        /// Server requests disconnect
+        /// Bit 12: Do not reconnect (per AFP spec; also aliased as `serverDisconnect`)
+        public static let dontReconnect = AttentionFlags(rawValue: 0x1000)
+        /// Alias for bit 12 (disconnect / do not reconnect)
         public static let serverDisconnect = AttentionFlags(rawValue: 0x1000)
-        /// DontReconnect flag
-        public static let dontReconnect = AttentionFlags(rawValue: 0x0001)
 
-        /// Minutes until shutdown (if applicable) - stored in lower byte
-        public var shutdownMinutes: UInt8 {
-            return UInt8(rawValue & 0x00FF)
+        /// Lower 12 bits: minutes until shutdown (0x0FFF indicates shutdown cancelled)
+        public var shutdownMinutes: UInt16 {
+            return rawValue & 0x0FFF
+        }
+
+        /// Whether the attention packet cancels a previously announced shutdown
+        public var isShutdownCancelled: Bool {
+            return (rawValue & 0x0FFF) == 0x0FFF
         }
 
         /// Check if this represents a shutdown notification
@@ -116,7 +132,11 @@ public enum DSIResponseParser {
         var descriptions: [String] = []
 
         if flags.contains(.serverShutdown) {
-            descriptions.append("Server shutting down")
+            if flags.isShutdownCancelled {
+                descriptions.append("Server shutdown cancelled")
+            } else {
+                descriptions.append("Server shutting down (\(flags.shutdownMinutes) min)")
+            }
         }
         if flags.contains(.serverCrash) {
             descriptions.append("Server going down for maintenance")
@@ -124,11 +144,8 @@ public enum DSIResponseParser {
         if flags.contains(.serverMessage) {
             descriptions.append("Server message available")
         }
-        if flags.contains(.serverDisconnect) {
-            descriptions.append("Disconnect requested")
-        }
         if flags.contains(.dontReconnect) {
-            descriptions.append("Don't reconnect")
+            descriptions.append("Disconnect requested (do not reconnect)")
         }
 
         return descriptions

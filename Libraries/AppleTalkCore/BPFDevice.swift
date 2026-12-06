@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Darwin
+import NIOConcurrencyHelpers
 
 /// Berkeley Packet Filter device for raw Ethernet I/O on macOS.
 /// Conforms to RawEthernetIO for use with NIO.
@@ -14,28 +15,37 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         case notOpen
     }
 
+    private let lock = NIOLock()
     private var fd: Int32 = -1
+    private var pendingFrames: [Data] = []
     private(set) var bufferLength: Int = 0
     private(set) var interfaceName: String
 
     // MARK: - RawEthernetIO
 
-    public var fileDescriptor: Int32 { fd }
+    public var fileDescriptor: Int32 {
+        lock.withLock { fd }
+    }
 
     public init(interfaceName: String, promiscuous: Bool = true, enableSNAPFilter: Bool = true) throws {
         self.interfaceName = interfaceName
         self.fd = try BPFDevice.openBPFDevice()
-        try configureInterface(interfaceName)
-        try configureImmediateMode()
-        try configureHeaderComplete()
-        try configureNonBlocking()
-        if enableSNAPFilter {
-            try configureSNAPFilter()
+        do {
+            try configureInterface(interfaceName)
+            try configureImmediateMode()
+            try configureHeaderComplete()
+            try configureNonBlocking()
+            if enableSNAPFilter {
+                try configureSNAPFilter()
+            }
+            if promiscuous {
+                try configurePromiscuousMode()
+            }
+            self.bufferLength = try readBufferLength()
+        } catch {
+            close()
+            throw error
         }
-        if promiscuous {
-            try configurePromiscuousMode()
-        }
-        self.bufferLength = try readBufferLength()
     }
 
     deinit {
@@ -43,58 +53,89 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     public func close() {
-        if fd >= 0 {
-            _ = Darwin.close(fd)
+        let fdToClose: Int32 = lock.withLock {
+            let current = fd
             fd = -1
+            pendingFrames.removeAll()
+            return current
+        }
+        if fdToClose >= 0 {
+            _ = Darwin.close(fdToClose)
         }
     }
 
     /// Read a single frame (non-blocking). Returns nil if no data available.
+    /// Buffers any extra frames returned in the same BPF read so none are silently dropped.
     public func readFrame() throws -> Data? {
+        if let buffered = lock.withLock({ () -> Data? in
+            pendingFrames.isEmpty ? nil : pendingFrames.removeFirst()
+        }) {
+            return buffered
+        }
         let frames = try readFrames()
-        return frames.first
+        guard let first = frames.first else {
+            return nil
+        }
+        if frames.count > 1 {
+            lock.withLock {
+                pendingFrames.append(contentsOf: frames.dropFirst())
+            }
+        }
+        return first
     }
 
     /// Read all available frames (non-blocking). Returns empty array if no data.
     public func readFrames() throws -> [Data] {
-        guard fd >= 0 else { throw BPFError.notOpen }
+        let (currentFD, buffered) = lock.withLock { () -> (Int32, [Data]) in
+            let drained = pendingFrames
+            pendingFrames.removeAll()
+            return (fd, drained)
+        }
+        guard currentFD >= 0 else { throw BPFError.notOpen }
 
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.read(fd, baseAddress, bufferCount)
+            return Darwin.read(currentFD, baseAddress, bufferCount)
         }
 
         if bytesRead < 0 {
-            if errno == EAGAIN || errno == EWOULDBLOCK {
-                return []  // No data available (non-blocking)
+            let err = errno
+            if err == EAGAIN || err == EWOULDBLOCK {
+                return buffered  // No additional data available (non-blocking)
             }
-            throw BPFError.readFailed(errno)
+            if !buffered.isEmpty {
+                return buffered
+            }
+            throw BPFError.readFailed(err)
         }
         if bytesRead == 0 {
-            return []
+            return buffered
         }
 
-        return parseFrames(from: buffer, bytesRead: bytesRead)
+        let parsed = parseFrames(from: buffer, bytesRead: bytesRead)
+        return buffered.isEmpty ? parsed : buffered + parsed
     }
 
     /// Read packets with timestamps (for backward compatibility)
     public func readPackets() throws -> [BPFPacket] {
-        guard fd >= 0 else { throw BPFError.notOpen }
+        let currentFD = lock.withLock { fd }
+        guard currentFD >= 0 else { throw BPFError.notOpen }
 
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
         let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.read(fd, baseAddress, bufferCount)
+            return Darwin.read(currentFD, baseAddress, bufferCount)
         }
 
         if bytesRead < 0 {
-            if errno == EAGAIN || errno == EWOULDBLOCK {
+            let err = errno
+            if err == EAGAIN || err == EWOULDBLOCK {
                 return []
             }
-            throw BPFError.readFailed(errno)
+            throw BPFError.readFailed(err)
         }
         if bytesRead == 0 {
             return []
@@ -104,10 +145,12 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     public func writeFrame(_ frame: Data) throws {
-        guard fd >= 0 else { throw BPFError.notOpen }
+        guard !frame.isEmpty else { return }
+        let currentFD = lock.withLock { fd }
+        guard currentFD >= 0 else { throw BPFError.notOpen }
         let written = frame.withUnsafeBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.write(fd, baseAddress, frame.count)
+            return Darwin.write(currentFD, baseAddress, frame.count)
         }
         if written < 0 {
             throw BPFError.writeFailed(errno)
@@ -164,17 +207,48 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
     }
 
     private func configureSNAPFilter() throws {
+        // Accept:
+        // 1. Ethernet II AppleTalk (0x809B) or AARP (0x80F3)
+        // 2. IEEE 802.3 (length <= 1500) + LLC/SNAP (AA:AA:03) with AppleTalk OUI/PID (08:00:07 + 809B)
+        //    or AARP OUI/PID (00:00:00 + 80F3)
         var instructions = [
+            // 0: load EtherType/Length at [12..13]
             bpf_insn(code: UInt16(BPF_LD + BPF_H + BPF_ABS), jt: 0, jf: 0, k: 12),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 7, jf: 0, k: 0x809B),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 6, jf: 0, k: 0x80F3),
+            // 1: Ethernet II AppleTalk -> accept (17): delta = 17 - 2 = 15
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 15, jf: 0, k: 0x809B),
+            // 2: Ethernet II AARP -> accept (17): delta = 17 - 3 = 14
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 14, jf: 0, k: 0x80F3),
+            // 3: must be 802.3 length <= 1500; if > 1500 -> drop (18): delta = 18 - 4 = 14
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JGT + BPF_K), jt: 14, jf: 0, k: 1500),
+            // 4: load DSAP [14]
             bpf_insn(code: UInt16(BPF_LD + BPF_B + BPF_ABS), jt: 0, jf: 0, k: 14),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 5, k: 0xAA),
+            // 5: != 0xAA -> drop (18): delta = 18 - 6 = 12
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 12, k: 0xAA),
+            // 6: load SSAP [15]
             bpf_insn(code: UInt16(BPF_LD + BPF_B + BPF_ABS), jt: 0, jf: 0, k: 15),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 3, k: 0xAA),
+            // 7: != 0xAA -> drop (18): delta = 18 - 8 = 10
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 10, k: 0xAA),
+            // 8: load Control [16]
             bpf_insn(code: UInt16(BPF_LD + BPF_B + BPF_ABS), jt: 0, jf: 0, k: 16),
-            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 1, k: 0x03),
+            // 9: != 0x03 -> drop (18): delta = 18 - 10 = 8
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 8, k: 0x03),
+            // 10: load PID [20..21]
+            bpf_insn(code: UInt16(BPF_LD + BPF_H + BPF_ABS), jt: 0, jf: 0, k: 20),
+            // 11: PID == 0x809B -> 13 (delta=1), else -> 12 (delta=0)
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 1, jf: 0, k: 0x809B),
+            // 12: PID == 0x80F3 -> 15 (delta=2), else -> drop (18, delta=5)
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 2, jf: 5, k: 0x80F3),
+            // 13: load [16..19] (Control + OUI) for AppleTalk
+            bpf_insn(code: UInt16(BPF_LD + BPF_W + BPF_ABS), jt: 0, jf: 0, k: 16),
+            // 14: == 0x03080007 -> accept (17, delta=2), else -> drop (18, delta=3)
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 2, jf: 3, k: 0x03080007),
+            // 15: load [16..19] (Control + OUI) for AARP
+            bpf_insn(code: UInt16(BPF_LD + BPF_W + BPF_ABS), jt: 0, jf: 0, k: 16),
+            // 16: == 0x03000000 -> accept (17, delta=0), else -> drop (18, delta=1)
+            bpf_insn(code: UInt16(BPF_JMP + BPF_JEQ + BPF_K), jt: 0, jf: 1, k: 0x03000000),
+            // 17: accept
             bpf_insn(code: UInt16(BPF_RET + BPF_K), jt: 0, jf: 0, k: UInt32.max),
+            // 18: drop
             bpf_insn(code: UInt16(BPF_RET + BPF_K), jt: 0, jf: 0, k: 0)
         ]
         let instructionCount = instructions.count
@@ -200,62 +274,71 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
     private func parseFrames(from buffer: [UInt8], bytesRead: Int) -> [Data] {
         var frames: [Data] = []
+        let bpfHeaderSize = MemoryLayout<bpf_hdr>.size
+        let safeLimit = min(bytesRead, buffer.count)
         var offset = 0
-        while offset < bytesRead {
-            let header = buffer.withUnsafeBytes { rawBuffer -> bpf_hdr? in
-                guard let baseAddress = rawBuffer.baseAddress else { return nil }
-                let headerPtr = baseAddress.advanced(by: offset).assumingMemoryBound(to: bpf_hdr.self)
-                return headerPtr.pointee
+        while offset + bpfHeaderSize <= safeLimit {
+            let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
+                rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
-            guard let bpfHeader = header else { break }
             let headerLength = Int(bpfHeader.bh_hdrlen)
             let capturedLength = Int(bpfHeader.bh_caplen)
-            let packetStart = offset + headerLength
-            let packetEnd = packetStart + capturedLength
-            if packetEnd > bytesRead {
-                break
-            }
+            guard headerLength >= bpfHeaderSize, capturedLength >= 0 else { break }
+            let (packetStart, startOverflow) = offset.addingReportingOverflow(headerLength)
+            guard !startOverflow else { break }
+            let (packetEnd, endOverflow) = packetStart.addingReportingOverflow(capturedLength)
+            guard !endOverflow, packetEnd <= safeLimit else { break }
             frames.append(Data(buffer[packetStart..<packetEnd]))
-            offset += bpfWordAlign(headerLength + capturedLength)
+            let step = bpfWordAlign(headerLength + capturedLength)
+            guard step > 0 else { break }
+            offset += step
         }
         return frames
     }
 
     private func parsePackets(from buffer: [UInt8], bytesRead: Int) -> [BPFPacket] {
         var packets: [BPFPacket] = []
+        let bpfHeaderSize = MemoryLayout<bpf_hdr>.size
+        let safeLimit = min(bytesRead, buffer.count)
         var offset = 0
-        while offset < bytesRead {
-            let header = buffer.withUnsafeBytes { rawBuffer -> bpf_hdr? in
-                guard let baseAddress = rawBuffer.baseAddress else { return nil }
-                let headerPtr = baseAddress.advanced(by: offset).assumingMemoryBound(to: bpf_hdr.self)
-                return headerPtr.pointee
+        while offset + bpfHeaderSize <= safeLimit {
+            let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
+                rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
-            guard let bpfHeader = header else { break }
             let headerLength = Int(bpfHeader.bh_hdrlen)
             let capturedLength = Int(bpfHeader.bh_caplen)
-            let packetStart = offset + headerLength
-            let packetEnd = packetStart + capturedLength
-            if packetEnd > bytesRead {
-                break
-            }
+            guard headerLength >= bpfHeaderSize, capturedLength >= 0 else { break }
+            let (packetStart, startOverflow) = offset.addingReportingOverflow(headerLength)
+            guard !startOverflow else { break }
+            let (packetEnd, endOverflow) = packetStart.addingReportingOverflow(capturedLength)
+            guard !endOverflow, packetEnd <= safeLimit else { break }
             let packetData = Data(buffer[packetStart..<packetEnd])
             let seconds = Double(bpfHeader.bh_tstamp.tv_sec)
             let usec = Double(bpfHeader.bh_tstamp.tv_usec)
             packets.append(BPFPacket(data: packetData, timestamp: seconds + usec / 1_000_000))
-            offset += bpfWordAlign(headerLength + capturedLength)
+            let step = bpfWordAlign(headerLength + capturedLength)
+            guard step > 0 else { break }
+            offset += step
         }
         return packets
     }
 
     private static func openBPFDevice() throws -> Int32 {
-        for index in 0..<255 {
+        for index in 0...255 {
             let path = "/dev/bpf\(index)"
             let fd = Darwin.open(path, O_RDWR)
             if fd >= 0 {
                 return fd
             }
-            if errno == EBUSY {
+            let err = errno
+            if err == EBUSY {
                 continue
+            }
+            if err == EACCES || err == EPERM {
+                throw BPFError.openFailed(err)
+            }
+            if err == ENOENT {
+                break
             }
         }
         throw BPFError.noAvailableDevice
@@ -304,7 +387,6 @@ private func IO(_ group: UInt8, _ num: UInt8) -> UInt {
 }
 
 private let BIOCSETIF: UInt = IOW(0x42, 108, UInt(MemoryLayout<ifreq>.size))
-private let BIOCSRTIMEOUT: UInt = IOW(0x42, 109, UInt(MemoryLayout<timeval>.size))
 private let BIOCIMMEDIATE: UInt = IOW(0x42, 112, UInt(MemoryLayout<UInt32>.size))
 private let BIOCSHDRCMPLT: UInt = IOW(0x42, 117, UInt(MemoryLayout<UInt32>.size))
 private let BIOCPROMISC: UInt = IO(0x42, 105)

@@ -147,7 +147,7 @@ public enum NerdFontIcons {
             return fileAudio
         case "WAVE", "WAV ":  // WAV
             return fileAudio
-        case "MP3 ", "MPGA", "MPG3":  // MP3
+        case "MP3 ", "MPG3":  // MP3
             return fileAudio
         case "MIDI", "SMID":  // MIDI
             return fileAudio

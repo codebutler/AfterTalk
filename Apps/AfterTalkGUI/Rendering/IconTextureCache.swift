@@ -6,6 +6,7 @@
 
 import Foundation
 import CImGui
+import SwiftImGui
 import AFPProtocol
 import Utilities
 
@@ -17,13 +18,23 @@ struct CachedIcon {
     let rgba: [UInt8]  // Original pixel data (for creating transform variants)
 }
 
-/// Fetches and caches icon textures from AFP servers
+/// Fetches and caches icon textures from AFP servers with negative caching and VRAM caps.
 @MainActor
 final class IconTextureCache {
+    private static let maxCachedIcons = 256
+    private static let maxTransformTextures = 512
+
     private var cache: [String: CachedIcon] = [:]
+    private var cacheOrder: [String] = []
     private var transformCache: [String: ImTextureID] = [:]  // Keyed by "\(cacheKey)_\(transform.rawValue)"
+    private var transformOrder: [String] = []
     private var pending: Set<String> = []
+    private var failedKeys: Set<String> = []  // Negative cache to avoid re-fetching missing icons every frame
+    private var fetchTasks: [String: Task<Void, Never>] = [:]
     private var dtRefNum: UInt16?
+    private var dtOpenTask: Task<UInt16?, Never>?
+    private var isClosed: Bool = false
+
     private let client: AFPClient
     private let volumeID: UInt16
 
@@ -44,12 +55,30 @@ final class IconTextureCache {
         }
     }
 
+    /// Close Desktop Database handle and cancel any in-flight icon fetches.
+    func close() async {
+        isClosed = true
+        for (_, task) in fetchTasks {
+            task.cancel()
+        }
+        fetchTasks.removeAll()
+        pending.removeAll()
+        dtOpenTask?.cancel()
+        dtOpenTask = nil
+
+        if let ref = dtRefNum {
+            dtRefNum = nil
+            try? await client.closeDT(dtRefNum: ref)
+        }
+    }
+
     /// Get a cached icon texture, or nil if not yet loaded.
-    /// Triggers async fetch if not cached and not already pending.
+    /// Triggers async fetch if not cached and not already pending or known missing.
     func getIcon(for item: AFPFileInfo, transform: IconTransform = []) -> CachedIcon? {
+        guard !isClosed else { return nil }
         let key = cacheKey(for: item)
         guard let cached = cache[key] else {
-            guard !pending.contains(key) else { return nil }
+            guard !pending.contains(key), !failedKeys.contains(key) else { return nil }
 
             // Directories without custom icon flag → use system icon
             if item.isDirectory {
@@ -59,10 +88,13 @@ final class IconTextureCache {
                 guard item.finderInfo != nil else { return nil }
             }
 
+            let dirID = currentDirectoryID
             pending.insert(key)
-            Task { @MainActor in
-                await fetchAndCache(key: key, item: item)
-                pending.remove(key)
+            fetchTasks[key] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.fetchAndCache(key: key, item: item, directoryID: dirID)
+                self.pending.remove(key)
+                self.fetchTasks.removeValue(forKey: key)
             }
             return nil
         }
@@ -81,7 +113,7 @@ final class IconTextureCache {
             ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(cached.width), Int32(cached.height))
         }
         if texID != ImTextureID_Invalid {
-            transformCache[transformKey] = texID
+            insertTransformTexture(key: transformKey, texID: texID)
             return CachedIcon(textureID: texID, width: cached.width, height: cached.height, rgba: cached.rgba)
         }
         return cached
@@ -105,22 +137,50 @@ final class IconTextureCache {
         return "\(fi.fileType.stringValue)/\(fi.creator.stringValue)"
     }
 
-    private func fetchAndCache(key: String, item: AFPFileInfo) async {
-        // Open Desktop Database if needed (for non-custom file icon lookups)
-        if dtRefNum == nil {
-            dtRefNum = try? await client.openDT(volumeID: volumeID)
+    private func ensureDTRefNum() async -> UInt16? {
+        if let dtRefNum { return dtRefNum }
+        if let existingTask = dtOpenTask {
+            return await existingTask.value
         }
+        let task = Task<UInt16?, Never> { [client, volumeID] in
+            try? await client.openDT(volumeID: volumeID)
+        }
+        dtOpenTask = task
+        let result = await task.value
+        if !isClosed {
+            dtRefNum = result
+        } else if let ref = result {
+            try? await client.closeDT(dtRefNum: ref)
+            return nil
+        }
+        dtOpenTask = nil
+        return dtRefNum
+    }
+
+    private func fetchAndCache(key: String, item: AFPFileInfo, directoryID: UInt32) async {
+        guard !Task.isCancelled, !isClosed else { return }
+
+        // Open Desktop Database once (coalesced across concurrent fetches)
+        let dtRef = await ensureDTRefNum()
+        guard !Task.isCancelled, !isClosed else { return }
 
         // Use shared AFPIconFetcher for all icon retrieval
         let icon = await AFPIconFetcher.fetchIcon(
             client: client,
             volumeID: volumeID,
-            directoryID: currentDirectoryID,
+            directoryID: directoryID,
             item: item,
-            dtRefNum: dtRefNum
+            dtRefNum: dtRef
         )
 
-        guard let icon = icon else { return }
+        guard !Task.isCancelled, !isClosed else { return }
+
+        guard let icon = icon,
+              icon.width > 0, icon.height > 0,
+              icon.rgba.count == icon.width * icon.height * 4 else {
+            failedKeys.insert(key)
+            return
+        }
 
         // Convert RGBA to Metal texture
         let rgbaData = [UInt8](icon.rgba)
@@ -128,7 +188,58 @@ final class IconTextureCache {
             ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
         }
 
-        guard texID != ImTextureID_Invalid else { return }
-        cache[key] = CachedIcon(textureID: texID, width: icon.width, height: icon.height, rgba: rgbaData)
+        guard texID != ImTextureID_Invalid else {
+            failedKeys.insert(key)
+            return
+        }
+        insertIcon(key: key, icon: CachedIcon(textureID: texID, width: icon.width, height: icon.height, rgba: rgbaData))
+    }
+
+    private func insertIcon(key: String, icon: CachedIcon) {
+        if let old = cache.removeValue(forKey: key) {
+            cacheOrder.removeAll { $0 == key }
+            destroyTextureDeferred(old.textureID)
+        }
+        cache[key] = icon
+        cacheOrder.append(key)
+
+        while cacheOrder.count > Self.maxCachedIcons {
+            let evictKey = cacheOrder.removeFirst()
+            if let evicted = cache.removeValue(forKey: evictKey) {
+                destroyTextureDeferred(evicted.textureID)
+            }
+            let prefix = "\(evictKey)_"
+            let toRemove = transformOrder.filter { $0.hasPrefix(prefix) }
+            for tk in toRemove {
+                if let tex = transformCache.removeValue(forKey: tk) {
+                    destroyTextureDeferred(tex)
+                }
+            }
+            transformOrder.removeAll { $0.hasPrefix(prefix) }
+        }
+    }
+
+    private func insertTransformTexture(key: String, texID: ImTextureID) {
+        if let old = transformCache.removeValue(forKey: key) {
+            transformOrder.removeAll { $0 == key }
+            destroyTextureDeferred(old)
+        }
+        transformCache[key] = texID
+        transformOrder.append(key)
+
+        while transformOrder.count > Self.maxTransformTextures {
+            let evictKey = transformOrder.removeFirst()
+            if let evicted = transformCache.removeValue(forKey: evictKey) {
+                destroyTextureDeferred(evicted)
+            }
+        }
+    }
+
+    /// Defer Metal texture destruction to the start of the next frame so a texture
+    /// already referenced by this frame's ImDrawList is never freed before submission.
+    private func destroyTextureDeferred(_ texID: ImTextureID) {
+        DeferredActionQueue.shared.enqueue {
+            ImGui_ImplMetal_Bridge_DestroyTexture(texID)
+        }
     }
 }

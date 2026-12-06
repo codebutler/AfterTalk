@@ -4,13 +4,18 @@
 // Kitty terminal graphics protocol support for inline image display
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Kitty Terminal Graphics Protocol support
 /// https://sw.kovidgoyal.net/kitty/graphics-protocol/
 public enum KittyGraphics {
 
-    /// Cached result of graphics support query
-    nonisolated(unsafe) private static var _supportedCache: Bool?
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var _supportedCache: Bool?
 
     /// Check if the current terminal supports Kitty graphics protocol
     ///
@@ -18,27 +23,26 @@ public enum KittyGraphics {
     /// 1. Environment variables for known compatible terminals
     /// 2. Query the terminal using the graphics protocol (most reliable)
     public static func isSupported() -> Bool {
-        // Return cached result if available
+        cacheLock.lock()
         if let cached = _supportedCache {
+            cacheLock.unlock()
             return cached
         }
+        cacheLock.unlock()
 
-        // Must be connected to a TTY — piped/non-interactive sessions can't display graphics
-        guard isatty(STDOUT_FILENO) != 0 else {
-            _supportedCache = false
-            return false
+        let result: Bool
+        if isatty(STDOUT_FILENO) == 0 {
+            result = false
+        } else if isSupportedByEnvironment() {
+            result = true
+        } else {
+            result = queryTerminalSupport()
         }
 
-        // First, check environment variables for fast detection
-        if isSupportedByEnvironment() {
-            _supportedCache = true
-            return true
-        }
-
-        // Fall back to querying the terminal (works for any compatible terminal)
-        let supported = queryTerminalSupport()
-        _supportedCache = supported
-        return supported
+        cacheLock.lock()
+        _supportedCache = result
+        cacheLock.unlock()
+        return result
     }
 
     /// Check environment variables for known compatible terminals
@@ -88,15 +92,13 @@ public enum KittyGraphics {
         var oldTermios = termios()
         tcgetattr(STDIN_FILENO, &oldTermios)
 
-        // Set raw mode for reading response
+        // Set non-canonical no-echo mode for reading response
         var newTermios = oldTermios
         #if os(Linux)
         newTermios.c_lflag &= ~UInt32(ICANON | ECHO)
         #else
         newTermios.c_lflag &= ~UInt(ICANON | ECHO)
         #endif
-        newTermios.c_cc.4 = 0   // VMIN - minimum chars to read
-        newTermios.c_cc.5 = 1   // VTIME - timeout in 0.1s units
         tcsetattr(STDIN_FILENO, TCSANOW, &newTermios)
 
         defer {
@@ -106,21 +108,18 @@ public enum KittyGraphics {
         }
 
         // Send a graphics query: transmit a 1x1 pixel and query
-        // a=q means query (don't display), t=d means direct data, f=24 means RGB
-        // i=31 is a unique ID we can check in the response
-        // The payload "AAAA" is base64 for 3 zero bytes (one RGB pixel)
         let query = "\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\"
-
-        // Write query to stdout
         _ = query.withCString { ptr in
             write(STDOUT_FILENO, ptr, strlen(ptr))
         }
 
-        // Flush output
-        _ = fsync(STDOUT_FILENO)
+        // Use poll(2) with a 100ms timeout (cross-platform; avoids platform-specific VMIN/VTIME indices!)
+        var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        let pollResult = poll(&pfd, 1, 100)
+        guard pollResult > 0, (pfd.revents & Int16(POLLIN)) != 0 else {
+            return false
+        }
 
-        // Read response with timeout
-        // Response format: ESC _ G i=31; ... ESC \
         var response = [UInt8](repeating: 0, count: 64)
         let bytesRead = read(STDIN_FILENO, &response, response.count)
 

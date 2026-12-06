@@ -40,7 +40,12 @@ public struct DSIHeader: Sendable, Equatable {
 
     /// Parse from a ParserSpan (swift-binary-parsing)
     public init(parsing input: inout ParserSpan) throws {
-        self.flags = try UInt8(parsing: &input)
+        let parsedFlags = try UInt8(parsing: &input)
+        // Per AFP/DSI spec, flags byte MUST be 0x00 (request) or 0x01 (reply)
+        guard parsedFlags == 0x00 || parsedFlags == 0x01 else {
+            throw DSIError.invalidHeader
+        }
+        self.flags = parsedFlags
 
         let commandByte = try UInt8(parsing: &input)
         guard let cmd = DSICommand(rawValue: commandByte) else {

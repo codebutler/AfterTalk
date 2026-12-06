@@ -4,8 +4,10 @@
 // Colors and coordinates are EXACT values from 68k binary disassembly.
 
 #include "include/platinum_quickdraw.h"
+#include "include/platinum_cdef.h"
 #include "include/CImGui.h"
 #include <algorithm>
+#include <cmath>
 
 // ===========================================================================
 // Shared Helpers: PIL → ImGui coordinate translation
@@ -13,11 +15,15 @@
 // ===========================================================================
 
 static inline void draw_hline(ImDrawList* dl, int x1, int x2, int y, ImU32 col) {
-    dl->AddRectFilled(ImVec2((float)x1, (float)y),
-                      ImVec2((float)(x2 + 1), (float)(y + 1)), col);
+    if (!dl) return;
+    int xmin = x1 < x2 ? x1 : x2;
+    int xmax = x1 > x2 ? x1 : x2;
+    dl->AddRectFilled(ImVec2((float)xmin, (float)y),
+                      ImVec2((float)(xmax + 1), (float)(y + 1)), col);
 }
 
 static inline void draw_vline(ImDrawList* dl, int x, int y1, int y2, ImU32 col) {
+    if (!dl) return;
     int ymin = y1 < y2 ? y1 : y2;
     int ymax = y1 > y2 ? y1 : y2;
     dl->AddRectFilled(ImVec2((float)x, (float)ymin),
@@ -25,11 +31,13 @@ static inline void draw_vline(ImDrawList* dl, int x, int y1, int y2, ImU32 col) 
 }
 
 static inline void draw_point(ImDrawList* dl, int x, int y, ImU32 col) {
+    if (!dl) return;
     dl->AddRectFilled(ImVec2((float)x, (float)y),
                       ImVec2((float)(x + 1), (float)(y + 1)), col);
 }
 
 static inline void draw_filled_rect(ImDrawList* dl, int l, int t, int r, int b, ImU32 col) {
+    if (!dl || l > r || t > b) return;
     dl->AddRectFilled(ImVec2((float)l, (float)t),
                       ImVec2((float)(r + 1), (float)(b + 1)), col);
 }
@@ -692,6 +700,7 @@ extern "C"
 void platinum_draw_push_button(ImDrawList* dl, int left, int top, int right, int bottom,
                                 bool active, bool pressed, bool is_default)
 {
+    if (!dl || left >= right || top >= bottom) return;
     QDGrafPort port;
     qd_init_port(&port, dl);
 
@@ -1031,6 +1040,8 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
                                    int value, int max_value, int min_value,
                                    bool indeterminate, bool active, int frame)
 {
+    if (!dl || left >= right || top >= bottom) return;
+
     ImU32 col_frame_dark  = qd_color_to_imu32(C5_TRACK_FRAME_DARK);
     ImU32 col_frame_light = qd_color_to_imu32(C5_TRACK_FRAME_LIGHT);
     ImU32 col_frame_inner = qd_color_to_imu32(C5_TRACK_FRAME_INNER);
@@ -1109,44 +1120,64 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
         // 10-step gradient pipe: each diagonal position maps to a gradient
         // step, creating a smooth cylindrical shading effect.
         // Animation shifts the diagonal offset by 2px per frame.
-        int anim_offset = (frame % 4) * 2;  // 2px shift per frame
+        if (!active) {
+            // Inactive barber pole is a uniform flat #CC fill — draw as a single quad
+            draw_filled_rect(dl, inner_left, inner_top, inner_right - 1, inner_bottom - 1,
+                             qd_color_to_imu32(C5_BARBERPOLE_INACTIVE));
+            return;
+        }
+
+        // Guard against negative frame values producing negative modulo indices
+        int anim_offset = (((frame % 4) + 4) % 4) * 2;  // 2px shift per frame
 
         // Check if using a colored scheme for tinted barber pole
         bool is_colored_bp = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
                               platinum_scheme_c0[1] != platinum_scheme_c0[2]);
 
-        // Precompute colored gradient if needed
-        ImU32 colored_gradient[10];
-        if (is_colored_bp && active) {
+        // Precompute 10-step gradient palette
+        ImU32 palette[10];
+        if (is_colored_bp) {
             float scales[10] = {0.4f, 0.6f, 0.8f, 0.9f, 1.0f, 0.9f, 0.8f, 0.6f, 0.5f, 0.4f};
             for (int i = 0; i < 10; i++) {
                 uint8_t r = (uint8_t)(platinum_scheme_c0[0] * scales[i]);
                 uint8_t g = (uint8_t)(platinum_scheme_c0[1] * scales[i]);
                 uint8_t b = (uint8_t)(platinum_scheme_c0[2] * scales[i]);
-                colored_gradient[i] = IM_COL32(r, g, b, 255);
+                palette[i] = IM_COL32(r, g, b, 255);
+            }
+        } else {
+            for (int i = 0; i < 10; i++) {
+                palette[i] = qd_color_to_imu32(C5_BARBERPOLE_GRADIENT[i]);
             }
         }
 
-        for (int x = 0; x < track_width; x++) {
-            for (int y = 0; y < track_height; y++) {
-                // Diagonal position mod 10 indexes the gradient
-                int pos = (x + y + anim_offset) % 10;
-                ImU32 col;
-                if (is_colored_bp && active) {
-                    col = colored_gradient[pos];
-                } else if (active) {
-                    col = qd_color_to_imu32(C5_BARBERPOLE_GRADIENT[pos]);
-                } else {
-                    col = qd_color_to_imu32(C5_BARBERPOLE_INACTIVE);  // uniform flat #CC for inactive
-                }
-                draw_point(dl, inner_left + x, inner_top + y, col);
-            }
+        // Batch barber pole as clipped diagonal 1px stripes instead of O(W*H) per-pixel quads
+        // Every pixel with the same diagonal index d = x + y shares the same palette color.
+        dl->PushClipRect(ImVec2((float)inner_left, (float)inner_top),
+                         ImVec2((float)inner_right, (float)inner_bottom), true);
+        int max_diag = track_width + track_height - 1;
+        // Cap diagonal count for pathological huge rects
+        if (max_diag > 8192) max_diag = 8192;
+        for (int d = 0; d < max_diag; d++) {
+            int pos = ((d + anim_offset) % 10 + 10) % 10;
+            ImU32 col = palette[pos];
+            // Diagonal runs from top (y=0, x=d) down-left to (y=track_height, x=d-track_height)
+            float x0 = (float)(inner_left + d);
+            float y0 = (float)inner_top;
+            float x1 = (float)(inner_left + d - track_height);
+            float y1 = (float)(inner_top + track_height);
+            dl->AddQuadFilled(
+                ImVec2(x0, y0),
+                ImVec2(x0 + 1.0f, y0),
+                ImVec2(x1 + 1.0f, y1),
+                ImVec2(x1, y1),
+                col);
         }
+        dl->PopClipRect();
     } else {
         // Step 4: Calculate and draw determinate fill
-        // Fill width calculation from sub_086c:
+        // Fill width calculation from sub_086c (use 64-bit arithmetic to avoid overflow):
         // fill_width = (value - min) * track_width / (max - min)
-        int value_range = max_value - min_value;
+        int64_t value_range = (int64_t)max_value - (int64_t)min_value;
         if (value_range <= 0)
             return;
 
@@ -1154,7 +1185,7 @@ extern "C" void platinum_draw_progress_bar(ImDrawList* dl, int left, int top, in
         if (clamped < min_value) clamped = min_value;
         if (clamped > max_value) clamped = max_value;
 
-        int fill_width = (clamped - min_value) * track_width / value_range;
+        int fill_width = (int)(((int64_t)clamped - (int64_t)min_value) * (int64_t)track_width / value_range);
 
         if (fill_width > 0) {
             bool is_colored = (platinum_scheme_c0[0] != platinum_scheme_c0[1] ||
@@ -2623,8 +2654,13 @@ void platinum_draw_scrollbar(ImDrawList* dl,
                               bool active, bool thumb_held, int arrow_pressed,
                               bool window_focused)
 {
-    int width  = right - left;
-    int height = bottom - top;
+    if (!dl || left >= right || top >= bottom) return;
+    if (!std::isfinite(grab_min)) grab_min = 0.0f;
+    if (!std::isfinite(grab_max)) grab_max = 1.0f;
+    if (grab_min < 0.0f) grab_min = 0.0f;
+    if (grab_min > 1.0f) grab_min = 1.0f;
+    if (grab_max < grab_min) grab_max = grab_min;
+    if (grab_max > 1.0f) grab_max = 1.0f;
 
     // Unfocused window: plain gray rect with frame, no buttons
     if (!window_focused) {
@@ -2897,12 +2933,14 @@ extern "C" void platinum_draw_slider(ImDrawList* dl,
                                       int left, int top, int right, int bottom,
                                       float value, bool active, bool pressed,
                                       bool horizontal, int num_ticks) {
+    if (!dl || left >= right || top >= bottom) return;
+
     // Step 1: Draw track groove (FUN_00000884)
     _draw_track_groove(dl, left, top, right, bottom, horizontal);
 
     // Step 2: Calculate and draw thumb position (FUN_00000ba8 — before ticks)
-    // Clamp value to [0, 1]
-    float clamped = value;
+    // Clamp value to [0, 1] and guard against NaN/Inf
+    float clamped = std::isfinite(value) ? value : 0.0f;
     if (clamped < 0.0f) clamped = 0.0f;
     if (clamped > 1.0f) clamped = 1.0f;
 
@@ -2910,13 +2948,13 @@ extern "C" void platinum_draw_slider(ImDrawList* dl,
     if (horizontal) {
         int track_start = left + THUMB_SIZE / 2;
         int track_end = right - THUMB_SIZE / 2;
-        int track_len = track_end - track_start;
+        int track_len = std::max(0, track_end - track_start);
         thumb_x = track_start + (int)(clamped * track_len);
         thumb_y = (top + bottom) / 2;
     } else {
         int track_start = top + THUMB_SIZE / 2;
         int track_end = bottom - THUMB_SIZE / 2;
-        int track_len = track_end - track_start;
+        int track_len = std::max(0, track_end - track_start);
         thumb_x = (left + right) / 2;
         thumb_y = track_start + (int)(clamped * track_len);
     }
@@ -2925,7 +2963,8 @@ extern "C" void platinum_draw_slider(ImDrawList* dl,
 
     // Step 3: Draw tick marks (FUN_00000d52 — after thumb per disasm)
     if (num_ticks > 0) {
-        _draw_tick_marks(dl, left, top, right, bottom, horizontal, num_ticks, active);
+        int safe_ticks = std::min(num_ticks, 1000);
+        _draw_tick_marks(dl, left, top, right, bottom, horizontal, safe_ticks, active);
     }
 }
 
@@ -3609,6 +3648,7 @@ static void _draw_single_tab_north(ImDrawList* dl, int left, int top, int right,
 extern "C" void platinum_draw_tab_pane(ImDrawList* dl,
                                         int left, int top, int right, int bottom,
                                         bool active) {
+    if (!dl || left >= right || top >= bottom) return;
     // Fill
     draw_filled_rect(dl, left, top, right - 1, bottom - 1, PANE_FILL);
 
@@ -3649,7 +3689,7 @@ extern "C" void platinum_draw_tabs(ImDrawList* dl,
                                     int left, int top, int right, int bottom,
                                     int num_tabs, int selected, bool active,
                                     bool is_small, const int* tab_widths) {
-    if (num_tabs <= 0) return;
+    if (!dl || num_tabs <= 0 || !tab_widths || left >= right || top >= bottom) return;
 
     int pane_offset = is_small ? SMALL_PANE_OFFSET : LARGE_PANE_OFFSET;
 

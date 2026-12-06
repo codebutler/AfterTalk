@@ -316,13 +316,8 @@ import Testing
     @Test func parsePropfindInvalidXML() {
         let result = PropfindRequestParser.parse("not xml".data(using: .utf8)!)
 
-        // Should fall back to allprop
-        switch result {
-        case .allprop:
-            #expect(true)
-        default:
-            Issue.record("Expected allprop fallback")
-        }
+        // Malformed XML must be rejected as nil (HTTP 400 Bad Request)
+        #expect(result == nil)
     }
 
     // MARK: - ProppatchRequestParser Tests

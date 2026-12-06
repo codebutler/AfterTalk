@@ -1,17 +1,35 @@
 #!/bin/bash
-# Create HFS disk image for transferring files to QEMU 68K Mac
+# Create HFS disk image for transferring AfterTalkDriver sources to a Classic 68K Mac / QEMU VM.
+# Usage: ./make-transfer-disk.sh [output-directory]
 
-DISK="transfer.dsk"
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUTPUT_DIR="${1:-$SCRIPT_DIR}"
+DISK="$OUTPUT_DIR/transfer.dsk"
 LABEL="Transfer"
 SIZE_MB=10
 
-set -e
+for tool in hformat hmount hmkdir hcopy hattrib humount; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "Error: required hfsutils command '$tool' not found in PATH." >&2
+        exit 1
+    fi
+done
 
-echo "Creating ${SIZE_MB}MB HFS disk image..."
-dd if=/dev/zero of="$DISK" bs=1m count=$SIZE_MB
+mkdir -p "$OUTPUT_DIR"
+rm -f "$DISK"
+
+echo "Creating ${SIZE_MB}MB HFS disk image at $DISK..."
+dd if=/dev/zero of="$DISK" bs=1048576 count="$SIZE_MB" status=none
 
 echo "Formatting as HFS..."
 hformat -l "$LABEL" "$DISK"
+
+cleanup() {
+    humount >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 echo "Copying files..."
 hmount "$DISK"
@@ -21,40 +39,44 @@ hmkdir :driver
 hmkdir :driver:driver2.2
 hmkdir :app
 
-# Copy driver files
-hcopy driver/adev.c :driver:
-hcopy driver/atlk.c :driver:
-hcopy driver/atlk.h :driver:
-hcopy driver/vlog.h :driver:
-hcopy driver/drvr.c :driver:
-hcopy driver/driver2.2/driver.c :driver:driver2.2:
-hcopy driver/driver2.2/driver.h :driver:driver2.2:
-hcopy driver/driver2.2/drvrincludes.h :driver:driver2.2:
-hcopy driver/driver2.2/THINKProc.c :driver:driver2.2:
+# Copy driver files (including unified SharedQueues.h)
+hcopy "$SCRIPT_DIR/driver/adev.c" :driver:
+hcopy "$SCRIPT_DIR/driver/atlk.c" :driver:
+hcopy "$SCRIPT_DIR/driver/atlk.h" :driver:
+hcopy "$SCRIPT_DIR/driver/vlog.h" :driver:
+hcopy "$SCRIPT_DIR/driver/drvr.c" :driver:
+hcopy "$SCRIPT_DIR/app/SharedQueues.h" :driver:
+hcopy "$SCRIPT_DIR/driver/driver2.2/driver.c" :driver:driver2.2:
+hcopy "$SCRIPT_DIR/driver/driver2.2/driver.h" :driver:driver2.2:
+hcopy "$SCRIPT_DIR/driver/driver2.2/drvrincludes.h" :driver:driver2.2:
+hcopy "$SCRIPT_DIR/driver/driver2.2/THINKProc.c" :driver:driver2.2:
 
 # Copy app files
-hcopy app/AfterTalkUDP.c :app:
-hcopy app/SharedQueues.h :app:
-hcopy driver/vlog.h :app:
+hcopy "$SCRIPT_DIR/app/AfterTalkUDP.c" :app:
+hcopy "$SCRIPT_DIR/app/SharedQueues.h" :app:
+hcopy "$SCRIPT_DIR/driver/vlog.h" :app:
 
 # Set file types to TEXT/CWIE (CodeWarrior)
 echo "Setting file types..."
-hattrib -t TEXT -c CWIE :driver:adev.c
-hattrib -t TEXT -c CWIE :driver:atlk.c
-hattrib -t TEXT -c CWIE :driver:atlk.h
-hattrib -t TEXT -c CWIE :driver:vlog.h
-hattrib -t TEXT -c CWIE :driver:drvr.c
-hattrib -t TEXT -c CWIE :driver:driver2.2:driver.c
-hattrib -t TEXT -c CWIE :driver:driver2.2:driver.h
-hattrib -t TEXT -c CWIE :driver:driver2.2:drvrincludes.h
-hattrib -t TEXT -c CWIE :driver:driver2.2:THINKProc.c
-hattrib -t TEXT -c CWIE :app:AfterTalkUDP.c
-hattrib -t TEXT -c CWIE :app:SharedQueues.h
-hattrib -t TEXT -c CWIE :app:vlog.h
+for f in \
+    :driver:adev.c \
+    :driver:atlk.c \
+    :driver:atlk.h \
+    :driver:vlog.h \
+    :driver:drvr.c \
+    :driver:SharedQueues.h \
+    :driver:driver2.2:driver.c \
+    :driver:driver2.2:driver.h \
+    :driver:driver2.2:drvrincludes.h \
+    :driver:driver2.2:THINKProc.c \
+    :app:AfterTalkUDP.c \
+    :app:SharedQueues.h \
+    :app:vlog.h; do
+    hattrib -t TEXT -c CWIE "$f"
+done
 
 humount
+trap - EXIT
 
-echo "Done! Attach $DISK to QEMU as a hard drive."
-echo "Files will appear on a volume named '$LABEL'"
-
-mv -v transfer.dsk  ~/macemu/shared/
+echo "Done! Disk image created at: $DISK"
+echo "Attach it to QEMU/BasiliskII/SheepShaver as a hard drive (volume '$LABEL')."

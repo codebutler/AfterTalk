@@ -191,7 +191,7 @@ import Foundation
         let transport = NetworkTransport.tcp(host: "localhost", port: 548)
         let wrapper = XPCNetworkTransport(transport)
 
-        #expect(wrapper is NSObject)
+        #expect(wrapper.isKind(of: NSObject.self))
     }
 
     // MARK: - Edge Cases

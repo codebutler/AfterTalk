@@ -31,6 +31,10 @@ public struct ATPResponseAssembler: Sendable {
     ///   - isEOM: Whether this packet has the EOM flag
     /// - Returns: Assembled complete payload if all packets received, nil otherwise
     public mutating func addPacket(sequence: UInt8, data: Data, isEOM: Bool) -> Data? {
+        // Per Inside AppleTalk Ch. 9: ATP transactions carry at most 8 response packets (sequence 0...7)
+        guard sequence < 8 else {
+            return nil
+        }
         packets[sequence] = data
 
         if isEOM {

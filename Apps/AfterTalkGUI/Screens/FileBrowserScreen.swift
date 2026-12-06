@@ -9,13 +9,59 @@ import AFPProtocol
 import AppKit
 
 @MainActor
-struct FileBrowserScreen {
+struct FileBrowserScreen: Screen {
     let session: BrowserSession
     var appState: AppState?
 
-    func render() {
+    @UIBuilder var body: Void {
         // Don't render the window until we know the correct position.
         // loadDirectory() fetches directoryFinderInfo which has the saved rect.
+        if shouldSkipFrameForInitialPosition {
+            // Still loading — skip rendering this frame to avoid flicker
+        } else {
+            applyInitialWindowPosition()
+
+            Window(session.windowTitle + "###browser_\(session.id)",
+                   open: session.$isOpen) { [self] in
+                OnWindowFocused { [self] in appState?._focusedSession = session }
+                OnWindowGeometry { [self] pos, size in session.updateWindowRect(pos: pos, size: size) }
+
+                renderStatusBar()
+
+                // Cancel ItemSpacing.y gap between status bar and content
+                CursorOffsetY(-UI.itemSpacing.y)
+
+                switch session.viewMode {
+                case .icon:
+                    iconGridView
+                case .list:
+                    renderFileTable()
+                }
+
+                renderKeyboardShortcuts()
+
+                NewFolderDialog(session: session)
+                RenameDialog(session: session)
+                DeleteConfirmDialog(session: session)
+            }
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
+
+            ProgressDialog(session: session)
+            TextViewerDialog(session: session)
+            ResourceViewerDialog(session: session)
+        }
+    }
+
+    private var shouldSkipFrameForInitialPosition: Bool {
+        if session.windowPositionApplied { return false }
+        if let rect = session.directoryFinderInfo?.windowRect,
+           rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
+            return false
+        }
+        return session.isLoading
+    }
+
+    @UIBuilder private func applyInitialWindowPosition() -> Void {
         if !session.windowPositionApplied {
             if let rect = session.directoryFinderInfo?.windowRect,
                rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
@@ -23,52 +69,15 @@ struct FileBrowserScreen {
                 let height = Float(rect.bottom - rect.top)
                 SetNextWindowSize(ImVec2(width, height))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-                    .render()
                 SetNextWindowPos(ImVec2(Float(rect.left), Float(rect.top)))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-                    .render()
-                session.windowPositionApplied = true
-            } else if !session.isLoading {
-                // No saved rect and loading is done — use default size
+                let _ = { session.windowPositionApplied = true }()
+            } else {
                 SetNextWindowSize(ImVec2(500, 350))
                     .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-                    .render()
-                session.windowPositionApplied = true
-            } else {
-                // Still loading — skip rendering this frame to avoid flicker
-                return
+                let _ = { session.windowPositionApplied = true }()
             }
         }
-
-        Window(session.windowTitle + "###browser_\(session.id)",
-               open: session.$isOpen) { [self] in
-                OnWindowFocused { [self] in appState?._focusedSession = session }
-                OnWindowGeometry { [self] pos, size in session.updateWindowRect(pos: pos, size: size) }
-
-                renderStatusBar()
-
-                // Cancel ItemSpacing.y gap between status bar and content
-                ImGui.SetCursorPosY(ImGui.GetCursorPosY() - ImGui.GetStyle().pointee.ItemSpacing.y)
-
-                switch session.viewMode {
-                case .icon:
-                    iconGridView.render()
-                case .list:
-                    renderFileTable()
-                }
-
-                renderKeyboardShortcuts()
-
-                NewFolderDialog(session: session).render()
-                RenameDialog(session: session).render()
-                DeleteConfirmDialog(session: session).render()
-            }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
-            .render()
-
-        ProgressDialog(session: session).render()
-        TextViewerDialog(session: session).render()
-        ResourceViewerDialog(session: session).render()
     }
 
     // MARK: - Icon Grid View
@@ -148,140 +157,170 @@ struct FileBrowserScreen {
 
     // MARK: - File Table
 
-    private func renderFileTable() {
+    @UIBuilder private func renderFileTable() -> Void {
         if session.isLoading {
-            TextDisabled("Loading...").render()
-            return
-        }
-        if !session.error.isEmpty {
+            TextDisabled("Loading...")
+        } else if !session.error.isEmpty {
             TextWrapped(session.error)
                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1, 0.2, 0.2, 1))
-                .render()
-            return
-        }
+        } else {
+            let availHeight = max(1, UI.contentRegionAvail.y - 24)
+            let tableFlags = ImGuiTableFlags(
+                ImGuiTableFlags_Borders.rawValue |
+                ImGuiTableFlags_RowBg.rawValue |
+                ImGuiTableFlags_Sortable.rawValue |
+                ImGuiTableFlags_ScrollY.rawValue |
+                ImGuiTableFlags_Resizable.rawValue |
+                ImGuiTableFlags_SizingStretchProp.rawValue
+            )
 
-        let availHeight = UI.contentRegionAvail.y - 24
-        let tableFlags = ImGuiTableFlags(
-            ImGuiTableFlags_Borders.rawValue |
-            ImGuiTableFlags_RowBg.rawValue |
-            ImGuiTableFlags_Sortable.rawValue |
-            ImGuiTableFlags_ScrollY.rawValue |
-            ImGuiTableFlags_Resizable.rawValue |
-            ImGuiTableFlags_SizingStretchProp.rawValue
+            Table("##files", columns: 4, flags: tableFlags, outerSize: ImVec2(0, availHeight)) { [self] in
+                TableSetupColumn("Name", flags: ImGuiTableColumnFlags(
+                    ImGuiTableColumnFlags_DefaultSort.rawValue |
+                    ImGuiTableColumnFlags_PreferSortAscending.rawValue
+                ), userId: 0)
+                TableSetupColumn("Size", flags: ImGuiTableColumnFlags(
+                    ImGuiTableColumnFlags_PreferSortDescending.rawValue
+                ), userId: 1)
+                TableSetupColumn("Kind", flags: 0, userId: 2)
+                TableSetupColumn("Date Modified", flags: ImGuiTableColumnFlags(
+                    ImGuiTableColumnFlags_PreferSortDescending.rawValue
+                ), userId: 3)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                OnTableSortSpecs { [self] colID, ascending in
+                    let newColumn = SortColumn(rawValue: Int(colID)) ?? .name
+                    if newColumn != session.sortColumn || ascending != session.sortAscending {
+                        session.sortColumn = newColumn
+                        session.sortAscending = ascending
+                        session.resort()
+                    }
+                }
+
+                ForEachIndex(0..<session.items.count) { [self] i in
+                    renderFileTableRow(i: i, item: session.items[i])
+                }
+            }
+        }
+    }
+
+    @UIBuilder private func renderFileTableRow(i: Int, item: AFPFileInfo) -> Void {
+        let isSelected = session.selectedIndices.contains(i)
+        let highlightTextColor = ImVec4(1.0, 1.0, 1.0, 1.0)
+        let selectableFlags = ImGuiSelectableFlags(
+            ImGuiSelectableFlags_SpanAllColumns.rawValue |
+            ImGuiSelectableFlags_AllowOverlap.rawValue
         )
 
-        if ImGui.BeginTable("##files", 4, tableFlags, ImVec2(0, availHeight), 0) {
-            ImGui.TableSetupColumn("Name", ImGuiTableColumnFlags(
-                ImGuiTableColumnFlags_DefaultSort.rawValue |
-                ImGuiTableColumnFlags_PreferSortAscending.rawValue
-            ), 0, 0)
-            ImGui.TableSetupColumn("Size", ImGuiTableColumnFlags(
-                ImGuiTableColumnFlags_PreferSortDescending.rawValue
-            ), 0, 1)
-            ImGui.TableSetupColumn("Kind", 0, 0, 2)
-            ImGui.TableSetupColumn("Date Modified", ImGuiTableColumnFlags(
-                ImGuiTableColumnFlags_PreferSortDescending.rawValue
-            ), 0, 3)
-            ImGui.TableSetupScrollFreeze(0, 1)
-            ImGui.TableHeadersRow()
+        TableNextRow()
 
-            if let sortSpecs = ImGui.TableGetSortSpecs() {
-                if sortSpecs.pointee.SpecsDirty {
-                    if sortSpecs.pointee.SpecsCount > 0 {
-                        let spec = sortSpecs.pointee.Specs!.pointee
-                        let newColumn = SortColumn(rawValue: Int(spec.ColumnUserID)) ?? .name
-                        let ascending = spec.SortDirection == ImGuiSortDirection_Ascending
-                        if newColumn != session.sortColumn || ascending != session.sortAscending {
-                            session.sortColumn = newColumn
-                            session.sortAscending = ascending
-                            session.resort()
-                        }
-                    }
-                    sortSpecs.pointee.SpecsDirty = false
-                }
+        if isSelected {
+            TableSetBgColor(
+                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                color: IM_COL32(0, 0, 153, 255)
+            )
+        }
+
+        TableNextColumn()
+        Icon(for: item, size: 14, cache: session.iconCache, transform: listIconTransform(item: item, isSelected: isSelected))
+        SameLine(spacing: 4)
+
+        let selectedBinding = Binding<Bool>(
+            get: { isSelected },
+            set: { _ in }
+        )
+
+        if isSelected {
+            Selectable(item.name + "##\(i)", selected: selectedBinding, flags: selectableFlags) { [self] in
+                handleRowSelection(index: i)
             }
-
-            let highlightTextColor = ImVec4(1.0, 1.0, 1.0, 1.0)
-
-            for i in 0..<session.items.count {
-                let item = session.items[i]
-                let isSelected = session.selectedIndices.contains(i)
-
-                ImGui.TableNextRow(0, 0)
-
-                if isSelected {
-                    ImGui.TableSetBgColor(
-                        ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                        IM_COL32(0, 0, 153, 255), -1
-                    )
-                    ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
-                }
-
-                ImGui.TableNextColumn()
-                Icon(for: item, size: 14, cache: session.iconCache, transform: listIconTransform(item: item, isSelected: isSelected))
-                ImGui.SameLine(0, 4)
-
-                var selected = isSelected
-                let selectableFlags = ImGuiSelectableFlags(
-                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                    ImGuiSelectableFlags_AllowOverlap.rawValue
-                )
-                if ImGui.Selectable(item.name + "##\(i)", &selected, selectableFlags, ImVec2(0, 0)) {
-                    let io = UI.io
-                    if io.pointee.KeySuper || io.pointee.KeyShift {
-                        if session.selectedIndices.contains(i) {
-                            session.selectedIndices.remove(i)
-                        } else { session.selectedIndices.insert(i) }
-                    } else { session.selectedIndices = [i] }
-                }
-
-                if ImGui.IsItemHovered(0) && ImGui.IsMouseDoubleClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) {
-                    if item.isDirectory {
-                        if let appState = appState { openInNewWindow(item, appState: appState) }
-                    } else { viewContents(item) }
-                }
-
-                if ImGui.BeginPopupContextItem(nil, ImGuiPopupFlags(ImGuiPopupFlags_MouseButtonRight.rawValue)) {
-                    if !session.selectedIndices.contains(i) { session.selectedIndices = [i] }
-                    if isSelected { ImGui.PopStyleColor(1) }
-                    fileContextMenuItems(item: item)
-                    ImGui.EndPopup()
-                    if isSelected { ImGui.PushStyleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor) }
-                }
-
-                ImGui.TableNextColumn()
-                if item.isDirectory {
-                    if isSelected { ImGui.TextUnformatted("--", nil) }
-                    else { TextDisabled("--").render() }
-                } else {
-                    ImGui.TextUnformatted(Formatters.formatSize(item.dataForkLength), nil)
-                }
-
-                ImGui.TableNextColumn()
-                ImGui.TextUnformatted(Formatters.kindString(for: item), nil)
-
-                ImGui.TableNextColumn()
-                ImGui.TextUnformatted(Formatters.formatDateShort(item.modificationDate), nil)
-
-                if isSelected { ImGui.PopStyleColor(1) }
+            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
+            .onDoubleClicked { [self] in
+                handleRowOpen(item: item)
             }
+            .contextMenu { [self] in
+                let _ = { if !session.selectedIndices.contains(i) { session.selectedIndices = [i] } }()
+                fileContextMenuItems(item: item)
+            }
+        } else {
+            Selectable(item.name + "##\(i)", selected: selectedBinding, flags: selectableFlags) { [self] in
+                handleRowSelection(index: i)
+            }
+            .onDoubleClicked { [self] in
+                handleRowOpen(item: item)
+            }
+            .contextMenu { [self] in
+                let _ = { if !session.selectedIndices.contains(i) { session.selectedIndices = [i] } }()
+                fileContextMenuItems(item: item)
+            }
+        }
 
-            ImGui.EndTable()
+        TableNextColumn()
+        if item.isDirectory {
+            if isSelected {
+                Text("--").styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
+            } else {
+                TextDisabled("--")
+            }
+        } else {
+            if isSelected {
+                Text(Formatters.formatSize(item.dataForkLength))
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
+            } else {
+                Text(Formatters.formatSize(item.dataForkLength))
+            }
+        }
+
+        TableNextColumn()
+        if isSelected {
+            Text(Formatters.kindString(for: item))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
+        } else {
+            Text(Formatters.kindString(for: item))
+        }
+
+        TableNextColumn()
+        if isSelected {
+            Text(Formatters.formatDateShort(item.modificationDate))
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
+        } else {
+            Text(Formatters.formatDateShort(item.modificationDate))
+        }
+    }
+
+    private func handleRowSelection(index i: Int) {
+        let io = UI.io
+        if io.pointee.KeySuper || io.pointee.KeyShift {
+            if session.selectedIndices.contains(i) {
+                session.selectedIndices.remove(i)
+            } else {
+                session.selectedIndices.insert(i)
+            }
+        } else {
+            session.selectedIndices = [i]
+        }
+    }
+
+    private func handleRowOpen(item: AFPFileInfo) {
+        if item.isDirectory {
+            if let appState = appState { openInNewWindow(item, appState: appState) }
+        } else {
+            viewContents(item)
         }
     }
 
     // MARK: - Status Bar
 
-    private func renderStatusBar() {
+    @UIBuilder private func renderStatusBar() -> Void {
         let itemCount = session.items.count
         let itemText = itemCount == 1 ? "1 item" : "\(itemCount) items"
-        let statusText: String
-        if let volInfo = session.volumeInfo {
-            statusText = "\(itemText), \(Formatters.formatSize(Int64(volInfo.freeBytes))) available"
+        let statusText: String = if let volInfo = session.volumeInfo {
+            "\(itemText), \(Formatters.formatSize(Int64(volInfo.freeBytes))) available"
         } else {
-            statusText = itemText
+            itemText
         }
-        StatusBar(statusText).render()
+        StatusBar(statusText)
     }
 
     // MARK: - Helpers
@@ -303,6 +342,7 @@ struct FileBrowserScreen {
     private func viewContents(_ item: AFPFileInfo) {
         Task { @MainActor in
             if let data = await session.readFileHead(item) {
+                session.textViewerFileName = item.name
                 session.textViewerContent = (String(data: data, encoding: .utf8)
                     ?? String(data: data, encoding: .macOSRoman)
                     ?? "(binary data, \(data.count) bytes)")
@@ -313,13 +353,24 @@ struct FileBrowserScreen {
         }
     }
 
-    private func triggerDownload() {
-        guard let item = session.selectedItem, !item.isDirectory else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = item.name
-        panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let url = panel.url {
-            session.downloadItem(item, to: url)
+    private func triggerDownload(item: AFPFileInfo) {
+        if item.isDirectory {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.prompt = "Download Here"
+            if panel.runModal() == .OK, let dirURL = panel.url {
+                let target = dirURL.appendingPathComponent(item.name, isDirectory: true)
+                session.downloadDirectory(item, to: target)
+            }
+        } else {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = item.name
+            panel.canCreateDirectories = true
+            if panel.runModal() == .OK, let url = panel.url {
+                session.downloadItem(item, to: url)
+            }
         }
     }
 
@@ -333,9 +384,14 @@ struct FileBrowserScreen {
             MenuItem("Open") { [self] in
                 if let appState = appState { openInNewWindow(item, appState: appState) }
             }
+            MenuItem("Download Folder...", enabled: !session.isTransferring) { [self] in
+                triggerDownload(item: item)
+            }
         } else {
             MenuItem("View Contents") { [self] in viewContents(item) }
-            MenuItem("Download...", enabled: !session.isTransferring) { [self] in triggerDownload() }
+            MenuItem("Download...", enabled: !session.isTransferring) { [self] in
+                triggerDownload(item: item)
+            }
         }
         Separator()
         MenuItem("Rename...") { [self] in session.showRenameDialog = true }
@@ -362,8 +418,6 @@ struct FileBrowserScreen {
         )
         newSession.currentDirectoryID = item.nodeID
         newSession.pathComponents = session.pathComponents + [item.name]
-        // directoryFinderInfo is fetched fresh from the server in loadDirectory()
-        // so we always get the latest saved window rect.
         appState.browserSessions.append(newSession)
         newSession.refresh()
     }

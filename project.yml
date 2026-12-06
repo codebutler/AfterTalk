@@ -16,14 +16,14 @@ packages:
     from: "1.5.0"
   swift-binary-parsing:
     url: https://github.com/apple/swift-binary-parsing.git
-    branch: main
+    revision: 223d08d5e8886c4e844dfc9d9a168b466cbc0cb6
 
 settings:
   base:
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: ZJ9GEQ36AH
+    DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: YES
     # Force static linking for Swift packages
     SWIFT_PACKAGE_LINK_LIBRARIES_STATICALLY: YES
@@ -48,7 +48,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         OTHER_LDFLAGS:
-          - "-lpcap"
           - "-lAFPProtocol"
           - "-lAppleTalkCore"
           - "-lShared"
@@ -103,7 +102,6 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
         OTHER_LDFLAGS:
-          - "-lpcap"
           - "-lAFPProtocol"
           - "-lAppleTalkCore"
           - "-lShared"
@@ -242,30 +240,7 @@ targets:
       base:
         PRODUCT_NAME: Shared
         DEFINES_MODULE: YES
-        # Pass C module maps from swift-nio packages (needed for static library compilation)
-        OTHER_SWIFT_FLAGS:
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
-          - "-Xcc"
-          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
-          - "-Xcc"
-          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
     dependencies:
-      - target: AppleTalkCore
       - package: swift-log
         product: Logging
 
@@ -273,7 +248,7 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: Tests/AfterTalkFSTests
+      - path: Tests/AFPProtocolTests
         excludes:
           - "**/.DS_Store"
     settings:
@@ -282,6 +257,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: AFPProtocol
+      - target: AppleTalkCore
+      - target: Shared
       - target: Utilities
 
   AfterTalkHelper:
@@ -300,7 +277,6 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkHelper/AfterTalkHelper.entitlements
         OTHER_LDFLAGS:
-          - "-lpcap"
           - "-lAFPProtocol"
           - "-lAppleTalkCore"
           - "-lShared"

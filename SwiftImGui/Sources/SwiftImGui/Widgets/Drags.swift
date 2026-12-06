@@ -87,12 +87,13 @@ public struct DragFloat2: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.DragFloat2(label, ptr, speed, min, max, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.DragFloat2(label, buf.baseAddress, speed, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1])
             onChange?()
         }
     }
@@ -138,12 +139,13 @@ public struct DragFloat3: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.DragFloat3(label, ptr, speed, min, max, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.DragFloat3(label, buf.baseAddress, speed, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -189,12 +191,13 @@ public struct DragFloat4: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.DragFloat4(label, ptr, speed, min, max, format, flags)
+        let v = value.value
+        var arr: [Float] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.DragFloat4(label, buf.baseAddress, speed, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }
@@ -346,12 +349,13 @@ public struct DragInt2: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.DragInt2(label, ptr, speed, min, max, format, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.DragInt2(label, buf.baseAddress, speed, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1])
             onChange?()
         }
     }
@@ -397,12 +401,13 @@ public struct DragInt3: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.DragInt3(label, ptr, speed, min, max, format, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1, v.2]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.DragInt3(label, buf.baseAddress, speed, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2])
             onChange?()
         }
     }
@@ -448,12 +453,13 @@ public struct DragInt4: UIComponent {
     }
 
     public func render() {
-        var v = value.value
-        let changed = withUnsafeMutablePointer(to: &v.0) { ptr in
-            ImGui.DragInt4(label, ptr, speed, min, max, format, flags)
+        let v = value.value
+        var arr: [Int32] = [v.0, v.1, v.2, v.3]
+        let changed = arr.withUnsafeMutableBufferPointer { buf in
+            ImGui.DragInt4(label, buf.baseAddress, speed, min, max, format, flags)
         }
         if changed {
-            value.value = v
+            value.value = (arr[0], arr[1], arr[2], arr[3])
             onChange?()
         }
     }

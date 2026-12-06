@@ -7,7 +7,8 @@ import Foundation
 
 #if os(macOS)
 /// Information about a discovered AppleTalk server via NBP lookup
-@objc public class XPCServerInfo: NSObject, NSSecureCoding {
+@objc(XPCServerInfo)
+public final class XPCServerInfo: NSObject, NSSecureCoding, @unchecked Sendable {
     public static var supportsSecureCoding: Bool { true }
 
     /// NBP object name (server name, e.g., "Mac7")
@@ -54,16 +55,22 @@ import Foundation
         guard let name = coder.decodeObject(of: NSString.self, forKey: "name") as? String,
               let type = coder.decodeObject(of: NSString.self, forKey: "type") as? String,
               let nbpZone = coder.decodeObject(of: NSString.self, forKey: "nbpZone") as? String,
-              let tcpAddresses = coder.decodeObject(of: [NSArray.self, NSString.self], forKey: "tcpAddresses") as? [String]
+              let tcpAddresses = coder.decodeObject(of: [NSArray.self, NSString.self], forKey: "tcpAddresses") as? [String],
+              coder.containsValue(forKey: "network"),
+              coder.containsValue(forKey: "node"),
+              coder.containsValue(forKey: "socket"),
+              let network = UInt16(exactly: coder.decodeInt32(forKey: "network")),
+              let node = UInt8(exactly: coder.decodeInt32(forKey: "node")),
+              let socket = UInt8(exactly: coder.decodeInt32(forKey: "socket"))
         else {
             return nil
         }
         self.name = name
         self.type = type
         self.nbpZone = nbpZone
-        self.network = UInt16(coder.decodeInt32(forKey: "network"))
-        self.node = UInt8(coder.decodeInt32(forKey: "node"))
-        self.socket = UInt8(coder.decodeInt32(forKey: "socket"))
+        self.network = network
+        self.node = node
+        self.socket = socket
         self.tcpAddresses = tcpAddresses
         super.init()
     }

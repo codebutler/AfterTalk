@@ -8,30 +8,53 @@ import AppleTalkCore
 import Foundation
 import Logging
 import AFPProtocol
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - Terminal Helpers
 
 enum TerminalHelpers {
-    /// Read password without echo
+    /// Read password without echo (supports UTF-8 and restores terminal on Ctrl+C / EOF)
     static func readPassword() -> String? {
+        guard isatty(STDIN_FILENO) != 0 else {
+            return readLine()
+        }
+
         let oldSettings = enableRawMode()
         defer { restoreTerminal(oldSettings) }
 
-        var password = ""
+        var bytes: [UInt8] = []
         while true {
-            guard let char = getchar() else { break }
-            if char == 10 || char == 13 { // Enter
+            guard let byte = readByte() else { break }
+            if byte == 3 {  // Ctrl+C (ETX)
+                restoreTerminal(oldSettings)
+                print("")
+                return nil
+            } else if byte == 4 && bytes.isEmpty {  // Ctrl+D (EOT)
+                print("")
+                return nil
+            } else if byte == 10 || byte == 13 {  // Enter
                 print("")
                 break
-            } else if char == 127 || char == 8 { // Backspace
-                if !password.isEmpty {
-                    password.removeLast()
-                }
-            } else if char >= 32 && char < 127 {
-                password.append(Character(UnicodeScalar(UInt8(char))))
+            } else if byte == 127 || byte == 8 {  // Backspace
+                // Drop last UTF-8 scalar cleanly
+                while let last = bytes.popLast(), (last & 0xC0) == 0x80 {}
+            } else if byte >= 32 {
+                bytes.append(byte)
             }
         }
-        return password
+        return String(bytes: bytes, encoding: .utf8)
+    }
+
+    /// Read a single password line from stdin (for --password-stdin)
+    static func readPasswordFromStdin() -> String? {
+        guard let line = readLine(strippingNewline: true) else {
+            return nil
+        }
+        return line.hasSuffix("\r") ? String(line.dropLast()) : line
     }
 
     private static func enableRawMode() -> termios {
@@ -39,6 +62,11 @@ enum TerminalHelpers {
         tcgetattr(STDIN_FILENO, &oldSettings)
         var newSettings = oldSettings
         PlatformFactory.disableTerminalEcho(&newSettings)
+        #if os(Linux)
+        newSettings.c_lflag &= ~UInt32(ICANON | ISIG)
+        #else
+        newSettings.c_lflag &= ~UInt(ICANON | ISIG)
+        #endif
         tcsetattr(STDIN_FILENO, TCSANOW, &newSettings)
         return oldSettings
     }
@@ -48,10 +76,10 @@ enum TerminalHelpers {
         tcsetattr(STDIN_FILENO, TCSANOW, &settings)
     }
 
-    private static func getchar() -> Int32? {
+    private static func readByte() -> UInt8? {
         var char: UInt8 = 0
         let result = read(STDIN_FILENO, &char, 1)
-        return result == 1 ? Int32(char) : nil
+        return result == 1 ? char : nil
     }
 }
 
@@ -79,37 +107,46 @@ enum REPLRunner {
         } catch is CleanExit {
             // Help was requested and already printed by ArgumentParser
         } catch {
-            // ArgumentParser error or command error
+            // Always propagate errors so --command mode exits non-zero and interactive REPL handles them properly
             let message = REPLCommands.Root.fullMessage(for: error)
             if !message.isEmpty {
-                print(message)
-            } else {
-                throw error
+                throw CLIError.commandFailed(message)
             }
+            throw error
         }
 
         return true
     }
 
-    /// Parse command line respecting quotes
+    /// Parse command line respecting single/double quotes and backslash escapes
     static func parseCommandLine(_ input: String) -> [String] {
         var parts: [String] = []
         var current = ""
         var inQuote = false
         var quoteChar: Character = "\""
+        var escaping = false
 
         for char in input {
+            if escaping {
+                current.append(char)
+                escaping = false
+                continue
+            }
             if inQuote {
-                if char == quoteChar {
+                if quoteChar == "\"" && char == "\\" {
+                    escaping = true
+                } else if char == quoteChar {
                     inQuote = false
                 } else {
                     current.append(char)
                 }
             } else {
-                if char == "\"" || char == "'" {
+                if char == "\\" {
+                    escaping = true
+                } else if char == "\"" || char == "'" {
                     inQuote = true
                     quoteChar = char
-                } else if char == " " {
+                } else if char == " " || char == "\t" {
                     if !current.isEmpty {
                         parts.append(current)
                         current = ""
@@ -120,6 +157,9 @@ enum REPLRunner {
             }
         }
 
+        if escaping {
+            current.append("\\")
+        }
         if !current.isEmpty {
             parts.append(current)
         }

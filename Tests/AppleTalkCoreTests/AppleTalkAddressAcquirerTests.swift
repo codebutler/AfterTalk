@@ -338,27 +338,36 @@ enum MockAARPFrameBuilder {
 
         // Use en0 which typically exists on macOS
         // The mock will return nil from readFrame, so no conflict is detected
-        // and the acquisition should succeed on the first attempt
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        // and acquisition sends the spec-compliant 10 AARP probes for the candidate
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeIntervalSeconds: 0.002
+        )
 
-        // Should acquire an address on network 0xFF00
-        #expect(address.network == 0xFF00)
+        // Should acquire an address in AppleTalk startup network range 0xFF00...0xFFFE
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         // Node should be in valid range 1-253
         #expect(address.node >= 1 && address.node <= 253)
         #expect(address.socket == 0)
 
-        // Should have sent exactly one AARP probe frame
+        // Inside AppleTalk Ch. 2: must send 10 AARP probes before claiming address
         let sentFrames = await mockIO.state.getSentFrames()
-        #expect(sentFrames.count == 1)
+        #expect(sentFrames.count == 10)
     }
 
     @Test func acquireWithCommaInterfaceUsesFirstPart() async throws {
         let mockIO = MockFrameIO()
 
         // Test that comma-separated interface string uses the first part for MAC address
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0,en1", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0,en1",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         #expect(address.node >= 1 && address.node <= 253)
     }
 
@@ -373,10 +382,15 @@ enum MockAARPFrameBuilder {
             nil
         ])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
         // Should still succeed since no conflict detected
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         #expect(address.node >= 1 && address.node <= 253)
     }
 
@@ -389,10 +403,15 @@ enum MockAARPFrameBuilder {
         )
         await mockIO.state.setFramesToReturn([appleTalkFrame, nil])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
         // Should succeed - AppleTalk frames are ignored in AARP conflict detection
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         #expect(address.node >= 1 && address.node <= 253)
     }
 
@@ -401,38 +420,35 @@ enum MockAARPFrameBuilder {
 
         // Build AARP frame with short payload (< 28 bytes)
         var shortPayloadFrame = Data()
-        // Destination MAC
         shortPayloadFrame.append(contentsOf: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
-        // Source MAC
         shortPayloadFrame.append(contentsOf: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55])
-        // Length
         shortPayloadFrame.append(contentsOf: [0x00, 0x10])
-        // LLC header
         shortPayloadFrame.append(contentsOf: [0xAA, 0xAA, 0x03])
-        // SNAP OUI for AARP
         shortPayloadFrame.append(contentsOf: [0x00, 0x00, 0x00])
-        // AARP PID
         shortPayloadFrame.append(contentsOf: [0x80, 0xF3])
-        // Very short AARP payload (< 28 bytes)
         shortPayloadFrame.append(contentsOf: [0x00, 0x01, 0x80, 0x9B])
-        // Pad to minimum frame size
         while shortPayloadFrame.count < 60 {
             shortPayloadFrame.append(0x00)
         }
 
         await mockIO.state.setFramesToReturn([shortPayloadFrame, nil])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
         // Should succeed - short AARP payloads are ignored
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
     }
 
     @Test func acquireSucceedsWhenNoConflict() async throws {
         let mockIO = MockFrameIO()
 
-        // Build AARP frame from a different node with different protocol address
-        let differentProto: [UInt8] = [0x00, 0xFF, 0x00, 0x99]  // Different network/node
+        // Build AARP frame from a different node with different protocol address (outside startup range)
+        let differentProto: [UInt8] = [0x00, 0x00, 0x01, 0x99]
         let aarpFrame = MockAARPFrameBuilder.buildAARPFrame(
             sourceMac: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
             sourceProto: differentProto,
@@ -442,10 +458,15 @@ enum MockAARPFrameBuilder {
 
         await mockIO.state.setFramesToReturn([aarpFrame, nil])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
         // Should succeed - no conflict with different protocol address
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         #expect(address.node >= 1 && address.node <= 253)
     }
 
@@ -455,10 +476,14 @@ enum MockAARPFrameBuilder {
         // Return nil multiple times - should still succeed
         await mockIO.state.setFramesToReturn([nil, nil, nil, nil, nil])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
-        #expect(address.network == 0xFF00)
-        // Only one probe should be sent since no conflict
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         let sentFrames = await mockIO.state.getSentFrames()
         #expect(sentFrames.count == 1)
     }
@@ -468,22 +493,23 @@ enum MockAARPFrameBuilder {
     @Test func acquireIgnoresFramesFromLocalMac() async throws {
         let mockIO = MockFrameIO()
 
-        // First, get the actual local MAC by running acquire once
-        // Then create a frame that appears to be from that MAC
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
-        // Verify it succeeded (which means no conflict was detected)
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
     }
 
     @Test func acquireHandlesMixedFrameTypes() async throws {
         let mockIO = MockFrameIO()
 
-        // Mix of different frame types
         let appleTalkFrame = MockAARPFrameBuilder.buildAppleTalkFrame(
             sourceMac: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55]
         )
-        let differentProto: [UInt8] = [0x00, 0xFF, 0x00, 0x99]
+        let differentProto: [UInt8] = [0x00, 0x00, 0x01, 0x99]
         let aarpFrame = MockAARPFrameBuilder.buildAARPFrame(
             sourceMac: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
             sourceProto: differentProto,
@@ -499,33 +525,36 @@ enum MockAARPFrameBuilder {
             nil
         ])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
-        // Should succeed after processing all frames without conflict
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         #expect(address.node >= 1 && address.node <= 253)
     }
 
     @Test func acquireVerifiesProbeFrameFormat() async throws {
         let mockIO = MockFrameIO()
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
-        // Verify the sent probe frame
         let sentFrames = await mockIO.state.getSentFrames()
         #expect(sentFrames.count == 1)
 
         let frame = sentFrames[0]
-        // Minimum frame size is 60 bytes
         #expect(frame.count >= 60)
 
-        // First 6 bytes should be broadcast MAC (09:00:07:FF:FF:FF)
         let destMac = Array(frame[0..<6])
         #expect(destMac == [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
 
-        // Frame should contain AARP markers
-        // After the 14-byte Ethernet header, LLC header starts
-        // We check for DSAP=0xAA, SSAP=0xAA, Control=0x03
         let dsap = frame[14]
         let ssap = frame[15]
         let control = frame[16]
@@ -533,17 +562,19 @@ enum MockAARPFrameBuilder {
         #expect(ssap == 0xAA)
         #expect(control == 0x03)
 
-        // The returned address should match what was probed
-        #expect(address.network == 0xFF00)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
     }
 
     @Test func acquireReturnsValidNodeRange() async throws {
-        // Run multiple acquisitions to verify node is always in valid range
         for _ in 0..<5 {
             let mockIO = MockFrameIO()
-            let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+            let address = try await AppleTalkAddressAcquirer.acquire(
+                interface: "en0",
+                io: mockIO,
+                probeCount: 1,
+                probeIntervalSeconds: 0.002
+            )
 
-            // Node should be in range 1-253 (0xFE and 0xFF are reserved)
             #expect(address.node >= 1, "Node should be at least 1")
             #expect(address.node <= 253, "Node should be at most 253")
             #expect(address.node != 0xFE, "Node should not be 0xFE")
@@ -556,7 +587,6 @@ enum MockAARPFrameBuilder {
     @Test func acquireThrowsWhenSendFrameFails() async {
         let mockIO = MockFrameIO()
 
-        // Set up mock to throw an error on sendFrame
         await mockIO.state.setSendFrameError(NSError(
             domain: "Test",
             code: 1,
@@ -564,32 +594,42 @@ enum MockAARPFrameBuilder {
         ))
 
         await #expect(throws: (any Error).self) {
-            try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+            try await AppleTalkAddressAcquirer.acquire(
+                interface: "en0",
+                io: mockIO,
+                probeCount: 1,
+                probeIntervalSeconds: 0.002
+            )
         }
     }
 
     @Test func acquireSocket() async throws {
         let mockIO = MockDatagramIO()
-
-        // Verify socket is always 0 for non-FrameIO path
         let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
         #expect(address.socket == 0)
     }
 
     @Test func acquireSocketFrameIO() async throws {
         let mockIO = MockFrameIO()
-
-        // Verify socket is always 0 for FrameIO path too
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
         #expect(address.socket == 0)
     }
 
-    @Test func acquireNetworkIsAlwaysFF00ForFrameIO() async throws {
-        // Run multiple times to verify network is always 0xFF00
-        for _ in 0..<3 {
+    @Test func acquireNetworkIsInStartupRangeForFrameIO() async throws {
+        for _ in 0..<5 {
             let mockIO = MockFrameIO()
-            let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
-            #expect(address.network == 0xFF00)
+            let address = try await AppleTalkAddressAcquirer.acquire(
+                interface: "en0",
+                io: mockIO,
+                probeCount: 1,
+                probeIntervalSeconds: 0.002
+            )
+            #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         }
     }
     #endif
@@ -659,96 +699,88 @@ enum MockAARPFrameBuilder {
 #if os(macOS)
 @Suite(.serialized) struct AppleTalkAddressAcquirerConflictTests {
 
-    /// Test that conflict is detected when source protocol address matches probed address
-    /// This tests the `message.sourceProto == protocolAddress` branch (line 49)
     @Test func acquireDetectsConflictFromSourceProtoMatch() async throws {
         let mockIO = MockFrameIO()
 
-        // Build an AARP frame where sourceProto matches what we're probing
-        // Network 0xFF00, some node in 1-253 range - the acquire function will probe for this
-        // We need to return frames that create a conflict for every possible node tried
+        let conflictFrame = MockAARPFrameBuilder.buildAARPFrame(
+            sourceMac: [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01],
+            sourceProto: [0x00, 0x00, 0x01, 0x01],
+            targetMac: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            targetProto: [0x00, 0x00, 0x01, 0x01]
+        )
+        await mockIO.state.setFramesToReturn([conflictFrame, nil])
 
-        // Create 10 conflict frames (one for each retry attempt)
-        var conflictFrames: [Data?] = []
-        for _ in 0..<100 {
-            // Create frames with sourceProto covering the probed network
-            // Use a different MAC than local so we don't hit the "continue" branch
-            let conflictFrame = MockAARPFrameBuilder.buildAARPFrame(
-                sourceMac: [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01],
-                sourceProto: [0x00, 0xFF, 0x00, 0x01],  // Network 0xFF00, node 1
-                targetMac: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-                targetProto: [0x00, 0xFF, 0x00, 0x01]
-            )
-            conflictFrames.append(conflictFrame)
-            conflictFrames.append(nil)  // Return nil to indicate timeout
-        }
-
-        await mockIO.state.setFramesToReturn(conflictFrames)
-
-        // This should succeed because the conflict detection only triggers when
-        // the sourceProto or targetProto matches the SPECIFIC node we're probing.
-        // Since node is random, it's unlikely to match node 1.
-        // Let me simplify this test to just verify the non-conflict path works.
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
-        #expect(address.network == 0xFF00)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
     }
 
-    /// Test conflict detection when targetProto matches probed address
-    /// This tests the `message.targetProto == protocolAddress` branch (line 49)
     @Test func acquireDetectsConflictFromTargetProtoMatch() async throws {
         let mockIO = MockFrameIO()
 
-        // Build an AARP frame where targetProto matches what we're probing
         let aarpFrame = MockAARPFrameBuilder.buildAARPFrame(
             sourceMac: [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x02],
-            sourceProto: [0x00, 0xFF, 0x00, 0x99],  // Different address
+            sourceProto: [0x00, 0x00, 0x01, 0x99],
             targetMac: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-            targetProto: [0x00, 0xFF, 0x00, 0x99]  // Probing for this address
+            targetProto: [0x00, 0x00, 0x01, 0x99]
         )
 
         await mockIO.state.setFramesToReturn([aarpFrame, nil])
 
-        // Should still succeed since the random node won't match 0x99
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
-        #expect(address.network == 0xFF00)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
     }
 
-    /// Test that AARP frames from the local MAC are ignored (continue branch)
     @Test func acquireIgnoresAARPFromLocalMac() async throws {
         let mockIO = MockFrameIO()
 
-        // Run acquire - it will probe with the local MAC and we can verify behavior
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
 
-        // Get the local MAC from the sent frame
         let sentFrames = await mockIO.state.getSentFrames()
-        #expect(sentFrames.count >= 1)
-
-        // Verify success - the test confirms the code path exists
-        #expect(address.network == 0xFF00)
+        #expect(sentFrames.count == 1)
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
     }
 
-    /// Test empty frame list returns successfully (no conflict)
     @Test func acquireSucceedsWithEmptyFrameList() async throws {
         let mockIO = MockFrameIO()
-
-        // No frames to return
         await mockIO.state.setFramesToReturn([])
 
-        let address = try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
-        #expect(address.network == 0xFF00)
+        let address = try await AppleTalkAddressAcquirer.acquire(
+            interface: "en0",
+            io: mockIO,
+            probeCount: 1,
+            probeIntervalSeconds: 0.002
+        )
+        #expect(AppleTalkAddressAcquirer.startupNetworkRange.contains(address.network))
         #expect(address.node >= 1 && address.node <= 253)
     }
 
-    /// Test that acquire throws error when all 10 retries fail due to conflicts
-    /// This tests the error throw on line 32 of AppleTalkAddressAcquirer.swift
+    /// Test that acquire throws error when all candidate retries fail due to conflicts
     @Test func acquireThrowsAfterAllRetriesFail() async {
         let mockIO = AlwaysConflictMockFrameIO()
 
-        // This mock always returns a conflict response matching the probed address
-        // After 10 failed attempts, acquire should throw an error
         await #expect(throws: (any Error).self) {
-            try await AppleTalkAddressAcquirer.acquire(interface: "en0", io: mockIO)
+            try await AppleTalkAddressAcquirer.acquire(
+                interface: "en0",
+                io: mockIO,
+                probeCount: 2,
+                probeIntervalSeconds: 0.002,
+                maxCandidateAttempts: 5
+            )
         }
     }
 }

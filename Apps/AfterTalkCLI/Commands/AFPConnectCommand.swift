@@ -8,8 +8,14 @@ import Foundation
 import LineNoise
 import Logging
 import AFPProtocol
+import AFPServer
 import Shared
 import AppleTalkCore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - AFP Command (AFP server operations)
 
@@ -59,8 +65,11 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .shortAndLong, help: "Username for authentication")
         var user: String?
 
-        @Option(name: [.customShort("P"), .long], help: "Password")
+        @Option(name: [.customShort("P"), .long], help: "Password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
         var pass: String?
+
+        @Flag(name: .long, help: "Read password from stdin (avoids exposing password in process arguments)")
+        var passwordStdin: Bool = false
 
         @Flag(name: .shortAndLong, help: "Connect as guest")
         var guest: Bool = false
@@ -91,7 +100,7 @@ struct AFPCommand: AsyncParsableCommand {
 
             let transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
 
-            let factory = parent.root.globalOptions.serviceFactory
+            let factory = try parent.root.globalOptions.makeServiceFactory()
 
             // Build NetworkTransport based on mode
             let networkTransport: NetworkTransport
@@ -119,7 +128,7 @@ struct AFPCommand: AsyncParsableCommand {
             }
 
             // Create transport via ServiceFactory (unified path for all transports)
-            let afpTransport = factory.createTransport(
+            let afpTransport = try factory.createTransport(
                 transport: networkTransport,
                 serverAddress: serverAddress,
                 localNode: node
@@ -131,7 +140,7 @@ struct AFPCommand: AsyncParsableCommand {
             if !nonInteractive { print("Connecting to \(host):\(port)...") }
             try await state.connect()
             if !nonInteractive {
-                print("Connected to \(await state.serverName)")
+                print("Connected to \((await state.serverName).sanitizedForDisplay())")
                 if readOnly {
                     print("(Read-only mode)")
                 }
@@ -143,14 +152,26 @@ struct AFPCommand: AsyncParsableCommand {
                 try await state.loginGuest()
             } else if let username = user {
                 let password: String
-                if let p = pass {
+                if passwordStdin {
+                    guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
+                        await state.disconnect()
+                        throw ValidationError("Failed to read password from stdin")
+                    }
+                    password = stdinPass
+                } else if let p = pass {
                     password = p
+                } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+                    password = envPass
                 } else {
                     // Prompt for password
                     print("Password: ", terminator: "")
-                    password = TerminalHelpers.readPassword() ?? ""
+                    guard let prompted = TerminalHelpers.readPassword() else {
+                        await state.disconnect()
+                        return
+                    }
+                    password = prompted
                 }
-                if !nonInteractive { print("Logging in as \(username)...") }
+                if !nonInteractive { print("Logging in as \(username.sanitizedForDisplay())...") }
                 try await state.login(username: username, password: password)
             } else {
                 if !nonInteractive { print("Logging in as guest...") }
@@ -333,8 +354,8 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TCP port (default: 548)")
         var port: UInt16 = 548
 
-        @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk")
-        var localNode: UInt8 = 128
+        @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk (default: auto-acquire via AARP)")
+        var localNode: UInt8?
 
         @Option(name: .long, help: "AppleTalk network number (default: 65280/0xFF00)")
         var network: UInt16 = 0xFF00
@@ -342,16 +363,30 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
 
+        @Option(name: .long, help: "Optional username for authenticated Cleartxt Passwrd login")
+        var authUser: String?
+
+        @Option(name: .long, help: "Password for --auth-user (or set AFTERTALK_SERVER_PASSWORD)")
+        var authPass: String?
+
+        @Flag(name: .long, help: "Disable guest login (requires --auth-user)")
+        var noGuest: Bool = false
+
         func validate() throws {
             if volume.isEmpty {
                 throw ValidationError("At least one --volume is required")
             }
 
             let transportMode = transport.lowercased()
-            if transportMode != "ethertalk" && transportMode != "tcp" {
-                throw ValidationError("Invalid transport. Use 'ethertalk' or 'tcp'.")
+            if transportMode == "tcp" {
+                throw ValidationError("TCP transport is not yet supported for 'aft afp serve'; use '--transport ethertalk'.")
             }
-            // Interface is auto-detected if not specified for ethertalk
+            if transportMode != "ethertalk" {
+                throw ValidationError("Invalid transport. Use 'ethertalk'.")
+            }
+            if noGuest && authUser == nil {
+                throw ValidationError("--no-guest requires --auth-user to be set.")
+            }
         }
 
         func run() async throws {
@@ -397,36 +432,55 @@ struct AFPCommand: AsyncParsableCommand {
                 logger.info("Volume: \(volumeName) -> \(url.path)")
             }
 
-            let transportMode = transport.lowercased()
+            var users: [String: String] = [:]
+            if let u = authUser {
+                let p = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
+                users[u] = p
+            }
+            let authConfig = AFPServerAuthConfig(allowGuest: !noGuest, users: users)
 
-            if transportMode == "ethertalk" {
-                // Auto-detect interface if not specified
-                let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+            logger.info("Starting AFP server '\(name)' on \(interfaceName)...")
 
-                logger.info("Starting AFP server '\(name)' on \(interfaceName) (\(network).\(localNode))...")
+            do {
+                let server = try await AFPServerCore(
+                    name: name,
+                    interface: interfaceName,
+                    localNode: localNode,
+                    network: network,
+                    volumes: volumes,
+                    authConfig: authConfig
+                )
 
-                do {
-                    let server = try await AFPServerCore(
-                        name: name,
-                        interface: interfaceName,
-                        localNode: localNode,
-                        network: network,
-                        volumes: volumes
-                    )
+                logger.info("Server started. Press Ctrl+C to stop.")
+                logger.info("Server should appear in Chooser as '\(name)'")
 
-                    logger.info("Server started. Press Ctrl+C to stop.")
-                    logger.info("Server should appear in Chooser as '\(name)'")
+                // Graceful SIGINT/SIGTERM shutdown via DispatchSource
+                let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+                let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+                signal(SIGINT, SIG_IGN)
+                signal(SIGTERM, SIG_IGN)
 
-                    // Run until interrupted
-                    try await server.start()
-
-                } catch {
-                    logger.error("Server error: \(error)")
-                    Self.exit(withError: ExitCode(1))
+                let stopHandler: @Sendable () -> Void = {
+                    sigInt.cancel()
+                    sigTerm.cancel()
+                    Task {
+                        await server.stop()
+                    }
                 }
+                sigInt.setEventHandler(handler: stopHandler)
+                sigTerm.setEventHandler(handler: stopHandler)
+                sigInt.resume()
+                sigTerm.resume()
 
-            } else {
-                logger.error("TCP transport not yet implemented")
+                try await server.start()
+
+                sigInt.cancel()
+                sigTerm.cancel()
+                signal(SIGINT, SIG_DFL)
+                signal(SIGTERM, SIG_DFL)
+            } catch {
+                logger.error("Server error: \(error)")
                 Self.exit(withError: ExitCode(1))
             }
         }

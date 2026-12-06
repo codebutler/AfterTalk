@@ -6,28 +6,47 @@
 import Foundation
 import AFPProtocol
 
+@MainActor
 enum Formatters {
+    private static let decimalFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
+
+    private static let fullDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, MMM d, yyyy, h:mm a"
+        return f
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d/yy h:mm a"
+        return f
+    }()
+
     /// Format byte count in human-readable form (Mac OS 9 style)
     static func formatSize(_ bytes: Int64) -> String {
-        if bytes < 1024 {
-            return "\(bytes) bytes"
-        } else if bytes < 1024 * 1024 {
-            let kb = Double(bytes) / 1024.0
+        let clamped = max(0, bytes)
+        if clamped < 1024 {
+            return "\(clamped) bytes"
+        } else if clamped < 1024 * 1024 {
+            let kb = Double(clamped) / 1024.0
             return String(format: "%.1f KB", kb)
-        } else if bytes < 1024 * 1024 * 1024 {
-            let mb = Double(bytes) / (1024.0 * 1024.0)
+        } else if clamped < 1024 * 1024 * 1024 {
+            let mb = Double(clamped) / (1024.0 * 1024.0)
             return String(format: "%.1f MB", mb)
         } else {
-            let gb = Double(bytes) / (1024.0 * 1024.0 * 1024.0)
+            let gb = Double(clamped) / (1024.0 * 1024.0 * 1024.0)
             return String(format: "%.1f GB", gb)
         }
     }
 
     /// Format byte count as disk allocation (Mac OS 9 "on disk" style: "8 K on disk")
     static func formatSizeDisk(_ bytes: Int64) -> String {
-        // Round up to nearest KB (Mac OS 9 used 512-byte allocation blocks,
-        // but displayed in K)
-        let kb = max(1, (bytes + 1023) / 1024)
+        let clamped = max(0, bytes)
+        let kb = max(1, (clamped + 1023) / 1024)
         if kb < 1024 {
             return "\(kb) K on disk"
         } else if kb < 1024 * 1024 {
@@ -41,25 +60,19 @@ enum Formatters {
 
     /// Format a number with comma separators
     static func formatNumber(_ value: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        return decimalFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     /// Format date in Mac OS 9 style
     static func formatDate(_ date: Date?) -> String {
         guard let date = date else { return "--" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "EEE, MMM d, yyyy, h:mm a"
-        return formatter.string(from: date)
+        return fullDateFormatter.string(from: date)
     }
 
     /// Short date format for table columns
     static func formatDateShort(_ date: Date?) -> String {
         guard let date = date else { return "--" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "M/d/yy h:mm a"
-        return formatter.string(from: date)
+        return shortDateFormatter.string(from: date)
     }
 
     /// Get kind string from file info

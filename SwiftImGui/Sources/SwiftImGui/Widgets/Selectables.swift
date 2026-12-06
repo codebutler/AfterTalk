@@ -43,7 +43,7 @@ public struct Selectable: UIComponent {
 
     public func render() {
         let clicked: Bool
-        if var selected {
+        if let selected {
             clicked = selected.withUnsafeMutablePointer { ptr in
                 ImGui.Selectable(label, ptr, flags, size)
             }
