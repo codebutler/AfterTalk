@@ -1,7 +1,7 @@
 // OSLogHandler.swift
 // AfterTalkFS
 //
-// Swift-log handler that outputs to Apple's unified logging (os_log)
+// Swift-log handler that outputs to Apple's unified logging (os_log) and forwards to XPC helper
 
 import Foundation
 import Logging
@@ -9,22 +9,32 @@ import os.log
 
 // MARK: - Early Startup Logging
 
-/// OSLog instance for early startup before swift-log is bootstrapped
 private let startupOSLog = OSLog(subsystem: "com.codebutler.aftertalk.fs", category: "startup")
 
-/// Log a message before swift-log is bootstrapped
-/// Use this for logging during extension init() before configureOSLogging() is called
 func earlyLog(_ message: String) {
-    os_log("%{public}@", log: startupOSLog, type: .fault, message)
+    os_log("%{public}@", log: startupOSLog, type: .info, message)
 }
 
 // MARK: - Configuration
 
-/// Configure swift-log to output to OSLog
-/// Call this before creating any Loggers
-func configureOSLogging(level: Logging.Logger.Level = .debug) {
+private let bootstrapLock = NSLock()
+private nonisolated(unsafe) var isLoggingBootstrapped = false
+
+/// Configure swift-log to output to OSLog (idempotent — safe against double bootstrap)
+func configureOSLogging(level: Logging.Logger.Level? = nil) {
+    bootstrapLock.lock()
+    defer { bootstrapLock.unlock() }
+    guard !isLoggingBootstrapped else { return }
+    isLoggingBootstrapped = true
+
+    #if DEBUG
+    let effectiveLevel = level ?? .debug
+    #else
+    let effectiveLevel = level ?? .info
+    #endif
+
     LoggingSystem.bootstrap { label in
-        OSLogHandler(label: label, level: level)
+        OSLogHandler(label: label, level: effectiveLevel)
     }
 }
 
@@ -35,7 +45,7 @@ struct OSLogHandler: Logging.LogHandler {
     var logLevel: Logging.Logger.Level
     var metadata: Logging.Logger.Metadata = [:]
 
-    init(label: String, level: Logging.Logger.Level = .debug) {
+    init(label: String, level: Logging.Logger.Level = .info) {
         self.label = label
         self.osLog = OSLog(subsystem: label, category: "default")
         self.logLevel = level
@@ -55,21 +65,19 @@ struct OSLogHandler: Logging.LogHandler {
         function: String,
         line: UInt
     ) {
-        // Map swift-log levels to os_log types
-        // Using .default for info so it shows in log stream without --level flags
-        // To see debug logs, use: log stream --level debug --predicate 'subsystem == "..."'
         let osLogType: OSLogType
         switch level {
         case .trace, .debug:
             osLogType = .debug
         case .info, .notice:
-            osLogType = .default  // .default is always visible, .info is filtered
+            osLogType = .default
         case .warning, .error:
             osLogType = .error
         case .critical:
             osLogType = .fault
         }
         let fullMessage = "[\(level)] \(message)"
-        os_log("%{public}@", log: osLog, type: osLogType, fullMessage)
+        // Do not mark arbitrary log payloads as %{public}@ so sensitive data stays redacted by default
+        os_log("%{private}@", log: osLog, type: osLogType, fullMessage)
     }
 }

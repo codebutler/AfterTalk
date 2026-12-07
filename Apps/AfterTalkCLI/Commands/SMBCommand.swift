@@ -13,10 +13,8 @@ import SMBServer
 
 #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
 import Darwin
-private func processExit(_ code: Int32) { Darwin.exit(code) }
 #else
 import Glibc
-private func processExit(_ code: Int32) { Glibc.exit(code) }
 #endif
 
 // MARK: - SMB Command
@@ -53,8 +51,11 @@ struct SMBCommand: AsyncParsableCommand {
         @Option(name: [.customShort("u"), .long], help: "AFP username")
         var afpUser: String?
 
-        @Option(name: [.customShort("p"), .long], help: "AFP password")
+        @Option(name: [.customShort("p"), .long], help: "AFP password (prefer --password-stdin or AFTERTALK_PASSWORD env var)")
         var afpPass: String?
+
+        @Flag(name: .long, help: "Read AFP password from stdin")
+        var passwordStdin: Bool = false
 
         @Flag(name: .long, help: "Connect to AFP as guest")
         var afpGuest: Bool = false
@@ -117,7 +118,7 @@ struct SMBCommand: AsyncParsableCommand {
                 // Create AFP client based on transport
                 let afpClient: AFPClient
 
-                let factory = parent.root.globalOptions.serviceFactory
+                let factory = try parent.root.globalOptions.makeServiceFactory()
 
                 if transport == "tcp" {
                     logger.info("Connecting to AFP server at \(host):\(afpPort) via TCP")
@@ -152,7 +153,24 @@ struct SMBCommand: AsyncParsableCommand {
                 if afpGuest {
                     logger.info("Connecting as guest")
                     try await afpBackend.connect(username: nil, password: nil)
-                } else if let user = afpUser, let pass = afpPass {
+                } else if let user = afpUser {
+                    let pass: String
+                    if passwordStdin {
+                        guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
+                            throw ValidationError("Failed to read AFP password from stdin")
+                        }
+                        pass = stdinPass
+                    } else if let p = afpPass {
+                        pass = p
+                    } else if let envPass = ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] {
+                        pass = envPass
+                    } else {
+                        print("AFP Password for \(user): ", terminator: "")
+                        guard let prompted = TerminalHelpers.readPassword() else {
+                            return
+                        }
+                        pass = prompted
+                    }
                     logger.info("Connecting as '\(user)'")
                     try await afpBackend.connect(username: user, password: pass)
                 } else {
@@ -184,18 +202,37 @@ struct SMBCommand: AsyncParsableCommand {
                 logger.info("Server is in READ-ONLY mode")
             }
 
-            // Handle SIGINT/SIGTERM for graceful shutdown
-            signal(SIGINT) { _ in
-                print("\nReceived interrupt signal, shutting down...")
-                processExit(0)
+            // Graceful SIGINT/SIGTERM shutdown via DispatchSource (async-signal-safe)
+            let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+            let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+            signal(SIGINT, SIG_IGN)
+            signal(SIGTERM, SIG_IGN)
+
+            let shutdownLock = NSLock()
+            nonisolated(unsafe) var stopping = false
+            let shutdown: @Sendable () -> Void = {
+                let shouldStop = shutdownLock.withLock {
+                    if stopping { return false }
+                    stopping = true
+                    return true
+                }
+                guard shouldStop else { return }
+                Task {
+                    try? await smbServer.stop()
+                }
             }
-            signal(SIGTERM) { _ in
-                print("\nReceived terminate signal, shutting down...")
-                processExit(0)
-            }
+            sigInt.setEventHandler(handler: shutdown)
+            sigTerm.setEventHandler(handler: shutdown)
+            sigInt.resume()
+            sigTerm.resume()
 
             // Wait for server to stop (blocks until shutdown)
             try await smbServer.wait()
+
+            sigInt.cancel()
+            sigTerm.cancel()
+            signal(SIGINT, SIG_DFL)
+            signal(SIGTERM, SIG_DFL)
         }
     }
 }

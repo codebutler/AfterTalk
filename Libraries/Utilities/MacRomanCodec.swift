@@ -15,18 +15,27 @@ public enum MacRomanCodec {
 
     // MARK: - Encoding
 
+    private static func normalizeNFC(_ string: String) -> String {
+        #if os(WASI)
+        return string
+        #else
+        return string.precomposedStringWithCanonicalMapping
+        #endif
+    }
+
     /// Convert a Unicode string to MacRoman data
     ///
     /// Table-driven on every platform: swift-foundation's `.macOSRoman`
     /// outside Darwin maps high bytes wrongly (é → 0xBC instead of 0x8E,
     /// measured on the Swift 6.4.2 WASI SDK).
     public static func encode(_ string: String) -> Data? {
-        var result = Data()
-        for scalar in string.unicodeScalars {
+        let normalized = normalizeNFC(string)
+        var result = Data(capacity: normalized.unicodeScalars.count)
+        for scalar in normalized.unicodeScalars {
             if scalar.value < 0x80 {
                 result.append(UInt8(scalar.value))
-            } else if let byte = unicodeToMacRoman[scalar.value] {
-                result.append(byte)
+            } else if let macRoman = unicodeToMacRoman[scalar.value] {
+                result.append(macRoman)
             } else {
                 return nil
             }
@@ -36,8 +45,9 @@ public enum MacRomanCodec {
 
     /// Convert a Unicode string to MacRoman, replacing unencodable characters
     public static func encodeWithReplacement(_ string: String, replacement: UInt8 = 0x3F) -> Data {
-        var result = Data()
-        for scalar in string.unicodeScalars {
+        let normalized = normalizeNFC(string)
+        var result = Data(capacity: normalized.unicodeScalars.count)
+        for scalar in normalized.unicodeScalars {
             if let macRoman = unicodeToMacRoman[scalar.value] {
                 result.append(macRoman)
             } else if scalar.value < 128 {
@@ -53,9 +63,10 @@ public enum MacRomanCodec {
 
     // MARK: - Decoding
 
-    /// Convert MacRoman data to a Unicode string
+    /// Convert MacRoman data to a Unicode string (cross-platform)
     public static func decode(_ data: Data) -> String? {
         var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(data.count)
         for byte in data {
             let value = byte < 0x80 ? UInt32(byte) : macRomanHighBytes[Int(byte) - 0x80]
             guard let scalar = Unicode.Scalar(value) else { return nil }
@@ -73,68 +84,112 @@ public enum MacRomanCodec {
 
     /// Sanitize a filename for use on Classic Mac OS
     /// - Removes characters not valid in HFS filenames
-    /// - Truncates to 31 characters (HFS limit) or 255 (HFS+ limit)
-    /// - Handles empty strings
+    /// - Truncates to 31 MacRoman bytes (HFS limit) or 255 UTF-16 code units (HFS+ limit)
+    /// - Handles empty strings and reserved dot names
     public static func sanitizeFilename(_ name: String, forHFSPlus: Bool = true) -> String {
         guard !name.isEmpty else {
             return "Untitled"
         }
 
-        let maxLength = forHFSPlus ? 255 : 31
+        let normalized = normalizeNFC(name)
+        let maxLimit = forHFSPlus ? 255 : 31
 
-        // Characters not allowed in HFS/HFS+ filenames
-        // HFS: colon (:) is the path separator
-        // Also avoid control characters
-        var sanitized = name.unicodeScalars.compactMap { scalar -> Character? in
-            // Colons are path separators in classic Mac OS
-            if scalar == ":" {
-                return "-"
+        var result = ""
+        var currentUnits = 0
+
+        for char in normalized {
+            // Skip characters composed solely of control characters / DEL
+            let filteredScalars = char.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
+                if scalar == ":" { return "-" }
+                if scalar == "/" { return "-" }
+                if scalar.value < 32 || scalar.value == 127 { return nil }
+                return scalar
             }
-            // Control characters
-            if scalar.value < 32 {
-                return nil
+            guard !filteredScalars.isEmpty else { continue }
+            let cleanChar = Character(String(String.UnicodeScalarView(filteredScalars)))
+            let charUnits = forHFSPlus
+                ? cleanChar.utf16.count
+                : encodeWithReplacement(String(cleanChar)).count
+            if currentUnits + charUnits > maxLimit {
+                break
             }
-            // DEL character
-            if scalar.value == 127 {
-                return nil
-            }
-            return Character(scalar)
+            result.append(cleanChar)
+            currentUnits += charUnits
         }
 
-        // Truncate if needed
-        if sanitized.count > maxLength {
-            sanitized = Array(sanitized.prefix(maxLength))
+        if result.isEmpty || result == "." || result == ".." {
+            return "Untitled"
         }
-
-        let result = String(sanitized)
-        return result.isEmpty ? "Untitled" : result
+        return result
     }
 
     /// Convert a modern path to Classic Mac OS format
     /// Unix uses /, Classic Mac uses :
     public static func convertPathToMacFormat(_ unixPath: String) -> String {
-        // Replace / with :
-        // Note: empty path component at start means absolute path
-        var components = unixPath.split(separator: "/", omittingEmptySubsequences: false)
+        let cleaned = String(unixPath.filter { $0 != "\0" })
+        guard !cleaned.isEmpty else { return "" }
 
-        // Handle absolute paths
-        if components.first == "" {
-            components.removeFirst()
+        let isAbsolute = cleaned.hasPrefix("/")
+        // Split collapsing repeated slashes so "//" never turns into Classic Mac "::" parent traversal
+        let rawComponents = cleaned.split(separator: "/", omittingEmptySubsequences: true)
+        if rawComponents.isEmpty {
+            return ""
         }
 
-        return components.joined(separator: ":")
+        var macComponents: [String] = []
+        for comp in rawComponents {
+            let s = String(comp)
+            if s == "." {
+                continue
+            } else if s == ".." {
+                // Classic Mac parent directory marker is an empty component (producing "::")
+                macComponents.append("")
+            } else {
+                // Escape literal ':' within a Unix filename component as '/'
+                macComponents.append(String(s.map { $0 == ":" ? "/" : $0 }))
+            }
+        }
+
+        let joined = macComponents.joined(separator: ":")
+        if isAbsolute {
+            return joined
+        }
+        // Multi-component relative paths (or leading "..") require a leading ":" in Classic Mac OS
+        if macComponents.count > 1 || macComponents.first == "" {
+            return ":" + joined
+        }
+        return joined
     }
 
     /// Convert a Classic Mac OS path to Unix format
     public static func convertPathToUnixFormat(_ macPath: String) -> String {
-        let components = macPath.split(separator: ":", omittingEmptySubsequences: true)
-        let path = components.joined(separator: "/")
-        // Classic Mac paths starting with : are relative, otherwise absolute
-        if macPath.hasPrefix(":") {
-            return path
-        } else {
-            return "/" + path
+        let cleaned = String(macPath.filter { $0 != "\0" })
+        guard !cleaned.isEmpty else { return "/" }
+
+        let isRelative = cleaned.hasPrefix(":")
+        let body = isRelative ? String(cleaned.dropFirst()) : cleaned
+        let rawParts = body.split(separator: ":", omittingEmptySubsequences: false)
+
+        var unixComponents: [String] = []
+        for (idx, part) in rawParts.enumerated() {
+            if part.isEmpty {
+                // Trailing colon on a folder path is ignored; consecutive colons mean ".."
+                if idx == rawParts.count - 1 {
+                    continue
+                }
+                if isRelative {
+                    unixComponents.append("..")
+                } else if !unixComponents.isEmpty {
+                    unixComponents.removeLast()
+                }
+            } else {
+                // Swap Classic Mac literal '/' inside a filename component to ':'
+                unixComponents.append(String(part.map { $0 == "/" ? ":" : $0 }))
+            }
         }
+
+        let path = unixComponents.joined(separator: "/")
+        return isRelative ? path : "/" + path
     }
 
     // MARK: - Character Mapping

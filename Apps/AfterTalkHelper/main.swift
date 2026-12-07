@@ -7,11 +7,15 @@
 import Foundation
 import Logging
 
-let helperVersion = 7  // Increment when making changes to verify deployment
+let helperVersion = 8  // Increment when making changes to verify deployment
 
 // Configure logging FIRST - before any Logger instances are created
 // This installs our broadcast handler that sends to both OSLog and XPC subscribers
+#if DEBUG
 configureBroadcastLogging(level: .debug)
+#else
+configureBroadcastLogging(level: .info)
+#endif
 
 let logger = Logger(label: "com.codebutler.aftertalk.helper.main")
 logger.info("AfterTalkHelper v\(helperVersion) starting...")

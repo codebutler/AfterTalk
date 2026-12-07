@@ -739,7 +739,7 @@ private func makeTestTreeConnection() -> SMBTreeConnection {
             tree: tree
         )
 
-        await #expect(throws: NTStatus.objectNameNotFound) {
+        await #expect(throws: NTStatus.fileIsADirectory) {
             _ = try await backend.read(
                 path: SMBPath("mydir"),
                 offset: 0,
@@ -902,7 +902,7 @@ private func makeTestTreeConnection() -> SMBTreeConnection {
             tree: tree
         )
 
-        await #expect(throws: NTStatus.objectNameNotFound) {
+        await #expect(throws: NTStatus.fileIsADirectory) {
             _ = try await backend.write(
                 path: SMBPath("mydir"),
                 offset: 0,
@@ -1527,7 +1527,7 @@ private func makeTestTreeConnection() -> SMBTreeConnection {
             tree: tree
         )
 
-        await #expect(throws: NTStatus.objectNameNotFound) {
+        await #expect(throws: NTStatus.fileIsADirectory) {
             try await backend.truncateFile(
                 path: SMBPath("mydir"),
                 newSize: 100,

@@ -5,7 +5,17 @@ import Foundation
 #endif
 
 public enum AppleTalkAddressAcquirer {
-    public static func acquire(interface: String, io: AppleTalkDatagramIO) async throws -> AppleTalkAddress {
+    /// Inside AppleTalk Ch. 2: startup network range is 0xFF00...0xFFFE
+    public static let startupNetworkRange: ClosedRange<UInt16> = 0xFF00...0xFFFE
+
+    public static func acquire(
+        interface: String,
+        io: AppleTalkDatagramIO,
+        probeCount: Int = 10,
+        probeIntervalSeconds: Double = 0.01,
+        maxCandidateAttempts: Int = 10,
+        networkRange: ClosedRange<UInt16> = 0xFF00...0xFF00
+    ) async throws -> AppleTalkAddress {
         guard let frameIO = io as? AppleTalkFrameIO else {
             return AppleTalkAddress(network: 0, node: 1, socket: 0)
         }
@@ -20,8 +30,13 @@ public enum AppleTalkAddressAcquirer {
             sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
             #endif
         }
-        let network: UInt16 = 0xFF00
-        for _ in 0..<10 {
+
+        let probesPerCandidate = max(1, probeCount)
+        let attempts = max(1, maxCandidateAttempts)
+
+        for _ in 0..<attempts {
+            try Task.checkCancellation()
+            let network = UInt16.random(in: networkRange)
             let node = randomNodeID()
             let protocolAddress = [UInt8(0), UInt8(network >> 8), UInt8(network & 0xFF), node]
             let probe = AARPHelper.buildProbe(sourceMac: sourceMac, sourceProto: protocolAddress)
@@ -30,14 +45,22 @@ public enum AppleTalkAddressAcquirer {
                 source: sourceMac,
                 payload: probe
             )
-            try await frameIO.sendFrame(frame)
 
-            let conflict = try await waitForAARPConflict(
-                frameIO: frameIO,
-                localMac: sourceMac,
-                protocolAddress: protocolAddress,
-                timeoutSeconds: 0.1
-            )
+            var conflict = false
+            for _ in 0..<probesPerCandidate {
+                try Task.checkCancellation()
+                try await frameIO.sendFrame(frame)
+                if try await waitForAARPConflict(
+                    frameIO: frameIO,
+                    localMac: sourceMac,
+                    protocolAddress: protocolAddress,
+                    timeoutSeconds: probeIntervalSeconds
+                ) {
+                    conflict = true
+                    break
+                }
+            }
+
             if !conflict {
                 return AppleTalkAddress(network: network, node: node, socket: 0)
             }
@@ -51,8 +74,10 @@ public enum AppleTalkAddressAcquirer {
         protocolAddress: [UInt8],
         timeoutSeconds: Double
     ) async throws -> Bool {
-        let deadline = ContinuousClock.now + .milliseconds(Int(timeoutSeconds * 1000))
+        let clampedMs = max(0, Int((timeoutSeconds * 1000.0).rounded()))
+        let deadline = ContinuousClock.now + .milliseconds(clampedMs)
         while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
             if let frame = try await frameIO.readFrame(until: deadline) {
                 if let parsed = EtherTalkFramer.parse(frame), !parsed.isAppleTalk,
                    let message = AARPHelper.parse(parsed.payload) {

@@ -28,12 +28,18 @@ public enum AFPDateConverter {
         return afpEpochDate.addingTimeInterval(TimeInterval(signedTimestamp))
     }
 
-    /// Convert a Date to AFP timestamp
+    /// Convert a Date to AFP timestamp (clamped to valid Int32 range to prevent traps on extreme dates)
     /// - Parameter date: The date to convert
     /// - Returns: Seconds since AFP epoch as unsigned 32-bit
     public static func toAFPTimestamp(_ date: Date) -> UInt32 {
         let interval = date.timeIntervalSince1970 - afpEpoch
-        return UInt32(bitPattern: Int32(interval))
+        guard interval.isFinite else {
+            return zeroTimestamp
+        }
+        let minVal = TimeInterval(Int32.min)
+        let maxVal = TimeInterval(Int32.max)
+        let clamped = min(max(interval, minVal), maxVal)
+        return UInt32(bitPattern: Int32(clamped))
     }
 
     /// Check if a date is within the valid AFP timestamp range

@@ -324,7 +324,7 @@ struct AFPBinaryDecoderTests {
             var data = Data()
             data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])  // Timestamp
             data.append(0x01)  // Volume count
-            data.append(0x80)  // Flags: bit 7 = HasPassword
+            data.append(0x80)  // Flags: bit 7 (0x80) = HasPassword per Inside AppleTalk Ch. 13
             data.append(0x06)  // Name length
             data.append(contentsOf: [0x53, 0x65, 0x63, 0x72, 0x65, 0x74])  // "Secret"
 
@@ -571,8 +571,8 @@ struct AFPBinaryDecoderTests {
         @Test("Parse open fork with data length")
         func parseWithDataLength() throws {
             var data = Data()
-            // Bitmap: data fork length requested (bit 0)
-            data.append(contentsOf: [0x00, 0x01])
+            // Bitmap: data fork length requested (bit 9 = 0x0200 per AFP file bitmap)
+            data.append(contentsOf: [0x02, 0x00])
             // Fork ref num
             data.append(contentsOf: [0x00, 0x05])
             // Data fork length
@@ -582,6 +582,24 @@ struct AFPBinaryDecoderTests {
 
             #expect(result.forkRefNum == 5)
             #expect(result.forkLength == 65536)
+        }
+
+        @Test("Parse open fork with resource fork length and preceding attributes")
+        func parseWithResourceLengthAndAttributes() throws {
+            var data = Data()
+            // Bitmap: attributes (0x0001) + resource fork length (0x0400)
+            data.append(contentsOf: [0x04, 0x01])
+            // Fork ref num
+            data.append(contentsOf: [0x00, 0x07])
+            // Attributes (2 bytes)
+            data.append(contentsOf: [0x00, 0x00])
+            // Resource fork length (4 bytes)
+            data.append(contentsOf: [0x00, 0x00, 0x10, 0x00])  // 4096 bytes
+
+            let result = try AFPBinaryDecoder.parseOpenFork(data)
+
+            #expect(result.forkRefNum == 7)
+            #expect(result.forkLength == 4096)
         }
 
         @Test("Parse open fork with max fork ref num")
@@ -598,7 +616,7 @@ struct AFPBinaryDecoderTests {
         @Test("Parse open fork with large file length")
         func parseLargeFileLength() throws {
             var data = Data()
-            data.append(contentsOf: [0x00, 0x01])  // Bitmap: data fork length
+            data.append(contentsOf: [0x02, 0x00])  // Bitmap: data fork length (0x0200)
             data.append(contentsOf: [0x00, 0x0A])  // Fork ref num
             data.append(contentsOf: [0x7F, 0xFF, 0xFF, 0xFF])  // ~2GB
 

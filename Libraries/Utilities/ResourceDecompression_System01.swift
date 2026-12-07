@@ -89,12 +89,32 @@ extension ResourceDecompression {
     }
 
     private static func decompressSystem01(header: CompressedHeader, data: Data, isSystem1: Bool) -> Data? {
+        guard header.decompressedSize >= 0, header.decompressedSize <= maxDecompressedSize else {
+            return nil
+        }
+        // Allow modest slack (up to 256 bytes) over decompressedSize for final chunk trimming,
+        // strictly capped at maxDecompressedSize to prevent decompression bombs.
+        let maxAllowedOutput = min(maxDecompressedSize, header.decompressedSize + 256)
+        let maxMemoBytes = maxDecompressedSize
+
         var reader = DcmpDataReader(data)
         var output = Data()
-        output.reserveCapacity(header.decompressedSize + 1)
+        output.reserveCapacity(initialOutputCapacity(headerSize: header.decompressedSize + 1, inputCount: data.count))
 
         // Memoization table for repeated sequences
         var memo: [Data] = []
+        var totalMemoBytes = 0
+
+        func canAppend(_ additionalBytes: Int) -> Bool {
+            additionalBytes >= 0 && additionalBytes <= maxAllowedOutput - output.count
+        }
+
+        func appendMemo(_ entry: Data) -> Bool {
+            guard entry.count <= maxMemoBytes - totalMemoBytes else { return false }
+            memo.append(entry)
+            totalMemoBytes += entry.count
+            return true
+        }
 
         // Extension command handler for special sequences
         func executeExtensionCommand() -> Bool {
@@ -102,11 +122,12 @@ extension ResourceDecompression {
 
             switch extCmd {
             case 0:
-                // Export table entries
+                // Export table entries: count * 8 + 6 bytes
                 var index: UInt16 = 6
                 guard let segmentNum = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader) else { return false }
-                let count = UInt32(bitPattern: countRaw) & 0xFFFF
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF)
+                guard canAppend(count * 8 + 6) else { return false }
 
                 for _ in 0..<count {
                     guard let delta = readEncodedInt(&reader) else { return false }
@@ -121,7 +142,7 @@ extension ResourceDecompression {
                 output.appendUInt16BE(0xA9F0)
 
             case 1:
-                // Jump table entries
+                // Jump table entries: count * 8 bytes
                 guard let targetOffsetRaw = readEncodedInt(&reader),
                       let a5OffsetDeltaRaw = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader),
@@ -129,8 +150,9 @@ extension ResourceDecompression {
 
                 var targetOffset = UInt16(truncatingIfNeeded: targetOffsetRaw)
                 let a5OffsetDelta = UInt16(truncatingIfNeeded: a5OffsetDeltaRaw)
-                let count = (UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF) + 1
                 var a5Offset = UInt16(truncatingIfNeeded: a5OffsetInitial)
+                guard canAppend(count * 8) else { return false }
 
                 for x in 0..<count {
                     if x > 0 {
@@ -153,17 +175,17 @@ extension ResourceDecompression {
                 guard let valueRaw = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader) else { return false }
                 let value = UInt8(truncatingIfNeeded: valueRaw)
-                let count = (UInt32(bitPattern: countRaw) & 0xFFFF) + 1
-                for _ in 0..<count {
-                    output.append(value)
-                }
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                guard canAppend(count) else { return false }
+                output.append(contentsOf: repeatElement(value, count: count))
 
             case 3:
                 // Word RLE
                 guard let valueRaw = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader) else { return false }
                 let value = UInt16(truncatingIfNeeded: valueRaw)
-                let count = (UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                guard canAppend(count * 2) else { return false }
                 for _ in 0..<count {
                     output.appendUInt16BE(value)
                 }
@@ -173,7 +195,8 @@ extension ResourceDecompression {
                 guard let valueRaw = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader) else { return false }
                 var value = UInt16(truncatingIfNeeded: valueRaw)
-                let count = (UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                guard canAppend(count * 2) else { return false }
 
                 for x in 0..<count {
                     if x > 0 {
@@ -192,7 +215,8 @@ extension ResourceDecompression {
                 guard let valueRaw = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader) else { return false }
                 var value = UInt16(truncatingIfNeeded: valueRaw)
-                let count = (UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                guard canAppend(count * 2) else { return false }
 
                 for x in 0..<count {
                     if x > 0 {
@@ -207,7 +231,8 @@ extension ResourceDecompression {
                 guard let valueRaw = readEncodedInt(&reader),
                       let countRaw = readEncodedInt(&reader) else { return false }
                 var value = UInt32(bitPattern: valueRaw)
-                let count = (UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                let count = Int(UInt32(bitPattern: countRaw) & 0xFFFF) + 1
+                guard canAppend(count * 4) else { return false }
 
                 for x in 0..<count {
                     if x > 0 {
@@ -232,54 +257,54 @@ extension ResourceDecompression {
                 if command < 0x10 {
                     // Literal bytes: command + 1 bytes
                     let count = Int(command) + 1
-                    guard let bytes = reader.readBytes(count) else { return nil }
+                    guard canAppend(count), let bytes = reader.readBytes(count) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command < 0x20 {
                     // Memorize and output: command - 0x0F bytes
                     let count = Int(command) - 0x0F
-                    guard let bytes = reader.readBytes(count) else { return nil }
-                    memo.append(Data(bytes))
+                    guard canAppend(count), let bytes = reader.readBytes(count) else { return nil }
+                    guard appendMemo(Data(bytes)) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command < 0xD0 {
                     // Recall from memo
                     let index = Int(command) - 0x20
-                    guard index < memo.count else { return nil }
+                    guard index < memo.count, canAppend(memo[index].count) else { return nil }
                     output.append(memo[index])
                 } else if command == 0xD0 {
                     // Extended literal
-                    guard let countRaw = readEncodedInt(&reader) else { return nil }
+                    guard let countRaw = readEncodedInt(&reader), countRaw >= 0 else { return nil }
                     let count = Int(countRaw)
-                    guard let bytes = reader.readBytes(count) else { return nil }
+                    guard canAppend(count), let bytes = reader.readBytes(count) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command == 0xD1 {
                     // Extended memorize and output
-                    guard let countRaw = readEncodedInt(&reader) else { return nil }
+                    guard let countRaw = readEncodedInt(&reader), countRaw >= 0 else { return nil }
                     let count = Int(countRaw)
-                    guard let bytes = reader.readBytes(count) else { return nil }
-                    memo.append(Data(bytes))
+                    guard canAppend(count), let bytes = reader.readBytes(count) else { return nil }
+                    guard appendMemo(Data(bytes)) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command == 0xD2 {
                     // Extended memo recall (offset 0xB0)
                     guard let index = reader.readUInt8() else { return nil }
                     let memoIndex = Int(index) + 0xB0
-                    guard memoIndex < memo.count else { return nil }
+                    guard memoIndex < memo.count, canAppend(memo[memoIndex].count) else { return nil }
                     output.append(memo[memoIndex])
                 } else if command == 0xD3 {
                     // Extended memo recall (offset 0x1B0)
                     guard let index = reader.readUInt8() else { return nil }
                     let memoIndex = Int(index) + 0x1B0
-                    guard memoIndex < memo.count else { return nil }
+                    guard memoIndex < memo.count, canAppend(memo[memoIndex].count) else { return nil }
                     output.append(memo[memoIndex])
                 } else if command == 0xD4 {
                     // Extended memo recall (16-bit index + 0xB0)
                     guard let index = reader.readUInt16BE() else { return nil }
                     let memoIndex = Int(index) + 0xB0
-                    guard memoIndex < memo.count else { return nil }
+                    guard memoIndex < memo.count, canAppend(memo[memoIndex].count) else { return nil }
                     output.append(memo[memoIndex])
                 } else if command < 0xFE {
                     // Constant table lookup
                     let index = Int(command) - 0xD5
-                    guard index < dcmp1ConstTable.count else { return nil }
+                    guard index < dcmp1ConstTable.count, canAppend(2) else { return nil }
                     output.appendUInt16BE(dcmp1ConstTable[index])
                 } else if command == 0xFE {
                     // Extension command
@@ -296,55 +321,55 @@ extension ResourceDecompression {
 
                 if command == 0 {
                     // Extended literal words
-                    guard let countRaw = readEncodedInt(&reader) else { return nil }
-                    let count = Int(countRaw) * 2
-                    guard let bytes = reader.readBytes(count) else { return nil }
+                    guard let countRaw = readEncodedInt(&reader), countRaw >= 0 else { return nil }
+                    let (count, ov) = Int(countRaw).multipliedReportingOverflow(by: 2)
+                    guard !ov, canAppend(count), let bytes = reader.readBytes(count) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command < 0x10 {
                     // Literal words: command * 2 bytes
                     let count = Int(command) * 2
-                    guard let bytes = reader.readBytes(count) else { return nil }
+                    guard canAppend(count), let bytes = reader.readBytes(count) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command == 0x10 {
                     // Extended memorize words
-                    guard let countRaw = readEncodedInt(&reader) else { return nil }
-                    let count = Int(countRaw) * 2
-                    guard let bytes = reader.readBytes(count) else { return nil }
-                    memo.append(Data(bytes))
+                    guard let countRaw = readEncodedInt(&reader), countRaw >= 0 else { return nil }
+                    let (count, ov) = Int(countRaw).multipliedReportingOverflow(by: 2)
+                    guard !ov, canAppend(count), let bytes = reader.readBytes(count) else { return nil }
+                    guard appendMemo(Data(bytes)) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command < 0x20 {
                     // Memorize words: (command - 0x10) * 2 bytes
                     let count = (Int(command) - 0x10) * 2
-                    guard let bytes = reader.readBytes(count) else { return nil }
-                    memo.append(Data(bytes))
+                    guard canAppend(count), let bytes = reader.readBytes(count) else { return nil }
+                    guard appendMemo(Data(bytes)) else { return nil }
                     output.append(contentsOf: bytes)
                 } else if command == 0x20 {
                     // Extended memo recall (offset 0x28)
                     guard let index = reader.readUInt8() else { return nil }
                     let memoIndex = Int(index) + 0x28
-                    guard memoIndex < memo.count else { return nil }
+                    guard memoIndex < memo.count, canAppend(memo[memoIndex].count) else { return nil }
                     output.append(memo[memoIndex])
                 } else if command == 0x21 {
                     // Extended memo recall (offset 0x128)
                     guard let index = reader.readUInt8() else { return nil }
                     let memoIndex = Int(index) + 0x128
-                    guard memoIndex < memo.count else { return nil }
+                    guard memoIndex < memo.count, canAppend(memo[memoIndex].count) else { return nil }
                     output.append(memo[memoIndex])
                 } else if command == 0x22 {
                     // Extended memo recall (16-bit index + 0x28)
                     guard let index = reader.readUInt16BE() else { return nil }
                     let memoIndex = Int(index) + 0x28
-                    guard memoIndex < memo.count else { return nil }
+                    guard memoIndex < memo.count, canAppend(memo[memoIndex].count) else { return nil }
                     output.append(memo[memoIndex])
                 } else if command < 0x4B {
                     // Memo recall
                     let index = Int(command) - 0x23
-                    guard index < memo.count else { return nil }
+                    guard index < memo.count, canAppend(memo[index].count) else { return nil }
                     output.append(memo[index])
                 } else if command < 0xFE {
                     // Constant table lookup
                     let index = Int(command) - 0x4B
-                    guard index < dcmp0ConstTable.count else { return nil }
+                    guard index < dcmp0ConstTable.count, canAppend(2) else { return nil }
                     output.appendUInt16BE(dcmp0ConstTable[index])
                 } else if command == 0xFE {
                     // Extension command
@@ -358,7 +383,7 @@ extension ResourceDecompression {
 
         // Trim to exact size
         if output.count > header.decompressedSize {
-            output = output.prefix(header.decompressedSize)
+            output = Data(output.prefix(header.decompressedSize))
         }
 
         return output

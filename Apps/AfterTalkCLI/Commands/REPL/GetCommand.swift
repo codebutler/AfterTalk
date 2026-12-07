@@ -121,23 +121,28 @@ struct Get: AsyncParsableCommand {
         let startTime = Date()
         let isInteractive = REPLHelpers.isInteractiveMode()
 
-        // Phase 1: Scan directory tree
+        // Phase 1: Scan directory tree with traversal containment and cycle/depth protection
+        let rootDestination = URL(fileURLWithPath: localPath).standardizedFileURL
         var scan = DirectoryScan()
+        var visitedDirIDs: Set<UInt32> = []
         if isInteractive {
-            TerminalProgress.showScanning(name: dirName, fileCount: 0, totalBytes: 0)
+            TerminalProgress.showScanning(name: dirName.sanitizedForDisplay(), fileCount: 0, totalBytes: 0)
         } else {
-            print("Scanning: \(dirName)/")
+            print("Scanning: \(dirName.sanitizedForDisplay())/")
         }
 
         try await scanDirectory(
             state: state,
             remotePath: remotePath,
-            localPath: localPath,
+            localPath: rootDestination.path,
+            rootDestinationPath: rootDestination.path,
             currentDirPath: [],
+            depth: 0,
+            visitedDirIDs: &visitedDirIDs,
             scan: &scan
         ) { fileCount, totalBytes in
             if isInteractive {
-                TerminalProgress.showScanning(name: dirName, fileCount: fileCount, totalBytes: totalBytes)
+                TerminalProgress.showScanning(name: dirName.sanitizedForDisplay(), fileCount: fileCount, totalBytes: totalBytes)
             }
         }
 
@@ -345,28 +350,52 @@ struct Get: AsyncParsableCommand {
         }
     }
 
-    /// Recursively scan a directory tree to build file list
+    /// Recursively scan a directory tree to build file list with path containment and cycle/depth protection
     private func scanDirectory(
         state: CLIState,
         remotePath: AFPPath,
         localPath: String,
+        rootDestinationPath: String,
         currentDirPath: [String],
+        depth: Int,
+        visitedDirIDs: inout Set<UInt32>,
         scan: inout DirectoryScan,
         updateStatus: (Int, Int64) -> Void
     ) async throws {
+        guard depth < 64 else {
+            scan.skippedDirs.append(currentDirPath.joined(separator: "/"))
+            return
+        }
+
         // Record this directory
         scan.directories.append(localPath)
 
         // Navigate into directory
         try await state.changeDirectory(remotePath)
 
+        let enteredDirID = await state.currentDirectoryID
+        if visitedDirIDs.contains(enteredDirID) {
+            try? await state.changeDirectory(AFPPath(".."))
+            return
+        }
+        visitedDirIDs.insert(enteredDirID)
+
         // List contents - wrap in do/catch to ensure we navigate back on error
         do {
             let result = try await state.listDirectory()
 
             for item in result.items {
-                let localItemName = AFPPath(item.name).localName
-                let localItemPath = (localPath as NSString).appendingPathComponent(localItemName)
+                guard let safeLocalName = sanitizeLocalComponent(AFPPath(item.name).localName) else {
+                    scan.skippedDirs.append((currentDirPath + [item.name.sanitizedForDisplay()]).joined(separator: "/"))
+                    continue
+                }
+                let candidateURL = URL(fileURLWithPath: localPath).appendingPathComponent(safeLocalName).standardizedFileURL
+                let rootPrefix = rootDestinationPath == "/" ? "/" : rootDestinationPath + "/"
+                guard candidateURL.path == rootDestinationPath || candidateURL.path.hasPrefix(rootPrefix) else {
+                    scan.skippedDirs.append((currentDirPath + [item.name.sanitizedForDisplay()]).joined(separator: "/"))
+                    continue
+                }
+                let localItemPath = candidateURL.path
 
                 if item.isDirectory {
                     do {
@@ -374,13 +403,16 @@ struct Get: AsyncParsableCommand {
                             state: state,
                             remotePath: AFPPath(item.name),
                             localPath: localItemPath,
+                            rootDestinationPath: rootDestinationPath,
                             currentDirPath: currentDirPath + [item.name],
+                            depth: depth + 1,
+                            visitedDirIDs: &visitedDirIDs,
                             scan: &scan,
                             updateStatus: updateStatus
                         )
                     } catch {
                         // Skip inaccessible directories - scanDirectory handles its own navigation
-                        let fullPath = (currentDirPath + [item.name]).joined(separator: "/")
+                        let fullPath = (currentDirPath + [item.name.sanitizedForDisplay()]).joined(separator: "/")
                         scan.skippedDirs.append(fullPath)
                     }
                 } else {
@@ -406,18 +438,33 @@ struct Get: AsyncParsableCommand {
         }
     }
 
-    /// Write downloaded file data to disk
+    private func sanitizeLocalComponent(_ name: String) -> String? {
+        let cleaned = name
+            .replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "/", with: ":")
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else {
+            return nil
+        }
+        return cleaned
+    }
+
+    /// Write downloaded file data to disk atomically (with cleanup on error)
     private func writeDownloadedFile(
         result: (data: Data, resourceFork: Data, finderInfo: FinderInfo?),
         localPath: String
     ) throws {
         let url = URL(fileURLWithPath: localPath)
-        try result.data.write(to: url)
+        try result.data.write(to: url, options: .atomic)
 
         // Write resource fork if present
         if !result.resourceFork.isEmpty {
+            #if os(macOS)
             let rsrcPath = REPLHelpers.resourceForkPath(for: localPath)
             try result.resourceFork.write(to: URL(fileURLWithPath: rsrcPath))
+            #else
+            try MetadataPreserver.writeResourceFork(result.resourceFork, at: url.path, finderInfo: result.finderInfo)
+            return
+            #endif
         }
 
         // Save FinderInfo as extended attribute

@@ -34,7 +34,7 @@ public struct AFPInfoStream: Sendable {
     /// AFP node/file ID
     public let fileID: UInt32
 
-    /// Backup time in HFS+ date format (seconds since Jan 1, 2000)
+    /// Backup time in AFP date format (seconds since Jan 1, 2000 00:00:00 UTC)
     public let backupTime: UInt32
 
     /// FinderInfo data (32 bytes)
@@ -56,12 +56,12 @@ public struct AFPInfoStream: Sendable {
         self.backupTime = backupTime
         self.proDOSInfo = proDOSInfo
 
-        // Normalize FinderInfo to exactly 32 bytes
+        // Normalize FinderInfo to exactly 32 bytes (rebased so startIndex == 0)
         if let fi = finderInfo {
             if fi.count >= 32 {
-                self.finderInfo = fi.prefix(32)
+                self.finderInfo = Data(fi.prefix(32))
             } else {
-                var padded = fi
+                var padded = Data(fi)
                 padded.append(Data(count: 32 - fi.count))
                 self.finderInfo = padded
             }
@@ -70,7 +70,7 @@ public struct AFPInfoStream: Sendable {
         }
     }
 
-    /// Parse an AFP_AfpInfo stream from raw data
+    /// Parse an AFP_AfpInfo stream from raw data (slice-safe)
     /// - Parameter data: The raw 60-byte stream data
     /// - Returns: Parsed AFPInfoStream, or nil if data is invalid
     public init?(parsing data: Data) {
@@ -82,8 +82,9 @@ public struct AFPInfoStream: Sendable {
                 let magic = try Data(parsing: &input, byteCount: 4)
                 guard magic == Data(Self.magic) else { return nil }
 
-                // Skip version (4 bytes)
-                _ = try UInt32(parsingBigEndian: &input)
+                // Verify version 0x00010000
+                let version = try Data(parsing: &input, byteCount: 4)
+                guard version == Data(Self.version) else { return nil }
 
                 // Parse fields
                 let fileID = try UInt32(parsingBigEndian: &input)
@@ -137,5 +138,4 @@ public struct AFPInfoStream: Sendable {
         return data
     }
 }
-
 // Note: readUInt32(at:) and readUInt16(at:) are now in DataExtensions.swift

@@ -13,11 +13,15 @@ struct XPCLogEntry: Identifiable {
     let category: String   // e.g. "handler", "service"
     let message: String
 
-    /// Formatted timestamp for display
-    var formattedTime: String {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
-        return formatter.string(from: timestamp)
+        return formatter
+    }()
+
+    /// Formatted timestamp for display
+    var formattedTime: String {
+        Self.timeFormatter.string(from: timestamp)
     }
 
     /// Short level indicator

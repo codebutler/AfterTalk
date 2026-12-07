@@ -295,11 +295,15 @@ import Foundation
     }
 
     @Test func dotUnderscoreDot() {
-        // "._." is technically valid AppleDouble for file "."
+        // "._." and "._.." must NOT be treated as AppleDouble sidecars (traversal safety)
         let path = WebDAVPath("/._.")
 
-        #expect(path.isAppleDouble)
-        #expect(path.appleDoubleTarget == ".")
+        #expect(!path.isAppleDouble)
+        #expect(path.appleDoubleTarget == nil)
+
+        let parentPath = WebDAVPath("/._..")
+        #expect(!parentPath.isAppleDouble)
+        #expect(parentPath.appleDoubleTarget == nil)
     }
 
     @Test func rawPathPreserved() {

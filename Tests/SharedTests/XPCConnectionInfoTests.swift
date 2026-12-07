@@ -221,7 +221,7 @@ import Foundation
             isSessionOpen: true
         )
 
-        #expect(info is NSObject)
+        #expect(info.isKind(of: NSObject.self))
     }
 
     // MARK: - Edge Cases

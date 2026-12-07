@@ -6,9 +6,10 @@
 
 import Foundation
 import AFPSession
+import Shared
 
 /// Factory function to create appropriate service factory for mode
-func createServiceFactory(mode: RuntimeMode, receiveInterface: String?) -> ServiceFactory {
+func createServiceFactory(mode: RuntimeMode, receiveInterface: String?) throws -> ServiceFactory {
     switch mode {
     case .standalone:
         return StandaloneServiceFactory(receiveInterface: receiveInterface)
@@ -16,8 +17,7 @@ func createServiceFactory(mode: RuntimeMode, receiveInterface: String?) -> Servi
         #if os(macOS)
         return XPCServiceFactory()
         #else
-        // XPC not available on Linux - fall back to standalone
-        return StandaloneServiceFactory(receiveInterface: receiveInterface)
+        throw ServiceFactoryError.transportCreationFailed("--mode xpc is only supported on macOS")
         #endif
     }
 }

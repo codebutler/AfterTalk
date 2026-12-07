@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
 import PackageDescription
@@ -7,10 +7,246 @@ import PackageDescription
 /// is not built for wasm; the files that use it are `#if !os(WASI)`.
 let nonWASI: [Platform] = [.macOS, .linux, .iOS, .tvOS, .watchOS, .visionOS, .windows, .android, .openbsd]
 
+var packageDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
+    .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
+    .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
+    .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
+    // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
+    .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
+]
+
+var packageTargets: [Target] = [
+    // Shared AFP Protocol definitions
+    .target(
+        name: "Shared",
+        dependencies: [
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/Shared"
+    ),
+
+    // AFP Protocol implementation
+    .target(
+        name: "AFPProtocol",
+        dependencies: [
+            "Shared",
+            "Utilities",
+            "AppleTalkCore",
+            .product(name: "BinaryParsing", package: "swift-binary-parsing"),
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/AFPProtocol"
+    ),
+
+    .target(
+        name: "AppleTalkCore",
+        dependencies: [
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/AppleTalkCore"
+    ),
+
+    // Utilities
+    .target(
+        name: "Utilities",
+        dependencies: [
+            .product(name: "BinaryParsing", package: "swift-binary-parsing"),
+        ],
+        path: "Libraries/Utilities",
+        swiftSettings: [
+            .enableExperimentalFeature("Lifetimes"),
+        ]
+    ),
+
+    // WebDAV Server library
+    .target(
+        name: "WebDAVServer",
+        dependencies: [
+            "AFPProtocol",
+            "Utilities",
+            "Shared",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+            .product(name: "NIOHTTP1", package: "swift-nio"),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/WebDAVServer"
+    ),
+
+    // SMB Server library - exposes AFP via SMB2/3 for Finder access
+    .target(
+        name: "SMBServer",
+        dependencies: [
+            "AFPProtocol",
+            "Utilities",
+            "Shared",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOPosix", package: "swift-nio"),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/SMBServer"
+    ),
+
+    // AFP Server library - AFP file server implementation
+    .target(
+        name: "AFPServer",
+        dependencies: [
+            "AFPProtocol",
+            "AppleTalkCore",
+            "Utilities",
+            "Shared",
+            .product(name: "BinaryParsing", package: "swift-binary-parsing"),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AFPServer"
+    ),
+
+    // AFP Session library - High-level session management for client apps
+    .target(
+        name: "AFPSession",
+        dependencies: [
+            "AFPProtocol",
+            "AppleTalkCore",
+            "Utilities",
+            "Shared",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AFPSession"
+    ),
+
+    // The embedder ABI's station, records and host-backed volume. Plain
+    // Swift, built on every platform so it type-checks natively.
+    .target(
+        name: "AfterTalkEmbedKit",
+        dependencies: [
+            "AppleTalkCore",
+            "AFPProtocol",
+            "AFPServer",
+            "AFPSession",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Embed/AfterTalkEmbedKit"
+    ),
+
+    // The wasm reactor module (imports, exports, executor). Off WASI it
+    // builds to an empty executable.
+    .executableTarget(
+        name: "AfterTalkEmbed",
+        dependencies: [
+            "AfterTalkEmbedKit",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Embed/AfterTalkEmbed",
+        swiftSettings: [
+            .enableExperimentalFeature("Extern"),
+        ],
+        linkerSettings: [
+            .unsafeFlags(["-Xclang-linker", "-mexec-model=reactor"], .when(platforms: [.wasi])),
+        ]
+    ),
+
+    // CLI client
+    .executableTarget(
+        name: "AfterTalkCLI",
+        dependencies: [
+            "AFPProtocol",
+            "AFPServer",
+            "AFPSession",
+            "AppleTalkCore",
+            "WebDAVServer",
+            "SMBServer",
+            "Utilities",
+            "Shared",
+            .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            .product(name: "LineNoise", package: "linenoise-swift"),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Apps/AfterTalkCLI"
+    ),
+
+    // Tests - organized by library
+    .testTarget(
+        name: "AppleTalkCoreTests",
+        dependencies: ["AppleTalkCore", "AFPProtocol"],
+        path: "Tests/AppleTalkCoreTests"
+    ),
+    .testTarget(
+        name: "UtilitiesTests",
+        dependencies: ["Utilities"],
+        path: "Tests/UtilitiesTests"
+    ),
+    .testTarget(
+        name: "SMBServerTests",
+        dependencies: ["SMBServer", "AFPProtocol"],
+        path: "Tests/SMBServerTests"
+    ),
+    .testTarget(
+        name: "WebDAVServerTests",
+        dependencies: ["WebDAVServer", "AFPProtocol"],
+        path: "Tests/WebDAVServerTests"
+    ),
+    .testTarget(
+        name: "SharedTests",
+        dependencies: ["Shared"],
+        path: "Tests/SharedTests"
+    ),
+    .testTarget(
+        name: "AFPProtocolTests",
+        dependencies: ["AFPProtocol"],
+        path: "Tests/AFPProtocolTests"
+    ),
+    .testTarget(
+        name: "AFPServerTests",
+        dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "Utilities"],
+        path: "Tests/AFPServerTests"
+    ),
+    .testTarget(
+        name: "AFPSessionTests",
+        dependencies: [
+            "AFPSession", "AFPProtocol", "AFPServer", "AppleTalkCore", "Shared", "AfterTalkEmbedKit",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Tests/AFPSessionTests"
+    ),
+]
+
+#if os(macOS)
+packageDependencies.append(.package(path: "SwiftImGui"))
+packageTargets.append(
+    // GUI client (macOS only, ImGui + Metal)
+    .executableTarget(
+        name: "AfterTalkGUI",
+        dependencies: [
+            "AFPProtocol",
+            "AppleTalkCore",
+            "Utilities",
+            "Shared",
+            .product(name: "SwiftImGui", package: "SwiftImGui"),
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Apps/AfterTalkGUI",
+        resources: [
+            .copy("Resources/Icons"),
+            .copy("Resources/Fonts"),
+        ],
+        swiftSettings: [
+            .interoperabilityMode(.Cxx),
+        ]
+    )
+)
+#endif
+
 let package = Package(
     name: "AfterTalk",
     platforms: [
-        .macOS(.v13),
+        .macOS(.v14),
     ],
     products: [
         // AFP Protocol Library - can be used standalone
@@ -39,212 +275,6 @@ let package = Package(
             targets: ["AfterTalkCLI"]
         ),
     ],
-    dependencies: [
-        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.2.0"),
-        .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
-        .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
-        .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
-        // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
-        .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
-    ],
-    targets: [
-        // Shared AFP Protocol definitions
-        .target(
-            name: "Shared",
-            dependencies: [
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Libraries/Shared"
-        ),
-
-        // AFP Protocol implementation
-        .target(
-            name: "AFPProtocol",
-            dependencies: [
-                "Shared",
-                "Utilities",
-                "AppleTalkCore",
-                .product(name: "BinaryParsing", package: "swift-binary-parsing"),
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
-                .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-            ],
-            path: "Libraries/AFPProtocol"
-        ),
-
-        .target(
-            name: "AppleTalkCore",
-            dependencies: [
-                "Utilities",
-                .product(name: "Logging", package: "swift-log"),
-                .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
-                .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
-            ],
-            path: "Libraries/AppleTalkCore"
-        ),
-
-        // Utilities
-        .target(
-            name: "Utilities",
-            dependencies: [
-                .product(name: "BinaryParsing", package: "swift-binary-parsing"),
-            ],
-            path: "Libraries/Utilities",
-            swiftSettings: [
-                .enableExperimentalFeature("Lifetimes"),
-            ]
-        ),
-
-        // WebDAV Server library
-        .target(
-            name: "WebDAVServer",
-            dependencies: [
-                "AFPProtocol",
-                "Utilities",
-                "Shared",
-                .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "NIOPosix", package: "swift-nio"),
-                .product(name: "NIOHTTP1", package: "swift-nio"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Libraries/WebDAVServer"
-        ),
-
-        // SMB Server library - exposes AFP via SMB2/3 for Finder access
-        .target(
-            name: "SMBServer",
-            dependencies: [
-                "AFPProtocol",
-                "Utilities",
-                "Shared",
-                .product(name: "NIOCore", package: "swift-nio"),
-                .product(name: "NIOPosix", package: "swift-nio"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Libraries/SMBServer"
-        ),
-
-        // AFP Server library - AFP file server implementation
-        .target(
-            name: "AFPServer",
-            dependencies: [
-                "AFPProtocol",
-                "AppleTalkCore",
-                "Utilities",
-                "Shared",
-                .product(name: "BinaryParsing", package: "swift-binary-parsing"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Libraries/AFPServer"
-        ),
-
-        // AFP Session library - High-level session management for client apps
-        .target(
-            name: "AFPSession",
-            dependencies: [
-                "AFPProtocol",
-                "AppleTalkCore",
-                "Utilities",
-                "Shared",
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Libraries/AFPSession"
-        ),
-
-        // The embedder ABI's station, records and host-backed volume. Plain
-        // Swift, built on every platform so it type-checks natively.
-        .target(
-            name: "AfterTalkEmbedKit",
-            dependencies: [
-                "AppleTalkCore",
-                "AFPProtocol",
-                "AFPServer",
-                "AFPSession",
-                "Utilities",
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Embed/AfterTalkEmbedKit"
-        ),
-
-        // The wasm reactor module (imports, exports, executor). Off WASI it
-        // builds to an empty executable.
-        .executableTarget(
-            name: "AfterTalkEmbed",
-            dependencies: [
-                "AfterTalkEmbedKit",
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Embed/AfterTalkEmbed",
-            swiftSettings: [
-                .enableExperimentalFeature("Extern"),
-            ],
-            linkerSettings: [
-                .unsafeFlags(["-Xclang-linker", "-mexec-model=reactor"], .when(platforms: [.wasi])),
-            ]
-        ),
-
-        // CLI client
-        .executableTarget(
-            name: "AfterTalkCLI",
-            dependencies: [
-                "AFPProtocol",
-                "AFPServer",
-                "AFPSession",
-                "AppleTalkCore",
-                "WebDAVServer",
-                "SMBServer",
-                "Utilities",
-                "Shared",
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "LineNoise", package: "linenoise-swift"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Apps/AfterTalkCLI"
-        ),
-
-        // Tests - organized by library
-        .testTarget(
-            name: "AppleTalkCoreTests",
-            dependencies: ["AppleTalkCore", "AFPProtocol"],
-            path: "Tests/AppleTalkCoreTests"
-        ),
-        .testTarget(
-            name: "UtilitiesTests",
-            dependencies: ["Utilities"],
-            path: "Tests/UtilitiesTests"
-        ),
-        .testTarget(
-            name: "SMBServerTests",
-            dependencies: ["SMBServer", "AFPProtocol"],
-            path: "Tests/SMBServerTests"
-        ),
-        .testTarget(
-            name: "WebDAVServerTests",
-            dependencies: ["WebDAVServer", "AFPProtocol"],
-            path: "Tests/WebDAVServerTests"
-        ),
-        .testTarget(
-            name: "SharedTests",
-            dependencies: ["Shared"],
-            path: "Tests/SharedTests"
-        ),
-        .testTarget(
-            name: "AFPProtocolTests",
-            dependencies: ["AFPProtocol"],
-            path: "Tests/AFPProtocolTests"
-        ),
-        .testTarget(
-            name: "AFPServerTests",
-            dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore"],
-            path: "Tests/AFPServerTests"
-        ),
-        .testTarget(
-            name: "AFPSessionTests",
-            dependencies: [
-                "AFPSession", "AFPProtocol", "AFPServer", "AppleTalkCore", "Shared", "AfterTalkEmbedKit",
-                .product(name: "Logging", package: "swift-log"),
-            ],
-            path: "Tests/AFPSessionTests"
-        ),
-    ]
+    dependencies: packageDependencies,
+    targets: packageTargets
 )

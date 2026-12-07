@@ -185,15 +185,15 @@ struct AFPErrorTests {
 
     // MARK: - POSIX Error Mapping Tests
 
-    @Test("POSIX error for non-AFP errors returns ECONNRESET")
+    @Test("POSIX error for non-AFP errors maps to specific errnos")
     func posixErrorForNonAFPErrors() {
-        #expect(AFPError.notConnected.posixError == ECONNRESET)
+        #expect(AFPError.notConnected.posixError == ENOTCONN)
         #expect(AFPError.connectionFailed(underlying: NSError(domain: "", code: 0)).posixError == ECONNRESET)
-        #expect(AFPError.protocolError("test").posixError == ECONNRESET)
-        #expect(AFPError.unsupportedVersion("test").posixError == ECONNRESET)
-        #expect(AFPError.unsupportedUAM("test").posixError == ECONNRESET)
-        #expect(AFPError.authenticationFailed("test").posixError == ECONNRESET)
-        #expect(AFPError.readOnlyMode.posixError == ECONNRESET)
+        #expect(AFPError.protocolError("test").posixError == EIO)
+        #expect(AFPError.unsupportedVersion("test").posixError == ENOTSUP)
+        #expect(AFPError.unsupportedUAM("test").posixError == ENOTSUP)
+        #expect(AFPError.authenticationFailed("test").posixError == EACCES)
+        #expect(AFPError.readOnlyMode.posixError == EROFS)
     }
 
     @Test("POSIX error mapping: accessDenied to EACCES")
@@ -316,11 +316,10 @@ struct AFPErrorTests {
         #expect(error.posixError == EIO)
     }
 
-    @Test("POSIX error mapping: noError to EIO (default)")
+    @Test("POSIX error mapping: noError to 0")
     func posixNoError() {
-        // noError (0) falls through to default case (EIO)
         let error = AFPError.afpError(code: AFPResultCode.noError.rawValue)
-        #expect(error.posixError == EIO)
+        #expect(error.posixError == 0)
     }
 
     // MARK: - Error Description Tests

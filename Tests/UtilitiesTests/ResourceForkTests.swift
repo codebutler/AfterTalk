@@ -339,21 +339,37 @@ import Testing
     // MARK: - StreamingResourceForkError Tests
 
     @Test func streamingResourceForkErrorCases() {
-        // Just verify the error cases can be created
+        // Verify all error cases construct with expected associated values
         let error1 = StreamingResourceForkError.insufficientData(expected: 100, got: 50)
-        #expect(error1 != nil)
+        if case .insufficientData(let expected, let got) = error1 {
+            #expect(expected == 100 && got == 50)
+        } else {
+            Issue.record("Unexpected error case")
+        }
 
         let error2 = StreamingResourceForkError.invalidHeader
-        #expect(error2 != nil)
+        if case .invalidHeader = error2 {} else { Issue.record("Unexpected error case") }
 
         let error3 = StreamingResourceForkError.invalidMap(reason: "test reason")
-        #expect(error3 != nil)
+        if case .invalidMap(let reason) = error3 {
+            #expect(reason == "test reason")
+        } else {
+            Issue.record("Unexpected error case")
+        }
 
         let error4 = StreamingResourceForkError.resourceNotFound(type: FourCharCode("TEST"), id: 1)
-        #expect(error4 != nil)
+        if case .resourceNotFound(let type, let id) = error4 {
+            #expect(type == FourCharCode("TEST") && id == 1)
+        } else {
+            Issue.record("Unexpected error case")
+        }
 
         let error5 = StreamingResourceForkError.decompressionFailed(type: FourCharCode("TEST"), id: 1, dcmpID: 2)
-        #expect(error5 != nil)
+        if case .decompressionFailed(let type, let id, let dcmpID) = error5 {
+            #expect(type == FourCharCode("TEST") && id == 1 && dcmpID == 2)
+        } else {
+            Issue.record("Unexpected error case")
+        }
     }
 
     // MARK: - Helper Functions
@@ -683,12 +699,19 @@ import Testing
         data[300 + 24] = 0x00
         data[300 + 25] = 0x1C  // offset 28
 
-        // Type count - 1 = 0xFFFF (would be 65536 types, exceeds 10000 limit)
-        data[300 + 28] = 0xFF
-        data[300 + 29] = 0xFF
+        // Type count - 1 = 0x3000 (12,289 types, exceeds 10,000 limit; note 0xFFFF = valid empty fork)
+        data[300 + 28] = 0x30
+        data[300 + 29] = 0x00
 
         let result = ResourceFork.parse(data)
         #expect(result == nil)
+
+        // Verify 0xFFFF is validly parsed as an empty resource fork per Classic Mac Resource Manager spec
+        data[300 + 28] = 0xFF
+        data[300 + 29] = 0xFF
+        let emptyFork = ResourceFork.parse(data)
+        #expect(emptyFork != nil)
+        #expect(emptyFork?.isEmpty == true)
     }
 
     // MARK: - StreamingResourceFork Tests
@@ -845,10 +868,11 @@ import Testing
         data[8] = 0; data[9] = 0; data[10] = 0; data[11] = 10
         data[12] = 0; data[13] = 0; data[14] = 0; data[15] = 20  // Map too short
 
+        let snapshot = data
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), data.count)
-            return data.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         do {
@@ -1011,14 +1035,15 @@ import Testing
         data[12] = 0; data[13] = 0; data[14] = 0; data[15] = 35  // mapLength = 35
 
         // Reader that returns less data than requested for map
+        let snapshot = data
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
             if start == 60 {
                 // Return only 20 bytes when map is requested (less than 30)
                 return Data(count: 20)
             }
-            let end = min(start + Int(length), data.count)
-            return data.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         do {
@@ -1047,10 +1072,11 @@ import Testing
         fullData.replaceSubrange(0..<16, with: headerData)
         fullData.replaceSubrange(100..<150, with: mapData)
 
+        let snapshot = fullData
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), fullData.count)
-            return fullData.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         do {
@@ -1068,9 +1094,9 @@ import Testing
         mapData[24] = 0x00
         mapData[25] = 0x1C  // 28
 
-        // At offset 28, set type count - 1 = 0xFFFF (would be 65536 types)
-        mapData[28] = 0xFF
-        mapData[29] = 0xFF
+        // At offset 28, set type count - 1 = 0x3000 (12,289 types, exceeds 10,000 limit; 0xFFFF = empty fork)
+        mapData[28] = 0x30
+        mapData[29] = 0x00
 
         var headerData = Data(count: 16)
         headerData[0] = 0; headerData[1] = 0; headerData[2] = 0; headerData[3] = 50  // dataOffset
@@ -1082,10 +1108,11 @@ import Testing
         fullData.replaceSubrange(0..<16, with: headerData)
         fullData.replaceSubrange(100..<150, with: mapData)
 
+        let snapshot = fullData
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), fullData.count)
-            return fullData.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         do {
@@ -1122,7 +1149,14 @@ import Testing
 
     @Test func streamingResourceForkReadResourceInsufficientResourceData() async throws {
         // Test when reader returns less data than the resource length indicates
-        var callCount = 0
+        actor Counter {
+            var count = 0
+            func next() -> Int {
+                count += 1
+                return count
+            }
+        }
+        let counter = Counter()
         let entry = ResourceEntry(
             type: FourCharCode("TEST"),
             id: 1,
@@ -1131,9 +1165,9 @@ import Testing
             dataOffset: 100
         )
 
-        let streamer = StreamingResourceFork { offset, length in
-            callCount += 1
-            if callCount == 1 {
+        let streamer = StreamingResourceFork { _, _ in
+            let call = await counter.next()
+            if call == 1 {
                 // First call: return length prefix indicating 100 bytes
                 return Data([0x00, 0x00, 0x00, 0x64])  // 100
             } else {
@@ -1191,13 +1225,14 @@ import Testing
         // We use 0x23 which is a memo recall command that will fail because memo is empty.
         var compressedData = Data()
         compressedData.append(contentsOf: [0xA8, 0x9F, 0x65, 0x72])  // Magic
-        compressedData.append(contentsOf: [0x00, 0x0C])  // Header length: 12
+        compressedData.append(contentsOf: [0x00, 0x12])  // Header length: 18 (Classic Mac Type 8)
         compressedData.append(0x08)  // Header type: 8
-        compressedData.append(0x00)  // Decompressed size high
-        compressedData.append(0x00)  // Decompressed size mid
-        compressedData.append(0x64)  // Decompressed size low (100)
-        compressedData.append(0x00)  // Reserved
-        compressedData.append(0x00)  // Decompressor ID: 0
+        compressedData.append(0x00)  // Flags
+        compressedData.append(contentsOf: [0x00, 0x00, 0x00, 0x64])  // Decompressed size: 100 (32-bit BE)
+        compressedData.append(0x00)  // Working buffer fractional size
+        compressedData.append(0x00)  // Expansion buffer size
+        compressedData.append(contentsOf: [0x00, 0x00])  // Decompressor ID: 0 (Int16 BE)
+        compressedData.append(contentsOf: [0x00, 0x00])  // Reserved
         // 0x23 is memo recall of index 0 from empty memo - causes decompression to fail
         compressedData.append(contentsOf: [0x23])
 
@@ -1566,10 +1601,11 @@ import Testing
         fullData.replaceSubrange(0..<16, with: headerData)
         fullData.replaceSubrange(100..<135, with: mapData)
 
+        let snapshot = fullData
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), fullData.count)
-            return fullData.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         let map = try await streamer.readResourceMap()
@@ -1602,10 +1638,11 @@ import Testing
         fullData.replaceSubrange(0..<16, with: headerData)
         fullData.replaceSubrange(100..<145, with: mapData)
 
+        let snapshot = fullData
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), fullData.count)
-            return fullData.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         let map = try await streamer.readResourceMap()
@@ -1639,10 +1676,11 @@ import Testing
             modifiedFork[nameStart] = 200  // Invalid name length
         }
 
+        let snapshot = modifiedFork
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), modifiedFork.count)
-            return modifiedFork.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         let map = try await streamer.readResourceMap()
@@ -1668,10 +1706,11 @@ import Testing
         modifiedFork[nameListOffsetPos] = 0xFF
         modifiedFork[nameListOffsetPos + 1] = 0x00  // Name list offset = 0xFF00 (beyond map)
 
+        let snapshot = modifiedFork
         let streamer = StreamingResourceFork { offset, length in
             let start = Int(offset)
-            let end = min(start + Int(length), modifiedFork.count)
-            return modifiedFork.subdata(in: start..<end)
+            let end = min(start + Int(length), snapshot.count)
+            return snapshot.subdata(in: start..<end)
         }
 
         let map = try await streamer.readResourceMap()
@@ -1710,37 +1749,40 @@ import Testing
 
     // MARK: - Helper for creating compressed resources
 
-    /// Create a simple compressed resource with dcmp header
+    /// Create a simple compressed resource with Classic Mac Type 8 (18-byte) dcmp header
     private func createCompressedResource(decompressorID: Int16, decompressedData: Data) -> Data {
         var result = Data()
 
         // Magic: 0xA89F6572
         result.append(contentsOf: [0xA8, 0x9F, 0x65, 0x72])
 
-        // Header length: 12 (type 8)
-        result.append(contentsOf: [0x00, 0x0C])
+        // Header length: 18 (Classic Mac Type 8)
+        result.append(contentsOf: [0x00, 0x12])
 
-        // Header type: 8
+        // Header type: 8, flags: 0
         result.append(0x08)
+        result.append(0x00)
 
-        // Decompressed size (24-bit)
+        // Decompressed size (32-bit big-endian at bytes 8..11)
         let size = UInt32(decompressedData.count)
+        result.append(UInt8((size >> 24) & 0xFF))
         result.append(UInt8((size >> 16) & 0xFF))
         result.append(UInt8((size >> 8) & 0xFF))
         result.append(UInt8(size & 0xFF))
 
-        // Reserved
+        // Working buffer fractional size + expansion buffer size
+        result.append(0x00)
         result.append(0x00)
 
-        // Decompressor ID
-        result.append(UInt8(bitPattern: Int8(truncatingIfNeeded: decompressorID)))
+        // Decompressor ID (16-bit signed big-endian at bytes 14..15)
+        let idBits = UInt16(bitPattern: decompressorID)
+        result.append(UInt8((idBits >> 8) & 0xFF))
+        result.append(UInt8(idBits & 0xFF))
 
-        // For dcmp 0, create simple "compressed" data
-        // dcmp 0 format: alternating literal runs and repeated bytes
-        // Simplest valid format: 0xFE followed by count-1 followed by byte to repeat
-        // Or 0x00-0x7F for literal bytes
-        // Let's just append the raw data - decompression will likely fail
-        // but that's ok for testing the code paths
+        // Reserved (bytes 16..17)
+        result.append(contentsOf: [0x00, 0x00])
+
+        // Append raw bytes (invalid dcmp stream to exercise decompressionFailed path)
         result.append(decompressedData)
 
         return result

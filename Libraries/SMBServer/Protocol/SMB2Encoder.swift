@@ -28,6 +28,12 @@ public final class SMB2Encoder {
         buffer.count
     }
 
+    /// Truncate encoded buffer back to a prior byte offset (e.g., when an entry exceeds max output size)
+    public func truncate(to newCount: Int) {
+        guard newCount >= 0 && newCount < buffer.count else { return }
+        buffer.removeSubrange(newCount..<buffer.count)
+    }
+
     // MARK: - Primitive Types
 
     public func writeUInt8(_ value: UInt8) {
@@ -312,13 +318,12 @@ public final class SMB2Encoder {
     }
 
     /// Encode OPLOCK_BREAK response (acknowledgment from server)
-    /// MS-SMB2 Section 2.2.24.1
+    /// MS-SMB2 Section 2.2.24.1: StructureSize(2) + OplockLevel(1) + Reserved(1) + Reserved2(4) + FileId(16) = 24 bytes
     public func encodeOplockBreakResponse(_ response: SMB2OplockBreak) {
         writeUInt16(SMB2OplockBreak.structureSize)  // 24
         writeUInt8(response.oplockLevel)
         writeUInt8(response.reserved)               // Reserved (1 byte)
         writeUInt32(response.reserved2)             // Reserved2 (4 bytes)
-        writeUInt16(0)                              // Reserved2 continued (2 bytes)
         writeFileId(response.fileId)
     }
 
@@ -548,8 +553,6 @@ public final class SMB2Encoder {
     /// Encode FILE_STREAM_INFORMATION (class 0x16)
     /// Per MS-FSCC 2.4.37
     public func encodeFileStreamInfo(streams: [(name: String, size: UInt64, allocationSize: UInt64)]) {
-        var previousEntryStart: Int? = nil
-
         for (index, stream) in streams.enumerated() {
             let entryStart = buffer.count
             let nameData = stream.name.data(using: .utf16LittleEndian) ?? Data()
@@ -569,27 +572,149 @@ public final class SMB2Encoder {
             // StreamName (variable)
             writeData(nameData)
 
-            // Patch previous entry's NextEntryOffset if needed
-            if let prevStart = previousEntryStart {
-                // NextEntryOffset must be 8-byte aligned
-                let alignedOffset = (entryStart + 7) & ~7
-                patchUInt32(at: prevStart, value: UInt32(alignedOffset - prevStart + (prevStart - previousEntryStart!)))
-            }
-
             // Pad to 8-byte alignment for next entry (except last)
             if index < streams.count - 1 {
                 pad(to: 8)
-
-                // Update the NextEntryOffset now that we know the aligned size
                 let nextOffset = buffer.count - entryStart
                 patchUInt32(at: entryStart, value: UInt32(nextOffset))
             }
-
-            previousEntryStart = entryStart
         }
     }
 
     // MARK: - Directory Entry Encoding
+
+    /// Encode FILE_DIRECTORY_INFORMATION (class 0x01, MS-FSCC 2.4.10)
+    public func encodeFileDirectoryInfo(
+        nextEntryOffset: UInt32,
+        fileIndex: UInt32,
+        creationTime: UInt64,
+        lastAccessTime: UInt64,
+        lastWriteTime: UInt64,
+        changeTime: UInt64,
+        endOfFile: UInt64,
+        allocationSize: UInt64,
+        fileAttributes: UInt32,
+        fileName: String
+    ) {
+        let nameData = fileName.data(using: .utf16LittleEndian) ?? Data()
+        writeUInt32(nextEntryOffset)
+        writeUInt32(fileIndex)
+        writeUInt64(creationTime)
+        writeUInt64(lastAccessTime)
+        writeUInt64(lastWriteTime)
+        writeUInt64(changeTime)
+        writeUInt64(endOfFile)
+        writeUInt64(allocationSize)
+        writeUInt32(fileAttributes)
+        writeUInt32(UInt32(nameData.count))
+        writeData(nameData)
+    }
+
+    /// Encode FILE_FULL_DIR_INFORMATION (class 0x02, MS-FSCC 2.4.14)
+    public func encodeFileFullDirInfo(
+        nextEntryOffset: UInt32,
+        fileIndex: UInt32,
+        creationTime: UInt64,
+        lastAccessTime: UInt64,
+        lastWriteTime: UInt64,
+        changeTime: UInt64,
+        endOfFile: UInt64,
+        allocationSize: UInt64,
+        fileAttributes: UInt32,
+        eaSize: UInt32,
+        fileName: String
+    ) {
+        let nameData = fileName.data(using: .utf16LittleEndian) ?? Data()
+        writeUInt32(nextEntryOffset)
+        writeUInt32(fileIndex)
+        writeUInt64(creationTime)
+        writeUInt64(lastAccessTime)
+        writeUInt64(lastWriteTime)
+        writeUInt64(changeTime)
+        writeUInt64(endOfFile)
+        writeUInt64(allocationSize)
+        writeUInt32(fileAttributes)
+        writeUInt32(UInt32(nameData.count))
+        writeUInt32(eaSize)
+        writeData(nameData)
+    }
+
+    /// Encode FILE_BOTH_DIR_INFORMATION (class 0x03, MS-FSCC 2.4.8)
+    public func encodeFileBothDirInfoNoId(
+        nextEntryOffset: UInt32,
+        fileIndex: UInt32,
+        creationTime: UInt64,
+        lastAccessTime: UInt64,
+        lastWriteTime: UInt64,
+        changeTime: UInt64,
+        endOfFile: UInt64,
+        allocationSize: UInt64,
+        fileAttributes: UInt32,
+        eaSize: UInt32,
+        fileName: String
+    ) {
+        let nameData = fileName.data(using: .utf16LittleEndian) ?? Data()
+        writeUInt32(nextEntryOffset)
+        writeUInt32(fileIndex)
+        writeUInt64(creationTime)
+        writeUInt64(lastAccessTime)
+        writeUInt64(lastWriteTime)
+        writeUInt64(changeTime)
+        writeUInt64(endOfFile)
+        writeUInt64(allocationSize)
+        writeUInt32(fileAttributes)
+        writeUInt32(UInt32(nameData.count))
+        writeUInt32(eaSize)
+        writeUInt8(0)   // ShortNameLength
+        writeUInt8(0)   // Reserved
+        writeZeros(24)  // ShortName
+        writeData(nameData)
+    }
+
+    /// Encode FILE_NAMES_INFORMATION (class 0x0C, MS-FSCC 2.4.26)
+    public func encodeFileNamesInfo(
+        nextEntryOffset: UInt32,
+        fileIndex: UInt32,
+        fileName: String
+    ) {
+        let nameData = fileName.data(using: .utf16LittleEndian) ?? Data()
+        writeUInt32(nextEntryOffset)
+        writeUInt32(fileIndex)
+        writeUInt32(UInt32(nameData.count))
+        writeData(nameData)
+    }
+
+    /// Encode FILE_ID_FULL_DIR_INFORMATION (class 0x26, MS-FSCC 2.4.18)
+    public func encodeFileIdFullDirInfo(
+        nextEntryOffset: UInt32,
+        fileIndex: UInt32,
+        creationTime: UInt64,
+        lastAccessTime: UInt64,
+        lastWriteTime: UInt64,
+        changeTime: UInt64,
+        endOfFile: UInt64,
+        allocationSize: UInt64,
+        fileAttributes: UInt32,
+        eaSize: UInt32,
+        fileId: UInt64,
+        fileName: String
+    ) {
+        let nameData = fileName.data(using: .utf16LittleEndian) ?? Data()
+        writeUInt32(nextEntryOffset)
+        writeUInt32(fileIndex)
+        writeUInt64(creationTime)
+        writeUInt64(lastAccessTime)
+        writeUInt64(lastWriteTime)
+        writeUInt64(changeTime)
+        writeUInt64(endOfFile)
+        writeUInt64(allocationSize)
+        writeUInt32(fileAttributes)
+        writeUInt32(UInt32(nameData.count))
+        writeUInt32(eaSize)
+        writeUInt32(0)  // Reserved
+        writeUInt64(fileId)
+        writeData(nameData)
+    }
 
     /// Encode a FILE_ID_BOTH_DIR_INFORMATION entry for directory listing
     /// When aaplEnabled is true, fields are repurposed per AAPL extension:
@@ -669,31 +794,32 @@ public final class SMB2Encoder {
 
     // MARK: - CREATE Context Encoding
 
-    /// Encode a CREATE context for response
+    /// Encode a CREATE context for response per MS-SMB2 Section 2.2.13.2
+    /// Context names (e.g. "AAPL") are ASCII bytes, and DataOffset MUST be 8-byte aligned.
     public func encodeCreateContext(_ context: SMB2CreateContext) {
         // Context header layout:
         // Next (4) + NameOffset (2) + NameLength (2) + Reserved (2) + DataOffset (2) + DataLength (4) = 16 bytes
         let headerSize = 16
-        let nameData = context.name.data(using: .utf16LittleEndian) ?? Data()
+        let nameData = context.name.data(using: .ascii) ?? context.name.data(using: .utf8) ?? Data()
 
-        // Name starts right after header
+        // Name starts right after 16-byte header
         let nameOffset: UInt16 = UInt16(headerSize)
-        let namePadding = (4 - (nameData.count % 4)) % 4  // Align data to 4-byte boundary
-
-        // Data starts after header + name + padding
-        let dataOffset: UInt16 = nameData.isEmpty ? 0 : UInt16(headerSize + nameData.count + namePadding)
+        // DataOffset MUST be 8-byte aligned relative to start of this CREATE context structure
+        let unalignedDataOffset = headerSize + nameData.count
+        let alignedDataOffset = (unalignedDataOffset + 7) & ~7
+        let namePadding = alignedDataOffset - unalignedDataOffset
 
         writeUInt32(context.next)
         writeUInt16(nameOffset)
         writeUInt16(UInt16(nameData.count))
         writeUInt16(0)  // Reserved
-        writeUInt16(context.data.isEmpty ? 0 : dataOffset)
+        writeUInt16(context.data.isEmpty ? 0 : UInt16(alignedDataOffset))
         writeUInt32(UInt32(context.data.count))
 
-        // Write name
+        // Write ASCII name
         writeData(nameData)
 
-        // Pad to 4-byte alignment before data
+        // Pad to 8-byte alignment before data
         if !context.data.isEmpty && namePadding > 0 {
             writeZeros(namePadding)
         }

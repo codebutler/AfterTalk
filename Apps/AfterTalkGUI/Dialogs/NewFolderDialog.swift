@@ -1,0 +1,68 @@
+// NewFolderDialog.swift
+// AfterTalkGUI
+
+import SwiftImGui
+import CImGui
+
+@MainActor
+struct NewFolderDialog: Screen {
+    let session: BrowserSession
+
+    @UIBuilder var body: Void {
+        OpenPopupTrigger("New Folder", trigger: session.$showNewFolderDialog) { [self] in
+            session.newFolderName = "untitled folder"
+            session.operationError = ""
+            session.shouldCloseActiveModal = false
+        }
+        SetNextWindowSize(ImVec2(300, 0))
+            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
+        PopupModal("New Folder", flags: Int32(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )) { [self] in
+            if session.shouldCloseActiveModal {
+                let _ = { session.shouldCloseActiveModal = false }()
+                CloseCurrentPopup()
+            }
+
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInPopup: true, allowInTextInput: true) { [self] in
+                session.operationError = ""
+                CloseCurrentPopup.now()
+            }
+
+            let canSubmit = !session.isOperationRunning
+                && !session.newFolderName.trimmingCharacters(in: .whitespaces).isEmpty
+
+            Text("Name for new folder:")
+            SetNextItemWidth(-1)
+            InputText("##newfolder_name", text: session.$newFolderName)
+                .onSubmit { [self] in
+                    if canSubmit { session.createFolder(name: session.newFolderName) }
+                }
+
+            if !session.operationError.isEmpty {
+                Spacing()
+                TextWrapped(session.operationError)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.85, 0.1, 0.1, 1))
+            }
+
+            Spacing()
+            Separator()
+            Spacing()
+            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 172)) }
+
+            Button("Cancel", size: ImVec2(76, 0)) { [self] in
+                session.operationError = ""
+                CloseCurrentPopup.now()
+            }
+            SameLine(spacing: 12)
+            BeginDisabled(!canSubmit) {
+                Button(session.isOperationRunning ? "..." : "Create", size: ImVec2(76, 0)) { [self] in
+                    session.createFolder(name: session.newFolderName)
+                }
+                .isDefault(canSubmit)
+            }
+            Spacing()
+        }
+    }
+}

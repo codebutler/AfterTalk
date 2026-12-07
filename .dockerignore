@@ -1,0 +1,15 @@
+.git/
+.build/
+.swiftpm/
+DerivedData/
+AfterTalk.xcodeproj/
+Apps/AfterTalk/
+Apps/AfterTalkFS/
+Apps/AfterTalkHelper/
+Apps/AfterTalkGUI/
+SwiftImGui/
+AfterTalkDriver/
+Documentation/
+*.log
+*.profraw
+.DS_Store

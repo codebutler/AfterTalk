@@ -30,7 +30,7 @@
 	<string>NSApplication</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AfterTalk needs network access to connect to AFP file servers on your local network.</string>
-	<key>NSSystemExtensionUsageDescriptionKey</key>
+	<key>NSSystemExtensionUsageDescription</key>
 	<string>AfterTalk needs to install a file system extension to mount AFP volumes from Classic Mac OS.</string>
 </dict>
 </plist>

@@ -59,6 +59,8 @@ public actor AppleTalkPacketDispatcher {
     }
     private var transactions: [UInt16: PendingTransaction] = [:]
     private var responseWaiters: [UInt16: CheckedContinuation<ATPWaitResult, Never>] = [:]
+    private var waiterTokens: [UInt16: UInt64] = [:]
+    private var nextWaiterToken: UInt64 = 0
     private var timeoutTasks: [UInt16: Task<Void, Never>] = [:]
 
     /// Transactions the requester gave up on whose response may still come
@@ -307,11 +309,19 @@ public actor AppleTalkPacketDispatcher {
             return .resendRequested
         }
         return await withCheckedContinuation { continuation in
+            nextWaiterToken &+= 1
+            let token = nextWaiterToken
             responseWaiters[transactionID] = continuation
+            waiterTokens[transactionID] = token
             // Set up timeout task (stored so we can cancel it when response arrives)
             let timeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                await self?.timeoutResponse(transactionID: transactionID)
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                await self?.timeoutResponse(transactionID: transactionID, token: token)
             }
             timeoutTasks[transactionID] = timeoutTask
         }
@@ -381,7 +391,9 @@ public actor AppleTalkPacketDispatcher {
         abandoned = abandoned.filter { $0.value.until > now }
     }
 
-    private func timeoutResponse(transactionID: UInt16) {
+    private func timeoutResponse(transactionID: UInt16, token: UInt64) {
+        guard waiterTokens[transactionID] == token else { return }
+        waiterTokens.removeValue(forKey: transactionID)
         timeoutTasks.removeValue(forKey: transactionID)
         if let cont = responseWaiters.removeValue(forKey: transactionID) {
             cont.resume(returning: .timedOut)
@@ -389,6 +401,7 @@ public actor AppleTalkPacketDispatcher {
     }
 
     private func cancelTimeout(for transactionID: UInt16) {
+        waiterTokens.removeValue(forKey: transactionID)
         if let task = timeoutTasks.removeValue(forKey: transactionID) {
             task.cancel()
         }

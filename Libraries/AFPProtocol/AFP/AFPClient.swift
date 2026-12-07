@@ -34,6 +34,9 @@ public actor AFPClient {
     // Fork tracking
     private var openForks: [UInt16: OpenForkInfo] = [:]
 
+    // Reentrancy guard for reconnect
+    private var reconnectTask: Task<Void, Error>?
+
     struct OpenForkInfo {
         let volumeID: UInt16
         let directoryID: UInt32
@@ -85,35 +88,41 @@ public actor AFPClient {
     public func connect() async throws {
         logger.info("Connecting to AFP server...")
 
-        // Step 1: Establish TCP connection and get server info
-        // Note: Some servers (like Mac OS 9) close the connection after GetStatus,
-        // so we need to be prepared to reconnect
+        // Step 1: Establish connection and get server info
         try await transport.connect()
 
-        // Step 2: Get server info (server may close connection after this)
-        let statusData = try await transport.getServerStatus()
-        serverInfo = try AFPServerInfo(data: statusData)
+        do {
+            // Step 2: Get server info (DSI/TCP servers may close connection after GetStatus)
+            let statusData = try await transport.getServerStatus()
+            serverInfo = try AFPServerInfo(data: statusData)
 
-        if let info = serverInfo {
-            logger.info("Connected to '\(info.serverName)' (\(info.machineType))")
-            logger.debug("Supported versions: \(info.afpVersions)")
-            logger.debug("Supported UAMs: \(info.uamList)")
+            if let info = serverInfo {
+                logger.info("Connected to '\(info.serverName)' (\(info.machineType))")
+                logger.debug("Supported versions: \(info.afpVersions)")
+                logger.debug("Supported UAMs: \(info.uamList)")
 
-            // Negotiate version using pure logic from AFPVersionNegotiator
-            guard let version = AFPVersionNegotiator.selectVersion(serverVersions: info.afpVersions) else {
-                throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0+)")
+                // Negotiate version using pure logic from AFPVersionNegotiator
+                guard let version = AFPVersionNegotiator.selectVersion(serverVersions: info.afpVersions) else {
+                    throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0-2.2)")
+                }
+                negotiatedVersion = version
+                negotiatedVersionString = AFPVersionNegotiator.versionString(for: version, from: info.afpVersions)
+                logger.info("Negotiated version \(negotiatedVersionString)")
             }
-            negotiatedVersion = version
-            negotiatedVersionString = AFPVersionNegotiator.versionString(for: version, from: info.afpVersions)
-            logger.info("Negotiated version \(negotiatedVersionString)")
-        }
 
-        // Step 3: Reconnect and open the DSI session
-        // Classic Mac OS servers (including Mac9) close the connection after GetStatus
-        // We need to reconnect before opening the session
-        await transport.disconnect()
-        try await transport.connect()
-        try await transport.openSession()
+            // Step 3: Open session
+            // Classic Mac OS DSI/TCP servers (including Mac OS 9) close the TCP connection after GetStatus,
+            // so reconnect only for DSI/TCP or XPC transports (AppleTalk/ASP is sessionless until openSession).
+            if transportKind != .appleTalk {
+                await transport.disconnect()
+                try await transport.connect()
+            }
+            try await transport.openSession()
+        } catch {
+            // Clean up transport resources on any connection/setup failure
+            await transport.disconnect()
+            throw error
+        }
     }
 
     /// Disconnect from the server
@@ -130,48 +139,27 @@ public actor AFPClient {
         await transport.disconnect()
     }
 
-    /// Reconnect to server with provided credentials
+    /// Reconnect to server with provided credentials (coalesced against concurrent reconnects)
     /// Caller must re-open volumes and forks after reconnection
     public func reconnect(username: String, password: String, isGuest: Bool = false) async throws {
-        logger.critical("AFPClient.reconnect: Starting...")
-
-        // Disconnect existing connection (clears openVolumes, openForks)
-        logger.critical("AFPClient.reconnect: Disconnecting existing connection...")
-        await disconnect()
-        logger.critical("AFPClient.reconnect: Disconnect complete")
-
-        // Re-establish connection (reuses cached serverInfo if available)
-        logger.critical("AFPClient.reconnect: Calling connect()...")
-        do {
-            try await connect()
-            logger.critical("AFPClient.reconnect: connect() succeeded")
-        } catch {
-            logger.critical("AFPClient.reconnect: connect() FAILED: \(error)")
-            throw error
+        if let existingTask = reconnectTask {
+            return try await existingTask.value
         }
 
-        // Re-authenticate
-        if isGuest {
-            logger.critical("AFPClient.reconnect: Logging in as guest...")
-            do {
-                try await loginGuest()
-                logger.critical("AFPClient.reconnect: Guest login succeeded")
-            } catch {
-                logger.critical("AFPClient.reconnect: Guest login FAILED: \(error)")
-                throw error
+        let task = Task<Void, Error> {
+            logger.info("AFPClient.reconnect: starting")
+            await self.disconnect()
+            try await self.connect()
+            if isGuest {
+                try await self.loginGuest()
+            } else {
+                try await self.login(username: username, password: password)
             }
-        } else {
-            logger.critical("AFPClient.reconnect: Logging in as \(username)...")
-            do {
-                try await login(username: username, password: password)
-                logger.critical("AFPClient.reconnect: Login succeeded")
-            } catch {
-                logger.critical("AFPClient.reconnect: Login FAILED: \(error)")
-                throw error
-            }
+            logger.info("AFPClient.reconnect: complete")
         }
-
-        logger.critical("AFPClient.reconnect: Reconnection complete!")
+        reconnectTask = task
+        defer { reconnectTask = nil }
+        try await task.value
     }
 
     /// Set read-only mode (blocks write operations)
@@ -226,48 +214,28 @@ public actor AFPClient {
         logger.info("Logged in as guest")
     }
 
-    /// Login with username and password
-    /// Uses the best available authentication method for the transport type
+    /// Login with username and password.
+    /// Always prefers challenge-response UAMs (2-Way Randnum -> Randnum) over cleartext across all transports.
     public func login(username: String, password: String) async throws {
         let uams = serverInfo?.uamList ?? []
 
-        if transportKind == .appleTalk {
-            // AppleTalk: Use 2-Way Randnum (most secure, confirmed working)
-            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
-                try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
-                return
-            }
-            // Fallback to regular Randnum if 2-Way not available
-            if let uamName = getMatchingUAM("Randnum Exchange") {
-                try await loginRandNum(username: username, password: password, uamName: uamName)
-                return
-            }
-            // Last resort: Cleartext
-            if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-                try await loginCleartext(username: username, password: password, uamName: uamName)
-                return
-            }
-        } else {
-            // DSI/TCP: Cleartext is fine (typically over local/encrypted connections)
-            if let uamName = getMatchingUAM("Cleartxt Passwrd") {
-                try await loginCleartext(username: username, password: password, uamName: uamName)
-                return
-            }
-            // Fallback to Randnum methods
-            if let uamName = getMatchingUAM("2-Way Randnum exchange") {
-                try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
-                return
-            }
-            if let uamName = getMatchingUAM("Randnum Exchange") {
-                try await loginRandNum(username: username, password: password, uamName: uamName)
-                return
-            }
+        if let uamName = getMatchingUAM("2-Way Randnum exchange") {
+            try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
+            return
+        }
+        if let uamName = getMatchingUAM("Randnum Exchange") {
+            try await loginRandNum(username: username, password: password, uamName: uamName)
+            return
+        }
+        if let uamName = getMatchingUAM("Cleartxt Passwrd") {
+            try await loginCleartext(username: username, password: password, uamName: uamName)
+            return
         }
 
         throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
     }
 
-    /// Login with cleartext password (for very old servers)
+    /// Login with cleartext password (fallback for servers that only support cleartext)
     private func loginCleartext(username: String, password: String, uamName: String) async throws {
         logger.debug("Attempting cleartext login for '\(username)' with UAM '\(uamName)'")
 
@@ -284,7 +252,7 @@ public actor AFPClient {
         logger.info("Logged in as '\(username)' (cleartext)")
     }
 
-    /// Login with Randnum Exchange (more secure)
+    /// Login with Randnum Exchange (challenge-response)
     private func loginRandNum(username: String, password: String, uamName: String) async throws {
         logger.debug("Attempting Randnum Exchange login for '\(username)' with UAM '\(uamName)'")
 
@@ -300,7 +268,7 @@ public actor AFPClient {
             // Some servers return success with challenge in payload
             challengeData = try await transport.sendAFPCommand(stage1Cmd)
         } catch let error as AFPError {
-            if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 8 {
+            if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 10 {
                 // Expected - authContinue with challenge in payload
                 challengeData = payload
             } else {
@@ -309,17 +277,16 @@ public actor AFPClient {
         }
 
         // The authContinue response format is: ID (2 bytes) + Random challenge (8 bytes)
-        // Total: 10 bytes minimum
         guard challengeData.count >= 10 else {
             throw AFPError.protocolError("Invalid Randnum challenge (got \(challengeData.count) bytes, need 10)")
         }
 
         // The 2-byte ID (echoed in FPLoginCont) and the 8-byte challenge
-        let bytes = [UInt8](challengeData)
-        let contID = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
-        let challenge = Data(bytes[2..<10])
+        let base = challengeData.startIndex
+        let contID = UInt16(challengeData[base]) << 8 | UInt16(challengeData[base + 1])
+        let challenge = Data(challengeData[(base + 2)..<(base + 10)])
 
-        // Stage 2: Encrypt challenge with password and send back
+        // Stage 2: Encrypt challenge with password and echo back server's contID
         let encryptedResponse = try RandNumAuth.encryptChallenge(
             challenge: challenge,
             password: password
@@ -350,7 +317,7 @@ public actor AFPClient {
         do {
             challengeData = try await transport.sendAFPCommand(stage1Cmd)
         } catch let error as AFPError {
-            if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 8 {
+            if error.isAuthContinue, let payload = error.responsePayload, payload.count >= 10 {
                 challengeData = payload
             } else {
                 throw error
@@ -362,9 +329,9 @@ public actor AFPClient {
             throw AFPError.protocolError("Invalid 2-Way Randnum challenge (got \(challengeData.count) bytes, need 10)")
         }
 
-        let challengeBytes = [UInt8](challengeData)
-        let contID = UInt16(challengeBytes[0]) << 8 | UInt16(challengeBytes[1])
-        let serverChallenge = Data(challengeBytes[2..<10])
+        let base = challengeData.startIndex
+        let contID = UInt16(challengeData[base]) << 8 | UInt16(challengeData[base + 1])
+        let serverChallenge = Data(challengeData[(base + 2)..<(base + 10)])
 
         // Stage 2: Encrypt server's challenge + send our challenge
         // 2-Way Randnum uses shifted key (each byte << 1) per AFP 2.1 spec
@@ -384,7 +351,6 @@ public actor AFPClient {
         do {
             serverResponse = try await transport.sendAFPCommand(stage2Cmd)
         } catch let error as AFPError {
-            // Check if this is a success with response payload
             if error.isAuthContinue, let payload = error.responsePayload {
                 serverResponse = payload
             } else {
@@ -548,13 +514,15 @@ public actor AFPClient {
             throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
         }
 
-        // Don't request .name - we already have it from openVolume
-        // Requesting it with other fields causes offset parsing issues
-        let bitmap: VolumeBitmap = [
+        // Only request .blockSize on AFP 2.2+ (AFP 2.0/2.1 servers reject bit 11 with kFPBitmapErr)
+        var bitmap: VolumeBitmap = [
             .volumeID, .attributes,
-            .bytesFree, .bytesTotal, .blockSize,
+            .bytesFree, .bytesTotal,
             .creationDate, .modificationDate
         ]
+        if negotiatedVersion >= .afp22 {
+            bitmap.insert(.blockSize)
+        }
 
         let cmd = AFPCommandBuilder.getVolumeParams(volumeID: volumeID, bitmap: bitmap)
         let response = try await transport.sendAFPCommand(cmd)
@@ -605,22 +573,20 @@ public actor AFPClient {
 
                 allItems.append(contentsOf: items)
 
-                // Move to next batch
-                let (next, overflow) = currentIndex.addingReportingOverflow(UInt16(clamping: items.count))
-                if overflow { break }
-                currentIndex = next
+                // Guard against UInt16 wrap-around in huge directories
+                guard let count16 = UInt16(exactly: items.count) else {
+                    break
+                }
+                let (nextIndex, overflow) = currentIndex.addingReportingOverflow(count16)
+                if overflow {
+                    break
+                }
+                currentIndex = nextIndex
             } catch let error as AFPError {
-                // objectNotFound means we've enumerated past the end - that's OK
+                // Only objectNotFound (-5018) signals end-of-enumeration; propagate all real errors
                 if case .afpError(let code, _) = error,
                    code == AFPResultCode.objectNotFound.rawValue {
                     logger.debug("enumerate: objectNotFound at index \(currentIndex), done")
-                    break
-                }
-                // Any other AFP error should be thrown... unless we already have items
-                // Some servers return -5018 (tooManyFilesOpen) instead of objectNotFound
-                // for end-of-list, so treat any error as end-of-list if we have items
-                if !allItems.isEmpty {
-                    logger.debug("enumerate: got error \(error) at index \(currentIndex) but have \(allItems.count) items, treating as done")
                     break
                 }
                 throw error
@@ -683,6 +649,31 @@ public actor AFPClient {
 
         _ = try await transport.sendAFPCommand(cmd)
         logger.debug("Set parameters (bitmap=\(bitmap.rawValue)) for '\(path)'")
+    }
+
+    /// Set or clear file/directory attribute bits (e.g. writeInhibit/Locked, invisible)
+    /// using FPSetFileParms (for files) or FPSetDirParms (for directories).
+    public func setAttributes(
+        volumeID: UInt16,
+        directoryID: UInt32,
+        path: String,
+        isDirectory: Bool,
+        attributes: AFPFileInfo.FileAttributes,
+        set: Bool
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
+        let cmd = AFPCommandBuilder.setAttributes(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: path,
+            isDirectory: isDirectory,
+            attributes: attributes,
+            set: set
+        )
+
+        _ = try await transport.sendAFPCommand(cmd)
+        logger.debug("\(set ? "Set" : "Cleared") attributes (0x\(String(attributes.rawValue, radix: 16))) for '\(path)'")
     }
 
     /// Create a directory
@@ -767,6 +758,30 @@ public actor AFPClient {
         logger.debug("Renamed '\(oldPath)' to '\(newName)'")
     }
 
+    /// Move and/or rename a file or directory atomically on the server (FPMoveAndRename)
+    public func moveAndRename(
+        volumeID: UInt16,
+        sourceDirectoryID: UInt32,
+        destDirectoryID: UInt32,
+        sourcePath: String,
+        destPath: String = "",
+        newName: String
+    ) async throws {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+
+        let cmd = AFPCommandBuilder.moveAndRename(
+            volumeID: volumeID,
+            sourceDirectoryID: sourceDirectoryID,
+            destDirectoryID: destDirectoryID,
+            sourcePath: sourcePath,
+            destPath: destPath,
+            newName: newName
+        )
+
+        _ = try await transport.sendAFPCommand(cmd)
+        logger.debug("Moved '\(sourcePath)' (dir \(sourceDirectoryID)) -> '\(newName)' (dir \(destDirectoryID))")
+    }
+
     // MARK: - Fork Operations
 
     /// Open a fork for reading/writing
@@ -819,19 +834,21 @@ public actor AFPClient {
     /// Read data from an open fork
     /// Automatically chunks large reads that exceed transport limits (e.g., ATP's ~4600 byte limit)
     public func read(forkRefNum: UInt16, offset: Int32, length: Int32) async throws -> Data {
+        guard offset >= 0 else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
         guard length > 0 else { return Data() }
 
-        guard offset >= 0 else { throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue) }
         var result = Data()
-        var currentOffset = offset
+        var currentOffset = Int64(offset)
         // A range past Int32.max is cut there (AFP 2.x offsets are 32-bit).
-        let endOffset = offset.addingReportingOverflow(length).overflow ? Int32.max : offset + length
+        let endOffset = min(Int64(Int32.max), Int64(offset) + Int64(length))
 
         while currentOffset < endOffset {
-            let remaining = endOffset - currentOffset
+            let remaining = Int32(min(Int64(Int32.max), endOffset - currentOffset))
             let cmd = AFPCommandBuilder.read(
                 forkRefNum: forkRefNum,
-                offset: currentOffset,
+                offset: Int32(currentOffset),
                 length: remaining
             )
 
@@ -854,7 +871,7 @@ public actor AFPClient {
             // Never more than was asked for, so the offset cannot overflow.
             let taken = chunk.prefix(Int(remaining))
             result.append(taken)
-            currentOffset += Int32(taken.count)
+            currentOffset += Int64(taken.count)
         }
 
         return result
@@ -863,12 +880,19 @@ public actor AFPClient {
     /// Write data to an open fork
     public func write(forkRefNum: UInt16, offset: Int32, data: Data) async throws -> Int32 {
         guard !readOnly else { throw AFPError.readOnlyMode }
+        guard offset >= 0 else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
         guard !data.isEmpty else { return offset }
+        guard let writeLen = Int32(exactly: data.count),
+              Int64(offset) + Int64(writeLen) <= Int64(Int32.max) else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
 
         let cmd = AFPCommandBuilder.write(
             forkRefNum: forkRefNum,
             offset: offset,
-            length: Int32(data.count)
+            length: writeLen
         )
 
         // Use DSI write command which sends command + data
@@ -876,7 +900,7 @@ public actor AFPClient {
 
         // Response contains the last written offset
         guard response.count >= 4 else {
-            return offset + Int32(data.count)
+            return offset + writeLen
         }
         return Int32(bitPattern: response.readUInt32(at: 0))
     }
@@ -887,10 +911,19 @@ public actor AFPClient {
         _ = try await transport.sendAFPCommand(cmd)
     }
 
-    /// Set fork parameters (e.g., fork length for truncation)
-    public func setForkParams(_ forkRefNum: UInt16, length: Int64) async throws {
+    /// Set fork parameters (e.g., fork length for truncation).
+    /// Automatically selects the resource fork bitmap (0x0400/0x4000) when `forkRefNum` was opened as a resource fork.
+    public func setForkParams(_ forkRefNum: UInt16, length: Int64, resourceFork: Bool? = nil) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
-        let cmd = AFPCommandBuilder.setForkParams(forkRefNum: forkRefNum, dataForkLength: length)
+        guard length >= 0 else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+        let isResourceFork = resourceFork ?? openForks[forkRefNum]?.isResourceFork ?? false
+        let cmd = AFPCommandBuilder.setForkParams(
+            forkRefNum: forkRefNum,
+            dataForkLength: length,
+            resourceFork: isResourceFork
+        )
         _ = try await transport.sendAFPCommand(cmd)
     }
 
@@ -980,6 +1013,7 @@ public actor AFPClient {
                 let response = try await transport.sendAFPCommand(cmd)
                 let info = try AFPCommandBuilder.parseGetIconInfo(data: response)
                 infos.append(info)
+                guard index < UInt16.max else { break }
                 index += 1
             } catch AFPError.afpError(let code, _) {
                 // ItemNotFound means we've enumerated all icons
@@ -1013,35 +1047,40 @@ public actor AFPClient {
                 // Server may return fewer entries than count due to MaxReplySize
                 guard input.count >= 2 else { break }
 
-                // Each entry starts with length byte
+                // Each entry starts with length byte (length includes the length byte itself, minimum 2)
                 let entryLengthPos = input.startPosition
-                let entryLength = try UInt8(parsing: &input)
+                let entryLength = Int(try UInt8(parsing: &input))
+                guard entryLength >= 2 else {
+                    throw AFPError.protocolError("Invalid FPEnumerate entry length: \(entryLength)")
+                }
 
                 // Verify we have enough data for this entry
-                guard input.count >= Int(entryLength) - 1 else { break }
+                let entryBodyLength = entryLength - 1
+                guard input.count >= entryBodyLength else { break }
 
-                let entryStart = input.startPosition
-
-                // First byte of parameters contains isDirectory flag
-                let paddingAndFlags = try UInt8(parsing: &input)
-                let isDirectory = (paddingAndFlags & 0x80) != 0
-
-                // Create a span for just this entry (excluding the length byte)
-                var entrySpan = try input.seeking(toAbsoluteOffset: entryStart)
-
-                let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
-                let info = try parseFileInfo(
-                    input: &entrySpan,
-                    bitmap: bitmap,
-                    isDirectory: isDirectory,
-                    hasPadByte: false,
-                    baseOffset: entryStart
-                )
+                // Bound entry parsing strictly to this entry's slice so out-of-bounds name offsets cannot escape
+                let entryBytes = try Data(parsing: &input, byteCount: entryBodyLength)
+                let info = try entryBytes.withParserSpan { entrySpan -> AFPFileInfo in
+                    guard let firstByte = entryBytes.first else {
+                        throw AFPError.protocolError("Empty FPEnumerate entry")
+                    }
+                    let isDirectory = (firstByte & 0x80) != 0
+                    let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
+                    return try parseFileInfo(
+                        input: &entrySpan,
+                        bitmap: bitmap,
+                        isDirectory: isDirectory,
+                        hasPadByte: false,
+                        baseOffset: 0
+                    )
+                }
                 items.append(info)
 
-                // Move to next entry - entry length INCLUDES the length byte itself
-                let nextEntryPos = entryLengthPos + Int(entryLength)
-                input = try input.seeking(toAbsoluteOffset: nextEntryPos)
+                // Ensure parser is aligned to next entry boundary
+                let nextEntryPos = entryLengthPos + entryLength
+                if input.startPosition != nextEntryPos {
+                    input = try input.seeking(toAbsoluteOffset: nextEntryPos)
+                }
             }
 
             return items

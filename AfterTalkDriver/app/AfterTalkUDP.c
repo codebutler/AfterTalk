@@ -1,5 +1,5 @@
-/* AfterTalk UDP - Classic 68K App using OT via glue libraries
- * Polls Gestalt for SharedQueues - can start before or after driver
+/* AfterTalk UDP - Classic 68K App using Open Transport via glue libraries
+ * Polls Gestalt ('ATUP') for SharedQueues - can start before or after driver.
  * Build with CodeWarrior as 68K application.
  * Link against OpenTransport.o, OpenTransportApp.o, OpenTptInet.o, SIOUX.68K.Lib, MathLib68K
  */
@@ -31,7 +31,7 @@ static struct SharedQueues *gQueues = NULL;
 static EndpointRef gEndpoint = NULL;
 static Boolean gRunning = true;
 static unsigned long gLastGestaltCheck = 0;
-static InetHost gLocalIP = 0;  /* Our local IP address */
+static InetHost gLocalIP = 0;
 static short gDriverRefNum = 0;
 static unsigned long gLastDriverOpenAttempt = 0;
 
@@ -80,10 +80,17 @@ static void KickDriver(void) {
 	pb.csParam[0] = 0;
 	pb.csParam[1] = 0;
 
-	VLogStr("APP: kick ref="); VLogHexVal((unsigned long)gDriverRefNum); VLogNL();
 	err = PBControlSync((ParmBlkPtr)&pb);
 	if (err != noErr) {
 		VLogStr("APP: kick PBControlSync err="); VLogHexVal((unsigned long)err); VLogNL();
+	}
+}
+
+/* Clear any pending T_UDERR indication on the UDP endpoint so future sends/receives succeed */
+static void DrainUDPError(void) {
+	if (!gEndpoint) return;
+	if (OTLook(gEndpoint) == T_UDERR) {
+		(void)OTRcvUDErr(gEndpoint, NULL);
 	}
 }
 
@@ -99,7 +106,6 @@ void main(void) {
 	long gestaltResponse;
 	unsigned long now;
 
-	/* Initialize Toolbox - required for WaitNextEvent */
 	InitGraf(&qd.thePort);
 	InitFonts();
 	InitWindows();
@@ -108,12 +114,11 @@ void main(void) {
 	InitDialogs(NULL);
 	InitCursor();
 
-	/* Configure SIOUX - don't ask to save on quit */
 	SIOUXSettings.asktosaveonclose = false;
+	VLogInit();
 
 	printf("AfterTalk UDP starting...\n");
 
-	/* Initialize Open Transport and UDP first */
 	err = InitUDP();
 	if (err != noErr) {
 		printf("InitUDP failed: %ld\n", (long)err);
@@ -121,7 +126,6 @@ void main(void) {
 	}
 	printf("UDP endpoint ready on port %d\n", kUDPPort);
 
-	/* Try initial Gestalt lookup */
 	err = Gestalt(kGestaltATUP, &gestaltResponse);
 	if (err == noErr && gestaltResponse != 0) {
 		gQueues = (struct SharedQueues *)gestaltResponse;
@@ -137,23 +141,26 @@ void main(void) {
 
 	printf("Press Cmd-Q to quit\n");
 
-	/* Main loop */
+	/* Main loop — 1-tick sleep keeps AFP latency low (~16ms) instead of 500ms */
 	while (gRunning) {
-		/* Handle system events */
-		if (WaitNextEvent(everyEvent, &event, 30, NULL)) {
-			/* Let SIOUX handle all events (including Quit menu) */
+		if (WaitNextEvent(everyEvent, &event, 1, NULL)) {
 			SIOUXHandleOneEvent(&event);
 		}
 
-		/* Check if SIOUX wants to quit (user selected Quit from menu) */
 		if (SIOUXQuitting) {
 			gRunning = false;
 		}
 
-		/* If no queues yet, poll Gestalt periodically (every ~2 seconds) */
+		if (gQueues != NULL && gQueues->magic != kGestaltATUP) {
+			/* Driver shut down cleanly */
+			printf("Driver shut down; detaching from SharedQueues.\n");
+			gQueues = NULL;
+			gDriverRefNum = 0;
+		}
+
 		if (gQueues == NULL) {
 			now = TickCount();
-			if (now - gLastGestaltCheck > 120) {  /* 120 ticks = 2 sec */
+			if (now - gLastGestaltCheck > 120) {
 				gLastGestaltCheck = now;
 				err = Gestalt(kGestaltATUP, &gestaltResponse);
 				if (err == noErr && gestaltResponse != 0) {
@@ -167,8 +174,7 @@ void main(void) {
 			}
 		}
 
-		/* Process packets if we have both endpoint and queues */
-		if (gEndpoint != NULL && gQueues != NULL) {
+		if (gEndpoint != NULL && gQueues != NULL && gQueues->magic == kGestaltATUP) {
 			EnsureDriverOpen();
 			ProcessOutgoing();
 			ProcessIncoming();
@@ -177,10 +183,10 @@ void main(void) {
 
 	printf("Shutting down...\n");
 	CleanupUDP();
-	if (gDriverRefNum != 0) {
-		CloseDriver(gDriverRefNum);
-		gDriverRefNum = 0;
-	}
+	/* NOTE: Do NOT call CloseDriver(gDriverRefNum) here!
+	 * .ATUDP is a shared system RAM driver owned by the ATLK extension;
+	 * closing it from the companion app would disable AppleTalk packet polling. */
+	gDriverRefNum = 0;
 }
 
 OSStatus InitUDP(void) {
@@ -196,37 +202,31 @@ OSStatus InitUDP(void) {
 	}
 
 	gEndpoint = OTOpenEndpoint(OTCreateConfiguration("udp"), 0, &info, &err);
-	if (err != noErr) {
+	if (err != noErr || gEndpoint == NULL) {
 		printf("OTOpenEndpoint failed: %ld\n", (long)err);
 		CloseOpenTransport();
-		return err;
-	}
-	if (gEndpoint == NULL) {
-		printf("OTOpenEndpoint returned NULL\n");
-		CloseOpenTransport();
-		return -1;
+		return (err != noErr) ? err : -1;
 	}
 
-	/* Bind to port 1029 */
 	OTInitInetAddress(&addr, kUDPPort, 0);
 	bindReq.addr.len = sizeof(addr);
 	bindReq.addr.maxlen = sizeof(addr);
-	bindReq.addr.buf = (UInt8*)&addr;
+	bindReq.addr.buf = (UInt8 *)&addr;
 	bindReq.qlen = 0;
 	bindRet.addr.len = 0;
 	bindRet.addr.maxlen = sizeof(addr);
-	bindRet.addr.buf = (UInt8*)&addr;
+	bindRet.addr.buf = (UInt8 *)&addr;
 	bindRet.qlen = 0;
 
 	err = OTBind(gEndpoint, &bindReq, &bindRet);
 	if (err != noErr) {
 		printf("OTBind to port %d failed: %ld\n", kUDPPort, (long)err);
 		OTCloseProvider(gEndpoint);
+		gEndpoint = NULL;
 		CloseOpenTransport();
 		return err;
 	}
 
-	/* Get our local IP address for self-packet filtering */
 	{
 		InetInterfaceInfo ifInfo;
 		err = OTInetGetInterfaceInfo(&ifInfo, kDefaultInetInterface);
@@ -238,24 +238,22 @@ OSStatus InitUDP(void) {
 		}
 	}
 
-	/* Set non-blocking mode */
 	err = OTSetNonBlocking(gEndpoint);
 	if (err != noErr) {
 		printf("OTSetNonBlocking failed: %ld (continuing anyway)\n", (long)err);
 	}
 
-	/* Enable broadcast */
 	{
 		TOptMgmt optReq, optRet;
 		TOption *opt;
 		unsigned char optBuf[64];
 		unsigned char optRetBuf[64];
 
-		opt = (TOption*)optBuf;
+		opt = (TOption *)optBuf;
 		opt->len = kOTFourByteOptionSize;
 		opt->level = INET_IP;
 		opt->name = IP_BROADCAST;
-		*(UInt32*)opt->value = 1;
+		*(UInt32 *)opt->value = 1;
 
 		optReq.opt.buf = optBuf;
 		optReq.opt.len = opt->len;
@@ -287,49 +285,43 @@ void CleanupUDP(void) {
 void ProcessOutgoing(void) {
 	InetAddress destAddr;
 	TUnitData udata;
+	OSStatus err;
 	short slot;
-	unsigned char *pkt;
-	unsigned char destSocket, srcSocket, ddpType;
+	short pktLen;
 
-	if (!gQueues || !gEndpoint) return;
+	if (!gQueues || !gEndpoint || gQueues->magic != kGestaltATUP) return;
 
 	slot = gQueues->outTail;
+	if (slot < 0 || slot >= kMaxPackets) {
+		slot = 0;
+		gQueues->outTail = 0;
+	}
+
 	while (gQueues->outQueue[slot].length != 0) {
-		pkt = gQueues->outQueue[slot].data;
+		pktLen = gQueues->outQueue[slot].length;
+		if (pktLen >= kMinPacketSize && pktLen <= kMaxPacketSize) {
+			OTInitInetAddress(&destAddr, kUDPPort, 0xFFFFFFFFUL);
 
-		/* Log packet details: header(4) + RHA(5) + len(2) + dst,src,type */
-		if (gQueues->outQueue[slot].length >= 14) {
-			destSocket = pkt[11];
-			srcSocket = pkt[12];
-			ddpType = pkt[13];
+			udata.addr.len = sizeof(destAddr);
+			udata.addr.maxlen = sizeof(destAddr);
+			udata.addr.buf = (UInt8 *)&destAddr;
+			udata.opt.len = 0;
+			udata.opt.maxlen = 0;
+			udata.opt.buf = NULL;
+			udata.udata.len = (size_t)pktLen;
+			udata.udata.maxlen = (size_t)pktLen;
+			udata.udata.buf = gQueues->outQueue[slot].data;
 
-			VLogStr("APP TX: len="); VLogDecVal(gQueues->outQueue[slot].length);
-			VLogStr(" dst="); VLogHexVal(destSocket);
-			VLogStr(" src="); VLogHexVal(srcSocket);
-			VLogStr(" type="); VLogHexVal(ddpType);
-			VLogNL();
-
+			err = OTSndUData(gEndpoint, &udata);
+			if (err == kOTLookErr) {
+				/* Clear T_UDERR (e.g. ICMP Port Unreachable) and retry once */
+				DrainUDPError();
+				(void)OTSndUData(gEndpoint, &udata);
+			}
 		}
 
-		printf("TX: %d bytes to 255.255.255.255:%d\n", gQueues->outQueue[slot].length, kUDPPort);
-
-		/* Send to broadcast address on port 1029 */
-		OTInitInetAddress(&destAddr, kUDPPort, 0xFFFFFFFF);
-
-		udata.addr.len = sizeof(destAddr);
-		udata.addr.maxlen = sizeof(destAddr);
-		udata.addr.buf = (UInt8*)&destAddr;
-		udata.opt.len = 0;
-		udata.opt.maxlen = 0;
-		udata.opt.buf = NULL;
-		udata.udata.len = gQueues->outQueue[slot].length;
-		udata.udata.maxlen = gQueues->outQueue[slot].length;
-		udata.udata.buf = gQueues->outQueue[slot].data;
-
-		OTSndUData(gEndpoint, &udata);  /* Ignore errors, fire-and-forget */
-
 		gQueues->outQueue[slot].length = 0;  /* Mark consumed */
-		slot = (slot + 1) % kMaxPackets;
+		slot = (short)((slot + 1) % kMaxPackets);
 	}
 	gQueues->outTail = slot;
 }
@@ -341,102 +333,91 @@ void ProcessIncoming(void) {
 	OTResult result;
 	short slot;
 	unsigned char buffer[kMaxPacketSize];
+	unsigned char discardBuf[256];
 	char ipBuf[20];
 	InetHost srcIP;
-	unsigned char destSocket, srcSocket, ddpType;
-	short totalLen = 0;
+	short totalLen;
+	Boolean truncated;
+	short maxPerTick = 8;
 
-	if (!gQueues || !gEndpoint) return;
+	if (!gQueues || !gEndpoint || gQueues->magic != kGestaltATUP) return;
 
-	/* Check if data available before trying to receive */
-	result = OTLook(gEndpoint);
-	if (result != T_DATA && result != T_UDERR) return;
-
-	/* Try to receive a packet - loop while T_MORE is set */
-	do {
-		udata.addr.len = 0;
-		udata.addr.maxlen = sizeof(srcAddr);
-		udata.addr.buf = (UInt8*)&srcAddr;
-		udata.opt.len = 0;
-		udata.opt.maxlen = 0;
-		udata.opt.buf = NULL;
-		udata.udata.len = 0;
-		udata.udata.maxlen = sizeof(buffer) - totalLen;
-		udata.udata.buf = buffer + totalLen;
-
-		flags = 0;
-		result = OTRcvUData(gEndpoint, &udata, &flags);
-		if (result != noErr) {
-			if (totalLen == 0) return;
-			break;
+	while (maxPerTick-- > 0) {
+		result = OTLook(gEndpoint);
+		if (result == T_UDERR) {
+			(void)OTRcvUDErr(gEndpoint, NULL);
+			continue;
+		}
+		if (result != T_DATA) {
+			return;
 		}
 
-		totalLen += udata.udata.len;
+		totalLen = 0;
+		truncated = false;
 
-		/* Debug: always log chunk info */
-		VLogStr("APP RX: chunk="); VLogDecVal(udata.udata.len);
-		VLogStr(" total="); VLogDecVal(totalLen);
-		VLogStr(" flags="); VLogHexVal(flags);
-		if (flags & T_MORE) {
-			VLogStr(" T_MORE");
-		}
-		VLogNL();
-	} while ((flags & T_MORE) && totalLen < kMaxPacketSize);
-
-	/* Get source IP */
-	srcIP = srcAddr.fHost;
-
-	/* Skip packets from self */
-	if (gLocalIP != 0 && srcIP == gLocalIP) {
-		return;
-	}
-
-	/* Log packet details */
-	if (totalLen >= 14) {
-		destSocket = buffer[11];
-		srcSocket = buffer[12];
-		ddpType = buffer[13];
-
-		VLogStr("APP RX: len="); VLogDecVal(totalLen);
-		VLogStr(" dst="); VLogHexVal(destSocket);
-		VLogStr(" src="); VLogHexVal(srcSocket);
-		VLogStr(" type="); VLogHexVal(ddpType);
-		VLogNL();
-
-		/* Debug: dump first 24 bytes to check for truncation pattern */
-		if (totalLen >= 20) {
-			short i;
-			VLogStr("APP RX: data=");
-			for (i = 0; i < 24 && i < totalLen; i++) {
-				VLogHexVal(buffer[i]); VLogStr(" ");
+		do {
+			udata.addr.len = 0;
+			udata.addr.maxlen = sizeof(srcAddr);
+			udata.addr.buf = (UInt8 *)&srcAddr;
+			udata.opt.len = 0;
+			udata.opt.maxlen = 0;
+			udata.opt.buf = NULL;
+			udata.udata.len = 0;
+			if (!truncated && totalLen < kMaxPacketSize) {
+				udata.udata.maxlen = (size_t)(kMaxPacketSize - totalLen);
+				udata.udata.buf = buffer + totalLen;
+			} else {
+				/* Drain remainder of oversized datagram so it cannot corrupt the next packet */
+				truncated = true;
+				udata.udata.maxlen = sizeof(discardBuf);
+				udata.udata.buf = discardBuf;
 			}
-			VLogNL();
+
+			flags = 0;
+			result = OTRcvUData(gEndpoint, &udata, &flags);
+			if (result == kOTLookErr) {
+				DrainUDPError();
+				return;
+			}
+			if (result != noErr) {
+				if (totalLen == 0) return;
+				break;
+			}
+
+			if (!truncated) {
+				totalLen = (short)(totalLen + (short)udata.udata.len);
+				if ((flags & T_MORE) && totalLen >= kMaxPacketSize) {
+					truncated = true;
+				}
+			}
+		} while (flags & T_MORE);
+
+		/* Drop oversized or runt packets */
+		if (truncated || totalLen < kMinPacketSize || totalLen > kMaxPacketSize) {
+			continue;
 		}
+
+		srcIP = srcAddr.fHost;
+		if (gLocalIP != 0 && srcIP == gLocalIP) {
+			continue;
+		}
+
+		slot = gQueues->inHead;
+		if (slot < 0 || slot >= kMaxPackets) {
+			slot = 0;
+			gQueues->inHead = 0;
+		}
+		if (gQueues->inQueue[slot].length != 0) {
+			FormatIP(srcIP, ipBuf);
+			printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet from %s\n",
+			       (long)gQueues->driverRunCount, (int)gQueues->inTail, (int)totalLen, ipBuf);
+			continue;
+		}
+
+		BlockMoveData(buffer, gQueues->inQueue[slot].data, totalLen);
+		/* Publish length last so driver never observes partially written packet data */
+		gQueues->inQueue[slot].length = totalLen;
+		gQueues->inHead = (short)((slot + 1) % kMaxPackets);
+		KickDriver();
 	}
-
-	/* Find next slot in inQueue */
-	slot = gQueues->inHead;
-	if (gQueues->inQueue[slot].length != 0) {
-		FormatIP(srcIP, ipBuf);
-		printf("RX: queue full (runCount=%ld, inTail=%d), dropping %d byte packet from %s\n",
-		       gQueues->driverRunCount, gQueues->inTail, (int)totalLen, ipBuf);
-		VLogStr("APP RX: FULL head="); VLogDecVal(gQueues->inHead);
-		VLogStr(" tail="); VLogDecVal(gQueues->inTail); VLogNL();
-		VLogC("APP RX: QUEUE FULL - dropping packet!");
-		return;
-	}
-
-	/* Copy packet to queue */
-	BlockMoveData(buffer, gQueues->inQueue[slot].data, totalLen);
-	gQueues->inQueue[slot].length = totalLen;
-	gQueues->inHead = (slot + 1) % kMaxPackets;
-	VLogStr("APP RX: enq slot="); VLogDecVal(slot);
-	VLogStr(" head="); VLogDecVal(gQueues->inHead);
-	VLogStr(" tail="); VLogDecVal(gQueues->inTail);
-	VLogStr(" len="); VLogDecVal(gQueues->inQueue[slot].length);
-	VLogNL();
-	KickDriver();
-
-	FormatIP(srcIP, ipBuf);
-	printf("RX: %d bytes from %s:%d\n", (int)totalLen, ipBuf, (int)srcAddr.fPort);
 }

@@ -12,121 +12,65 @@
 #include "vlog.h"
 
 static void DrainIncoming(struct mycontext *ctx);
-static void ScheduleDrain(struct mycontext *ctx);
-static pascal void AdevDeferredTask(void);
 short AdevDrvOpen(IOParamPtr p, DCtlPtr d);
 short AdevDrvControl(CntrlParamPtr p, DCtlPtr d);
 short AdevDrvClose(IOParamPtr p, DCtlPtr d);
 
-static struct mycontext *gDeferredCtx = NULL;
-static pascal void (*gDeferredProc)(void) = NULL;
-
-static pascal void AdevDeferredTask(void) {
-	struct mycontext *ctx = gDeferredCtx;
-	if (!ctx) {
-		VLogC("ATLK DRVR: deferred ctx NULL");
-		return;
-	}
-	VLogStr("ATLK DRVR: deferred ctx="); VLogHexVal((unsigned long)ctx);
-	VLogStr(" sched="); VLogDecVal(ctx->dtScheduled);
-	VLogStr(" active="); VLogDecVal(ctx->drainActive);
-	if (ctx->queues) {
-		VLogStr(" head="); VLogDecVal(ctx->queues->inHead);
-		VLogStr(" tail="); VLogDecVal(ctx->queues->inTail);
-		VLogStr(" len="); VLogDecVal(ctx->queues->inQueue[ctx->queues->inTail].length);
-	} else {
-		VLogStr(" queues=NULL");
-	}
-	VLogNL();
-	ctx->dtScheduled = 0;
-	DrainIncoming(ctx);
-}
-
-static void ScheduleDrain(struct mycontext *ctx) {
-	OSErr err;
-
-	if (!ctx) return;
-	if (ctx->dtScheduled) {
-		VLogC("ATLK DRVR: schedule skipped (dtScheduled)");
-		return;
-	}
-	if (ctx->drainActive) {
-		VLogC("ATLK DRVR: schedule skipped (drainActive)");
-		return;
-	}
-
-	ctx->dt.qType = dtQType;
-	ctx->dt.dtFlags = 0;
-	if (!gDeferredProc) {
-		gDeferredProc = AdevDeferredTask;
-	}
-	ctx->dt.dtAddr = gDeferredProc;
-	ctx->dt.dtParam = (long)ctx;
-	ctx->dt.dtReserved = 0;
-
-	gDeferredCtx = ctx;
-	err = DTInstall(&ctx->dt);
-	if (err == noErr) {
-		ctx->dtScheduled = 1;
-		VLogC("ATLK DRVR: scheduled deferred drain");
-	} else {
-		VLogStr("ATLK DRVR: DTInstall err="); VLogHexVal((unsigned long)err); VLogNL();
-	}
-}
-
 static void DrainIncoming(struct mycontext *ctx) {
 	struct SharedQueues *queues;
 	short slot;
+	short pktLen;
 
 	if (!ctx || ctx->drainActive) return;
 	queues = ctx->queues;
-	if (!queues) return;
+	if (!queues || queues->magic != kGestaltATUP) return;
 
-	/* CRITICAL: Process only ONE packet per invocation!
-	 *
-	 * AVPN processes one packet per MacTCP completion routine call.
-	 * Between packets, the system can run AFP's event loop, which
-	 * processes queued commands and sends responses.
-	 *
-	 * Our original code drained ALL packets in a while loop. This
-	 * prevented AFP from ever getting CPU time between packets.
-	 * FPLogin would be queued but never processed because AFP's
-	 * event loop never ran.
-	 *
-	 * Now we process one packet and let accRun handle the next one
-	 * on the next timer tick. This gives AFP time to run.
-	 */
-	if (queues->inQueue[queues->inTail].length == 0) {
+	slot = queues->inTail;
+	if (slot < 0 || slot >= kMaxPackets) {
+		queues->inTail = 0;
+		return;
+	}
+
+	/* Process ONE packet per invocation so AFP's event loop gets CPU time between packets. */
+	pktLen = queues->inQueue[slot].length;
+	if (pktLen == 0) {
 		return;
 	}
 
 	ctx->drainActive = 1;
 
-	slot = queues->inTail;
-	VLogStr("ATLK DRVR: drain slot="); VLogDecVal(slot);
-	VLogStr(" len="); VLogDecVal(queues->inQueue[slot].length); VLogNL();
+	VLogStr("ATLK DRVR: drain slot="); VLogDecVal((unsigned long)slot);
+	VLogStr(" len="); VLogDecVal((unsigned long)pktLen); VLogNL();
 
-	if (ctx->dispatchPacket) {
-		ctx->dispatchPacket(ctx,
-			(Ptr)queues->inQueue[slot].data,
-			queues->inQueue[slot].length);
+	if (pktLen >= kMinPacketSize && pktLen <= kMaxPacketSize) {
+		if (ctx->dispatchPacket) {
+			ctx->dispatchPacket(ctx,
+				(Ptr)queues->inQueue[slot].data,
+				pktLen);
+		} else {
+			VLogC("ATLK DRVR: dispatchPacket NULL, dropping");
+		}
 	} else {
-		VLogC("ATLK DRVR: dispatchPacket NULL, dropping");
+		VLogC("ATLK DRVR: invalid packet length, dropping");
 	}
 
+	/* Release slot after dispatch completes */
 	queues->inQueue[slot].length = 0;
-	queues->inTail = (slot + 1) % kMaxPackets;
+	queues->inTail = (short)((slot + 1) % kMaxPackets);
 
-	VLogStr("ATLK DRVR: drain done tail="); VLogDecVal(queues->inTail); VLogNL();
+	VLogStr("ATLK DRVR: drain done tail="); VLogDecVal((unsigned long)queues->inTail); VLogNL();
 
 	ctx->drainActive = 0;
-
-	/* Don't schedule more drains - let accRun handle remaining packets
-	 * on the next timer tick. This gives AFP time to process. */
 }
 
 short AdevDrvOpen(IOParamPtr p, DCtlPtr d) {
-	MyUDPPB *mypb = (MyUDPPB*)p;
+	MyUDPPB *mypb = (MyUDPPB *)p;
+
+	/* CRITICAL: Subsequent OpenDriver("\p.ATUDP") calls from the companion app pass
+	 * a plain IOParam (NOT MyUDPPB). Never overwrite an already-initialized dCtlStorage! */
+	if (d->dCtlStorage != NULL) {
+		return noErr;
+	}
 
 	d->dCtlFlags |= dNeedLockMask | dRAMBasedMask | dOpenedMask;
 	d->dCtlStorage = (Handle)mypb->ctx;
@@ -141,7 +85,7 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 	struct mycontext *ctx = (struct mycontext *)d->dCtlStorage;
 	struct SharedQueues *queues;
 
-	switch(p->csCode) {
+	switch (p->csCode) {
 	case accRun:
 		if (!ctx) {
 			d->dCtlDelay = 60;
@@ -149,7 +93,7 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		}
 
 		queues = ctx->queues;
-		if (!queues) {
+		if (!queues || queues->magic != kGestaltATUP) {
 			d->dCtlDelay = 60;
 			return noErr;
 		}
@@ -157,8 +101,9 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 		/* Mark that driver has run - app can check this */
 		queues->driverRunCount++;
 
-		/* Check for incoming packets and dispatch them */
-		if (queues->inQueue[queues->inTail].length != 0) {
+		/* Check for incoming packets and dispatch one */
+		if (queues->inTail >= 0 && queues->inTail < kMaxPackets &&
+		    queues->inQueue[queues->inTail].length != 0) {
 			DrainIncoming(ctx);
 		}
 
@@ -168,13 +113,12 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 	case kATUDPKick:
 		if (!ctx) return noErr;
 		queues = ctx->queues;
-		if (!queues) return noErr;
+		if (!queues || queues->magic != kGestaltATUP) return noErr;
 
-		VLogStr("ATLK DRVR: kick head="); VLogDecVal(queues->inHead);
-		VLogStr(" tail="); VLogDecVal(queues->inTail);
+		VLogStr("ATLK DRVR: kick head="); VLogDecVal((unsigned long)queues->inHead);
+		VLogStr(" tail="); VLogDecVal((unsigned long)queues->inTail);
 		VLogNL();
 
-		/* Drain incoming packets */
 		DrainIncoming(ctx);
 		return noErr;
 
@@ -184,12 +128,14 @@ short AdevDrvControl(CntrlParamPtr p, DCtlPtr d) {
 }
 
 short AdevDrvClose(IOParamPtr p, DCtlPtr d) {
+	#pragma unused(p)
 	d->dCtlFlags &= ~dNeedTimeMask;
+	d->dCtlStorage = NULL;
 	return noErr;
 }
 
 short main(IOParamPtr p, DCtlPtr d, short cmd) {
-	switch(cmd) {
+	switch (cmd) {
 	case 0: return AdevDrvOpen(p, d);
 	case 1: return paramErr;
 	case 2: return AdevDrvControl((CntrlParamPtr)p, d);

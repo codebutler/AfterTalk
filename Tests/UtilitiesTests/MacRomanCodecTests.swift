@@ -172,10 +172,11 @@ import Testing
     }
 
     @Test func convertPathToMacFormatRelative() {
-        // Relative Unix paths
+        // Multi-component relative Unix paths require a leading ':' on Classic Mac
+        // (without leading ':', Classic Mac interprets the first component as a volume name)
         let unixPath = "Folder/File.txt"
         let result = MacRomanCodec.convertPathToMacFormat(unixPath)
-        #expect(result == "Folder:File.txt")
+        #expect(result == ":Folder:File.txt")
     }
 
     @Test func convertPathToMacFormatEmpty() {
@@ -309,7 +310,7 @@ import BinaryParsing
     // MARK: - Pascal String Parsing Tests
 
     @Test func parseMacRomanPascalEmpty() throws {
-        var data = Data([0x00])  // Length = 0
+        let data = Data([0x00])  // Length = 0
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanPascal: &span)
         }
@@ -317,7 +318,7 @@ import BinaryParsing
     }
 
     @Test func parseMacRomanPascalSimple() throws {
-        var data = Data([0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F])  // "Hello"
+        let data = Data([0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F])  // "Hello"
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanPascal: &span)
         }
@@ -337,10 +338,9 @@ import BinaryParsing
         #expect(result == String(repeating: "A", count: 255))
     }
 
-    #if canImport(Darwin)
     @Test func parseMacRomanPascalHighBytes() throws {
-        // Test MacRoman high-byte characters
-        var data = Data([0x03, 0x80, 0x81, 0x82])  // MacRoman: A-umlaut, A-ring, C-cedilla
+        // Test MacRoman high-byte characters (works cross-platform via MacRomanCodec)
+        let data = Data([0x03, 0x80, 0x81, 0x82])  // MacRoman: A-umlaut, A-ring, C-cedilla
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanPascal: &span)
         }
@@ -348,26 +348,21 @@ import BinaryParsing
         // 0x80 = A-umlaut (U+00C4)
         #expect(result.unicodeScalars.first?.value == 0x00C4)
     }
-    #endif
 
     @Test func parseMacRomanPascalInsufficientData() throws {
         // Length byte says 10, but only 5 bytes of data follow
-        var data = Data([0x0A, 0x48, 0x65, 0x6C, 0x6C, 0x6F])  // Length = 10, but only 5 chars
-        do {
+        let data = Data([0x0A, 0x48, 0x65, 0x6C, 0x6C, 0x6F])  // Length = 10, but only 5 chars
+        #expect(throws: (any Error).self) {
             _ = try data.withParserSpan { span in
                 try String(parsingMacRomanPascal: &span)
             }
-            Issue.record("Should have thrown")
-        } catch {
-            // Expected - insufficient data
-            #expect(true)
         }
     }
 
     // MARK: - Null-Terminated String Parsing Tests
 
     @Test func parseMacRomanNulTerminatedSimple() throws {
-        var data = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00])  // "Hello\0"
+        let data = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00])  // "Hello\0"
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanNulTerminated: &span)
         }
@@ -375,7 +370,7 @@ import BinaryParsing
     }
 
     @Test func parseMacRomanNulTerminatedEmpty() throws {
-        var data = Data([0x00])  // Just null terminator
+        let data = Data([0x00])  // Just null terminator
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanNulTerminated: &span)
         }
@@ -383,7 +378,7 @@ import BinaryParsing
     }
 
     @Test func parseMacRomanNulTerminatedWithMaxLength() throws {
-        var data = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x57, 0x6F, 0x72, 0x6C, 0x64, 0x00])  // "HelloWorld\0"
+        let data = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x57, 0x6F, 0x72, 0x6C, 0x64, 0x00])  // "HelloWorld\0"
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanNulTerminated: &span, maxLength: 5)
         }
@@ -391,7 +386,7 @@ import BinaryParsing
     }
 
     @Test func parseMacRomanNulTerminatedMaxLengthBeforeNull() throws {
-        var data = Data([0x41, 0x42, 0x43, 0x00, 0x44])  // "ABC\0D"
+        let data = Data([0x41, 0x42, 0x43, 0x00, 0x44])  // "ABC\0D"
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanNulTerminated: &span, maxLength: 10)
         }
@@ -399,7 +394,7 @@ import BinaryParsing
     }
 
     @Test func parseMacRomanNulTerminatedNoTerminator() throws {
-        var data = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F])  // "Hello" with no null
+        let data = Data([0x48, 0x65, 0x6C, 0x6C, 0x6F])  // "Hello" with no null
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanNulTerminated: &span)
         }
@@ -407,21 +402,19 @@ import BinaryParsing
         #expect(result == "Hello")
     }
 
-    #if canImport(Darwin)
     @Test func parseMacRomanNulTerminatedHighBytes() throws {
-        // MacRoman high bytes with null terminator
-        var data = Data([0x80, 0x81, 0x82, 0x00])
+        // MacRoman high bytes with null terminator (works cross-platform via MacRomanCodec)
+        let data = Data([0x80, 0x81, 0x82, 0x00])
         let result = try data.withParserSpan { span in
             try String(parsingMacRomanNulTerminated: &span)
         }
         #expect(result.count == 3)
     }
-    #endif
 
     // MARK: - AFP Timestamp Parsing Tests
 
     @Test func parseAFPTimestampZero() throws {
-        var data = Data([0x00, 0x00, 0x00, 0x00])  // 0 seconds since 2000-01-01
+        let data = Data([0x00, 0x00, 0x00, 0x00])  // 0 seconds since 2000-01-01
         let result = try data.withParserSpan { span in
             try Date(parsingAFPTimestamp: &span)
         }
@@ -431,7 +424,7 @@ import BinaryParsing
     }
 
     @Test func parseAFPTimestampPositive() throws {
-        var data = Data([0x00, 0x00, 0x00, 0x3C])  // 60 seconds after epoch
+        let data = Data([0x00, 0x00, 0x00, 0x3C])  // 60 seconds after epoch
         let result = try data.withParserSpan { span in
             try Date(parsingAFPTimestamp: &span)
         }
@@ -442,7 +435,7 @@ import BinaryParsing
     @Test func parseAFPTimestampNegative() throws {
         // Negative offset (before 2000)
         // 0xFFFFFFFF = -1 as signed 32-bit
-        var data = Data([0xFF, 0xFF, 0xFF, 0xFF])
+        let data = Data([0xFF, 0xFF, 0xFF, 0xFF])
         let result = try data.withParserSpan { span in
             try Date(parsingAFPTimestamp: &span)
         }
@@ -453,7 +446,7 @@ import BinaryParsing
 
     @Test func parseAFPTimestampLargePositive() throws {
         // Large positive offset - just verify it parses correctly
-        var data = Data([0x25, 0x9D, 0xA3, 0x00])  // 0x259DA300 = 631,153,408
+        let data = Data([0x25, 0x9D, 0xA3, 0x00])  // 0x259DA300 = 631,153,408
         let result = try data.withParserSpan { span in
             try Date(parsingAFPTimestamp: &span)
         }
@@ -464,7 +457,7 @@ import BinaryParsing
 
     @Test func parseAFPTimestampMaxPositive() throws {
         // Maximum positive value: 0x7FFFFFFF
-        var data = Data([0x7F, 0xFF, 0xFF, 0xFF])
+        let data = Data([0x7F, 0xFF, 0xFF, 0xFF])
         let result = try data.withParserSpan { span in
             try Date(parsingAFPTimestamp: &span)
         }
@@ -474,7 +467,7 @@ import BinaryParsing
 
     @Test func parseAFPTimestampMinNegative() throws {
         // Minimum negative value: 0x80000000 = -2147483648
-        var data = Data([0x80, 0x00, 0x00, 0x00])
+        let data = Data([0x80, 0x00, 0x00, 0x00])
         let result = try data.withParserSpan { span in
             try Date(parsingAFPTimestamp: &span)
         }
@@ -483,23 +476,19 @@ import BinaryParsing
     }
 
     @Test func parseAFPTimestampInsufficientData() throws {
-        var data = Data([0x00, 0x00])  // Only 2 bytes, need 4
-        do {
+        let data = Data([0x00, 0x00])  // Only 2 bytes, need 4
+        #expect(throws: (any Error).self) {
             _ = try data.withParserSpan { span in
                 try Date(parsingAFPTimestamp: &span)
             }
-            Issue.record("Should have thrown")
-        } catch {
-            // Expected - insufficient data
-            #expect(true)
         }
     }
 
     // MARK: - MacRomanDecodingError Tests
 
     @Test func macRomanDecodingErrorInit() {
-        let error = MacRomanDecodingError()
-        #expect(error is Error)
+        let error: any Error = MacRomanDecodingError()
+        #expect(error is MacRomanDecodingError)
     }
 
     // MARK: - Tests for MacRomanDecodingError throws

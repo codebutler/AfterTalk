@@ -13,6 +13,11 @@ import Foundation
 /// Accumulates incoming data and extracts complete DSI packets
 /// This allows testing of frame parsing without network I/O
 public struct DSIFramer: Sendable {
+    /// Maximum allowed DSI payload size (16 MiB) to prevent memory exhaustion from hostile peers
+    public static let maxPayloadSize: Int = 16 * 1024 * 1024
+    /// Maximum allowed internal accumulation buffer size
+    public static let maxBufferSize: Int = maxPayloadSize + DSIHeader.size
+
     private var buffer: Data
 
     /// Represents a complete DSI packet
@@ -27,8 +32,9 @@ public struct DSIFramer: Sendable {
     }
 
     /// Error from framing
-    public enum FramingError: Error, Sendable {
+    public enum FramingError: Error, Sendable, Equatable {
         case invalidHeader
+        case payloadTooLarge(UInt32)
     }
 
     public init() {
@@ -38,8 +44,12 @@ public struct DSIFramer: Sendable {
     /// Feed incoming data and extract any complete packets
     /// - Parameter data: New data received from the network
     /// - Returns: Array of complete packets extracted from the buffer
-    /// - Throws: If the buffer contains an invalid header that cannot be recovered
+    /// - Throws: If the buffer contains an invalid or oversized header that cannot be recovered
     public mutating func feed(_ data: Data) throws -> [Packet] {
+        guard data.count <= Self.maxBufferSize - buffer.count else {
+            buffer.removeAll()
+            throw FramingError.payloadTooLarge(UInt32(clamping: buffer.count + data.count))
+        }
         buffer.append(data)
         return try extractPackets()
     }
@@ -54,13 +64,19 @@ public struct DSIFramer: Sendable {
             let header: DSIHeader
             do {
                 header = try DSIHeader(data: buffer)
-            } catch DSIError.unknownCommand {
-                // Invalid command - clear buffer and throw
+            } catch DSIError.unknownCommand, DSIError.invalidHeader {
+                // Invalid command or flags - clear buffer and throw
                 buffer.removeAll()
                 throw FramingError.invalidHeader
             } catch {
                 // Other parse error - likely incomplete data
                 break
+            }
+
+            // Enforce payload upper bound before adding header size
+            guard UInt64(header.totalLength) <= UInt64(Self.maxPayloadSize) else {
+                buffer.removeAll()
+                throw FramingError.payloadTooLarge(header.totalLength)
             }
 
             let totalNeeded = DSIHeader.size + Int(header.totalLength)

@@ -316,13 +316,8 @@ import Testing
     @Test func parsePropfindInvalidXML() {
         let result = PropfindRequestParser.parse("not xml".data(using: .utf8)!)
 
-        // Should fall back to allprop
-        switch result {
-        case .allprop:
-            #expect(true)
-        default:
-            Issue.record("Expected allprop fallback")
-        }
+        // Malformed XML must be rejected as nil (HTTP 400 Bad Request)
+        #expect(result == nil)
     }
 
     // MARK: - ProppatchRequestParser Tests
@@ -1012,7 +1007,7 @@ import Testing
         // Test properties with different prefix styles to hit group 4 matching
         let xml = """
         <?xml version="1.0" encoding="utf-8" ?>
-        <D:propfind xmlns:D="DAV:" xmlns:c="http://custom.org/">
+        <D:propfind xmlns:D="DAV:" xmlns:c="http://custom.org/" xmlns:d="http://other.org/">
             <D:prop>
                 <c:customProperty/>
                 <d:anotherProp/>

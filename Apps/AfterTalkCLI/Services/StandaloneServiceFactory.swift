@@ -49,44 +49,51 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
             : interface
 
         try await io.open(interface: interfaceSpec, promiscuous: true)
-        defer { Task { await io.close() } }
 
-        // Acquire local address
-        let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
-        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+        do {
+            // Acquire local address
+            let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
+            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
 
-        // Build NBP lookup
-        let nbpRequest = NBPBuilder.lookupPacket(
-            object: objectName ?? "=",
-            type: "AFPServer",
-            zone: zone ?? "*",
-            id: UInt8.random(in: 1...255),
-            address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
-        )
-
-        // Collect NBP responses
-        let tuples = try await receiveNBPReplies(
-            io: io,
-            localAddress: localAddress,
-            nbpRequest: nbpRequest,
-            timeout: timeout
-        )
-
-        // Convert to AppleTalkServer
-        return tuples.map { tuple in
-            AppleTalkServer(
-                object: tuple.object,
-                type: tuple.type,
-                zone: tuple.zone,
-                address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
-                tcpAddresses: []
+            // Build NBP lookup
+            let nbpRequest = NBPBuilder.lookupPacket(
+                object: objectName ?? "=",
+                type: "AFPServer",
+                zone: zone ?? "*",
+                id: UInt8.random(in: 1...255),
+                address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
             )
+
+            // Collect NBP responses
+            let tuples = try await receiveNBPReplies(
+                io: io,
+                localAddress: localAddress,
+                nbpRequest: nbpRequest,
+                timeout: timeout
+            )
+
+            await io.close()
+
+            // Convert to AppleTalkServer
+            return tuples.map { tuple in
+                AppleTalkServer(
+                    object: tuple.object,
+                    type: tuple.type,
+                    zone: tuple.zone,
+                    address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
+                    tcpAddresses: [],
+                    interface: interface
+                )
+            }
+        } catch {
+            await io.close()
+            throw error
         }
     }
 
     func watchServers(transport: NetworkTransport) -> AsyncThrowingStream<[AppleTalkServer], Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     // Validate transport supports discovery
                     guard transport.supportsDiscovery else {
@@ -115,85 +122,93 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                         : interface
 
                     try await io.open(interface: interfaceSpec, promiscuous: true)
+                    do {
+                        // Acquire local address
+                        let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
+                        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
 
-                    // Acquire local address
-                    let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
-                    try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+                        // Build NBP lookup
+                        let nbpRequest = NBPBuilder.lookupPacket(
+                            object: "=",
+                            type: "AFPServer",
+                            zone: "*",
+                            id: UInt8.random(in: 1...255),
+                            address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
+                        )
 
-                    // Build NBP lookup
-                    let nbpRequest = NBPBuilder.lookupPacket(
-                        object: "=",
-                        type: "AFPServer",
-                        zone: "*",
-                        id: UInt8.random(in: 1...255),
-                        address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
-                    )
+                        var servers: [String: (tuple: NBPTuple, lastSeen: Date)] = [:]
+                        var lastLookup = Date.distantPast
 
-                    var servers: [String: (tuple: NBPTuple, lastSeen: Date)] = [:]
-                    var lastLookup = Date.distantPast
+                        // Continuous watch loop
+                        while !Task.isCancelled {
+                            // Send NBP lookup every 2 seconds
+                            if Date().timeIntervalSince(lastLookup) >= 2.0 {
+                                try await io.sendDDP(
+                                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                                    sourceSocket: 0x20,
+                                    protocolType: DDPConstants.protocolNBP,
+                                    payload: nbpRequest
+                                )
+                                try await io.sendDDP(
+                                    destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
+                                    sourceSocket: 0x20,
+                                    protocolType: DDPConstants.protocolNBP,
+                                    payload: nbpRequest
+                                )
+                                lastLookup = Date()
+                            }
 
-                    // Continuous watch loop
-                    while !Task.isCancelled {
-                        // Send NBP lookup every 2 seconds
-                        if Date().timeIntervalSince(lastLookup) >= 2.0 {
-                            try await io.sendDDP(
-                                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                                sourceSocket: 0x20,
-                                protocolType: DDPConstants.protocolNBP,
-                                payload: nbpRequest
-                            )
-                            try await io.sendDDP(
-                                destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                                sourceSocket: 0x20,
-                                protocolType: DDPConstants.protocolNBP,
-                                payload: nbpRequest
-                            )
-                            lastLookup = Date()
-                        }
+                            // Read incoming packets
+                            if let datagram = try await io.readDDP() {
+                                if datagram.protocolType == DDPConstants.protocolNBP {
+                                    let tuples = NBPParser.parseLookupReply(datagram.payload)
+                                    var changed = false
+                                    for tuple in tuples {
+                                        let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
+                                        if servers[key] == nil {
+                                            changed = true
+                                        }
+                                        servers[key] = (tuple: tuple, lastSeen: Date())
+                                    }
 
-                        // Read incoming packets
-                        if let datagram = try await io.readDDP() {
-                            if datagram.protocolType == DDPConstants.protocolNBP {
-                                let tuples = NBPParser.parseLookupReply(datagram.payload)
-                                var changed = false
-                                for tuple in tuples {
-                                    let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
-                                    if servers[key] == nil {
+                                    // Expire old servers (not seen in 10 seconds)
+                                    let now = Date()
+                                    let expiredKeys = servers.filter { now.timeIntervalSince($0.value.lastSeen) > 10.0 }.keys
+                                    for key in expiredKeys {
+                                        servers.removeValue(forKey: key)
                                         changed = true
                                     }
-                                    servers[key] = (tuple: tuple, lastSeen: Date())
-                                }
 
-                                // Expire old servers (not seen in 10 seconds)
-                                let now = Date()
-                                let expiredKeys = servers.filter { now.timeIntervalSince($0.value.lastSeen) > 10.0 }.keys
-                                for key in expiredKeys {
-                                    servers.removeValue(forKey: key)
-                                    changed = true
-                                }
-
-                                // Yield updated list if changed
-                                if changed {
-                                    let serverList = servers.values.map { info in
-                                        AppleTalkServer(
-                                            object: info.tuple.object,
-                                            type: info.tuple.type,
-                                            zone: info.tuple.zone,
-                                            address: "\(info.tuple.network).\(info.tuple.node).\(info.tuple.socket)",
-                                            tcpAddresses: []
-                                        )
+                                    // Yield updated list if changed
+                                    if changed {
+                                        let serverList = servers.values.map { info in
+                                            AppleTalkServer(
+                                                object: info.tuple.object,
+                                                type: info.tuple.type,
+                                                zone: info.tuple.zone,
+                                                address: "\(info.tuple.network).\(info.tuple.node).\(info.tuple.socket)",
+                                                tcpAddresses: [],
+                                                interface: interface
+                                            )
+                                        }
+                                        continuation.yield(serverList)
                                     }
-                                    continuation.yield(serverList)
                                 }
                             }
                         }
-                    }
 
-                    await io.close()
-                    continuation.finish()
+                        await io.close()
+                        continuation.finish()
+                    } catch {
+                        await io.close()
+                        continuation.finish(throwing: error)
+                    }
                 } catch {
                     continuation.finish(throwing: error)
                 }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
     }

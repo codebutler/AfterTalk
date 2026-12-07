@@ -139,10 +139,11 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
             self.isConnected = false
 
             // Wake up any pending recv
-            self.lock.lock()
-            let pending = self.pendingRecv
-            self.pendingRecv = nil
-            self.lock.unlock()
+            let pending = self.lock.withLock {
+                let recv = self.pendingRecv
+                self.pendingRecv = nil
+                return recv
+            }
 
             pending?(nil, DSIHandlerError.disconnected)
             sendableReply(nil)

@@ -73,6 +73,17 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 - **Linux**: Swift 6.2+ (Ubuntu 22.04 or later)
   - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
 
+### Installing Basic Utilities on Linux (Cloud Environments)
+
+**AGENT INSTRUCTIONS**: Some cloud environments (e.g., Claude Code cloud) may be missing basic Unix utilities. If `grep`, `head`, `tail`, etc. are not found, install them:
+
+```bash
+apt-get update && apt-get install -y coreutils grep
+```
+
+- `coreutils` provides: `head`, `tail`, `cat`, `ls`, `cp`, `mv`, `wc`, etc.
+- `grep` provides: `grep`
+
 ### Installing Swift on Linux
 
 **AGENT INSTRUCTIONS**: If `swift --version` shows Swift is missing or < 6.2, run these commands yourself:
@@ -112,8 +123,15 @@ aft [--log-level debug] <command> [subcommand] [options]
 - `talk` - AppleTalk network operations
   - `discover` - Discover servers via NBP
   - `resolve <address>` - Resolve AppleTalk address to MAC via AARP
-- `afp` - AFP operations
-  - `connect` - Connect to an AFP server
+- `afp` - AFP client & server operations
+  - `connect` - Connect to an AFP server (supports `--password-stdin` or `AFTERTALK_PASSWORD`)
+  - `serve` - Serve a local directory over EtherTalk/ASP AFP 2.x (`Libraries/AFPServer`)
+- `smb` - SMB2/3 proxy server exposing an AFP share
+- `webdav` - WebDAV server exposing an AFP share
+
+**Additional macOS targets:**
+- `AfterTalkGUI` - Classic Mac OS Platinum Finder/Chooser GUI (`SwiftImGui` + Metal)
+- `AfterTalk` / `AfterTalkFS` / `AfterTalkHelper` - Native macOS SwiftUI app, FSKit extension, and privileged XPC helper daemon (XcodeGen via `project.yml`)
 
 ---
 
@@ -125,7 +143,7 @@ The `aft` CLI supports three transport protocols:
 AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
 
 ```bash
-.build/debug/aft afp connect --host 192.168.180.103 --user eric --pass password
+.build/debug/aft afp connect --host <server-ip> --user <username> --password-stdin
 ```
 
 **Status**: Fully working
@@ -140,7 +158,7 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 
 # Connect using discovered address
 .build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address-from-discover> --user eric --pass password
+  --host <address-from-discover> --user <username> --password-stdin
 ```
 
 **Status**: Fully working
@@ -151,17 +169,17 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 AppleTalk tunneled over UDP, used with the AfterTalkDriver on Classic Mac.
 
 ```bash
-.build/debug/aft afp connect --transport udp --host 0.226.251 --user eric --pass password
+.build/debug/aft afp connect --transport udp --host 0.226.251 --user <username> --password-stdin
 ```
 
 **Status**: Experimental, not verified since I/O refactoring.
 
 ### Test Servers
 
-| Server | Transport | Credentials |
-|--------|-----------|-------------|
-| Mac7 | EtherTalk | eric / password |
-| Mac9 | EtherTalk, TCP | User / password |
+| Server | Transport | Notes |
+|--------|-----------|-------|
+| Mac7 | EtherTalk | Local test VM (supply credentials via `AFTERTALK_PASSWORD` or `--password-stdin`) |
+| Mac9 | EtherTalk, TCP | Local test VM (supply credentials via `AFTERTALK_PASSWORD` or `--password-stdin`) |
 
 ### Common Test Commands
 
@@ -172,16 +190,16 @@ AppleTalk tunneled over UDP, used with the AfterTalkDriver on Classic Mac.
 # Test connection with directory listing (redirect output!)
 .build/debug/aft --log-level debug afp connect \
   --transport ethertalk --interface vmenet0 \
-  --host <address> --user eric --pass password --command "ls" \
+  --host <address> --user <username> --command "ls" \
   > /tmp/test.log 2>&1 && echo "SUCCESS" || echo "FAILED"
 
 # Test file operations
 .build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address> --user eric --pass password \
+  --host <address> --user <username> \
   --command "get SomeFile.txt /tmp/downloaded.txt"
 
 .build/debug/aft afp connect --transport ethertalk --interface vmenet0 \
-  --host <address> --user eric --pass password \
+  --host <address> --user <username> \
   --command "put /tmp/local.txt RemoteFile.txt"
 ```
 
@@ -241,8 +259,8 @@ The extension UUID changes with each build. Mount will fail with "File system na
 mkdir -p /tmp/afpmount
 # NOTE: If you get "Stale NFS file handle", use a different path (e.g., /tmp/afp2)
 
-# Connect directly to AFP server (helper daemon handles the connection)
-mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afpmount
+# Connect directly to AFP server (helper daemon handles the connection; credentials read from Keychain)
+mount -F -t aft "aft://<username>@<server-ip>:548/" /tmp/afpmount
 open /tmp/afpmount
 umount /tmp/afpmount
 ```
@@ -337,7 +355,7 @@ sudo launchctl load /Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist
 # 5. Toggle extension in System Settings → General → Login Items & Extensions → File System Extensions
 
 # 6. Test mount
-mount -F -t aft "aft://User:password@192.168.180.103:548/" /tmp/afptest
+mount -F -t aft "aft://<username>@<server-ip>:548/" /tmp/afptest
 ```
 
 ### FSKit Implementation Notes
@@ -441,13 +459,122 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 
 The UDP tunnel driver uses a hybrid architecture:
 
-**CFM Application** (`AfterTalkDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'CSUP'`
+**CFM Application** (`AfterTalkDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'ATUP'`
 
 **ATLK/DRVR Driver** (`AfterTalkDriver/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
 
 **Build**: CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS disk image for file transfer.
 
 **VLog** (vlog.h): Header-only, MMIO writes to QEMU virtio console, interrupt-safe.
+
+---
+
+## SwiftImGui Declarative UI Framework
+
+### Architecture
+- SwiftImGui wraps Dear ImGui with a SwiftUI-inspired declarative API
+- `Screen` protocol (like SwiftUI's `View`) — implement `@UIBuilder var body: Void`
+- `@UIBuilder` is closure-based: `buildExpression` renders components immediately when the closure is evaluated
+- Container components (`Window`, `Child`, `PopupModal`) store `() -> Void` closures, evaluate them at render time between Begin/End — this is what makes modifiers work correctly
+- Pre-modifiers (`.styleColor`) work because the builder renders the FINAL `ModifiedComponent`, not the unwrapped base
+- `.render()` is only called on top-level `Screen` instances in main.swift — never on individual components
+
+### Coding Rules for App Code
+- **NEVER** use `Raw {}` unless doing DrawList pixel rendering (the only valid exception)
+- **NEVER** use `ImGui.` API calls directly — always use the declarative component wrapper
+- **NEVER** use `imgui_` helper functions — use `TextDisabled`, `TextWrapped` components
+- **NEVER** call `.render()` on a UIComponent — if you think you need it, you're in the wrong context
+- **NEVER** make a component a free function to avoid `.render()` — always use a struct conforming to UIComponent
+- All screens and dialogs should conform to `Screen` protocol
+- For hit testing, use `TapArea` — it handles window occlusion automatically via InvisibleButton
+- For popup triggers, use `OpenPopupTrigger(name, trigger: $binding)`
+
+### How Components Render (IMPORTANT)
+- Components render **only** inside `@UIBuilder` closures — `buildExpression` calls `.render()` automatically
+- If your code is imperative, **make it a `@UIBuilder` function**: `@UIBuilder func foo() -> Void { }`
+- If a `@UIBuilder` context doesn't exist, **create one** — don't add `.render()`
+- Top-level `Screen` instances in main.swift are the ONLY place `.render()` is called directly
+- New components are structs conforming to `UIComponent` — never free functions
+
+### Common Mistakes (DO NOT REPEAT)
+```swift
+// WRONG: calling .render() on a component
+Button("OK") { ... }.render()
+
+// WRONG: using Raw {} for code that has declarative equivalents
+Raw { ImGui.Spacing(); ImGui.Separator() }
+
+// WRONG: using ImGui API directly
+ImGui.TextUnformatted("hello", nil)
+
+// WRONG: making a component a free function
+func Icon(...) { IconRenderer.drawIcon(...) }
+
+// CORRECT: component inside @UIBuilder body
+@UIBuilder var body: Void {
+    Button("OK") { ... }
+    Spacing()
+    Separator()
+    Text("hello")
+    Icon(for: item, size: 32, cache: cache)  // struct UIComponent
+}
+
+// CORRECT: imperative method becomes @UIBuilder
+@UIBuilder func renderControls() -> Void {
+    HStack(spacing: 8) {
+        Text("Label:")
+        InputText("##field", text: $value)
+    }
+}
+```
+
+### Input Handling
+- `TapArea` handles occlusion automatically — never use `IsMouseClicked` for custom hit testing
+- `IsItemHovered + IsMouseDoubleClicked` after Selectable/Button is safe (item-scoped)
+- Use `.onDoubleClicked {}` modifier for double-click on widgets
+- Keyboard shortcuts must be gated on `IsWindowFocused(RootAndChildWindows)`
+- Scroll wheel viewport fix: `imgui_impl_osx.mm` updates mouse position/viewport in scroll handler
+
+### Component Quick Reference
+
+| ImGui API | SwiftImGui Component |
+|-----------|---------------------|
+| `ImGui.Begin/End` | `Window(name, open:, flags:) { }` |
+| `ImGui.BeginChild/EndChild` | `Child(id, size:, childFlags:) { }` |
+| `ImGui.BeginPopupModal/EndPopup` | `PopupModal(name, flags:) { }` |
+| `ImGui.Button` | `Button(label, size:) { action }` |
+| `ImGui.TextUnformatted` | `Text(string)` |
+| `ImGui.TextWrapped` | `TextWrapped(string)` |
+| `ImGui.TextDisabled` | `TextDisabled(string)` |
+| `ImGui.InputText` | `InputText(id, text: $binding)` |
+| `ImGui.Separator` | `Separator()` |
+| `ImGui.Spacing` | `Spacing()` |
+| `ImGui.SameLine` | `SameLine(offsetFromStartX:, spacing:)` |
+| `ImGui.Dummy` | `Dummy(size:)` |
+| `ImGui.SetCursorPosX/Y` | `SetCursorPosX(x)` / `SetCursorPosY(y)` |
+| `ImGui.SetCursorPos` | `SetCursorPos(pos)` |
+| `ImGui.SetNextWindowSize` | `SetNextWindowSize(size).condition(cond)` |
+| `ImGui.SetNextItemWidth` | `SetNextItemWidth(width)` |
+| `ImGui.BeginDisabled/EndDisabled` | `BeginDisabled(cond) { }` |
+| `ImGui.BeginGroup/EndGroup` | `Group { }` |
+| `ImGui.Image` | `Image(textureID:, size:)` |
+| `ImGui.ProgressBar` | `ProgressBar(fraction:, size:)` |
+| `ImGui.RadioButton` | `RadioButtonInt(label, value: $binding, buttonValue:)` |
+| `ImGui.Checkbox` | `Checkbox(label, value: $binding)` |
+| `ImGui.OpenPopup` | `OpenPopupTrigger(name, trigger: $binding)` |
+| `ImGui.CloseCurrentPopup` | `CloseCurrentPopup()` |
+| `ImGui.GetContentRegionAvail` | `ContentRegion { avail in }` |
+| `ImGui.SetWindowFocus` | `SetWindowFocus(name)` |
+| `ImGui.PushStyleColor/Pop` | `.styleColor(idx, color)` modifier |
+| `ImGui.PushStyleVar/Pop` | `.styleVar(idx, val)` modifier |
+| Custom hit testing | `TapArea(id, size:) { }.onTap { }.onDoubleTap { }` |
+| `ImGui.HStack` | `HStack(spacing:) { }` |
+| `ImGui.Combo` | `Combo(id, currentItem: $binding, items:)` |
+
+### Platform Fixes (Hard-Won Knowledge)
+- **Window shadows**: Viewport windows need `window.hasShadow = YES` in `imgui_impl_osx.mm` (borderless NSWindows don't get shadows by default)
+- **Scroll wheel routing**: `imgui_impl_osx.mm` scroll handler must update mouse position and viewport before dispatching wheel events, or scrolls go to wrong viewport
+- **Get Info windows**: Use `NoResize` flag to prevent Platinum WDEF grow box/scroll gutters on dialog windows
 
 ---
 

@@ -42,9 +42,43 @@ import FoundationEssentials
 import Foundation
 #endif
 
-// Stub for Linux - FinderInfo is macOS-specific
+#if os(WASI)
+// Stub for WASI - FinderInfo is macOS-specific
 public enum MetadataPreserver {
     public static func getFinderInfo(at path: String) -> FinderInfo? { nil }
     public static func setFinderInfo(_ info: FinderInfo, at path: String) {}
 }
+#else
+// Cross-platform Linux fallback using AppleDouble (._filename) sidecars
+public enum MetadataPreserver {
+    private static func appleDoubleURL(for path: String) -> URL {
+        let url = URL(fileURLWithPath: path)
+        return url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
+    }
+
+    public static func getFinderInfo(at path: String) -> FinderInfo? {
+        guard let data = try? Data(contentsOf: appleDoubleURL(for: path)),
+              let parsed = AppleDouble.parse(data),
+              let fi = parsed.finderInfo,
+              fi.count == 32 else {
+            return nil
+        }
+        return FinderInfo(data: fi)
+    }
+
+    public static func setFinderInfo(_ info: FinderInfo, at path: String) {
+        let sidecar = appleDoubleURL(for: path)
+        let existingRsrc = (try? Data(contentsOf: sidecar))
+            .flatMap { AppleDouble.parse($0) }?.resourceFork
+        let encoded = AppleDouble.build(finderInfo: info.data, resourceFork: existingRsrc)
+        try? encoded.write(to: sidecar, options: .atomic)
+    }
+
+    public static func writeResourceFork(_ resourceFork: Data, at path: String, finderInfo: FinderInfo?) throws {
+        let sidecar = appleDoubleURL(for: path)
+        let encoded = AppleDouble.build(finderInfo: finderInfo?.data, resourceFork: resourceFork)
+        try encoded.write(to: sidecar, options: .atomic)
+    }
+}
+#endif
 #endif

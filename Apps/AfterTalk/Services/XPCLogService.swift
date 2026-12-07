@@ -30,6 +30,7 @@ final class XPCLogService: ObservableObject {
     /// Error message if connection failed
     @Published private(set) var errorMessage: String?
 
+    private static let maxLogEntries = 2000
     private var connection: XPCLogConnection?
 
     private init() {}
@@ -40,7 +41,7 @@ final class XPCLogService: ObservableObject {
 
         let conn = XPCLogConnection()
         conn.onLogEntry = { [weak self] entry in
-            self?.logEntries.append(entry)
+            self?.appendLogEntries([entry])
         }
         conn.onError = { [weak self] message in
             self?.errorMessage = message
@@ -48,10 +49,12 @@ final class XPCLogService: ObservableObject {
         }
         conn.onDisconnect = { [weak self] in
             self?.isConnected = false
-            self?.connection = nil
         }
         conn.onSubscribed = { [weak self] entries in
-            self?.logEntries.append(contentsOf: entries)
+            self?.isConnected = true
+            self?.errorMessage = nil
+            // Replace snapshot on fresh subscribe/reconnect to avoid duplicating history
+            self?.logEntries = Array(entries.suffix(Self.maxLogEntries))
         }
         conn.onConnectionCount = { [weak self] count in
             self?.connectionCount = count
@@ -61,10 +64,15 @@ final class XPCLogService: ObservableObject {
         }
 
         connection = conn
-        isConnected = true
         errorMessage = nil
-
         conn.start()
+    }
+
+    private func appendLogEntries(_ entries: [XPCLogEntry]) {
+        logEntries.append(contentsOf: entries)
+        if logEntries.count > Self.maxLogEntries {
+            logEntries.removeFirst(logEntries.count - Self.maxLogEntries)
+        }
     }
 
     /// Disconnect from the helper
@@ -94,8 +102,11 @@ final class XPCLogService: ObservableObject {
 
 /// Handles XPC connection on a background queue, calls back to main queue
 private final class XPCLogConnection: NSObject, @unchecked Sendable {
+    private let lock = NSLock()
     private var xpcConnection: NSXPCConnection?
     private var isSubscribed = false
+    private var isStopped = false
+    private var reconnectWorkItem: DispatchWorkItem?
 
     // Callbacks - all called on main queue
     nonisolated(unsafe) var onLogEntry: ((XPCLogEntry) -> Void)?
@@ -106,8 +117,16 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     nonisolated(unsafe) var onActiveConnections: (([AFPConnectionEntry]) -> Void)?
 
     func start() {
-        logger.info("XPCLogConnection: Starting connection to \(AfterTalkHelperServiceName)")
-        let connection = NSXPCConnection(machServiceName: AfterTalkHelperServiceName)
+        lock.lock()
+        if isStopped {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        logger.info("XPCLogConnection: Starting privileged connection to \(AfterTalkHelperServiceName)")
+        // Must use .privileged to connect to the system launchd daemon in /Library/LaunchDaemons
+        let connection = NSXPCConnection(machServiceName: AfterTalkHelperServiceName, options: .privileged)
 
         // Use the combined protocol interface (includes monitor methods)
         connection.remoteObjectInterface = AfterTalkCombinedXPC.interface()
@@ -129,12 +148,20 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 
     func stop() {
-        if isSubscribed, let proxy = xpcConnection?.remoteObjectProxy as? AfterTalkNewMonitorProtocol {
-            proxy.unsubscribeFromLogs { }
-        }
-        xpcConnection?.invalidate()
+        lock.lock()
+        isStopped = true
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        let conn = xpcConnection
+        let wasSubscribed = isSubscribed
         xpcConnection = nil
         isSubscribed = false
+        lock.unlock()
+
+        if wasSubscribed, let proxy = conn?.remoteObjectProxy as? AfterTalkNewMonitorProtocol {
+            proxy.unsubscribeFromLogs { }
+        }
+        conn?.invalidate()
     }
 
     func refreshConnectionCount() {
@@ -213,12 +240,26 @@ private final class XPCLogConnection: NSObject, @unchecked Sendable {
     }
 
     private func handleDisconnectAndReconnect() {
-        handleDisconnect()
-        // Auto-reconnect after a short delay
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            logger.info("XPCLogConnection: Attempting reconnect...")
+        lock.lock()
+        let stopped = isStopped
+        isSubscribed = false
+        xpcConnection = nil
+        reconnectWorkItem?.cancel()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
             self?.start()
         }
+        reconnectWorkItem = work
+        lock.unlock()
+
+        let callback = onDisconnect
+        DispatchQueue.main.async {
+            callback?()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
     private static func convertMessage(_ message: XPCLogMessage) -> XPCLogEntry {

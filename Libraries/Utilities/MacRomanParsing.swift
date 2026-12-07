@@ -13,7 +13,7 @@ import Foundation
 // MARK: - Custom Error for MacRoman Decoding
 
 /// Error thrown when MacRoman string decoding fails
-public struct MacRomanDecodingError: Error {
+public struct MacRomanDecodingError: Error, Sendable {
     public init() {}
 }
 

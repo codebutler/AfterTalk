@@ -13,10 +13,26 @@ import Foundation
 // MARK: - Data Extensions for Binary Reading
 
 public extension Data {
-    /// Read a big-endian UInt16 at the specified offset
+    /// Read a byte at a 0-based relative offset (safe on Data slices with startIndex != 0)
+    func byte(at offset: Int) -> UInt8? {
+        guard offset >= 0, offset < count else { return nil }
+        return self[startIndex + offset]
+    }
+
+    /// Return a rebased subdata slice at a 0-based relative range (safe on Data slices)
+    func safeSubdata(offset: Int, length: Int) -> Data? {
+        guard offset >= 0, length >= 0, offset <= count, length <= count - offset else {
+            return nil
+        }
+        let start = startIndex + offset
+        return Data(self[start..<(start + length)])
+    }
+
+    /// Read a big-endian UInt16 at the specified offset (slice-safe)
     func readUInt16(at offset: Int) -> UInt16 {
-        guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) << 8 | UInt16(self[offset + 1])
+        guard offset >= 0, count - offset >= 2 else { return 0 }
+        let base = startIndex + offset
+        return UInt16(self[base]) << 8 | UInt16(self[base + 1])
     }
 
     /// Alias for readUInt16(at:) with explicit endianness in name
@@ -24,13 +40,14 @@ public extension Data {
         return readUInt16(at: offset)
     }
 
-    /// Read a big-endian UInt32 at the specified offset
+    /// Read a big-endian UInt32 at the specified offset (slice-safe)
     func readUInt32(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) << 24 |
-               UInt32(self[offset + 1]) << 16 |
-               UInt32(self[offset + 2]) << 8 |
-               UInt32(self[offset + 3])
+        guard offset >= 0, count - offset >= 4 else { return 0 }
+        let base = startIndex + offset
+        return UInt32(self[base]) << 24 |
+               UInt32(self[base + 1]) << 16 |
+               UInt32(self[base + 2]) << 8 |
+               UInt32(self[base + 3])
     }
 
     /// Alias for readUInt32(at:) with explicit endianness in name
@@ -38,39 +55,42 @@ public extension Data {
         return readUInt32(at: offset)
     }
 
-    /// Read a big-endian Int64 at the specified offset
+    /// Read a big-endian Int64 at the specified offset (slice-safe)
     func readInt64(at offset: Int) -> Int64 {
-        guard offset + 8 <= count else { return 0 }
-        return Int64(self[offset]) << 56 |
-               Int64(self[offset + 1]) << 48 |
-               Int64(self[offset + 2]) << 40 |
-               Int64(self[offset + 3]) << 32 |
-               Int64(self[offset + 4]) << 24 |
-               Int64(self[offset + 5]) << 16 |
-               Int64(self[offset + 6]) << 8 |
-               Int64(self[offset + 7])
+        guard offset >= 0, count - offset >= 8 else { return 0 }
+        let base = startIndex + offset
+        return Int64(self[base]) << 56 |
+               Int64(self[base + 1]) << 48 |
+               Int64(self[base + 2]) << 40 |
+               Int64(self[base + 3]) << 32 |
+               Int64(self[base + 4]) << 24 |
+               Int64(self[base + 5]) << 16 |
+               Int64(self[base + 6]) << 8 |
+               Int64(self[base + 7])
     }
 
-    /// Read a little-endian UInt64 at the specified offset (for SMB protocol)
+    /// Read a little-endian UInt64 at the specified offset (for SMB protocol, slice-safe)
     func readUInt64LE(at offset: Int) -> UInt64 {
-        guard offset + 8 <= count else { return 0 }
-        return UInt64(self[offset]) |
-               UInt64(self[offset + 1]) << 8 |
-               UInt64(self[offset + 2]) << 16 |
-               UInt64(self[offset + 3]) << 24 |
-               UInt64(self[offset + 4]) << 32 |
-               UInt64(self[offset + 5]) << 40 |
-               UInt64(self[offset + 6]) << 48 |
-               UInt64(self[offset + 7]) << 56
+        guard offset >= 0, count - offset >= 8 else { return 0 }
+        let base = startIndex + offset
+        return UInt64(self[base]) |
+               UInt64(self[base + 1]) << 8 |
+               UInt64(self[base + 2]) << 16 |
+               UInt64(self[base + 3]) << 24 |
+               UInt64(self[base + 4]) << 32 |
+               UInt64(self[base + 5]) << 40 |
+               UInt64(self[base + 6]) << 48 |
+               UInt64(self[base + 7]) << 56
     }
 
-    /// Read a little-endian UInt32 at the specified offset (for SMB protocol)
+    /// Read a little-endian UInt32 at the specified offset (for SMB protocol, slice-safe)
     func readUInt32LE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset]) |
-               UInt32(self[offset + 1]) << 8 |
-               UInt32(self[offset + 2]) << 16 |
-               UInt32(self[offset + 3]) << 24
+        guard offset >= 0, count - offset >= 4 else { return 0 }
+        let base = startIndex + offset
+        return UInt32(self[base]) |
+               UInt32(self[base + 1]) << 8 |
+               UInt32(self[base + 2]) << 16 |
+               UInt32(self[base + 3]) << 24
     }
 
     /// Hex string representation for debugging

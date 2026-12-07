@@ -50,8 +50,11 @@ public enum NetBIOSFrameParser {
     /// Header size in bytes (1 byte type + 3 bytes length)
     public static let headerSize = 4
 
-    /// Maximum message length (24-bit value)
+    /// Maximum theoretical 24-bit message length in wire format
     public static let maxLength: UInt32 = 0x00FFFFFF
+
+    /// Safe upper bound on accepted SMB frame payload size (4 MiB) to prevent OOM DoS
+    public static let maxSafePayloadLength: UInt32 = 4 * 1024 * 1024
 
     /// Parse a NetBIOS header from data
     /// - Parameter data: At least 4 bytes of data

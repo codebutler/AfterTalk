@@ -16,13 +16,15 @@ public struct AppleTalkServer: Sendable {
     public let zone: String
     public let address: String?
     public let tcpAddresses: [String]
+    public let interface: String?
 
-    public init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = []) {
+    public init(object: String, type: String, zone: String, address: String?, tcpAddresses: [String] = [], interface: String? = nil) {
         self.object = object
         self.type = type
         self.zone = zone
         self.address = address
         self.tcpAddresses = tcpAddresses
+        self.interface = interface
     }
 
     public var displayName: String {
@@ -38,6 +40,11 @@ public struct AppleTalkServer: Sendable {
         // TCP/IP addresses
         if !tcpAddresses.isEmpty {
             result += " " + tcpAddresses.joined(separator: " ")
+        }
+
+        // Network interface
+        if let interface {
+            result += " (\(interface))"
         }
 
         return result

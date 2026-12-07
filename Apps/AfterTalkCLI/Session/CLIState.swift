@@ -325,19 +325,19 @@ final class CLIState: @unchecked Sendable {
         let semaphore = DispatchSemaphore(value: 0)
         let currentDirID = getValueSync { await self.session.directoryID }
 
-        Task {
+        Task.detached { [session = self.session] in
             do {
-                let client = await self.session.afpClient
+                let client = await session.afpClient
                 let items = try await client.enumerate(volumeID: volID, directoryID: dirID)
-                container.value = items
+                container.set(items)
             } catch {
-                container.value = []
+                container.set([])
             }
             semaphore.signal()
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        let result = container.value ?? []
+        let result = container.get() ?? []
 
         // Cache if it's the current directory
         if dirID == currentDirID {
@@ -353,15 +353,15 @@ final class CLIState: @unchecked Sendable {
         let container = ResultContainer<AFPFileInfo>()
         let semaphore = DispatchSemaphore(value: 0)
 
-        Task {
+        Task.detached { [session = self.session] in
             do {
-                let client = await self.session.afpClient
+                let client = await session.afpClient
                 let info = try await client.getFileDirParams(
                     volumeID: volumeID,
                     directoryID: dirID,
                     path: name
                 )
-                container.value = info
+                container.set(info)
             } catch {
                 // Ignore errors
             }
@@ -369,27 +369,40 @@ final class CLIState: @unchecked Sendable {
         }
 
         _ = semaphore.wait(timeout: .now() + 2.0)
-        return container.value
+        return container.get()
     }
 
     /// Helper to synchronously get a value from an async context
-    private func getValueSync<T>(_ block: @escaping @Sendable () async -> T) -> T {
+    private func getValueSync<T: Sendable>(_ block: @escaping @Sendable () async -> T) -> T {
         let container = ResultContainer<T>()
         let semaphore = DispatchSemaphore(value: 0)
 
-        Task {
-            container.value = await block()
+        Task.detached {
+            container.set(await block())
             semaphore.signal()
         }
 
         semaphore.wait()
-        return container.value!
+        return container.get()!
     }
 }
 
-/// Thread-safe container for passing results from async tasks
-private final class ResultContainer<T>: @unchecked Sendable {
-    var value: T?
+/// Thread-safe lock-protected container for passing results from async tasks
+private final class ResultContainer<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: T?
+
+    func set(_ value: T?) {
+        lock.lock()
+        storage = value
+        lock.unlock()
+    }
+
+    func get() -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
 }
 
 /// CLI progress handler that bridges ProgressHandler to simple callbacks

@@ -316,7 +316,7 @@ import Testing
         )
 
         // Verify it's an NSObject subclass
-        #expect(datagram is NSObject)
+        #expect(datagram.isKind(of: NSObject.self))
     }
 
     @Test func objcClassName() {

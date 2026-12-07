@@ -21,7 +21,8 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
 
     public init(_ string: String) {
         var result: UInt32 = 0
-        let chars = Array(string.utf8.prefix(4))
+        let macBytes = MacRomanCodec.encodeWithReplacement(string)
+        let chars = Array(macBytes.prefix(4))
         for (index, char) in chars.enumerated() {
             result |= UInt32(char) << (24 - index * 8)
         }
@@ -32,25 +33,40 @@ public struct FourCharCode: Equatable, Hashable, CustomStringConvertible, Sendab
         self.value = result
     }
 
-    public init(bytes: [UInt8]) {
-        precondition(bytes.count == 4)
+    /// Failable initializer from exactly 4 bytes
+    public init?(parsingBytes bytes: [UInt8]) {
+        guard bytes.count == 4 else { return nil }
         self.value = UInt32(bytes[0]) << 24 |
                      UInt32(bytes[1]) << 16 |
                      UInt32(bytes[2]) << 8 |
                      UInt32(bytes[3])
     }
 
-    public init(data: Data) {
-        precondition(data.count >= 4)
-        // Use BinaryParsing for cleaner big-endian read
-        do {
-            self.value = try data.withParserSpan { input in
-                try UInt32(parsingBigEndian: &input)
-            }
-        } catch {
-            // Should never happen with precondition above
+    /// Failable slice-safe initializer from Data (requires at least 4 bytes)
+    public init?(parsing data: Data) {
+        guard data.count >= 4 else { return nil }
+        self.value = data.readUInt32(at: 0)
+    }
+
+    /// Initialize from bytes (safe: returns 0 if count != 4 instead of trapping)
+    public init(bytes: [UInt8]) {
+        guard bytes.count == 4 else {
             self.value = 0
+            return
         }
+        self.value = UInt32(bytes[0]) << 24 |
+                     UInt32(bytes[1]) << 16 |
+                     UInt32(bytes[2]) << 8 |
+                     UInt32(bytes[3])
+    }
+
+    /// Initialize from Data (slice-safe: returns 0 if count < 4 instead of trapping)
+    public init(data: Data) {
+        guard data.count >= 4 else {
+            self.value = 0
+            return
+        }
+        self.value = data.readUInt32(at: 0)
     }
 
     /// Parse a FourCharCode using BinaryParsing
@@ -199,13 +215,68 @@ public struct FinderInfo: Sendable {
     /// Reserved/window folder (2 bytes) for files, view type (2 bytes) for directories
     public var reservedFolder: UInt16
 
+    /// Directory view mode (frView) — only meaningful for directories.
+    /// Lower 3 bits: 0 = icon, 1 = small icon, 2+ = list variants (by name, date, size, kind)
+    public var dirViewMode: UInt16 {
+        get { reservedFolder & 0x07 }
+        set { reservedFolder = (reservedFolder & ~0x07) | (newValue & 0x07) }
+    }
+
     // Extended Finder Info (additional 16 bytes)
+    // For files (FXInfo): iconID, reserved, scriptCode, extendedFlags, commentID, homeDirectoryID
+    // For directories (DXInfo): scrollPosition, openChain, scriptCode, extendedFlags, commentID, putAwayID
     public var iconID: Int16
-    public var reserved: [UInt8]  // 6 bytes
+    public var reserved: [UInt8] {  // Always normalized to 6 bytes
+        didSet {
+            if reserved.count != 6 {
+                reserved = Self.normalizeReserved(reserved)
+            }
+        }
+    }
     public var scriptCode: Int8
     public var extendedFlags: Int8
     public var commentID: Int16
     public var homeDirectoryID: Int32
+
+    private static func normalizeReserved(_ bytes: [UInt8]) -> [UInt8] {
+        if bytes.count == 6 { return bytes }
+        if bytes.count > 6 { return Array(bytes.prefix(6)) }
+        return bytes + [UInt8](repeating: 0, count: 6 - bytes.count)
+    }
+
+    /// Scroll position within the Finder window (frScroll) — only meaningful for directories.
+    /// Stored in bytes 16-19 (iconID + reserved[0..1] when viewed as FXInfo).
+    public var scrollPosition: (v: Int16, h: Int16) {
+        get {
+            let v = iconID
+            let h = Int16(bitPattern: UInt16(reserved[0]) << 8 | UInt16(reserved[1]))
+            return (v: v, h: h)
+        }
+        set {
+            iconID = newValue.v
+            let hBytes = UInt16(bitPattern: newValue.h).bigEndianBytes
+            reserved[0] = hBytes[0]
+            reserved[1] = hBytes[1]
+        }
+    }
+
+    /// Directory ID chain of open folders (frOpenChain) — only meaningful for directories.
+    /// Stored in bytes 20-23 (reserved[2..5] when viewed as FXInfo).
+    public var openChain: Int32 {
+        get {
+            Int32(bitPattern:
+                UInt32(reserved[2]) << 24 | UInt32(reserved[3]) << 16 |
+                UInt32(reserved[4]) << 8  | UInt32(reserved[5])
+            )
+        }
+        set {
+            let bytes = UInt32(bitPattern: newValue).bigEndianBytes
+            reserved[2] = bytes[0]
+            reserved[3] = bytes[1]
+            reserved[4] = bytes[2]
+            reserved[5] = bytes[3]
+        }
+    }
 
     public init(isDirectory: Bool = false) {
         self.isDirectory = isDirectory
@@ -221,16 +292,12 @@ public struct FinderInfo: Sendable {
         self.homeDirectoryID = 0
     }
 
-    /// Initialize from raw data
-    /// - Parameters:
-    ///   - data: 32-byte FinderInfo data
-    ///   - isDirectory: Whether this is directory info (DInfo) vs file info (FInfo).
-    ///                  Defaults to false for backward compatibility.
-    public init(data: Data, isDirectory: Bool = false) {
-        precondition(data.count >= 32)
+    /// Failable slice-safe initializer from raw 32-byte FinderInfo data
+    public init?(parsing data: Data, isDirectory: Bool = false) {
+        guard data.count >= 32 else { return nil }
 
         self.isDirectory = isDirectory
-        self.rawHeader = Data(data.subdata(in: 0..<8))
+        self.rawHeader = data.safeSubdata(offset: 0, length: 8) ?? Data(count: 8)
         self.finderFlags = FinderFlags(rawValue: data.readUInt16(at: 8))
         self.location = (
             v: Int16(bitPattern: data.readUInt16(at: 10)),
@@ -240,11 +307,28 @@ public struct FinderInfo: Sendable {
 
         // Extended info
         self.iconID = Int16(bitPattern: data.readUInt16(at: 16))
-        self.reserved = Array(data.subdata(in: 18..<24))
-        self.scriptCode = Int8(bitPattern: data[24])
-        self.extendedFlags = Int8(bitPattern: data[25])
+        self.reserved = Array(data.safeSubdata(offset: 18, length: 6) ?? Data(count: 6))
+        self.scriptCode = Int8(bitPattern: data.byte(at: 24) ?? 0)
+        self.extendedFlags = Int8(bitPattern: data.byte(at: 25) ?? 0)
         self.commentID = Int16(bitPattern: data.readUInt16(at: 26))
         self.homeDirectoryID = Int32(bitPattern: data.readUInt32(at: 28))
+    }
+
+    /// Initialize from raw data (slice-safe; pads short input with zeros instead of trapping)
+    /// - Parameters:
+    ///   - data: 32-byte FinderInfo data
+    ///   - isDirectory: Whether this is directory info (DInfo) vs file info (FInfo).
+    ///                  Defaults to false for backward compatibility.
+    public init(data: Data, isDirectory: Bool = false) {
+        if let parsed = FinderInfo(parsing: data, isDirectory: isDirectory) {
+            self = parsed
+            return
+        }
+        var padded = Data(data.prefix(32))
+        if padded.count < 32 {
+            padded.append(Data(count: 32 - padded.count))
+        }
+        self = FinderInfo(parsing: padded, isDirectory: isDirectory) ?? FinderInfo(isDirectory: isDirectory)
     }
 
     public var data: Data {

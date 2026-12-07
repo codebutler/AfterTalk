@@ -1,0 +1,91 @@
+#ifndef CIMGUI_H
+#define CIMGUI_H
+
+#include "imgui.h"
+#include "platinum_cdef.h"
+#include <stdint.h>
+
+#if __APPLE__
+  #include "imgui_impl_metal_bridge.h"
+#else
+  #include "imgui_impl_sdl3.h"
+  #include "imgui_impl_opengl3.h"
+#endif
+
+// Load the default vector font at the given pixel size.
+// Unlike the bitmap font, the vector font scales cleanly to any size,
+// which is important for Retina/high-DPI displays.
+inline void CImGui_LoadDefaultVectorFont(float sizePixels) {
+    ImFontConfig config;
+    config.SizePixels = sizePixels;
+    ImGui::GetIO().Fonts->AddFontDefaultVector(&config);
+}
+
+// Load a TTF font from a file path at the given pixel size.
+inline ImFont* CImGui_LoadFontFromFile(const char* path, float sizePixels) {
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, sizePixels);
+}
+
+// Set the Platinum window chrome color scheme at runtime.
+// Pass the 5 scheme colors (c0 through c4) as RGB bytes.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetColorScheme(
+    uint8_t c0r, uint8_t c0g, uint8_t c0b,
+    uint8_t c1r, uint8_t c1g, uint8_t c1b,
+    uint8_t c2r, uint8_t c2g, uint8_t c2b,
+    uint8_t c3r, uint8_t c3g, uint8_t c3b,
+    uint8_t c4r, uint8_t c4g, uint8_t c4b);
+
+// Check if the current ImGui window is focused (per-viewport)
+// Used by CDEF renderers to draw inactive state for unfocused windows
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumIsWindowActive(void);
+
+// Current Platinum scheme colors (set by PlatinumSetColorScheme)
+// Accessible from CDEF renderers for accent-colored controls
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern uint8_t platinum_scheme_c0[3]; // base
+extern uint8_t platinum_scheme_c1[3]; // highlight
+extern uint8_t platinum_scheme_c2[3]; // shadow
+extern uint8_t platinum_scheme_c3[3]; // dark
+extern uint8_t platinum_scheme_c4[3]; // darkest
+#ifdef __cplusplus
+}
+#endif
+
+// Get the current Platinum highlight/accent color (scheme c4).
+// Wraps the mutable global for safe access from Swift concurrency.
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b);
+
+// Mark the next ImGui::Button as a Mac OS 9 Platinum default button (CDEF 23 3px ring).
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumSetNextButtonDefault(bool is_default);
+
+// Register a callback for OS file drag-and-drop onto macOS viewport windows.
+#ifdef __APPLE__
+#ifdef __cplusplus
+extern "C"
+#endif
+void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow));
+#endif
+
+// Zero sensitive memory (e.g. password buffers) in a way the compiler will not elide.
+static inline void CImGui_SecureZero(void* ptr, size_t len) {
+    volatile unsigned char* p = (volatile unsigned char*)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
+#endif /* CIMGUI_H */

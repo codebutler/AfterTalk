@@ -40,8 +40,8 @@ import Testing
 
     @Test func ddpShortHeaderBuild() {
         let payload = Data([0x01, 0x02, 0x03])
-        let src = AppleTalkAddress(network: 0, node: 0, socket: 4)
-        let dst = AppleTalkAddress(network: 0, node: 0, socket: 2)
+        let dst = AppleTalkAddress(network: 0, node: 1, socket: 2)
+        let src = AppleTalkAddress(network: 0, node: 2, socket: 4)
         let ddp = DDPHelper.buildShortHeader(destination: dst, source: src, protocolType: 0x02, payload: payload)
         #expect(ddp.count == 5 + payload.count)
         #expect(ddp[2] == 2)  // destination socket
@@ -156,17 +156,15 @@ import Testing
 
     @Test func ddpShortHeaderMinimal() {
         let payload = Data()
-        let src = AppleTalkAddress(network: 0, node: 0, socket: 0)
-        let dst = AppleTalkAddress(network: 0, node: 0, socket: 0)
-        let ddp = DDPHelper.buildShortHeader(destination: dst, source: src, protocolType: 0, payload: payload)
+        let zero = AppleTalkAddress(network: 0, node: 0, socket: 0)
+        let ddp = DDPHelper.buildShortHeader(destination: zero, source: zero, protocolType: 0, payload: payload)
         #expect(ddp.count == 5)
     }
 
     @Test func ddpShortHeaderMaxSocket() {
         let payload = Data([0xFF])
-        let src = AppleTalkAddress(network: 0, node: 0, socket: 255)
-        let dst = AppleTalkAddress(network: 0, node: 0, socket: 255)
-        let ddp = DDPHelper.buildShortHeader(destination: dst, source: src, protocolType: 255, payload: payload)
+        let maxAddr = AppleTalkAddress(network: 0, node: 0, socket: 255)
+        let ddp = DDPHelper.buildShortHeader(destination: maxAddr, source: maxAddr, protocolType: 255, payload: payload)
         #expect(ddp.count == 6)
         #expect(ddp[2] == 255)  // destination socket
         #expect(ddp[3] == 255)  // source socket

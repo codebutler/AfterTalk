@@ -57,6 +57,8 @@ myGetADEV:
 	bne.s @nomore
 	// D1 will contain whatever value we had set to d1 in SelectADEV.  It was stored in PRAM,
 	// and we're trying to determine if we are what was stored in PRAM.
+	cmp.l #0x00020000, d1
+	bne.s @notme
 	move.b #0xFF, d0
 	rts
 

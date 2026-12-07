@@ -11,7 +11,7 @@
     </dict>
     <key>ProgramArguments</key>
     <array>
-        <string>/Applications/AfterTalk.app/Contents/XPCServices/AfterTalkHelper.xpc/Contents/MacOS/AfterTalkHelper</string>
+        <string>/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper</string>
     </array>
     <key>KeepAlive</key>
     <true/>

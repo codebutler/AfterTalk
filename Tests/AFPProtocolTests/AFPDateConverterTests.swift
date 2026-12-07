@@ -65,6 +65,14 @@ struct AFPDateConverterTests {
         #expect(year == 1999)
     }
 
+    @Test("Clamp extreme dates instead of trapping Int32 overflow")
+    func clampExtremeDates() {
+        let distantFuture = Date.distantFuture
+        let distantPast = Date.distantPast
+        #expect(Int32(bitPattern: AFPDateConverter.toAFPTimestamp(distantFuture)) == Int32.max)
+        #expect(Int32(bitPattern: AFPDateConverter.toAFPTimestamp(distantPast)) == Int32.min)
+    }
+
     // MARK: - To Timestamp Tests
 
     @Test("Convert AFP epoch to zero timestamp")

@@ -17,6 +17,7 @@ public actor SMBServer {
     private let requestedPort: UInt16
     private let serverName: String
     private let host: String
+    private let authConfiguration: SMBAuthConfiguration
 
     /// Internal TCP server
     private var tcpServer: SMBTCPServer?
@@ -43,10 +44,17 @@ public actor SMBServer {
     ///   - port: Port to listen on (0 for random available port, 445 requires root)
     ///   - serverName: Server name for NetBIOS/SMB negotiation
     ///   - host: Host address to bind to (default: localhost only)
-    public init(port: UInt16 = 0, serverName: String = "AfterTalk", host: String = "127.0.0.1") {
+    ///   - authConfiguration: Authentication policy (defaults to guest on loopback)
+    public init(
+        port: UInt16 = 0,
+        serverName: String = "AfterTalk",
+        host: String = "127.0.0.1",
+        authConfiguration: SMBAuthConfiguration = .guest
+    ) {
         self.requestedPort = port
         self.serverName = serverName
         self.host = host
+        self.authConfiguration = authConfiguration
         self.logger = Logger(label: "com.codebutler.aftertalk.smb.server")
     }
 
@@ -71,7 +79,13 @@ public actor SMBServer {
         }
 
         // Create TCP server
-        let server = SMBTCPServer(host: host, port: requestedPort, logger: logger)
+        let server = SMBTCPServer(
+            host: host,
+            port: requestedPort,
+            serverName: serverName,
+            authConfiguration: authConfiguration,
+            logger: logger
+        )
         self.tcpServer = server
 
         // Set backend if available

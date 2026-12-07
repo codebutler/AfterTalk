@@ -1,101 +1,155 @@
 // AFPItem.swift
 // AfterTalkFS
 //
-// FSKit item (file/directory) representation for AFP volumes
+// Thread-safe FSKit item (file/directory) representation for AFP volumes
 
 import Foundation
 import FSKit
 import AFPProtocol
 import Utilities
 
-/// FSKit item representation for AFP files and directories
-final class AFPItem: FSItem {
+/// Thread-safe FSKit item representation for AFP files and directories
+final class AFPItem: FSItem, @unchecked Sendable {
+    private let lock = NSLock()
+
     let nodeID: UInt32
     let volumeID: UInt16
-    let parentDirectoryID: UInt32
-
-    let name: String
     let isDirectory: Bool
 
-    // Metadata
-    var fileAttributes: AFPFileInfo.FileAttributes
-    var creationDate: Date?
-    var modificationDate: Date?
-    var backupDate: Date?
+    // Synthetic flags (immutable after init/factory setup)
+    let isSyntheticAppleDouble: Bool
+    let baseFileNodeID: UInt32?
+    let isSyntheticDSStore: Bool
 
-    // Fork sizes (32-bit for AFP 2.x)
-    var dataForkLength: Int64
-    var resourceForkLength: Int64
+    // Mutable state protected by `lock`
+    private var _parentDirectoryID: UInt32
+    private var _name: String
+    private var _fileAttributes: AFPFileInfo.FileAttributes
+    private var _creationDate: Date?
+    private var _modificationDate: Date?
+    private var _backupDate: Date?
+    private var _dataForkLength: Int64
+    private var _resourceForkLength: Int64
+    private var _finderInfo: FinderInfo?
+    private var _offspringCount: UInt16
+    private var _openModes: FSVolume.OpenModes = []
+    private var _lastRefreshed: Date = Date()
 
-    // Finder info
-    var finderInfo: FinderInfo?
+    var parentDirectoryID: UInt32 {
+        get { withLock { _parentDirectoryID } }
+    }
 
-    // Directory-specific
-    var offspringCount: UInt16
+    var name: String {
+        get { withLock { _name } }
+    }
 
-    // For tracking open files - we track open mode per item
-    var openModes: FSVolume.OpenModes = []
+    var fileAttributes: AFPFileInfo.FileAttributes {
+        get { withLock { _fileAttributes } }
+        set { withLock { _fileAttributes = newValue } }
+    }
 
-    // Synthetic AppleDouble support
-    /// Whether this is a synthetic AppleDouble item (._filename)
-    var isSyntheticAppleDouble: Bool = false
+    var creationDate: Date? {
+        get { withLock { _creationDate } }
+        set { withLock { _creationDate = newValue } }
+    }
 
-    /// For synthetic items: the base file's node ID
-    var baseFileNodeID: UInt32?
+    var modificationDate: Date? {
+        get { withLock { _modificationDate } }
+        set { withLock { _modificationDate = newValue } }
+    }
 
-    // Synthetic .DS_Store support
-    /// Whether this is a synthetic .DS_Store item (stored only in memory)
-    var isSyntheticDSStore: Bool = false
+    var backupDate: Date? {
+        get { withLock { _backupDate } }
+        set { withLock { _backupDate = newValue } }
+    }
 
-    /// Timestamp of last metadata refresh from server
-    /// Used to avoid excessive network calls for xattr reads
-    var lastRefreshed: Date = Date()
+    var dataForkLength: Int64 {
+        get { withLock { _dataForkLength } }
+        set { withLock { _dataForkLength = newValue } }
+    }
 
-    init(info: AFPFileInfo, volumeID: UInt16) {
+    var resourceForkLength: Int64 {
+        get { withLock { _resourceForkLength } }
+        set { withLock { _resourceForkLength = newValue } }
+    }
+
+    var finderInfo: FinderInfo? {
+        get { withLock { _finderInfo } }
+        set { withLock { _finderInfo = newValue } }
+    }
+
+    var offspringCount: UInt16 {
+        get { withLock { _offspringCount } }
+        set { withLock { _offspringCount = newValue } }
+    }
+
+    var openModes: FSVolume.OpenModes {
+        get { withLock { _openModes } }
+        set { withLock { _openModes = newValue } }
+    }
+
+    var lastRefreshed: Date {
+        get { withLock { _lastRefreshed } }
+        set { withLock { _lastRefreshed = newValue } }
+    }
+
+    /// True if `finderInfo` exists and contains at least one non-zero byte
+    var hasNonZeroFinderInfo: Bool {
+        withLock {
+            guard let fi = _finderInfo else { return false }
+            return fi.data.contains { $0 != 0 }
+        }
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    init(
+        info: AFPFileInfo,
+        volumeID: UInt16,
+        isSyntheticAppleDouble: Bool = false,
+        baseFileNodeID: UInt32? = nil,
+        isSyntheticDSStore: Bool = false
+    ) {
         self.volumeID = volumeID
         self.nodeID = info.nodeID
-        self.parentDirectoryID = info.parentDirectoryID
-        self.name = info.name
         self.isDirectory = info.isDirectory
-        self.fileAttributes = info.attributes
-        self.creationDate = info.creationDate
-        self.modificationDate = info.modificationDate
-        self.backupDate = info.backupDate
-        self.dataForkLength = info.dataForkLength
-        self.resourceForkLength = info.resourceForkLength
-        self.finderInfo = info.finderInfo
-        self.offspringCount = info.offspringCount
+        self.isSyntheticAppleDouble = isSyntheticAppleDouble
+        self.baseFileNodeID = baseFileNodeID
+        self.isSyntheticDSStore = isSyntheticDSStore
+
+        self._parentDirectoryID = info.parentDirectoryID
+        self._name = info.name
+        self._fileAttributes = info.attributes
+        self._creationDate = info.creationDate
+        self._modificationDate = info.modificationDate
+        self._backupDate = info.backupDate
+        self._dataForkLength = info.dataForkLength
+        self._resourceForkLength = info.resourceForkLength
+        self._finderInfo = info.finderInfo
+        self._offspringCount = info.offspringCount
 
         super.init()
     }
 
-    /// Create root directory item
-    /// Uses a fixed timestamp (AFP epoch: 2000-01-01) for stability.
-    /// Changing timestamps cause Finder to invalidate its caches, so we use
-    /// a stable value that won't change between activate() calls.
     static func rootItem(volumeID: UInt16, volumeName: String = "AFP Volume") -> AFPItem {
         let rootInfo = AFPFileInfo(
-            nodeID: 2,  // AFP root directory is always ID 2
+            nodeID: 2,
             parentDirectoryID: 1,
             isDirectory: true,
             name: volumeName
         )
         let item = AFPItem(info: rootInfo, volumeID: volumeID)
-        // Use AFP epoch (2000-01-01 00:00:00 UTC) for stable timestamps
-        // This prevents Finder cache invalidation from timestamp changes
         let afpEpoch = Date(timeIntervalSince1970: 946_684_800)
         item.creationDate = afpEpoch
         item.modificationDate = afpEpoch
         return item
     }
 
-    /// Create a synthetic AppleDouble item from a base file
-    /// - Parameters:
-    ///   - baseItem: The base file that this AppleDouble represents
-    ///   - appleDoubleSize: The calculated size of the AppleDouble data
-    /// - Returns: A synthetic AFPItem representing the ._filename
     static func syntheticAppleDouble(from baseItem: AFPItem, appleDoubleSize: Int) -> AFPItem {
-        // Use high bit to mark synthetic node IDs (won't collide with AFP's 31-bit node IDs)
         let syntheticNodeID = baseItem.nodeID | 0x80000000
         let info = AFPFileInfo(
             nodeID: syntheticNodeID,
@@ -103,25 +157,20 @@ final class AFPItem: FSItem {
             isDirectory: false,
             name: "._" + baseItem.name
         )
-        let item = AFPItem(info: info, volumeID: baseItem.volumeID)
-        item.isSyntheticAppleDouble = true
-        item.baseFileNodeID = baseItem.nodeID
+        let item = AFPItem(
+            info: info,
+            volumeID: baseItem.volumeID,
+            isSyntheticAppleDouble: true,
+            baseFileNodeID: baseItem.nodeID
+        )
         item.dataForkLength = Int64(appleDoubleSize)
         item.creationDate = baseItem.creationDate
         item.modificationDate = baseItem.modificationDate
-        item.finderInfo = nil  // Synthetic items don't have their own FinderInfo
+        item.finderInfo = nil
         return item
     }
 
-    /// Create a synthetic .DS_Store item for a directory
-    /// - Parameters:
-    ///   - parentNodeID: The node ID of the parent directory
-    ///   - volumeID: The volume ID
-    ///   - size: The size of the cached .DS_Store data
-    /// - Returns: A synthetic AFPItem representing the .DS_Store file
-    /// Uses bit 30 (0x40000000) to mark synthetic .DS_Store node IDs
     static func syntheticDSStore(parentNodeID: UInt32, volumeID: UInt16, size: Int) -> AFPItem {
-        // Use bit 30 for synthetic .DS_Store (bit 31 is used for AppleDouble)
         let syntheticNodeID = parentNodeID | 0x40000000
         let info = AFPFileInfo(
             nodeID: syntheticNodeID,
@@ -129,33 +178,50 @@ final class AFPItem: FSItem {
             isDirectory: false,
             name: ".DS_Store"
         )
-        let item = AFPItem(info: info, volumeID: volumeID)
-        item.isSyntheticDSStore = true
+        let item = AFPItem(
+            info: info,
+            volumeID: volumeID,
+            isSyntheticDSStore: true
+        )
         item.dataForkLength = Int64(size)
-        // Use current time for .DS_Store timestamps
         let now = Date()
         item.creationDate = now
         item.modificationDate = now
-        item.finderInfo = nil  // .DS_Store files don't have FinderInfo
+        item.finderInfo = nil
         return item
     }
 
-    /// Update item with fresh info from server
     func update(from info: AFPFileInfo) {
-        fileAttributes = info.attributes
-        creationDate = info.creationDate
-        modificationDate = info.modificationDate
-        backupDate = info.backupDate
-        dataForkLength = info.dataForkLength
-        resourceForkLength = info.resourceForkLength
-        finderInfo = info.finderInfo
-        offspringCount = info.offspringCount
-        lastRefreshed = Date()
+        withLock {
+            _fileAttributes = info.attributes
+            _creationDate = info.creationDate
+            _modificationDate = info.modificationDate
+            _backupDate = info.backupDate
+            _dataForkLength = info.dataForkLength
+            _resourceForkLength = info.resourceForkLength
+            _finderInfo = info.finderInfo
+            _offspringCount = info.offspringCount
+            _lastRefreshed = Date()
+        }
+    }
+
+    func rename(to newName: String, parentDirectoryID newParentID: UInt32) {
+        withLock {
+            _name = newName
+            _parentDirectoryID = newParentID
+            _modificationDate = Date()
+        }
+    }
+
+    func updateSizeAndModTime(newLength: Int64) {
+        withLock {
+            _dataForkLength = newLength
+            _modificationDate = Date()
+        }
     }
 
     // MARK: - FSItem.Identifier
 
-    /// FSKit item identifier (used when packing directory entries)
     var itemIdentifier: FSItem.Identifier {
         if nodeID == 2 {
             return .rootDirectory
@@ -165,102 +231,107 @@ final class AFPItem: FSItem {
 
     // MARK: - FSItem.Attributes
 
-    /// Build FSItem.Attributes for this item
     func buildAttributes() -> FSItem.Attributes {
-        let attrs = FSItem.Attributes()
+        withLock {
+            let attrs = FSItem.Attributes()
 
-        // Type
-        if isDirectory {
-            attrs.type = .directory
-            attrs.mode = 0o755  // rwxr-xr-x
-        } else {
-            attrs.type = .file
-            attrs.mode = 0o644  // rw-r--r--
+            if isDirectory {
+                attrs.type = .directory
+                attrs.mode = 0o755
+            } else {
+                attrs.type = .file
+                attrs.mode = 0o644
+            }
+
+            let safeLen = max(0, _dataForkLength)
+            attrs.size = UInt64(safeLen)
+            attrs.allocSize = UInt64(((safeLen + 4095) / 4096) * 4096)
+
+            if let created = _creationDate {
+                attrs.birthTime = created.timespec
+            }
+            if let modified = _modificationDate {
+                attrs.modifyTime = modified.timespec
+                attrs.changeTime = modified.timespec
+                attrs.accessTime = modified.timespec
+            }
+            if let backup = _backupDate {
+                attrs.backupTime = backup.timespec
+            }
+
+            attrs.uid = 501
+            attrs.gid = 20
+            attrs.linkCount = 1
+
+            let invisible = _fileAttributes.contains(.invisible) ||
+                (_finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
+                isSystemFolderLocked()
+            attrs.flags = invisible ? UInt32(UF_HIDDEN) : 0
+
+            if nodeID == 2 {
+                attrs.fileID = .rootDirectory
+                attrs.parentID = .parentOfRoot
+            } else {
+                attrs.fileID = FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
+                attrs.parentID = FSItem.Identifier(rawValue: UInt64(_parentDirectoryID)) ?? .parentOfRoot
+            }
+
+            return attrs
         }
-
-        // Size
-        attrs.size = UInt64(max(0, dataForkLength))
-        attrs.allocSize = UInt64((max(0, dataForkLength) + 4095) / 4096 * 4096)  // Round up to 4K
-
-        // Times (convert Date to timespec)
-        if let created = creationDate {
-            attrs.birthTime = created.timespec
-        }
-        if let modified = modificationDate {
-            attrs.modifyTime = modified.timespec
-            attrs.changeTime = modified.timespec
-            attrs.accessTime = modified.timespec
-        }
-        if let backup = backupDate {
-            attrs.backupTime = backup.timespec
-        }
-
-        // Owner/Group (Classic Mac OS doesn't have Unix permissions)
-        attrs.uid = 501  // Typical first user on macOS
-        attrs.gid = 20   // staff
-
-        // Links
-        attrs.linkCount = 1
-
-        // BSD flags (none set for AFP items)
-        attrs.flags = 0
-
-        // Node ID - use proper FSKit identifiers for root directory
-        if nodeID == 2 {
-            // AFP root directory (nodeID=2) maps to FSKit's root directory
-            attrs.fileID = .rootDirectory
-            attrs.parentID = .parentOfRoot
-        } else {
-            attrs.fileID = FSItem.Identifier(rawValue: UInt64(nodeID)) ?? .rootDirectory
-            attrs.parentID = FSItem.Identifier(rawValue: UInt64(parentDirectoryID)) ?? .parentOfRoot
-        }
-
-        return attrs
     }
 
-    /// FSItem type for directory packing
+    private func isSystemFolderLocked() -> Bool {
+        guard isDirectory, _parentDirectoryID == 2 else { return false }
+        switch _name {
+        case "Desktop Folder", "Trash", "Temporary Items",
+             "TheFindByContentFolder", "TheVolumeSettingsFolder",
+             "Network Trash Folder":
+            return true
+        default:
+            return false
+        }
+    }
+
     var itemType: FSItem.ItemType {
-        return isDirectory ? .directory : .file
+        isDirectory ? .directory : .file
     }
 
-    /// File type code from Finder Info
     var fileTypeCode: Utilities.FourCharCode? {
-        return finderInfo?.fileType
+        finderInfo?.fileType
     }
 
-    /// Creator code from Finder Info
     var creatorCode: Utilities.FourCharCode? {
-        return finderInfo?.creator
+        finderInfo?.creator
     }
 
-    /// Formatted type/creator string for logging (e.g., "TEXT/ttxt" or "none")
     var typeCreatorString: String {
-        return finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
+        finderInfo.map { "\($0.fileType)/\($0.creator)" } ?? "none"
     }
 
-    /// Whether this item is invisible (Finder flag)
     var isInvisible: Bool {
-        return fileAttributes.contains(.invisible) ||
-               (finderInfo?.finderFlags.contains(.isInvisible) ?? false)
+        withLock {
+            _fileAttributes.contains(.invisible) ||
+            (_finderInfo?.finderFlags.contains(.isInvisible) ?? false) ||
+            isSystemFolderLocked()
+        }
     }
 
-    /// Whether this item is an alias
     var isAlias: Bool {
-        return finderInfo?.finderFlags.contains(.isAlias) ?? false
+        finderInfo?.finderFlags.contains(.isAlias) ?? false
     }
 
-    /// Whether this item is locked
     var isLocked: Bool {
-        return fileAttributes.contains(.writeInhibit) ||
-               fileAttributes.contains(.deleteInhibit)
+        withLock {
+            _fileAttributes.contains(.writeInhibit) ||
+            _fileAttributes.contains(.deleteInhibit)
+        }
     }
-}
 
-// MARK: - Hashable & Equatable
+    // MARK: - NSObject Equality & Hashing
 
-extension AFPItem {
-    static func == (lhs: AFPItem, rhs: AFPItem) -> Bool {
-        return lhs.volumeID == rhs.volumeID && lhs.nodeID == rhs.nodeID
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? AFPItem else { return false }
+        return self.volumeID == other.volumeID && self.nodeID == other.nodeID
     }
 
     override var hash: Int {
@@ -269,11 +340,7 @@ extension AFPItem {
         hasher.combine(nodeID)
         return hasher.finalize()
     }
-}
 
-// MARK: - CustomStringConvertible
-
-extension AFPItem {
     override var description: String {
         let type = isDirectory ? "dir" : "file"
         return "AFPItem(\(type), nodeID=\(nodeID), '\(name)')"

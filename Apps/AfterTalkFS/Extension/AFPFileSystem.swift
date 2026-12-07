@@ -2,9 +2,9 @@
 // AfterTalkFS
 //
 // FSKit file system extension for mounting AFP 2.1/2.2 volumes
-// Allows mounting Classic Mac OS (System 7/8/9) file shares in modern Finder
 
 import Foundation
+import Security
 @preconcurrency import FSKit
 import Logging
 import AFPProtocol
@@ -13,25 +13,45 @@ import Shared
 
 // MARK: - Extension Entry Point
 
-/// Main entry point for the FSKit extension
 @main
 struct AfterTalkFSExtension: UnaryFileSystemExtension {
     init() {
         earlyLog("AfterTalkFSExtension: INIT called")
-        // Configure swift-log to output to OSLog BEFORE any Logger is created
-        configureOSLogging(level: .trace)
+        configureOSLogging()
         earlyLog("AfterTalkFSExtension: logging configured")
     }
 
     var fileSystem: some FSUnaryFileSystem & FSUnaryFileSystemOperations {
-        earlyLog("AfterTalkFSExtension: fileSystem property accessed")
-        return AFPFileSystem()
+        AFPFileSystem()
+    }
+}
+
+// MARK: - Keychain Credential Lookup
+
+private enum FSKeychainLookup {
+    static let serviceName = "com.codebutler.aftertalk.afp"
+
+    static func lookupPassword(serverKey: String, username: String) -> String? {
+        guard !username.isEmpty else { return nil }
+        let account = "\(username)@\(serverKey)"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
     }
 }
 
 // MARK: - AFP File System
 
-/// FSKit file system implementation for AFP volumes
 final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unchecked Sendable {
     private let logger = Logging.Logger(label: "com.codebutler.aftertalk.fs.filesystem")
 
@@ -40,39 +60,40 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         logger.info("AFPFileSystem initialized")
     }
 
+    /// Return a credential-stripped string representation of a URL safe for logging
+    private static func sanitizedURLDescription(_ url: URL) -> String {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return "<redacted-url>"
+        }
+        comps.user = nil
+        comps.password = nil
+        return comps.string ?? "<redacted-url>"
+    }
+
     // MARK: - FSUnaryFileSystemOperations
 
-    /// Probe a resource to check if we can handle it
     func probeResource(resource: FSResource, replyHandler reply: @escaping (FSProbeResult?, Error?) -> Void) {
-        logger.info("probeResource called with resource: \(String(describing: resource))")
-
         guard let urlResource = resource as? FSGenericURLResource else {
-            logger.info("probeResource: not a FSGenericURLResource")
             reply(FSProbeResult.notRecognized, nil)
             return
         }
 
         let url = urlResource.url
-        logger.info("probeResource: URL = \(url.absoluteString)")
+        logger.info("probeResource: URL = \(Self.sanitizedURLDescription(url))")
 
-        // Support TCP (aft://), EtherTalk (aft+at://), and UDP tunnel (aft+udp://)
         guard url.scheme == "aft" || url.scheme == "aft+at" || url.scheme == "aft+udp" else {
-            logger.info("probeResource: wrong scheme \(url.scheme ?? "nil")")
             reply(FSProbeResult.notRecognized, nil)
             return
         }
 
-        // We recognize AFP URLs
         let containerID = FSContainerIdentifier(uuid: UUID())
         let name: String
         if url.scheme == "aft+at" {
-            // AppleTalk: host is interface name, path contains address
             let interface = url.host ?? "unknown"
             let pathComponents = url.pathComponents.filter { $0 != "/" }
             let addressPart = pathComponents.first ?? ""
             name = "\(interface)/\(addressPart)"
         } else if url.scheme == "aft+udp" {
-            // UDP tunnel: host:port is bind address, path contains address
             let bindAddr = url.host ?? "0.0.0.0"
             let bindPort = url.port ?? 1029
             let pathComponents = url.pathComponents.filter { $0 != "/" }
@@ -81,16 +102,12 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         } else {
             name = url.host ?? "AFP Volume"
         }
-        logger.info("probeResource: recognized, name = \(name)")
+
         reply(FSProbeResult.usable(name: name, containerID: containerID), nil)
     }
 
-    /// Load a resource and present it as a volume
     func loadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping (FSVolume?, Error?) -> Void) {
-        // Capture what we need before entering async context
         let urlResource = resource as? FSGenericURLResource
-
-        // Use assumeIsolated to suppress Sendable check for callback
         let sendableReply = unsafeBitCast(reply, to: (@Sendable (FSVolume?, Error?) -> Void).self)
 
         Task.detached { [weak self] in
@@ -100,7 +117,6 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             }
             do {
                 let volume = try await self.loadResourceAsync(urlResource: urlResource, options: options)
-                // Set container status to ready
                 self.containerStatus = .ready
                 sendableReply(volume, nil)
             } catch {
@@ -111,7 +127,6 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
     }
 
     private func loadResourceAsync(urlResource: FSGenericURLResource?, options: FSTaskOptions) async throws -> FSVolume {
-        // Extract URL from resource
         guard let urlResource = urlResource else {
             throw AFPFSError.invalidResource
         }
@@ -121,15 +136,18 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             throw AFPFSError.invalidResource
         }
 
-        logger.info("Loading AFT resource: \(url.absoluteString)")
+        logger.info("Loading AFT resource: \(Self.sanitizedURLDescription(url))")
 
-        let username = url.user ?? ""
-        let password = url.password ?? ""
+        // Use URLComponents so percent-encoded usernames/passwords are properly decoded
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let username = components?.user ?? url.user?.removingPercentEncoding ?? ""
+        var password = components?.password ?? url.password?.removingPercentEncoding ?? ""
         let isGuest = username.isEmpty || username.lowercased() == "guest"
 
         let transport: AFPTransport
         let connectionInfo: AFPConnectionInfo
         let volumeName: String
+        let keychainServerKey: String
 
         if url.scheme == "aft+at" {
             // AppleTalk URL: aft+at://user:pass@interface/net.node.socket/volumeName
@@ -148,12 +166,16 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                   let serverNet = UInt16(addressParts[0]),
                   let serverNode = UInt8(addressParts[1]),
                   let serverSocket = UInt8(addressParts[2]) else {
-                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString). Expected format: net.node.socket (e.g., 65280.226.254)")
+                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString)")
             }
 
             volumeName = pathComponents.dropFirst().joined(separator: "/")
+            keychainServerKey = "\(serverNet).\(serverNode).\(serverSocket)"
+            if !isGuest && password.isEmpty {
+                password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
+            }
 
-            logger.info("Connecting via AppleTalk: interface=\(interface) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
+            logger.info("Connecting via AppleTalk: interface=\(interface) server=\(keychainServerKey) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
             let serverAddress = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
             transport = AppleTalkTransport(
@@ -175,7 +197,10 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         } else if url.scheme == "aft+udp" {
             // UDP tunnel URL: aft+udp://user:pass@bindAddr:port/net.node.socket/volumeName
             let bindAddress = url.host ?? "0.0.0.0"
-            let bindPort = UInt16(url.port ?? 1029)
+            let rawPort = url.port ?? 1029
+            guard let bindPort = UInt16(exactly: rawPort), bindPort > 0 else {
+                throw AFPFSError.invalidURL("Invalid UDP port: \(rawPort)")
+            }
 
             let pathComponents = url.pathComponents.filter { $0 != "/" }
             guard !pathComponents.isEmpty else {
@@ -188,12 +213,16 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                   let serverNet = UInt16(addressParts[0]),
                   let serverNode = UInt8(addressParts[1]),
                   let serverSocket = UInt8(addressParts[2]) else {
-                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString). Expected format: net.node.socket (e.g., 0.226.251)")
+                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString)")
             }
 
             volumeName = pathComponents.dropFirst().joined(separator: "/")
+            keychainServerKey = "\(serverNet).\(serverNode).\(serverSocket)"
+            if !isGuest && password.isEmpty {
+                password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
+            }
 
-            logger.info("Connecting via UDP tunnel: bind=\(bindAddress):\(bindPort) server=\(serverNet).\(serverNode).\(serverSocket) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
+            logger.info("Connecting via UDP tunnel: bind=\(bindAddress):\(bindPort) server=\(keychainServerKey) volume='\(volumeName)'")
 
             let bindSpec = "\(bindAddress):\(bindPort)"
             let serverAddress = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
@@ -214,13 +243,19 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 isGuest: isGuest
             )
         } else {
-            // TCP URL: aft://user:pass@host:port/volumeName
             guard let host = url.host, !host.isEmpty else {
                 throw AFPFSError.invalidURL("Missing host")
             }
 
-            let port = UInt16(url.port ?? 548)
+            let rawPort = url.port ?? 548
+            guard let port = UInt16(exactly: rawPort), port > 0 else {
+                throw AFPFSError.invalidURL("Invalid TCP port: \(rawPort)")
+            }
             volumeName = url.pathComponents.dropFirst().joined(separator: "/")
+            keychainServerKey = "\(host):\(port)"
+            if !isGuest && password.isEmpty {
+                password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
+            }
 
             logger.info("Connecting via TCP: \(host):\(port) volume='\(volumeName)' user=\(isGuest ? "guest" : username)")
 
@@ -245,36 +280,28 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             throw AFPFSError.invalidURL("Connection failed - is AfterTalk helper running? Error: \(error.localizedDescription)")
         }
 
-        // Authenticate
         if isGuest {
             try await client.loginGuest()
         } else {
             try await client.login(username: username, password: password)
         }
 
-        // Get available volumes
         let availableVolumes = try await client.getVolumes()
-        logger.debug("Available volumes: \(availableVolumes.map { $0.name })")
 
-        // Find and open the requested volume
         var targetVolume = volumeName
         if targetVolume.isEmpty && !availableVolumes.isEmpty {
             targetVolume = availableVolumes[0].name
-            logger.info("No volume specified, using '\(targetVolume)'")
         }
 
         guard availableVolumes.contains(where: { $0.name == targetVolume }) else {
             throw AFPFSError.volumeNotFound(targetVolume)
         }
 
-        // Open the volume
         let afpVolumeID = try await client.openVolume(name: targetVolume, password: nil)
 
-        // Create and return the FSVolume
         let volumeID = FSVolume.Identifier(uuid: UUID())
         let volumeFSName = FSFileName(string: targetVolume)
 
-        // Update connection info with resolved volume name
         let finalConnectionInfo: AFPConnectionInfo
         switch connectionInfo.transport {
         case .tcp(let host, let port):
@@ -311,15 +338,12 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         return volume
     }
 
-    /// Unload a resource
     func unloadResource(resource: FSResource, options: FSTaskOptions, replyHandler reply: @escaping (Error?) -> Void) {
         logger.info("Unloading AFP resource")
-        // Set to not ready - use EAGAIN to indicate resource unavailable
         containerStatus = .notReady(status: POSIXError(.EAGAIN))
         reply(nil)
     }
 
-    /// Called when the extension has finished loading
     func didFinishLoading() {
         logger.info("AFP file system extension loaded and ready")
     }
@@ -327,22 +351,19 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
 
 // MARK: - Errors
 
-enum AFPFSError: Error, LocalizedError {
+enum AFPFSError: LocalizedError {
     case invalidResource
     case invalidURL(String)
     case volumeNotFound(String)
-    case notMounted
 
     var errorDescription: String? {
         switch self {
         case .invalidResource:
-            return "Invalid AFP resource"
+            return "Invalid FSKit resource"
         case .invalidURL(let reason):
             return "Invalid AFP URL: \(reason)"
         case .volumeNotFound(let name):
-            return "Volume '\(name)' not found on server"
-        case .notMounted:
-            return "Volume is not mounted"
+            return "AFP volume not found: \(name)"
         }
     }
 }

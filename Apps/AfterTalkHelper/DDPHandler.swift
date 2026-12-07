@@ -148,10 +148,11 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
             self.isBound = false
 
             // Wake up any pending recv
-            self.lock.lock()
-            let pending = self.pendingRecv
-            self.pendingRecv = nil
-            self.lock.unlock()
+            let pending = self.lock.withLock {
+                let recv = self.pendingRecv
+                self.pendingRecv = nil
+                return recv
+            }
 
             pending?(nil, DDPHandlerError.unbound)
             sendableReply(nil)
@@ -190,10 +191,11 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     }
                     self.isBound = false
 
-                    self.lock.lock()
-                    let pending = self.pendingRecv
-                    self.pendingRecv = nil
-                    self.lock.unlock()
+                    let pending = self.lock.withLock {
+                        let recv = self.pendingRecv
+                        self.pendingRecv = nil
+                        return recv
+                    }
                     pending?(nil, error)
                     break
                 }

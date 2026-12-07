@@ -8,8 +8,8 @@
 import Foundation
 import Dispatch
 import NIOCore
+import NIOConcurrencyHelpers
 import Logging
-import Utilities
 
 /// A raw Ethernet frame source using kqueue via DispatchSource for true event-driven I/O.
 /// This eliminates actor hops - frames flow directly from the device to consumers.
@@ -19,11 +19,13 @@ public final class RawFrameSource: @unchecked Sendable {
     private let readQueue: DispatchQueue
     private var readSource: DispatchSourceRead?
     private var closed = false
-    private let lock = NSLock()
+    private var isSuspended = false
+    private let lock = NIOLock()
     private var frameCount = 0
 
     /// Source for yielding frames to consumers
     private var frameSource: NIOAsyncSequenceProducer<Data, NIOAsyncSequenceProducerBackPressureStrategies.HighLowWatermark, RawFrameSourceDelegate>.Source?
+    private let delegate: RawFrameSourceDelegate
 
     /// The async sequence of incoming frames
     public let frames: NIOAsyncSequenceProducer<Data, NIOAsyncSequenceProducerBackPressureStrategies.HighLowWatermark, RawFrameSourceDelegate>
@@ -35,8 +37,8 @@ public final class RawFrameSource: @unchecked Sendable {
         self.device = device
         self.readQueue = DispatchQueue(label: "com.codebutler.aftertalk.rawframe", qos: .userInteractive)
 
-        // Create the async sequence producer
         let delegate = RawFrameSourceDelegate()
+        self.delegate = delegate
         let result = NIOAsyncSequenceProducer.makeSequence(
             elementType: Data.self,
             backPressureStrategy: NIOAsyncSequenceProducerBackPressureStrategies.HighLowWatermark(
@@ -48,46 +50,76 @@ public final class RawFrameSource: @unchecked Sendable {
         )
         self.frameSource = result.source
         self.frames = result.sequence
+
+        delegate.setHandlers(
+            onProduceMore: { [weak self] in
+                self?.resumeReadingIfSuspended()
+            },
+            onTerminate: { [weak self] in
+                self?.stop()
+            }
+        )
     }
 
     /// Start reading frames from the device using kqueue
     public func start() {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.withLock {
+            guard !closed, readSource == nil else { return }
+            let fd = device.fileDescriptor
+            guard fd >= 0 else {
+                logger.error("Cannot start RawFrameSource: device file descriptor is closed")
+                return
+            }
 
-        guard !closed, readSource == nil else { return }
+            // Create a dispatch source that triggers when the FD is readable
+            // This uses kqueue under the hood on macOS, epoll on Linux
+            let source = DispatchSource.makeReadSource(
+                fileDescriptor: fd,
+                queue: readQueue
+            )
 
-        // Create a dispatch source that triggers when the FD is readable
-        // This uses kqueue under the hood on macOS, epoll on Linux
-        let source = DispatchSource.makeReadSource(
-            fileDescriptor: device.fileDescriptor,
-            queue: readQueue
-        )
+            source.setEventHandler { [weak self] in
+                self?.handleReadable()
+            }
 
-        source.setEventHandler { [weak self] in
-            self?.handleReadable()
+            // Capture device directly so it is closed strictly AFTER GCD stops monitoring the FD,
+            // even if `self` is already deallocated when the cancel handler fires.
+            let capturedDevice = self.device
+            source.setCancelHandler { [weak self] in
+                capturedDevice.close()
+                self?.handleCancelled()
+            }
+
+            self.readSource = source
+            self.isSuspended = false
+            source.resume()
         }
-
-        source.setCancelHandler { [weak self] in
-            self?.handleCancelled()
-        }
-
-        self.readSource = source
-        source.resume()
     }
 
     /// Stop reading and close the device
     public func stop() {
-        lock.lock()
-        let wasActive = !closed
-        closed = true
-        let source = readSource
-        readSource = nil
-        lock.unlock()
+        let (wasActive, source, wasSuspended) = lock.withLock { () -> (Bool, DispatchSourceRead?, Bool) in
+            let active = !closed
+            closed = true
+            let currentSource = readSource
+            readSource = nil
+            let suspended = isSuspended
+            isSuspended = false
+            return (active, currentSource, suspended)
+        }
 
-        if wasActive {
-            source?.cancel()
-            frameSource?.finish()
+        guard wasActive else { return }
+
+        frameSource?.finish()
+        if let source {
+            // A suspended DispatchSource must be resumed before cancelling or releasing
+            if wasSuspended {
+                source.resume()
+            }
+            // Device will be closed safely inside the cancel handler once GCD releases the FD
+            source.cancel()
+        } else {
+            // Source was never started, safe to close directly
             device.close()
         }
     }
@@ -104,11 +136,24 @@ public final class RawFrameSource: @unchecked Sendable {
 
     // MARK: - Private
 
-    private func handleReadable() {
-        lock.lock()
-        let isClosed = closed
-        lock.unlock()
+    private func resumeReadingIfSuspended() {
+        lock.withLock {
+            guard !closed, isSuspended, let source = readSource else { return }
+            isSuspended = false
+            source.resume()
+        }
+    }
 
+    private func suspendReadingIfActive() {
+        lock.withLock {
+            guard !closed, !isSuspended, let source = readSource else { return }
+            isSuspended = true
+            source.suspend()
+        }
+    }
+
+    private func handleReadable() {
+        let isClosed = lock.withLock { closed }
         guard !isClosed else { return }
 
         do {
@@ -116,15 +161,23 @@ public final class RawFrameSource: @unchecked Sendable {
             let frames = try device.readFrames()
             for frame in frames {
                 frameCount += 1
-                // Log raw frame info: dest MAC, src MAC, ethertype/length
+                // Log raw frame info: dest MAC, src MAC, ethertype/length (slice-safe)
                 if frame.count >= 14 {
-                    let destMac = frame[0..<6].hex(separator: ":")
-                    let srcMac = frame[6..<12].hex(separator: ":")
-                    let typeLen = UInt16(frame[12]) << 8 | UInt16(frame[13])
-                    logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(typeLen.hex(4))")
+                    let base = frame.startIndex
+                    let destMac = frame[base..<(base + 6)].map { String(format: "%02X", $0) }.joined(separator: ":")
+                    let srcMac = frame[(base + 6)..<(base + 12)].map { String(format: "%02X", $0) }.joined(separator: ":")
+                    let typeLen = UInt16(frame[base + 12]) << 8 | UInt16(frame[base + 13])
+                    logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(String(format: "%04X", typeLen))")
                 }
                 if let source = frameSource {
-                    _ = source.yield(frame)
+                    switch source.yield(frame) {
+                    case .produceMore:
+                        break
+                    case .stopProducing:
+                        suspendReadingIfActive()
+                    case .dropped:
+                        break
+                    }
                 }
             }
         } catch {
@@ -135,10 +188,10 @@ public final class RawFrameSource: @unchecked Sendable {
     }
 
     private func handleCancelled() {
-        // Clean up when source is cancelled
-        lock.lock()
-        readSource = nil
-        lock.unlock()
+        lock.withLock {
+            readSource = nil
+            isSuspended = false
+        }
     }
 
     deinit {
@@ -147,15 +200,31 @@ public final class RawFrameSource: @unchecked Sendable {
 }
 
 /// Delegate for the async sequence producer
-public final class RawFrameSourceDelegate: NIOAsyncSequenceProducerDelegate, Sendable {
+public final class RawFrameSourceDelegate: NIOAsyncSequenceProducerDelegate, @unchecked Sendable {
+    private let lock = NIOLock()
+    private var onProduceMore: (@Sendable () -> Void)?
+    private var onTerminate: (@Sendable () -> Void)?
+
     public init() {}
 
+    func setHandlers(
+        onProduceMore: @escaping @Sendable () -> Void,
+        onTerminate: @escaping @Sendable () -> Void
+    ) {
+        lock.withLock {
+            self.onProduceMore = onProduceMore
+            self.onTerminate = onTerminate
+        }
+    }
+
     public func produceMore() {
-        // We're push-based (driven by kqueue events), so nothing to do here
+        let handler = lock.withLock { onProduceMore }
+        handler?()
     }
 
     public func didTerminate() {
-        // Consumer disconnected
+        let handler = lock.withLock { onTerminate }
+        handler?()
     }
 }
 #endif // !os(WASI)

@@ -6,6 +6,11 @@
 // Implementations are in DarwinNetworking.swift and LinuxNetworking.swift.
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Protocol for platform-specific networking services.
 /// Implemented by DarwinPlatformServices (macOS) and LinuxPlatformServices (Linux).

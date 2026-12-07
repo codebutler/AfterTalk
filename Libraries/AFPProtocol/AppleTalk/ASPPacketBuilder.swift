@@ -147,32 +147,22 @@ public enum ASPPacketBuilder {
 
 // MARK: - ASP Sequence Counter
 
-/// Generates ASP sequence numbers, starting at 0, wrapping, and skipping 0 after wrap
+/// Generates ASP sequence numbers, starting at 0 and wrapping 0xFFFF -> 0 per Inside AppleTalk Ch. 11
 public struct ASPSequenceCounter: Sendable {
     private var sequence: UInt16 = 0
-    private var firstUse: Bool = true
 
     public init() {}
 
-    /// Get the next sequence number
-    /// - Returns: Sequence number (starts at 0, then 1, 2, ..., wraps skipping 0)
+    /// Get the next sequence number (post-increment starting at 0, wrapping modulo 65536)
     public mutating func next() -> UInt16 {
-        if firstUse {
-            firstUse = false
-            return 0  // First command uses seq 0
-        }
-
+        let current = sequence
         sequence &+= 1
-        if sequence == 0 {
-            sequence = 1  // Skip 0 after wrap
-        }
-        return sequence
+        return current
     }
 
     /// Reset the counter (for new session)
     public mutating func reset() {
         sequence = 0
-        firstUse = true
     }
 }
 

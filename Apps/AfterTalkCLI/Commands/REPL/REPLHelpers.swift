@@ -5,6 +5,11 @@
 
 import Foundation
 import Utilities
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - CLI Helpers
 
@@ -14,8 +19,7 @@ enum REPLHelpers {
         isatty(STDOUT_FILENO) != 0
     }
 
-    /// Construct path to macOS resource fork for a file
-    /// macOS stores resource forks at path/..namedfork/rsrc
+    /// Construct path to macOS resource fork for a file (macOS only)
     static func resourceForkPath(for filePath: String) -> String {
         filePath + "/..namedfork/rsrc"
     }

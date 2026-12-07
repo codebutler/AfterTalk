@@ -891,12 +891,12 @@ extension Data {
     }
 
     @Test func decodeOplockBreakAcknowledgment() throws {
+        // MS-SMB2 2.2.24.1: 24 bytes total (StructureSize 2 + OplockLevel 1 + Reserved 1 + Reserved2 4 + FileId 16)
         var data = Data()
         data.appendUInt16LE(24)  // Structure size
         data.append(0x01)        // Oplock level
-        data.append(0)           // Reserved
+        data.append(0)           // Reserved (1 byte)
         data.appendUInt32LE(0)   // Reserved2 (4 bytes)
-        data.appendUInt16LE(0)   // Reserved2 (2 bytes)
         data.appendUInt64LE(0xAAAA)  // File ID persistent
         data.appendUInt64LE(0xBBBB)  // File ID volatile
 
@@ -1274,7 +1274,6 @@ extension Data {
         let contextOffset: UInt32 = 8
 
         // First context (with next offset pointing to second)
-        let firstContextStart = data.count
         data.appendUInt32LE(32)  // Next (offset to second context)
         data.appendUInt16LE(16)  // Name offset
         data.appendUInt16LE(4)   // Name length

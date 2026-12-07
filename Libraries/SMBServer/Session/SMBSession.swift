@@ -5,6 +5,16 @@
 
 import Foundation
 
+/// Lifecycle state of an SMB2 session (per MS-SMB2 Section 3.3.1.8)
+public enum SMBSessionState: Sendable, Equatable {
+    /// Session setup handshake (e.g. NTLMSSP_CHALLENGE sent) is still in progress
+    case inProgress
+    /// Session is fully authenticated and usable for TREE_CONNECT and file commands
+    case valid
+    /// Session has expired or been logged off
+    case expired
+}
+
 /// Represents an authenticated SMB2 session
 public actor SMBSession {
     /// Unique session ID assigned by server
@@ -12,6 +22,15 @@ public actor SMBSession {
 
     /// Session flags (guest, anonymous, etc.)
     public var flags: SMB2SessionFlags
+
+    /// Current session lifecycle state
+    public private(set) var state: SMBSessionState
+
+    /// Pending NTLMSSP 8-byte server challenge while `state == .inProgress`
+    public private(set) var pendingChallenge: Data?
+
+    /// Authenticated username (nil for guest/anonymous)
+    public private(set) var username: String?
 
     /// Active tree connections for this session
     private var treeConnections: [UInt32: SMBTreeConnection] = [:]
@@ -25,28 +44,76 @@ public actor SMBSession {
     /// Last activity time
     public var lastActivityAt: Date
 
-    public init(sessionId: UInt64, flags: SMB2SessionFlags = .isGuest) {
+    public init(
+        sessionId: UInt64,
+        flags: SMB2SessionFlags = .isGuest,
+        state: SMBSessionState = .valid,
+        pendingChallenge: Data? = nil
+    ) {
         self.sessionId = sessionId
         self.flags = flags
+        self.state = state
+        self.pendingChallenge = pendingChallenge
         self.createdAt = Date()
+        self.lastActivityAt = Date()
+    }
+
+    /// Whether this session has completed authentication and is valid for commands
+    public var isValid: Bool {
+        state == .valid
+    }
+
+    /// Set a pending NTLMSSP challenge for an in-progress session
+    public func setPendingChallenge(_ challenge: Data?) {
+        self.pendingChallenge = challenge
+        self.lastActivityAt = Date()
+    }
+
+    /// Mark the session as authenticated and clear any pending challenge
+    public func markValid(flags: SMB2SessionFlags, username: String? = nil) {
+        self.flags = flags
+        self.username = username
+        self.pendingChallenge = nil
+        self.state = .valid
+        self.lastActivityAt = Date()
+    }
+
+    /// Mark the session expired/logged off
+    public func markExpired() {
+        self.pendingChallenge = nil
+        self.state = .expired
         self.lastActivityAt = Date()
     }
 
     // MARK: - Tree Connections
 
     /// Add a new tree connection
-    public func addTreeConnection(shareName: String) -> SMBTreeConnection {
+    public func addTreeConnection(
+        shareName: String,
+        shareType: SMB2ShareType = .disk,
+        maximalAccess: UInt32 = 0x001F01FF
+    ) -> SMBTreeConnection {
         let treeId = nextTreeId
         nextTreeId += 1
 
         let connection = SMBTreeConnection(
             treeId: treeId,
             shareName: shareName,
-            sessionId: sessionId
+            sessionId: sessionId,
+            shareType: shareType,
+            maximalAccess: maximalAccess
         )
         treeConnections[treeId] = connection
         lastActivityAt = Date()
         return connection
+    }
+
+    /// Remove and return all tree connections (used on LOGOFF / disconnect)
+    public func removeAllTreeConnections() -> [SMBTreeConnection] {
+        let all = Array(treeConnections.values)
+        treeConnections.removeAll()
+        lastActivityAt = Date()
+        return all
     }
 
     /// Get a tree connection by ID
@@ -122,7 +189,14 @@ public final class SMBTreeConnection: Sendable {
     // MARK: - Open Files
 
     /// Add an open file and assign a file ID
-    public func addOpenFile(path: String, streamName: String? = nil, isDirectory: Bool, isPipe: Bool = false, oplockLevel: UInt8 = 0) -> SMBOpenFile {
+    public func addOpenFile(
+        path: String,
+        streamName: String? = nil,
+        isDirectory: Bool,
+        isPipe: Bool = false,
+        oplockLevel: UInt8 = 0,
+        desiredAccess: UInt32 = 0x001F01FF
+    ) -> SMBOpenFile {
         let id = fileIdCounter.next()
         let fileId = SMB2FileId(persistent: id, volatile: id)
 
@@ -132,7 +206,8 @@ public final class SMBTreeConnection: Sendable {
             streamName: streamName,
             isDirectory: isDirectory,
             treeId: treeId,
-            isPipe: isPipe
+            isPipe: isPipe,
+            desiredAccess: desiredAccess
         )
         openFile.oplockLevel = oplockLevel
         openFiles[fileId] = openFile
@@ -147,6 +222,11 @@ public final class SMBTreeConnection: Sendable {
     /// Remove an open file
     public func removeOpenFile(_ fileId: SMB2FileId) -> SMBOpenFile? {
         return openFiles.removeValue(forKey: fileId)
+    }
+
+    /// Remove and return all open files (used on tree disconnect / connection close)
+    public func removeAllOpenFiles() -> [SMBOpenFile] {
+        return openFiles.removeAll()
     }
 
     /// Get all open files
@@ -181,11 +261,24 @@ public struct ByteRangeLock: Sendable, Equatable {
         self.sessionId = sessionId
     }
 
-    /// Check if this lock overlaps with a given range
+    /// Check if this lock overlaps with a given range (overflow-safe)
     public func overlaps(offset: UInt64, length: UInt64) -> Bool {
-        // Handle zero-length locks (lock to end of file)
-        let selfEnd = self.length == 0 ? UInt64.max : self.offset + self.length
-        let otherEnd = length == 0 ? UInt64.max : offset + length
+        // Zero-length lock extends to UInt64.max; saturating add prevents overflow traps on large offset+length
+        let selfEnd: UInt64
+        if self.length == 0 {
+            selfEnd = UInt64.max
+        } else {
+            let (sum, overflow) = self.offset.addingReportingOverflow(self.length)
+            selfEnd = overflow ? UInt64.max : sum
+        }
+
+        let otherEnd: UInt64
+        if length == 0 {
+            otherEnd = UInt64.max
+        } else {
+            let (sum, overflow) = offset.addingReportingOverflow(length)
+            otherEnd = overflow ? UInt64.max : sum
+        }
 
         return self.offset < otherEnd && offset < selfEnd
     }
@@ -231,6 +324,9 @@ public final class SMBOpenFile: Sendable {
 
     /// Parent tree ID
     public let treeId: UInt32
+
+    /// Access mask granted when this handle was opened
+    public let desiredAccess: UInt32
 
     /// Creation time
     public let openedAt: Date
@@ -283,51 +379,54 @@ public final class SMBOpenFile: Sendable {
         set { _oplockLevel.value = newValue }
     }
 
-    public init(fileId: SMB2FileId, path: String, streamName: String? = nil, isDirectory: Bool, treeId: UInt32, isPipe: Bool = false) {
+    public init(
+        fileId: SMB2FileId,
+        path: String,
+        streamName: String? = nil,
+        isDirectory: Bool,
+        treeId: UInt32,
+        isPipe: Bool = false,
+        desiredAccess: UInt32 = 0x001F01FF
+    ) {
         self.fileId = fileId
         self.path = path
         self.streamName = streamName
         self.isDirectory = isDirectory
         self.isPipe = isPipe
         self.treeId = treeId
+        self.desiredAccess = desiredAccess
         self.openedAt = Date()
     }
 
-    /// Attempt to acquire a lock. Returns nil on success, or the conflicting lock on failure.
+    /// Attempt to acquire a lock atomically. Returns nil on success, or the conflicting lock on failure.
     public func acquireLock(_ lock: ByteRangeLock) -> ByteRangeLock? {
-        var currentLocks = _locks.value
-
-        // Check for conflicts
-        for existingLock in currentLocks {
-            if existingLock.conflicts(with: lock) {
-                return existingLock
+        return _locks.withLock { currentLocks in
+            for existingLock in currentLocks {
+                if existingLock.conflicts(with: lock) {
+                    return existingLock
+                }
             }
+            currentLocks.append(lock)
+            return nil
         }
-
-        // No conflict - add the lock
-        currentLocks.append(lock)
-        _locks.value = currentLocks
-        return nil
     }
 
-    /// Release a lock. Returns true if a matching lock was found and released.
+    /// Release a lock atomically. Returns true if a matching lock was found and released.
     public func releaseLock(offset: UInt64, length: UInt64, sessionId: UInt64) -> Bool {
-        var currentLocks = _locks.value
-        let originalCount = currentLocks.count
-
-        currentLocks.removeAll { lock in
-            lock.offset == offset && lock.length == length && lock.sessionId == sessionId
+        return _locks.withLock { currentLocks in
+            let originalCount = currentLocks.count
+            currentLocks.removeAll { lock in
+                lock.offset == offset && lock.length == length && lock.sessionId == sessionId
+            }
+            return currentLocks.count < originalCount
         }
-
-        _locks.value = currentLocks
-        return currentLocks.count < originalCount
     }
 
-    /// Release all locks held by a specific session (used when session disconnects)
+    /// Release all locks held by a specific session atomically (used when session disconnects)
     public func releaseAllLocks(forSession sessionId: UInt64) {
-        var currentLocks = _locks.value
-        currentLocks.removeAll { $0.sessionId == sessionId }
-        _locks.value = currentLocks
+        _locks.withLock { currentLocks in
+            currentLocks.removeAll { $0.sessionId == sessionId }
+        }
     }
 
     /// Check if a read operation is allowed for the given range and session
@@ -421,6 +520,14 @@ final class LockedDictionary<Key: Hashable, Value>: @unchecked Sendable {
         return dictionary.removeValue(forKey: key)
     }
 
+    func removeAll() -> [Value] {
+        lock.lock()
+        defer { lock.unlock() }
+        let all = Array(dictionary.values)
+        dictionary.removeAll()
+        return all
+    }
+
     var values: [Value] {
         lock.lock()
         defer { lock.unlock() }
@@ -455,5 +562,11 @@ final class LockedValue<T>: @unchecked Sendable {
             defer { lock.unlock() }
             _value = newValue
         }
+    }
+
+    func withLock<R>(_ body: (inout T) throws -> R) rethrows -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body(&_value)
     }
 }

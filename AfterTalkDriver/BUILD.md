@@ -57,9 +57,11 @@ Do this first - CodeWarrior merges into an existing file.
 5. Project → Add Files:
    - `atlk.c`
    - `atlk.h`
+   - `SharedQueues.h`
    - `driver2.2/driver.c`
    - `driver2.2/driver.h`
    - `InterfaceLib` (needed for Gestalt, Memory Manager, etc.)
+   - Optional: define `DEBUG_VLOG` in prefix header for QEMU virtio console logging
 6. Project → Make
 7. **Verify:** `AfterTalk UDP` now also has `atlk` ID 2
 
@@ -80,6 +82,7 @@ Do this first - CodeWarrior merges into an existing file.
 5. Project → Add Files:
    - `drvr.c`
    - `atlk.h`
+   - `SharedQueues.h`
    - `InterfaceLib` (needed for Gestalt, BlockMoveData, etc.)
 6. Project → Make
 7. **Verify:** `AfterTalk UDP` now has all three:

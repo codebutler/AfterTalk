@@ -46,14 +46,22 @@ public final class AppleTalkDatagram: NSObject, NSSecureCoding, @unchecked Senda
     }
 
     public required convenience init?(coder: NSCoder) {
-        let sourceNet = UInt16(coder.decodeInt32(forKey: "sourceNet"))
-        let sourceNode = UInt8(coder.decodeInt32(forKey: "sourceNode"))
-        let sourceSocket = UInt8(coder.decodeInt32(forKey: "sourceSocket"))
-        let destinationNet = UInt16(coder.decodeInt32(forKey: "destinationNet"))
-        let destinationNode = UInt8(coder.decodeInt32(forKey: "destinationNode"))
-        let destinationSocket = UInt8(coder.decodeInt32(forKey: "destinationSocket"))
-        let protocolType = UInt8(coder.decodeInt32(forKey: "protocolType"))
-        guard let payload = coder.decodeObject(of: NSData.self, forKey: "payload") as Data? else {
+        let keys = [
+            "sourceNet", "sourceNode", "sourceSocket",
+            "destinationNet", "destinationNode", "destinationSocket",
+            "protocolType"
+        ]
+        for key in keys {
+            guard coder.containsValue(forKey: key) else { return nil }
+        }
+        guard let sourceNet = UInt16(exactly: coder.decodeInt32(forKey: "sourceNet")),
+              let sourceNode = UInt8(exactly: coder.decodeInt32(forKey: "sourceNode")),
+              let sourceSocket = UInt8(exactly: coder.decodeInt32(forKey: "sourceSocket")),
+              let destinationNet = UInt16(exactly: coder.decodeInt32(forKey: "destinationNet")),
+              let destinationNode = UInt8(exactly: coder.decodeInt32(forKey: "destinationNode")),
+              let destinationSocket = UInt8(exactly: coder.decodeInt32(forKey: "destinationSocket")),
+              let protocolType = UInt8(exactly: coder.decodeInt32(forKey: "protocolType")),
+              let payload = coder.decodeObject(of: NSData.self, forKey: "payload") as Data? else {
             return nil
         }
         self.init(

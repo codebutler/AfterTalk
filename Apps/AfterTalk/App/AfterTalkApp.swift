@@ -126,99 +126,88 @@ class AppState: ObservableObject {
         refreshMountedVolumes()
     }
 
-    /// Refresh the list of mounted volumes
+    /// Refresh the list of mounted volumes off the main actor (supports aft://, aft+at://, aft+udp://)
     func refreshMountedVolumes() {
+        Task.detached { [weak self] in
+            let volumes = Self.scanMountedVolumes()
+            await MainActor.run {
+                self?.mountedVolumes = volumes
+            }
+        }
+    }
+
+    private nonisolated static func scanMountedVolumes() -> [MountedVolume] {
         var newVolumes: [MountedVolume] = []
 
-        // Use getfsstat to enumerate all mounted filesystems
         var mountCount = getfsstat(nil, 0, MNT_NOWAIT)
-        guard mountCount > 0 else {
-            mountedVolumes = []
-            return
-        }
+        guard mountCount > 0 else { return [] }
 
         var mounts = Array<Darwin.statfs>(repeating: Darwin.statfs(), count: Int(mountCount))
         mountCount = getfsstat(&mounts, Int32(MemoryLayout<Darwin.statfs>.stride * Int(mountCount)), MNT_NOWAIT)
+        guard mountCount > 0 else { return [] }
 
         for var mount in mounts.prefix(Int(mountCount)) {
-            // Get mount source (e.g., "aft://host/volume")
             let mntFromName = withUnsafePointer(to: &mount.f_mntfromname) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
                     String(cString: $0)
                 }
             }
 
-            // Get mount point
             let mountPath = withUnsafePointer(to: &mount.f_mntonname) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) {
                     String(cString: $0)
                 }
             }
 
-            // Only include aft:// mounts (our FSKit extension)
-            guard mntFromName.hasPrefix("aft://") else {
+            guard mntFromName.hasPrefix("aft://") ||
+                  mntFromName.hasPrefix("aft+at://") ||
+                  mntFromName.hasPrefix("aft+udp://") else {
                 continue
             }
 
             let volumeURL = URL(filePath: mountPath)
-
-            // Try to get volume name from URL resource values, fall back to mount path
             let resourceKeys: Set<URLResourceKey> = [
                 .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsReadOnlyKey
             ]
             let resourceValues = try? volumeURL.resourceValues(forKeys: resourceKeys)
             let volumeName = resourceValues?.volumeName ?? volumeURL.lastPathComponent
 
-            // Parse host from aft:// URL
             let serverHost: String
-            if let url = URL(string: mntFromName), let host = url.host {
-                serverHost = host
+            let serverPort: UInt16
+            if let url = URL(string: mntFromName) {
+                if url.scheme == "aft+at" || url.scheme == "aft+udp" {
+                    let pathParts = url.pathComponents.filter { $0 != "/" }
+                    serverHost = pathParts.first ?? (url.host ?? mntFromName)
+                    serverPort = 0
+                } else {
+                    serverHost = url.host ?? mntFromName
+                    serverPort = UInt16(url.port ?? 548)
+                }
             } else {
                 serverHost = mntFromName
+                serverPort = 548
             }
 
             let volume = MountedVolume(
                 name: volumeName,
                 serverHost: serverHost,
-                serverPort: 548,
+                serverPort: serverPort,
                 mountPoint: volumeURL,
                 isReadOnly: resourceValues?.volumeIsReadOnly ?? false,
                 hasPassword: false,
-                totalBytes: UInt64(resourceValues?.volumeTotalCapacity ?? 0),
-                freeBytes: UInt64(resourceValues?.volumeAvailableCapacity ?? 0),
+                totalBytes: UInt64(max(0, resourceValues?.volumeTotalCapacity ?? 0)),
+                freeBytes: UInt64(max(0, resourceValues?.volumeAvailableCapacity ?? 0)),
                 mountedAt: Date()
             )
             newVolumes.append(volume)
         }
 
-        mountedVolumes = newVolumes
-    }
-
-    // MARK: - Mount URL Generation
-
-    /// Get mount URL with credentials for FSKit (uses XPC transport)
-    /// - Parameters:
-    ///   - server: The server to connect to
-    ///   - username: Username for authentication
-    ///   - password: Password for authentication
-    /// - Returns: A aft:// URL that FSKit will use with XPC transport
-    func getMountURL(for server: SavedServer, username: String, password: String) -> URL {
-        // Build aft:// URL with credentials
-        // FSKit extension will connect via XPC to the main app
-        var components = URLComponents()
-        components.scheme = "aft"
-        components.host = server.host
-        components.port = Int(server.port)
-        components.user = username
-        components.password = password
-
-        return components.url!
+        return newVolumes
     }
 
     // MARK: - Server Management
 
     func loadSavedServers() {
-        // Load from UserDefaults
         if let data = UserDefaults.standard.data(forKey: "savedServers"),
            let servers = try? JSONDecoder().decode([SavedServer].self, from: data) {
             savedServers = servers

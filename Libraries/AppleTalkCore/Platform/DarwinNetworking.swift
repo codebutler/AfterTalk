@@ -49,19 +49,24 @@ public enum DarwinPlatformServices: PlatformServices {
             if name == interface,
                let addr = current.pointee.ifa_addr,
                addr.pointee.sa_family == UInt8(AF_LINK) {
-                let sdl = addr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee }
+                let rawAddr = UnsafeRawPointer(addr)
+                let sdl = rawAddr.load(as: sockaddr_dl.self)
                 let length = Int(sdl.sdl_alen)
                 guard length == 6 else {
                     throw PlatformNetworkingError.invalidMACLength(length)
                 }
-                let addressStart = Int(sdl.sdl_nlen)
-                let bytes = withUnsafePointer(to: sdl.sdl_data) { dataPtr -> [UInt8] in
-                    let base = UnsafeRawPointer(dataPtr).assumingMemoryBound(to: UInt8.self)
-                    return (0..<length).map { index in
-                        base[addressStart + index]
-                    }
+                guard let dataOffset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) else {
+                    throw PlatformNetworkingError.failedToQueryInterfaces
                 }
-                return bytes
+                let addressStart = dataOffset + Int(sdl.sdl_nlen)
+                let totalLen = Int(sdl.sdl_len)
+                guard addressStart >= dataOffset, addressStart + length <= totalLen else {
+                    throw PlatformNetworkingError.invalidMACLength(length)
+                }
+                let base = rawAddr.assumingMemoryBound(to: UInt8.self)
+                return (0..<length).map { index in
+                    base[addressStart + index]
+                }
             }
             guard let next = current.pointee.ifa_next else { break }
             current = next

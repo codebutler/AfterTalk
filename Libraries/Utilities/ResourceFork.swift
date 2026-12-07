@@ -35,108 +35,124 @@ import Foundation
 ///   - Name list entries...
 public enum ResourceFork {
 
+    /// Maximum total resource entries parsed from a single resource fork (Classic Mac Resource Manager cap)
+    public static let maxTotalResources: Int = 65_535
+
+    /// Maximum resource map or individual resource size for streaming reads (16 MiB)
+    public static let maxStreamingSize: Int = 16 * 1024 * 1024
+
     /// A parsed resource entry
-    public struct Resource {
+    public struct Resource: Sendable {
         public let type: FourCharCode
         public let id: Int16
         public let name: String?
         public let data: Data
+
+        public init(type: FourCharCode, id: Int16, name: String?, data: Data) {
+            self.type = type
+            self.id = id
+            self.name = name
+            self.data = data
+        }
     }
 
-    /// Parse a resource fork and return all resources
+    /// Parse a resource fork and return all resources (slice-safe, bounded)
     public static func parse(_ data: Data) -> [Resource]? {
         guard data.count >= 16 else { return nil }
 
         // Read header
-        let dataOffset = Int(data.readBigEndianUInt32(at: 0))
-        let mapOffset = Int(data.readBigEndianUInt32(at: 4))
-        let dataLength = Int(data.readBigEndianUInt32(at: 8))
-        let mapLength = Int(data.readBigEndianUInt32(at: 12))
+        let dataOffset = Int(data.readUInt32(at: 0))
+        let mapOffset = Int(data.readUInt32(at: 4))
+        let dataLength = Int(data.readUInt32(at: 8))
+        let mapLength = Int(data.readUInt32(at: 12))
 
-        // Validate offsets
-        guard dataOffset + dataLength <= data.count,
-              mapOffset + mapLength <= data.count,
-              mapLength >= 30 else {
+        // Validate offsets (overflow-safe)
+        guard dataOffset >= 0, dataLength >= 0,
+              mapOffset >= 0, mapLength >= 30,
+              dataOffset <= data.count, dataLength <= data.count - dataOffset,
+              mapOffset <= data.count, mapLength <= data.count - mapOffset else {
             return nil
         }
 
-        // Parse resource map
-        // Skip header copy (16 bytes), next map handle (4), file ref (2), attributes (2)
-        // Total: 24 bytes before type list offset
-        let typeListOffset = Int(data.readBigEndianUInt16(at: mapOffset + 24))
-        let nameListOffset = Int(data.readBigEndianUInt16(at: mapOffset + 26))
-        // Type count is the first 2 bytes of the type list (count-1 format)
-        let typeCount = Int(data.readBigEndianUInt16(at: mapOffset + typeListOffset)) + 1
+        let mapEnd = mapOffset + mapLength
+        let dataEnd = dataOffset + dataLength
 
-        guard typeCount > 0 && typeCount < 10000 else { return nil }
+        // Parse resource map
+        let typeListOffset = Int(data.readUInt16(at: mapOffset + 24))
+        let nameListOffset = Int(data.readUInt16(at: mapOffset + 26))
+
+        // Validate type list offset lies within the map
+        guard typeListOffset <= mapLength - 2 else { return nil }
+
+        // Type count is stored as count - 1; 0xFFFF (-1) represents a valid empty resource fork (0 types)
+        let rawTypeCount = data.readUInt16(at: mapOffset + typeListOffset)
+        if rawTypeCount == 0xFFFF {
+            return []
+        }
+        let typeCount = Int(rawTypeCount) + 1
+        guard typeCount > 0 && typeCount < 10_000 else { return nil }
 
         var resources: [Resource] = []
-
-        // Type list starts at mapOffset + typeListOffset + 2 (skip the count we already read)
         let typeListStart = mapOffset + typeListOffset + 2
 
         for typeIndex in 0..<typeCount {
             let typeEntryOffset = typeListStart + (typeIndex * 8)
-            guard typeEntryOffset + 8 <= data.count else { break }
+            guard typeEntryOffset <= mapEnd - 8 else { break }
 
             // Type entry: type (4) + count-1 (2) + refListOffset (2)
-            let typeCode = FourCharCode(data: data.subdata(in: typeEntryOffset..<(typeEntryOffset + 4)))
-            let resourceCount = Int(data.readBigEndianUInt16(at: typeEntryOffset + 4)) + 1
-            let refListOffset = Int(data.readBigEndianUInt16(at: typeEntryOffset + 6))
+            guard let typeData = data.safeSubdata(offset: typeEntryOffset, length: 4),
+                  let typeCode = FourCharCode(parsing: typeData) else { break }
+            let resourceCount = Int(data.readUInt16(at: typeEntryOffset + 4)) + 1
+            let refListOffset = Int(data.readUInt16(at: typeEntryOffset + 6))
 
             // Reference list for this type starts at mapOffset + typeListOffset + refListOffset
             let refListStart = mapOffset + typeListOffset + refListOffset
+            guard refListStart >= mapOffset && refListStart <= mapEnd else { continue }
 
             for refIndex in 0..<resourceCount {
+                guard resources.count < maxTotalResources else { return resources }
+
                 let refEntryOffset = refListStart + (refIndex * 12)
-                guard refEntryOffset + 12 <= data.count else { break }
+                guard refEntryOffset <= mapEnd - 12 else { break }
 
                 // Reference entry: id (2) + nameOffset (2) + attributes+dataOffset (4) + handle (4)
-                let resourceID = Int16(bitPattern: data.readBigEndianUInt16(at: refEntryOffset))
-                let nameOffset = Int(data.readBigEndianUInt16(at: refEntryOffset + 2))
+                let resourceID = Int16(bitPattern: data.readUInt16(at: refEntryOffset))
+                let nameOffset = Int(data.readUInt16(at: refEntryOffset + 2))
 
-                // Data offset is in bytes 4-7, but high byte is attributes
                 // Extract 24-bit data offset (relative to resource data area)
-                let attrAndOffset = data.readBigEndianUInt32(at: refEntryOffset + 4)
+                let attrAndOffset = data.readUInt32(at: refEntryOffset + 4)
                 let resourceDataOffset = Int(attrAndOffset & 0x00FFFFFF)
 
-                // Get resource name if present
+                // Get resource name if present (MacRoman cross-platform)
                 var resourceName: String? = nil
                 if nameOffset != 0xFFFF {
                     let nameStart = mapOffset + nameListOffset + nameOffset
-                    if nameStart < data.count {
-                        let nameLength = Int(data[nameStart])
-                        if nameStart + 1 + nameLength <= data.count {
-                            let nameData = data.subdata(in: (nameStart + 1)..<(nameStart + 1 + nameLength))
+                    if nameStart >= mapOffset && nameStart < mapEnd,
+                       let nameLengthByte = data.byte(at: nameStart) {
+                        let nameLength = Int(nameLengthByte)
+                        if nameStart + 1 + nameLength <= mapEnd,
+                           let nameData = data.safeSubdata(offset: nameStart + 1, length: nameLength) {
                             resourceName = MacRomanCodec.decode(nameData)
                         }
                     }
                 }
 
-                // Get resource data
+                // Get resource data within data area bounds
                 let absoluteDataOffset = dataOffset + resourceDataOffset
-                guard absoluteDataOffset + 4 <= data.count else { continue }
+                guard absoluteDataOffset >= dataOffset, absoluteDataOffset <= dataEnd - 4 else { continue }
 
-                let resourceLength = Int(data.readBigEndianUInt32(at: absoluteDataOffset))
+                let resourceLength = Int(data.readUInt32(at: absoluteDataOffset))
                 let resourceDataStart = absoluteDataOffset + 4
-                guard resourceDataStart + resourceLength <= data.count else { continue }
+                guard resourceLength >= 0,
+                      resourceLength <= dataEnd - resourceDataStart,
+                      var resourceData = data.safeSubdata(offset: resourceDataStart, length: resourceLength) else {
+                    continue
+                }
 
-                var resourceData = data.subdata(in: resourceDataStart..<(resourceDataStart + resourceLength))
-
-                // Automatically decompress compressed resources
+                // Automatically decompress compressed resources (without stdout print spam)
                 if ResourceDecompression.isCompressed(resourceData) {
-                    print("[ResourceFork] Found compressed \(typeCode.stringValue) ID \(resourceID), \(resourceData.count) bytes")
                     if let decompressed = ResourceDecompression.decompress(resourceData) {
-                        print("[ResourceFork] Decompressed to \(decompressed.count) bytes")
                         resourceData = decompressed
-                    } else {
-                        // Decompression failed - log for debugging
-                        // Parse header to see what decompressor was requested
-                        if let header = ResourceDecompression.parseHeader(resourceData) {
-                            print("[ResourceFork] Decompression FAILED for \(typeCode.stringValue) ID \(resourceID): dcmp \(header.decompressorID), expected \(header.decompressedSize) bytes")
-                        } else {
-                            print("[ResourceFork] Decompression FAILED for \(typeCode.stringValue) ID \(resourceID): invalid header")
-                        }
                     }
                 }
 
@@ -177,11 +193,18 @@ public enum ResourceFork {
     // MARK: - Partial Reading Support
 
     /// Information about where a resource is located (for partial reading)
-    public struct ResourceLocation {
+    public struct ResourceLocation: Sendable {
         public let type: FourCharCode
         public let id: Int16
         public let dataOffset: Int      // Absolute offset in resource fork
         public let dataLength: Int      // Length of the resource data
+
+        public init(type: FourCharCode, id: Int16, dataOffset: Int, dataLength: Int) {
+            self.type = type
+            self.id = id
+            self.dataOffset = dataOffset
+            self.dataLength = dataLength
+        }
     }
 
     /// Header information from a resource fork
@@ -195,21 +218,15 @@ public enum ResourceFork {
         public static func parse(_ data: Data) -> Header? {
             guard data.count >= 16 else { return nil }
             return Header(
-                dataOffset: Int(data.readBigEndianUInt32(at: 0)),
-                mapOffset: Int(data.readBigEndianUInt32(at: 4)),
-                dataLength: Int(data.readBigEndianUInt32(at: 8)),
-                mapLength: Int(data.readBigEndianUInt32(at: 12))
+                dataOffset: Int(data.readUInt32(at: 0)),
+                mapOffset: Int(data.readUInt32(at: 4)),
+                dataLength: Int(data.readUInt32(at: 8)),
+                mapLength: Int(data.readUInt32(at: 12))
             )
         }
     }
 
     /// Find resource locations from header + map data (for targeted reading)
-    /// - Parameters:
-    ///   - header: The parsed header
-    ///   - mapData: The resource map data (read from mapOffset, length mapLength)
-    ///   - types: Optional filter for specific resource types (nil = all types)
-    ///   - ids: Optional filter for specific resource IDs (nil = all IDs)
-    /// - Returns: Array of resource locations
     public static func findResourceLocations(
         header: Header,
         mapData: Data,
@@ -218,72 +235,52 @@ public enum ResourceFork {
     ) -> [ResourceLocation] {
         guard mapData.count >= 30 else { return [] }
 
-        // Map structure (relative to start of map):
-        // 0-15: Header copy (reserved)
-        // 16-19: Next map handle (reserved)
-        // 20-21: File ref (reserved)
-        // 22-23: Attributes
-        // 24-25: Type list offset (relative to map start)
-        // 26-27: Name list offset (relative to map start)
-        //
-        // Type list structure (at typeListOffset):
-        // 0-1: Type count - 1
-        // 2+: Type entries (8 bytes each)
+        let typeListOffset = Int(mapData.readUInt16(at: 24))
+        guard typeListOffset <= mapData.count - 2 else { return [] }
 
-        let typeListOffset = Int(mapData.readBigEndianUInt16(at: 24))
-
-        // Type count is the first 2 bytes of the type list, not at a fixed offset
-        guard typeListOffset + 2 <= mapData.count else { return [] }
-        let typeCount = Int(mapData.readBigEndianUInt16(at: typeListOffset)) + 1
-
-        guard typeCount > 0 && typeCount < 10000 else { return [] }
+        let rawTypeCount = mapData.readUInt16(at: typeListOffset)
+        if rawTypeCount == 0xFFFF { return [] }
+        let typeCount = Int(rawTypeCount) + 1
+        guard typeCount > 0 && typeCount < 10_000 else { return [] }
 
         var locations: [ResourceLocation] = []
-
-        // Type list starts at typeListOffset + 2 (skip the count we already read)
         let typeListStart = typeListOffset + 2
 
         for typeIndex in 0..<typeCount {
             let typeEntryOffset = typeListStart + (typeIndex * 8)
-            guard typeEntryOffset + 8 <= mapData.count else { break }
+            guard typeEntryOffset <= mapData.count - 8 else { break }
 
-            let typeCode = FourCharCode(data: mapData.subdata(in: typeEntryOffset..<(typeEntryOffset + 4)))
+            guard let typeData = mapData.safeSubdata(offset: typeEntryOffset, length: 4),
+                  let typeCode = FourCharCode(parsing: typeData) else { break }
 
-            // Filter by type if specified
             if let types = types, !types.contains(typeCode) {
                 continue
             }
 
-            let resourceCount = Int(mapData.readBigEndianUInt16(at: typeEntryOffset + 4)) + 1
-            let refListOffset = Int(mapData.readBigEndianUInt16(at: typeEntryOffset + 6))
-
-            // Reference list starts at typeListOffset + refListOffset
+            let resourceCount = Int(mapData.readUInt16(at: typeEntryOffset + 4)) + 1
+            let refListOffset = Int(mapData.readUInt16(at: typeEntryOffset + 6))
             let refListStart = typeListOffset + refListOffset
 
             for refIndex in 0..<resourceCount {
+                guard locations.count < maxTotalResources else { return locations }
+
                 let refEntryOffset = refListStart + (refIndex * 12)
-                guard refEntryOffset + 12 <= mapData.count else { break }
+                guard refEntryOffset >= 0, refEntryOffset <= mapData.count - 12 else { break }
 
-                let resourceID = Int16(bitPattern: mapData.readBigEndianUInt16(at: refEntryOffset))
-
-                // Filter by ID if specified
+                let resourceID = Int16(bitPattern: mapData.readUInt16(at: refEntryOffset))
                 if let ids = ids, !ids.contains(resourceID) {
                     continue
                 }
 
-                // Data offset is in bytes 4-7, high byte is attributes
-                let attrAndOffset = mapData.readBigEndianUInt32(at: refEntryOffset + 4)
+                let attrAndOffset = mapData.readUInt32(at: refEntryOffset + 4)
                 let relativeDataOffset = Int(attrAndOffset & 0x00FFFFFF)
-
-                // Get resource length from the data area
-                // Each resource entry in data area: 4-byte length + data
                 let absoluteDataOffset = header.dataOffset + relativeDataOffset
 
                 locations.append(ResourceLocation(
                     type: typeCode,
                     id: resourceID,
                     dataOffset: absoluteDataOffset,
-                    dataLength: 0  // Will be filled in when reading
+                    dataLength: 0
                 ))
             }
         }
@@ -291,16 +288,11 @@ public enum ResourceFork {
         return locations
     }
 
-    /// Parse a single resource's data (reads length prefix + data)
-    /// - Parameters:
-    ///   - data: Data read from the resource's dataOffset (should include 4-byte length prefix)
-    ///   - location: The resource location info
-    /// - Returns: The resource data (without length prefix), or nil if invalid
+    /// Parse a single resource's data (reads length prefix + data, slice-safe)
     public static func parseResourceData(_ data: Data, location: ResourceLocation) -> Data? {
         guard data.count >= 4 else { return nil }
-        let length = Int(data.readBigEndianUInt32(at: 0))
-        guard data.count >= 4 + length else { return nil }
-        return data.subdata(in: 4..<(4 + length))
+        let length = Int(data.readUInt32(at: 0))
+        return data.safeSubdata(offset: 4, length: length)
     }
 }
 
@@ -310,10 +302,10 @@ public enum ResourceFork {
 
 /// Closure type for reading data from a resource fork at a specific offset
 /// Uses Int32 for offset to match AFP protocol limits (resource forks are always < 2GB)
-public typealias ForkReader = (_ offset: Int32, _ length: Int32) async throws -> Data
+public typealias ForkReader = @Sendable (_ offset: Int32, _ length: Int32) async throws -> Data
 
 /// Errors that can occur during streaming resource fork parsing
-public enum StreamingResourceForkError: Error {
+public enum StreamingResourceForkError: Error, Sendable {
     case insufficientData(expected: Int, got: Int)
     case invalidHeader
     case invalidMap(reason: String)
@@ -425,84 +417,81 @@ public actor StreamingResourceFork {
 
         let header = try await readHeader()
 
-        // Validate map length
+        // Validate map offset and length safely before Int32 conversion
         guard header.mapLength >= 30 else {
             throw StreamingResourceForkError.invalidMap(reason: "Map too short: \(header.mapLength) bytes")
         }
+        guard header.mapLength <= ResourceFork.maxStreamingSize,
+              let mapOffset32 = Int32(exactly: header.mapOffset), mapOffset32 >= 0,
+              let mapLength32 = Int32(exactly: header.mapLength) else {
+            throw StreamingResourceForkError.invalidMap(reason: "Invalid map offset/length: offset=\(header.mapOffset), length=\(header.mapLength)")
+        }
 
         // Read the entire resource map
-        let mapData = try await reader(Int32(header.mapOffset), Int32(header.mapLength))
+        let mapData = try await reader(mapOffset32, mapLength32)
         guard mapData.count >= 30 else {
             throw StreamingResourceForkError.insufficientData(expected: 30, got: mapData.count)
         }
 
-        // Parse map structure
-        // Map layout (relative to start of map):
-        // 0-15: Header copy (reserved)
-        // 16-19: Next map handle (reserved)
-        // 20-21: File ref (reserved)
-        // 22-23: Attributes
-        // 24-25: Type list offset (relative to map start)
-        // 26-27: Name list offset (relative to map start)
+        let mapAttributes = mapData.readUInt16(at: 22)
+        let typeListOffset = Int(mapData.readUInt16(at: 24))
+        let nameListOffset = Int(mapData.readUInt16(at: 26))
 
-        let mapAttributes = mapData.readBigEndianUInt16(at: 22)
-        let typeListOffset = Int(mapData.readBigEndianUInt16(at: 24))
-        let nameListOffset = Int(mapData.readBigEndianUInt16(at: 26))
-
-        // Type count is the first 2 bytes of the type list (count-1 format)
-        guard typeListOffset + 2 <= mapData.count else {
+        // Type count is the first 2 bytes of the type list (count-1 format; 0xFFFF = 0 types)
+        guard typeListOffset <= mapData.count - 2 else {
             throw StreamingResourceForkError.invalidMap(reason: "Type list offset out of bounds")
         }
-        let typeCount = Int(mapData.readBigEndianUInt16(at: typeListOffset)) + 1
+        let rawTypeCount = mapData.readUInt16(at: typeListOffset)
+        if rawTypeCount == 0xFFFF {
+            let emptyMap = ResourceMap(attributes: mapAttributes, entries: [])
+            cachedMap = emptyMap
+            return emptyMap
+        }
+        let typeCount = Int(rawTypeCount) + 1
 
-        guard typeCount > 0 && typeCount < 10000 else {
+        guard typeCount > 0 && typeCount < 10_000 else {
             throw StreamingResourceForkError.invalidMap(reason: "Invalid type count: \(typeCount)")
         }
 
         var entries: [ResourceEntry] = []
-
-        // Type list starts at typeListOffset + 2 (skip the count)
         let typeListStart = typeListOffset + 2
 
         for typeIndex in 0..<typeCount {
             let typeEntryOffset = typeListStart + (typeIndex * 8)
-            guard typeEntryOffset + 8 <= mapData.count else { break }
+            guard typeEntryOffset <= mapData.count - 8 else { break }
 
-            // Type entry: type (4) + count-1 (2) + refListOffset (2)
-            let typeCode = FourCharCode(data: mapData.subdata(in: typeEntryOffset..<(typeEntryOffset + 4)))
-            let resourceCount = Int(mapData.readBigEndianUInt16(at: typeEntryOffset + 4)) + 1
-            let refListOffset = Int(mapData.readBigEndianUInt16(at: typeEntryOffset + 6))
-
-            // Reference list starts at typeListOffset + refListOffset
+            guard let typeData = mapData.safeSubdata(offset: typeEntryOffset, length: 4),
+                  let typeCode = FourCharCode(parsing: typeData) else { break }
+            let resourceCount = Int(mapData.readUInt16(at: typeEntryOffset + 4)) + 1
+            let refListOffset = Int(mapData.readUInt16(at: typeEntryOffset + 6))
             let refListStart = typeListOffset + refListOffset
 
             for refIndex in 0..<resourceCount {
+                guard entries.count < ResourceFork.maxTotalResources else { break }
+
                 let refEntryOffset = refListStart + (refIndex * 12)
-                guard refEntryOffset + 12 <= mapData.count else { break }
+                guard refEntryOffset >= 0, refEntryOffset <= mapData.count - 12 else { break }
 
-                // Reference entry: id (2) + nameOffset (2) + attributes+dataOffset (4) + handle (4)
-                let resourceID = Int16(bitPattern: mapData.readBigEndianUInt16(at: refEntryOffset))
-                let nameOffset = Int(mapData.readBigEndianUInt16(at: refEntryOffset + 2))
+                let resourceID = Int16(bitPattern: mapData.readUInt16(at: refEntryOffset))
+                let nameOffset = Int(mapData.readUInt16(at: refEntryOffset + 2))
 
-                // Data offset is in bytes 4-7, but high byte is attributes
-                let attrAndOffset = mapData.readBigEndianUInt32(at: refEntryOffset + 4)
+                let attrAndOffset = mapData.readUInt32(at: refEntryOffset + 4)
                 let attributes = UInt8(attrAndOffset >> 24)
                 let relativeDataOffset = Int(attrAndOffset & 0x00FFFFFF)
 
-                // Get resource name if present
+                // Get resource name if present (MacRoman cross-platform)
                 var resourceName: String? = nil
                 if nameOffset != 0xFFFF {
                     let nameStart = nameListOffset + nameOffset
-                    if nameStart < mapData.count {
-                        let nameLength = Int(mapData[nameStart])
-                        if nameStart + 1 + nameLength <= mapData.count {
-                            let nameData = mapData.subdata(in: (nameStart + 1)..<(nameStart + 1 + nameLength))
+                    if nameStart >= 0 && nameStart < mapData.count,
+                       let nameLengthByte = mapData.byte(at: nameStart) {
+                        let nameLength = Int(nameLengthByte)
+                        if let nameData = mapData.safeSubdata(offset: nameStart + 1, length: nameLength) {
                             resourceName = MacRomanCodec.decode(nameData)
                         }
                     }
                 }
 
-                // Calculate absolute data offset
                 let absoluteDataOffset = header.dataOffset + relativeDataOffset
 
                 entries.append(ResourceEntry(
@@ -521,27 +510,32 @@ public actor StreamingResourceFork {
     }
 
     /// Read a specific resource's data
-    ///
-    /// - Parameters:
-    ///   - entry: The resource entry from the resource map
-    ///   - decompress: Whether to automatically decompress compressed resources (default: true)
-    /// - Returns: The resource data
     public func readResource(_ entry: ResourceEntry, decompress: Bool = true) async throws -> Data {
+        guard let lengthOffset32 = Int32(exactly: entry.dataOffset), lengthOffset32 >= 0 else {
+            throw StreamingResourceForkError.invalidMap(reason: "Resource offset out of range: \(entry.dataOffset)")
+        }
+
         // First read the 4-byte length prefix
-        let lengthData = try await reader(Int32(entry.dataOffset), 4)
+        let lengthData = try await reader(lengthOffset32, 4)
         guard lengthData.count >= 4 else {
             throw StreamingResourceForkError.insufficientData(expected: 4, got: lengthData.count)
         }
 
-        let resourceLength = Int(lengthData.readBigEndianUInt32(at: 0))
+        let resourceLength = Int(lengthData.readUInt32(at: 0))
 
         // Handle zero-length resources
         if resourceLength == 0 {
             return Data()
         }
 
+        guard resourceLength <= ResourceFork.maxStreamingSize,
+              let payloadOffset32 = Int32(exactly: entry.dataOffset + 4), payloadOffset32 >= 0,
+              let payloadLength32 = Int32(exactly: resourceLength) else {
+            throw StreamingResourceForkError.invalidMap(reason: "Resource length/offset out of range: \(resourceLength)")
+        }
+
         // Read the actual resource data
-        var resourceData = try await reader(Int32(entry.dataOffset + 4), Int32(resourceLength))
+        var resourceData = try await reader(payloadOffset32, payloadLength32)
         guard resourceData.count >= resourceLength else {
             throw StreamingResourceForkError.insufficientData(expected: resourceLength, got: resourceData.count)
         }

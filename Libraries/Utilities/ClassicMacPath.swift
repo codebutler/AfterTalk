@@ -12,11 +12,14 @@ import Foundation
 /// Utilities for handling Classic Mac file paths and AppleDouble sidecar files
 public enum ClassicMacPath {
     /// Check if a filename represents an AppleDouble sidecar file (._*)
-    /// - Parameter filename: The filename to check (can include path separators)
-    /// - Returns: true if the filename starts with "._"
+    /// Rejects bare "._", "._.", and "._.."
+    /// - Parameter path: The filename to check (can include path separators)
+    /// - Returns: true if the filename is a valid AppleDouble sidecar name
     public static func isAppleDouble(_ path: String) -> Bool {
         let filename = extractFilename(from: path)
-        return filename.hasPrefix("._") && filename.count > 2
+        guard filename.hasPrefix("._") && filename.count > 2 else { return false }
+        let target = filename.dropFirst(2)
+        return target != "." && target != ".."
     }
 
     /// Extract the base filename from an AppleDouble path
@@ -24,15 +27,21 @@ public enum ClassicMacPath {
     /// - Parameter path: The AppleDouble path
     /// - Returns: The corresponding base file path
     public static func basePathFromAppleDouble(_ path: String) -> String {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard let lastComponent = components.last, lastComponent.hasPrefix("._") else {
+        let hasLeadingSlash = path.hasPrefix("/")
+        let trimmedTrailing = String(path.drop(while: { $0 == "/" }).reversed().drop(while: { $0 == "/" }).reversed())
+        guard !trimmedTrailing.isEmpty else { return path }
+
+        let components = trimmedTrailing.split(separator: "/").map(String.init)
+        guard let lastComponent = components.last,
+              isAppleDouble(lastComponent) else {
             return path
         }
         let baseName = String(lastComponent.dropFirst(2))  // Remove "._" prefix
+        let prefix = hasLeadingSlash ? "/" : ""
         if components.count == 1 {
-            return baseName
+            return prefix + baseName
         }
-        return components.dropLast().joined(separator: "/") + "/" + baseName
+        return prefix + components.dropLast().joined(separator: "/") + "/" + baseName
     }
 
     /// Get the AppleDouble filename for a base filename
@@ -94,12 +103,13 @@ public struct ParsedClassicPath: Sendable {
     public init(_ path: String) {
         self.rawPath = path
 
-        // Normalize path - strip leading/trailing slashes
-        let normalized = String(path.drop(while: { $0 == "/" }).reversed().drop(while: { $0 == "/" }).reversed())
+        // Normalize path - strip NULs and leading/trailing slashes
+        let cleaned = String(path.filter { $0 != "\0" })
+        let normalized = String(cleaned.drop(while: { $0 == "/" }).reversed().drop(while: { $0 == "/" }).reversed())
         self.components = normalized.isEmpty ? [] : normalized.split(separator: "/").map(String.init)
 
         let lastComponent = components.last ?? ""
-        if lastComponent.hasPrefix("._") && lastComponent.count > 2 {
+        if ClassicMacPath.isAppleDouble(lastComponent) {
             self.isAppleDouble = true
             let target = String(lastComponent.dropFirst(2))
             self.appleDoubleTarget = target
@@ -109,6 +119,18 @@ public struct ParsedClassicPath: Sendable {
             self.appleDoubleTarget = nil
             self.fileName = lastComponent
         }
+    }
+
+    /// Failable initializer that rejects path traversal (".", ".."), NUL bytes, and Classic Mac "::" traversal
+    public init?(validating path: String) {
+        guard !path.contains("\0") else { return nil }
+        let parsed = ParsedClassicPath(path)
+        for comp in parsed.components {
+            if comp == "." || comp == ".." || comp.contains(":") {
+                return nil
+            }
+        }
+        self = parsed
     }
 
     /// Parent directory components (everything except the last component)

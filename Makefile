@@ -12,11 +12,25 @@ test:
 coverage:
 	swift test --enable-code-coverage
 	@BUILD_DIR=$$(swift build --show-bin-path) && \
-	TEST_BINARY=$$(find $$BUILD_DIR -name '*.xctest' -type d | head -1) && \
 	CODECOV_DIR="$$BUILD_DIR/codecov" && \
-	xcrun llvm-cov report \
-		"$$TEST_BINARY/Contents/MacOS/$$(basename "$$TEST_BINARY" .xctest)" \
-		--instr-profile "$$CODECOV_DIR/default.profdata" \
+	PROFDATA="$$CODECOV_DIR/default.profdata" && \
+	if [ "$$(uname -s)" = "Darwin" ]; then \
+		LLVM_COV="xcrun llvm-cov"; \
+		OBJECTS=$$(find "$$BUILD_DIR" -maxdepth 2 -name '*.xctest' -type d | while read -r bundle; do \
+			name=$$(basename "$$bundle" .xctest); \
+			bin="$$bundle/Contents/MacOS/$$name"; \
+			if [ -x "$$bin" ]; then printf ' -object %s' "$$bin"; fi; \
+		done); \
+	else \
+		LLVM_COV="llvm-cov"; \
+		OBJECTS=$$(find "$$BUILD_DIR" -maxdepth 2 -name '*.xctest' -type f -perm /111 | while read -r bin; do \
+			printf ' -object %s' "$$bin"; \
+		done); \
+	fi && \
+	FIRST_BIN=$$(printf '%s' "$$OBJECTS" | awk '{print $$2}') && \
+	REST_OBJECTS=$$(printf '%s' "$$OBJECTS" | sed 's/^ -object [^ ]*//') && \
+	$$LLVM_COV report "$$FIRST_BIN" $$REST_OBJECTS \
+		--instr-profile "$$PROFDATA" \
 		--ignore-filename-regex='.build/checkouts|Tests/'
 
 clean:

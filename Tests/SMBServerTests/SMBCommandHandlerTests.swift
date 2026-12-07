@@ -254,15 +254,16 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         let sessionId = await session.sessionId
         let tree = await session.addTreeConnection(shareName: "test")
         let treeId = tree.treeId
+        let openFile = tree.addOpenFile(path: "test.txt", isDirectory: false)
 
-        // Build FLUSH request
+        // Build FLUSH request for an open file handle
         let header = buildTestHeader(command: .flush, sessionId: sessionId, treeId: treeId)
         let data = encodeMessage(header: header) { encoder in
             encoder.writeUInt16(24) // Structure size
             encoder.writeUInt16(0)  // Reserved1
             encoder.writeUInt32(0)  // Reserved2
-            encoder.writeUInt64(1)  // FileId persistent
-            encoder.writeUInt64(1)  // FileId volatile
+            encoder.writeUInt64(openFile.fileId.persistent)
+            encoder.writeUInt64(openFile.fileId.volatile)
         }
 
         let response = try await handler.handleMessage(data: data, connection: connection)
@@ -491,14 +492,13 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         let openFile = tree.addOpenFile(path: "test.txt", isDirectory: false)
         openFile.oplockLevel = SMB2OplockLevel.levelII.rawValue
 
-        // Build OPLOCK_BREAK acknowledgment (downgrade to None)
+        // Build OPLOCK_BREAK acknowledgment (24 bytes per MS-SMB2 2.2.24.1)
         let header = buildTestHeader(command: .oplockBreak, sessionId: sessionId, treeId: treeId)
         let data = encodeMessage(header: header) { encoder in
             encoder.writeUInt16(24)  // Structure size
             encoder.writeUInt8(SMB2OplockLevel.none.rawValue)  // Requested oplock level
-            encoder.writeUInt8(0)    // Reserved
+            encoder.writeUInt8(0)    // Reserved (1 byte)
             encoder.writeUInt32(0)   // Reserved2 (4 bytes)
-            encoder.writeUInt16(0)   // Reserved2 (2 extra bytes - decoder quirk)
             encoder.writeUInt64(openFile.fileId.persistent)
             encoder.writeUInt64(openFile.fileId.volatile)
         }
@@ -535,14 +535,13 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         let openFile = tree.addOpenFile(path: "test.txt", isDirectory: false)
         openFile.oplockLevel = SMB2OplockLevel.levelII.rawValue
 
-        // Try to upgrade oplock (invalid - can only downgrade)
+        // Try to upgrade oplock (invalid - can only downgrade; 24 bytes per MS-SMB2 2.2.24.1)
         let header = buildTestHeader(command: .oplockBreak, sessionId: sessionId, treeId: treeId)
         let data = encodeMessage(header: header) { encoder in
             encoder.writeUInt16(24)
             encoder.writeUInt8(SMB2OplockLevel.exclusive.rawValue)  // Invalid upgrade
             encoder.writeUInt8(0)
             encoder.writeUInt32(0)   // Reserved2 (4 bytes)
-            encoder.writeUInt16(0)   // Reserved2 (2 extra bytes - decoder quirk)
             encoder.writeUInt64(openFile.fileId.persistent)
             encoder.writeUInt64(openFile.fileId.volatile)
         }
@@ -597,7 +596,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         let status = response.withUnsafeBytes { ptr -> UInt32 in
             ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
         }
-        #expect(status == NTStatus.success.rawValue)
+        #expect(status == NTStatus.notSupported.rawValue)
     }
 }
 
@@ -969,7 +968,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         let status = response.withUnsafeBytes { ptr -> UInt32 in
             ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
         }
-        #expect(status == NTStatus.fileInvalidFileId.rawValue)
+        #expect(status == NTStatus.fileClosed.rawValue)
     }
 
     @Test func readFromDeletedSessionReturnsError() async throws {
@@ -1044,7 +1043,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         let status = response.withUnsafeBytes { ptr -> UInt32 in
             ptr.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
         }
-        #expect(status == NTStatus.fileInvalidFileId.rawValue)
+        #expect(status == NTStatus.fileClosed.rawValue)
     }
 }
 
@@ -1118,16 +1117,16 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
         // Open root directory
         let openDir = tree.addOpenFile(path: "", isDirectory: true)
 
-        // First query - should succeed with "." and ".."
+        // First query - should succeed with "." and ".." (QUERY_DIRECTORY body fixed part is 32 bytes -> FileNameOffset = 64 + 32 = 96)
         let header1 = buildTestHeader(command: .queryDirectory, sessionId: sessionId, treeId: treeId)
         let data1 = encodeMessage(header: header1) { encoder in
             encoder.writeUInt16(33)  // Structure size
-            encoder.writeUInt8(0x25) // FileInformationClass = FileBothDirectoryInformation
+            encoder.writeUInt8(0x25) // FileInformationClass = FileIdBothDirectoryInformation
             encoder.writeUInt8(0x01) // Flags = RESTART_SCANS
             encoder.writeUInt32(0)   // FileIndex
             encoder.writeUInt64(openDir.fileId.persistent)
             encoder.writeUInt64(openDir.fileId.volatile)
-            encoder.writeUInt16(88)  // FileNameOffset
+            encoder.writeUInt16(96)  // FileNameOffset (64 header + 32 fixed body)
             encoder.writeUInt16(2)   // FileNameLength
             encoder.writeUInt32(65536) // OutputBufferLength
             encoder.writeData("*".data(using: .utf16LittleEndian)!)
@@ -1149,7 +1148,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt32(0)
             encoder.writeUInt64(openDir.fileId.persistent)
             encoder.writeUInt64(openDir.fileId.volatile)
-            encoder.writeUInt16(88)
+            encoder.writeUInt16(96)
             encoder.writeUInt16(2)
             encoder.writeUInt32(65536)
             encoder.writeData("*".data(using: .utf16LittleEndian)!)
@@ -1185,7 +1184,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt32(0)
             encoder.writeUInt64(openDir.fileId.persistent)
             encoder.writeUInt64(openDir.fileId.volatile)
-            encoder.writeUInt16(88)
+            encoder.writeUInt16(96)
             encoder.writeUInt16(2)
             encoder.writeUInt32(65536)
             encoder.writeData("*".data(using: .utf16LittleEndian)!)
@@ -1477,7 +1476,7 @@ private func encodeMessage(header: SMB2Header, bodyEncoder: (SMB2Encoder) -> Voi
             encoder.writeUInt32(0x001F01FF)
             encoder.writeUInt32(0x80)
             encoder.writeUInt32(0x07)
-            encoder.writeUInt32(1)     // OPEN
+            encoder.writeUInt32(3)     // OPEN_IF (create stream if absent)
             encoder.writeUInt32(0x40)  // FILE_NON_DIRECTORY_FILE
             encoder.writeUInt16(120)
             encoder.writeUInt16(UInt16(pathData.count))

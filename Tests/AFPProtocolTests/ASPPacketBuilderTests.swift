@@ -181,7 +181,7 @@ struct ASPPacketBuilderTests {
         #expect(counter.next() == 2)
     }
 
-    @Test("Sequence counter wraps and skips 0")
+    @Test("Sequence counter wraps from 0xFFFF to 0 per ASP spec")
     func sequenceCounterWraps() {
         var counter = ASPSequenceCounter()
         _ = counter.next()  // 0
@@ -192,7 +192,7 @@ struct ASPPacketBuilderTests {
         }
 
         #expect(counter.next() == 0xFFFF)
-        #expect(counter.next() == 1)  // Skips 0
+        #expect(counter.next() == 0)  // Wraps to 0 (modulo 65536 per ASP spec)
     }
 
     @Test("Sequence counter reset")

@@ -220,30 +220,54 @@ public enum AFPResultCode: Int32, CustomStringConvertible {
 extension AFPError {
     /// Convert to posix errno for FSKit
     public var posixError: Int32 {
-        guard case .afpError(let code, _) = self else {
-            return ECONNRESET  // Generic connection error
+        switch self {
+        case .readOnlyMode:
+            return EROFS
+        case .notConnected:
+            return ENOTCONN
+        case .authenticationFailed:
+            return EACCES
+        case .unsupportedVersion, .unsupportedUAM:
+            return ENOTSUP
+        case .protocolError:
+            return EIO
+        case .connectionFailed:
+            return ECONNRESET
+        case .afpError(let code, _):
+            return AFPResultCode.toPOSIXErrno(code)
         }
+    }
+}
 
+extension AFPResultCode {
+    /// Canonical AFP result code -> POSIX errno mapping (per Inside AppleTalk Ch. 13 & AFP 2.1/3.x specs)
+    public static func toPOSIXErrno(_ code: Int32) -> Int32 {
         switch AFPResultCode(rawValue: code) {
-        case .accessDenied: return EACCES
-        case .objectNotFound, .itemNotFound, .dirNotFound: return ENOENT
-        case .objectExists: return EEXIST
+        case .noError: return 0
+        case .accessDenied, .authContinue: return EACCES
+        case .badUAM, .badVersNum, .bitmapErr, .paramErr, .badIDErr: return EINVAL
+        case .objectNotFound, .itemNotFound, .dirNotFound, .idNotFound, .noServer: return ENOENT
+        case .objectExists, .idExists, .alreadyMounted: return EEXIST
         case .dirNotEmpty: return ENOTEMPTY
         case .diskFull: return ENOSPC
+        case .eofErr: return 0  // EOF is not an error
         case .fileBusy: return EBUSY
+        case .lockErr, .rangeOverlap: return EDEADLK
+        case .noMoreLocks, .rangeNotLocked: return ENOLCK
         case .volLocked, .objectLocked: return EROFS
-        case .paramErr: return EINVAL
         case .denyConflict: return EAGAIN
-        case .cantMove, .cantRename: return EXDEV
+        case .cantMove, .cantRename, .diffVolErr: return EXDEV
         case .tooManyFilesOpen: return EMFILE
+        case .sessClsd: return ENOTCONN
         case .userNotAuth: return EPERM
         case .callNotSupported: return ENOTSUP
         #if os(WASI)
         case .objectTypeErr: return EIO
+        case .serverGoingDown: return ECONNABORTED  // WASI has no ESHUTDOWN
         #else
         case .objectTypeErr: return PlatformFactory.objectTypeErrno
+        case .serverGoingDown: return ESHUTDOWN
         #endif
-        case .eofErr: return 0  // EOF is not an error
         default: return EIO
         }
     }

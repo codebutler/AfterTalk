@@ -204,6 +204,8 @@ enum EtherTalkConstants {
     static let aarpOUI: [UInt8] = [0x00, 0x00, 0x00]
     static let appleTalkPID: UInt16 = 0x809B
     static let aarpPID: UInt16 = 0x80F3
+    static let vlanEtherType: UInt16 = 0x8100
+    static let max8023Length: UInt16 = 1500
     static let broadcastMac = MacAddress(bytes: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
 }
 
@@ -423,89 +425,67 @@ enum EtherTalkFramer {
     }
 
     static func parse(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
-        if let parsed = parseEthernetFrame(frame) {
-            return parsed
-        }
-        if let snapped = findSNAPPayload(in: frame) {
-            return snapped
-        }
-        return nil
+        parseEthernetFrame(frame)
     }
 
     private static func parseEthernetFrame(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
         guard frame.count >= 14 else { return nil }
-        let typeOrLength = UInt16(frame[12]) << 8 | UInt16(frame[13])
-        if typeOrLength == EtherTalkConstants.appleTalkPID || typeOrLength == EtherTalkConstants.aarpPID {
-            let payload = frame.subdata(in: 14..<frame.count)
-            if typeOrLength == EtherTalkConstants.appleTalkPID {
-                return (true, payload)
-            }
+        let base = frame.startIndex
+        var typeOffset = 12
+        var typeOrLength = UInt16(frame[base + typeOffset]) << 8 | UInt16(frame[base + typeOffset + 1])
+
+        // Support single IEEE 802.1Q VLAN tag (EtherType 0x8100 + 2-byte TCI)
+        if typeOrLength == EtherTalkConstants.vlanEtherType {
+            typeOffset += 4
+            guard frame.count >= typeOffset + 2 else { return nil }
+            typeOrLength = UInt16(frame[base + typeOffset]) << 8 | UInt16(frame[base + typeOffset + 1])
+        }
+
+        let l2PayloadStart = typeOffset + 2
+
+        // Ethernet II framing (EtherTalk Phase 1 / AARP Ethernet II)
+        if typeOrLength == EtherTalkConstants.appleTalkPID {
+            let payload = Data(frame[(base + l2PayloadStart)..<(base + frame.count)])
+            return (true, payload)
+        }
+        if typeOrLength == EtherTalkConstants.aarpPID {
+            let payload = Data(frame[(base + l2PayloadStart)..<(base + frame.count)])
             return (false, payload)
         }
 
-        guard frame.count >= 22 else { return nil }
-        let dsap = frame[14]
-        let ssap = frame[15]
-        let control = frame[16]
+        // IEEE 802.3 + LLC/SNAP framing (EtherTalk Phase 2)
+        let snapLength = Int(typeOrLength)
+        guard typeOrLength >= 8,
+              typeOrLength <= EtherTalkConstants.max8023Length,
+              l2PayloadStart + snapLength <= frame.count else {
+            return nil
+        }
+
+        let dsap = frame[base + l2PayloadStart]
+        let ssap = frame[base + l2PayloadStart + 1]
+        let control = frame[base + l2PayloadStart + 2]
         guard dsap == EtherTalkConstants.dsap,
               ssap == EtherTalkConstants.ssap,
               control == EtherTalkConstants.control else {
             return nil
         }
-        let oui = [frame[17], frame[18], frame[19]]
-        let pid = UInt16(frame[20]) << 8 | UInt16(frame[21])
-        let payload = frame.subdata(in: 22..<frame.count)
+        let oui = [
+            frame[base + l2PayloadStart + 3],
+            frame[base + l2PayloadStart + 4],
+            frame[base + l2PayloadStart + 5]
+        ]
+        let pid = UInt16(frame[base + l2PayloadStart + 6]) << 8 | UInt16(frame[base + l2PayloadStart + 7])
+
+        // Trim any trailing Ethernet 60-byte minimum frame padding using the 802.3 length field
+        let payloadStart = base + l2PayloadStart + 8
+        let payloadEnd = base + l2PayloadStart + snapLength
+        let payload = Data(frame[payloadStart..<payloadEnd])
+
         if oui == EtherTalkConstants.appleTalkOUI && pid == EtherTalkConstants.appleTalkPID {
             return (true, payload)
         }
         if oui == EtherTalkConstants.aarpOUI && pid == EtherTalkConstants.aarpPID {
             return (false, payload)
-        }
-        return nil
-    }
-
-    private static func findSNAPPayload(in frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
-        guard frame.count >= 22 else { return nil }
-        let snapHeaderLength = 8
-        for index in 0..<(frame.count - snapHeaderLength) {
-            if frame[index] == EtherTalkConstants.dsap,
-               frame[index + 1] == EtherTalkConstants.ssap,
-               frame[index + 2] == EtherTalkConstants.control {
-                let oui = [frame[index + 3], frame[index + 4], frame[index + 5]]
-                let pid = UInt16(frame[index + 6]) << 8 | UInt16(frame[index + 7])
-                let payloadStart = index + snapHeaderLength
-                guard payloadStart <= frame.count else { continue }
-                let payload = frame.subdata(in: payloadStart..<frame.count)
-                if oui == EtherTalkConstants.appleTalkOUI && pid == EtherTalkConstants.appleTalkPID {
-                    return (true, payload)
-                }
-                if oui == EtherTalkConstants.aarpOUI && pid == EtherTalkConstants.aarpPID {
-                    return (false, payload)
-                }
-            }
-        }
-        if let index = findSequence(in: frame, sequence: EtherTalkConstants.appleTalkOUI + [UInt8(EtherTalkConstants.appleTalkPID >> 8), UInt8(EtherTalkConstants.appleTalkPID & 0xFF)]) {
-            let payloadStart = index + 5
-            if payloadStart <= frame.count {
-                return (true, frame.subdata(in: payloadStart..<frame.count))
-            }
-        }
-        if let index = findSequence(in: frame, sequence: EtherTalkConstants.aarpOUI + [UInt8(EtherTalkConstants.aarpPID >> 8), UInt8(EtherTalkConstants.aarpPID & 0xFF)]) {
-            let payloadStart = index + 5
-            if payloadStart <= frame.count {
-                return (false, frame.subdata(in: payloadStart..<frame.count))
-            }
-        }
-        return nil
-    }
-
-    private static func findSequence(in data: Data, sequence: [UInt8]) -> Int? {
-        guard !sequence.isEmpty, data.count >= sequence.count else { return nil }
-        let bytes = [UInt8](data)
-        for index in 0...(bytes.count - sequence.count) {
-            if bytes[index..<(index + sequence.count)].elementsEqual(sequence) {
-                return index
-            }
         }
         return nil
     }
@@ -567,7 +547,7 @@ public enum DDPHelper {
         hopCount: UInt8 = 0
     ) -> Data {
         let length = UInt16(DDPConstants.longHeaderSize + payload.count)
-        let hopBits = UInt16(hopCount & 0x3F) << 10
+        let hopBits = UInt16(hopCount & 0x0F) << 10
         let lengthWord = hopBits | (length & DDPConstants.lengthMask)
         var data = Data()
         data.append(UInt8((lengthWord >> 8) & 0xFF))
@@ -718,11 +698,20 @@ enum AARPHelper {
 
     static func parse(_ data: Data) -> (function: UInt16, sourceMac: MacAddress, sourceProto: [UInt8], targetMac: MacAddress, targetProto: [UInt8])? {
         guard data.count >= 28 else { return nil }
-        let function = UInt16(data[6]) << 8 | UInt16(data[7])
-        let sourceMac = MacAddress(bytes: Array(data[8..<14]))
-        let sourceProto = Array(data[14..<18])
-        let targetMac = MacAddress(bytes: Array(data[18..<24]))
-        let targetProto = Array(data[24..<28])
+        let base = data.startIndex
+        let hwType = UInt16(data[base]) << 8 | UInt16(data[base + 1])
+        let protoType = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
+        let hwLen = data[base + 4]
+        let protoLen = data[base + 5]
+        let function = UInt16(data[base + 6]) << 8 | UInt16(data[base + 7])
+        guard hwType == 0x0001, protoType == 0x809B, hwLen == 6, protoLen == 4,
+              (1...3).contains(function) else {
+            return nil
+        }
+        let sourceMac = MacAddress(bytes: Array(data[(base + 8)..<(base + 14)]))
+        let sourceProto = Array(data[(base + 14)..<(base + 18)])
+        let targetMac = MacAddress(bytes: Array(data[(base + 18)..<(base + 24)]))
+        let targetProto = Array(data[(base + 24)..<(base + 28)])
         return (function, sourceMac, sourceProto, targetMac, targetProto)
     }
 }

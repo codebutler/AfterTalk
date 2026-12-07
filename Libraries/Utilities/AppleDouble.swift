@@ -23,9 +23,17 @@ public enum AppleDouble {
 
         let headerSize = 26 + (numEntries * 12)
         let finderSize = max(finderInfoLength, 32)  // Padded to at least 32 bytes
-        let resourceSize = hasResourceFork ? Int(resourceForkLength) : 0
+        let resourceSize: Int
+        if hasResourceFork {
+            resourceSize = Int(clamping: resourceForkLength)
+        } else {
+            resourceSize = 0
+        }
 
-        return headerSize + finderSize + resourceSize
+        let (sum1, ov1) = headerSize.addingReportingOverflow(finderSize)
+        if ov1 { return Int.max }
+        let (sum2, ov2) = sum1.addingReportingOverflow(resourceSize)
+        return ov2 ? Int.max : sum2
     }
     // AppleDouble magic number
     private static let magic: UInt32 = 0x00051607
@@ -38,12 +46,17 @@ public enum AppleDouble {
     private static let entryFinderInfo: UInt32 = 9
 
     /// Parsed AppleDouble data
-    public struct ParsedData {
+    public struct ParsedData: Sendable {
         public let finderInfo: Data?
         public let resourceFork: Data?
+
+        public init(finderInfo: Data?, resourceFork: Data?) {
+            self.finderInfo = finderInfo
+            self.resourceFork = resourceFork
+        }
     }
 
-    /// Parse an AppleDouble file
+    /// Parse an AppleDouble file (slice-safe)
     public static func parse(_ data: Data) -> ParsedData? {
         guard data.count >= 26 else { return nil }
 
@@ -74,11 +87,9 @@ public enum AppleDouble {
                         break  // Truncated entry descriptor, stop parsing entries
                     }
 
-                    let offset = Int(entryOffset)
-                    let length = Int(entryLength)
-                    guard offset + length <= data.count else { continue }
-
-                    let entryData = data.subdata(in: offset..<(offset + length))
+                    guard let entryData = data.safeSubdata(offset: Int(entryOffset), length: Int(entryLength)) else {
+                        continue
+                    }
 
                     switch entryID {
                     case Self.entryFinderInfo:
@@ -108,11 +119,11 @@ public enum AppleDouble {
         let paddedFinderInfo: Data
         if let fi = finderInfo {
             if fi.count < 32 {
-                var padded = fi
+                var padded = Data(fi)
                 padded.append(Data(count: 32 - fi.count))
                 paddedFinderInfo = padded
             } else {
-                paddedFinderInfo = fi
+                paddedFinderInfo = Data(fi)
             }
         } else {
             paddedFinderInfo = Data(count: 32)
@@ -141,16 +152,16 @@ public enum AppleDouble {
         data.appendUInt16BE(UInt16(numEntries))
 
         // Entry descriptors - written in ID order (2 before 9)
-        if hasResourceFork {
+        if hasResourceFork, let rf = resourceFork {
             // Entry ID 2 (Resource Fork) - data is AFTER FinderInfo
             data.appendUInt32BE(Self.entryResourceFork)
-            data.appendUInt32BE(UInt32(resourceForkOffset))
-            data.appendUInt32BE(UInt32(resourceFork!.count))
+            data.appendUInt32BE(UInt32(clamping: resourceForkOffset))
+            data.appendUInt32BE(UInt32(clamping: rf.count))
         }
         // Entry ID 9 (FinderInfo) - data is FIRST after header
         data.appendUInt32BE(Self.entryFinderInfo)
-        data.appendUInt32BE(UInt32(finderInfoOffset))
-        data.appendUInt32BE(UInt32(paddedFinderInfo.count))
+        data.appendUInt32BE(UInt32(clamping: finderInfoOffset))
+        data.appendUInt32BE(UInt32(clamping: paddedFinderInfo.count))
 
         // Entry data - FinderInfo FIRST (for quick access), then Resource Fork
         data.append(paddedFinderInfo)
@@ -161,5 +172,4 @@ public enum AppleDouble {
         return data
     }
 }
-
 // Note: Now uses BinaryParsing for sequential parsing

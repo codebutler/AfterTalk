@@ -152,21 +152,39 @@ struct DSIResponseParserTests {
         #expect(flags.contains(.serverDisconnect))
     }
 
-    @Test("Parse dont reconnect flag")
+    @Test("Parse dont reconnect flag (bit 12)")
     func parseDontReconnectFlag() {
-        let payload = Data([0x00, 0x01])  // Bit 0 set
+        let payload = Data([0x10, 0x00])  // Bit 12 set per AFP/DSI spec
         let flags = DSIResponseParser.parseAttentionFlags(payload)
 
         #expect(flags.contains(.dontReconnect))
+        #expect(flags.contains(.serverDisconnect))
     }
 
-    @Test("Extract shutdown minutes from flags")
+    @Test("Parse OpenSession server quantum option 0x00 and break on truncated TLV")
+    func parseServerQuantumAndTruncatedTLV() {
+        let payload = Data([
+            0x00, 0x04, 0x00, 0x02, 0x00, 0x00, // Server Quantum = 131072
+            0x01, 0x04, 0x00, 0x00              // Truncated attention quantum (length 4, only 2 bytes)
+        ])
+        let result = DSIResponseParser.parseOpenSessionResponse(payload)
+        #expect(result.serverQuantum == 131072)
+        #expect(result.attentionQuantum == 1024)
+    }
+
+    @Test("Extract 12-bit shutdown minutes and cancelled sentinel from flags")
     func extractShutdownMinutes() {
         // Shutdown with 5 minutes remaining
         let payload = Data([0x80, 0x05])
         let flags = DSIResponseParser.parseAttentionFlags(payload)
 
         #expect(flags.shutdownMinutes == 5)
+        #expect(!flags.isShutdownCancelled)
+
+        // Shutdown with 0x0FFF sentinel (shutdown cancelled)
+        let cancelled = DSIResponseParser.parseAttentionFlags(Data([0x8F, 0xFF]))
+        #expect(cancelled.isShutdownCancelled)
+        #expect(cancelled.shutdownMinutes == 0x0FFF)
     }
 
     // MARK: - Describe Attention Flags Tests
@@ -176,7 +194,7 @@ struct DSIResponseParserTests {
         let flags = DSIResponseParser.AttentionFlags([.serverShutdown, .serverCrash])
         let descriptions = DSIResponseParser.describeAttentionFlags(flags)
 
-        #expect(descriptions.contains("Server shutting down"))
+        #expect(descriptions.contains("Server shutting down (0 min)"))
         #expect(descriptions.contains("Server going down for maintenance"))
     }
 
@@ -188,7 +206,8 @@ struct DSIResponseParserTests {
         ])
         let descriptions = DSIResponseParser.describeAttentionFlags(flags)
 
-        #expect(descriptions.count == 5)
+        // serverDisconnect and dontReconnect share bit 12 (4 distinct upper-nibble flag bits)
+        #expect(descriptions.count == 4)
     }
 
     @Test("Describe empty flags returns empty array")

@@ -28,12 +28,15 @@ struct AFPVersionNegotiatorTests {
         #expect(version == .afp22)
     }
 
-    @Test("Select highest available version")
+    @Test("Select highest supported AFP 2.x version (never negotiates unimplemented AFP 3.x)")
     func selectHighestVersion() {
         let serverVersions = ["AFP2.2", "AFP3.0", "AFP3.1", "AFP3.2"]
         let version = AFPVersionNegotiator.selectVersion(serverVersions: serverVersions)
 
-        #expect(version == .afp32)
+        #expect(version == .afp22)
+
+        let afp3Only = ["AFP3.0", "AFP3.1", "AFP3.2"]
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: afp3Only) == nil)
     }
 
     @Test("Select AFP 2.1 when 2.2 not available")
@@ -126,11 +129,11 @@ struct AFPVersionNegotiatorTests {
         #expect(preferred.first == "2-Way Randnum exchange")
     }
 
-    @Test("TCP prefers Cleartext")
-    func tcpPrefersCleartext() {
+    @Test("TCP prefers 2-Way Randnum over Cleartext")
+    func tcpPrefersChallengeResponse() {
         let preferred = AFPVersionNegotiator.preferredUAMs(for: .tcp)
 
-        #expect(preferred.first == "Cleartxt Passwrd")
+        #expect(preferred.first == "2-Way Randnum exchange")
     }
 
     @Test("Select UAM for AppleTalk")
@@ -142,13 +145,17 @@ struct AFPVersionNegotiatorTests {
         #expect(selected == "2-Way Randnum exchange")
     }
 
-    @Test("Select UAM for TCP")
+    @Test("Select UAM for TCP prefers challenge-response over Cleartext")
     func selectUAMTCP() {
         let serverUAMs = ["Cleartxt Passwrd", "2-Way Randnum exchange"]
         let selected = AFPVersionNegotiator.selectUAM(from: serverUAMs, for: .tcp)
 
-        // Should prefer Cleartext for TCP
-        #expect(selected == "Cleartxt Passwrd")
+        // Should prefer 2-Way Randnum over Cleartext on TCP too
+        #expect(selected == "2-Way Randnum exchange")
+
+        // Falls back to Cleartext when server only offers Cleartext
+        let cleartextOnly = AFPVersionNegotiator.selectUAM(from: ["Cleartxt Passwrd"], for: .tcp)
+        #expect(cleartextOnly == "Cleartxt Passwrd")
     }
 
     @Test("Select UAM fallback")
