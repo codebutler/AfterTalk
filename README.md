@@ -15,6 +15,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure
 - **AFP Server** - Share directories to Classic Macs via native AppleTalk
 - **SMB Bridge** - Expose AFP volumes via SMB2/3 for Finder integration
 - **WebDAV Bridge** - Proxy AFP volumes over HTTP/WebDAV
+- **WebAssembly / WASI Embed (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module for browser/WASM runtimes
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Classic Mac Driver** - UDP tunnel driver for System 7-9
 
@@ -29,8 +30,8 @@ swift run AfterTalkGUI
 ## Requirements
 
 - **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
-- **macOS 15+** for CLI tool
-- **macOS 26 (Tahoe)** for FSKit app
+- **macOS 14+** for CLI tool and `AfterTalkGUI`
+- **macOS 26 (Tahoe)** for the FSKit extension app
 - **Linux** - Swift 6.2+ (Ubuntu 22.04+), root privileges required for EtherTalk
 
 ## Installation
@@ -76,9 +77,11 @@ aft talk resolve --interface vmenet0 65280.226.254
 
 ### AFP Client
 
+Supply passwords via `--password-stdin` or the `AFTERTALK_PASSWORD` environment variable (or use `--guest` for guest access).
+
 **Connect via TCP/IP (port 548):**
 ```bash
-aft afp connect --host 192.168.1.100 --user Eric --pass password
+aft afp connect --host 192.168.1.100 --user <username> --password-stdin
 ```
 
 **Connect via EtherTalk:**
@@ -88,25 +91,26 @@ aft talk discover --interface vmenet0
 
 # Connect using discovered address
 aft afp connect --transport ethertalk --interface vmenet0 \
-  --host 65280.226.254 --user Eric --pass password
+  --host 65280.226.254 --user <username> --password-stdin
 ```
 
 **Non-interactive mode:**
 ```bash
-aft afp connect --host 192.168.1.100 --user Eric --pass password \
-  --command "ls"
+AFTERTALK_PASSWORD="<password>" aft afp connect \
+  --host 192.168.1.100 --user <username> --command "ls"
 
-aft afp connect --host 192.168.1.100 --user Eric --pass password \
+AFTERTALK_PASSWORD="<password>" aft afp connect \
+  --host 192.168.1.100 --user <username> \
   --command "get RemoteFile.txt /tmp/local.txt"
 ```
 
 ### AFP Server
 
-Share local directories to Classic Macs via native AppleTalk:
+Share local directories to Classic Macs via native AppleTalk (`--volume` takes `local_path:VolumeName`):
 
 ```bash
 aft afp serve --transport ethertalk --interface vmenet0 \
-  --name "My Server" --volume /path/to/share
+  --name "AfterTalk" --volume /path/to/share:Share
 ```
 
 ### SMB Bridge
@@ -114,7 +118,7 @@ aft afp serve --transport ethertalk --interface vmenet0 \
 Expose AFP volumes via SMB2/3 for macOS Finder access:
 
 ```bash
-aft smb serve --afp-host 192.168.1.100 --afp-user Eric --afp-pass password
+aft smb serve --afp-host 192.168.1.100 --afp-user <username> --password-stdin
 ```
 
 Then connect in Finder via `smb://localhost:<port>/`
@@ -142,9 +146,13 @@ When connected to an AFP server, the following commands are available:
 | `rm <path>` | Delete file/directory |
 | `mv <source> <target>` | Rename/move |
 | `stat <path>` | Show file statistics |
+| `size <path>` | Show file or directory size |
 | `df` | Show volume capacity/usage |
 | `settype <file> <type> <creator>` | Set Mac file type/creator |
+| `detecttype <file>` | Detect type/creator of a remote file |
+| `ldetecttype <local-file>` | Detect type/creator of a local file |
 | `resdump <file> [type]` | Display resource fork |
+| `dtdb` | Inspect Desktop Database entries |
 
 ## Supported Features
 
@@ -180,11 +188,11 @@ When connected to an AFP server, the following commands are available:
 
 ## FSKit Extension (macOS 26+)
 
-The FSKit extension provides native Finder integration. See [CLAUDE.md](CLAUDE.md) for detailed setup instructions.
+The FSKit extension provides native Finder integration (credentials are read from macOS Keychain). See [AGENTS.md](AGENTS.md) for detailed setup instructions.
 
 ```bash
 # Mount an AFP volume in Finder
-mount -F -t aft "aft://User:password@192.168.1.100:548/" /tmp/afpmount
+mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 ```
 
 ## Project Structure
@@ -192,21 +200,26 @@ mount -F -t aft "aft://User:password@192.168.1.100:548/" /tmp/afpmount
 ```
 AfterTalk/
 ├── Apps/
-│   ├── AfterTalk/           # Main SwiftUI app
+│   ├── AfterTalk/           # SwiftUI FSKit host app
 │   ├── AfterTalkCLI/        # CLI tool (aft)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
 ├── Libraries/
-│   ├── AFPProtocol/         # AFP 2.x implementation
-│   ├── AppleTalkCore/       # EtherTalk/ATP/ASP/DDP
-│   ├── SMBServer/           # SMB2/3 server
-│   ├── WebDAVServer/        # WebDAV server
+│   ├── AFPProtocol/         # AFP 2.x client & wire protocol
+│   ├── AFPServer/           # AFP 2.x file server
+│   ├── AFPSession/          # High-level AFP session management
+│   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, Keychain store)
+│   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/NBP/ATP/ASP
+│   ├── SMBServer/           # SMB2/3 bridge server
+│   ├── WebDAVServer/        # WebDAV bridge server
 │   ├── Shared/              # Common networking types
-│   └── Utilities/           # MacRoman, AppleDouble, etc.
+│   └── Utilities/           # MacRoman, AppleDouble, resource fork & icon parsers
+├── Embed/                   # WebAssembly (WASI) embeddable AppleTalk/AFP station
+├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF wrapper
 ├── AfterTalkDriver/         # Classic Mac OS driver (68K/PPC)
-├── Tests/                   # Unit & integration tests
-└── Documentation/           # Protocol specs
+├── Tests/                   # Unit & loopback protocol tests
+└── Documentation/           # Protocol specs & Platinum widget comparisons
 ```
 
 ## AfterTalkDriver (Classic Mac OS)
@@ -221,8 +234,7 @@ Build with CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS
 ## Testing
 
 ```bash
-swift test                                    # Unit tests
-AFP_TEST_HOST=192.168.1.100 swift test        # Integration tests
+swift test
 ```
 
 ## Contributing
