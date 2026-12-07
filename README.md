@@ -24,22 +24,6 @@ Build and launch the Platinum Finder/Chooser GUI on macOS:
 swift run AfterTalkGUI
 ```
 
-| Chooser | Finder Icon View |
-| --- | --- |
-| ![Chooser](docs/screenshots/gui/01-chooser.png) | ![Finder Icon View](docs/screenshots/gui/02-finder-icons.png) |
-
-| Expandable List View | Get Info |
-| --- | --- |
-| ![Expandable List View](docs/screenshots/gui/03-finder-list.png) | ![Get Info](docs/screenshots/gui/04-get-info.png) |
-
-| ResEdit-Style Resource Browser | MacRoman Text Viewer |
-| --- | --- |
-| ![Resource Browser](docs/screenshots/gui/05-resource-browser.png) | ![Text Viewer](docs/screenshots/gui/06-text-viewer-bondi.png) |
-
-| Transfer Progress (Bondi Scheme) | Login |
-| --- | --- |
-| ![Transfer Progress](docs/screenshots/gui/09-progress.png) | ![Login](docs/screenshots/gui/07-login.png) |
-
 ## Requirements
 
 - **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
