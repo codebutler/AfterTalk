@@ -2,6 +2,8 @@
 
 A toolkit for connecting modern systems to vintage Macs running Classic Mac OS (System 7, 8, or 9) via AFP and AppleTalk protocols.
 
+![AfterTalk Platinum Finder, Chooser, and Get Info running on macOS alongside Mac OS 8.1 in QEMU](docs/screenshots/aftertalk-action.png)
+
 ## Overview
 
 AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure Swift, supporting both client and server functionality. It fills the gap left when Apple removed legacy AFP support from macOS, enabling modern Macs to communicate with Classic Mac file servers.
