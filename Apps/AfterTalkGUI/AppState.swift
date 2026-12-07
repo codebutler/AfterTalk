@@ -89,6 +89,10 @@ final class AppState {
     // MARK: - Window Visibility State
 
     @State var showChooser: Bool = true
+    @State var showWidgetGallery: Bool = false
+    /// When set, the widget gallery captures itself to this path after a few frames.
+    var widgetGalleryCapturePath: String?
+    var widgetGalleryShouldExit: Bool = false
     var loginServer: ServerSelection?
     var volumeSelectState: VolumeSelectState?
 

@@ -72,6 +72,42 @@ void platinum_draw_tabs(ImDrawList* dl, int left, int top, int right, int bottom
                         int num_tabs, int selected, bool active,
                         bool is_small, const int* tab_widths);
 
+// CDEF 8 — Tabs with centered labels (widths computed from text)
+void platinum_draw_tabs_labeled(ImDrawList* dl, int left, int top, int right, int bottom,
+                                 const char* const* labels, int num_tabs, int selected,
+                                 bool active, bool is_small);
+
+// CDEF 10 — Group box with title gap + title text
+void platinum_draw_group_box_titled(ImDrawList* dl, int left, int top, int right, int bottom,
+                                     bool active, int variant, const char* title);
+
+// CDEF 24 — Scrollbar from value/min/max (appearance-compatible thumb size)
+void platinum_draw_scrollbar_value(ImDrawList* dl, int left, int top, int right, int bottom,
+                                    int axis, float value, float min_val, float max_val,
+                                    bool active, bool thumb_held, int arrow_pressed);
+
+// CDEF 6 — Little arrows (stepper)
+void platinum_draw_little_arrows(ImDrawList* dl, int left, int top, int right, int bottom,
+                                  bool active, int pressed_part); // 0=none, 1=up, 2=down
+
+// CDEF 7 — Chasing arrows
+void platinum_draw_chasing_arrows(ImDrawList* dl, int left, int top, int right, int bottom,
+                                   int frame, bool active);
+
+// CDEF 12 — Popup arrow (direction: 0=E, 1=W, 2=N, 3=S)
+void platinum_draw_popup_arrow(ImDrawList* dl, int left, int top, int right, int bottom,
+                                int direction, bool small, bool active, bool pressed);
+
+// CDEF 22 — List box frame (same bevel as CDEF 17)
+void platinum_draw_list_box_frame(ImDrawList* dl, int left, int top, int right, int bottom,
+                                   bool active, bool focused);
+
+// CDEF 19 — Picture (EraseRect only)
+void platinum_draw_picture_frame(ImDrawList* dl, int left, int top, int right, int bottom);
+
+// CDEF 20 — Icon (EraseRect only)
+void platinum_draw_icon_frame(ImDrawList* dl, int left, int top, int right, int bottom);
+
 #ifdef __cplusplus
 }
 #endif

@@ -120,6 +120,18 @@ var packageTargets: [Target] = [
         path: "Libraries/AFPSession"
     ),
 
+    // Application-facing client services shared by client apps and tests
+    .target(
+        name: "AfterTalkClient",
+        dependencies: [
+            "AFPProtocol",
+            "Utilities",
+            "Shared",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AfterTalkClient"
+    ),
+
     // The embedder ABI's station, records and host-backed volume. Plain
     // Swift, built on every platform so it type-checks natively.
     .target(
@@ -203,6 +215,11 @@ var packageTargets: [Target] = [
         path: "Tests/AFPProtocolTests"
     ),
     .testTarget(
+        name: "AfterTalkClientTests",
+        dependencies: ["AfterTalkClient", "AFPProtocol"],
+        path: "Tests/AfterTalkClientTests"
+    ),
+    .testTarget(
         name: "AFPServerTests",
         dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "Utilities"],
         path: "Tests/AFPServerTests"
@@ -225,6 +242,7 @@ packageTargets.append(
         name: "AfterTalkGUI",
         dependencies: [
             "AFPProtocol",
+            "AfterTalkClient",
             "AppleTalkCore",
             "Utilities",
             "Shared",
@@ -263,6 +281,11 @@ let package = Package(
         .library(
             name: "AFPSession",
             targets: ["AFPSession"]
+        ),
+        // Client services shared by GUI/CLI and automated tests
+        .library(
+            name: "AfterTalkClient",
+            targets: ["AfterTalkClient"]
         ),
         // AppleTalk Core - Transport layer and discovery
         .library(

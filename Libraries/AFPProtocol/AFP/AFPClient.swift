@@ -702,10 +702,17 @@ public actor AFPClient {
     // MARK: - File Operations
 
     /// Create a new file
+    /// The largest block of write data this connection will carry in one
+    /// request, decided by the transport and the server it is talking to.
+    public var maximumWriteSize: Int {
+        get async { await transport.maximumWriteSize }
+    }
+
     public func createFile(
         volumeID: UInt16,
         directoryID: UInt32,
-        name: String
+        name: String,
+        hardCreate: Bool = false
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
@@ -713,11 +720,11 @@ public actor AFPClient {
             volumeID: volumeID,
             directoryID: directoryID,
             name: name,
-            softCreate: true
+            softCreate: !hardCreate
         )
 
         _ = try await transport.sendAFPCommand(cmd)
-        logger.debug("Created file '\(name)'")
+        logger.debug("Created file '\(name)' (hardCreate=\(hardCreate))")
     }
 
     /// Delete a file or empty directory

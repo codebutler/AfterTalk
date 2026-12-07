@@ -2,9 +2,11 @@ import CImGui
 
 #if os(macOS)
 import AppKit
+import CoreGraphics
 import ImageIO
 import Metal
 import MetalKit
+import UniformTypeIdentifiers
 
 /// The main application class that owns the NSWindow, Metal device, and ImGui context.
 /// Drives the main render loop via MTKViewDelegate.
@@ -13,6 +15,10 @@ public final class Application {
     /// are shown. Requires `ImGuiConfigFlags_ViewportsEnable`. The render
     /// loop continues to run via timer even with the main window hidden.
     public var showsMainWindow = true
+    public var initialWindowSize = NSSize(width: 1280, height: 720)
+
+    /// If set, the next Metal main-window frame is written to this PNG path after encoding.
+    nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
 
     public init() {}
 
@@ -98,7 +104,7 @@ public final class Application {
         let mtkView: MTKView?
 
         if showsMainWindow {
-            let windowRect = NSRect(x: 0, y: 0, width: 1280, height: 720)
+            let windowRect = NSRect(x: 0, y: 0, width: initialWindowSize.width, height: initialWindowSize.height)
             let win = NSWindow(
                 contentRect: windowRect,
                 styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -109,7 +115,8 @@ public final class Application {
             win.center()
 
             let mtk = MTKView(frame: windowRect, device: device)
-            mtk.clearColor = MTLClearColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1.0)
+            mtk.clearColor = MTLClearColor(
+                red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
             win.contentView = mtk
 
             window = win
@@ -636,14 +643,91 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
         )
 
         renderEncoder.endEncoding()
+        let capturePath = Application.pendingFramebufferCapturePath
+        var captureTexture: MTLTexture?
+        if capturePath != nil {
+            Application.pendingFramebufferCapturePath = nil
+            captureTexture = Self.blitToShared(drawable.texture, device: device, commandBuffer: commandBuffer)
+        }
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        if let path = capturePath, let shared = captureTexture {
+            commandBuffer.waitUntilCompleted()
+            Self.writePNG(shared, to: path)
+        }
 
         // Update and render additional platform windows (multi-viewport support).
         let io = ImGui.GetIO()
         if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable.rawValue) != 0 {
             ImGui.UpdatePlatformWindows()
             ImGui.RenderPlatformWindowsDefault()
+        }
+    }
+
+    private static func blitToShared(
+        _ texture: MTLTexture,
+        device: MTLDevice,
+        commandBuffer: MTLCommandBuffer
+    ) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: texture.pixelFormat,
+            width: texture.width,
+            height: texture.height,
+            mipmapped: false)
+        desc.storageMode = .shared
+        desc.usage = [.shaderRead]
+        guard let readable = device.makeTexture(descriptor: desc),
+              let blit = commandBuffer.makeBlitCommandEncoder()
+        else {
+            fputs("Framebuffer capture: could not make blit target\n", stderr)
+            return nil
+        }
+        blit.copy(from: texture, to: readable)
+        blit.endEncoding()
+        return readable
+    }
+
+    private static func writePNG(_ texture: MTLTexture, to path: String) {
+        let width = texture.width
+        let height = texture.height
+        let bytesPerRow = width * 4
+        var pixels = Data(count: bytesPerRow * height)
+        pixels.withUnsafeMutableBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            texture.getBytes(
+                base, bytesPerRow: bytesPerRow,
+                from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.union(
+            CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
+        guard let provider = CGDataProvider(data: pixels as CFData),
+              let image = CGImage(
+                width: width, height: height,
+                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+                space: colorSpace, bitmapInfo: bitmapInfo,
+                provider: provider, decode: nil, shouldInterpolate: false,
+                intent: .defaultIntent)
+        else {
+            fputs("Framebuffer capture: could not build CGImage\n", stderr)
+            return
+        }
+
+        let url = URL(fileURLWithPath: path)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let dest = CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else {
+            fputs("Framebuffer capture: could not create PNG destination\n", stderr)
+            return
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        if CGImageDestinationFinalize(dest) {
+            fputs("Wrote framebuffer capture to \(path)\n", stderr)
+        } else {
+            fputs("Framebuffer capture: PNG finalize failed\n", stderr)
         }
     }
 }

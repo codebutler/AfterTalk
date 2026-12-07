@@ -19,11 +19,19 @@ public enum DSIResponseParser {
     /// Result from parsing an OpenSession response
     public struct OpenSessionResult: Sendable, Equatable {
         public let serverQuantum: UInt32
+        /// The largest request the server explicitly advertised (option 0x00), or nil if omitted.
+        public let requestQuantum: UInt32?
         public let attentionQuantum: UInt32
         public let sessionID: UInt32
 
-        public init(serverQuantum: UInt32 = 65536, attentionQuantum: UInt32, sessionID: UInt32) {
-            self.serverQuantum = serverQuantum
+        public init(
+            serverQuantum: UInt32 = 65536,
+            attentionQuantum: UInt32,
+            sessionID: UInt32,
+            requestQuantum: UInt32? = nil
+        ) {
+            self.serverQuantum = requestQuantum ?? serverQuantum
+            self.requestQuantum = requestQuantum
             self.attentionQuantum = attentionQuantum
             self.sessionID = sessionID
         }
@@ -34,6 +42,7 @@ public enum DSIResponseParser {
     /// - Returns: Parsed session parameters
     public static func parseOpenSessionResponse(_ payload: Data) -> OpenSessionResult {
         var serverQuantum: UInt32 = 65536  // Default per DSI spec
+        var requestQuantum: UInt32?
         var attentionQuantum: UInt32 = 1024  // Default
         var sessionID: UInt32 = 0
 
@@ -52,7 +61,10 @@ public enum DSIResponseParser {
                 switch optionType {
                 case 0x00:  // Server Request Quantum (per DSI spec)
                     if optionLength == 4 {
-                        serverQuantum = (try? UInt32(parsingBigEndian: &input)) ?? 65536
+                        if let q = try? UInt32(parsingBigEndian: &input) {
+                            requestQuantum = q
+                            serverQuantum = q
+                        }
                     } else {
                         _ = try? Data(parsing: &input, byteCount: Int(optionLength))
                     }
@@ -78,7 +90,8 @@ public enum DSIResponseParser {
         return OpenSessionResult(
             serverQuantum: serverQuantum,
             attentionQuantum: attentionQuantum,
-            sessionID: sessionID
+            sessionID: sessionID,
+            requestQuantum: requestQuantum
         )
     }
 

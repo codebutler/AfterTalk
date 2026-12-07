@@ -225,8 +225,9 @@ struct ChooserScreen: Screen {
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
             SelectableList(count: state.savedServerStore.servers.count, selection: state.$selectedSavedIndex) { [self] i in
                 let saved = state.savedServerStore.servers[i]
-                let label = "\(saved.name)  (\(saved.connectionDescription))"
-                    + (saved.lastVolume.isEmpty ? "" : "  [\(saved.lastVolume)]")
+                let address = saved.connectionDescription
+                let base = saved.name == address ? saved.name : "\(saved.name)  (\(address))"
+                let label = base + (saved.lastVolume.isEmpty ? "" : "  [\(saved.lastVolume)]")
                 Text(label)
             }
             .onDoubleClick { [self] i in

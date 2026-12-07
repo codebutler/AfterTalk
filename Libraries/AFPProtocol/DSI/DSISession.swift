@@ -52,6 +52,21 @@ public actor DSISession: AFPTransport {
     private var serverAttentionQuantum: UInt32 = 1024
     private var serverSessionID: UInt32 = 0
 
+    /// The largest write this session will send in one request.
+    ///
+    /// A server that advertises a request quantum is taken at its word, less
+    /// room for the DSI and AFP headers. A server that advertises none gets the
+    /// conservative default: AFP 2.x servers predate the option, and Mac OS 9
+    /// closes the session rather than refusing a write that is too large.
+    public private(set) var maximumWriteSize: Int = DSISession.conservativeWriteSize
+
+    /// Small enough for an AFP 2.x server that never states a limit.
+    static let conservativeWriteSize = 4096
+    /// No benefit to going above this even when a server allows it.
+    static let maximumSupportedWriteSize = 64 * 1024
+    /// Room for the DSI header and the FPWrite command block.
+    private static let writeHeaderAllowance = 256
+
     // Background tasks
     private var tickleTask: Task<Void, Never>?
     private var recvTask: Task<Void, Never>?
@@ -129,10 +144,18 @@ public actor DSISession: AFPTransport {
         serverAttentionQuantum = result.attentionQuantum
         serverSessionID = result.sessionID
 
+        if let quantum = result.requestQuantum, quantum > UInt32(Self.writeHeaderAllowance) {
+            maximumWriteSize = min(
+                Int(quantum) - Self.writeHeaderAllowance, Self.maximumSupportedWriteSize)
+        } else {
+            maximumWriteSize = Self.conservativeWriteSize
+        }
+
         // Start tickle timer to keep connection alive
         startTickleTimer()
 
-        logger.info("DSI session established, request quantum: \(self.serverRequestQuantum), attention quantum: \(self.serverAttentionQuantum)")
+        let quantumNote = result.requestQuantum.map { "\($0)" } ?? "unstated"
+        logger.info("DSI session established, attention quantum: \(self.serverAttentionQuantum), request quantum: \(quantumNote), write size: \(self.maximumWriteSize)")
     }
 
     /// Disconnect from the server

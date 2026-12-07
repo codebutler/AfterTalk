@@ -5,6 +5,10 @@ import Foundation
 #endif
 
 public protocol AFPTransport: Sendable {
+    /// The largest block of write data this transport will carry in one
+    /// request, once the session has been opened.
+    var maximumWriteSize: Int { get async }
+
     func connect() async throws
     func disconnect() async
     func getServerStatus() async throws -> Data
@@ -13,8 +17,16 @@ public protocol AFPTransport: Sendable {
     func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data
 }
 
+public extension AFPTransport {
+    var maximumWriteSize: Int { 4096 }
+}
+
 public actor DSITransport: AFPTransport {
     private let session: DSISession
+
+    public var maximumWriteSize: Int {
+        get async { await session.maximumWriteSize }
+    }
 
     /// Initialize with a DSIFrameTransport (generic - works with any transport)
     public init(frameTransport: any DSIFrameTransport) {
@@ -58,6 +70,8 @@ public actor DSITransport: AFPTransport {
 }
 
 actor UnsupportedAppleTalkTransport: AFPTransport {
+    var maximumWriteSize: Int { 0 }
+
     func connect() async throws {
         throw AFPError.protocolError("AppleTalk transport not configured.")
     }

@@ -965,7 +965,7 @@ final class BrowserSession: Identifiable {
 
         try await dstClient.createFile(volumeID: dstVolID, directoryID: dstDirID, name: destName)
 
-        let chunkSize: Int32 = 65536
+        let writeChunkSize = Int32(max(1, await dstClient.maximumWriteSize))
         for (isRes, forkLen) in [(false, Int32(item.dataForkLength)), (true, Int32(item.resourceForkLength))] where forkLen > 0 {
             let srcFork = try await srcClient.openFork(
                 volumeID: srcVolID, directoryID: srcDirID, path: item.name,
@@ -985,7 +985,7 @@ final class BrowserSession: Identifiable {
                 var offset: Int32 = 0
                 while offset < forkLen {
                     try Task.checkCancellation()
-                    let toRead = min(chunkSize, forkLen - offset)
+                    let toRead = min(writeChunkSize, forkLen - offset)
                     let chunk = try await srcClient.read(forkRefNum: srcFork, offset: offset, length: toRead)
                     if chunk.isEmpty { break }
                     _ = try await dstClient.write(forkRefNum: dstFork, offset: offset, data: chunk)
@@ -1467,7 +1467,7 @@ final class BrowserSession: Identifiable {
         try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: name)
 
         let totalSize = Int32(fileSize64)
-        let chunkSize = 65536
+        let chunkSize = max(1, await client.maximumWriteSize)
         let fileHandle = try FileHandle(forReadingFrom: localURL)
         defer { try? fileHandle.close() }
 
