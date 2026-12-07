@@ -18,11 +18,11 @@ enum AppFonts {
     /// onConfigure closure so the ImGui context is ready.
     static func load(dpiScale: Float) {
         // Charcoal 16px — Classic Mac OS Platinum system font.
-        if let url = Bundle.module.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
+        if let url = AppResources.bundle.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
             charcoal = CImGui_LoadFontFromFile(url.path, 16.0 * dpiScale)
         }
         // Geneva 12px for icon labels — rasterized at native size for sharp glyphs.
-        if let url = Bundle.module.url(forResource: "Geneva", withExtension: "ttf", subdirectory: "Fonts") {
+        if let url = AppResources.bundle.url(forResource: "Geneva", withExtension: "ttf", subdirectory: "Fonts") {
             geneva = CImGui_LoadFontFromFile(url.path, 12.0 * dpiScale)
         }
     }

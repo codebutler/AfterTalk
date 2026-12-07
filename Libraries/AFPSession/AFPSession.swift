@@ -690,7 +690,7 @@ public actor AFPSession {
         }
 
         var offset: Int32 = 0
-        let chunkSize = AFPConstants.writeChunkSize
+        let chunkSize = max(1, min(AFPConstants.writeChunkSize, await client.maximumWriteSize))
 
         while offset < Int32(data.count) {
             let end = min(Int(offset) + chunkSize, data.count)

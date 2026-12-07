@@ -13,6 +13,11 @@ public enum AppleTalkBindingError: Error, Sendable, CustomStringConvertible {
 }
 
 public actor AppleTalkTransport: AFPTransport {
+    /// One ASP quantum: eight ATP packets of 578 bytes. The server may take
+    /// less per request, which the write flow handles, but it will never take
+    /// more in one go.
+    public var maximumWriteSize: Int { 8 * 578 }
+
     private let interface: String
     private let serverSLS: AppleTalkAddress
     private let sourceSocket: UInt8

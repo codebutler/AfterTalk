@@ -176,6 +176,8 @@ actor ATPClient {
     /// Send `payload` as a transaction response, split into packets of at
     /// most `ATPPacketBuilder.maxUserData` bytes with ascending sequence
     /// numbers and EOM on the last. An empty payload is one empty packet.
+    /// Rejects payloads exceeding the 8-packet ATP TResp maximum (Inside
+    /// AppleTalk, Chapter 9).
     func sendResponsePackets(
         destination: AppleTalkAddress,
         transactionID: UInt16,
@@ -184,6 +186,12 @@ actor ATPClient {
     ) async throws {
         let size = ATPPacketBuilder.maxUserData
         let count = max(1, (payload.count + size - 1) / size)
+        guard count <= ATPConstants.maxResponsePackets else {
+            throw AFPError.protocolError(
+                "an ATP response of \(payload.count) bytes needs \(count) packets, "
+                    + "more than the \(ATPConstants.maxResponsePackets) the protocol allows"
+            )
+        }
         for sequence in 0..<count {
             let start = payload.startIndex + sequence * size
             let end = min(payload.endIndex, start + size)
@@ -257,6 +265,8 @@ public struct ATPResponseTimeout: Error, CustomStringConvertible, Sendable {
 /// DDP protocol type for ATP - not in ATPPacketBuilder since it's a DDP layer concept
 enum ATPConstants {
     static let protocolType: UInt8 = 0x03
+    /// Inside AppleTalk, Chapter 9: a TResp message is limited to 8 packets (seq 0-7).
+    static let maxResponsePackets = 8
 }
 
 // Note: AEPConstants is now defined in AEPPacketBuilder.swift

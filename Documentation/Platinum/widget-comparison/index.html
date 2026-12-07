@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Platinum widget comparison — AfterTalk vs appearence</title>
+<style>
+  :root {
+    --bg: #2a2a3a;
+    --panel: #ececec;
+    --ink: #111;
+    --muted: #555;
+    --desk: #666699;
+  }
+  body {
+    margin: 0;
+    font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
+    background: var(--bg);
+    color: #eee;
+  }
+  header {
+    padding: 20px 28px 8px;
+  }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p.lead { color: #ccc; max-width: 80ch; }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    padding: 16px 28px 28px;
+  }
+  figure {
+    margin: 0;
+    background: var(--desk);
+    border-radius: 6px;
+    overflow: auto;
+    padding: 12px;
+  }
+  figure img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    image-rendering: pixelated;
+  }
+  figcaption {
+    color: #ddd;
+    padding: 8px 4px 0;
+    font-weight: 600;
+  }
+  .sections {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
+    padding: 0 28px 28px;
+  }
+  table {
+    width: calc(100% - 56px);
+    margin: 0 28px 40px;
+    border-collapse: collapse;
+    background: #1c1c28;
+  }
+  th, td {
+    border-bottom: 1px solid #333;
+    padding: 7px 8px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th { color: #bbb; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  .st-wired { color: #7dcea0; }
+  .st-drawn { color: #f4d03f; }
+  .st-partial { color: #eb984e; }
+  .st-native { color: #85c1e9; }
+  .st-missing { color: #e74c3c; }
+  .missing { color: #f5b7b1; padding: 12px; }
+  code { background: #111; padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Platinum widget comparison</h1>
+  <p class="lead">
+    AfterTalk (left) draws Mac OS 9 Platinum controls from
+    <code>SwiftImGui/Sources/CImGui/platinum_cdef.cpp</code> and the WDEF 64
+    path in <code>imgui.cpp</code>. The right column is the pixel-accurate
+    Python reference in <code>appearence</code>, Silver scheme.
+  </p>
+</header>
+
+<div class="pair">
+  <figure>
+    <img src="aftertalk-gallery-crop.png" alt="AfterTalk gallery">
+    <figcaption>AfterTalk — Platinum Widget Gallery</figcaption>
+  </figure>
+  <figure>
+    <img src="reference-demo.png" alt="appearence demo">
+    <figcaption>appearence — render_demo(Silver)</figcaption>
+  </figure>
+</div>
+
+<h2 style="padding:0 28px">Reference sections</h2>
+<div class="sections">
+  <figure><img src="reference-buttons.png" alt="buttons"><figcaption>Buttons</figcaption></figure>
+  <figure><img src="reference-selection.png" alt="selection"><figcaption>Selection</figcaption></figure>
+  <figure><img src="reference-sliders.png" alt="sliders"><figcaption>Sliders &amp; scrollbars</figcaption></figure>
+  <figure><img src="reference-text.png" alt="text"><figcaption>Text &amp; input</figcaption></figure>
+  <figure><img src="reference-containers.png" alt="containers"><figcaption>Containers</figcaption></figure>
+  <figure><img src="reference-indicators.png" alt="indicators"><figcaption>Indicators</figcaption></figure>
+  <figure><img src="reference-windows.png" alt="windows"><figcaption>Window types</figcaption></figure>
+  <figure><img src="reference-menus.png" alt="menus"><figcaption>Menus</figcaption></figure>
+</div>
+
+<h2 style="padding:0 28px">Inventory</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Widget</th>
+      <th>Reference</th>
+      <th>AfterTalk draw path</th>
+      <th>Used in app</th>
+      <th>Status</th>
+      <th>Notes</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td>Push Button</td><td>CDEF 23</td><td>platinum_draw_push_button / ImGui.Button</td><td>Chooser, login, dialogs</td><td class='st-wired'>wired</td><td>Default ring follows keyboard nav (NavId). Pressed/default states in the gallery are CDEF draws.</td></tr><tr><td>Checkbox</td><td>CDEF 23</td><td>12×12 glyphs in imgui_widgets.cpp Checkbox()</td><td>Chooser Read Only</td><td class='st-wired'>wired</td><td>Mixed state via ImGuiItemFlags_MixedValue. Inactive uses BeginDisabled.</td></tr><tr><td>Radio Button</td><td>CDEF 23</td><td>glyphs in imgui_widgets.cpp RadioButton()</td><td>Login Guest / Registered User</td><td class='st-wired'>wired</td><td>No mixed-state radio in AfterTalk app UI.</td></tr><tr><td>Bevel Button</td><td>CDEF 2</td><td>platinum_draw_bevel_button</td><td>not used in AfterTalkGUI</td><td class='st-drawn'>drawn</td><td>Renderer exists; gallery draws it directly. No ImGui widget wrapper.</td></tr><tr><td>Popup Button</td><td>CDEF 25</td><td>platinum_draw_popup_button / Combo</td><td>Chooser transport + interface</td><td class='st-wired'>wired</td><td>ImGui Combo uses the CDEF 25 frame.</td></tr><tr><td>Disclosure Triangle</td><td>CDEF 4</td><td>platinum_draw_disclosure_triangle / TreeNode</td><td>File list folder expand</td><td class='st-wired'>wired</td><td>List view uses a custom InvisibleButton + CDEF draw.</td></tr><tr><td>Slider</td><td>CDEF 3</td><td>platinum_draw_slider / SliderFloat / VSliderFloat</td><td>not used in AfterTalkGUI</td><td class='st-wired'>wired</td><td>CDEF 3 4bpp diamond thumb + clut -20233. Gallery draws ticks=5 like the reference.</td></tr><tr><td>Scrollbar</td><td>CDEF 24</td><td>platinum_draw_scrollbar</td><td>File list, icon grid</td><td class='st-wired'>wired</td><td>68k single-arrow layout (arrows at opposite ends). ImGui windows use the same CDEF.</td></tr><tr><td>Progress Bar</td><td>CDEF 5</td><td>platinum_draw_progress_bar / ProgressBar</td><td>Transfer progress dialog</td><td class='st-wired'>wired</td><td>Negative fraction draws the indeterminate barber pole.</td></tr><tr><td>Edit Text</td><td>CDEF 17</td><td>platinum_draw_edit_text_frame / InputText</td><td>Login, rename, Get Info, Chooser TCP</td><td class='st-wired'>wired</td><td>Focus ring is CDEF 17 focused frame.</td></tr><tr><td>Static Text</td><td>CDEF 18</td><td>Text / TextDisabled</td><td>every screen</td><td class='st-partial'>partial</td><td>No dedicated CDEF 18 renderer; Charcoal labels via ImGui text.</td></tr><tr><td>Group Box</td><td>CDEF 10</td><td>platinum_draw_group_box</td><td>not used in AfterTalkGUI</td><td class='st-drawn'>drawn</td><td>Title gap + label via platinum_draw_group_box_titled.</td></tr><tr><td>Tabs</td><td>CDEF 8</td><td>platinum_draw_tabs / platinum_draw_tab_pane</td><td>not used in AfterTalkGUI</td><td class='st-drawn'>drawn</td><td>Labels and widths via platinum_draw_tabs_labeled. ImGui TabBar is not Platinum-themed.</td></tr><tr><td>List Box</td><td>CDEF 22</td><td>platinum_draw_list_box_frame / tables</td><td>Chooser server list, file list</td><td class='st-drawn'>drawn</td><td>Frame matches CDEF 17. File browser still uses ImGui tables.</td></tr><tr><td>Image Well</td><td>CDEF 11</td><td>platinum_draw_image_well</td><td>not used in AfterTalkGUI</td><td class='st-drawn'>drawn</td><td></td></tr><tr><td>Placard</td><td>CDEF 14</td><td>platinum_draw_placard</td><td>not used in AfterTalkGUI</td><td class='st-drawn'>drawn</td><td></td></tr><tr><td>Window Header</td><td>CDEF 21</td><td>platinum_draw_window_header / StatusBar</td><td>StatusBar (hand-drawn CDEF 21 sequence)</td><td class='st-drawn'>drawn</td><td>StatusBar reimplements CDEF 21 rather than calling the C function.</td></tr><tr><td>Separator</td><td>CDEF 9</td><td>platinum_draw_separator / Separator</td><td>dialogs, Chooser, Get Info</td><td class='st-wired'>wired</td><td></td></tr><tr><td>Document Window</td><td>WDEF 64</td><td>imgui.cpp Platinum frame</td><td>every window</td><td class='st-wired'>wired</td><td>Close / zoom / collapse / grow box / titlebar stripes.</td></tr><tr><td>Dialog / Modal</td><td>WDEF 65 / 66</td><td>PopupModal + NoResize</td><td>Rename, delete, new folder, alerts</td><td class='st-partial'>partial</td><td>Uses document chrome with NoResize. No dedicated WDEF 65/66/67 ports.</td></tr><tr><td>Menu Bar / Menu</td><td>MBDF / MDEF</td><td>NativeMenu (AppKit)</td><td>application menus</td><td class='st-native'>native</td><td>Not Platinum-drawn. appearence has mbdf_standard / mdef_standard.</td></tr><tr><td>Little Arrows</td><td>CDEF 6</td><td>platinum_draw_little_arrows</td><td>—</td><td class='st-drawn'>drawn</td><td>Procedural fallback (cdef_6.bin not bundled).</td></tr><tr><td>Chasing Arrows</td><td>CDEF 7</td><td>platinum_draw_chasing_arrows</td><td>—</td><td class='st-drawn'>drawn</td><td>Procedural 8-frame spinner (cdef_7.bin not bundled; appearence draws nothing without the bin).</td></tr><tr><td>Popup Arrow</td><td>CDEF 12</td><td>platinum_draw_popup_arrow</td><td>CDEF 25 popup button</td><td class='st-drawn'>drawn</td><td>Procedural fallback (cdef_12.bin not bundled).</td></tr><tr><td>Picture Frame</td><td>CDEF 19</td><td>platinum_draw_picture_frame</td><td>—</td><td class='st-drawn'>drawn</td><td>EraseRect only, matching the CDEF.</td></tr><tr><td>Icon Frame</td><td>CDEF 20</td><td>platinum_draw_icon_frame</td><td>—</td><td class='st-drawn'>drawn</td><td>EraseRect only, matching the CDEF.</td></tr><tr><td>User Pane</td><td>CDEF 16</td><td>—</td><td>—</td><td class='st-drawn'>drawn</td><td>CDEF 16 draws nothing; gallery reserves an empty rect.</td></tr><tr><td>Radio Group</td><td>CDEF 26</td><td>—</td><td>—</td><td class='st-missing'>missing</td><td>Reference only. App uses individual radio buttons.</td></tr>
+  </tbody>
+</table>
+</body>
+</html>

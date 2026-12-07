@@ -229,15 +229,48 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         }
     }
 
-    func withReconnect<T>(_ operation: () async throws -> T) async throws -> T {
+    /// Whether an operation may be run a second time after a reconnect.
+    enum RetryOnReconnect {
+        /// Reading something. Running it again returns the same answer, so a
+        /// dropped connection can be hidden from the caller.
+        case safeToRepeat
+        /// Changing something. A request that was in flight when the connection
+        /// dropped may already have been carried out by the server, so running
+        /// it again would apply it twice. The session reconnects, but the
+        /// caller is told the operation's result is unknown.
+        case mustNotRepeat
+    }
+
+    /// Runs an operation, reconnecting if the connection has gone away.
+    /// The policy is required rather than defaulted so a mutation can never
+    /// quietly inherit retry semantics.
+    func withReconnect<T>(
+        _ policy: RetryOnReconnect,
+        _ operation: () async throws -> T
+    ) async throws -> T {
         do {
             return try await operation()
         } catch {
-            if isConnectionError(error) {
-                try await reconnect()
-                return try await operation()
+            guard isConnectionError(error) else {
+                throw error
             }
-            throw error
+            logger.debug("withReconnect: Connection lost, reconnecting...")
+            try await reconnect()
+            switch policy {
+            case .safeToRepeat:
+                logger.debug("withReconnect: Reconnected, repeating the operation")
+                return try await operation()
+            case .mustNotRepeat:
+                logger.error("withReconnect: Connection lost during a change; result unknown")
+                throw NSError(
+                    domain: NSPOSIXErrorDomain, code: Int(EIO),
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "The connection dropped while the change was in progress, so whether "
+                            + "the server applied it is unknown. Check before trying again."
+                    ]
+                )
+            }
         }
     }
 
@@ -265,7 +298,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
 
         let accessMode: ForkAccessMode = modes.contains(.write) ? .readWrite : .readOnly
         do {
-            let newForkRef = try await withReconnect {
+            let newForkRef = try await withReconnect(.safeToRepeat) {
                 try await self.client.openFork(
                     volumeID: self.currentVolumeID,
                     directoryID: afpItem.parentDirectoryID,
@@ -297,7 +330,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         let timeSinceLastRefresh = Date().timeIntervalSince(afpItem.lastRefreshed)
         guard timeSinceLastRefresh >= Self.refreshInterval else { return }
 
-        let currentInfo = try await withReconnect {
+        let currentInfo = try await withReconnect(.safeToRepeat) {
             try await self.client.getFileDirParams(
                 volumeID: self.currentVolumeID,
                 directoryID: afpItem.parentDirectoryID,
@@ -463,12 +496,12 @@ extension AFPVolume: FSVolume.Operations {
             do {
                 let existingEntry = self.withStateLock { self._openForks[afpItem.nodeID] }
                 if let entry = existingEntry, entry.writable, entry.generation == self.currentGeneration {
-                    try await self.withReconnect {
+                    try await self.withReconnect(.mustNotRepeat) {
                         try await self.client.setForkParams(entry.forkRef, length: targetLength)
                     }
                 } else {
                     // Open temporarily for write, truncate, and await closeFork cleanly
-                    try await self.withReconnect {
+                    try await self.withReconnect(.mustNotRepeat) {
                         let forkRef = try await self.client.openFork(
                             volumeID: self.currentVolumeID,
                             directoryID: afpItem.parentDirectoryID,
@@ -527,7 +560,7 @@ extension AFPVolume: FSVolume.Operations {
                 return
             }
             do {
-                let info = try await self.withReconnect {
+                let info = try await self.withReconnect(.safeToRepeat) {
                     try await self.client.getFileDirParams(
                         volumeID: self.currentVolumeID,
                         directoryID: dirNodeID,
@@ -562,7 +595,7 @@ extension AFPVolume: FSVolume.Operations {
             }
 
             do {
-                let baseInfo = try await self.withReconnect {
+                let baseInfo = try await self.withReconnect(.safeToRepeat) {
                     try await self.client.getFileDirParams(
                         volumeID: self.currentVolumeID,
                         directoryID: dirNodeID,
@@ -697,7 +730,7 @@ extension AFPVolume: FSVolume.Operations {
                 return
             }
             do {
-                let info: AFPFileInfo = try await self.withReconnect {
+                let info: AFPFileInfo = try await self.withReconnect(.mustNotRepeat) {
                     let volID = self.currentVolumeID
                     if isDir {
                         _ = try await self.client.createDirectory(volumeID: volID, directoryID: dirNodeID, name: nameString)
@@ -756,7 +789,7 @@ extension AFPVolume: FSVolume.Operations {
                 return
             }
             do {
-                try await self.withReconnect {
+                try await self.withReconnect(.mustNotRepeat) {
                     try await self.client.delete(volumeID: self.currentVolumeID, directoryID: dirNodeID, path: itemName)
                 }
                 self.itemCache.remove(nodeID: itemNodeID)
@@ -800,7 +833,7 @@ extension AFPVolume: FSVolume.Operations {
                 return
             }
             do {
-                try await self.withReconnect {
+                try await self.withReconnect(.mustNotRepeat) {
                     let volID = self.currentVolumeID
                     if let over = overItemInfo {
                         try await self.client.delete(volumeID: volID, directoryID: dstDirID, path: over.name)
@@ -870,7 +903,7 @@ extension AFPVolume: FSVolume.Operations {
                 return
             }
             do {
-                let items = try await self.withReconnect {
+                let items = try await self.withReconnect(.safeToRepeat) {
                     try await self.client.enumerate(
                         volumeID: self.currentVolumeID,
                         directoryID: dirNodeID,
@@ -984,7 +1017,7 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                 return
             }
             do {
-                let forkRefNum = try await self.withReconnect {
+                let forkRefNum = try await self.withReconnect(.safeToRepeat) {
                     try await self.client.openFork(
                         volumeID: self.currentVolumeID,
                         directoryID: afpItem.parentDirectoryID,
@@ -1105,7 +1138,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                 return
             }
             do {
-                let data = try await self.withReconnect {
+                let data = try await self.withReconnect(.safeToRepeat) {
                     let forkRef = try await self.ensureValidFork(for: afpItem, requireWrite: false)
                     return try await self.client.read(
                         forkRefNum: forkRef,
@@ -1278,7 +1311,7 @@ extension AFPVolume: FSVolume.ReadWriteOperations {
                 return
             }
             do {
-                try await self.withReconnect {
+                try await self.withReconnect(.mustNotRepeat) {
                     let forkRef = try await self.ensureValidFork(for: afpItem, requireWrite: true)
                     // Chunk large writes to stay well within AFP/XPC payload limits
                     var written = 0
@@ -1390,7 +1423,7 @@ extension AFPVolume: FSVolume.XattrOperations {
             }
 
             do {
-                return try await withReconnect {
+                return try await withReconnect(.safeToRepeat) {
                     let forkRef = try await self.client.openFork(
                         volumeID: self.currentVolumeID,
                         directoryID: afpItem.parentDirectoryID,

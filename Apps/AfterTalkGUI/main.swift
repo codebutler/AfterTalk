@@ -28,6 +28,11 @@ struct AfterTalkScene: Scene {
 
         state._focusedGetInfo = nil
 
+        // Render Platinum Widget Gallery if open
+        if state.showWidgetGallery {
+            WidgetGalleryScreen(appState: state).render()
+        }
+
         // Render Chooser window if open
         if state.showChooser {
             ChooserScreen(state: state).render()
@@ -72,7 +77,7 @@ struct AfterTalkScene: Scene {
         state.getInfoWindows.removeAll { !$0.isOpen }
 
         // If all windows were closed, bring back Chooser so the user is never stranded
-        if !state.showChooser && state.loginServer == nil && state.volumeSelectState == nil && state.browserSessions.isEmpty {
+        if !state.showChooser && !state.showWidgetGallery && state.loginServer == nil && state.volumeSelectState == nil && state.browserSessions.isEmpty {
             state.openChooserWindow()
         }
 
@@ -82,11 +87,35 @@ struct AfterTalkScene: Scene {
     }
 }
 
+// MARK: - Widget Gallery CLI
+
+@MainActor
+private func parseWidgetGalleryArgs(into appState: AppState) {
+    let args = CommandLine.arguments
+    guard args.contains("--widget-gallery") else { return }
+
+    appState.showWidgetGallery = true
+    appState.showChooser = false
+    appState.currentSchemeIndex = 0
+
+    if let outArg = args.first(where: { $0.hasPrefix("--widget-gallery-out=") }) {
+        appState.widgetGalleryCapturePath = String(outArg.dropFirst("--widget-gallery-out=".count))
+    } else if let idx = args.firstIndex(of: "--widget-gallery-out"),
+              args.index(after: idx) < args.endIndex {
+        appState.widgetGalleryCapturePath = args[args.index(after: idx)]
+    }
+
+    if args.contains("--widget-gallery-exit") {
+        appState.widgetGalleryShouldExit = true
+    }
+}
+
 // MARK: - Entry Point
 
 MainActor.assumeIsolated {
     let appState = AppState()
     appState.refreshInterfaces()
+    parseWidgetGalleryArgs(into: appState)
     let scene = AfterTalkScene(state: appState)
 
     // Wire OS Finder file drag-and-drop -> upload into focused browser window
@@ -116,12 +145,23 @@ MainActor.assumeIsolated {
     let backspaceShortcut = String(UnicodeScalar(NSBackspaceCharacter)!)
 
     let app = Application()
-    app.showsMainWindow = false
+    app.showsMainWindow = appState.showWidgetGallery
+    if appState.showWidgetGallery {
+        app.initialWindowSize = NSSize(width: 1280, height: 760)
+    }
     app.run(
         scene,
         onConfigure: { dpiScale in
             AppFonts.load(dpiScale: dpiScale)
-            appState.applyCurrentScheme()
+            if appState.showWidgetGallery {
+                platinumSchemes[0].apply()
+                // Keep the gallery in the main Metal framebuffer so it can be
+                // dumped to PNG without Screen Recording permission.
+                let io = ImGui.GetIO()
+                io.pointee.ConfigFlags &= ~Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
+            } else {
+                appState.applyCurrentScheme()
+            }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
@@ -325,6 +365,9 @@ MainActor.assumeIsolated {
         NativeMenu("Window") {
             NativeMenuItem("Chooser", isChecked: { appState.showChooser }) {
                 appState.openChooserWindow()
+            }
+            NativeMenuItem("Widget Gallery", isChecked: { appState.showWidgetGallery }) {
+                appState.showWidgetGallery = true
             }
             NativeMenuItem("Bring All to Front") {
                 Application.bringAllWindowsToFront()

@@ -140,7 +140,7 @@ final class SystemIconTextures {
 
     /// Load a PNG from the Icons resource bundle as RGBA pixel data
     private func loadIconRGBA(_ name: String) -> (rgba: [UInt8], width: Int, height: Int)? {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
+        guard let url = AppResources.bundle.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
               let image = NSImage(contentsOf: url),
               let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
