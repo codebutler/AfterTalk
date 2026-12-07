@@ -1,5 +1,5 @@
 // platinum_cdef.cpp — Mac OS 9 Platinum CDEF control renderers
-// Direct port from Python CDEF renderers at /Users/eric/Sources/Appearance/
+// Direct port from Python CDEF reference renderers.
 // Every drawing call corresponds to specific instructions in the CDEF binaries.
 // Colors and coordinates are EXACT values from 68k binary disassembly.
 
@@ -55,7 +55,7 @@ static inline void draw_outline_rect(ImDrawList* dl, int l, int t, int r, int b,
 #define point draw_point
 
 // platinum_cdef23.cpp — CDEF 23 Push Button, Checkbox, Radio Button
-// Direct port from /Users/eric/Sources/Appearance/appearance/cdefs/cdef23_buttons.py
+// Direct port from the Python CDEF 23 reference renderer (cdef23_buttons.py).
 // Every drawing call corresponds to a specific instruction in the CDEF 23 binary.
 
 

@@ -132,7 +132,7 @@ static const ImU64          IM_U64_MAX = (2ULL * 9223372036854775807LL + 1);
 
 // ===========================================================================
 // Mac OS 9 Platinum Theme — Control Color Constants
-// From CDEF reverse engineering (see /Users/eric/Sources/Appearance/)
+// From CDEF reverse engineering.
 // ===========================================================================
 
 // Platinum mode detection (mirrors WindowBorderSize check for windows)

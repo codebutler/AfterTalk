@@ -1,8 +1,8 @@
 // platinum_quickdraw.h
 // Port of the 1984 Macintosh QuickDraw source code to C.
 //
-// Ported from the 68k assembly via the Python port at
-// /Users/eric/Sources/Appearance/quickdraw.py
+// Ported from the 68k assembly via the Python Platinum reference port
+// (quickdraw.py).
 //
 // Source assembly files: GrafTypes.a, Rects.a, Lines.a, DrawArc.a,
 //                        RRects.a, Ovals.a, DrawLine.a, Util.a

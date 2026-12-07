@@ -1,5 +1,5 @@
-// File: '/Users/eric/Code/ClassicShare/SwiftImGui/Sources/CImGui/Charcoal.ttf' (82634 bytes)
-// Exported using binary_to_compressed_c.exe -base85 "/Users/eric/Code/ClassicShare/SwiftImGui/Sources/CImGui/Charcoal.ttf" Charcoal
+// File: 'Charcoal.ttf' (82634 bytes)
+// Exported using binary_to_compressed_c -base85 "Charcoal.ttf" Charcoal
 static const char Charcoal_compressed_data_base85[75900+1] =
     "7])#######1-J#e'/###[),##2(V$#Q6>##f[n42']`Z=%->>#;ukU%7(pu8uSMwoR_&##j5+##/MF0F--,i6<='##4,(##9O;'IBCZsgxL%##(m.N1q7^-GAq0Rtjb)##4x#F7cHIkE"
     "Ytahnx6####+*##`t%:C`5OAX6/+##A$b30+0DUCtN%@RWhXw0qHs-$f'TqL>t>0L.2###?X]w'D3n0FG'APX4o5pLL=v;-o6Q<BDx=#MYV$lLV/prQ0iR/GLQCJLM:M>?08OA-qmnUC"

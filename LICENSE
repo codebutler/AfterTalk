@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-Party Notices:
-- Dear ImGui (SwiftImGui/Sources/CImGui/imgui/): MIT License, Copyright (c) 2014-2025 Omar Cornut.
-- AfterTalkDriver derives portions of its Classic Mac OS ATLK/DRVR skeleton from AVPN 0.4.9.1 (included under AfterTalkDriver/avpn0.4.9.1/ with original README).
-- Swift Package dependencies (swift-argument-parser, swift-log, swift-nio, swift-binary-parsing, linenoise-swift) are governed by their respective licenses.
