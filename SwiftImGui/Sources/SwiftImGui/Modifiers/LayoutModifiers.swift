@@ -23,4 +23,11 @@ extension UIComponent {
             after: { ImGui.EndGroup() }
         )
     }
+
+    /// Vertically aligns text baseline with adjacent framed controls (InputText, Combo, Button).
+    public func alignTextToFramePadding() -> ModifiedComponent {
+        modifier(
+            before: { ImGui.AlignTextToFramePadding() }
+        )
+    }
 }

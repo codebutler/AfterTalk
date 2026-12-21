@@ -58,12 +58,17 @@ public struct Text: UIComponent {
             ImGui.PushTextWrapPos(0)
         }
 
+        let dimInactive = !PlatinumIsWindowActive() && !PlatinumIsInDocumentSurface()
         for (i, segment) in segments.enumerated() {
             if i > 0 {
                 ImGui.SameLine(0, 0)
             }
             if let color = segment.color {
                 ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), color)
+                ImGui.TextUnformatted(segment.content, nil)
+                ImGui.PopStyleColor()
+            } else if dimInactive {
+                ImGui.PushStyleColor(Int32(ImGuiCol_Text.rawValue), ImVec4(0.47, 0.47, 0.47, 1.0))
                 ImGui.TextUnformatted(segment.content, nil)
                 ImGui.PopStyleColor()
             } else {

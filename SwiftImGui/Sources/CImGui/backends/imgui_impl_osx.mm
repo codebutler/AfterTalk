@@ -1206,6 +1206,7 @@ static void ImGui_ImplOSX_SetWindowSize(ImGuiViewport* viewport, ImVec2 size)
     rect.size.width = size.x;
     rect.size.height = size.y;
     [window setFrame:rect display:YES];
+    [window invalidateShadow];
 }
 
 static ImVec2 ImGui_ImplOSX_GetWindowFramebufferScale(ImGuiViewport* viewport)

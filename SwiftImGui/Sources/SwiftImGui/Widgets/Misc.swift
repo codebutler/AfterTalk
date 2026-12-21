@@ -150,6 +150,38 @@ public struct SetWindowFocus: UIComponent {
     }
 }
 
+/// Sets a named window's collapsed (WindowShade) state.
+public struct SetWindowCollapsed: UIComponent {
+    private let name: String
+    private let collapsed: Bool
+
+    public init(_ name: String, collapsed: Bool) {
+        self.name = name
+        self.collapsed = collapsed
+    }
+
+    public func render() {
+        ImGui.SetWindowCollapsed(name, collapsed, 0)
+    }
+
+    public static func now(_ name: String, collapsed: Bool) {
+        ImGui.SetWindowCollapsed(name, collapsed, 0)
+    }
+}
+
+/// Moves keyboard focus to the next widget (offset 0) or a relative offset.
+public struct SetKeyboardFocusHere: UIComponent {
+    private let offset: Int32
+
+    public init(offset: Int32 = 0) {
+        self.offset = offset
+    }
+
+    public func render() {
+        ImGui.SetKeyboardFocusHere(offset)
+    }
+}
+
 /// Calls a handler when the current window is focused.
 public struct OnWindowFocused: UIComponent {
     private let flags: ImGuiFocusedFlags

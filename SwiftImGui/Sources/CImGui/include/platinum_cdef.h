@@ -44,6 +44,11 @@ void platinum_draw_placard(ImDrawList* dl, int left, int top, int right, int bot
 void platinum_draw_window_header(ImDrawList* dl, int left, int top, int right, int bottom,
                                   bool active, int variant);
 
+// Appearance Manager — Platinum List View / Data Browser column header cell
+void platinum_draw_list_header_cell(ImDrawList* dl, int left, int top, int right, int bottom,
+                                    bool active, bool sorted, bool pressed,
+                                    bool draw_top_border, bool draw_left_border, bool draw_right_border);
+
 // CDEF 11 — Image Well
 void platinum_draw_image_well(ImDrawList* dl, int left, int top, int right, int bottom,
                                bool active, bool fill_center);

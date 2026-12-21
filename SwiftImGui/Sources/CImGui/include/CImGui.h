@@ -72,6 +72,34 @@ extern "C"
 #endif
 void PlatinumSetNextButtonDefault(bool is_default);
 
+// Temporarily narrow the current ImGui window's WorkRect.Max.x (e.g. inside PlatinumTabView / PlatinumGroupBox)
+// so Separator() and full-width controls never bleed past the container's inner right edge.
+#ifdef __cplusplus
+extern "C"
+#endif
+float PlatinumPushWorkRectMaxX(float max_x);
+
+#ifdef __cplusplus
+extern "C"
+#endif
+void PlatinumPopWorkRectMaxX(float prev_max_x);
+
+// Returns true when rendering inside a white document/list/table surface or popup menu
+// (where inactive text stays readable black), false on gray dialog/control-panel chrome.
+#ifdef __cplusplus
+extern "C"
+#endif
+bool PlatinumIsInDocumentSurface(void);
+
+// Queue a Cmd+<key> text-editing shortcut into Dear ImGui (for native macOS Edit menu forwarding).
+inline void CImGui_SendTextEditShortcut(ImGuiKey key) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Super, true);
+    io.AddKeyEvent(key, true);
+    io.AddKeyEvent(key, false);
+    io.AddKeyEvent(ImGuiMod_Super, false);
+}
+
 // Register a callback for OS file drag-and-drop onto macOS viewport windows.
 #ifdef __APPLE__
 #ifdef __cplusplus

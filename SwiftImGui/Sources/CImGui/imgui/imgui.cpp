@@ -4019,11 +4019,13 @@ void ImGui::RenderFrame(ImVec2 p_min, ImVec2 p_max, ImU32 fill_col, bool borders
     // Platinum sunken inset frame (CDEF 17 — edit text, list box)
     if (borders && g.Style.FrameBorderSize > 0.0f)
     {
-        bool is_focused = (g.NavId == g.LastItemData.ID) ||
-                          (g.ActiveId == g.LastItemData.ID);
+        bool is_disabled = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+        bool is_focused = !is_disabled &&
+                          ((g.NavId == g.LastItemData.ID) ||
+                           (g.ActiveId == g.LastItemData.ID));
         platinum_draw_edit_text_frame(window->DrawList,
             (int)p_min.x, (int)p_min.y, (int)p_max.x, (int)p_max.y,
-            PlatinumIsWindowActive(), is_focused);
+            PlatinumIsWindowActive() && !is_disabled, is_focused);
         return;
     }
 
@@ -7501,6 +7503,30 @@ extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b) {
     *g = platinum_scheme_c4[1];
     *b = platinum_scheme_c4[2];
 }
+extern "C" float PlatinumPushWorkRectMaxX(float max_x) {
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    if (!w) return max_x;
+    float prev = w->WorkRect.Max.x;
+    if (max_x < prev)
+        w->WorkRect.Max.x = max_x;
+    return prev;
+}
+extern "C" void PlatinumPopWorkRectMaxX(float prev_max_x) {
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    if (w)
+        w->WorkRect.Max.x = prev_max_x;
+}
+extern "C" bool PlatinumIsInDocumentSurface(void) {
+    ImGuiContext* ctx = GImGui;
+    if (!ctx) return false;
+    if (ctx->CurrentTable != NULL) return true;
+    ImGuiWindow* w = ctx->CurrentWindow;
+    if (!w) return false;
+    if ((w->Flags & ImGuiWindowFlags_Popup) != 0) return true;
+    if ((w->Flags & ImGuiWindowFlags_ChildWindow) != 0 && (w->ChildFlags & ImGuiChildFlags_Borders) != 0)
+        return true;
+    return false;
+}
 static const ImU32 PLATINUM_TEXT_SHADOW = IM_COL32(0xEE, 0xEE, 0xEE, 0xFF);      // Emboss shadow
 static const ImU32 PLATINUM_INACTIVE_GRAY = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);    // Inactive window fill
 static const ImU32 PLATINUM_INACTIVE_DARK = IM_COL32(0x99, 0x99, 0x99, 0xFF);    // Inactive text/shadows
@@ -7581,7 +7607,7 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
     // Platinum frame active state: match the title bar highlight logic.
     // Use viewport focus (IsFocused) so clicking child widgets doesn't
     // cause the frame to redraw as inactive.
-    bool is_active = (window->RootWindowForTitleBarHighlight == g.NavWindow);
+    bool is_active = g.IO.AppFocused && (window->RootWindowForTitleBarHighlight == g.NavWindow);
     if (!is_active && g.IO.AppFocused)
     {
         // Check if NavWindow is inside the same root window
@@ -7620,25 +7646,46 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
 
         if (!is_active)
         {
-            // Inactive window: fill with INACTIVE_GRAY, frame with black
+            // Authentic Mac OS 9 WDEF 64 inactive window frame:
+            // Flat #DDDDDD frame, #555555 outer & inner borders, no 3D bevel, no grow ridges.
+            const ImU32 inactive_border = IM_COL32(0x55, 0x55, 0x55, 255);
             window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
-            // Outer black frame
-            window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), PLATINUM_BLACK);
-            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK);
-            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), PLATINUM_BLACK);
-            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), PLATINUM_BLACK);
-            // Content gets white fill with simple bevel
-            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + s.x - 1, p.y + ct + 1), PLATINUM_INACTIVE_GRAY);
-            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + ct), ImVec2(p.x + 2, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
-            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
-            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + ct), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_INACTIVE_GRAY);
-            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + ct + 1), ImVec2(p.x + s.x - 2, p.y + s.y - 2), GetColorU32(ImGuiCol_WindowBg));
+            // Outer #555555 1px frame
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), inactive_border);
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), inactive_border);
+            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), inactive_border);
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), inactive_border);
+            if (!is_collapsed)
+            {
+                // Inner content border at the exact active inset (x=5..W-7, y=ct+2..H-7)
+                window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + ct + 2), ImVec2(p.x + s.x - 6, p.y + ct + 3), inactive_border);
+                window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + ct + 3), ImVec2(p.x + 6, p.y + s.y - 7), inactive_border);
+                window->DrawList->AddRectFilled(ImVec2(p.x + 5, p.y + s.y - 7), ImVec2(p.x + s.x - 6, p.y + s.y - 6), inactive_border);
+                window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 7, p.y + ct + 3), ImVec2(p.x + s.x - 6, p.y + s.y - 7), inactive_border);
+                // Content fill
+                window->DrawList->AddRectFilled(ImVec2(p.x + 6, p.y + ct + 3), ImVec2(p.x + s.x - 7, p.y + s.y - 7), GetColorU32(ImGuiCol_WindowBg));
+                // Flat inactive bottom gutter & grow-box corner (no diagonal ridges)
+                if (!(window->Flags & ImGuiWindowFlags_NoResize))
+                {
+                    const float sep_x = p.x + s.x - 22;
+                    const float sep_y = p.y + s.y - 22;
+                    const float cb_left = p.x + 5;
+                    const float cb_right = p.x + s.x - 7;
+                    const float cb_bottom = p.y + s.y - 7;
+                    window->DrawList->AddRectFilled(ImVec2(cb_left + 1, sep_y + 1), ImVec2(cb_right, cb_bottom), PLATINUM_INACTIVE_GRAY);
+                    window->DrawList->AddRectFilled(ImVec2(cb_left, sep_y), ImVec2(cb_right + 1, sep_y + 1), inactive_border);
+                    window->DrawList->AddRectFilled(ImVec2(sep_x, sep_y), ImVec2(sep_x + 1, cb_bottom + 1), inactive_border);
+                }
+            }
             return;
         }
 
         // === Step 1: Fill titlebar with frame color (Phase 2 from Python) ===
         // Python: draw.rectangle([1, 1, wdef_width - 2, tb_y2], fill=frame_color)
-        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 1, p.y + ct), PLATINUM_FRAME_FILL);
+        window->DrawList->AddRectFilled(
+            ImVec2(p.x + 1, p.y + 1),
+            ImVec2(p.x + s.x - 1, is_collapsed ? (p.y + s.y - 1) : (p.y + ct)),
+            PLATINUM_FRAME_FILL);
 
         // === Content area drawing (Steps 2-12) - SKIP for collapsed windows ===
         // Per Python: if collapsed, draw_frame() is NOT called, only outer border
@@ -7775,33 +7822,56 @@ static void ImGui::RenderWindowOuterBorders(ImGuiWindow* window)
             }
         }
         } // End of if (!is_collapsed)
-
-        // === Outer black frame (Phase 6: Final FrameRect) ===
-        // For collapsed windows: no bottom border, left/right extend full height
-        // (titlebar content fills to bottom edge, only side borders frame it)
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), PLATINUM_BLACK);           // top
-        if (!is_collapsed)
-        {
-            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK); // bottom
-            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), PLATINUM_BLACK);     // left
-            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), PLATINUM_BLACK); // right
-        }
         else
         {
-            // Collapsed: left/right borders extend full height (no bottom border row)
-            window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y), PLATINUM_BLACK);         // left to bottom
-            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK); // right to bottom
+            // Authentic Mac OS 9 WDEF 64 WindowShade (collapsed) 3D outer bevel:
+            // Top/left white highlight, asymmetric right/bottom shadow (#999999 + inner black).
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 3, p.y + 2), PLATINUM_HIGHLIGHT); // top highlight
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + 2, p.y + s.y - 3), PLATINUM_HIGHLIGHT); // left highlight
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 3, p.y + 2), ImVec2(p.x + s.x - 2, p.y + s.y - 2), PLATINUM_SHADOW); // right shadow
+            window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + 1), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_BLACK);  // right inner black
+            window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + s.y - 3), ImVec2(p.x + s.x - 2, p.y + s.y - 2), PLATINUM_SHADOW); // bottom shadow
+            window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), PLATINUM_BLACK);  // bottom inner black
         }
+
+        // === Outer black frame (Phase 6: Final FrameRect) ===
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), PLATINUM_BLACK);           // top
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), PLATINUM_BLACK); // bottom
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), PLATINUM_BLACK);     // left
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), PLATINUM_BLACK); // right
+    }
+    else if (g.Style.FrameBorderSize > 0.0f && (window->Flags & ImGuiWindowFlags_Popup) != 0 && !(window->Flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)) && (window->Flags & ImGuiWindowFlags_NoBackground) == 0)
+    {
+        // Authentic Mac OS 9 MDEF 0 Platinum popup / context menu chrome:
+        // 1px #000000 outer border + 1px 3D inner bevel (#FFFFFF top/left, #AAAAAA bottom/right).
+        const ImVec2 p = window->Pos;
+        const ImVec2 s = window->Size;
+        const ImU32 mdef_black = IM_COL32(0x00, 0x00, 0x00, 255);
+        const ImU32 mdef_hi    = IM_COL32(0xFF, 0xFF, 0xFF, 255);
+        const ImU32 mdef_sh    = IM_COL32(0xAA, 0xAA, 0xAA, 255);
+        // Inner bevel (top/left highlight, bottom/right shadow)
+        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + s.x - 2, p.y + 2), mdef_hi);
+        window->DrawList->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + 2, p.y + s.y - 2), mdef_hi);
+        window->DrawList->AddRectFilled(ImVec2(p.x + 2, p.y + s.y - 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), mdef_sh);
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 2, p.y + 2), ImVec2(p.x + s.x - 1, p.y + s.y - 1), mdef_sh);
+        // Outer 1px black frame
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), mdef_black);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), mdef_black);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), mdef_black);
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), mdef_black);
     }
     else if (border_size > 0.0f && (window->Flags & ImGuiWindowFlags_NoBackground) == 0)
     {
-        // Simple 1px border for non-Platinum windows
+        // Simple 1px border for child boxes & non-Platinum windows (dimmed when inactive)
+        const ImU32 child_border_col = (g.Style.FrameBorderSize > 0.0f && !(window->Flags & ImGuiWindowFlags_Popup) && !PlatinumIsWindowActive())
+            ? IM_COL32(0x55, 0x55, 0x55, 255)
+            : border_col;
         const ImVec2 p = window->Pos;
         const ImVec2 s = window->Size;
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), border_col);
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), border_col);
-        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), border_col);
-        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + s.x, p.y + 1), child_border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + s.y - 1), ImVec2(p.x + s.x, p.y + s.y), child_border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x, p.y + 1), ImVec2(p.x + 1, p.y + s.y - 1), child_border_col);
+        window->DrawList->AddRectFilled(ImVec2(p.x + s.x - 1, p.y + 1), ImVec2(p.x + s.x, p.y + s.y - 1), child_border_col);
     }
     else if (border_size > 0.0f)
     {
@@ -7847,14 +7917,23 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
     const float window_border_size = window->WindowBorderSize;
     if (window->Collapsed)
     {
-        // Title bar only
-        const float backup_border_size = style.FrameBorderSize;
-        g.Style.FrameBorderSize = window->WindowBorderSize;
-        ImU32 title_bar_col = GetColorU32((title_bar_is_highlight && g.NavCursorVisible) ? ImGuiCol_TitleBgActive : ImGuiCol_TitleBgCollapsed);
-        if (window->ViewportOwned)
-            title_bar_col |= IM_COL32_A_MASK; // No alpha (we don't support is_docking_transparent_payload here because simpler and less meaningful, but could with a bit of code shuffle/reuse)
-        RenderFrame(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, true, window_rounding);
-        g.Style.FrameBorderSize = backup_border_size;
+        const bool platinum_collapsed = (window->WindowBorderSize > 0.0f && !(flags & ImGuiWindowFlags_NoTitleBar) && !(flags & ImGuiWindowFlags_ChildWindow) && !window->DockIsActive);
+        if (platinum_collapsed)
+        {
+            if (handle_borders_and_resize_grips && !window->DockNodeAsHost)
+                RenderWindowOuterBorders(window);
+        }
+        else
+        {
+            // Title bar only
+            const float backup_border_size = style.FrameBorderSize;
+            g.Style.FrameBorderSize = window->WindowBorderSize;
+            ImU32 title_bar_col = GetColorU32((title_bar_is_highlight && g.NavCursorVisible) ? ImGuiCol_TitleBgActive : ImGuiCol_TitleBgCollapsed);
+            if (window->ViewportOwned)
+                title_bar_col |= IM_COL32_A_MASK; // No alpha (we don't support is_docking_transparent_payload here because simpler and less meaningful, but could with a bit of code shuffle/reuse)
+            RenderFrame(title_bar_rect.Min, title_bar_rect.Max, title_bar_col, true, window_rounding);
+            g.Style.FrameBorderSize = backup_border_size;
+        }
     }
     else
     {
@@ -8078,19 +8157,23 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     const float font_size_backup = g.FontSize;
     g.FontSize = button_sz;
 
-    // Collapse button first for nav priority
-    if (has_collapse_button)
-        if (CollapseButton(window->GetID("#COLLAPSE"), collapse_button_pos, NULL))
-            window->WantCollapseToggle = true;
-
-    // Close button
-    if (has_close_button)
+    // Authentic Mac OS 9 WDEF 64: title bar widgets (close & collapse boxes) only appear on active windows
+    if (title_bar_is_highlight)
     {
-        ImGuiItemFlags backup_item_flags = g.CurrentItemFlags;
-        g.CurrentItemFlags |= ImGuiItemFlags_NoFocus;
-        if (CloseButton(window->GetID("#CLOSE"), close_button_pos))
-            *p_open = false;
-        g.CurrentItemFlags = backup_item_flags;
+        // Collapse button first for nav priority
+        if (has_collapse_button)
+            if (CollapseButton(window->GetID("#COLLAPSE"), collapse_button_pos, NULL))
+                window->WantCollapseToggle = true;
+
+        // Close button
+        if (has_close_button)
+        {
+            ImGuiItemFlags backup_item_flags = g.CurrentItemFlags;
+            g.CurrentItemFlags |= ImGuiItemFlags_NoFocus;
+            if (CloseButton(window->GetID("#CLOSE"), close_button_pos))
+                *p_open = false;
+            g.CurrentItemFlags = backup_item_flags;
+        }
     }
 
     g.FontSize = font_size_backup;
@@ -8264,11 +8347,8 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     }
     else
     {
-        // Inactive: embossed shadow + gray text (INACTIVE_DARK)
-        // Python: draw.text((tx + 1, ty + 1), title, fill=TEXT_SHADOW, font=font)
-        //         draw.text((tx, ty), title, fill=INACTIVE_DARK, font=font)
-        window->DrawList->AddText(NULL, 0.0f, ImVec2(text_pos.x + 1.0f, text_pos.y + 1.0f), PLATINUM_TEXT_SHADOW, name, name_end);
-        window->DrawList->AddText(NULL, 0.0f, text_pos, PLATINUM_INACTIVE_DARK, name, name_end);
+        // Authentic Mac OS 9 WDEF 64 inactive title: crisp #777777 gray, no emboss shadow
+        window->DrawList->AddText(NULL, 0.0f, text_pos, IM_COL32(0x77, 0x77, 0x77, 255), name, name_end);
     }
 
     window->DrawList->PopClipRect();
@@ -8751,7 +8831,10 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
 
         // Apply minimum/maximum window size constraints and final size
         window->SizeFull = CalcWindowSizeAfterConstraint(window, window->SizeFull);
-        window->Size = window->Collapsed && !(flags & ImGuiWindowFlags_ChildWindow) ? window->TitleBarRect().GetSize() : window->SizeFull;
+        ImVec2 collapsed_size = window->TitleBarRect().GetSize();
+        if (platinum_frame)
+            collapsed_size.y += 3.0f; // 19px titlebar + 3px bottom Platinum bevel/border = 22px WindowShade bar
+        window->Size = window->Collapsed && !(flags & ImGuiWindowFlags_ChildWindow) ? collapsed_size : window->SizeFull;
 
         // POSITION
 
@@ -8952,6 +9035,16 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
             // Amend the partially filled window->DecorationXXX values.
             window->DecoOuterSizeX2 += window->ScrollbarSizes.x;
             window->DecoOuterSizeY2 += window->ScrollbarSizes.y;
+
+            // Platinum WDEF Step 12 always draws a 15px horizontal bottom gutter + grow box
+            // on resizable top-level windows (y = H-22..H-7). Reserve it even when NoScrollbar
+            // is set so inner content never overlaps the bottom gutter or grow box.
+            const bool has_platinum_grow_gutter =
+                !(flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Popup |
+                           ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoTitleBar |
+                           ImGuiWindowFlags_NoResize));
+            if (has_platinum_grow_gutter && !window->ScrollbarX)
+                window->DecoOuterSizeY2 += style.ScrollbarSize;
         }
 
         // UPDATE RECTANGLES (1- THOSE NOT AFFECTED BY SCROLLING)
@@ -13666,7 +13759,17 @@ bool ImGui::BeginPopupEx(ImGuiID id, ImGuiWindowFlags extra_window_flags)
     IM_ASSERT((extra_window_flags & ImGuiWindowFlags_ChildMenu) == 0); // Use BeginPopupMenuEx()
     ImFormatString(name, IM_COUNTOF(name), "##Popup_%08x", id); // No recycling, so we can close/open during the same frame
 
+    const bool platinum_menu_popup = (g.Style.FrameBorderSize > 0.0f) && ((extra_window_flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)) == 0);
+    if (platinum_menu_popup)
+        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 3.0f));
     bool is_open = Begin(name, NULL, extra_window_flags | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoDocking);
+    if (platinum_menu_popup)
+    {
+        PopStyleVar();
+        PushFont(GetDefaultFont());
+        PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
+    }
     if (!is_open) // NB: Begin can return false when the popup is completely clipped (e.g. zero size display)
         EndPopup();
     //g.CurrentWindow->FocusRouteParentWindow = g.CurrentWindow->ParentWindowInBeginStack;
@@ -13685,7 +13788,17 @@ bool ImGui::BeginPopupMenuEx(ImGuiID id, const char* label, ImGuiWindowFlags ext
     char name[128];
     IM_ASSERT(extra_window_flags & ImGuiWindowFlags_ChildMenu);
     ImFormatString(name, IM_COUNTOF(name), "%s###Menu_%02d", label, g.BeginMenuDepth); // Recycle windows based on depth
+    const bool platinum_menu_popup = (g.Style.FrameBorderSize > 0.0f) && ((extra_window_flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)) == 0);
+    if (platinum_menu_popup)
+        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 3.0f));
     bool is_open = Begin(name, NULL, extra_window_flags | ImGuiWindowFlags_Popup);
+    if (platinum_menu_popup)
+    {
+        PopStyleVar();
+        PushFont(GetDefaultFont());
+        PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
+    }
     if (!is_open) // NB: Begin can return false when the popup is completely clipped (e.g. zero size display)
         EndPopup();
     //g.CurrentWindow->FocusRouteParentWindow = g.CurrentWindow->ParentWindowInBeginStack;
@@ -13752,6 +13865,14 @@ void ImGui::EndPopup()
     // Make all menus and popups wrap around for now, may need to expose that policy (e.g. focus scope could include wrap/loop policy flags used by new move requests)
     if (g.NavWindow == window)
         NavMoveRequestTryWrapping(window, ImGuiNavMoveFlags_LoopY);
+
+    // Pop Platinum MDEF 0 popup defaults pushed in BeginPopupEx / BeginPopupMenuEx / BeginComboPopup
+    if (g.Style.FrameBorderSize > 0.0f && (window->Flags & ImGuiWindowFlags_Popup) != 0 && !(window->Flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)))
+    {
+        PopStyleVar();
+        PopStyleColor();
+        PopFont();
+    }
 
     // Child-popups don't need to be laid out
     const ImGuiID backup_within_end_child_id = g.WithinEndChildID;

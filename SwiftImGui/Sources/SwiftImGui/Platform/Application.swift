@@ -16,6 +16,8 @@ public final class Application {
     /// loop continues to run via timer even with the main window hidden.
     public var showsMainWindow = true
     public var initialWindowSize = NSSize(width: 1280, height: 720)
+    /// Application display name used for the native macOS application menu (About/Hide/Quit).
+    public var appName: String?
 
     /// If set, the next Metal main-window frame is written to this PNG path after encoding.
     nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
@@ -24,6 +26,12 @@ public final class Application {
 
     /// Callback invoked on the main thread when files are dropped onto any app window from macOS Finder.
     @MainActor public static var onDropFile: ((URL) -> Void)?
+
+    /// Callback invoked on the main thread when the Dock icon is clicked with no visible windows (or on app reopen).
+    @MainActor public static var onReopen: ((Bool) -> Void)?
+
+    /// Optional callback to veto or confirm application termination (e.g., when background services are running).
+    @MainActor public static var onShouldTerminate: (() -> NSApplication.TerminateReply)?
 
     /// Pending offscreen Metal snapshot request (captured cleanly after the next rendered frame).
     @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
@@ -45,11 +53,12 @@ public final class Application {
     public func run<S: Scene>(
         _ scene: S,
         onConfigure: ((Float) -> Void)? = nil,
+        onSettings: (() -> Void)? = nil,
         onWillTerminate: (() -> Void)? = nil,
         @NativeMenuBuilder menus: () -> [NativeMenuElement]
     ) {
         let menuElements = menus()
-        run(scene, menuElements: menuElements, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
+        run(scene, menuElements: menuElements, onConfigure: onConfigure, onSettings: onSettings, onWillTerminate: onWillTerminate)
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
@@ -60,7 +69,7 @@ public final class Application {
         onConfigure: ((Float) -> Void)? = nil,
         onWillTerminate: (() -> Void)? = nil
     ) {
-        run(scene, menuElements: nil, onConfigure: onConfigure, onWillTerminate: onWillTerminate)
+        run(scene, menuElements: nil, onConfigure: onConfigure, onSettings: nil, onWillTerminate: onWillTerminate)
     }
 
     @MainActor
@@ -68,6 +77,7 @@ public final class Application {
         _ scene: S,
         menuElements: [NativeMenuElement]?,
         onConfigure: ((Float) -> Void)?,
+        onSettings: (() -> Void)?,
         onWillTerminate: (() -> Void)?
     ) {
         let app = NSApplication.shared
@@ -224,7 +234,8 @@ public final class Application {
                 colors[Int(ImGuiCol_TabSelected.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
                 colors[Int(ImGuiCol_TableHeaderBg.rawValue)]        = ImVec4(0.87, 0.87, 0.87, 1.0)
                 colors[Int(ImGuiCol_TableBorderStrong.rawValue)]    = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_TableBorderLight.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
+                // Translucent black blends cleanly on both white rows and dark selected rows
+                colors[Int(ImGuiCol_TableBorderLight.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.13)
                 colors[Int(ImGuiCol_TableRowBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
                 colors[Int(ImGuiCol_TableRowBgAlt.rawValue)]        = ImVec4(0.97, 0.97, 0.97, 1.0)
                 colors[Int(ImGuiCol_ModalWindowDimBg.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.12)
@@ -320,6 +331,9 @@ public final class Application {
 
                 ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPDRef).toOpaque())
                 ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
+                if ProcessInfo.processInfo.environment["AFTERTALK_FORCE_INACTIVE"] == "1" {
+                    ImGui.GetIO().pointee.AppFocused = false
+                }
                 ImGui.NewFrame()
 
                 scene.render()
@@ -349,7 +363,9 @@ public final class Application {
         app.delegate = appDelegate
 
         // Set native menu bar if provided (materialized after ImGui context exists)
-        let menuController = menuElements.map { NativeMenuController(menus: $0) }
+        let menuController = menuElements.map {
+            NativeMenuController(appName: appName, menus: $0, onSettings: onSettings)
+        }
         if let menuController = menuController {
             app.mainMenu = menuController.mainMenu
         }
@@ -588,6 +604,19 @@ private class AppDelegate: NSObject, NSApplicationDelegate {
         return showsMainWindow
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            Application.onReopen?(flag)
+        }
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            Application.onShouldTerminate?() ?? .terminateNow
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         onWillTerminate?()
     }
@@ -623,6 +652,9 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
         // Start new ImGui frame
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(renderPassDescriptor).toOpaque())
         ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(self.view).toOpaque())
+        if ProcessInfo.processInfo.environment["AFTERTALK_FORCE_INACTIVE"] == "1" {
+            ImGui.GetIO().pointee.AppFocused = false
+        }
         ImGui.NewFrame()
 
         // Render user scene

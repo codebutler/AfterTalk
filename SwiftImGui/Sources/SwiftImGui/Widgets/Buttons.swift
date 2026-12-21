@@ -329,3 +329,126 @@ public struct CheckboxFlags: UIComponent {
         }
     }
 }
+
+// MARK: - PlatinumBevelButton (CDEF 2 Toolbar Bevel Button with Optional Popup Menu)
+
+/// Classic Mac OS 9 Platinum CDEF 2 bevel button — ideal for floating
+/// AppleShare IP–style icon toolbars with an optional bottom-right popup arrow
+/// and anchored dropdown menu.
+public struct PlatinumBevelButton: UIComponent {
+    private let id: String
+    private let icon: ImTextureID
+    private let iconSize: Float
+    private let buttonSize: ImVec2
+    private let toggled: Bool
+    private let hasPopupArrow: Bool
+    private let tooltip: String?
+    private let action: (() -> Void)?
+    private let menuContent: (() -> Void)?
+
+    public init(
+        _ id: String,
+        icon: ImTextureID,
+        iconSize: Float = 32,
+        size: ImVec2 = ImVec2(46, 42),
+        toggled: Bool = false,
+        hasPopupArrow: Bool = false,
+        tooltip: String? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.id = id
+        self.icon = icon
+        self.iconSize = iconSize
+        self.buttonSize = size
+        self.toggled = toggled
+        self.hasPopupArrow = hasPopupArrow
+        self.tooltip = tooltip
+        self.action = action
+        self.menuContent = nil
+    }
+
+    public init(
+        _ id: String,
+        icon: ImTextureID,
+        iconSize: Float = 32,
+        size: ImVec2 = ImVec2(46, 42),
+        toggled: Bool = false,
+        tooltip: String? = nil,
+        @UIBuilder menu: @escaping () -> Void
+    ) {
+        self.id = id
+        self.icon = icon
+        self.iconSize = iconSize
+        self.buttonSize = size
+        self.toggled = toggled
+        self.hasPopupArrow = true
+        self.tooltip = tooltip
+        self.action = nil
+        self.menuContent = menu
+    }
+
+    public func render() {
+        let pos = ImGui.GetCursorScreenPos()
+        let clicked = ImGui.InvisibleButton(id, buttonSize, 0)
+        let held = ImGui.IsItemActive()
+        let hovered = ImGui.IsItemHovered(0)
+        let popupId = "##bevel_menu_\(id)"
+
+        if clicked {
+            if menuContent != nil {
+                ImGui.OpenPopup(popupId, 0)
+            } else {
+                action?()
+            }
+        }
+
+        let popupOpen = menuContent != nil && ImGui.IsPopupOpen(popupId, 0)
+        let isPressed = (held && hovered) || popupOpen
+
+        if let dl = ImGui.GetWindowDrawList() {
+            let l = Int32(pos.x.rounded())
+            let t = Int32(pos.y.rounded())
+            let r = Int32((pos.x + buttonSize.x).rounded())
+            let b = Int32((pos.y + buttonSize.y).rounded())
+
+            let winActive = PlatinumIsWindowActive()
+            platinum_draw_bevel_button(dl, l, t, r, b, winActive, isPressed && winActive, toggled, 0)
+
+            // Draw centered icon (slightly shifted left when popup arrow is shown)
+            let arrowReserve: Float = hasPopupArrow ? 4 : 0
+            let ix = pos.x + (buttonSize.x - arrowReserve - iconSize) * 0.5 + (isPressed && winActive ? 1 : 0)
+            let iy = pos.y + (buttonSize.y - iconSize) * 0.5 + (isPressed && winActive ? 1 : 0)
+            let tint: ImU32 = !winActive ? 0x99FFFFFF : (isPressed ? 0xFFBBBBBB : 0xFFFFFFFF)
+            dl.pointee.AddImage(
+                ImTextureRef(icon),
+                ImVec2(ix, iy),
+                ImVec2(ix + iconSize, iy + iconSize),
+                ImVec2(0, 0),
+                ImVec2(1, 1),
+                tint
+            )
+
+            // Classic AppleShare IP bottom-right downward disclosure arrow (7x4 CDEF 12 triangle)
+            if hasPopupArrow {
+                let ax = r - 12
+                let ay = b - 10
+                platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, isPressed && winActive)
+            }
+        }
+
+        if let tooltip, hovered && !popupOpen {
+            if ImGui.BeginTooltip() {
+                ImGui.TextUnformatted(tooltip, nil)
+                ImGui.EndTooltip()
+            }
+        }
+
+        if let menuContent {
+            ImGui.SetNextWindowPos(ImVec2(pos.x, pos.y + buttonSize.y), 0, ImVec2(0, 0))
+            if ImGui.BeginPopup(popupId, 0) {
+                menuContent()
+                ImGui.EndPopup()
+            }
+        }
+    }
+}
