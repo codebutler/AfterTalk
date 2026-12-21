@@ -29,24 +29,8 @@ struct AfterTalkFSExtension: UnaryFileSystemExtension {
 // MARK: - Keychain Credential Lookup
 
 private enum FSKeychainLookup {
-    static let serviceName = "com.codebutler.aftertalk.afp"
-
     static func lookupPassword(serverKey: String, username: String) -> String? {
-        guard !username.isEmpty else { return nil }
-        let account = "\(username)@\(serverKey)"
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceName,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        AFPKeychainStore.loadPassword(serverKey: serverKey, username: username)
     }
 }
 
@@ -298,6 +282,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
 
         let afpVolumeID = try await client.openVolume(name: targetVolume, password: nil)
+        let volumeParams = try? await client.getVolumeParams(afpVolumeID)
 
         let volumeID = FSVolume.Identifier(uuid: UUID())
         let volumeFSName = FSFileName(string: targetVolume)
@@ -331,7 +316,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             volumeName: volumeFSName,
             client: client,
             afpVolumeID: afpVolumeID,
-            connectionInfo: finalConnectionInfo
+            connectionInfo: finalConnectionInfo,
+            initialTotalBytes: volumeParams.flatMap { $0.totalBytes > 0 ? $0.totalBytes : nil },
+            initialFreeBytes: volumeParams.flatMap { $0.totalBytes > 0 ? $0.freeBytes : nil }
         )
 
         logger.info("Successfully loaded volume '\(targetVolume)'")

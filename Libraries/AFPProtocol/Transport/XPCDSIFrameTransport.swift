@@ -16,41 +16,67 @@ private let logger = Logger(label: "com.codebutler.aftertalk.xpcdsi")
 public actor XPCDSIFrameTransport: DSIFrameTransport {
     private let host: String
     private let port: UInt16
-    private let xpcConnection: XPCConnection<AfterTalkDSIProtocol>
+    private var xpcConnection: XPCConnection<AfterTalkDSIProtocol>?
 
     public init(host: String, port: UInt16) {
         self.host = host
         self.port = port
-        self.xpcConnection = XPCConnection<AfterTalkDSIProtocol>(
-            serviceName: AfterTalkHelperServiceName,
-            interface: AfterTalkDSIXPC.interface()
-        )
     }
 
     public func connect() async throws {
+        // Always start with a fresh XPCConnection: AFPClient disconnects and reconnects
+        // after GetStatus (and AFPVolume reconnects after connection drops), and an
+        // invalidated NSXPCConnection cannot be reused.
+        if let existing = xpcConnection {
+            xpcConnection = nil
+            existing.invalidate()
+        }
+
+        let conn = XPCConnection<AfterTalkDSIProtocol>(
+            serviceName: AfterTalkHelperServiceName,
+            interface: AfterTalkDSIXPC.interface()
+        )
+        xpcConnection = conn
+
         logger.info("XPC DSI connect: \(host):\(port)")
-        try await xpcConnection.callVoid { proxy, reply in
-            proxy.connect(host: self.host, port: self.port, reply: reply)
+        do {
+            try await conn.callVoid { proxy, reply in
+                proxy.connect(host: self.host, port: self.port, reply: reply)
+            }
+        } catch {
+            if xpcConnection === conn {
+                xpcConnection = nil
+            }
+            conn.invalidate()
+            throw error
         }
     }
 
     public func send(_ frame: Data) async throws {
+        guard let xpcConnection else {
+            throw DSIError.notConnected
+        }
         try await xpcConnection.callVoid { proxy, reply in
             proxy.sendFrame(frame, reply: reply)
         }
     }
 
     public func recv() async throws -> Data {
-        try await xpcConnection.call { proxy, reply in
+        guard let xpcConnection else {
+            throw DSIError.notConnected
+        }
+        return try await xpcConnection.call { proxy, reply in
             proxy.recvFrame(reply: reply)
         }
     }
 
     public func disconnect() async {
-        try? await xpcConnection.callVoid { proxy, reply in
+        guard let conn = xpcConnection else { return }
+        xpcConnection = nil
+        try? await conn.callVoid { proxy, reply in
             proxy.disconnect(reply: reply)
         }
-        xpcConnection.invalidate()
+        conn.invalidate()
     }
 }
 #endif

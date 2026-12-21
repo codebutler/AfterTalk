@@ -90,7 +90,9 @@ public enum DarwinPlatformServices: PlatformServices {
         return primaryInterface
     }
 
-    /// List active Ethernet interfaces (en*, vmenet*).
+    /// List active Ethernet/Wi-Fi and virtual Ethernet interfaces (en*, vmenet*).
+    /// Filters physical `en*` interfaces to real Ethernet/Wi-Fi interfaces with an active link
+    /// (excluding cable-less Thunderbolt-bridge members), while always keeping UP+RUNNING `vmenet*`.
     public static func activeEthernetInterfaces() -> [String] {
         var ifaddrsPointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrsPointer) == 0, let first = ifaddrsPointer else {
@@ -98,6 +100,7 @@ public enum DarwinPlatformServices: PlatformServices {
         }
         defer { freeifaddrs(ifaddrsPointer) }
 
+        let knownTypes = scInterfaceTypes()
         var interfaces: Set<String> = []
         var current: UnsafeMutablePointer<ifaddrs>? = first
         while let ifaddr = current {
@@ -108,10 +111,14 @@ public enum DarwinPlatformServices: PlatformServices {
 
             if isUp && isRunning && !isLoopback {
                 let name = String(cString: ifaddr.pointee.ifa_name)
-                if name.hasPrefix("en") || name.hasPrefix("vmenet") {
-                    if let addr = ifaddr.pointee.ifa_addr,
-                       addr.pointee.sa_family == UInt8(AF_LINK) {
+                if let addr = ifaddr.pointee.ifa_addr,
+                   addr.pointee.sa_family == UInt8(AF_LINK) {
+                    if name.hasPrefix("vmenet") {
                         interfaces.insert(name)
+                    } else if name.hasPrefix("en") {
+                        if isLinkActiveEthernetOrWiFi(name: name, knownTypes: knownTypes) {
+                            interfaces.insert(name)
+                        }
                     }
                 }
             }
@@ -119,8 +126,137 @@ public enum DarwinPlatformServices: PlatformServices {
         }
         return interfaces.sorted()
     }
+
+    private static func scInterfaceTypes() -> [String: String] {
+        var map: [String: String] = [:]
+        guard let list = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] else {
+            return map
+        }
+        for iface in list {
+            guard let bsd = SCNetworkInterfaceGetBSDName(iface) as String?,
+                  let kind = SCNetworkInterfaceGetInterfaceType(iface) as String? else {
+                continue
+            }
+            map[bsd] = kind
+        }
+        return map
+    }
+
+    private static func isLinkActiveEthernetOrWiFi(name: String, knownTypes: [String: String]) -> Bool {
+        // Filter out non-Ethernet/Wi-Fi SCNetworkInterface types when known (e.g., FireWire, WWAN)
+        if let kind = knownTypes[name] {
+            let ethType = kSCNetworkInterfaceTypeEthernet as String
+            let wifiType = kSCNetworkInterfaceTypeIEEE80211 as String
+            if kind != ethType && kind != wifiType {
+                return false
+            }
+        }
+        // Check physical link status via SIOCGIFMEDIA (IFM_AVALID | IFM_ACTIVE).
+        // Drops cable-less Thunderbolt/USB Ethernet ports that stay UP+RUNNING in macOS.
+        let sock = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+        guard sock >= 0 else { return true }
+        defer { Darwin.close(sock) }
+
+        var ifmr = ifmediareq()
+        name.withCString { cName in
+            withUnsafeMutableBytes(of: &ifmr.ifm_name) { buf in
+                let maxLen = buf.count - 1
+                var i = 0
+                while i < maxLen && cName[i] != 0 {
+                    buf[i] = UInt8(bitPattern: cName[i])
+                    i += 1
+                }
+                buf[i] = 0
+            }
+        }
+        // SIOCGIFMEDIA = _IOWR('i', 56, struct ifmediareq) = 0xC02C6938 on 64-bit Darwin
+        let siocgifmedia: UInt = 0xC02C6938
+        if Darwin.ioctl(sock, siocgifmedia, &ifmr) == 0 {
+            let ifmAvalid: Int32 = 0x00000001
+            let ifmActive: Int32 = 0x00000002
+            if (ifmr.ifm_status & ifmAvalid) != 0 {
+                return (ifmr.ifm_status & ifmActive) != 0
+            }
+        }
+        return true
+    }
 }
 
 // Legacy alias for backwards compatibility
 public typealias DarwinNetworking = DarwinPlatformServices
+
+/// Observes macOS network interface list and link-status changes via `SCDynamicStore`
+/// (`State:/Network/Interface`, `State:/Network/Global/IPv4`, and `State:/Network/Interface/.*/Link`)
+/// so UIs stay automatically up to date without manual "Refresh Interfaces" buttons.
+public final class DarwinNetworkInterfaceMonitor: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.aftertalk.network-monitor")
+    private let onChange: @Sendable () -> Void
+    private var store: SCDynamicStore?
+    private var pendingDebounce: DispatchWorkItem?
+
+    public init(onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+    }
+
+    public func start() {
+        queue.async { [weak self] in
+            guard let self, self.store == nil else { return }
+            var context = SCDynamicStoreContext(
+                version: 0,
+                info: Unmanaged.passUnretained(self).toOpaque(),
+                retain: nil,
+                release: nil,
+                copyDescription: nil
+            )
+            guard let scStore = SCDynamicStoreCreate(
+                nil,
+                "AfterTalk.NetworkInterfaceMonitor" as CFString,
+                { _, _, info in
+                    guard let info else { return }
+                    let monitor = Unmanaged<DarwinNetworkInterfaceMonitor>.fromOpaque(info).takeUnretainedValue()
+                    monitor.scheduleNotification()
+                },
+                &context
+            ) else {
+                return
+            }
+
+            let keys = [
+                "State:/Network/Interface" as CFString,
+                "State:/Network/Global/IPv4" as CFString,
+            ] as CFArray
+            let patterns = [
+                "State:/Network/Interface/.*/Link" as CFString,
+            ] as CFArray
+
+            SCDynamicStoreSetNotificationKeys(scStore, keys, patterns)
+            SCDynamicStoreSetDispatchQueue(scStore, self.queue)
+            self.store = scStore
+        }
+    }
+
+    public func stop() {
+        queue.sync {
+            pendingDebounce?.cancel()
+            pendingDebounce = nil
+            if let scStore = store {
+                SCDynamicStoreSetDispatchQueue(scStore, nil)
+                store = nil
+            }
+        }
+    }
+
+    private func scheduleNotification() {
+        pendingDebounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.onChange()
+        }
+        pendingDebounce = work
+        queue.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
+    }
+
+    deinit {
+        stop()
+    }
+}
 #endif

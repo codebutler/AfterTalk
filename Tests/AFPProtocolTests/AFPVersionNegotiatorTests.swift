@@ -28,15 +28,21 @@ struct AFPVersionNegotiatorTests {
         #expect(version == .afp22)
     }
 
-    @Test("Select highest supported AFP 2.x version (never negotiates unimplemented AFP 3.x)")
+    @Test("Prefer AFP 2.2 when advertised alongside AFP 3.x, and fall back to AFP 3.4..3.0 when AFP 3.x-only")
     func selectHighestVersion() {
-        let serverVersions = ["AFP2.2", "AFP3.0", "AFP3.1", "AFP3.2"]
-        let version = AFPVersionNegotiator.selectVersion(serverVersions: serverVersions)
-
-        #expect(version == .afp22)
+        let mixedVersions = ["AFP2.2", "AFP3.0", "AFP3.1", "AFP3.2"]
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: mixedVersions) == .afp22)
 
         let afp3Only = ["AFP3.0", "AFP3.1", "AFP3.2"]
-        #expect(AFPVersionNegotiator.selectVersion(serverVersions: afp3Only) == nil)
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: afp3Only) == .afp32)
+
+        let modernMacOS = ["AFPX03", "AFP3.1", "AFP3.2", "AFP3.3", "AFP3.4"]
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: modernMacOS) == .afp34)
+        #expect(AFPVersionNegotiator.versionString(for: .afp34, from: modernMacOS) == "AFP3.4")
+
+        let afpX03Only = ["AFPX03"]
+        #expect(AFPVersionNegotiator.selectVersion(serverVersions: afpX03Only) == .afp30)
+        #expect(AFPVersionNegotiator.versionString(for: .afp30, from: afpX03Only) == "AFPX03")
     }
 
     @Test("Select AFP 2.1 when 2.2 not available")
@@ -122,18 +128,27 @@ struct AFPVersionNegotiatorTests {
 
     // MARK: - Preferred UAM Tests
 
-    @Test("AppleTalk prefers 2-Way Randnum")
-    func appleTalkPrefers2Way() {
-        let preferred = AFPVersionNegotiator.preferredUAMs(for: .appleTalk)
-
-        #expect(preferred.first == "2-Way Randnum exchange")
+    @Test("Preferred UAM priority order: DHX2 > DHCAST128 > 2-Way Randnum > Randnum > Cleartext")
+    func preferredUAMOrder() {
+        let expected = [
+            "DHX2",
+            "DHCAST128",
+            "2-Way Randnum exchange",
+            "Randnum Exchange",
+            "Cleartxt Passwrd"
+        ]
+        #expect(AFPVersionNegotiator.preferredUAMs(for: .appleTalk) == expected)
+        #expect(AFPVersionNegotiator.preferredUAMs(for: .tcp) == expected)
     }
 
-    @Test("TCP prefers 2-Way Randnum over Cleartext")
-    func tcpPrefersChallengeResponse() {
-        let preferred = AFPVersionNegotiator.preferredUAMs(for: .tcp)
+    @Test("Select UAM prefers DHX2 over DHCAST128 and legacy UAMs")
+    func selectUAMPrefersDHX2() {
+        let serverUAMs = ["Cleartxt Passwrd", "2-Way Randnum exchange", "DHCAST128", "DHX2"]
+        #expect(AFPVersionNegotiator.selectUAM(from: serverUAMs, for: .tcp) == "DHX2")
+        #expect(AFPVersionNegotiator.selectUAM(from: serverUAMs, for: .appleTalk) == "DHX2")
 
-        #expect(preferred.first == "2-Way Randnum exchange")
+        let withoutDHX2 = ["Cleartxt Passwrd", "2-Way Randnum exchange", "DHCAST128"]
+        #expect(AFPVersionNegotiator.selectUAM(from: withoutDHX2, for: .tcp) == "DHCAST128")
     }
 
     @Test("Select UAM for AppleTalk")
@@ -169,7 +184,7 @@ struct AFPVersionNegotiatorTests {
 
     @Test("Select UAM returns nil when no match")
     func selectUAMNoMatch() {
-        let serverUAMs = ["DHX2", "SomeOtherUAM"]
+        let serverUAMs = ["Client Krb v2", "SomeOtherUAM"]
         let selected = AFPVersionNegotiator.selectUAM(from: serverUAMs, for: .tcp)
 
         #expect(selected == nil)

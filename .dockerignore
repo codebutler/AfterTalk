@@ -3,7 +3,6 @@
 .swiftpm/
 DerivedData/
 AfterTalk.xcodeproj/
-Apps/AfterTalk/
 Apps/AfterTalkFS/
 Apps/AfterTalkHelper/
 Apps/AfterTalkGUI/

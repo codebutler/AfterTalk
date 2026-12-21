@@ -103,7 +103,7 @@ public actor AFPClient {
 
                 // Negotiate version using pure logic from AFPVersionNegotiator
                 guard let version = AFPVersionNegotiator.selectVersion(serverVersions: info.afpVersions) else {
-                    throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0-2.2)")
+                    throw AFPError.unsupportedVersion("Server versions \(info.afpVersions) not supported (need AFP 2.0-3.4)")
                 }
                 negotiatedVersion = version
                 negotiatedVersionString = AFPVersionNegotiator.versionString(for: version, from: info.afpVersions)
@@ -215,10 +215,19 @@ public actor AFPClient {
     }
 
     /// Login with username and password.
-    /// Always prefers challenge-response UAMs (2-Way Randnum -> Randnum) over cleartext across all transports.
+    /// Always prefers Diffie-Hellman (DHX2 -> DHCAST128) and challenge-response UAMs
+    /// (2-Way Randnum -> Randnum) over cleartext across all transports.
     public func login(username: String, password: String) async throws {
         let uams = serverInfo?.uamList ?? []
 
+        if let uamName = getMatchingUAM("DHX2") {
+            try await loginDHX2(username: username, password: password, uamName: uamName)
+            return
+        }
+        if let uamName = getMatchingUAM("DHCAST128") {
+            try await loginDHCAST128(username: username, password: password, uamName: uamName)
+            return
+        }
         if let uamName = getMatchingUAM("2-Way Randnum exchange") {
             try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
             return
@@ -233,6 +242,129 @@ public actor AFPClient {
         }
 
         throw AFPError.unsupportedUAM("No supported authentication method. Server UAMs: \(uams)")
+    }
+
+    /// Login with DHX2 (Diffie-Hellman Exchange 2 with CAST-128-CBC and MD5 key derivation)
+    private func loginDHX2(username: String, password: String, uamName: String) async throws {
+        logger.debug("Attempting DHX2 login for '\(username)' with UAM '\(uamName)'")
+
+        let useExtended = negotiatedVersion >= .afp30
+
+        // Stage 1: Send username -> receive ID, g, len, p, Mb via kFPAuthContinue
+        let stage1Cmd = AFPCommandBuilder.loginDHX2Stage1(
+            afpVersion: negotiatedVersionString,
+            uamName: uamName,
+            username: username,
+            useExtended: useExtended
+        )
+
+        let stage1Payload: Data
+        do {
+            _ = try await transport.sendAFPCommand(stage1Cmd)
+            throw AFPError.authenticationFailed("DHX2 server answered stage 1 without authContinue")
+        } catch let error as AFPError {
+            if error.isAuthContinue, let payload = error.responsePayload {
+                stage1Payload = payload
+            } else {
+                throw error
+            }
+        }
+
+        let challenge = try DHX2Auth.parseStage1Reply(stage1Payload)
+        var session = try DHX2Auth.createSession(from: challenge)
+        defer { session.zeroFill() }
+
+        // Stage 2: Send ID, Ma, CAST-128-CBC(K, C2SIV, clientNonce) -> receive ID2, encrypted (clientNonce+1 || serverNonce)
+        let encryptedClientNonce = try DHX2Auth.encryptClientNonce(for: session)
+        let stage2Cmd = AFPCommandBuilder.loginDHX2Stage2(
+            contID: session.id,
+            ma: session.ma,
+            encryptedClientNonce: encryptedClientNonce
+        )
+
+        let stage2Payload: Data
+        do {
+            _ = try await transport.sendAFPCommand(stage2Cmd)
+            throw AFPError.authenticationFailed("DHX2 server answered stage 2 without authContinue")
+        } catch let error as AFPError {
+            if error.isAuthContinue, let payload = error.responsePayload {
+                stage2Payload = payload
+            } else {
+                throw error
+            }
+        }
+
+        let (id2, serverNonce) = try DHX2Auth.processStage2Reply(stage2Payload, session: session)
+
+        // Stage 3: Send ID2, CAST-128-CBC(K, C2SIV, serverNonce+1 || password[256])
+        var passwordBytes = DHXConstants.encodePasswordBytes(password, useUTF8: useExtended)
+        defer { passwordBytes.zeroFill() }
+
+        let encryptedCredentials = try DHX2Auth.encryptCredentials(
+            serverNonce: serverNonce,
+            passwordBytes: passwordBytes,
+            session: session
+        )
+        let stage3Cmd = AFPCommandBuilder.loginDHX2Stage3(
+            contID: id2,
+            encryptedCredentials: encryptedCredentials
+        )
+
+        _ = try await transport.sendAFPCommand(stage3Cmd)
+
+        isLoggedIn = true
+        logger.info("Logged in as '\(username)' (DHX2)")
+    }
+
+    /// Login with DHCAST128 (Diffie-Hellman Exchange with 128-bit prime and CAST-128-CBC)
+    private func loginDHCAST128(username: String, password: String, uamName: String) async throws {
+        logger.debug("Attempting DHCAST128 login for '\(username)' with UAM '\(uamName)'")
+
+        let useExtended = negotiatedVersion >= .afp30
+        var session = DHCAST128Auth.createSession()
+        defer { session.zeroFill() }
+
+        // Stage 1: Send username + 16-byte Ma -> receive ID, Mb, encrypted (serverNonce || serverSig)
+        let stage1Cmd = AFPCommandBuilder.loginDHCAST128Stage1(
+            afpVersion: negotiatedVersionString,
+            uamName: uamName,
+            username: username,
+            ma: session.ma,
+            useExtended: useExtended
+        )
+
+        let stage1Payload: Data
+        do {
+            _ = try await transport.sendAFPCommand(stage1Cmd)
+            throw AFPError.authenticationFailed("DHCAST128 server answered stage 1 without authContinue")
+        } catch let error as AFPError {
+            if error.isAuthContinue, let payload = error.responsePayload {
+                stage1Payload = payload
+            } else {
+                throw error
+            }
+        }
+
+        let reply = try DHCAST128Auth.parseStage1Reply(stage1Payload)
+
+        // Stage 2: Send ID, CAST-128-CBC(K, C2SIV, serverNonce+1 || password[64])
+        var passwordBytes = DHXConstants.encodePasswordBytes(password, useUTF8: useExtended)
+        defer { passwordBytes.zeroFill() }
+
+        let encryptedCredentials = try DHCAST128Auth.encryptStage2Credentials(
+            reply: reply,
+            passwordBytes: passwordBytes,
+            session: session
+        )
+        let stage2Cmd = AFPCommandBuilder.loginDHCAST128Stage2(
+            contID: reply.id,
+            encryptedCredentials: encryptedCredentials
+        )
+
+        _ = try await transport.sendAFPCommand(stage2Cmd)
+
+        isLoggedIn = true
+        logger.info("Logged in as '\(username)' (DHCAST128)")
     }
 
     /// Login with cleartext password (fallback for servers that only support cleartext)
@@ -440,6 +572,51 @@ public actor AFPClient {
                     throw AFPError.authenticationFailed("the server did not prove it knows the password")
                 }
             }
+        case .dhcast128:
+            var session = DHCAST128Auth.createSession()
+            defer { session.zeroFill() }
+            let stage1Block = negotiatedVersion >= .afp30
+                ? AFPWire.loginExt(version: version, uam: uam, userUTF8: user, userAuthInfo: session.ma)
+                : AFPWire.loginDHX(version: version, uam: uam, user: user, trailingAuthInfo: session.ma)
+            let stage1Payload: Data
+            do {
+                _ = try await command(stage1Block)
+                throw AFPError.authenticationFailed("the server answered DHCAST128 FPLogin without authContinue")
+            } catch AFPError.afpError(let code, let payload) where code == AFPResultCode.authContinue.rawValue {
+                stage1Payload = payload
+            }
+            let reply = try DHCAST128Auth.parseStage1Reply(stage1Payload)
+            let encrypted = try DHCAST128Auth.encryptStage2Credentials(reply: reply, passwordBytes: password, session: session)
+            _ = try await command(AFPWire.loginCont(id: reply.id, payload: encrypted))
+        case .dhx2:
+            let stage1Block = negotiatedVersion >= .afp30
+                ? AFPWire.loginExt(version: version, uam: uam, userUTF8: user)
+                : AFPWire.loginDHX(version: version, uam: uam, user: user)
+            let stage1Payload: Data
+            do {
+                _ = try await command(stage1Block)
+                throw AFPError.authenticationFailed("the server answered DHX2 FPLogin without authContinue")
+            } catch AFPError.afpError(let code, let payload) where code == AFPResultCode.authContinue.rawValue {
+                stage1Payload = payload
+            }
+            let challenge = try DHX2Auth.parseStage1Reply(stage1Payload)
+            var session = try DHX2Auth.createSession(from: challenge)
+            defer { session.zeroFill() }
+            let encryptedClientNonce = try DHX2Auth.encryptClientNonce(for: session)
+            let stage2Payload: Data
+            do {
+                _ = try await command(AFPWire.loginCont(id: session.id, payload: session.ma + encryptedClientNonce))
+                throw AFPError.authenticationFailed("the server answered DHX2 stage 2 without authContinue")
+            } catch AFPError.afpError(let code, let payload) where code == AFPResultCode.authContinue.rawValue {
+                stage2Payload = payload
+            }
+            let (id2, serverNonce) = try DHX2Auth.processStage2Reply(stage2Payload, session: session)
+            let encryptedCredentials = try DHX2Auth.encryptCredentials(
+                serverNonce: serverNonce,
+                passwordBytes: password,
+                session: session
+            )
+            _ = try await command(AFPWire.loginCont(id: id2, payload: encryptedCredentials))
         }
         isLoggedIn = true
         logger.info("Logged in (\(method.uamName))")

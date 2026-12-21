@@ -8,7 +8,6 @@ import Foundation
 import Logging
 import AFPProtocol
 import Utilities
-import NIOCore
 
 /// Connection credentials for auto-reconnection
 struct AFPConnectionInfo: Sendable {
@@ -84,6 +83,9 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     private var _reconnectGeneration: UInt64 = 0
     private var _rootItem: AFPItem?
     private var _openForks: [UInt32: OpenForkEntry] = [:]
+    private var _directoryVerifiers: [UInt32: UInt64] = [:]
+    private var _totalBytes: UInt64
+    private var _freeBytes: UInt64
 
     let afpVolumeName: String
     private let connectionInfo: AFPConnectionInfo
@@ -111,15 +113,33 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         withStateLock { _reconnectGeneration }
     }
 
+    private func directoryVerifier(for dirNodeID: UInt32) -> FSDirectoryVerifier {
+        let value = withStateLock { _directoryVerifiers[dirNodeID] ?? 1 }
+        return FSDirectoryVerifier(rawValue: value)
+    }
+
+    private func bumpDirectoryVerifier(for dir: AFPItem) {
+        withStateLock {
+            let next = (_directoryVerifiers[dir.nodeID] ?? 1) &+ 1
+            _directoryVerifiers[dir.nodeID] = next == 0 ? 1 : next
+        }
+        dir.modificationDate = Date()
+        itemCache.update(dir)
+    }
+
     init(
         volumeID: FSVolume.Identifier,
         volumeName: FSFileName,
         client: AFPClient,
         afpVolumeID: UInt16,
-        connectionInfo: AFPConnectionInfo
+        connectionInfo: AFPConnectionInfo,
+        initialTotalBytes: UInt64? = nil,
+        initialFreeBytes: UInt64? = nil
     ) {
         self.client = client
         self._afpVolumeID = afpVolumeID
+        self._totalBytes = initialTotalBytes ?? (1_000_000 * 4096)
+        self._freeBytes = initialFreeBytes ?? (500_000 * 4096)
         self.afpVolumeName = volumeName.string ?? "AFP Volume"
         self.connectionInfo = connectionInfo
         self.appleDoubleHelper = AppleDoubleHelper(client: client, cacheTTL: 60)
@@ -157,9 +177,6 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
     // MARK: - Auto-Reconnection
 
     private func isConnectionError(_ error: Error) -> Bool {
-        if error is ChannelError {
-            return true
-        }
         if let dsiError = error as? DSIError {
             switch dsiError {
             case .connectionClosed, .sessionClosed, .notConnected, .connectionCancelled:
@@ -214,12 +231,17 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
             )
 
             let newVolID = try await self.client.openVolume(name: self.connectionInfo.volumeName, password: nil)
+            let volParams = try? await self.client.getVolumeParams(newVolID)
 
             self.withStateLock {
                 self._afpVolumeID = newVolID
                 self._reconnectGeneration &+= 1
                 self._openForks.removeAll()
                 self._rootItem = nil
+                if let volParams, volParams.totalBytes > 0 {
+                    self._totalBytes = volParams.totalBytes
+                    self._freeBytes = volParams.freeBytes
+                }
             }
 
             self.itemCache.clear()
@@ -374,12 +396,17 @@ extension AFPVolume: FSVolume.Operations {
     }
 
     var volumeStatistics: FSStatFSResult {
+        let blockSize: Int = 4096
+        let (totalBytes, freeBytes) = withStateLock { (_totalBytes, _freeBytes) }
+        let totalBlocks = max(1, totalBytes / UInt64(blockSize))
+        let freeBlocks = min(totalBlocks, freeBytes / UInt64(blockSize))
         let stats = FSStatFSResult(fileSystemTypeName: "aft")
-        stats.blockSize = 4096
-        stats.ioSize = 4096
-        stats.totalBlocks = 1_000_000
-        stats.freeBlocks = 500_000
-        stats.availableBlocks = 500_000
+        stats.blockSize = blockSize
+        stats.ioSize = blockSize
+        stats.totalBlocks = totalBlocks
+        stats.usedBlocks = totalBlocks - freeBlocks
+        stats.freeBlocks = freeBlocks
+        stats.availableBlocks = freeBlocks
         return stats
     }
 
@@ -741,6 +768,7 @@ extension AFPVolume: FSVolume.Operations {
                 }
                 let item = AFPItem(info: info, volumeID: self.currentVolumeID)
                 self.itemCache.cache(item)
+                self.bumpDirectoryVerifier(for: afpDir)
                 sendableReply(item, name, nil)
             } catch {
                 sendableReply(nil, nil, self.mapErrorToPOSIX(error))
@@ -793,6 +821,7 @@ extension AFPVolume: FSVolume.Operations {
                     try await self.client.delete(volumeID: self.currentVolumeID, directoryID: dirNodeID, path: itemName)
                 }
                 self.itemCache.remove(nodeID: itemNodeID)
+                self.bumpDirectoryVerifier(for: afpDir)
                 sendableReply(nil)
             } catch {
                 sendableReply(self.mapErrorToPOSIX(error))
@@ -862,6 +891,10 @@ extension AFPVolume: FSVolume.Operations {
                 // Update live AFPItem state and re-index in cache under new parent/name
                 afpItem.rename(to: newName, parentDirectoryID: dstDirID)
                 self.itemCache.update(afpItem)
+                self.bumpDirectoryVerifier(for: srcDir)
+                if dstDirID != srcDirID {
+                    self.bumpDirectoryVerifier(for: dstDir)
+                }
 
                 sendableReply(FSFileName(string: newName), nil)
             } catch {
@@ -889,7 +922,7 @@ extension AFPVolume: FSVolume.Operations {
         let startAFPIndex64: UInt64 = cookieValue >= 2 ? (cookieValue - 1) : 1
         guard startAFPIndex64 <= UInt64(UInt16.max) else {
             // Reached end of AFP 16-bit enumeration range
-            reply(FSDirectoryVerifier(rawValue: 1), nil)
+            reply(directoryVerifier(for: dirNodeID), nil)
             return
         }
         let startIndex = UInt16(startAFPIndex64)
@@ -902,6 +935,7 @@ extension AFPVolume: FSVolume.Operations {
                 sendableReply(FSDirectoryVerifier(rawValue: verifierValue), POSIXError(.EIO))
                 return
             }
+            let currentVerifier = self.directoryVerifier(for: dirNodeID)
             do {
                 let items = try await self.withReconnect(.safeToRepeat) {
                     try await self.client.enumerate(
@@ -922,7 +956,7 @@ extension AFPVolume: FSVolume.Operations {
                             nextCookie: FSDirectoryCookie(rawValue: 1),
                             attributes: nil
                         ) {
-                            sendableReply(FSDirectoryVerifier(rawValue: 1), nil)
+                            sendableReply(currentVerifier, nil)
                             return
                         }
                     }
@@ -935,7 +969,7 @@ extension AFPVolume: FSVolume.Operations {
                             nextCookie: FSDirectoryCookie(rawValue: 2),
                             attributes: nil
                         ) {
-                            sendableReply(FSDirectoryVerifier(rawValue: 1), nil)
+                            sendableReply(currentVerifier, nil)
                             return
                         }
                     }
@@ -962,10 +996,10 @@ extension AFPVolume: FSVolume.Operations {
                     }
                 }
 
-                sendableReply(FSDirectoryVerifier(rawValue: 1), nil)
+                sendableReply(currentVerifier, nil)
             } catch let afpError as AFPError where afpError.isNotFound {
                 // End of directory reached during pagination — not an error
-                sendableReply(FSDirectoryVerifier(rawValue: 1), nil)
+                sendableReply(currentVerifier, nil)
             } catch {
                 sendableReply(FSDirectoryVerifier(rawValue: verifierValue), self.mapErrorToPOSIX(error))
             }

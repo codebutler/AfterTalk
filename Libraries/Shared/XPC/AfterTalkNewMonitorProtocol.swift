@@ -13,18 +13,18 @@ import Foundation
 @objc public protocol AfterTalkNewMonitorProtocol {
     /// Subscribe to receive log messages from the helper
     /// - Parameter reply: Callback with existing log entries array
-    func subscribeToLogs(reply: @escaping ([XPCLogMessage]) -> Void)
+    func subscribeToLogs(reply: @escaping @Sendable ([XPCLogMessage]) -> Void)
 
     /// Unsubscribe from log messages
-    func unsubscribeFromLogs(reply: @escaping () -> Void)
+    func unsubscribeFromLogs(reply: @escaping @Sendable () -> Void)
 
     /// Get current connection count
     /// - Parameter reply: Callback with number of active connections
-    func getConnectionCount(reply: @escaping (Int) -> Void)
+    func getConnectionCount(reply: @escaping @Sendable (Int) -> Void)
 
     /// Get details of all active connections
     /// - Parameter reply: Callback with array of connection info objects
-    func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void)
+    func getActiveConnections(reply: @escaping @Sendable ([XPCConnectionInfo]) -> Void)
 }
 
 /// Combined protocol for the helper service.
@@ -52,6 +52,20 @@ public enum AfterTalkCombinedXPC {
             NSSet(array: [XPCDDPAddress.self]) as! Set<AnyHashable>,
             for: #selector(AfterTalkDDPProtocol.sendPacket(dest:ddpType:data:reply:)),
             argumentIndex: 0,
+            ofReply: false
+        )
+
+        // Register DDP types for sendPackets parameters
+        iface.setClasses(
+            NSSet(array: [XPCDDPAddress.self]) as! Set<AnyHashable>,
+            for: #selector(AfterTalkDDPProtocol.sendPackets(dest:ddpType:payloads:reply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        iface.setClasses(
+            NSSet(array: [NSArray.self, NSData.self]) as! Set<AnyHashable>,
+            for: #selector(AfterTalkDDPProtocol.sendPackets(dest:ddpType:payloads:reply:)),
+            argumentIndex: 2,
             ofReply: false
         )
 
