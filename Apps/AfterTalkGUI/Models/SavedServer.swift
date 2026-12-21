@@ -16,16 +16,20 @@ struct SavedServer: Codable, Identifiable, Equatable {
     let host: String              // TCP host or AppleTalk address string
     let port: UInt16              // TCP port or UDP port
     let interface: String?        // EtherTalk interface name
+    let bonjourName: String?      // Bonjour service instance name (for TCP/IP servers)
 
     var isGuest: Bool
     var username: String
     var lastVolume: String        // Last opened volume name
     var hasSavedPassword: Bool
+    var preferredReadOnly: Bool
+    var preferredOpenInFinder: Bool
     var lastConnected: Date
 
     private enum CodingKeys: String, CodingKey {
-        case name, transportType, host, port, interface
-        case isGuest, username, lastVolume, hasSavedPassword, lastConnected
+        case name, transportType, host, port, interface, bonjourName
+        case isGuest, username, lastVolume, hasSavedPassword
+        case preferredReadOnly, preferredOpenInFinder, lastConnected
     }
 
     init(
@@ -34,10 +38,13 @@ struct SavedServer: Codable, Identifiable, Equatable {
         host: String,
         port: UInt16,
         interface: String?,
+        bonjourName: String? = nil,
         isGuest: Bool,
         username: String,
         lastVolume: String,
         hasSavedPassword: Bool = false,
+        preferredReadOnly: Bool = false,
+        preferredOpenInFinder: Bool = false,
         lastConnected: Date = Date()
     ) {
         self.name = name
@@ -45,10 +52,13 @@ struct SavedServer: Codable, Identifiable, Equatable {
         self.host = host
         self.port = port
         self.interface = interface
+        self.bonjourName = bonjourName
         self.isGuest = isGuest
         self.username = username
         self.lastVolume = lastVolume
         self.hasSavedPassword = hasSavedPassword
+        self.preferredReadOnly = preferredReadOnly
+        self.preferredOpenInFinder = preferredOpenInFinder
         self.lastConnected = lastConnected
     }
 
@@ -59,15 +69,31 @@ struct SavedServer: Codable, Identifiable, Equatable {
         host = try c.decode(String.self, forKey: .host)
         port = try c.decode(UInt16.self, forKey: .port)
         interface = try c.decodeIfPresent(String.self, forKey: .interface)
+        bonjourName = try c.decodeIfPresent(String.self, forKey: .bonjourName)
         isGuest = try c.decode(Bool.self, forKey: .isGuest)
         username = try c.decode(String.self, forKey: .username)
         lastVolume = try c.decodeIfPresent(String.self, forKey: .lastVolume) ?? ""
         hasSavedPassword = try c.decodeIfPresent(Bool.self, forKey: .hasSavedPassword) ?? false
+        preferredReadOnly = try c.decodeIfPresent(Bool.self, forKey: .preferredReadOnly) ?? false
+        preferredOpenInFinder = try c.decodeIfPresent(Bool.self, forKey: .preferredOpenInFinder) ?? false
         lastConnected = try c.decode(Date.self, forKey: .lastConnected)
     }
 
-    /// Unique key for deduplication
+    /// Unique key for deduplication (includes interface/bind address for EtherTalk & UDP)
     var key: String {
+        switch transportType {
+        case "ethertalk", "udp":
+            if let iface = interface, !iface.isEmpty {
+                return "\(transportType)://\(iface)@\(host):\(port)"
+            }
+            return "\(transportType)://\(host):\(port)"
+        default:
+            return "\(transportType)://\(host):\(port)"
+        }
+    }
+
+    /// Legacy key without interface, used as fallback when loading Keychain secrets
+    var legacyKey: String {
         "\(transportType)://\(host):\(port)"
     }
 
@@ -77,7 +103,10 @@ struct SavedServer: Codable, Identifiable, Equatable {
         case "tcp":
             return port == 548 ? host : "\(host):\(port)"
         case "ethertalk":
-            return "AT \(host)"
+            if let iface = interface, !iface.isEmpty {
+                return "AppleTalk \(host) on \(iface)"
+            }
+            return "AppleTalk \(host)"
         case "udp":
             return "UDP \(host):\(port)"
         default:

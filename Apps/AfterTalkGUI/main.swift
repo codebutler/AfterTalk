@@ -1,7 +1,7 @@
 // main.swift
 // AfterTalkGUI
 //
-// AfterTalk GUI - Classic Mac OS 9 Chooser + Finder experience
+// AfterTalk GUI - Classic Mac OS 9 Chooser, Finder & Control Panels experience
 // Built with SwiftImGui (Dear ImGui + Metal + Mac OS 9 Platinum CDEF/WDEF)
 
 import SwiftImGui
@@ -28,9 +28,39 @@ struct AfterTalkScene: Scene {
 
         state._focusedGetInfo = nil
 
-        // Render Platinum Widget Gallery if open
+        // Render Platinum Widget Gallery if launched with --widget-gallery
         if state.showWidgetGallery {
             WidgetGalleryScreen(appState: state).render()
+        }
+
+        // Render Floating AfterTalk Toolbar palette if open
+        if state.showToolbar {
+            ToolbarScreen(appState: state).render()
+        }
+
+        // Render Settings & Service Control Panels
+        if state.showSettings {
+            SettingsScreen(appState: state).render()
+        }
+        if state.showFileSharing {
+            FileSharingScreen(appState: state).render()
+        }
+        if state.showProxyServers {
+            ProxyServersScreen(appState: state).render()
+        }
+
+        // Render Utilities & Mounted Volumes
+        if state.showMountedVolumes {
+            MountedVolumesScreen(appState: state).render()
+        }
+        if state.showAppleTalkTools {
+            AppleTalkToolsScreen(appState: state).render()
+        }
+        if state.showHelperMonitor {
+            HelperMonitorScreen(appState: state).render()
+            if !state.showHelperMonitor {
+                state.helperMonitor.disconnect()
+            }
         }
 
         // Render Chooser window if open
@@ -76,13 +106,11 @@ struct AfterTalkScene: Scene {
         }
         state.getInfoWindows.removeAll { !$0.isOpen }
 
-        // If all windows were closed, bring back Chooser so the user is never stranded
-        if !state.showChooser && !state.showWidgetGallery && state.loginServer == nil && state.volumeSelectState == nil && state.browserSessions.isEmpty {
-            state.openChooserWindow()
-        }
-
         // Global dialogs (shown on top of any screen)
-        ConnectingDialog(state: state).render()
+        ServerAddressDialog(state: state).render()
+        if state.loginServer == nil {
+            ConnectingDialog(state: state).render()
+        }
         ErrorAlertDialog(state: state).render()
     }
 }
@@ -96,6 +124,7 @@ private func parseWidgetGalleryArgs(into appState: AppState) {
 
     appState.showWidgetGallery = true
     appState.showChooser = false
+    appState.showToolbar = false
     appState.currentSchemeIndex = 0
 
     if let outArg = args.first(where: { $0.hasPrefix("--widget-gallery-out=") }) {
@@ -124,7 +153,26 @@ MainActor.assumeIsolated {
         session.uploadURLs([url])
     }
 
-    // Menu enablement predicates
+    // Reopen Chooser when the Dock icon is clicked and no AfterTalk windows are visible
+    Application.onReopen = { _ in
+        if !appState.hasAnyVisibleWindow {
+            appState.openChooserWindow()
+        }
+    }
+
+    // Confirm quit when File Sharing or Proxy Servers are actively running
+    Application.onShouldTerminate = {
+        guard appState.hasActiveBackgroundServices else { return .terminateNow }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Stop active network services and quit AfterTalk?"
+        alert.informativeText = "AppleShare or a Proxy Server is currently running. Quitting AfterTalk will stop sharing and disconnect any active clients."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    // Menu enablement predicates (strictly scoped to focused browser)
     let hasBrowser: () -> Bool = { appState.focusedSession != nil }
     let hasSelection: () -> Bool = { !(appState.focusedSession?.selectedItems.isEmpty ?? true) }
     let hasSingleSelection: () -> Bool = { appState.focusedSession?.selectedItems.count == 1 }
@@ -133,6 +181,11 @@ MainActor.assumeIsolated {
               items.count == 1, let first = items.first else { return false }
         return !first.isDirectory
     }
+    let hasSingleResourceForkFile: () -> Bool = {
+        guard let items = appState.focusedSession?.selectedItems,
+              items.count == 1, let first = items.first else { return false }
+        return !first.isDirectory && first.resourceForkLength > 0
+    }
     let canOpenParent: () -> Bool = { appState.focusedSession?.canOpenEnclosingFolder == true }
     let canPasteFiles: () -> Bool = {
         appState.focusedSession != nil && appState.fileClipboard != nil && !UI.isWantTextInput
@@ -140,11 +193,21 @@ MainActor.assumeIsolated {
     let canCopyFiles: () -> Bool = {
         !(appState.focusedSession?.selectedItems.isEmpty ?? true) && !UI.isWantTextInput
     }
+    let canEjectOrDisconnect: () -> Bool = {
+        if case .mountedVolumes = appState._focusedWindow {
+            return appState.fskitService.selectedMountEntry != nil
+        }
+        return appState.focusedSession != nil
+    }
+    let canMountCurrentInFinder: () -> Bool = {
+        appState.fskitService.extensionStatus.isWorking && appState.activeBrowserSession != nil
+    }
 
     let upArrowShortcut = String(UnicodeScalar(NSUpArrowFunctionKey)!)
     let backspaceShortcut = String(UnicodeScalar(NSBackspaceCharacter)!)
 
     let app = Application()
+    app.appName = "AfterTalk"
     app.showsMainWindow = appState.showWidgetGallery
     if appState.showWidgetGallery {
         app.initialWindowSize = NSSize(width: 1280, height: 760)
@@ -155,22 +218,54 @@ MainActor.assumeIsolated {
             AppFonts.load(dpiScale: dpiScale)
             if appState.showWidgetGallery {
                 platinumSchemes[0].apply()
-                // Keep the gallery in the main Metal framebuffer so it can be
-                // dumped to PNG without Screen Recording permission.
                 let io = ImGui.GetIO()
                 io.pointee.ConfigFlags &= ~Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
             } else {
                 appState.applyCurrentScheme()
             }
+            let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            if !appState.showWidgetGallery && !isCapturing && appState.showChooser {
+                appState.autoStartDiscoveryIfNeeded()
+            }
             ScreenshotCapture.startIfRequested(appState: appState)
+        },
+        onSettings: {
+            appState.openSettingsWindow()
         },
         onWillTerminate: {
             appState.disconnectAll()
         }
     ) {
         NativeMenu("File") {
-            NativeMenuItem("Connect to Server...", shortcut: "k") {
+            NativeMenuItem("Chooser...", shortcut: "k") {
                 appState.openChooserWindow()
+            }
+            NativeMenuItem("Server Address...", shortcut: "k", modifiers: [.command, .shift]) {
+                appState.openServerAddressModal()
+            }
+            NativeMenu("Saved Servers") {
+                NativeMenuDynamic {
+                    if appState.savedServerStore.servers.isEmpty {
+                        NativeMenuItem("No Saved Servers", isEnabled: { false }) {}
+                    } else {
+                        for saved in appState.savedServerStore.servers {
+                            NativeMenuItem(PlatinumForm.formatSavedServer(saved)) {
+                                appState.connectSavedServer(saved)
+                            }
+                        }
+                    }
+                }
+            }
+            NativeMenuItem("Mount in Finder", isEnabled: canMountCurrentInFinder) {
+                appState.mountFocusedSessionInFinder()
+            }
+            NativeMenuItem("Put Away / Eject", shortcut: "e", isEnabled: canEjectOrDisconnect) {
+                if case .mountedVolumes = appState._focusedWindow,
+                   let entry = appState.fskitService.selectedMountEntry {
+                    appState.fskitService.unmountVolume(entry)
+                } else {
+                    appState.disconnectFocusedSession()
+                }
             }
             NativeMenuSeparator()
             NativeMenuItem("New Folder...", shortcut: "n", isEnabled: hasBrowser) {
@@ -190,8 +285,10 @@ MainActor.assumeIsolated {
                 appState.focusedSession?.openEnclosingFolder(appState: appState)
             }
             NativeMenuItem("Get Info", shortcut: "i", isEnabled: hasSelection) {
-                if let session = appState.focusedSession, let item = session.selectedItem {
-                    appState.openGetInfo(item: item, session: session)
+                if let session = appState.focusedSession {
+                    for item in session.selectedItems {
+                        appState.openGetInfo(item: item, session: session)
+                    }
                 }
             }
             NativeMenuItem("Duplicate", shortcut: "d", isEnabled: {
@@ -244,7 +341,7 @@ MainActor.assumeIsolated {
                       let item = session.selectedItem else { return }
                 session.openContentViewer(for: item)
             }
-            NativeMenuItem("View Resources", isEnabled: hasSingleFileSelection) {
+            NativeMenuItem("View Resources", isEnabled: hasSingleResourceForkFile) {
                 guard let session = appState.focusedSession,
                       let item = session.selectedItem else { return }
                 session.openResourceViewer(for: item)
@@ -255,12 +352,14 @@ MainActor.assumeIsolated {
             }
         }
         NativeMenu("Edit") {
-            NativeMenuItem("Cut", shortcut: "x", action: #selector(NSText.cut(_:)))
+            NativeMenuItem("Cut", shortcut: "x", isEnabled: { UI.isWantTextInput }) {
+                UI.sendTextEditShortcut(ImGuiKey_X)
+            }
             NativeMenuItem("Copy", shortcut: "c", isEnabled: {
                 canCopyFiles() || UI.isWantTextInput
             }) {
                 if UI.isWantTextInput {
-                    NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                    UI.sendTextEditShortcut(ImGuiKey_C)
                 } else if let session = appState.focusedSession, !session.selectedItems.isEmpty {
                     let first = session.selectedItems[0]
                     appState.fileClipboard = FileClipboard(
@@ -275,7 +374,7 @@ MainActor.assumeIsolated {
                 canPasteFiles() || UI.isWantTextInput
             }) {
                 if UI.isWantTextInput {
-                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    UI.sendTextEditShortcut(ImGuiKey_V)
                 } else if let session = appState.focusedSession, let clip = appState.fileClipboard {
                     session.pasteItems(from: clip)
                 }
@@ -284,16 +383,16 @@ MainActor.assumeIsolated {
                 hasBrowser() || UI.isWantTextInput
             }) {
                 if UI.isWantTextInput {
-                    NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    UI.sendTextEditShortcut(ImGuiKey_A)
                 } else {
                     appState.focusedSession?.selectAll()
                 }
             }
             NativeMenuSeparator()
-            NativeMenuItem("Rename...", isEnabled: hasSingleSelection) {
+            NativeMenuItem("Rename...", isEnabled: { hasSingleSelection() && !UI.isWantTextInput }) {
                 appState.focusedSession?.showRenameDialog = true
             }
-            NativeMenuItem("Delete...", shortcut: backspaceShortcut, isEnabled: hasSelection) {
+            NativeMenuItem("Delete...", shortcut: backspaceShortcut, isEnabled: { hasSelection() && !UI.isWantTextInput }) {
                 appState.focusedSession?.showDeleteDialog = true
             }
         }
@@ -353,36 +452,149 @@ MainActor.assumeIsolated {
                 session.showInvisibleFiles = !session.showInvisibleFiles
                 session.resort()
             }
+        }
+        NativeMenu("Network") {
+            NativeMenuItem("AppleShare...") {
+                appState.openFileSharingWindow()
+            }
+            NativeMenuItem("Proxy Servers...") {
+                appState.openProxyServersWindow()
+            }
             NativeMenuSeparator()
-            NativeMenu("Appearance") {
-                for (index, scheme) in platinumSchemes.enumerated() {
-                    NativeMenuItem(scheme.name, isChecked: { appState.currentSchemeIndex == index }) {
-                        appState.selectScheme(index)
-                    }
-                }
+            NativeMenuItem("Mounted Volumes...") {
+                appState.openMountedVolumesWindow()
+            }
+            NativeMenuSeparator()
+            NativeMenuItem("AppleTalk Tools...") {
+                appState.openAppleTalkToolsWindow()
+            }
+            NativeMenuItem("Helper Monitor...") {
+                appState.openHelperMonitorWindow()
             }
         }
         NativeMenu("Window") {
-            NativeMenuItem("Chooser", isChecked: { appState.showChooser }) {
-                appState.openChooserWindow()
-            }
-            NativeMenuItem("Widget Gallery", isChecked: { appState.showWidgetGallery }) {
-                appState.showWidgetGallery = true
+            NativeMenuItem("Minimize", shortcut: "m", action: #selector(NSWindow.performMiniaturize(_:)))
+            NativeMenuItem("Zoom", action: #selector(NSWindow.performZoom(_:)))
+            NativeMenuSeparator()
+            NativeMenuItem("Toolbar", isChecked: { appState.showToolbar }) {
+                if appState.showToolbar {
+                    appState.showToolbar = false
+                } else {
+                    appState.openToolbarWindow()
+                }
             }
             NativeMenuItem("Bring All to Front") {
                 Application.bringAllWindowsToFront()
             }
             NativeMenuDynamic {
-                if appState.browserSessions.contains(where: \.isOpen) || appState.getInfoWindows.contains(where: \.isOpen) {
+                let hasViewers = appState.browserSessions.contains { $0.showTextViewer || $0.showResourceViewer }
+                let anyOpen = appState.showChooser || appState.loginServer != nil || appState.volumeSelectState != nil
+                    || appState.hasOpenBrowser || hasViewers || appState.hasAnyUtilityWindowOpen
+                    || appState.getInfoWindows.contains(where: \.isOpen)
+                if anyOpen {
                     NativeMenuSeparator()
                 }
+                if appState.showChooser {
+                    NativeMenuItem("Chooser", isChecked: {
+                        if case .chooser = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.chooser)
+                    }
+                }
+                if appState.loginServer != nil {
+                    NativeMenuItem("Connect to Server", isChecked: {
+                        if case .login = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.login)
+                    }
+                }
+                if appState.volumeSelectState != nil {
+                    NativeMenuItem("Select Volume", isChecked: {
+                        if case .volumeSelect = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.volumeSelect)
+                    }
+                }
+                if appState.showSettings {
+                    NativeMenuItem("Settings", isChecked: {
+                        if case .settings = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.settings)
+                    }
+                }
+                if appState.showFileSharing {
+                    NativeMenuItem("AppleShare", isChecked: {
+                        if case .fileSharing = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.fileSharing)
+                    }
+                }
+                if appState.showProxyServers {
+                    NativeMenuItem("Proxy Servers", isChecked: {
+                        if case .proxyServers = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.proxyServers)
+                    }
+                }
+                if appState.showMountedVolumes {
+                    NativeMenuItem("Mounted Volumes", isChecked: {
+                        if case .mountedVolumes = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
+                    }
+                }
+                if appState.showAppleTalkTools {
+                    NativeMenuItem("AppleTalk Tools", isChecked: {
+                        if case .appleTalkTools = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+                    }
+                }
+                if appState.showHelperMonitor {
+                    NativeMenuItem("Helper Monitor", isChecked: {
+                        if case .helperMonitor = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+                    }
+                }
                 for session in appState.browserSessions where session.isOpen {
-                    NativeMenuItem("\(session.windowTitle) — \(session.serverName)", isChecked: { appState._focusedSession === session }) {
+                    NativeMenuItem("\(session.windowTitle) — \(session.serverName)", isChecked: {
+                        if case .browser(let s) = appState._focusedWindow { return s === session }
+                        return false
+                    }) {
                         SetWindowFocus.now("###browser_\(session.id)")
+                    }
+                    if session.showTextViewer {
+                        NativeMenuItem("\(session.textViewerFileName) — Contents", isChecked: {
+                            if case .textViewer(let s) = appState._focusedWindow { return s === session }
+                            return false
+                        }) {
+                            SetWindowFocus.now("###textviewer_\(session.id)")
+                        }
+                    }
+                    if session.showResourceViewer {
+                        NativeMenuItem("\(session.resourceViewerFileName) — Resources", isChecked: {
+                            if case .resourceViewer(let s) = appState._focusedWindow { return s === session }
+                            return false
+                        }) {
+                            SetWindowFocus.now("###rsrcviewer_\(session.id)")
+                        }
                     }
                 }
                 for entry in appState.getInfoWindows where entry.isOpen {
-                    NativeMenuItem("\(entry.item.name) Info", isChecked: { appState._focusedGetInfo === entry }) {
+                    NativeMenuItem("\(entry.item.name) Info", isChecked: {
+                        if case .getInfo(let e) = appState._focusedWindow { return e === entry }
+                        return false
+                    }) {
                         SetWindowFocus.now("###getinfo_\(entry.windowID)")
                     }
                 }

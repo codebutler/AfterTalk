@@ -14,12 +14,18 @@ struct ErrorAlertDialog: Screen {
         if state.showErrorAlert {
             SetNextWindowSize(ImVec2(360, 0))
                 .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-            Window("Alert###error_alert", open: state.$showErrorAlert, flags: ImGuiWindowFlags(
+            Window("Alert###error_alert", flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoCollapse.rawValue |
                 ImGuiWindowFlags_NoDocking.rawValue |
                 ImGuiWindowFlags_NoResize.rawValue |
+                ImGuiWindowFlags_NoScrollbar.rawValue |
+                ImGuiWindowFlags_NoScrollWithMouse.rawValue |
                 ImGuiWindowFlags_AlwaysAutoResize.rawValue
             )) { [self] in
+                OnWindowFocused { [self] in
+                    state._focusedWindow = .errorAlert
+                }
+
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInTextInput: true) { [self] in
                     dismiss()
                 }
@@ -40,7 +46,7 @@ struct ErrorAlertDialog: Screen {
                     TextWrapped(state.errorAlertTitle)
                     if !state.connectionError.isEmpty {
                         Spacing()
-                        TextWrapped(state.connectionError)
+                        Caption(state.connectionError, wrapped: true)
                     }
                 }
 
@@ -61,7 +67,6 @@ struct ErrorAlertDialog: Screen {
     }
 
     private func dismiss() {
-        state.showErrorAlert = false
-        state.connectionError = ""
+        state.dismissErrorAlert()
     }
 }

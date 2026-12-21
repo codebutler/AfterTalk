@@ -9,6 +9,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import AFPServer
 import AppleTalkCore
 import Utilities
 
@@ -61,6 +62,175 @@ enum ScreenshotCapture {
         return n < sz ? buf.prefix(n) : buf
     }
 
+    /// Build a valid Classic Mac OS Resource Fork binary blob with icl8, ICN#, STR#, and vers
+    /// so visual QA screenshots always show a populated ResEdit browser even without /tmp/aft-demo.
+    private static func buildDemoResourceFork() -> Data {
+        func appendBE16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8((v >> 8) & 0xFF))
+            d.append(UInt8(v & 0xFF))
+        }
+        func appendBE32(_ d: inout Data, _ v: UInt32) {
+            d.append(UInt8((v >> 24) & 0xFF))
+            d.append(UInt8((v >> 16) & 0xFF))
+            d.append(UInt8((v >> 8) & 0xFF))
+            d.append(UInt8(v & 0xFF))
+        }
+
+        // 32x32 8-bit Classic Mac palette document icon (icl8)
+        var icl8 = Data(count: 1024)
+        for y in 0..<32 {
+            for x in 0..<32 {
+                let inPage = x >= 5 && x <= 26 && y >= 2 && y <= 29
+                let inFold = x >= 20 && y <= 8 && (x - 20) > (y - 2)
+                var idx: UInt8 = 0 // white
+                if inPage && !inFold {
+                    let onBorder = (x == 5 || x == 26 || y == 2 || y == 29)
+                        || (x >= 20 && y == 8) || (x == 20 && y <= 8)
+                    if onBorder {
+                        idx = 255 // black
+                    } else if y >= 11 && y <= 24 && (y % 3 == 0) && x >= 9 && x <= 22 {
+                        idx = 247 // dark gray text lines
+                    } else if x >= 21 && y <= 7 {
+                        idx = 245 // light gray fold shadow
+                    } else {
+                        idx = 0 // crisp white page
+                    }
+                }
+                icl8[y * 32 + x] = idx
+            }
+        }
+
+        // 32x32 1-bit icon + mask (ICN# = 128 + 128 bytes)
+        var icnSharp = Data(count: 256)
+        for y in 0..<32 {
+            for x in 0..<32 {
+                let inPage = x >= 5 && x <= 26 && y >= 2 && y <= 29
+                let inFold = x >= 20 && y <= 8 && (x - 20) > (y - 2)
+                if inPage && !inFold {
+                    let byteIdx = y * 4 + (x / 8)
+                    let bit: UInt8 = 0x80 >> (x % 8)
+                    icnSharp[128 + byteIdx] |= bit // mask
+                    if x == 5 || x == 26 || y == 2 || y == 29 {
+                        icnSharp[byteIdx] |= bit // outline
+                    }
+                }
+            }
+        }
+
+        // STR# resource: 3 Pascal strings
+        var strList = Data()
+        appendBE16(&strList, 3)
+        for s in ["SimpleText Document", "Mac OS 9.2.2", "AfterTalk Resource Browser"] {
+            let bytes = Array(s.utf8)
+            strList.append(UInt8(bytes.count))
+            strList.append(contentsOf: bytes)
+        }
+
+        // vers resource (major=1, minor=4, stage=0x80 final, nonRel=0, region=0)
+        var vers = Data([0x01, 0x40, 0x80, 0x00, 0x00, 0x00])
+        for s in ["1.4", "SimpleText 1.4, Copyright 1999 Apple Computer, Inc."] {
+            let bytes = Array(s.utf8)
+            vers.append(UInt8(bytes.count))
+            vers.append(contentsOf: bytes)
+        }
+
+        struct Entry { let type: String; let id: Int16; let name: String; let data: Data }
+        let entries: [Entry] = [
+            Entry(type: "ICN#", id: 128, name: "Application Icon", data: icnSharp),
+            Entry(type: "icl8", id: 128, name: "Color Icon", data: icl8),
+            Entry(type: "STR#", id: 128, name: "Dialog Strings", data: strList),
+            Entry(type: "vers", id: 1, name: "Version", data: vers),
+        ]
+
+        var dataSec = Data()
+        var dataOffsets: [UInt32] = []
+        for e in entries {
+            dataOffsets.append(UInt32(dataSec.count))
+            appendBE32(&dataSec, UInt32(e.data.count))
+            dataSec.append(e.data)
+        }
+
+        var nameSec = Data()
+        var nameOffsets: [Int16] = []
+        for e in entries {
+            nameOffsets.append(Int16(nameSec.count))
+            let bytes = Array(e.name.utf8)
+            nameSec.append(UInt8(bytes.count))
+            nameSec.append(contentsOf: bytes)
+        }
+
+        // Group by type (all 4 types are distinct here, count = 1 each)
+        var typeList = Data()
+        appendBE16(&typeList, UInt16(entries.count - 1))
+        let typeListLen = 2 + entries.count * 8
+        var refList = Data()
+        for (i, e) in entries.enumerated() {
+            typeList.append(contentsOf: Array(e.type.utf8.prefix(4)))
+            appendBE16(&typeList, 0) // 1 resource of this type
+            appendBE16(&typeList, UInt16(typeListLen + i * 12))
+
+            appendBE16(&refList, UInt16(bitPattern: e.id))
+            appendBE16(&refList, UInt16(bitPattern: nameOffsets[i]))
+            let off = dataOffsets[i]
+            refList.append(0x00) // attrs
+            refList.append(UInt8((off >> 16) & 0xFF))
+            refList.append(UInt8((off >> 8) & 0xFF))
+            refList.append(UInt8(off & 0xFF))
+            appendBE32(&refList, 0)
+        }
+
+        let dataOffset: UInt32 = 256
+        let dataLen = UInt32(dataSec.count)
+        let mapOffset = dataOffset + dataLen
+        let mapHeaderLen = 28
+        let nameListOffset = UInt16(mapHeaderLen + typeList.count + refList.count)
+        let mapLen = UInt32(Int(nameListOffset) + nameSec.count)
+
+        var header = Data()
+        appendBE32(&header, dataOffset)
+        appendBE32(&header, mapOffset)
+        appendBE32(&header, dataLen)
+        appendBE32(&header, mapLen)
+
+        var file = header
+        file.append(Data(count: 256 - header.count))
+        file.append(dataSec)
+
+        // Resource map
+        file.append(header)
+        file.append(Data(count: 8)) // reserved handle + refNum + attrs
+        appendBE16(&file, UInt16(mapHeaderLen))
+        appendBE16(&file, nameListOffset)
+        file.append(typeList)
+        file.append(refList)
+        file.append(nameSec)
+        return file
+    }
+
+    private static let demoReadmeText = """
+    AfterTalk — AppleTalk & AFP for Modern macOS
+    ============================================
+
+    Welcome to AfterTalk!
+
+    AfterTalk lets you connect directly to Classic Macintosh file servers
+    running System 7, Mac OS 8, and Mac OS 9 over native EtherTalk (AppleTalk)
+    or AFP over TCP/IP.
+
+    Highlights:
+      • Browse classic AppleShare volumes in authentic Platinum Icon & List views
+      • Inspect Classic Mac Type/Creator codes, Finder labels, and resource forks
+      • Mount AFP volumes directly into macOS Finder using Finder Integration
+      • Share local folders back to Classic Macs with built-in File Sharing
+      • Bridge AFP shares over SMB or WebDAV with Proxy Servers
+
+    Keyboard Shortcuts:
+      Cmd+K   Open Chooser
+      Cmd+,   Open Settings
+      Cmd+I   Get Info on selected item
+      Cmd+R   Refresh folder contents
+    """
+
     private static func makeDemoItem(
         nodeID: UInt32,
         parentID: UInt32,
@@ -101,24 +271,64 @@ enum ScreenshotCapture {
         // Ensure Lavender scheme initially
         appState.selectScheme(10)
         appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
         appState.discoveryError = ""
+        appState.showToolbar = false
 
-        // 1. Classic Mac OS 9 Chooser (with discovered AppleTalk servers & default OK button ring)
-        appState.transportMode = 0
-        appState.discoveredServers = [
-            DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254, lastSeen: Date(), isUnavailable: false),
-            DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "*", network: 65280, node: 88, socket: 254, lastSeen: Date(), isUnavailable: false),
-            DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "*", network: 65280, node: 201, socket: 254, lastSeen: Date(), isUnavailable: false),
+        // 1. Classic Mac OS 9 Chooser (AppleShare with On Network + Saved Servers sections)
+        appState.appleTalkBrowsingMode = 1
+        appState.browseScope = .automatic
+        let demoNBPEntries: [DiscoveredServer] = [
+            DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254, interface: "vmenet0"),
+            DiscoveredServer(object: "PowerMac G4", type: "Workstation", zone: "*", network: 65280, node: 142, socket: 4, interface: "vmenet0"),
+            DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "*", network: 65280, node: 88, socket: 254, interface: "vmenet0"),
+            DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "*", network: 65280, node: 201, socket: 254, interface: "en0"),
         ]
-        appState.selectedServerIndex = 0
+        appState.nbpBrowser.seedDemo(
+            entries: demoNBPEntries,
+            statuses: [
+                InterfaceBrowseStatus(interface: "vmenet0", state: .browsing),
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+            ]
+        )
+        appState.bonjourBrowser.seedDemo(servers: [
+            BonjourAFPServer(
+                serviceName: "Synology NAS",
+                resolvedHost: "192.168.1.50",
+                port: 548,
+                serverName: "Synology NAS",
+                supportedUAMs: ["DHX2", "DHCAST128"],
+                supportedAFPVersions: ["AFP3.4", "AFP2.2"],
+                hasCompatibleUAM: true
+            ),
+        ])
+        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
+            appState.selectedChooserIndex = Int32(firstSelectable)
+        } else {
+            appState.selectedChooserIndex = -1
+        }
+        appState.syncChooserSelectionIDFromIndex()
         appState.showChooser = true
         await waitFrames(350)
         await snap("01-chooser.png", in: outputDir)
 
-        // Build rich demo BrowserSession backed by /tmp/aft-demo artifacts
+        // Reset demo Bonjour list for subsequent screenshots
+        appState.bonjourBrowser.clearResults()
+
+        // Build rich demo BrowserSession (falling back to built-in fixtures if /tmp/aft-demo is absent)
         let demoRoot = "/tmp/aft-demo"
-        let rsrcData = readXattr("\(demoRoot)/SimpleText", name: "com.apple.ResourceFork") ?? Data()
-        let readmeData = (try? Data(contentsOf: URL(fileURLWithPath: "\(demoRoot)/Read Me First"))) ?? Data()
+        let rsrcData: Data = {
+            if let existing = readXattr("\(demoRoot)/SimpleText", name: "com.apple.ResourceFork"), !existing.isEmpty {
+                return existing
+            }
+            return buildDemoResourceFork()
+        }()
+        let readmeData: Data = {
+            if let existing = try? Data(contentsOf: URL(fileURLWithPath: "\(demoRoot)/Read Me First")), !existing.isEmpty {
+                return existing
+            }
+            return demoReadmeText.data(using: .macOSRoman) ?? Data(demoReadmeText.utf8)
+        }()
 
         let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 30, 1999 (Mac OS 9 era!)
         let demoItems: [AFPFileInfo] = [
@@ -269,6 +479,173 @@ enum ScreenshotCapture {
             await waitFrames(300)
             await snap("10-error-alert.png", in: outputDir, focusedOnly: true)
             appState.showErrorAlert = false
+
+            // 11. Server Address standalone dialog (TCP/IP default)
+            appState.browserSessions = []
+            appState.showChooser = false
+            appState.addressDraftTransport = ServerAddressTransport.tcp.rawValue
+            appState.addressDraftHost = "192.168.1.42"
+            appState.addressDraftPort = "548"
+            appState.openServerAddressModal()
+            await waitFrames(350)
+            await snap("11-server-address.png", in: outputDir, focusedOnly: true)
+            appState.showServerAddressModal = false
+
+            // 12. Settings — AppleTalk tab
+            appState.selectedSettingsTab = 0
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("12-appletalk-settings.png", in: outputDir, focusedOnly: true)
+
+            // 12c. Settings — WindowShade collapsed titlebar
+            SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: true)
+            await waitFrames(300)
+            await snap("12c-settings-collapsed.png", in: outputDir, focusedOnly: true)
+            SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: false)
+            await waitFrames(150)
+            appState.showSettings = false
+
+            // 13. File Sharing Control Panel (Setup tab + Activity tab)
+            appState.fileSharingService.serverName = "Eric's Mac"
+            appState.fileSharingService.volumes = [
+                SharedVolumeConfig(name: "Macintosh Files", path: "/Users/eric/Shared/Macintosh Files"),
+                SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software")
+            ]
+            appState.fileSharingService.selectedVolumeIndex = 0
+            appState.fileSharingService.selectedTabIndex = 0
+            appState.showFileSharing = true
+            SetWindowFocus.now(AfterTalkWindowID.fileSharing)
+            await waitFrames(300)
+            await snap("13-file-sharing.png", in: outputDir, focusedOnly: true)
+
+            // 13b. File Sharing Activity tab (AppleShare IP 6 Connected Users + Server Info)
+            appState.fileSharingService.isRunning = true
+            appState.fileSharingService.boundInterface = "vmenet0"
+            appState.fileSharingService.boundAddress = "65280.1:250"
+            appState.fileSharingService.statusMessage = "Sharing 'Eric's Mac' on Virtual Network (vmenet0) (65280.1:250)"
+            appState.fileSharingService.startedAt = Date().addingTimeInterval(-5400)
+            appState.fileSharingService.connectedSessions = [
+                AFPServerSessionInfo(
+                    id: 1, aspSessionID: 1,
+                    client: AppleTalkAddress(network: 65280, node: 226, socket: 251),
+                    userName: "Akira", isLoggedIn: true, isGuest: false, openForks: 2,
+                    openVolumes: ["Macintosh Files"],
+                    connectedSince: Date().addingTimeInterval(-4920)
+                ),
+                AFPServerSessionInfo(
+                    id: 2, aspSessionID: 2,
+                    client: AppleTalkAddress(network: 65280, node: 142, socket: 254),
+                    userName: "", isLoggedIn: true, isGuest: true, openForks: 0,
+                    openVolumes: ["Classic Software"],
+                    connectedSince: Date().addingTimeInterval(-1260)
+                ),
+            ]
+            appState.fileSharingService.connectedClients = 2
+            appState.fileSharingService.selectedSessionIndex = 0
+            appState.fileSharingService.showServerInfo = true
+            appState.fileSharingService.selectedTabIndex = 1
+            await waitFrames(300)
+            await snap("13b-file-sharing-activity.png", in: outputDir, focusedOnly: true)
+            appState.fileSharingService.isRunning = false
+            appState.fileSharingService.boundInterface = ""
+            appState.fileSharingService.boundAddress = ""
+            appState.fileSharingService.connectedSessions = []
+            appState.fileSharingService.connectedClients = 0
+            appState.fileSharingService.selectedTabIndex = 0
+            appState.showFileSharing = false
+
+            // 14. Proxy Servers Control Panel
+            appState.proxyService.smbAFPHost = "192.168.1.42"
+            appState.proxyService.smbAFPPort = "548"
+            appState.showProxyServers = true
+            SetWindowFocus.now(AfterTalkWindowID.proxyServers)
+            await waitFrames(300)
+            await snap("14-proxy-servers.png", in: outputDir, focusedOnly: true)
+            appState.showProxyServers = false
+
+            // 15. Settings — Finder tab
+            appState.selectedSettingsTab = 1
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
+
+            // 15b. Settings — Appearance tab (with color swatches!)
+            appState.selectedSettingsTab = 2
+            await waitFrames(300)
+            await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
+
+            // 16. Mounted Volumes (with sample mounted volumes to show 4-column Geneva table)
+            appState.fskitService.mountedVolumes = [
+                MountedVolumeEntry(
+                    id: "1", name: "Macintosh HD", sourceURL: "aft://eric@192.168.1.42:548/Macintosh%20HD",
+                    serverHost: "192.168.1.42", mountPoint: URL(fileURLWithPath: "/tmp/afp1"),
+                    isReadOnly: false, totalBytes: 4_294_967_296, freeBytes: 2_847_391_744
+                ),
+                MountedVolumeEntry(
+                    id: "2", name: "Classic Archive", sourceURL: "aft+at://vmenet0/65280.226.251/Classic%20Archive",
+                    serverHost: "65280.226.251", mountPoint: URL(fileURLWithPath: "/tmp/afp2"),
+                    isReadOnly: true, totalBytes: 1_073_741_824, freeBytes: 412_316_860
+                ),
+            ]
+            appState.fskitService.selectedMountID = "1"
+            appState.showMountedVolumes = true
+            SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
+            await waitFrames(300)
+            await snap("16-mounted-volumes.png", in: outputDir, focusedOnly: true)
+            appState.fskitService.mountedVolumes = []
+            appState.fskitService.selectedMountID = nil
+            appState.showMountedVolumes = false
+
+            // 17. AppleTalk Tools
+            appState.resolverService.lookupResults = [
+                NBPLookupEntry(id: "1", object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 251),
+                NBPLookupEntry(id: "2", object: "Mac9", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254),
+            ]
+            appState.resolverService.selectedLookupIndex = 0
+            appState.resolverService.lookupStatus = "Found 2 services."
+            appState.showAppleTalkTools = true
+            SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+            await waitFrames(300)
+            await snap("17-appletalk-tools.png", in: outputDir, focusedOnly: true)
+            appState.showAppleTalkTools = false
+
+            // 18. Helper Monitor (with sample active AFP TCP / AppleTalk sessions)
+            appState.helperMonitor.isConnected = true
+            appState.helperMonitor.connectionCount = 2
+            appState.helperMonitor.activeConnections = [
+                HelperConnectionRow(id: "dsi-01", transportType: "dsi", serverAddress: "192.168.1.42:548", connectedAt: Date().addingTimeInterval(-310), isSessionOpen: true),
+                HelperConnectionRow(id: "ddp-02", transportType: "ddp", serverAddress: "vmenet0 (65280.226.251)", connectedAt: Date().addingTimeInterval(-95), isSessionOpen: true),
+            ]
+            appState.showHelperMonitor = true
+            SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+            await waitFrames(300)
+            await snap("18-helper-monitor.png", in: outputDir, focusedOnly: true)
+            appState.helperMonitor.isConnected = false
+            appState.helperMonitor.activeConnections = []
+            appState.showHelperMonitor = false
+
+            // 19. Floating AfterTalk Platinum Toolbar Palette
+            appState.showChooser = false
+            appState.showToolbar = true
+            SetWindowFocus.now(AfterTalkWindowID.toolbar)
+            await waitFrames(300)
+            await snap("19-toolbar.png", in: outputDir, focusedOnly: true)
+
+            // 19b. Toolbar with open Chooser Platinum MDEF 0 dropdown menu
+            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_chooser"
+            await waitFrames(350)
+            await snap("19b-toolbar-menu.png", in: outputDir, focusedOnly: false)
+
+            // 19c. Toolbar with open Proxy Servers checkbox dropdown menu
+            appState.proxyService.smbRunning = true
+            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_proxies"
+            await waitFrames(350)
+            await snap("19c-toolbar-proxies-menu.png", in: outputDir, focusedOnly: false)
+            appState.proxyService.smbRunning = false
+            appState.showToolbar = false
         }
 
         // Restore Lavender scheme before exiting

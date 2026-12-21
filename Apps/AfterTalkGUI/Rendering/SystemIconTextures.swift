@@ -23,6 +23,15 @@ final class SystemIconTextures {
     private(set) var openFolder32: ImTextureID = ImTextureID_Invalid
     private(set) var stop32: ImTextureID = ImTextureID_Invalid
     private(set) var appleShare32: ImTextureID = ImTextureID_Invalid
+    private(set) var chooser32: ImTextureID = ImTextureID_Invalid
+    private(set) var volume32: ImTextureID = ImTextureID_Invalid
+    private(set) var fileSharing32: ImTextureID = ImTextureID_Invalid
+    private(set) var proxy32: ImTextureID = ImTextureID_Invalid
+    private(set) var appleTalk32: ImTextureID = ImTextureID_Invalid
+    private(set) var tools32: ImTextureID = ImTextureID_Invalid
+    private(set) var monitor32: ImTextureID = ImTextureID_Invalid
+    private(set) var finder32: ImTextureID = ImTextureID_Invalid
+    private(set) var devices32: ImTextureID = ImTextureID_Invalid
 
     // 16x16 icons
     private(set) var folder16: ImTextureID = ImTextureID_Invalid
@@ -33,6 +42,15 @@ final class SystemIconTextures {
     private(set) var extension16: ImTextureID = ImTextureID_Invalid
     private(set) var openFolder16: ImTextureID = ImTextureID_Invalid
     private(set) var appleShare16: ImTextureID = ImTextureID_Invalid
+    private(set) var chooser16: ImTextureID = ImTextureID_Invalid
+    private(set) var volume16: ImTextureID = ImTextureID_Invalid
+    private(set) var fileSharing16: ImTextureID = ImTextureID_Invalid
+    private(set) var proxy16: ImTextureID = ImTextureID_Invalid
+    private(set) var appleTalk16: ImTextureID = ImTextureID_Invalid
+    private(set) var tools16: ImTextureID = ImTextureID_Invalid
+    private(set) var monitor16: ImTextureID = ImTextureID_Invalid
+    private(set) var finder16: ImTextureID = ImTextureID_Invalid
+    private(set) var devices16: ImTextureID = ImTextureID_Invalid
 
     private var loaded = false
 
@@ -52,6 +70,15 @@ final class SystemIconTextures {
         extension32 = loadIcon("extension_32")
         stop32 = loadIcon("stop_32")
         appleShare32 = loadIcon("appleShare_32")
+        chooser32 = loadIcon("chooser_32")
+        volume32 = loadIcon("volume_32")
+        fileSharing32 = loadIcon("fileSharing_32")
+        proxy32 = loadIcon("proxy_32")
+        appleTalk32 = loadIcon("appleTalk_32")
+        tools32 = loadIcon("tools_32")
+        monitor32 = loadIcon("monitor_32")
+        finder32 = loadIcon("finder_32")
+        devices32 = loadIcon("devices_32")
 
         // Open folder: load the normal folder and apply the ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_32") {
@@ -68,6 +95,15 @@ final class SystemIconTextures {
         suitcase16 = loadIcon("suitcase_16")
         extension16 = loadIcon("extension_16")
         appleShare16 = loadIcon("appleShare_16")
+        chooser16 = loadIcon("chooser_16")
+        volume16 = loadIcon("volume_16")
+        fileSharing16 = loadIcon("fileSharing_16")
+        proxy16 = loadIcon("proxy_16")
+        appleTalk16 = loadIcon("appleTalk_16")
+        tools16 = loadIcon("tools_16")
+        monitor16 = loadIcon("monitor_16")
+        finder16 = loadIcon("finder_16")
+        devices16 = loadIcon("devices_16")
 
         // Open folder 16: apply ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_16") {

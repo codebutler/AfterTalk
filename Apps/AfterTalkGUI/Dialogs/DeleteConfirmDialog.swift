@@ -30,16 +30,6 @@ struct DeleteConfirmDialog: Screen {
                 session.operationError = ""
                 CloseCurrentPopup.now()
             }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), allowInPopup: true) { [self] in
-                if !session.isOperationRunning && !targets.isEmpty {
-                    session.deleteItems(targets)
-                }
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), allowInPopup: true) { [self] in
-                if !session.isOperationRunning && !targets.isEmpty {
-                    session.deleteItems(targets)
-                }
-            }
 
             if targets.count > 1 {
                 TextWrapped("Are you sure you want to permanently delete \(targets.count) selected items?")
@@ -61,18 +51,18 @@ struct DeleteConfirmDialog: Screen {
             Spacing()
             Separator()
             Spacing()
-            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 172)) }
+            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 188)) }
 
-            Button("Cancel", size: ImVec2(76, 0)) { [self] in
+            Button("Cancel", size: ImVec2(82, 0)) { [self] in
                 session.operationError = ""
                 CloseCurrentPopup.now()
             }
+            .isDefault(true)
             SameLine(spacing: 12)
             BeginDisabled(session.isOperationRunning || targets.isEmpty) {
-                Button(session.isOperationRunning ? "..." : "Delete", size: ImVec2(76, 0)) { [self] in
+                Button(session.isOperationRunning ? "Deleting..." : "Delete", size: ImVec2(88, 0)) { [self] in
                     session.deleteItems(targets)
                 }
-                .isDefault(!session.isOperationRunning && !targets.isEmpty)
             }
             Spacing()
         }

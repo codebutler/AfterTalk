@@ -4,6 +4,7 @@
 // Enhanced content viewer — displays text files (with MacRoman / UTF-8 encoding
 // switcher and full-file loading) and inline image previews (PNG, JPEG, GIF, BMP, TIFF).
 
+import AppKit
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -11,6 +12,7 @@ import AFPProtocol
 @MainActor
 struct TextViewerDialog: Screen {
     let session: BrowserSession
+    var appState: AppState? = nil
 
     @UIBuilder var body: Void {
         if session.showTextViewer {
@@ -18,11 +20,17 @@ struct TextViewerDialog: Screen {
             SetNextWindowSize(ImVec2(540, 420))
                 .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
             Window("\(title)###textviewer_\(session.id)",
-                   open: session.$showTextViewer,
-                   flags: ImGuiWindowFlags(ImGuiWindowFlags_NoCollapse.rawValue)) { [self] in
+                   open: session.$showTextViewer) { [self] in
+                OnWindowFocused { [self] in
+                    appState?._focusedWindow = .textViewer(session)
+                }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
+                    session.closeContentViewer()
+                }
+
                 if session.textViewerIsLoading {
                     Spacing()
-                    TextDisabled("Loading \(title)...")
+                    Caption("Loading \(title)...")
                     ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
                 } else if session.textViewerImageTextureID != ImTextureID_Invalid {
                     renderImageView()
@@ -40,11 +48,12 @@ struct TextViewerDialog: Screen {
         let h = Int(session.textViewerImageSize.y)
         HStack(spacing: 12) {
             Text("\(w) x \(h) px")
-            TextDisabled("(\(Formatters.formatSize(session.textViewerTotalSize)))")
+            Caption("(\(Formatters.formatSize(session.textViewerTotalSize)))")
         }
         Separator()
 
-        Child("##imagecontent", size: ImVec2(-1, max(80, UI.contentRegionAvail.y - 16)),
+        let paneHeight = max(80, UI.contentRegionAvail.y - PlatinumForm.resizableBottomGutter)
+        Child("##imagecontent", size: ImVec2(-1, paneHeight),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
             ContentRegion { avail in
                 let imgW = max(1, session.textViewerImageSize.x)
@@ -64,34 +73,52 @@ struct TextViewerDialog: Screen {
     }
 
     @UIBuilder private func renderTextView() -> Void {
-        HStack(spacing: 8) {
-            Text("Encoding:")
-            let prevEnc = session.textViewerEncoding
-            Combo("##encoding", currentItem: session.$textViewerEncoding,
-                  items: ["Auto", "MacRoman", "UTF-8"])
-                .itemWidth(110)
-            let _ = {
-                if session.textViewerEncoding != prevEnc {
-                    session.decodeTextViewerContent()
-                }
-            }()
+        Text("Encoding:").alignTextToFramePadding()
+        SameLine(spacing: 8)
+        let prevEnc = session.textViewerEncoding
+        Combo("##encoding", currentItem: session.$textViewerEncoding,
+              items: ["Auto", "MacRoman", "UTF-8"])
+            .itemWidth(110)
+        let _ = {
+            if session.textViewerEncoding != prevEnc {
+                session.decodeTextViewerContent()
+            }
+        }()
 
-            TextDisabled(Formatters.formatSize(session.textViewerTotalSize))
+        SameLine(spacing: 10)
+        Caption(Formatters.formatSize(session.textViewerTotalSize)).alignTextToFramePadding()
 
-            if session.textViewerIsTruncated, let item = session.textViewerItem {
-                SmallButton("Load Full File") { [self] in
-                    session.openContentViewer(for: item, fullFile: true)
-                }
+        if session.textViewerIsTruncated, let item = session.textViewerItem {
+            SameLine(spacing: 10)
+            Button("Load Full File", size: ImVec2(106, 0)) { [self] in
+                session.openContentViewer(for: item, fullFile: true)
             }
         }
+
+        if !session.textViewerContent.isEmpty {
+            SameLine(spacing: 10)
+            Button("Copy All", size: ImVec2(76, 0)) { [self] in
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(session.textViewerContent, forType: .string)
+            }
+        }
+
         Separator()
 
-        Child("##textcontent", size: ImVec2(-1, max(80, UI.contentRegionAvail.y - 16)),
-              childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
-            TextWrapped(session.textViewerContent)
+        let paneHeight = max(80, UI.contentRegionAvail.y - PlatinumForm.resizableBottomGutter)
+        Child("##textcontent", size: ImVec2(-1, paneHeight),
+              childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+            if session.textViewerContent.isEmpty {
+                Caption("Empty file.")
+            } else {
+                MonospaceScope {
+                    TextWrapped(session.textViewerContent)
+                }
+            }
             if session.textViewerIsTruncated {
                 Spacing()
-                TextDisabled("... showing first \(Formatters.formatSize(Int64(session.textViewerRawData.count))) of \(Formatters.formatSize(session.textViewerTotalSize)) ...")
+                Caption("Showing first \(Formatters.formatSize(Int64(session.textViewerRawData.count))) of \(Formatters.formatSize(session.textViewerTotalSize)).")
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))

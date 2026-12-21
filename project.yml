@@ -33,9 +33,9 @@ settings:
     BUILD_LIBRARY_FOR_DISTRIBUTION: NO
 
 targets:
-  # Shipping application: the Platinum GUI. Built from Apps/AfterTalkGUI and the
-  # local SwiftImGui package.
-  AfterTalkGUI:
+  # Shipping application: the Platinum GUI, also hosting the AfterTalkFS FSKit
+  # extension and AfterTalkHelper LaunchDaemon in a single AfterTalk.app bundle.
+  AfterTalk:
     type: application
     platform: macOS
     sources:
@@ -43,20 +43,37 @@ targets:
         excludes:
           - "**/.DS_Store"
           - "Resources/**"
+          - "*.entitlements"
+          - "Info.plist"
       - path: Apps/AfterTalkGUI/Resources/Fonts
         type: folder
         buildPhase: resources
       - path: Apps/AfterTalkGUI/Resources/Icons
         type: folder
         buildPhase: resources
+      - path: Apps/AfterTalkGUI/Resources/Assets.xcassets
+        buildPhase: resources
+      - path: Apps/AfterTalkHelper/com.codebutler.aftertalk.helper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchDaemons
+    info:
+      path: Apps/AfterTalkGUI/Info.plist
+      properties:
+        NSBonjourServices:
+          - _afpovertcp._tcp
+        NSLocalNetworkUsageDescription: "AfterTalk needs network access to discover and connect to AFP file servers on your local network."
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.gui
+        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk
         PRODUCT_NAME: AfterTalk
         GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "AfterTalk needs network access to discover and connect to AFP file servers on your local network."
         COMBINE_HIDPI_IMAGES: YES
         CODE_SIGN_STYLE: Automatic
         # The GUI calls into ImGui's C++ API through Swift/C++ interop.
@@ -64,16 +81,36 @@ targets:
         OTHER_LDFLAGS:
           - "-lpcap"
           - "-lAFPProtocol"
+          - "-lAFPServer"
           - "-lAfterTalkClient"
           - "-lAppleTalkCore"
+          - "-lSMBServer"
+          - "-lWebDAVServer"
           - "-lShared"
           - "-lUtilities"
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkGUI/AfterTalk.debug.entitlements
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkGUI/AfterTalk.entitlements
     dependencies:
       - target: AFPProtocol
+      - target: AFPServer
       - target: AfterTalkClient
       - target: AppleTalkCore
+      - target: SMBServer
+      - target: WebDAVServer
       - target: Utilities
       - target: Shared
+      - sdk: FSKit.framework
+      - target: AfterTalkFS
+        embed: true
+        codeSign: true
+      - target: AfterTalkHelper
+        embed: true
+        copy:
+          destination: executables
+        codeSign: true
       - package: SwiftImGui
         product: SwiftImGui
       - package: swift-log
@@ -83,63 +120,7 @@ targets:
       - package: swift-nio
         product: NIOPosix
       - package: swift-nio
-        product: NIOConcurrencyHelpers
-      - package: swift-binary-parsing
-        product: BinaryParsing
-
-  # Deferred: the SwiftUI application that manages the FSKit extension and the
-  # XPC helper daemon.
-  AfterTalk:
-    type: application
-    platform: macOS
-    sources:
-      - path: Apps/AfterTalk
-        excludes:
-          - "**/.DS_Store"
-    settings:
-      base:
-        # Distinct product name so building the FSKit host does not overwrite
-        # AfterTalk.app (the Platinum GUI) in DerivedData. Bundle ID stays
-        # unchanged so app-group and keychain entitlements match AfterTalkFS.
-        PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk
-        PRODUCT_NAME: AfterTalkFSKitHost
-        INFOPLIST_FILE: Apps/AfterTalk/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        COMBINE_HIDPI_IMAGES: YES
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CODE_SIGN_STYLE: Automatic
-        OTHER_LDFLAGS:
-          - "-lpcap"
-          - "-lAFPProtocol"
-          - "-lAppleTalkCore"
-          - "-lShared"
-          - "-lUtilities"
-      configs:
-        Debug:
-          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalk/AfterTalk.debug.entitlements
-        Release:
-          CODE_SIGN_ENTITLEMENTS: Apps/AfterTalk/AfterTalk.entitlements
-    dependencies:
-      - target: AFPProtocol
-      - target: AppleTalkCore
-      - target: Utilities
-      - target: Shared
-      - target: AfterTalkFS
-        embed: true
-        codeSign: true
-        copyPhase:
-          destination: extensions
-      - target: AfterTalkHelper
-        embed: true
-        codeSign: true
-        copyPhase:
-          destination: xpcServices
-      - package: swift-log
-        product: Logging
-      - package: swift-nio
-        product: NIOCore
-      - package: swift-nio
-        product: NIOPosix
+        product: NIOHTTP1
       - package: swift-nio
         product: NIOConcurrencyHelpers
       - package: swift-binary-parsing
@@ -222,6 +203,138 @@ targets:
       - target: AFPProtocol
       - target: Utilities
       - target: Shared
+      - package: swift-log
+        product: Logging
+
+  AFPServer:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/AFPServer
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AFPServer
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AFPProtocol
+      - target: AppleTalkCore
+      - target: Utilities
+      - target: Shared
+      - package: swift-binary-parsing
+        product: BinaryParsing
+      - package: swift-log
+        product: Logging
+
+  SMBServer:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/SMBServer
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: SMBServer
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AFPProtocol
+      - target: Utilities
+      - target: Shared
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-log
+        product: Logging
+
+  WebDAVServer:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/WebDAVServer
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: WebDAVServer
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLLHTTP.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AFPProtocol
+      - target: Utilities
+      - target: Shared
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
       - package: swift-log
         product: Logging
 
@@ -363,17 +476,20 @@ targets:
       - target: Utilities
 
   AfterTalkHelper:
-    type: xpc-service
+    type: tool
     platform: macOS
     sources:
       - path: Apps/AfterTalkHelper
         excludes:
           - "**/.DS_Store"
+          - "Info.plist"
+          - "com.codebutler.aftertalk.helper.plist"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.codebutler.aftertalk.helper
         PRODUCT_NAME: AfterTalkHelper
         INFOPLIST_FILE: Apps/AfterTalkHelper/Info.plist
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Apps/AfterTalkHelper/AfterTalkHelper.entitlements
@@ -399,23 +515,6 @@ targets:
         product: BinaryParsing
 
 schemes:
-  AfterTalkGUI:
-    build:
-      targets:
-        AfterTalkGUI: all
-    run:
-      config: Debug
-    test:
-      config: Debug
-      targets:
-        - AFPProtocolTests
-    profile:
-      config: Release
-    analyze:
-      config: Debug
-    archive:
-      config: Release
-
   AfterTalk:
     build:
       targets:

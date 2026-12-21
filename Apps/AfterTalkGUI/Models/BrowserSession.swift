@@ -75,6 +75,8 @@ final class BrowserSession: Identifiable {
     @State var isLoading: Bool = false
     @State var error: String = ""
     @State var selectedNodeIDs: Set<UInt32> = []
+    /// Anchor node ID for Shift-click contiguous range selection
+    var selectionAnchorNodeID: UInt32? = nil
     @State var sortColumn: SortColumn = .name
     @State var sortAscending: Bool = true
     @State var volumeInfo: AFPVolumeInfo?
@@ -528,7 +530,7 @@ final class BrowserSession: Identifiable {
             case .name:
                 result = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             case .size:
-                result = a.dataForkLength < b.dataForkLength
+                result = (a.dataForkLength + a.resourceForkLength) < (b.dataForkLength + b.resourceForkLength)
             case .kind:
                 let aKind = Formatters.kindString(for: a)
                 let bKind = Formatters.kindString(for: b)

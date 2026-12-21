@@ -15,6 +15,7 @@ import Utilities
 struct IconGridActions {
     var onOpenItem: (AFPFileInfo) -> Void = { _ in }
     var onContextMenu: (AFPFileInfo) -> Void = { _ in }
+    var onEmptyContextMenu: () -> Void = { }
     var isFolderOpen: (AFPFileInfo) -> Bool = { _ in false }
 }
 
@@ -139,21 +140,48 @@ struct IconGridView: Screen {
 
     // MARK: - Freeform Layout
 
+    /// Compute display coordinates for freeform layout, placing items with missing (0, 0)
+    /// Finder positions into open grid slots instead of piling them at the origin.
+    private func resolvedFreeformPositions() -> [ImVec2] {
+        var result = Array(repeating: ImVec2(0, 0), count: session.items.count)
+        var maxV: Float = 14
+        var unpositionedIndices: [Int] = []
+
+        for (i, item) in session.items.enumerated() {
+            let loc = item.finderInfo?.location ?? (v: 0, h: 0)
+            if loc.h == 0 && loc.v == 0 {
+                unpositionedIndices.append(i)
+            } else {
+                result[i] = ImVec2(Float(loc.h), Float(loc.v))
+                maxV = max(maxV, Float(loc.v))
+            }
+        }
+
+        if !unpositionedIndices.isEmpty {
+            let startY = maxV + cellHeight + 12
+            let cols = 5
+            for (slot, idx) in unpositionedIndices.enumerated() {
+                let c = slot % cols
+                let r = slot / cols
+                result[idx] = ImVec2(24 + Float(c) * cellWidth, startY + Float(r) * cellHeight)
+            }
+        }
+        return result
+    }
+
     @UIBuilder private func renderFreeformLayout(availHeight: Float) -> Void {
+        let positions = resolvedFreeformPositions()
         let bounds: (offsetH: Float, offsetV: Float, width: Float, height: Float) = {
-            guard !session.items.isEmpty else {
+            guard !positions.isEmpty else {
                 return (0, 0, cellWidth, cellHeight)
             }
             var minH: Float = .greatestFiniteMagnitude
             var minV: Float = .greatestFiniteMagnitude
             var maxH: Float = 0
             var maxV: Float = 0
-            for item in session.items {
-                let pos = item.finderInfo?.location ?? (v: 0, h: 0)
-                let h = Float(pos.h)
-                let v = Float(pos.v)
-                minH = min(minH, h); minV = min(minV, v)
-                maxH = max(maxH, h + cellWidth); maxV = max(maxV, v + cellHeight)
+            for pos in positions {
+                minH = min(minH, pos.x); minV = min(minV, pos.y)
+                maxH = max(maxH, pos.x + cellWidth); maxV = max(maxV, pos.y + cellHeight)
             }
             let offsetH = minH - 8
             let offsetV = minV - 8
@@ -161,10 +189,7 @@ struct IconGridView: Screen {
         }()
 
         let childFlags: ImGuiWindowFlags = {
-            var f = ImGuiWindowFlags(
-                ImGuiWindowFlags_AlwaysVerticalScrollbar.rawValue |
-                ImGuiWindowFlags_AlwaysHorizontalScrollbar.rawValue
-            )
+            var f: ImGuiWindowFlags = 0
             if session.draggingIndex >= 0 || session.marqueeActive {
                 f |= ImGuiWindowFlags(ImGuiWindowFlags_NoScrollWithMouse.rawValue)
             }
@@ -179,10 +204,10 @@ struct IconGridView: Screen {
             let selectedIDs = session.selectedNodeIDs
             let dragging = session.draggingIndex
             let dragDelta: ImVec2 = {
-                guard dragging >= 0 && dragging < session.items.count else { return ImVec2(0, 0) }
-                let anchorPos = session.items[dragging].finderInfo?.location ?? (v: 0, h: 0)
-                let anchorLocalX = Float(anchorPos.h) - bounds.offsetH
-                let anchorLocalY = Float(anchorPos.v) - bounds.offsetV
+                guard dragging >= 0 && dragging < positions.count else { return ImVec2(0, 0) }
+                let anchorPos = positions[dragging]
+                let anchorLocalX = anchorPos.x - bounds.offsetH
+                let anchorLocalY = anchorPos.y - bounds.offsetV
                 let mousePos = UI.mousePos
                 let targetX = mousePos.x - originScreen.x - session.dragOffset.x
                 let targetY = mousePos.y - originScreen.y - session.dragOffset.y
@@ -193,8 +218,8 @@ struct IconGridView: Screen {
             ForEachIndex(0..<session.items.count) { [self] i in
                 let item = session.items[i]
                 if !selectedIDs.contains(item.nodeID) {
-                    let pos = item.finderInfo?.location ?? (v: 0, h: 0)
-                    SetCursorPos(ImVec2(Float(pos.h) - bounds.offsetH, Float(pos.v) - bounds.offsetV))
+                    let pos = positions[i]
+                    SetCursorPos(ImVec2(pos.x - bounds.offsetH, pos.y - bounds.offsetV))
                     renderIconCell(i: i, item: item)
                 }
             }
@@ -202,9 +227,9 @@ struct IconGridView: Screen {
             ForEachIndex(0..<session.items.count) { [self] i in
                 let item = session.items[i]
                 if selectedIDs.contains(item.nodeID) {
-                    let pos = item.finderInfo?.location ?? (v: 0, h: 0)
-                    let baseX = Float(pos.h) - bounds.offsetH
-                    let baseY = Float(pos.v) - bounds.offsetV
+                    let pos = positions[i]
+                    let baseX = pos.x - bounds.offsetH
+                    let baseY = pos.y - bounds.offsetV
                     if dragging >= 0 {
                         SetCursorPos(ImVec2(max(0, baseX + dragDelta.x), max(0, baseY + dragDelta.y)))
                     } else {
@@ -215,6 +240,9 @@ struct IconGridView: Screen {
             }
 
             let _ = handleEmptySpaceClick()
+            Popup("##icon_empty_ctx") { [self] in
+                actions.onEmptyContextMenu()
+            }
             renderMarquee()
             renderCrossWindowDropHighlight()
             let _ = handleDragEnd(offsetH: bounds.offsetH, offsetV: bounds.offsetV, originScreen: originScreen)
@@ -226,10 +254,7 @@ struct IconGridView: Screen {
 
     @UIBuilder private func renderGridLayout(availHeight: Float) -> Void {
         let gridChildFlags: ImGuiWindowFlags = {
-            var f = ImGuiWindowFlags(
-                ImGuiWindowFlags_AlwaysVerticalScrollbar.rawValue |
-                ImGuiWindowFlags_AlwaysHorizontalScrollbar.rawValue
-            )
+            var f: ImGuiWindowFlags = 0
             if session.draggingIndex >= 0 || session.marqueeActive {
                 f |= ImGuiWindowFlags(ImGuiWindowFlags_NoScrollWithMouse.rawValue)
             }
@@ -284,6 +309,9 @@ struct IconGridView: Screen {
             }
 
             let _ = handleEmptySpaceClick()
+            Popup("##icon_empty_ctx") { [self] in
+                actions.onEmptyContextMenu()
+            }
             renderMarquee()
             renderCrossWindowDropHighlight()
             let _ = handleGridDragEnd(columns: columns, originScreen: originScreen)
@@ -452,14 +480,26 @@ struct IconGridView: Screen {
             session.mouseDownIndex = i
             session.mouseDownPos = mousePos
             let io = UI.io
-            if io.pointee.KeySuper || io.pointee.KeyShift {
+            if io.pointee.KeyShift,
+               let anchorID = session.selectionAnchorNodeID,
+               let anchorIdx = session.items.firstIndex(where: { $0.nodeID == anchorID }) {
+                let lo = min(anchorIdx, i)
+                let hi = max(anchorIdx, i)
+                var ids: Set<UInt32> = io.pointee.KeySuper ? session.selectedNodeIDs : []
+                for idx in lo...hi {
+                    ids.insert(session.items[idx].nodeID)
+                }
+                session.selectedNodeIDs = ids
+            } else if io.pointee.KeySuper {
                 if session.selectedNodeIDs.contains(item.nodeID) {
                     session.selectedNodeIDs.remove(item.nodeID)
                 } else {
                     session.selectedNodeIDs.insert(item.nodeID)
                 }
+                session.selectionAnchorNodeID = item.nodeID
             } else if !session.selectedNodeIDs.contains(item.nodeID) {
                 session.selectedNodeIDs = [item.nodeID]
+                session.selectionAnchorNodeID = item.nodeID
             }
         }
         .onDoubleTap { [self] in
@@ -467,9 +507,13 @@ struct IconGridView: Screen {
             actions.onOpenItem(item)
         }
         .onRightClick { [self] in
-            guard hitTestIconCell(mousePos: UI.mousePos, cellScreenPos: cellScreenPos, item: item) else { return }
+            guard hitTestIconCell(mousePos: UI.mousePos, cellScreenPos: cellScreenPos, item: item) else {
+                OpenPopup.now("##icon_empty_ctx")
+                return
+            }
             if !session.selectedNodeIDs.contains(item.nodeID) {
                 session.selectedNodeIDs = [item.nodeID]
+                session.selectionAnchorNodeID = item.nodeID
             }
             OpenPopup.now("##iconctx_\(item.nodeID)")
         }
@@ -482,8 +526,15 @@ struct IconGridView: Screen {
     // MARK: - Empty Space Click & Marquee
 
     private func handleEmptySpaceClick() {
-        guard UI.isWindowHovered()
-            && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+        guard UI.isWindowHovered() else { return }
+
+        if UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue))
+            && !UI.isAnyItemHovered {
+            OpenPopup.now("##icon_empty_ctx")
+            return
+        }
+
+        guard UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
             && session.mouseDownIndex < 0
             && session.draggingIndex < 0
         else { return }

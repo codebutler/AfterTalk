@@ -1,7 +1,7 @@
 // AppFonts.swift
 // AfterTalkGUI
 //
-// Loads and stores application fonts from bundled TTF resources.
+// Loads and stores application fonts from bundled TTF resources and system monospace fallback.
 
 import Foundation
 import CImGui
@@ -11,8 +11,14 @@ enum AppFonts {
     /// Charcoal — main UI font (Classic Mac OS Platinum system font).
     private(set) static var charcoal: UnsafeMutablePointer<ImFont>?
 
-    /// Geneva — lighter weight font for icon labels.
+    /// Geneva 12px — small system font for icon labels, captions, and metadata grids.
     private(set) static var geneva: UnsafeMutablePointer<ImFont>?
+
+    /// Geneva 13px — list and table font (Finder list view, Chooser, Control Panel tables).
+    private(set) static var genevaList: UnsafeMutablePointer<ImFont>?
+
+    /// Fixed-width monospace font (Monaco / Menlo) for hex dumps, logs, and text viewers.
+    private(set) static var monospace: UnsafeMutablePointer<ImFont>?
 
     /// Load fonts from the app's resource bundle. Call from Application's
     /// onConfigure closure so the ImGui context is ready.
@@ -21,9 +27,23 @@ enum AppFonts {
         if let url = AppResources.bundle.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
             charcoal = CImGui_LoadFontFromFile(url.path, 16.0 * dpiScale)
         }
-        // Geneva 12px for icon labels — rasterized at native size for sharp glyphs.
+        // Geneva 12px (captions/icon labels) & 13px (lists/tables) — rasterized at native DPI.
         if let url = AppResources.bundle.url(forResource: "Geneva", withExtension: "ttf", subdirectory: "Fonts") {
             geneva = CImGui_LoadFontFromFile(url.path, 12.0 * dpiScale)
+            genevaList = CImGui_LoadFontFromFile(url.path, 13.0 * dpiScale)
+        }
+        // Classic Mac Monaco / Menlo / SF Mono for hex dumps & plain-text viewing.
+        let monoCandidates = [
+            "/System/Library/Fonts/Monaco.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Courier.ttc",
+        ]
+        for path in monoCandidates where FileManager.default.fileExists(atPath: path) {
+            if let loaded = CImGui_LoadFontFromFile(path, 12.0 * dpiScale) {
+                monospace = loaded
+                break
+            }
         }
     }
 }

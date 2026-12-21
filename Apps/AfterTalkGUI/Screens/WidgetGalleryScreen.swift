@@ -87,12 +87,15 @@ struct WidgetGalleryScreen: Screen {
     let state = WidgetGalleryState.shared
 
     @UIBuilder var body: Void {
+        let isCaptureMode = appState.widgetGalleryCapturePath != nil
+        let windowCond = ImGuiCond(isCaptureMode ? ImGuiCond_Always.rawValue : ImGuiCond_FirstUseEver.rawValue)
         SetNextWindowPos(ImVec2(16, 16))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
+            .condition(windowCond)
         SetNextWindowSize(ImVec2(1080, 700))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        Window("Platinum Widget Gallery", open: appState.$showWidgetGallery) {
-            TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — Silver scheme")
+            .condition(windowCond)
+        Window("Platinum Widget Gallery", open: appState.$showWidgetGallery) { [self] in
+            OnWindowFocused { [self] in appState._focusedWindow = .widgetGallery }
+            TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — \(platinumSchemes[appState.currentSchemeIndex].name) scheme")
             Spacing()
             Group {
                 renderButtons()
