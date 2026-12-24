@@ -151,6 +151,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var nextDynamic = dynamicSockets.lowerBound
     private var acquisition: Task<AppleTalkAddress, any Error>?
     private var currentAddress: AppleTalkAddress?
+    private var routerInfo: AppleTalkRouterInfo?
     private var tasks: [Task<Void, Never>] = []
     private var isClosed = false
     private var stats = Statistics()
@@ -168,6 +169,15 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     /// The node address, once acquired.
     public var address: AppleTalkAddress? { lock.withLock { currentAddress } }
+
+    /// The discovered local AppleTalk router (`A-ROUTER`), if any.
+    public var router: AppleTalkRouterInfo? { lock.withLock { routerInfo } }
+
+    /// Configure the local AppleTalk router (`A-ROUTER`) for NBP `BrRq` and off-network DDP routing.
+    public func setRouter(_ router: AppleTalkRouterInfo?) async {
+        lock.withLock { routerInfo = router }
+        await service.setRouter(router)
+    }
 
     public var statistics: Statistics {
         lock.withLock {
@@ -477,14 +487,30 @@ public final class AppleTalkNode: @unchecked Sendable {
 
         let own = localMatches(object: object, type: type, zone: zone)
         lock.withLock { collector.add(own) }
-        let packet = NBPBuilder.lookupPacket(
-            object: object, type: type, zone: zone, id: id,
-            address: AppleTalkAddress(network: local.network, node: local.node, socket: NBPConstants.nisSocket)
-        )
+        let activeRouter = lock.withLock { routerInfo }
+        let replyAddr = AppleTalkAddress(network: local.network, node: local.node, socket: NBPConstants.nisSocket)
+        let packet: Data
+        let destination: AppleTalkAddress
+        if let activeRouter {
+            let effectiveZone = activeRouter.effectiveNBPZone(for: zone)
+            packet = NBPBuilder.broadcastRequestPacket(
+                object: object, type: type, zone: effectiveZone, id: id, address: replyAddr
+            )
+            destination = AppleTalkAddress(
+                network: activeRouter.address.network,
+                node: activeRouter.address.node,
+                socket: NBPConstants.nisSocket
+            )
+        } else {
+            packet = NBPBuilder.lookupPacket(
+                object: object, type: type, zone: zone, id: id, address: replyAddr
+            )
+            destination = AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket)
+        }
         let end = ContinuousClock.now + timeout
         while ContinuousClock.now < end, address != nil, lock.withLock({ !isClosed }) {
             try await service.sendDDP(
-                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                destination: destination,
                 sourceSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP, payload: packet
             )
             try await Task.sleep(until: min(end, ContinuousClock.now + interval), clock: .continuous)
