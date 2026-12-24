@@ -99,8 +99,8 @@ struct ChooserScreen: Screen {
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
             windowFlags: nonScrollingChildFlags
         ) { [self] in
-            let tileW: Float = 72
-            let tileH: Float = 62
+            let tileW: Float = 84
+            let tileH: Float = 64
             let startX: Float = 8
             let startY: Float = 10
 
@@ -138,18 +138,18 @@ struct ChooserScreen: Screen {
             SetCursorPos(ImVec2(iconX, iconY))
             Image(textureID: icon, size: ImVec2(32, 32), tintColor: iconTint)
 
-            // Classic Mac OS 9 Geneva caption with inverted highlight pill when selected
-            GenevaScope {
+            // Classic Mac OS 9 Chooser icon caption (readable Geneva 15px) with inverted highlight pill when selected
+            WithFont(AppFonts.genevaMedium ?? AppFonts.genevaList) {
                 let textSz = UI.calcTextSize(title)
                 let labelX = origin.x + max(2, (width - textSz.x) * 0.5)
                 let labelY = origin.y + 40
                 if selected {
-                    let pillMin = ImVec2(labelX - 3, labelY - 1)
-                    let pillMax = ImVec2(labelX + textSz.x + 3, labelY + textSz.y + 1)
+                    let pillMin = ImVec2(labelX - 4, labelY - 1)
+                    let pillMax = ImVec2(labelX + textSz.x + 4, labelY + textSz.y + 2)
                     SetCursorPos(pillMin)
                     Child("##pill_\(id)", size: ImVec2(pillMax.x - pillMin.x, pillMax.y - pillMin.y),
                           childFlags: 0, windowFlags: nonScrollingChildFlags) {
-                        SetCursorPos(ImVec2(3, 1))
+                        SetCursorPos(ImVec2(4, 1))
                         Text(title)
                             .styleColor(
                                 ImGuiCol(ImGuiCol_Text.rawValue),
@@ -237,47 +237,48 @@ struct ChooserScreen: Screen {
                     TextDisabled("Click Server Address... to connect directly.")
                 }
             } else {
-                ListFontScope { [self] in
-                    SelectableList(count: rows.count, selection: selectionBinding) { [self] i in
-                        renderServerRow(rows[i], collision: collision)
-                    }
-                    .rowSectionHeader { i in
-                        if case .sectionHeader(let title) = rows[i] { return title }
-                        return nil
-                    }
-                    .rowDisabled { i in
-                        !rows[i].isSelectable
-                    }
-                    .onDoubleClick { [self] i in
-                        guard i >= 0, i < rows.count, rows[i].isSelectable else { return }
-                        state.selectedChooserIndex = Int32(i)
-                        state.syncChooserSelectionIDFromIndex()
-                        handleConnectServer(rows: rows)
-                    }
-                    .rowContextMenu { [self] i in
-                        if i >= 0 && i < rows.count {
-                            switch rows[i] {
-                            case .saved(let saved):
-                                MenuItem("Connect...") {
-                                    state.connectSavedServer(saved)
-                                }
-                                Separator()
-                                MenuItem("Forget Server") {
-                                    forgetSavedServer(saved)
-                                }
-                            case .discovered(let srv) where !srv.isUnavailable:
-                                MenuItem("Connect...") {
-                                    state.selectedChooserIndex = Int32(i)
-                                    state.syncChooserSelectionIDFromIndex()
-                                    handleConnectServer(rows: rows)
-                                }
-                            case .bonjour(let srv) where srv.hasCompatibleUAM:
-                                MenuItem("Connect...") {
-                                    state.connectBonjourServer(srv)
-                                }
-                            default:
-                                Dummy(size: ImVec2(0, 0))
+                // Authentic Mac OS 9 Chooser LDEF 0: Charcoal system font for server rows,
+                // crisp Geneva 13px for beveled Platinum CDEF 21 section header bars.
+                SelectableList(count: rows.count, selection: selectionBinding) { [self] i in
+                    renderServerRow(rows[i], collision: collision)
+                }
+                .rowSectionHeader { i in
+                    if case .sectionHeader(let title) = rows[i] { return title }
+                    return nil
+                }
+                .sectionHeaderFont(AppFonts.genevaList)
+                .rowDisabled { i in
+                    !rows[i].isSelectable
+                }
+                .onDoubleClick { [self] i in
+                    guard i >= 0, i < rows.count, rows[i].isSelectable else { return }
+                    state.selectedChooserIndex = Int32(i)
+                    state.syncChooserSelectionIDFromIndex()
+                    handleConnectServer(rows: rows)
+                }
+                .rowContextMenu { [self] i in
+                    if i >= 0 && i < rows.count {
+                        switch rows[i] {
+                        case .saved(let saved):
+                            MenuItem("Connect...") {
+                                state.connectSavedServer(saved)
                             }
+                            Separator()
+                            MenuItem("Forget Server") {
+                                forgetSavedServer(saved)
+                            }
+                        case .discovered(let srv) where !srv.isUnavailable:
+                            MenuItem("Connect...") {
+                                state.selectedChooserIndex = Int32(i)
+                                state.syncChooserSelectionIDFromIndex()
+                                handleConnectServer(rows: rows)
+                            }
+                        case .bonjour(let srv) where srv.hasCompatibleUAM:
+                            MenuItem("Connect...") {
+                                state.connectBonjourServer(srv)
+                            }
+                        default:
+                            Dummy(size: ImVec2(0, 0))
                         }
                     }
                 }

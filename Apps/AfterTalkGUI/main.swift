@@ -38,20 +38,17 @@ struct AfterTalkScene: Scene {
             ToolbarScreen(appState: state).render()
         }
 
-        // Render Settings & Service Control Panels
+        // Render unified Settings window
         if state.showSettings {
             SettingsScreen(appState: state).render()
         }
-        if state.showFileSharing {
-            FileSharingScreen(appState: state).render()
-        }
-        if state.showProxyServers {
-            ProxyServersScreen(appState: state).render()
-        }
 
-        // Render Utilities & Mounted Volumes
+        // Render live operational & monitoring windows
         if state.showMountedVolumes {
             MountedVolumesScreen(appState: state).render()
+        }
+        if state.showAppleShareActivity {
+            AppleShareActivityScreen(appState: state).render()
         }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
@@ -454,15 +451,11 @@ MainActor.assumeIsolated {
             }
         }
         NativeMenu("Network") {
-            NativeMenuItem("AppleShare...") {
-                appState.openFileSharingWindow()
-            }
-            NativeMenuItem("Proxy Servers...") {
-                appState.openProxyServersWindow()
-            }
-            NativeMenuSeparator()
             NativeMenuItem("Mounted Volumes...") {
                 appState.openMountedVolumesWindow()
+            }
+            NativeMenuItem("AppleShare Activity...") {
+                appState.openAppleShareActivityWindow()
             }
             NativeMenuSeparator()
             NativeMenuItem("AppleTalk Tools...") {
@@ -526,20 +519,12 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now(AfterTalkWindowID.settings)
                     }
                 }
-                if appState.showFileSharing {
-                    NativeMenuItem("AppleShare", isChecked: {
-                        if case .fileSharing = appState._focusedWindow { return true }
+                if appState.showAppleShareActivity {
+                    NativeMenuItem("AppleShare Activity", isChecked: {
+                        if case .appleShareActivity = appState._focusedWindow { return true }
                         return false
                     }) {
-                        SetWindowFocus.now(AfterTalkWindowID.fileSharing)
-                    }
-                }
-                if appState.showProxyServers {
-                    NativeMenuItem("Proxy Servers", isChecked: {
-                        if case .proxyServers = appState._focusedWindow { return true }
-                        return false
-                    }) {
-                        SetWindowFocus.now(AfterTalkWindowID.proxyServers)
+                        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
                     }
                 }
                 if appState.showMountedVolumes {

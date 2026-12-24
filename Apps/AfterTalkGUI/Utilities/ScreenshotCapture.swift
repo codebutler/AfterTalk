@@ -506,20 +506,21 @@ enum ScreenshotCapture {
             await waitFrames(150)
             appState.showSettings = false
 
-            // 13. File Sharing Control Panel (Setup tab + Activity tab)
+            // 13. Settings — AppleShare tab (Setup)
             appState.fileSharingService.serverName = "Eric's Mac"
             appState.fileSharingService.volumes = [
                 SharedVolumeConfig(name: "Macintosh Files", path: "/Users/eric/Shared/Macintosh Files"),
                 SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software")
             ]
             appState.fileSharingService.selectedVolumeIndex = 0
-            appState.fileSharingService.selectedTabIndex = 0
-            appState.showFileSharing = true
-            SetWindowFocus.now(AfterTalkWindowID.fileSharing)
+            appState.selectedSettingsTab = 2
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("13-file-sharing.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
 
-            // 13b. File Sharing Activity tab (AppleShare IP 6 Connected Users + Server Info)
+            // 13b. AppleShare Activity window (AppleShare IP 6 Connected Users + Server Info)
             appState.fileSharingService.isRunning = true
             appState.fileSharingService.boundInterface = "vmenet0"
             appState.fileSharingService.boundAddress = "65280.1:250"
@@ -544,7 +545,8 @@ enum ScreenshotCapture {
             appState.fileSharingService.connectedClients = 2
             appState.fileSharingService.selectedSessionIndex = 0
             appState.fileSharingService.showServerInfo = true
-            appState.fileSharingService.selectedTabIndex = 1
+            appState.showAppleShareActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
             await waitFrames(300)
             await snap("13b-file-sharing-activity.png", in: outputDir, focusedOnly: true)
             appState.fileSharingService.isRunning = false
@@ -552,27 +554,25 @@ enum ScreenshotCapture {
             appState.fileSharingService.boundAddress = ""
             appState.fileSharingService.connectedSessions = []
             appState.fileSharingService.connectedClients = 0
-            appState.fileSharingService.selectedTabIndex = 0
-            appState.showFileSharing = false
+            appState.showAppleShareActivity = false
 
-            // 14. Proxy Servers Control Panel
+            // 14. Settings — Proxies tab (SMB / WebDAV radio selector)
             appState.proxyService.smbAFPHost = "192.168.1.42"
             appState.proxyService.smbAFPPort = "548"
-            appState.showProxyServers = true
-            SetWindowFocus.now(AfterTalkWindowID.proxyServers)
+            appState.proxyService.selectedTabIndex = 0
+            appState.selectedSettingsTab = 3
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("14-proxy-servers.png", in: outputDir, focusedOnly: true)
-            appState.showProxyServers = false
 
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
-            appState.showSettings = true
-            SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 2
+            appState.selectedSettingsTab = 4
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false

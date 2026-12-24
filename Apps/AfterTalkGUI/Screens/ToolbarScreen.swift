@@ -5,9 +5,9 @@
 // Five focused buttons with clear visual semantics:
 // 1. Chooser       — Open Chooser, Server Address..., Saved Servers
 // 2. Finder        — Mounted Volumes, Mount in Finder, live mounted volumes, Finder Settings
-// 3. File Sharing  — Toggle File Sharing (disabled until a folder is added), File Sharing Settings
-// 4. Proxy Servers — Toggle SMB / WebDAV Proxies (disabled until configured), Proxy Settings
-// 5. Utilities     — AppleTalk Tools, Helper Monitor, Settings
+// 3. AppleShare    — Toggle AppleShare, AppleShare Activity monitor, AppleShare Settings
+// 4. Proxy Servers — Toggle SMB / WebDAV Proxies, Proxy Settings
+// 5. Utilities     — AppleTalk Tools, Helper Monitor, AppleTalk Settings
 
 import SwiftImGui
 import CImGui
@@ -121,9 +121,12 @@ struct ToolbarScreen: Screen {
                         )
                     }
                 }
+                MenuItem("AppleShare Activity...") {
+                    appState.openAppleShareActivityWindow()
+                }
                 Separator()
                 MenuItem("AppleShare Settings...") {
-                    appState.openFileSharingWindow()
+                    appState.openAppleShareSettingsWindow()
                 }
             }
 
@@ -159,7 +162,7 @@ struct ToolbarScreen: Screen {
                 }
                 Separator()
                 MenuItem("Proxy Settings...") {
-                    appState.openProxyServersWindow()
+                    appState.openProxySettingsWindow()
                 }
             }
 
@@ -180,8 +183,8 @@ struct ToolbarScreen: Screen {
                     appState.openHelperMonitorWindow()
                 }
                 Separator()
-                MenuItem("Settings...") {
-                    appState.openSettingsWindow()
+                MenuItem("AppleTalk Settings...") {
+                    appState.openAppleTalkSettingsWindow()
                 }
             }
         }
@@ -194,7 +197,7 @@ struct ToolbarScreen: Screen {
             proxy.stopSMB()
             return
         }
-        // Match ProxyServersScreen routing: nil interface for TCP, selected BSD interface for EtherTalk
+        // Match Settings → Proxies routing: nil interface for TCP, selected BSD interface for EtherTalk
         let iface: String? = proxy.smbAFPTransport == 1
             ? (proxy.smbInterface.isEmpty ? appState.selectedInterfaceName : proxy.smbInterface)
             : nil

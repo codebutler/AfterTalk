@@ -193,8 +193,7 @@ enum FocusedWindowKind {
     case errorAlert
     case widgetGallery
     case settings
-    case fileSharing
-    case proxyServers
+    case appleShareActivity
     case mountedVolumes
     case appleTalkTools
     case helperMonitor
@@ -208,8 +207,7 @@ enum AfterTalkWindowID {
     static let login = "###login_dialog"
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
-    static let fileSharing = "###file_sharing"
-    static let proxyServers = "###proxy_servers"
+    static let appleShareActivity = "###appleshare_activity"
     static let mountedVolumes = "###mounted_volumes"
     static let appleTalkTools = "###appletalk_tools"
     static let helperMonitor = "###helper_monitor"
@@ -235,8 +233,7 @@ final class AppState {
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
-    @State var showFileSharing: Bool = false
-    @State var showProxyServers: Bool = false
+    @State var showAppleShareActivity: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
     @State var showHelperMonitor: Bool = false
@@ -662,11 +659,8 @@ final class AppState {
         case .settings:
             showSettings = false
             _focusedWindow = nil
-        case .fileSharing:
-            showFileSharing = false
-            _focusedWindow = nil
-        case .proxyServers:
-            showProxyServers = false
+        case .appleShareActivity:
+            showAppleShareActivity = false
             _focusedWindow = nil
         case .mountedVolumes:
             showMountedVolumes = false
@@ -694,7 +688,7 @@ final class AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSettings || showFileSharing || showProxyServers
+        showWidgetGallery || showSettings || showAppleShareActivity
             || showMountedVolumes || showAppleTalkTools || showHelperMonitor
     }
 
@@ -722,7 +716,7 @@ final class AppState {
         if let tab {
             selectedSettingsTab = tab
         }
-        if selectedSettingsTab == 0 && availableInterfaces.isEmpty {
+        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3) && availableInterfaces.isEmpty {
             refreshInterfaces()
         } else if selectedSettingsTab == 1 {
             fskitService.refreshAll()
@@ -735,20 +729,21 @@ final class AppState {
         openSettingsWindow(tab: 0)
     }
 
-    func openFileSharingWindow() {
-        if availableInterfaces.isEmpty { refreshInterfaces() }
-        showFileSharing = true
-        SetWindowFocus.now(AfterTalkWindowID.fileSharing)
-    }
-
-    func openProxyServersWindow() {
-        if availableInterfaces.isEmpty { refreshInterfaces() }
-        showProxyServers = true
-        SetWindowFocus.now(AfterTalkWindowID.proxyServers)
-    }
-
     func openFinderIntegrationWindow() {
         openSettingsWindow(tab: 1)
+    }
+
+    func openAppleShareSettingsWindow() {
+        openSettingsWindow(tab: 2)
+    }
+
+    func openProxySettingsWindow() {
+        openSettingsWindow(tab: 3)
+    }
+
+    func openAppleShareActivityWindow() {
+        showAppleShareActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
     }
 
     func openMountedVolumesWindow() {

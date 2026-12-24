@@ -1,13 +1,16 @@
 // SettingsScreen.swift
 // AfterTalkGUI
 //
-// Unified AfterTalk Settings window (Cmd+,) with authentic Mac OS 9 Platinum CDEF 8 tabs:
-// - AppleTalk: automatic multi-interface discovery, live interface status with inline Helper setup,
-//              and Advanced options (Network Access routing, Local Node with validation).
-// - Finder:    AfterTalk File System (FSKit) extension and AfterTalk Helper status (auto-refreshed
-//              on app activation when returning from System Settings).
+// Single unified AfterTalk Settings window (Cmd+,) with 5 authentic Mac OS 9 Platinum CDEF 8 tabs:
+// - AppleTalk:  automatic multi-interface discovery, live interface status with inline Helper setup,
+//               and Advanced options (Network Access routing, Local Node with validation).
+// - Finder:     AfterTalk File System (FSKit) extension and AfterTalk Helper status.
+// - AppleShare: AFP 2.x local folder sharing setup (Network Identity, Shared Folders, Access).
+// - Proxies:    SMB & WebDAV proxy server setup (Protocol radio switch — no nested tabs).
 // - Appearance: Classic Mac OS 9 Platinum color variation picker with live color swatches.
 
+import AppKit
+import Foundation
 import SwiftImGui
 import CImGui
 
@@ -16,12 +19,14 @@ struct SettingsScreen: Screen {
     let appState: AppState
 
     private var fskit: FSKitMountService { appState.fskitService }
+    private var sharing: FileSharingService { appState.fileSharingService }
+    private var proxy: ProxyServerService { appState.proxyService }
 
-    // Outer 488pt -> usable content width = 488 - 29 = 459pt
-    private let panelWidth: Float = 488
-    private let contentWidth: Float = 459
-    // Inside PlatinumTabView (panePadX = 12 each side): 459 - 24 = 435pt
-    private let tabInnerWidth: Float = 435
+    // Outer 532pt -> usable content width = 532 - 29 = 503pt (fits all 5 top tabs cleanly on one row)
+    private let panelWidth: Float = 532
+    private let contentWidth: Float = 503
+    // Inside PlatinumTabView (panePadX = 12 each side): 503 - 24 = 479pt
+    private let tabInnerWidth: Float = 479
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -42,7 +47,7 @@ struct SettingsScreen: Screen {
                 get: { appState.selectedSettingsTab },
                 set: { newValue in
                     appState.selectedSettingsTab = newValue
-                    if newValue == 0 && appState.availableInterfaces.isEmpty {
+                    if (newValue == 0 || newValue == 2 || newValue == 3) && appState.availableInterfaces.isEmpty {
                         appState.refreshInterfaces()
                     } else if newValue == 1 {
                         appState.fskitService.refreshAll()
@@ -52,7 +57,7 @@ struct SettingsScreen: Screen {
 
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", "Finder", "Appearance"],
+                tabs: ["AppleTalk", "Finder", "AppleShare", "Proxies", "Appearance"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in
@@ -61,6 +66,10 @@ struct SettingsScreen: Screen {
                     renderAppleTalkTab()
                 case 1:
                     renderFinderTab()
+                case 2:
+                    renderAppleShareTab()
+                case 3:
+                    renderProxiesTab()
                 default:
                     renderAppearanceTab()
                 }
@@ -142,7 +151,7 @@ struct SettingsScreen: Screen {
                     }
                 }
 
-                // Inline Helper action directly where needed (no cross-tab jump button)
+                // Inline Helper action directly where needed
                 if statuses.contains(where: { $0.state == .needsHelper }) {
                     Spacing()
                     if fskit.helperStatus == .notRegistered {
@@ -271,7 +280,600 @@ struct SettingsScreen: Screen {
         }
     }
 
-    // MARK: - Tab 2: Appearance
+    // MARK: - Tab 2: AppleShare (Setup)
+
+    @UIBuilder private func renderAppleShareTab() -> Void {
+        let boxInnerWidth: Float = tabInnerWidth - 20
+        let labelColX = PlatinumForm.labelColumnX(
+            labels: ["Server Name:", "Share on:", "Network:", "Volume Name:", "Username:"],
+            startX: 0,
+            gap: 10
+        )
+        let fieldWidth = max(120, boxInnerWidth - labelColX)
+
+        // Header with AppleShare icon, status, Activity monitor shortcut, and Start/Stop button
+        Image(textureID: SystemIconTextures.shared.appleShare32, size: ImVec2(32, 32))
+        SameLine(spacing: 12)
+        Group {
+            if sharing.isRunning {
+                Text("AppleShare is on.")
+                let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
+                Caption("Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user")).")
+            } else if sharing.isStarting {
+                Text("Starting AppleShare...")
+                Caption("Waiting for AppleTalk network registration...")
+            } else {
+                Text("AppleShare is off.")
+                if !sharing.statusMessage.isEmpty && sharing.statusMessage != "AppleShare is off." {
+                    Caption(sharing.statusMessage)
+                } else {
+                    Caption("Shares local folders over AppleTalk.")
+                }
+            }
+        }
+
+        let startBtnW: Float = 84
+        let actBtnW: Float = 88
+        if sharing.isRunning {
+            SameLine(offsetFromStartX: tabInnerWidth - startBtnW - actBtnW - 8)
+            Button("Activity...", size: ImVec2(actBtnW, 0)) { [self] in
+                appState.openAppleShareActivityWindow()
+            }
+            SameLine(spacing: 8)
+            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
+                sharing.stop()
+            }
+        } else {
+            SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
+            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && !appState.availableInterfaces.isEmpty
+            if sharing.isStarting {
+                Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
+                    sharing.stop()
+                }
+            } else {
+                BeginDisabled(!canStart) { [self] in
+                    Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
+                        let iface = sharing.selectedInterface.isEmpty ? appState.selectedInterfaceName : sharing.selectedInterface
+                        sharing.start(
+                            availableInterfaces: appState.availableInterfaces,
+                            useXPC: appState.shouldUseHelper(forInterface: iface)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacing()
+
+        let ifaceBinding = Binding<String>(
+            get: {
+                if !sharing.selectedInterface.isEmpty && appState.availableInterfaces.contains(sharing.selectedInterface) {
+                    return sharing.selectedInterface
+                }
+                return appState.selectedInterfaceName
+            },
+            set: { newBSD in
+                sharing.selectedInterface = newBSD
+                sharing.persistConfig()
+            }
+        )
+
+        PlatinumGroupBox("Network Identity", width: tabInnerWidth) { [self] in
+            BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+                let nameBinding = Binding<String>(
+                    get: { sharing.serverName },
+                    set: { sharing.serverName = $0; sharing.persistConfig() }
+                )
+                Text("Server Name:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(fieldWidth)
+                InputText("##fs_server_name", text: nameBinding)
+
+                Text("Share on:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                NetworkInterfacePicker(
+                    "##fs_iface",
+                    items: appState.interfaceItems,
+                    selectedBSDName: ifaceBinding,
+                    width: fieldWidth
+                )
+
+                let netBinding = Binding<String>(
+                    get: { sharing.networkNumber },
+                    set: { sharing.networkNumber = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
+                )
+                let nodeBinding = Binding<String>(
+                    get: { sharing.localNode },
+                    set: { sharing.localNode = String($0.filter(\.isNumber).prefix(3)); sharing.persistConfig() }
+                )
+                Text("Network:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(84)
+                InputText("##fs_net", text: netBinding)
+                SameLine(spacing: 12)
+                Text("Node:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(56)
+                InputText("##fs_node", text: nodeBinding)
+            }
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Shared Folders", width: tabInnerWidth) { [self] in
+            Child("##shared_folders", size: ImVec2(boxInnerWidth, 84),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                if sharing.volumes.isEmpty {
+                    TextDisabled("No folders added. Click Add... to share a folder.")
+                } else {
+                    ListFontScope { [self] in
+                        SelectableList(count: sharing.volumes.count, selection: sharing.$selectedVolumeIndex) { [self] i in
+                            let v = sharing.volumes[i]
+                            Image(textureID: SystemIconTextures.shared.folder16, size: ImVec2(16, 16))
+                            SameLine(spacing: 6)
+                            Text(v.name).tooltip(v.path)
+                        }
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+
+            Spacing()
+
+            BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+                Button("Add...", size: ImVec2(76, 0)) { [self] in
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.allowsMultipleSelection = true
+                    panel.prompt = "Share Folder"
+                    if panel.runModal() == .OK {
+                        for url in panel.urls {
+                            sharing.addVolume(url: url)
+                        }
+                    }
+                }
+                SameLine(spacing: 8)
+                BeginDisabled(!hasSelectedVolume) { [self] in
+                    Button("Remove", size: ImVec2(76, 0)) { [self] in
+                        sharing.removeSelectedVolume()
+                    }
+                }
+            }
+
+            Spacing()
+
+            BeginDisabled(sharing.isRunning || sharing.isStarting || !hasSelectedVolume) { [self] in
+                let volNameBinding = Binding<String>(
+                    get: {
+                        let idx = Int(sharing.selectedVolumeIndex)
+                        guard idx >= 0 && idx < sharing.volumes.count else { return "" }
+                        return sharing.volumes[idx].name
+                    },
+                    set: { newValue in
+                        let idx = Int(sharing.selectedVolumeIndex)
+                        guard idx >= 0 && idx < sharing.volumes.count else { return }
+                        sharing.volumes[idx].name = newValue
+                        sharing.persistConfig()
+                    }
+                )
+                Text("Volume Name:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(fieldWidth)
+                InputTextWithHint("##fs_vol_name", hint: "(select a folder above)", text: volNameBinding)
+            }
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Access", width: tabInnerWidth) { [self] in
+            BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+                let guestBinding = Binding<Bool>(
+                    get: { sharing.allowGuest },
+                    set: { sharing.allowGuest = $0; sharing.persistConfig() }
+                )
+                let roBinding = Binding<Bool>(
+                    get: { sharing.readOnly },
+                    set: { sharing.readOnly = $0; sharing.persistConfig() }
+                )
+                Checkbox("Allow guests", value: guestBinding)
+                SameLine(spacing: 24)
+                Checkbox("Read-only access", value: roBinding)
+
+                Spacing()
+
+                let halfGap: Float = 10
+                let passLabelW = UI.calcTextSize("Password:").x
+                let availForInputs = max(140, boxInnerWidth - labelColX - halfGap - passLabelW - 6)
+                let userW = (availForInputs * 0.5).rounded(.down)
+                let passW = max(70, availForInputs - userW)
+
+                let userBinding = Binding<String>(
+                    get: { sharing.authUsername },
+                    set: { sharing.authUsername = $0; sharing.persistConfig() }
+                )
+                Text("Username:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(userW)
+                InputTextWithHint("##fs_user", hint: sharing.allowGuest ? "optional" : "required", text: userBinding)
+                SameLine(spacing: halfGap)
+                Text("Password:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(passW)
+                InputText("##fs_pass", text: sharing.$authPassword,
+                          flags: Int32(ImGuiInputTextFlags_Password.rawValue))
+            }
+        }
+
+        if !sharing.errorMessage.isEmpty {
+            Spacing()
+            Text(sharing.errorMessage)
+                .wrapped()
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+        }
+    }
+
+    // MARK: - Tab 3: Proxies (SMB / WebDAV via Radio Selector — No Nested Tabs)
+
+    @UIBuilder private func renderProxiesTab() -> Void {
+        let activeTabBusy = proxy.selectedTabIndex == 0
+            ? (proxy.smbRunning || proxy.smbStarting)
+            : (proxy.davRunning || proxy.davStarting)
+        let hasActiveSource = appState.activeBrowserSession != nil || appState.volumeSelectState != nil
+
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+            if proxy.selectedTabIndex == 0 && !proxy.smbRunning && !proxy.smbStarting {
+                startSMBFromPanel()
+            } else if proxy.selectedTabIndex == 1 && !proxy.davRunning && !proxy.davStarting {
+                startWebDAVFromPanel()
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+            if proxy.selectedTabIndex == 0 && !proxy.smbRunning && !proxy.smbStarting {
+                startSMBFromPanel()
+            } else if proxy.selectedTabIndex == 1 && !proxy.davRunning && !proxy.davStarting {
+                startWebDAVFromPanel()
+            }
+        }
+
+        // Top row: Protocol radio selector (SMB vs WebDAV) + live running summary
+        Text("Protocol:").alignTextToFramePadding()
+        SameLine(spacing: 12)
+        RadioButtonInt("SMB", value: proxy.$selectedTabIndex, buttonValue: 0)
+        SameLine(spacing: 18)
+        RadioButtonInt("WebDAV", value: proxy.$selectedTabIndex, buttonValue: 1)
+
+        Spacing()
+
+        // Shared AFP server prefill bar (disabled while selected proxy is running)
+        let fillLabelColX = PlatinumForm.labelColumnX(labels: ["Fill from:"], startX: 0, gap: 10)
+        let useBtnW: Float = 148
+        let pickerW = max(140, tabInnerWidth - fillLabelColX - useBtnW - 8)
+
+        BeginDisabled(activeTabBusy) { [self] in
+            Text("Fill from:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: fillLabelColX)
+            SetNextItemWidth(pickerW)
+            Combo("##proxy_saved_picker", previewValue: "Saved Server...") { [self] in
+                let eligible = appState.savedServerStore.servers.filter { $0.transportType != "udp" }
+                if eligible.isEmpty {
+                    TextDisabled("No saved TCP or AppleTalk servers.")
+                } else {
+                    ForEachIndex(eligible.indices) { i in
+                        let srv = eligible[i]
+                        Selectable(PlatinumForm.formatSavedServer(srv)) {
+                            appState.prefillProxy(from: srv)
+                        }
+                    }
+                }
+            }
+            SameLine(spacing: 8)
+            BeginDisabled(!hasActiveSource) { [self] in
+                Button("Use Current Server", size: ImVec2(useBtnW, 0)) { [self] in
+                    _ = appState.prefillProxyFromCurrentConnection()
+                }
+            }
+        }
+
+        Spacing()
+
+        if proxy.selectedTabIndex == 0 {
+            renderSMBProxyBox()
+        } else {
+            renderWebDAVProxyBox()
+        }
+    }
+
+    @UIBuilder private func renderSMBProxyBox() -> Void {
+        let boxInnerWidth: Float = tabInnerWidth - 20
+        let labelColX = PlatinumForm.labelColumnX(
+            labels: ["AFP Transport:", "AFP Server:", "Listen On:", "Server Name:"],
+            startX: 0,
+            gap: 10
+        )
+        let fieldWidth = max(120, boxInnerWidth - labelColX)
+
+        let smbIfaceBinding = Binding<String>(
+            get: {
+                if !proxy.smbInterface.isEmpty && appState.availableInterfaces.contains(proxy.smbInterface) {
+                    return proxy.smbInterface
+                }
+                return appState.selectedInterfaceName
+            },
+            set: { newBSD in
+                proxy.smbInterface = newBSD
+                proxy.persistConfig()
+            }
+        )
+
+        PlatinumGroupBox("SMB Proxy", width: tabInnerWidth) { [self] in
+            Text("Status: \(proxy.smbStatus)")
+            Spacing()
+
+            BeginDisabled(proxy.smbRunning || proxy.smbStarting) { [self] in
+                Text("AFP Transport:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                let txW: Float = 112
+                Combo("##smb_afp_tx", currentItem: proxy.$smbAFPTransport, items: ["TCP/IP", "AppleTalk"])
+                    .itemWidth(txW)
+                if proxy.smbAFPTransport == 1 {
+                    SameLine(spacing: 8)
+                    NetworkInterfacePicker(
+                        "##smb_iface",
+                        items: appState.interfaceItems,
+                        selectedBSDName: smbIfaceBinding,
+                        width: max(120, fieldWidth - txW - 8)
+                    )
+                }
+
+                Text("AFP Server:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                if proxy.smbAFPTransport == 0 {
+                    let portLabelW = UI.calcTextSize("Port:").x
+                    let portW: Float = 66
+                    let hostW = max(120, fieldWidth - portLabelW - portW - 14)
+                    SetNextItemWidth(hostW)
+                    InputTextWithHint("##smb_afp_host", hint: "192.168.1.10", text: proxy.$smbAFPHost)
+                    SameLine(spacing: 8)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(portW)
+                    InputText("##smb_afp_port", text: proxy.$smbAFPPort)
+                } else {
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##smb_afp_host", hint: "65280.128.250", text: proxy.$smbAFPHost)
+                }
+
+                Checkbox("Guest##smb", value: proxy.$smbGuest)
+                SameLine(spacing: 12)
+                let guestW = UI.calcTextSize("Guest").x + 26
+                let userLabelW = UI.calcTextSize("Username:").x
+                let passLabelW = UI.calcTextSize("Password:").x
+                let remaining = max(120, boxInnerWidth - guestW - 12 - userLabelW - 6 - 10 - passLabelW - 6)
+                let userW = (remaining * 0.48).rounded(.down)
+                let passW = max(64, remaining - userW)
+                BeginDisabled(proxy.smbGuest) { [self] in
+                    Text("Username:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(userW)
+                    InputText("##smb_user", text: proxy.$smbUsername)
+                    SameLine(spacing: 10)
+                    Text("Password:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(passW)
+                    InputText("##smb_pass", text: proxy.$smbPassword,
+                              flags: Int32(ImGuiInputTextFlags_Password.rawValue))
+                }
+
+                Spacing()
+                Separator()
+                Spacing()
+
+                let portLabelW = UI.calcTextSize("Port:").x
+                let portW: Float = 66
+                let bindW = max(120, fieldWidth - portLabelW - portW - 14)
+
+                Text("Listen On:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(bindW)
+                InputText("##smb_bind", text: proxy.$smbBindHost)
+                SameLine(spacing: 8)
+                Text("Port:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(portW)
+                InputText("##smb_port", text: proxy.$smbPort)
+
+                Text("Server Name:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(fieldWidth)
+                InputText("##smb_name", text: proxy.$smbServerName)
+
+                Checkbox("Read-only access##smb", value: proxy.$smbReadOnly)
+                if ProcessInfo.processInfo.environment["AFTERTALK_DEBUG_UI"] == "1" {
+                    SameLine(spacing: 16)
+                    Checkbox("In-Memory Test Mode", value: proxy.$smbTestMode)
+                }
+            }
+
+            if !proxy.smbError.isEmpty {
+                Spacing()
+                Text(proxy.smbError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+            } else if proxy.smbRunning, !proxy.smbConnectURL.isEmpty {
+                Spacing()
+                Caption(proxy.smbConnectURL)
+            }
+
+            Spacing()
+            Separator()
+            Spacing()
+
+            let openW: Float = 118
+            let copyW: Float = 84
+            let startW: Float = 104
+
+            BeginDisabled(!proxy.smbRunning || proxy.smbConnectURL.isEmpty) { [self] in
+                Button("Open in Finder", size: ImVec2(openW, 0)) { [self] in
+                    if let url = URL(string: proxy.smbConnectURL) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                SameLine(spacing: 8)
+                Button("Copy URL", size: ImVec2(copyW, 0)) { [self] in
+                    proxy.copyToClipboard(proxy.smbConnectURL)
+                }
+            }
+            SameLine(offsetFromStartX: (boxInnerWidth - 3) - startW)
+            if proxy.smbRunning {
+                Button("Stop SMB", size: ImVec2(startW, 0)) { [self] in
+                    proxy.stopSMB()
+                }
+            } else if proxy.smbStarting {
+                Button("Cancel", size: ImVec2(startW, 0)) { [self] in
+                    proxy.stopSMB()
+                }
+            } else {
+                Button("Start SMB", size: ImVec2(startW, 0)) { [self] in
+                    startSMBFromPanel()
+                }
+                .isDefault(true)
+            }
+        }
+    }
+
+    @UIBuilder private func renderWebDAVProxyBox() -> Void {
+        let boxInnerWidth: Float = tabInnerWidth - 20
+        let labelColX = PlatinumForm.labelColumnX(
+            labels: ["AFP Transport:", "AFP Server:", "Listen On:"],
+            startX: 0,
+            gap: 10
+        )
+        let fieldWidth = max(120, boxInnerWidth - labelColX)
+
+        let davIfaceBinding = Binding<String>(
+            get: {
+                if !proxy.davInterface.isEmpty && appState.availableInterfaces.contains(proxy.davInterface) {
+                    return proxy.davInterface
+                }
+                return appState.selectedInterfaceName
+            },
+            set: { newBSD in
+                proxy.davInterface = newBSD
+                proxy.persistConfig()
+            }
+        )
+
+        PlatinumGroupBox("WebDAV Proxy", width: tabInnerWidth) { [self] in
+            Text("Status: \(proxy.davStatus)")
+            Spacing()
+
+            BeginDisabled(proxy.davRunning || proxy.davStarting) { [self] in
+                Text("AFP Transport:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                let txW: Float = 112
+                Combo("##dav_afp_tx", currentItem: proxy.$davAFPTransport, items: ["TCP/IP", "AppleTalk"])
+                    .itemWidth(txW)
+                if proxy.davAFPTransport == 1 {
+                    SameLine(spacing: 8)
+                    NetworkInterfacePicker(
+                        "##dav_iface",
+                        items: appState.interfaceItems,
+                        selectedBSDName: davIfaceBinding,
+                        width: max(120, fieldWidth - txW - 8)
+                    )
+                }
+
+                Text("AFP Server:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                if proxy.davAFPTransport == 0 {
+                    let portLabelW = UI.calcTextSize("Port:").x
+                    let portW: Float = 66
+                    let hostW = max(120, fieldWidth - portLabelW - portW - 14)
+                    SetNextItemWidth(hostW)
+                    InputTextWithHint("##dav_afp_host", hint: "192.168.1.10", text: proxy.$davAFPHost)
+                    SameLine(spacing: 8)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(portW)
+                    InputText("##dav_afp_port", text: proxy.$davAFPPort)
+                } else {
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##dav_afp_host", hint: "65280.128.250", text: proxy.$davAFPHost)
+                }
+
+                Caption("Sign in from a WebDAV client using your AFP username and password.", wrapped: true)
+
+                Spacing()
+                Separator()
+                Spacing()
+
+                let portLabelW = UI.calcTextSize("Port:").x
+                let portW: Float = 66
+                let bindW = max(120, fieldWidth - portLabelW - portW - 14)
+
+                Text("Listen On:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(bindW)
+                InputText("##dav_bind", text: proxy.$davBindHost)
+                SameLine(spacing: 8)
+                Text("Port:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(portW)
+                InputText("##dav_port", text: proxy.$davPort)
+
+                Checkbox("Read-only access##dav", value: proxy.$davReadOnly)
+            }
+
+            if !proxy.davError.isEmpty {
+                Spacing()
+                Text(proxy.davError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+            } else if proxy.davRunning, !proxy.webdavConnectURL.isEmpty {
+                Spacing()
+                Caption(proxy.webdavConnectURL)
+            }
+
+            Spacing()
+            Separator()
+            Spacing()
+
+            let openW: Float = 118
+            let copyW: Float = 84
+            let startW: Float = 112
+
+            BeginDisabled(!proxy.davRunning || proxy.webdavConnectURL.isEmpty) { [self] in
+                Button("Open in Finder##dav", size: ImVec2(openW, 0)) { [self] in
+                    if let url = URL(string: proxy.webdavConnectURL) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                SameLine(spacing: 8)
+                Button("Copy URL##dav", size: ImVec2(copyW, 0)) { [self] in
+                    proxy.copyToClipboard(proxy.webdavConnectURL)
+                }
+            }
+            SameLine(offsetFromStartX: (boxInnerWidth - 3) - startW)
+            if proxy.davRunning {
+                Button("Stop WebDAV", size: ImVec2(startW, 0)) { [self] in
+                    proxy.stopWebDAV()
+                }
+            } else if proxy.davStarting {
+                Button("Cancel##dav", size: ImVec2(startW, 0)) { [self] in
+                    proxy.stopWebDAV()
+                }
+            } else {
+                Button("Start WebDAV", size: ImVec2(startW, 0)) { [self] in
+                    startWebDAVFromPanel()
+                }
+                .isDefault(true)
+            }
+        }
+    }
+
+    // MARK: - Tab 4: Appearance
 
     @UIBuilder private func renderAppearanceTab() -> Void {
         let schemeBinding = Binding<Int32>(
@@ -330,7 +932,33 @@ struct SettingsScreen: Screen {
         }
     }
 
-    // MARK: - Copy Helpers
+    // MARK: - Helpers
+
+    private var hasSelectedVolume: Bool {
+        sharing.selectedVolumeIndex >= 0 && sharing.selectedVolumeIndex < Int32(sharing.volumes.count)
+    }
+
+    private func startSMBFromPanel() {
+        let iface: String? = proxy.smbAFPTransport == 1
+            ? (proxy.smbInterface.isEmpty ? appState.selectedInterfaceName : proxy.smbInterface)
+            : nil
+        proxy.startSMB(
+            availableInterfaces: appState.availableInterfaces,
+            useXPC: appState.shouldUseHelper(forInterface: iface),
+            localNode: appState.parsedGlobalLocalNode
+        )
+    }
+
+    private func startWebDAVFromPanel() {
+        let iface: String? = proxy.davAFPTransport == 1
+            ? (proxy.davInterface.isEmpty ? appState.selectedInterfaceName : proxy.davInterface)
+            : nil
+        proxy.startWebDAV(
+            availableInterfaces: appState.availableInterfaces,
+            useXPC: appState.shouldUseHelper(forInterface: iface),
+            localNode: appState.parsedGlobalLocalNode
+        )
+    }
 
     private var accessModeDescription: String {
         switch NetworkAccessMode(rawValue: appState.networkAccessMode) ?? .automatic {

@@ -14,8 +14,11 @@ enum AppFonts {
     /// Geneva 12px — small system font for icon labels, captions, and metadata grids.
     private(set) static var geneva: UnsafeMutablePointer<ImFont>?
 
-    /// Geneva 13px — list and table font (Finder list view, Chooser, Control Panel tables).
+    /// Geneva 13px — list and table font (Finder list view, Control Panel tables).
     private(set) static var genevaList: UnsafeMutablePointer<ImFont>?
+
+    /// Geneva 15px — larger readable Geneva for Chooser icon labels.
+    private(set) static var genevaMedium: UnsafeMutablePointer<ImFont>?
 
     /// Fixed-width monospace font (Monaco / Menlo) for hex dumps, logs, and text viewers.
     private(set) static var monospace: UnsafeMutablePointer<ImFont>?
@@ -27,10 +30,11 @@ enum AppFonts {
         if let url = AppResources.bundle.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
             charcoal = CImGui_LoadFontFromFile(url.path, 16.0 * dpiScale)
         }
-        // Geneva 12px (captions/icon labels) & 13px (lists/tables) — rasterized at native DPI.
+        // Geneva 12px (captions/icon labels), 13px (tables), & 15px (Chooser icon captions) — rasterized at native DPI.
         if let url = AppResources.bundle.url(forResource: "Geneva", withExtension: "ttf", subdirectory: "Fonts") {
             geneva = CImGui_LoadFontFromFile(url.path, 12.0 * dpiScale)
             genevaList = CImGui_LoadFontFromFile(url.path, 13.0 * dpiScale)
+            genevaMedium = CImGui_LoadFontFromFile(url.path, 15.0 * dpiScale)
         }
         // Classic Mac Monaco / Menlo / SF Mono for hex dumps & plain-text viewing.
         let monoCandidates = [
