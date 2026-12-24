@@ -21,6 +21,7 @@ public struct SelectableList: UIComponent {
     private var _rowDisabled: ((Int) -> Bool)?
     private var _rowIsDivider: ((Int) -> Bool)?
     private var _rowSectionHeader: ((Int) -> String?)?
+    private var _sectionHeaderFont: UnsafeMutablePointer<ImFont>?
 
     public init(
         count: Int,
@@ -68,6 +69,14 @@ public struct SelectableList: UIComponent {
         return copy
     }
 
+    /// Optional font override for inline Platinum section headers (e.g. Geneva 13px
+    /// when list rows use Charcoal 16px).
+    public func sectionHeaderFont(_ font: UnsafeMutablePointer<ImFont>?) -> SelectableList {
+        var copy = self
+        copy._sectionHeaderFont = font
+        return copy
+    }
+
     public func render() {
         MainActor.assumeIsolated {
             for i in 0..<count {
@@ -77,32 +86,46 @@ public struct SelectableList: UIComponent {
                     if i > 0 {
                         ImGui.Dummy(ImVec2(0, 2))
                     }
+                    if let hdrFont = _sectionHeaderFont {
+                        ImGui.PushFont(hdrFont)
+                    }
                     let cursor = ImGui.GetCursorScreenPos()
                     let availX = ImGui.GetContentRegionAvail().x
                     let textSz = ImGui.CalcTextSize(headerTitle)
-                    let rowH = max(17.0, textSz.y + 4.0)
+                    let drawTop = (i > 0)
+                    let rowH = drawTop ? max(20.0, textSz.y + 6.0) : max(19.0, textSz.y + 5.0)
                     let winActive = PlatinumIsWindowActive()
+                    var advanceH = rowH
                     if let dl = ImGui.GetWindowDrawList() {
-                        // Match Selectable's horizontal highlight span (-4pt .. +4pt) so headers align flush
-                        let x1 = (cursor.x - 4.0).rounded()
-                        let x2 = (cursor.x + availX + 4.0).rounded()
-                        let y1 = cursor.y.rounded()
-                        let y2 = (cursor.y + rowH).rounded()
-                        let bgCol: ImU32 = winActive ? 0xFFEEEEEE : 0xFFF3F3F3
-                        let ruleCol: ImU32 = winActive ? 0xFFCCCCCC : 0xFFDDDDDD
-                        let textCol: ImU32 = winActive ? 0xFF444444 : 0xFF777777
-                        dl.pointee.AddRectFilled(ImVec2(x1, y1), ImVec2(x2, y2), bgCol)
-                        if i > 0 {
-                            dl.pointee.AddRectFilled(ImVec2(x1, y1), ImVec2(x2, y1 + 1), ruleCol)
-                        }
-                        dl.pointee.AddRectFilled(ImVec2(x1, y2 - 1), ImVec2(x2, y2), ruleCol)
-                        let tx = (cursor.x + 2.0).rounded()
-                        let ty = (y1 + (rowH - textSz.y) * 0.5).rounded()
+                        // Authentic Mac OS 9 CDEF 21 beveled Platinum list header bar,
+                        // flush edge-to-edge against the list box's inner frame (and scrollbar).
+                        let clipMin = dl.pointee.GetClipRectMin()
+                        let clipMax = dl.pointee.GetClipRectMax()
+                        let x1 = floor(clipMin.x)
+                        let x2 = ceil(clipMax.x)
+                        let padY = ImGui.GetStyle().pointee.WindowPadding.y
+                        let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, padY - 1.0))
+                        let y2 = y1 + rowH
+                        platinum_draw_list_header_cell(
+                            dl,
+                            Int32(x1), Int32(y1), Int32(x2), Int32(y2),
+                            winActive, false, false,
+                            drawTop, false, false
+                        )
+                        let textCol: ImU32 = winActive ? 0xFF000000 : 0xFF555555
+                        let tx = floor(cursor.x)
+                        let innerTop = drawTop ? (y1 + 1.0) : y1
+                        let innerBot = y2 - 2.0
+                        let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
                         headerTitle.withCString { cstr in
                             dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
                         }
+                        advanceH = max(0.0, y2 - cursor.y + 2.0)
                     }
-                    ImGui.Dummy(ImVec2(availX, rowH))
+                    if _sectionHeaderFont != nil {
+                        ImGui.PopFont()
+                    }
+                    ImGui.Dummy(ImVec2(availX, advanceH))
                     ImGui.PopID()
                     continue
                 }
