@@ -11,6 +11,9 @@ enum AppFonts {
     /// Charcoal — main UI font (Classic Mac OS Platinum system font).
     private(set) static var charcoal: UnsafeMutablePointer<ImFont>?
 
+    /// Charcoal 13px — bold small system font for Get Info labels (matches Geneva 13px values).
+    private(set) static var charcoalSmall: UnsafeMutablePointer<ImFont>?
+
     /// Geneva 12px — small system font for icon labels, captions, and metadata grids.
     private(set) static var geneva: UnsafeMutablePointer<ImFont>?
 
@@ -26,9 +29,10 @@ enum AppFonts {
     /// Load fonts from the app's resource bundle. Call from Application's
     /// onConfigure closure so the ImGui context is ready.
     static func load(dpiScale: Float) {
-        // Charcoal 16px — Classic Mac OS Platinum system font.
+        // Charcoal 16px (system font) & 13px (bold small labels matching Geneva 13px)
         if let url = AppResources.bundle.url(forResource: "Charcoal", withExtension: "ttf", subdirectory: "Fonts") {
             charcoal = CImGui_LoadFontFromFile(url.path, 16.0 * dpiScale)
+            charcoalSmall = CImGui_LoadFontFromFile(url.path, 13.0 * dpiScale)
         }
         // Geneva 12px (captions/icon labels), 13px (tables), & 15px (Chooser icon captions) — rasterized at native DPI.
         if let url = AppResources.bundle.url(forResource: "Geneva", withExtension: "ttf", subdirectory: "Fonts") {

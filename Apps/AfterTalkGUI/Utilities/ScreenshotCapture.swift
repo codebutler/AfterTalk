@@ -306,16 +306,23 @@ enum ScreenshotCapture {
         await snap("hero-chooser.png", in: outputDir, focusedOnly: true)
         appState.showChooser = false
 
-        // 2. Platinum Finder Icon View matching QEMU Mac OS 8.1's foreground `untitled` volume
-        // Exact spatial coordinates (non-uniform Classic Mac placement) mirrored identically in QEMU & AfterTalk:
-        let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 29, 1999
+        // 2. Platinum Finder Icon View matching live QEMU Mac OS 8.1's real `Macintosh HD` volume
+        // Exact measured icon positions from live QEMU Mac OS 8.1 (`12 items, 1.8 GB available`):
+        let realDate = Date(timeIntervalSince1970: 1_641_595_020) // Fri, Jan 7, 2022, 5:37 PM EST
+        let folderDate = Date(timeIntervalSince1970: 1_728_246_480) // Sun, Oct 6, 2024, 4:28 PM
         let qemuItems: [AFPFileInfo] = [
-            makeDemoItem(nodeID: 10, parentID: 2, name: "Stationery", isDir: true, label: 0, loc: (24, 24), offspring: 4, modDate: baseDate),
-            makeDemoItem(nodeID: 11, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (142, 24), offspring: 9, modDate: baseDate.addingTimeInterval(3600)),
-            makeDemoItem(nodeID: 12, parentID: 2, name: "Web Pages", isDir: true, label: 0, loc: (262, 24), offspring: 3, modDate: baseDate.addingTimeInterval(-7200)),
-            makeDemoItem(nodeID: 13, parentID: 2, name: "controllab_floppies Folder", isDir: true, label: 0, loc: (386, 10), offspring: 6, modDate: baseDate.addingTimeInterval(-86400)),
-            makeDemoItem(nodeID: 20, parentID: 2, name: "stuffit_expander_5.5.img", isDir: false, type: "dImg", creator: "ddsk", label: 0, loc: (142, 118), dataLen: 1_474_560, rsrcLen: 24_576, modDate: baseDate.addingTimeInterval(7200)),
-            makeDemoItem(nodeID: 21, parentID: 2, name: "controllab_floppies.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (346, 110), dataLen: 842_240, rsrcLen: 4_096, modDate: baseDate.addingTimeInterval(-43200)),
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Assistants", isDir: true, label: 0, loc: (16, 14), offspring: 5, modDate: folderDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Internet", isDir: true, label: 0, loc: (144, 14), offspring: 6, modDate: folderDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "System Folder", isDir: true, label: 0, loc: (270, 14), offspring: 24, modDate: folderDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "controllab_floppies Folder", isDir: true, label: 0, loc: (397, 14), offspring: 6, modDate: folderDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "Apple Extras", isDir: true, label: 0, loc: (17, 78), offspring: 12, modDate: folderDate),
+            makeDemoItem(nodeID: 15, parentID: 2, name: "Applications", isDir: true, label: 0, loc: (144, 78), offspring: 8, modDate: folderDate),
+            makeDemoItem(nodeID: 16, parentID: 2, name: "Mac OS Read Me Files", isDir: true, label: 0, loc: (269, 78), offspring: 9, modDate: folderDate),
+            makeDemoItem(nodeID: 17, parentID: 2, name: "Stationery", isDir: true, label: 0, loc: (15, 143), offspring: 2, modDate: folderDate),
+            makeDemoItem(nodeID: 18, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (144, 143), offspring: 9, modDate: folderDate),
+            makeDemoItem(nodeID: 19, parentID: 2, name: "Web Pages", isDir: true, label: 0, loc: (271, 143), offspring: 3, modDate: folderDate),
+            makeDemoItem(nodeID: 20, parentID: 2, name: "stuffit_expander_5.5.img", isDir: false, type: "dImg", creator: "ddsk", label: 0, loc: (142, 206), dataLen: 1_474_560, rsrcLen: 0, modDate: realDate),
+            makeDemoItem(nodeID: 21, parentID: 2, name: "controllab_floppies.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (383, 193), dataLen: 842_240, rsrcLen: 4_096, modDate: realDate),
         ]
         let client = AFPClient(transport: DemoNoOpAFPTransport())
         let session = BrowserSession(
@@ -328,24 +335,20 @@ enum ScreenshotCapture {
         var volInfo = AFPVolumeInfo()
         volInfo.volumeID = 1
         volInfo.name = "Macintosh HD"
-        volInfo.totalBytes = 536_870_912
-        volInfo.freeBytes = 125_829_120 // 120 MB available
+        volInfo.totalBytes = 2_147_483_648
+        volInfo.freeBytes = 1_932_735_283 // 1.8 GB available
         session.volumeInfo = volInfo
 
         var dirFI = FinderInfo(isDirectory: true)
-        dirFI.windowRect = (top: 80, left: 80, bottom: 375, right: 620)
+        dirFI.windowRect = (top: 80, left: 80, bottom: 432, right: 646)
         session.directoryFinderInfo = dirFI
         session.items = qemuItems
         session.rebuildListRows()
         session.viewMode = .icon
-        session.selectedNodeIDs = [] // Unselected capture for foreground QEMU mirror
+        session.selectedNodeIDs = [20] // stuffit_expander_5.5.img selected in AfterTalk
         appState.browserSessions = [session]
         SetWindowFocus.now("###browser_\(session.id)")
         await waitFrames(350)
-        await snap("hero-finder-unselected.png", in: outputDir, focusedOnly: true)
-
-        session.selectedNodeIDs = [20] // stuffit_expander_5.5.img selected in AfterTalk
-        await waitFrames(250)
         await snap("hero-finder.png", in: outputDir, focusedOnly: true)
 
         // 3. Get Info window for stuffit_expander_5.5.img
