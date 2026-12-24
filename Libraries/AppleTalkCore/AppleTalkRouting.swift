@@ -641,7 +641,7 @@ public enum AppleTalkZoneDiscovery {
             allZones.append(myZone)
         }
 
-        allZones.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        allZones.sort { $0.lowercased() < $1.lowercased() }
 
         let updatedRouter = AppleTalkRouterInfo(
             address: router.address,
