@@ -112,7 +112,10 @@ struct GetInfoDialog: Screen {
                 infoRow("Resource Fork:", Formatters.formatSize(item.resourceForkLength), labelCol: labelCol)
             }
 
-            infoRow("Where:", entry.session.hfsPath, labelCol: labelCol)
+            let whereLabel = entry.session.serverName.isEmpty
+                ? entry.session.hfsPath
+                : "\(entry.session.serverName) — \(entry.session.hfsPath)"
+            infoRow("Where:", whereLabel, labelCol: labelCol)
 
             Spacing()
 

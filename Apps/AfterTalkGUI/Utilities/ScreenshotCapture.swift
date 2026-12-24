@@ -306,15 +306,16 @@ enum ScreenshotCapture {
         await snap("hero-chooser.png", in: outputDir, focusedOnly: true)
         appState.showChooser = false
 
-        // 2. Platinum Finder Icon View matching QEMU Mac OS 8.1's open `untitled` volume
+        // 2. Platinum Finder Icon View matching QEMU Mac OS 8.1's foreground `untitled` volume
+        // Exact spatial coordinates (non-uniform Classic Mac placement) mirrored identically in QEMU & AfterTalk:
         let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 29, 1999
         let qemuItems: [AFPFileInfo] = [
-            makeDemoItem(nodeID: 10, parentID: 2, name: "Stationery", isDir: true, label: 0, loc: (26, 20), offspring: 4, modDate: baseDate),
-            makeDemoItem(nodeID: 11, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (134, 20), offspring: 9, modDate: baseDate.addingTimeInterval(3600)),
-            makeDemoItem(nodeID: 12, parentID: 2, name: "Web Pages", isDir: true, label: 0, loc: (242, 20), offspring: 3, modDate: baseDate.addingTimeInterval(-7200)),
-            makeDemoItem(nodeID: 13, parentID: 2, name: "controllab_floppies Folder", isDir: true, label: 0, loc: (372, 20), offspring: 6, modDate: baseDate.addingTimeInterval(-86400)),
-            makeDemoItem(nodeID: 20, parentID: 2, name: "stuffit_expander_5.5.img", isDir: false, type: "dImg", creator: "ddsk", label: 0, loc: (92, 114), dataLen: 1_474_560, rsrcLen: 24_576, modDate: baseDate.addingTimeInterval(7200)),
-            makeDemoItem(nodeID: 21, parentID: 2, name: "controllab_floppies.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (272, 114), dataLen: 842_240, rsrcLen: 4_096, modDate: baseDate.addingTimeInterval(-43200)),
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Stationery", isDir: true, label: 0, loc: (24, 24), offspring: 4, modDate: baseDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (142, 24), offspring: 9, modDate: baseDate.addingTimeInterval(3600)),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "Web Pages", isDir: true, label: 0, loc: (262, 24), offspring: 3, modDate: baseDate.addingTimeInterval(-7200)),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "controllab_floppies Folder", isDir: true, label: 0, loc: (386, 10), offspring: 6, modDate: baseDate.addingTimeInterval(-86400)),
+            makeDemoItem(nodeID: 20, parentID: 2, name: "stuffit_expander_5.5.img", isDir: false, type: "dImg", creator: "ddsk", label: 0, loc: (142, 118), dataLen: 1_474_560, rsrcLen: 24_576, modDate: baseDate.addingTimeInterval(7200)),
+            makeDemoItem(nodeID: 21, parentID: 2, name: "controllab_floppies.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (346, 110), dataLen: 842_240, rsrcLen: 4_096, modDate: baseDate.addingTimeInterval(-43200)),
         ]
         let client = AFPClient(transport: DemoNoOpAFPTransport())
         let session = BrowserSession(
@@ -337,10 +338,14 @@ enum ScreenshotCapture {
         session.items = qemuItems
         session.rebuildListRows()
         session.viewMode = .icon
-        session.selectedNodeIDs = [20] // stuffit_expander_5.5.img selected
+        session.selectedNodeIDs = [] // Unselected capture for foreground QEMU mirror
         appState.browserSessions = [session]
         SetWindowFocus.now("###browser_\(session.id)")
         await waitFrames(350)
+        await snap("hero-finder-unselected.png", in: outputDir, focusedOnly: true)
+
+        session.selectedNodeIDs = [20] // stuffit_expander_5.5.img selected in AfterTalk
+        await waitFrames(250)
         await snap("hero-finder.png", in: outputDir, focusedOnly: true)
 
         // 3. Get Info window for stuffit_expander_5.5.img
