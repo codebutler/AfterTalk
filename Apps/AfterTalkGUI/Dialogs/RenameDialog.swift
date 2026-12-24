@@ -34,6 +34,9 @@ struct RenameDialog: Screen {
             let canSubmit = !session.isOperationRunning && !trimmed.isEmpty
 
             Text("New name:")
+            if UI.isWindowAppearing {
+                SetKeyboardFocusHere()
+            }
             SetNextItemWidth(-1)
             InputText("##rename_input", text: session.$renameName)
                 .onSubmit { [self] in
@@ -51,15 +54,15 @@ struct RenameDialog: Screen {
             Spacing()
             Separator()
             Spacing()
-            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 172)) }
+            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 188)) }
 
-            Button("Cancel", size: ImVec2(76, 0)) { [self] in
+            Button("Cancel", size: ImVec2(82, 0)) { [self] in
                 session.operationError = ""
                 CloseCurrentPopup.now()
             }
             SameLine(spacing: 12)
             BeginDisabled(!canSubmit) {
-                Button(session.isOperationRunning ? "..." : "OK", size: ImVec2(76, 0)) { [self] in
+                Button(session.isOperationRunning ? "Renaming..." : "OK", size: ImVec2(88, 0)) { [self] in
                     if let item = session.selectedItem {
                         session.renameItem(item, to: session.renameName)
                     }

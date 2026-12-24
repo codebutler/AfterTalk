@@ -48,6 +48,25 @@ public actor AppleTalkUDPTunnelService: AppleTalkDatagramIO {
         self.stateless = stateless
     }
 
+    /// Returns true if `spec` is an IPv4 UDP tunnel bind specification of the form
+    /// `"<ipv4>:<port>"` (with a valid IPv4 address and non-zero port), distinguishing
+    /// it from EtherTalk interface names like `"en0"`, `"vmenet0"`, or `"en0:en1"`.
+    public static func isBindSpec(_ spec: String) -> Bool {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lastColon = trimmed.lastIndex(of: ":") else {
+            return false
+        }
+        let host = String(trimmed[..<lastColon])
+        let portString = String(trimmed[trimmed.index(after: lastColon)...])
+        guard !host.isEmpty,
+              let port = UInt16(portString),
+              port > 0 else {
+            return false
+        }
+        var addr = in_addr()
+        return host.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
+    }
+
     deinit {
         if socketFD != -1 {
             platformClose(socketFD)

@@ -198,6 +198,8 @@ Index of this file:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "../include/platinum_cdef.h"
+extern "C" bool PlatinumIsWindowActive(void);
 
 // System includes
 #include <stdint.h>     // intptr_t
@@ -2773,6 +2775,9 @@ void ImGui::TableDrawBorders(ImGuiTable* table)
     const float draw_y1 = ImMax(table->InnerRect.Min.y, (table->FreezeRowsCount >= 1 ? table->InnerRect.Min.y : table->WorkRect.Min.y) + table->AngledHeadersHeight) + ((table->Flags & ImGuiTableFlags_BordersOuterH) ? 1.0f : 0.0f);
     const float draw_y2_body = table->InnerRect.Max.y;
     const float draw_y2_head = table->IsUsingHeaders ? ImMin(table->InnerRect.Max.y, (table->FreezeRowsCount >= 1 ? table->InnerRect.Min.y : table->WorkRect.Min.y) + table_instance->LastTopHeadersRowHeight) : draw_y1;
+    const bool is_platinum = (GImGui->Style.FrameBorderSize > 0.0f);
+    const bool win_active = is_platinum ? PlatinumIsWindowActive() : true;
+    const float draw_y1_inner_v = (is_platinum && table->IsUsingHeaders) ? draw_y2_head : draw_y1;
     if (table->Flags & ImGuiTableFlags_BordersInnerV)
     {
         for (int order_n = 0; order_n < table->ColumnsCount; order_n++)
@@ -2804,8 +2809,9 @@ void ImGui::TableDrawBorders(ImGuiTable* table)
                 draw_y2 = draw_y2_body;
             else if ((table->Flags & (ImGuiTableFlags_NoBordersInBodyUntilResize | ImGuiTableFlags_NoBordersInBody)) == 0)
                 draw_y2 = draw_y2_body;
-            if (draw_y2 > draw_y1)
-                inner_drawlist->AddLine(ImVec2(column->MaxX, draw_y1), ImVec2(column->MaxX, draw_y2), TableGetColumnBorderCol(table, order_n, column_n), border_size);
+            const float col_y1 = (is_hovered || is_resized) ? draw_y1 : draw_y1_inner_v;
+            if (draw_y2 > col_y1)
+                inner_drawlist->AddLine(ImVec2(column->MaxX, col_y1), ImVec2(column->MaxX, draw_y2), TableGetColumnBorderCol(table, order_n, column_n), border_size);
         }
     }
 
@@ -2819,7 +2825,9 @@ void ImGui::TableDrawBorders(ImGuiTable* table)
         // of it in inner window, and the part that's over scrollbars in the outer window..)
         // Either solution currently won't allow us to use a larger border size: the border would clipped.
         const ImRect outer_border = table->OuterRect;
-        const ImU32 outer_col = table->BorderColorStrong;
+        const ImU32 outer_col = is_platinum
+            ? (win_active ? IM_COL32(0x00, 0x00, 0x00, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF))
+            : table->BorderColorStrong;
         if ((table->Flags & ImGuiTableFlags_BordersOuter) == ImGuiTableFlags_BordersOuter)
         {
             inner_drawlist->AddRect(outer_border.Min, outer_border.Max, outer_col, 0.0f, 0, border_size);
@@ -3065,7 +3073,10 @@ float ImGui::TableGetHeaderRowHeight()
         if (IM_BITARRAY_TESTBIT(table->EnabledMaskByIndex, column_n))
             if ((table->Columns[column_n].Flags & ImGuiTableColumnFlags_NoHeaderLabel) == 0)
                 row_height = ImMax(row_height, CalcTextSize(TableGetColumnName(table, column_n)).y);
-    return row_height + g.Style.CellPadding.y * 2.0f;
+    float h = row_height + g.Style.CellPadding.y * 2.0f;
+    if (g.Style.FrameBorderSize > 0.0f)
+        h = ImMax(h, 20.0f);
+    return h;
 }
 
 float ImGui::TableGetHeaderAngledMaxLabelWidth()
@@ -3191,28 +3202,39 @@ void ImGui::TableHeader(const char* label)
     bool hovered, held;
     bool pressed = ButtonBehavior(bb, id, &hovered, &held, ImGuiButtonFlags_AllowOverlap);
     const bool is_platinum_hdr = (g.Style.FrameBorderSize > 0.0f);
+    const bool hdr_win_active = is_platinum_hdr ? PlatinumIsWindowActive() : true;
     if (is_platinum_hdr)
     {
-        // Mac OS 9 Platinum beveled List View column header
+        // Authentic Mac OS 9 Appearance Manager / CDEF 21 List View column header
         const bool is_sorted_col = (column->SortOrder != -1);
-        const ImU32 fill_col = held ? IM_COL32(0xAA, 0xAA, 0xAA, 0xFF)
-                             : (is_sorted_col || highlight) ? IM_COL32(0xCC, 0xCC, 0xCC, 0xFF)
-                             : hovered ? IM_COL32(0xE6, 0xE6, 0xE6, 0xFF)
-                             : IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
-        TableSetBgColor(ImGuiTableBgTarget_CellBg, fill_col, table->CurrentColumn);
+        const bool is_first_col = (column->PrevEnabledColumn == -1);
+        const bool is_last_col = (column->NextEnabledColumn == -1);
+        const bool has_outer_h = (table->Flags & ImGuiTableFlags_BordersOuterH) != 0;
+        const bool has_outer_v = (table->Flags & ImGuiTableFlags_BordersOuterV) != 0;
+
+        const bool draw_top = !has_outer_h;
+        const bool draw_left = is_first_col && !has_outer_v;
+        const bool draw_right = !is_last_col || !has_outer_v;
+
+        const int hdr_l = (int)floorf(cell_r.Min.x);
+        const int hdr_t = (int)floorf(cell_r.Min.y);
+        const int hdr_r = (int)floorf(cell_r.Max.x);
+        const int hdr_b = (int)floorf(bb.Max.y);
 
         ImDrawList* dl = window->DrawList;
-        const ImU32 hi_col = held ? IM_COL32(0x77, 0x77, 0x77, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
-        const ImU32 sh_col = held ? IM_COL32(0xDD, 0xDD, 0xDD, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF);
-        const ImU32 div_col = IM_COL32(0x66, 0x66, 0x66, 0xFF);
-        // Top & left highlight
-        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Min.y), ImVec2(cell_r.Max.x, cell_r.Min.y), hi_col);
-        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Min.y), ImVec2(cell_r.Min.x, cell_r.Max.y - 1.0f), hi_col);
-        // Bottom & right bevel shadow
-        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Max.y - 2.0f), ImVec2(cell_r.Max.x, cell_r.Max.y - 2.0f), sh_col);
-        dl->AddLine(ImVec2(cell_r.Max.x - 1.0f, cell_r.Min.y), ImVec2(cell_r.Max.x - 1.0f, cell_r.Max.y - 1.0f), sh_col);
-        // Crisp dark bottom separator
-        dl->AddLine(ImVec2(cell_r.Min.x, cell_r.Max.y - 1.0f), ImVec2(cell_r.Max.x, cell_r.Max.y - 1.0f), div_col);
+        const ImVec2 clip_min(ImMax(cell_r.Min.x, table->BgClipRect.Min.x), ImMax(cell_r.Min.y, table->BgClipRect.Min.y));
+        const ImVec2 clip_max(ImMin(cell_r.Max.x, table->BgClipRect.Max.x), ImMin(bb.Max.y, table->BgClipRect.Max.y));
+        dl->PushClipRect(clip_min, clip_max, false);
+        platinum_draw_list_header_cell(
+            dl, hdr_l, hdr_t, hdr_r, hdr_b,
+            hdr_win_active, is_sorted_col || highlight, held,
+            draw_top, draw_left, draw_right);
+        dl->PopClipRect();
+
+        // Vertically center label text cleanly inside the header bevel
+        const float inner_top = (float)(draw_top ? hdr_t + 1 : hdr_t);
+        const float inner_bot = (float)(hdr_b - 2);
+        label_pos.y = floorf(inner_top + (inner_bot - inner_top - label_size.y) * 0.5f);
     }
     else if (held || hovered || highlight)
     {
@@ -3266,7 +3288,17 @@ void ImGui::TableHeader(const char* label)
                 PopStyleColor();
                 x += w_sort_text;
             }
-            RenderArrow(window->DrawList, ImVec2(x, y), GetColorU32(ImGuiCol_Text), column->SortDirection == ImGuiSortDirection_Ascending ? ImGuiDir_Up : ImGuiDir_Down, ARROW_SCALE);
+            if (is_platinum_hdr)
+            {
+                const int dir = (column->SortDirection == ImGuiSortDirection_Ascending) ? 2 : 3;
+                const int ax = (int)floorf(cell_r.Max.x - 14.0f);
+                const int ay = (int)floorf(cell_r.Min.y + (bb.Max.y - cell_r.Min.y - 1.0f) * 0.5f) - 4;
+                platinum_draw_popup_arrow(window->DrawList, ax, ay, ax + 10, ay + 8, dir, false, hdr_win_active, held);
+            }
+            else
+            {
+                RenderArrow(window->DrawList, ImVec2(x, y), GetColorU32(ImGuiCol_Text), column->SortDirection == ImGuiSortDirection_Ascending ? ImGuiDir_Up : ImGuiDir_Down, ARROW_SCALE);
+            }
         }
 
         // Handle clicking on column header to adjust Sort Order
@@ -3280,7 +3312,19 @@ void ImGui::TableHeader(const char* label)
     // Render clipped label. Clipping here ensure that in the majority of situations, all our header cells will
     // be merged into a single draw call.
     //window->DrawList->AddCircleFilled(ImVec2(ellipsis_max, label_pos.y), 40, IM_COL32_WHITE);
-    RenderTextEllipsis(window->DrawList, label_pos, ImVec2(ellipsis_max, bb.Max.y), ellipsis_max, label, label_end, &label_size);
+    if (is_platinum_hdr)
+    {
+        const ImU32 hdr_text_col = !hdr_win_active ? IM_COL32(0x55, 0x55, 0x55, 0xFF)
+                                 : held ? IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                                 : IM_COL32(0x00, 0x00, 0x00, 0xFF);
+        PushStyleColor(ImGuiCol_Text, hdr_text_col);
+        RenderTextEllipsis(window->DrawList, label_pos, ImVec2(ellipsis_max, bb.Max.y), ellipsis_max, label, label_end, &label_size);
+        PopStyleColor();
+    }
+    else
+    {
+        RenderTextEllipsis(window->DrawList, label_pos, ImVec2(ellipsis_max, bb.Max.y), ellipsis_max, label, label_end, &label_size);
+    }
 
     const bool text_clipped = label_size.x > (ellipsis_max - label_pos.x);
     if (text_clipped && hovered && g.ActiveId == 0)

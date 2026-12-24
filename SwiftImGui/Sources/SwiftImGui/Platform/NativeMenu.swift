@@ -214,17 +214,31 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
     private var dynamicSections: [DynamicSection] = []
     public let mainMenu: NSMenu
 
-    public init(menus: [NativeMenuElement]) {
+    public init(appName: String? = nil, menus: [NativeMenuElement], onSettings: (() -> Void)? = nil) {
         let bar = NSMenu()
+        let resolvedAppName = appName
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? ProcessInfo.processInfo.processName
 
-        // Auto-add the application menu (About, Quit)
-        let appMenu = NSMenu()
-        let appName = ProcessInfo.processInfo.processName
-        appMenu.addItem(NSMenuItem(title: "About \(appName)",
+        // Auto-add the application menu (About, Settings, Hide, Quit)
+        let appMenu = NSMenu(title: resolvedAppName)
+        appMenu.addItem(NSMenuItem(title: "About \(resolvedAppName)",
                                    action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
                                    keyEquivalent: ""))
         appMenu.addItem(.separator())
-        appMenu.addItem(NSMenuItem(title: "Hide \(appName)",
+        var settingsTrampoline: MenuActionTarget?
+        if let onSettings {
+            let trampoline = MenuActionTarget(onSettings)
+            settingsTrampoline = trampoline
+            let settingsItem = NSMenuItem(title: "Settings...",
+                                          action: #selector(MenuActionTarget.invoke),
+                                          keyEquivalent: ",")
+            settingsItem.target = trampoline
+            appMenu.addItem(settingsItem)
+            appMenu.addItem(.separator())
+        }
+        appMenu.addItem(NSMenuItem(title: "Hide \(resolvedAppName)",
                                    action: #selector(NSApplication.hide(_:)),
                                    keyEquivalent: "h"))
         let hideOthersItem = NSMenuItem(title: "Hide Others",
@@ -236,16 +250,20 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
                                    action: #selector(NSApplication.unhideAllApplications(_:)),
                                    keyEquivalent: ""))
         appMenu.addItem(.separator())
-        appMenu.addItem(NSMenuItem(title: "Quit \(appName)",
+        appMenu.addItem(NSMenuItem(title: "Quit \(resolvedAppName)",
                                    action: #selector(NSApplication.terminate(_:)),
                                    keyEquivalent: "q"))
-        let appMenuItem = NSMenuItem()
+        let appMenuItem = NSMenuItem(title: resolvedAppName, action: nil, keyEquivalent: "")
         appMenuItem.submenu = appMenu
         bar.addItem(appMenuItem)
 
         self.mainMenu = bar
 
         super.init()
+
+        if let settingsTrampoline {
+            retainTrampoline(settingsTrampoline)
+        }
 
         // Materialize user menus
         for element in menus {
@@ -296,7 +314,7 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
                         dynamicTrampolines: &section.trampolines
                     )
                 } else if let nested = element as? NativeMenu {
-                    nsItem = materializeMenu(nested)
+                    nsItem = materializeMenu(nested, isDynamic: true, dynamicTrampolines: &section.trampolines)
                 } else {
                     nsItem = element.makeNSMenuItem()
                 }
@@ -315,14 +333,17 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
 
     // MARK: - Private
 
-    private func materializeMenu(_ menu: NativeMenu) -> NSMenuItem {
+    private func materializeMenu(
+        _ menu: NativeMenu,
+        isDynamic: Bool = false,
+        dynamicTrampolines: inout [MenuActionTarget]
+    ) -> NSMenuItem {
         let submenu = NSMenu(title: menu.title)
         submenu.delegate = self
         submenu.autoenablesItems = false
-        var unused: [MenuActionTarget] = []
         for child in menu.children {
             if let item = child as? NativeMenuItem {
-                submenu.addItem(item.makeNSMenuItem(controller: self, isDynamic: false, dynamicTrampolines: &unused))
+                submenu.addItem(item.makeNSMenuItem(controller: self, isDynamic: isDynamic, dynamicTrampolines: &dynamicTrampolines))
             } else if let dynamic = child as? NativeMenuDynamic {
                 let anchor = NSMenuItem(title: "", action: nil, keyEquivalent: "")
                 anchor.isHidden = true
@@ -330,7 +351,7 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
                 submenu.addItem(anchor)
                 dynamicSections.append(DynamicSection(menu: submenu, anchor: anchor, builder: dynamic.builder))
             } else if let nested = child as? NativeMenu {
-                submenu.addItem(materializeMenu(nested))
+                submenu.addItem(materializeMenu(nested, isDynamic: isDynamic, dynamicTrampolines: &dynamicTrampolines))
             } else {
                 submenu.addItem(child.makeNSMenuItem())
             }
@@ -339,6 +360,11 @@ public final class NativeMenuController: NSObject, NSMenuDelegate {
         item.submenu = submenu
         item.title = menu.title
         return item
+    }
+
+    private func materializeMenu(_ menu: NativeMenu) -> NSMenuItem {
+        var unused: [MenuActionTarget] = []
+        return materializeMenu(menu, isDynamic: false, dynamicTrampolines: &unused)
     }
 }
 

@@ -24,6 +24,7 @@ enum AFPCommand: UInt8 {
     case getServerParams = 16
     case getServerInfo = 15
     case changePassword = 36
+    case loginExt = 63
 
     // Volume Commands
     case openVol = 24
@@ -179,6 +180,14 @@ public struct AFPCommandBuilder {
         }
     }
 
+    /// Write an AFP 3.0+ typed UTF-8 name (type=3 + 2-byte big-endian length + UTF-8 bytes)
+    mutating func writeUTF8TypedName(_ string: String) {
+        let utf8Bytes = Array(string.utf8.prefix(Int(UInt16.max)))
+        writeUInt8(PathnameType.utf8Name.rawValue)
+        writeUInt16(UInt16(utf8Bytes.count))
+        writeBytes(utf8Bytes)
+    }
+
     /// Write a fixed-length password (8 bytes MacRoman, null-padded)
     mutating func writePassword(_ password: String) {
         data.append(AFPBinaryEncoder.encodePassword(password))
@@ -282,6 +291,85 @@ extension AFPCommandBuilder {
         // Encrypted server challenge (8 bytes) + client challenge (8 bytes)
         cmd.writeData(encryptedServerChallenge)
         cmd.writeData(clientChallenge)
+        return cmd.build()
+    }
+
+    /// FPLogin / FPLoginExt - DHX2 login (Stage 1: send username)
+    static func loginDHX2Stage1(afpVersion: String = "AFP2.2",
+                                uamName: String = "DHX2",
+                                username: String,
+                                useExtended: Bool = false) -> Data {
+        if useExtended {
+            var cmd = AFPCommandBuilder(command: .loginExt)
+            cmd.writeUInt16(0) // Flags
+            cmd.writePascalString(afpVersion)
+            cmd.writePascalString(uamName)
+            cmd.writeUTF8TypedName(username)
+            cmd.writeUTF8TypedName("") // Empty directory service name
+            return cmd.build()
+        } else {
+            var cmd = AFPCommandBuilder(commandRaw: .login)
+            cmd.writePascalString(afpVersion)
+            cmd.writePascalString(uamName)
+            cmd.writePascalString(username)
+            cmd.padToEven()
+            return cmd.build()
+        }
+    }
+
+    /// FPLoginCont - DHX2 login (Stage 2: send ID, Ma, and encrypted clientNonce)
+    static func loginDHX2Stage2(contID: UInt16,
+                                ma: [UInt8],
+                                encryptedClientNonce: [UInt8]) -> Data {
+        var cmd = AFPCommandBuilder(command: .loginCont)
+        cmd.writeUInt16(contID)
+        cmd.writeBytes(ma)
+        cmd.writeBytes(encryptedClientNonce)
+        return cmd.build()
+    }
+
+    /// FPLoginCont - DHX2 login (Stage 3: send ID2 and encrypted serverNonce+1 || password[256])
+    static func loginDHX2Stage3(contID: UInt16,
+                                encryptedCredentials: [UInt8]) -> Data {
+        var cmd = AFPCommandBuilder(command: .loginCont)
+        cmd.writeUInt16(contID)
+        cmd.writeBytes(encryptedCredentials)
+        return cmd.build()
+    }
+
+    /// FPLogin / FPLoginExt - DHCAST128 login (Stage 1: send username + 16-byte Ma)
+    static func loginDHCAST128Stage1(afpVersion: String = "AFP2.2",
+                                     uamName: String = "DHCAST128",
+                                     username: String,
+                                     ma: [UInt8],
+                                     useExtended: Bool = false) -> Data {
+        if useExtended {
+            var cmd = AFPCommandBuilder(command: .loginExt)
+            cmd.writeUInt16(0) // Flags
+            cmd.writePascalString(afpVersion)
+            cmd.writePascalString(uamName)
+            cmd.writeUTF8TypedName(username)
+            cmd.writeUTF8TypedName("") // Empty directory service name
+            cmd.padToEven()
+            cmd.writeBytes(ma)
+            return cmd.build()
+        } else {
+            var cmd = AFPCommandBuilder(commandRaw: .login)
+            cmd.writePascalString(afpVersion)
+            cmd.writePascalString(uamName)
+            cmd.writePascalString(username)
+            cmd.padToEven()
+            cmd.writeBytes(ma)
+            return cmd.build()
+        }
+    }
+
+    /// FPLoginCont - DHCAST128 login (Stage 2: send ID and encrypted serverNonce+1 || password[64])
+    static func loginDHCAST128Stage2(contID: UInt16,
+                                     encryptedCredentials: [UInt8]) -> Data {
+        var cmd = AFPCommandBuilder(command: .loginCont)
+        cmd.writeUInt16(contID)
+        cmd.writeBytes(encryptedCredentials)
         return cmd.build()
     }
 

@@ -654,28 +654,26 @@ static void cdef23_inactive_default_ring(QDGrafPort* port,
     // Outset by 3 — same as active ring (0x20E6: InsetRect -3,-3)
     int L = left - 3, T = top - 3, R = right + 3, B = bottom + 3;
 
-    // Step 1: White 2px erase frame — InsetRect(1,1) then PenSize(2,2)
-    // Approximate with two 1px rings at inset and inset+1
-    qd_fore_color(port, C23_WHITE);
+    // Step 1: Soft background erase frame (blends with #DDDDDD Platinum window bg)
+    QDColor BG_DD = {0xDD, 0xDD, 0xDD};
+    qd_fore_color(port, BG_DD);
     qd_frame_round_rect(port, qd_set_rect(L + 1, T + 1, R - 1, B - 1), 11, 11);
     qd_frame_round_rect(port, qd_set_rect(L + 2, T + 2, R - 2, B - 2), 11, 11);
 
-    // Step 2: Gray stippled 1px frame on outset rect
-    // PenPat(gray) + ForeColor(black) ≈ #888888 on color display
+    // Step 2: Gray 1px frame on outset rect
     QDColor GRAY88 = {0x88, 0x88, 0x88};
     qd_fore_color(port, GRAY88);
     qd_frame_round_rect(port, qd_set_rect(L, T, R, B), 11, 11);
 
-    // Step 3: Corner dots (PenNormal = solid black)
-    // 4 pairs at the FrameRoundRect(11,11) corner transitions
-    qd_draw_point(port, L, T + 3, C23_BLACK);
-    qd_draw_point(port, L + 3, T, C23_BLACK);
-    qd_draw_point(port, R - 1, T + 3, C23_BLACK);
-    qd_draw_point(port, R - 4, T, C23_BLACK);
-    qd_draw_point(port, R - 1, B - 4, C23_BLACK);
-    qd_draw_point(port, R - 4, B - 1, C23_BLACK);
-    qd_draw_point(port, L, B - 4, C23_BLACK);
-    qd_draw_point(port, L + 3, B - 1, C23_BLACK);
+    // Step 3: Matching gray corner dots at the rounded transitions
+    qd_draw_point(port, L, T + 3, GRAY88);
+    qd_draw_point(port, L + 3, T, GRAY88);
+    qd_draw_point(port, R - 1, T + 3, GRAY88);
+    qd_draw_point(port, R - 4, T, GRAY88);
+    qd_draw_point(port, R - 1, B - 4, GRAY88);
+    qd_draw_point(port, R - 4, B - 1, GRAY88);
+    qd_draw_point(port, L, B - 4, GRAY88);
+    qd_draw_point(port, L + 3, B - 1, GRAY88);
 }
 
 
@@ -712,10 +710,11 @@ void platinum_draw_push_button(ImDrawList* dl, int left, int top, int right, int
     }
 
     // Step 2: FrameRoundRect(work_rect, 8, 8) — 0x0DBE
-    // Only for variant 0 (plain push button) — 0x0DB4 branch
-    // NOTE: This uses work_rect (outset for default buttons).
-    qd_fore_color(&port, C23_BLACK);
-    qd_frame_round_rect(&port, qd_set_rect(wl, wt, wr, wb), 8, 8);
+    // Only draw black outer work_rect frame when active (inactive default ring uses (11,11) gray).
+    if (active) {
+        qd_fore_color(&port, C23_BLACK);
+        qd_frame_round_rect(&port, qd_set_rect(wl, wt, wr, wb), 8, 8);
+    }
 
     // Steps 3-4 happen inside sub_1450 (push button fill)
     // IMPORTANT: sub_1450 receives the CONTROL rect (a3), not the work_rect.
@@ -967,17 +966,10 @@ extern "C" void platinum_draw_edit_text_frame(ImDrawList* dl, int left, int top,
         // draw.line([(left, bottom-1), (right-1, bottom-1)], fill=FRAME_HIGHLIGHT)
         draw_hline(dl, left, right - 1, bottom - 1, col_highlight);
 
-        // Inner bevel — CORRECTED from Python:
-        //   top+left inner = FRAME_INNER (#CCCCCC)
-        //   bottom+right inner = WHITE (#FFFFFF)
-        // draw.line([(left+1, top+1), (right-2, top+1)], fill=FRAME_INNER)
-        draw_hline(dl, left + 1, right - 2, top + 1, col_inner);
-        // draw.line([(left+1, top+1), (left+1, bottom-2)], fill=FRAME_INNER)
-        draw_vline(dl, left + 1, top + 1, bottom - 2, col_inner);
-        // draw.line([(right-2, top+1), (right-2, bottom-2)], fill=WHITE)
-        draw_vline(dl, right - 2, top + 1, bottom - 2, col_white);
-        // draw.line([(left+1, bottom-2), (right-2, bottom-2)], fill=WHITE)
-        draw_hline(dl, left + 1, right - 2, bottom - 2, col_white);
+        // Inner frame: complete 4-sided 1px black border (Mac OS 9 Appearance Manager CDEF 17)
+        // sits cleanly inside the outer bevel (top/left shadow #888888, bottom/right highlight #FFFFFF).
+        ImU32 col_black = qd_color_to_imu32(C17_BLACK);
+        draw_outline_rect(dl, left + 1, top + 1, right - 2, bottom - 2, col_black);
     } else {
         // draw.rectangle([left, top, right-1, bottom-1], outline=FRAME_INACTIVE)
         draw_outline_rect(dl, left, top, right - 1, bottom - 1, col_inactive);
@@ -1840,6 +1832,72 @@ extern "C" void platinum_draw_window_header(
             // draw.line([(right - 1, top), (right - 1, bottom - 1)], fill=frame)
             vline(dl, right - 1, top, bottom - 1, frame_col);
         }
+    }
+}
+
+// Appearance Manager — Platinum List View / Data Browser column header cell
+// Matches Mac OS 9 Finder & AppleShare IP 6 list headers:
+//   - Normal:  #DDDDDD face, #FFFFFF top/left highlight, #AAAAAA bottom/right shadow
+//   - Sorted:  #999999 sunken face, #777777 top/left shadow, #BBBBBB bottom/right highlight
+//   - Pressed: #666666 sunken face, #444444 top/left shadow, #888888 bottom/right highlight
+//   - Crisp 1px #000000 divider & outer frame lines (#555555 flat when inactive)
+extern "C" void platinum_draw_list_header_cell(
+    ImDrawList* dl,
+    int left, int top, int right, int bottom,
+    bool active, bool sorted, bool pressed,
+    bool draw_top_border, bool draw_left_border, bool draw_right_border)
+{
+    if (!dl || right <= left || bottom <= top)
+        return;
+
+    const int il = draw_left_border  ? (left + 1)  : left;
+    const int it = draw_top_border   ? (top + 1)   : top;
+    const int ir = draw_right_border ? (right - 2) : (right - 1);
+    const int ib = bottom - 2;
+
+    if (active) {
+        ImU32 fill_col, tl_col, br_col;
+        if (pressed) {
+            fill_col = IM_COL32(0x66, 0x66, 0x66, 0xFF);
+            tl_col   = IM_COL32(0x44, 0x44, 0x44, 0xFF);
+            br_col   = IM_COL32(0x88, 0x88, 0x88, 0xFF);
+        } else if (sorted) {
+            fill_col = IM_COL32(0x99, 0x99, 0x99, 0xFF);
+            tl_col   = IM_COL32(0x77, 0x77, 0x77, 0xFF);
+            br_col   = IM_COL32(0xBB, 0xBB, 0xBB, 0xFF);
+        } else {
+            fill_col = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
+            tl_col   = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+            br_col   = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);
+        }
+
+        // Face fill
+        draw_filled_rect(dl, left, top, right - 1, bottom - 1, fill_col);
+
+        // 3D inner Platinum bevel (exact CDEF 21 corner geometry)
+        if (ir > il && ib > it) {
+            draw_hline(dl, il, ir - 1, it, tl_col);
+            draw_vline(dl, il, it, ib - 1, tl_col);
+            draw_hline(dl, il + 1, ir, ib, br_col);
+            draw_vline(dl, ir, it + 1, ib, br_col);
+        }
+
+        // Crisp 1px black frame & column dividers
+        const ImU32 black = IM_COL32(0x00, 0x00, 0x00, 0xFF);
+        draw_hline(dl, left, right - 1, bottom - 1, black);
+        if (draw_top_border)   draw_hline(dl, left, right - 1, top, black);
+        if (draw_left_border)  draw_vline(dl, left, top, bottom - 1, black);
+        if (draw_right_border) draw_vline(dl, right - 1, top, bottom - 1, black);
+    } else {
+        // Inactive window: flat light gray fill, #555555 frame, no bevel
+        const ImU32 fill_col = sorted ? IM_COL32(0xCC, 0xCC, 0xCC, 0xFF)
+                                      : IM_COL32(0xEE, 0xEE, 0xEE, 0xFF);
+        const ImU32 frame_col = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+        draw_filled_rect(dl, left, top, right - 1, bottom - 1, fill_col);
+        draw_hline(dl, left, right - 1, bottom - 1, frame_col);
+        if (draw_top_border)   draw_hline(dl, left, right - 1, top, frame_col);
+        if (draw_left_border)  draw_vline(dl, left, top, bottom - 1, frame_col);
+        if (draw_right_border) draw_vline(dl, right - 1, top, bottom - 1, frame_col);
     }
 }
 
@@ -3539,19 +3597,28 @@ static const char* SMALL_BODY_3[] = {
 static const int SMALL_BODY_3_ROWS = 16;
 
 // ---------------------------------------------------------------------------
-// Interior fill masks (from fill glyphs at a4+0x1048/0xffc)
-// Minimum interior x per row for LEFT corners (fill glyph 0)
-// For rows >= mask length, all pixels (x >= 0) are interior
+// Interior fill masks (exact exterior/interior boundary per row above pane)
+// Rows 0..20 (large) or 0..15 (small) are above the pane; exterior '.' pixels
+// outside the slanted outline are transparent so the window background shows
+// cleanly. Rows >= mask_len (selected tab's 3px pane-join rows) are all interior.
 // ---------------------------------------------------------------------------
-static const int LARGE_LEFT_MIN_X[]  = {10, 7, 6, 5, 4, 4, 3, 2, 2, 1, 0, 0};
-static const int LARGE_LEFT_MASK_LEN = 12;
-static const int LARGE_RIGHT_MAX_X[] = {1, 4, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11};
-static const int LARGE_RIGHT_MASK_LEN = 12;
+static const int LARGE_LEFT_MIN_X[]  = {
+    10, 8, 7, 6, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 1, 1, 1, 0
+};
+static const int LARGE_LEFT_MASK_LEN = 21;
+static const int LARGE_RIGHT_MAX_X[] = {
+    1, 3, 4, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11
+};
+static const int LARGE_RIGHT_MASK_LEN = 21;
 
-static const int SMALL_LEFT_MIN_X[]  = {10, 8, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0, 0, 0, 0};
-static const int SMALL_LEFT_MASK_LEN = 19;
-static const int SMALL_RIGHT_MAX_X[] = {1, 3, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11, 11};
-static const int SMALL_RIGHT_MASK_LEN = 19;
+static const int SMALL_LEFT_MIN_X[]  = {
+    10, 8, 7, 6, 6, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0
+};
+static const int SMALL_LEFT_MASK_LEN = 16;
+static const int SMALL_RIGHT_MAX_X[] = {
+    1, 3, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11
+};
+static const int SMALL_RIGHT_MASK_LEN = 16;
 
 // ---------------------------------------------------------------------------
 // _render_corner_glyph — Render a 4bpp corner body glyph from string data.
@@ -3873,8 +3940,8 @@ extern "C" void platinum_draw_tabs_labeled(ImDrawList* dl,
     for (int i = 0; i < num_tabs; i++) {
         const char* label = labels[i] ? labels[i] : "";
         ImVec2 sz = ImGui::CalcTextSize(label);
-        float tx = (float)tab_x + ((float)widths[i] - sz.x) * 0.5f;
-        float ty = (float)top + ((float)pane_offset - sz.y) * 0.5f;
+        float tx = floorf((float)tab_x + ((float)widths[i] - sz.x) * 0.5f + 0.5f);
+        float ty = floorf((float)top + 3.0f + ((float)(pane_offset - 3) - sz.y) * 0.5f + 0.5f);
         dl->AddText(ImVec2(tx, ty), text_col, label);
         tab_x += widths[i];
     }
@@ -3983,40 +4050,41 @@ extern "C" void platinum_draw_popup_arrow(ImDrawList* dl,
                                            int left, int top, int right, int bottom,
                                            int direction, bool small, bool active, bool pressed) {
     ImU32 color;
-    if (active) color = IM_COL32(0x00, 0x00, 0x00, 255);
-    else if (pressed) color = IM_COL32(0x77, 0x77, 0x77, 255);
+    if (!active) color = IM_COL32(0x77, 0x77, 0x77, 255);
+    else if (pressed) color = IM_COL32(0xFF, 0xFF, 0xFF, 255);
     else color = IM_COL32(0x00, 0x00, 0x00, 255);
 
     int cx = (left + right) / 2;
     int cy = (top + bottom) / 2;
-    int hw, hh;
-    if (small) {
-        hw = (direction == 0 || direction == 1) ? 1 : 2;
-        hh = (direction == 0 || direction == 1) ? 2 : 1;
-    } else {
-        hw = (direction == 0 || direction == 1) ? 2 : 4;
-        hh = (direction == 0 || direction == 1) ? 4 : 2;
-    }
+    // Classic Mac OS 9 CDEF 12 45-degree pixel-art triangle:
+    //   small:    7x4 (rows: 7, 5, 3, 1 px) — matches AppleShare IP toolbar popup arrows
+    //   standard: 9x5 (rows: 9, 7, 5, 3, 1 px) — matches Finder sort / standard popup arrows
+    const int max_span = small ? 3 : 4;
+    const int thickness = max_span + 1;
 
-    if (direction == 3) { // SOUTH
-        for (int row = 0; row <= hh; row++) {
-            int span = hh ? hw - row * hw / hh : 0;
-            draw_hline(dl, cx - span, cx + span, cy - hh / 2 + row, color);
+    if (direction == 3) { // SOUTH (pointing down)
+        int top_y = cy - thickness / 2;
+        for (int row = 0; row <= max_span; row++) {
+            int span = max_span - row;
+            draw_hline(dl, cx - span, cx + span, top_y + row, color);
         }
-    } else if (direction == 2) { // NORTH
-        for (int row = 0; row <= hh; row++) {
-            int span = hh ? hw - row * hw / hh : 0;
-            draw_hline(dl, cx - span, cx + span, cy + hh / 2 - row, color);
+    } else if (direction == 2) { // NORTH (pointing up)
+        int bot_y = cy + thickness / 2;
+        for (int row = 0; row <= max_span; row++) {
+            int span = max_span - row;
+            draw_hline(dl, cx - span, cx + span, bot_y - row, color);
         }
-    } else if (direction == 0) { // EAST
-        for (int col = 0; col <= hw; col++) {
-            int span = hw ? hh - col * hh / hw : 0;
-            draw_vline(dl, cx - hw / 2 + col, cy - span, cy + span, color);
+    } else if (direction == 0) { // EAST (pointing right)
+        int left_x = cx - thickness / 2;
+        for (int col = 0; col <= max_span; col++) {
+            int span = max_span - col;
+            draw_vline(dl, left_x + col, cy - span, cy + span, color);
         }
-    } else { // WEST
-        for (int col = 0; col <= hw; col++) {
-            int span = hw ? hh - col * hh / hw : 0;
-            draw_vline(dl, cx + hw / 2 - col, cy - span, cy + span, color);
+    } else { // WEST (pointing left)
+        int right_x = cx + thickness / 2;
+        for (int col = 0; col <= max_span; col++) {
+            int span = max_span - col;
+            draw_vline(dl, right_x - col, cy - span, cy + span, color);
         }
     }
 }

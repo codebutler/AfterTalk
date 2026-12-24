@@ -12,11 +12,14 @@ struct ProgressDialog: Screen {
 
     @UIBuilder var body: Void {
         if session.isTransferring {
-            SetNextWindowSize(ImVec2(340, 0))
+            SetNextWindowSize(ImVec2(360, 0))
                 .condition(ImGuiCond(ImGuiCond_Always.rawValue))
             Window("\(session.transferStatusLabel)###progress_\(session.id)", flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoResize.rawValue |
                 ImGuiWindowFlags_NoCollapse.rawValue |
+                ImGuiWindowFlags_NoDocking.rawValue |
+                ImGuiWindowFlags_NoScrollbar.rawValue |
+                ImGuiWindowFlags_NoScrollWithMouse.rawValue |
                 ImGuiWindowFlags_AlwaysAutoResize.rawValue
             )) { [self] in
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
@@ -34,16 +37,17 @@ struct ProgressDialog: Screen {
                         ? " of \(Formatters.formatSize(session.transferBytesTotal))"
                         : ""
                     let rateStr: String = if session.transferRateBytesPerSec >= 1024 {
-                        "  (\(Formatters.formatSize(Int64(session.transferRateBytesPerSec)))/s)"
+                        " (\(Formatters.formatSize(Int64(session.transferRateBytesPerSec)))/s)"
                     } else {
                         ""
                     }
                     return "\(doneStr)\(totalStr)\(rateStr)"
                 }()
 
-                TextDisabled(statsText)
-                SameLine(offsetFromStartX: max(180, UI.windowSize.x - 94))
-                Button("Stop", size: ImVec2(78, 0)) { [self] in
+                Caption(statsText).alignTextToFramePadding()
+                let stopW: Float = 78
+                SameLine(offsetFromStartX: max(UI.cursorPos.x + 12, UI.windowSize.x - stopW - 18))
+                Button("Stop", size: ImVec2(stopW, 0)) { [self] in
                     session.cancelTransfer()
                 }
                 Spacing()

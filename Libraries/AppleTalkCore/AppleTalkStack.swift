@@ -213,12 +213,23 @@ public enum DDPConstants {
     public static let shortHeaderSize = 5
     public static let longHeaderSize = 13
     public static let lengthMask: UInt16 = 0x03FF
+    public static let protocolRTMPData: UInt8 = 0x01
     public static let protocolNBP: UInt8 = 0x02
+    public static let protocolATP: UInt8 = 0x03
+    public static let protocolAEP: UInt8 = 0x04
+    public static let protocolRTMPRequest: UInt8 = 0x05
+    public static let protocolZIP: UInt8 = 0x06
+    public static let rtmpSocket: UInt8 = 1
+    public static let nisSocket: UInt8 = 2
+    public static let aepSocket: UInt8 = 4
+    public static let zisSocket: UInt8 = 6
 }
 
 public enum NBPConstants {
+    public static let brRq: UInt8 = 0x01
     public static let lookup: UInt8 = 0x02
     public static let lookupReply: UInt8 = 0x03
+    public static let fwdReq: UInt8 = 0x04
     public static let nisSocket: UInt8 = 2
     /// NBP object, type and zone fields are at most 32 bytes; longer ones
     /// are truncated when built (a length byte cannot exceed 255 anyway).
@@ -244,6 +255,25 @@ public struct NBPTuple: Sendable {
 }
 
 public enum NBPBuilder {
+    /// Build an NBP `BrRq` (Broadcast Request, function 1) packet addressed to `A-ROUTER`'s NIS
+    /// (Inside AppleTalk Ch. 7, p. 7-11). Used whenever a router is known, for both local and remote zones.
+    public static func broadcastRequestPacket(
+        object: String,
+        type: String,
+        zone: String,
+        id: UInt8,
+        address: AppleTalkAddress
+    ) -> Data {
+        singleTuplePacket(
+            function: NBPConstants.brRq,
+            object: object,
+            type: type,
+            zone: zone,
+            id: id,
+            address: address
+        )
+    }
+
     public static func lookupPacket(
         object: String,
         type: String,
@@ -251,9 +281,27 @@ public enum NBPBuilder {
         id: UInt8,
         address: AppleTalkAddress
     ) -> Data {
+        singleTuplePacket(
+            function: NBPConstants.lookup,
+            object: object,
+            type: type,
+            zone: zone,
+            id: id,
+            address: address
+        )
+    }
+
+    private static func singleTuplePacket(
+        function: UInt8,
+        object: String,
+        type: String,
+        zone: String,
+        id: UInt8,
+        address: AppleTalkAddress
+    ) -> Data {
         var data = Data()
-        // Function (high nibble) = 2 (LkUp), count (low nibble) = 1
-        data.append((NBPConstants.lookup << 4) | 1)
+        // Function (high nibble) + tuple count 1 (low nibble)
+        data.append((function << 4) | 1)
         data.append(id)
 
         // Tuple

@@ -23,14 +23,18 @@ public enum AFPLoginMethod: UInt8, Sendable, CaseIterable {
     case cleartext = 1
     case randnum = 2
     case twoWayRandnum = 3
+    case dhcast128 = 4
+    case dhx2 = 5
 
-    /// The UAM string AFP 2.1 defines for it.
+    /// The UAM string AFP defines for it.
     public var uamName: String {
         switch self {
         case .guest: "No User Authent"
         case .cleartext: "Cleartxt Passwrd"
         case .randnum: "Randnum Exchange"
         case .twoWayRandnum: "2-Way Randnum exchange"
+        case .dhcast128: "DHCAST128"
+        case .dhx2: "DHX2"
         }
     }
 }
@@ -169,6 +173,49 @@ public enum AFPWire {
         block.u16(id)
         block.raw(answer)
         if let clientRandom { block.raw(clientRandom) }
+        return block.bytes
+    }
+
+    /// FPLoginCont with an arbitrary UAM payload (used by DHX2 and DHCAST128).
+    public static func loginCont(id: UInt16, payload: [UInt8]) -> [UInt8] {
+        var block = Block(0x13)
+        block.u16(id)
+        block.raw(payload)
+        return block.bytes
+    }
+
+    /// FPLogin with username padded to even boundary and optional trailing UAM payload
+    /// (empty for DHX2, 16-byte Ma for DHCAST128).
+    public static func loginDHX(version: String, uam: String, user: [UInt8], trailingAuthInfo: [UInt8] = []) -> [UInt8] {
+        var block = Block(command: 0x12)
+        block.pstr(ascii(version))
+        block.pstr(ascii(uam))
+        block.pstr(user)
+        block.alignEven()
+        if !trailingAuthInfo.isEmpty {
+            block.raw(trailingAuthInfo)
+        }
+        return block.bytes
+    }
+
+    /// FPLoginExt (0x3F) for AFP 3.0+ logins with UTF-8 username and optional UAM payload.
+    public static func loginExt(version: String, uam: String, userUTF8: [UInt8], userAuthInfo: [UInt8] = []) -> [UInt8] {
+        var block = Block(0x3F)
+        block.u16(0) // Flags
+        block.pstr(ascii(version))
+        block.pstr(ascii(uam))
+        // UserName: typed UTF-8 name (type 3 + 2-byte big-endian length + bytes)
+        let kept = Array(userUTF8.prefix(Int(UInt16.max)))
+        block.u8(3)
+        block.u16(UInt16(kept.count))
+        block.raw(kept)
+        // PathName (directory service name): empty UTF-8 name (type 3 + length 0)
+        block.u8(3)
+        block.u16(0)
+        if !userAuthInfo.isEmpty {
+            block.alignEven()
+            block.raw(userAuthInfo)
+        }
         return block.bytes
     }
 

@@ -23,6 +23,13 @@ public protocol AppleTalkDatagramIO: Sendable {
     func readDDP() async throws -> AppleTalkDatagram?
 }
 
+/// Datagram I/O that acquires its own AppleTalk local address during
+/// `open(interface:promiscuous:)` (for example, an XPC proxy whose helper
+/// daemon performs AARP or UDP node binding on the host side).
+public protocol AppleTalkSelfAddressingIO: AppleTalkDatagramIO {
+    func acquiredLocalAddress() async -> AppleTalkAddress?
+}
+
 public protocol AppleTalkFrameIO: Sendable {
     func sendFrame(_ frame: Data) async throws
     func readFrame() async throws -> Data?

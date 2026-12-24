@@ -143,10 +143,17 @@ public actor AppleTalkTransport: AFPTransport {
             // this node), so the dispatcher's self-echo filter stays off.
         } else {
             try await io.open(interface: interface, promiscuous: true)
-            let localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
-                ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
-            // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
-            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+            let localAddress: AppleTalkAddress
+            if let selfAddressing = io as? any AppleTalkSelfAddressingIO,
+               let acquired = await selfAddressing.acquiredLocalAddress() {
+                // XPC/self-addressing IO already acquired and set its local address during open().
+                localAddress = acquired
+            } else {
+                localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
+                    ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
+                // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
+                try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+            }
             await dispatcher.setLocalNode(localAddress.node)
         }
         self.io = io

@@ -15,23 +15,46 @@ import Logging
 private let logger = Logger(label: "com.codebutler.aftertalk.xpcddp")
 
 /// AppleTalkDatagramIO that proxies all DDP I/O through XPC
-public actor XPCDDPDatagramIO: AppleTalkDatagramIO {
-    private let xpcConnection: XPCConnection<AfterTalkDDPProtocol>
+public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
+    private let socket: UInt8
+    private var xpcConnection: XPCConnection<AfterTalkDDPProtocol>?
     private var localAddress: AppleTalkAddress?
     private var isBound = false
 
-    public init() {
-        self.xpcConnection = XPCConnection<AfterTalkDDPProtocol>(
-            serviceName: AfterTalkHelperServiceName,
-            interface: AfterTalkDDPXPC.interface()
-        )
+    public init(socket: UInt8 = 244) {
+        self.socket = socket
+    }
+
+    public func acquiredLocalAddress() async -> AppleTalkAddress? {
+        localAddress
     }
 
     public func open(interface: String, promiscuous: Bool) async throws {
+        if let existing = xpcConnection {
+            xpcConnection = nil
+            existing.invalidate()
+        }
+
+        let conn = XPCConnection<AfterTalkDDPProtocol>(
+            serviceName: AfterTalkHelperServiceName,
+            interface: AfterTalkDDPXPC.interface()
+        )
+        xpcConnection = conn
+
         // Bind to the interface via XPC
-        // The helper handles BPF/raw socket access and AARP
-        let result: XPCDDPBindResult = try await xpcConnection.call { proxy, reply in
-            proxy.bind(interface: interface, socket: 244, reply: reply)
+        // The helper handles BPF/raw socket access, UDP tunnel binding, and AARP
+        let bindSocket = self.socket
+        let result: XPCDDPBindResult
+        do {
+            result = try await conn.call { proxy, reply in
+                proxy.bind(interface: interface, socket: bindSocket, reply: reply)
+            }
+        } catch {
+            if xpcConnection === conn {
+                xpcConnection = nil
+            }
+            conn.invalidate()
+            throw error
         }
 
         localAddress = AppleTalkAddress(
@@ -45,17 +68,21 @@ public actor XPCDDPDatagramIO: AppleTalkDatagramIO {
     }
 
     public func close() async {
-        guard isBound else { return }
-        try? await xpcConnection.callVoid { proxy, reply in
-            proxy.unbind(reply: reply)
-        }
+        let wasBound = isBound
         isBound = false
-        xpcConnection.invalidate()
+        localAddress = nil
+        guard let conn = xpcConnection else { return }
+        xpcConnection = nil
+        if wasBound {
+            try? await conn.callVoid { proxy, reply in
+                proxy.unbind(reply: reply)
+            }
+        }
+        conn.invalidate()
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
-        // Already set during bind - the helper handles AARP
-        // Just update our local copy
+        // Already set during bind - the helper handles AARP / UDP binding
         if let existing = localAddress {
             localAddress = AppleTalkAddress(network: network, node: node, socket: existing.socket)
         }
@@ -67,6 +94,9 @@ public actor XPCDDPDatagramIO: AppleTalkDatagramIO {
         protocolType: UInt8,
         payload: Data
     ) async throws {
+        guard let xpcConnection else {
+            throw XPCError.connectionInvalidated
+        }
         let dest = XPCDDPAddress(
             network: destination.network,
             node: destination.node,
@@ -83,18 +113,24 @@ public actor XPCDDPDatagramIO: AppleTalkDatagramIO {
         protocolType: UInt8,
         payloads: [Data]
     ) async throws {
-        // Send each payload individually via XPC
-        for payload in payloads {
-            try await sendDDP(
-                destination: destination,
-                sourceSocket: sourceSocket,
-                protocolType: protocolType,
-                payload: payload
-            )
+        guard !payloads.isEmpty else { return }
+        guard let xpcConnection else {
+            throw XPCError.connectionInvalidated
+        }
+        let dest = XPCDDPAddress(
+            network: destination.network,
+            node: destination.node,
+            socket: destination.socket
+        )
+        try await xpcConnection.callVoid { proxy, reply in
+            proxy.sendPackets(dest: dest, ddpType: protocolType, payloads: payloads, reply: reply)
         }
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
+        guard let xpcConnection else {
+            throw XPCError.connectionInvalidated
+        }
         let packet: XPCDDPPacket = try await xpcConnection.call { proxy, reply in
             proxy.recvPacket(reply: reply)
         }

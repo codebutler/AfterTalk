@@ -19,22 +19,22 @@ import Foundation
     ///   - host: Server hostname or IP address
     ///   - port: TCP port (typically 548)
     ///   - reply: Callback with optional error
-    func connect(host: String, port: UInt16, reply: @escaping (Error?) -> Void)
+    func connect(host: String, port: UInt16, reply: @escaping @Sendable (Error?) -> Void)
 
     /// Send a complete DSI frame (header + payload) to the server
     /// - Parameters:
     ///   - frame: Complete DSI frame data (16-byte header + payload)
     ///   - reply: Callback with optional error
-    func sendFrame(_ frame: Data, reply: @escaping (Error?) -> Void)
+    func sendFrame(_ frame: Data, reply: @escaping @Sendable (Error?) -> Void)
 
     /// Receive the next complete DSI frame from the server
     /// Blocks until a complete frame is available or an error occurs.
     /// - Parameter reply: Callback with frame data (header + payload) or error
-    func recvFrame(reply: @escaping (Data?, Error?) -> Void)
+    func recvFrame(reply: @escaping @Sendable (Data?, Error?) -> Void)
 
     /// Disconnect from the server and close the TCP connection
     /// - Parameter reply: Callback with optional error
-    func disconnect(reply: @escaping (Error?) -> Void)
+    func disconnect(reply: @escaping @Sendable (Error?) -> Void)
 }
 
 /// Helper for creating NSXPCInterface for the DSI protocol

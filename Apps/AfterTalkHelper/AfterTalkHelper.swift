@@ -5,6 +5,7 @@
 // Per-connection handlers are in CombinedHandler.swift.
 
 import Foundation
+import Security
 import Shared
 import os.log
 import Logging
@@ -89,6 +90,7 @@ final class LogStore: @unchecked Sendable {
     private let lock = NSLock()
     private var logs: [XPCLogMessage] = []
     private var subscribers: [ObjectIdentifier: NSXPCConnection] = [:]
+    private var activeConnections: [String: XPCConnectionInfo] = [:]
     private(set) var connectionCount: Int = 0
 
     private init() {}
@@ -140,9 +142,68 @@ final class LogStore: @unchecked Sendable {
         withLock { logs.removeAll() }
     }
 
-    /// Get info for all active connections (placeholder - connection tracking not yet implemented for new XPC protocol)
+    /// Register or update an active DSI/DDP connection
+    func registerConnection(_ info: XPCConnectionInfo) {
+        withLock {
+            activeConnections[info.connectionID] = info
+        }
+    }
+
+    /// Unregister an active connection when it disconnects or invalidates
+    func unregisterConnection(id: String) {
+        withLock {
+            activeConnections.removeValue(forKey: id)
+        }
+    }
+
+    /// Get info for all active connections, newest first
     func getActiveConnectionInfos() -> [XPCConnectionInfo] {
-        []
+        withLock {
+            activeConnections.values.sorted { $0.connectedAt > $1.connectedAt }
+        }
+    }
+}
+
+// MARK: - XPC Peer Code-Signing Policy
+
+enum XPCPeerPolicy {
+    /// Signing identifiers permitted to connect to AfterTalkHelper
+    static let allowedClientIdentifiers: [String] = [
+        "com.codebutler.aftertalk",
+        "com.codebutler.aftertalk.fs",
+        "com.codebutler.aftertalk.gui",
+        "aft"
+    ]
+
+    /// Resolve this helper binary's own Apple Developer Team Identifier from its code signature.
+    static func resolveOwnTeamIdentifier() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let selfCode = code else {
+            return nil
+        }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess,
+              let selfStaticCode = staticCode else {
+            return nil
+        }
+        var infoCF: CFDictionary?
+        let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+        guard SecCodeCopySigningInformation(selfStaticCode, flags, &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let teamID = info[kSecCodeInfoTeamIdentifier as String] as? String,
+              !teamID.isEmpty else {
+            return nil
+        }
+        return teamID
+    }
+
+    /// Build a macOS code-signing requirement string restricting XPC callers to
+    /// Apple-signed binaries belonging to the same Team ID and allowed identifiers.
+    static func codeSigningRequirement(teamID: String) -> String {
+        let idClause = allowedClientIdentifiers
+            .map { "identifier \"\($0)\"" }
+            .joined(separator: " or ")
+        return "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\" and (\(idClause))"
     }
 }
 
@@ -151,12 +212,32 @@ final class LogStore: @unchecked Sendable {
 /// Main XPC service class that creates per-connection handlers
 final class AfterTalkHelper: NSObject, NSXPCListenerDelegate {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.service")
+    private let peerRequirement: String?
+
+    override init() {
+        if let teamID = XPCPeerPolicy.resolveOwnTeamIdentifier() {
+            self.peerRequirement = XPCPeerPolicy.codeSigningRequirement(teamID: teamID)
+            super.init()
+            logger.info("XPC peer code-signing requirement enabled for team \(teamID)")
+        } else {
+            self.peerRequirement = nil
+            super.init()
+            logger.error("AfterTalkHelper has no Team Identifier — rejecting all XPC connections (fail closed)")
+        }
+    }
 
     nonisolated func listener(
         _ listener: NSXPCListener,
         shouldAcceptNewConnection newConnection: NSXPCConnection
     ) -> Bool {
-        logger.info("Helper v\(helperVersion) accepting new XPC connection")
+        guard let requirement = peerRequirement else {
+            logger.error("Rejecting XPC connection from pid \(newConnection.processIdentifier): helper has no Team ID")
+            return false
+        }
+
+        // Enforce macOS peer code-signing verification on every incoming XPC message
+        newConnection.setCodeSigningRequirement(requirement)
+        logger.info("Helper v\(helperVersion) accepting XPC connection from pid \(newConnection.processIdentifier)")
 
         // Create a per-connection handler (handles DSI, DDP, and Monitor)
         let handler = CombinedHandler()
@@ -169,14 +250,15 @@ final class AfterTalkHelper: NSObject, NSXPCListenerDelegate {
 
         newConnection.invalidationHandler = { [weak handler, weak self] in
             handler?.handleConnectionInvalidated()
+            LogStore.shared.unregisterConnection(id: connectionID)
             LogStore.shared.unsubscribe(newConnection)
             LogStore.shared.decrementConnectionCount()
             self?.logger.info("XPC disconnected: \(connectionID)")
         }
 
-        newConnection.resume()
         handler.xpcConnection = newConnection
         handler.connectionID = connectionID
+        newConnection.resume()
 
         LogStore.shared.incrementConnectionCount()
         logger.info("XPC connected: \(connectionID)")

@@ -13,6 +13,8 @@ import Logging
 final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.helper.combined")
 
+    private let lock = NSLock()
+
     /// Lazily created DSI handler
     private var dsiHandler: DSIHandler?
 
@@ -28,60 +30,102 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
     // MARK: - DSI Protocol
 
     private func getDSIHandler() -> DSIHandler {
-        if let handler = dsiHandler {
+        lock.withLock {
+            if let handler = dsiHandler {
+                return handler
+            }
+            let connID = connectionID
+            let handler = DSIHandler(
+                onConnected: { endpoint in
+                    LogStore.shared.registerConnection(
+                        XPCConnectionInfo(
+                            connectionID: connID,
+                            transportType: "tcp",
+                            serverAddress: endpoint,
+                            username: "",
+                            connectedAt: Date(),
+                            isSessionOpen: true
+                        )
+                    )
+                },
+                onDisconnected: {
+                    LogStore.shared.unregisterConnection(id: connID)
+                }
+            )
+            dsiHandler = handler
             return handler
         }
-        let handler = DSIHandler()
-        dsiHandler = handler
-        return handler
     }
 
-    func connect(host: String, port: UInt16, reply: @escaping (Error?) -> Void) {
+    func connect(host: String, port: UInt16, reply: @escaping @Sendable (Error?) -> Void) {
         getDSIHandler().connect(host: host, port: port, reply: reply)
     }
 
-    func sendFrame(_ frame: Data, reply: @escaping (Error?) -> Void) {
+    func sendFrame(_ frame: Data, reply: @escaping @Sendable (Error?) -> Void) {
         getDSIHandler().sendFrame(frame, reply: reply)
     }
 
-    func recvFrame(reply: @escaping (Data?, Error?) -> Void) {
+    func recvFrame(reply: @escaping @Sendable (Data?, Error?) -> Void) {
         getDSIHandler().recvFrame(reply: reply)
     }
 
-    func disconnect(reply: @escaping (Error?) -> Void) {
+    func disconnect(reply: @escaping @Sendable (Error?) -> Void) {
         getDSIHandler().disconnect(reply: reply)
     }
 
     // MARK: - DDP Protocol
 
     private func getDDPHandler() -> DDPHandler {
-        if let handler = ddpHandler {
+        lock.withLock {
+            if let handler = ddpHandler {
+                return handler
+            }
+            let connID = connectionID
+            let handler = DDPHandler(
+                onBound: { transportType, endpoint in
+                    LogStore.shared.registerConnection(
+                        XPCConnectionInfo(
+                            connectionID: connID,
+                            transportType: transportType,
+                            serverAddress: endpoint,
+                            username: "",
+                            connectedAt: Date(),
+                            isSessionOpen: true
+                        )
+                    )
+                },
+                onUnbound: {
+                    LogStore.shared.unregisterConnection(id: connID)
+                }
+            )
+            ddpHandler = handler
             return handler
         }
-        let handler = DDPHandler()
-        ddpHandler = handler
-        return handler
     }
 
-    func bind(interface: String, socket: UInt8, reply: @escaping (XPCDDPBindResult?, Error?) -> Void) {
+    func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, Error?) -> Void) {
         getDDPHandler().bind(interface: interface, socket: socket, reply: reply)
     }
 
-    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping (Error?) -> Void) {
+    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable (Error?) -> Void) {
         getDDPHandler().sendPacket(dest: dest, ddpType: ddpType, data: data, reply: reply)
     }
 
-    func recvPacket(reply: @escaping (XPCDDPPacket?, Error?) -> Void) {
+    func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable (Error?) -> Void) {
+        getDDPHandler().sendPackets(dest: dest, ddpType: ddpType, payloads: payloads, reply: reply)
+    }
+
+    func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, Error?) -> Void) {
         getDDPHandler().recvPacket(reply: reply)
     }
 
-    func unbind(reply: @escaping (Error?) -> Void) {
+    func unbind(reply: @escaping @Sendable (Error?) -> Void) {
         getDDPHandler().unbind(reply: reply)
     }
 
     // MARK: - Monitor Protocol
 
-    func subscribeToLogs(reply: @escaping ([XPCLogMessage]) -> Void) {
+    func subscribeToLogs(reply: @escaping @Sendable ([XPCLogMessage]) -> Void) {
         guard let connection = xpcConnection else {
             reply([])
             return
@@ -90,18 +134,18 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
         reply(LogStore.shared.getAllLogs())
     }
 
-    func unsubscribeFromLogs(reply: @escaping () -> Void) {
+    func unsubscribeFromLogs(reply: @escaping @Sendable () -> Void) {
         if let connection = xpcConnection {
             LogStore.shared.unsubscribe(connection)
         }
         reply()
     }
 
-    func getConnectionCount(reply: @escaping (Int) -> Void) {
+    func getConnectionCount(reply: @escaping @Sendable (Int) -> Void) {
         reply(LogStore.shared.connectionCount)
     }
 
-    func getActiveConnections(reply: @escaping ([XPCConnectionInfo]) -> Void) {
+    func getActiveConnections(reply: @escaping @Sendable ([XPCConnectionInfo]) -> Void) {
         reply(LogStore.shared.getActiveConnectionInfos())
     }
 
@@ -111,10 +155,11 @@ final class CombinedHandler: NSObject, AfterTalkCombinedProtocol, @unchecked Sen
         logger.info("XPC connection invalidated: \(connectionID)")
 
         // Clean up any active handlers
-        if let dsi = dsiHandler {
+        let (dsi, ddp) = lock.withLock { (dsiHandler, ddpHandler) }
+        if let dsi {
             dsi.disconnect { _ in }
         }
-        if let ddp = ddpHandler {
+        if let ddp {
             ddp.unbind { _ in }
         }
     }

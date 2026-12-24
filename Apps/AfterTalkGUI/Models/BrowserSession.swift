@@ -62,6 +62,8 @@ final class BrowserSession: Identifiable {
     let volumeName: String
     let serverName: String
     let ownsVolume: Bool
+    let volumePassword: String?
+    let isReadOnly: Bool
 
     /// Callback invoked when a background operation/transfer fails so AppState can present an ErrorAlertDialog
     var onError: ((String) -> Void)?
@@ -75,6 +77,8 @@ final class BrowserSession: Identifiable {
     @State var isLoading: Bool = false
     @State var error: String = ""
     @State var selectedNodeIDs: Set<UInt32> = []
+    /// Anchor node ID for Shift-click contiguous range selection
+    var selectionAnchorNodeID: UInt32? = nil
     @State var sortColumn: SortColumn = .name
     @State var sortAscending: Bool = true
     @State var volumeInfo: AFPVolumeInfo?
@@ -169,12 +173,22 @@ final class BrowserSession: Identifiable {
     /// Icon texture cache for this volume
     lazy var iconCache = IconTextureCache(client: client, volumeID: volumeID)
 
-    init(client: AFPClient, volumeID: UInt16, volumeName: String, serverName: String, ownsVolume: Bool = false) {
+    init(
+        client: AFPClient,
+        volumeID: UInt16,
+        volumeName: String,
+        serverName: String,
+        ownsVolume: Bool = false,
+        volumePassword: String? = nil,
+        isReadOnly: Bool = false
+    ) {
         self.client = client
         self.volumeID = volumeID
         self.volumeName = volumeName
         self.serverName = serverName
         self.ownsVolume = ownsVolume
+        self.volumePassword = volumePassword
+        self.isReadOnly = isReadOnly
     }
 
     /// Cleanly cancel background tasks, destroy viewer textures, close Desktop Database, and optionally close the AFP volume.
@@ -416,7 +430,9 @@ final class BrowserSession: Identifiable {
             client: client,
             volumeID: volumeID,
             volumeName: volumeName,
-            serverName: serverName
+            serverName: serverName,
+            volumePassword: volumePassword,
+            isReadOnly: isReadOnly
         )
         newSession.currentDirectoryID = item.nodeID
         newSession.parentDirectoryID = directoryID(for: item)
@@ -444,7 +460,9 @@ final class BrowserSession: Identifiable {
             client: client,
             volumeID: volumeID,
             volumeName: volumeName,
-            serverName: serverName
+            serverName: serverName,
+            volumePassword: volumePassword,
+            isReadOnly: isReadOnly
         )
         parentSession.currentDirectoryID = targetParentID
         parentSession.pathComponents = Array(pathComponents.dropLast())
@@ -528,7 +546,7 @@ final class BrowserSession: Identifiable {
             case .name:
                 result = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             case .size:
-                result = a.dataForkLength < b.dataForkLength
+                result = (a.dataForkLength + a.resourceForkLength) < (b.dataForkLength + b.resourceForkLength)
             case .kind:
                 let aKind = Formatters.kindString(for: a)
                 let bKind = Formatters.kindString(for: b)

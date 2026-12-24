@@ -31,6 +31,23 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private let injected: Bool
     private var sourceMac: MacAddress?
     private var localAddress: AppleTalkAddress?
+    private var routerInfo: AppleTalkRouterInfo?
+
+    /// Configure the local AppleTalk router (`A-ROUTER`) for off-network DDP forwarding
+    /// (Inside AppleTalk Ch. 4, p. 4-19).
+    public func setRouter(_ router: AppleTalkRouterInfo?) {
+        self.routerInfo = router
+    }
+
+    private func nextHopAddress(for destination: AppleTalkAddress) -> AppleTalkAddress {
+        guard let router = routerInfo else { return destination }
+        if destination.network == 0
+            || router.networkRange.contains(destination.network)
+            || (0xFF00...0xFFFE).contains(destination.network) {
+            return destination
+        }
+        return router.address
+    }
     private let aarpCache = AARPCache()
 
     /// Datagrams read but not yet returned by `readDDP()`.
@@ -530,11 +547,12 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     }
 
     private func resolveMac(for address: AppleTalkAddress, sourceMac: MacAddress, device: any RawFrameDevice) async throws -> MacAddress {
-        if address.node == 0xFF {
+        let target = nextHopAddress(for: address)
+        if target.node == 0xFF {
             return EtherTalkConstants.broadcastMac
         }
         // AARP cache is keyed by (network, node) only - socket is not part of MAC resolution
-        let cacheKey = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        let cacheKey = AppleTalkAddress(network: target.network, node: target.node, socket: 0)
         let now = ContinuousClock.now
         if aarpCache.isTrusted(cacheKey, now: now) {
             return aarpCache.mac(for: cacheKey)!
@@ -549,7 +567,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         defer { endResolution(cacheKey) }
         // The request's collection window stays open after we return the
         // first answer for sending; it decides trust when it closes.
-        try beginCollecting(address, key: cacheKey, sourceMac: sourceMac, device: device)
+        try beginCollecting(target, key: cacheKey, sourceMac: sourceMac, device: device)
         Task {
             try? await Task.sleep(for: Self.verificationWindow)
             self.closeWindow(cacheKey)

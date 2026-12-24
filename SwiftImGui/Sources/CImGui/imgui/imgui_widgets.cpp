@@ -191,7 +191,7 @@ static const ImU32 PLT_FOCUS_RING           = IM_COL32(0x33, 0x66, 0xCC, 0xFF);
 
 // Shared glyph renderer for 4bpp nibble-indexed bitmaps
 static void PlatinumRenderGlyph(ImDrawList* dl, ImVec2 pos, float scale,
-                                 const uint8_t* data, int w, int h, bool is4bppLinear = true)
+                                 const uint8_t* data, int w, int h, bool is4bppLinear = true, bool dimmed = false)
 {
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
@@ -199,6 +199,8 @@ static void PlatinumRenderGlyph(ImDrawList* dl, ImVec2 pos, float scale,
             uint8_t val = data[y * w + x];
             if (val == 15 && is4bppLinear) continue; // 0xF = transparent
             uint8_t gray = is4bppLinear ? (val * 0x11) : val;
+            if (dimmed)
+                gray = (uint8_t)(0x77 + ((int)gray * (0xDD - 0x77)) / 255);
             ImU32 col = IM_COL32(gray, gray, gray, 0xFF);
             float px = pos.x + x * scale;
             float py = pos.y + y * scale;
@@ -1729,16 +1731,21 @@ bool ImGui::Checkbox(const char* label, bool* v)
         if (*v) glyph = &cb_checked[0][0];
         if (mixed_value) glyph = &cb_mixed[0][0];
 
+        const bool cb_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
         // Render at 12px native size, centered in check_bb
         float native_sz = 12.0f;
         float scale = 1.0f;
         float offset_x = (square_sz - native_sz) * 0.5f;
         float offset_y = (square_sz - native_sz) * 0.5f;
-        PlatinumRenderGlyph(window->DrawList, ImVec2(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y), scale, (const uint8_t*)glyph, 12, 12);
+        PlatinumRenderGlyph(window->DrawList, ImVec2(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y), scale, (const uint8_t*)glyph, 12, 12, true, !cb_active);
 
         // Label
         if (label_size.x > 0.0f)
+        {
+            if (!cb_active) PushStyleColor(ImGuiCol_Text, IM_COL32(0x77, 0x77, 0x77, 255));
             RenderText(ImVec2(check_bb.Min.x + native_sz + style.ItemInnerSpacing.x + offset_x, check_bb.Min.y + style.FramePadding.y), label);
+            if (!cb_active) PopStyleColor();
+        }
 
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Checkable | (*v ? ImGuiItemStatusFlags_Checked : 0));
         return pressed;
@@ -1880,6 +1887,7 @@ bool ImGui::RadioButton(const char* label, bool active)
             {15,15,15,15, 4, 0, 0, 4,15,15,15,15},
         };
 
+        const bool rb_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
         const uint8_t* glyph = active ? &rb_sel[0][0] : &rb_unsel[0][0];
         // Render at 12px native size, centered in the check_bb
         float native_sz = 12.0f;
@@ -1887,11 +1895,15 @@ bool ImGui::RadioButton(const char* label, bool active)
         float offset_x = (square_sz - native_sz) * 0.5f;
         float offset_y = (square_sz - native_sz) * 0.5f;
         ImVec2 glyph_pos(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y);
-        PlatinumRenderGlyph(window->DrawList, glyph_pos, scale, glyph, 12, 12);
+        PlatinumRenderGlyph(window->DrawList, glyph_pos, scale, glyph, 12, 12, true, !rb_active);
 
         // Label (aligned cleanly past the centered 12px radio glyph)
         if (label_size.x > 0.0f)
+        {
+            if (!rb_active) PushStyleColor(ImGuiCol_Text, IM_COL32(0x77, 0x77, 0x77, 255));
             RenderText(ImVec2(glyph_pos.x + native_sz + style.ItemInnerSpacing.x + 2.0f, check_bb.Min.y + style.FramePadding.y), label);
+            if (!rb_active) PopStyleColor();
+        }
 
         IMGUI_TEST_ENGINE_ITEM_INFO(id, label, g.LastItemData.StatusFlags);
         return pressed;
@@ -2218,6 +2230,23 @@ void ImGui::SeparatorEx(ImGuiSeparatorFlags flags, float thickness)
     else if (flags & ImGuiSeparatorFlags_Horizontal)
     {
         // Horizontal Separator
+        const bool is_platinum_menu_sep = PLATINUM_STYLE && ((window->Flags & ImGuiWindowFlags_Popup) != 0) && ((window->Flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)) == 0);
+        if (is_platinum_menu_sep)
+        {
+            const float x1 = window->Pos.x + 2.0f;
+            const float x2 = window->Pos.x + window->Size.x - 2.0f;
+            const float sep_h = 6.0f;
+            const ImRect bb(ImVec2(x1, window->DC.CursorPos.y), ImVec2(x2, window->DC.CursorPos.y + sep_h));
+            ItemSize(ImVec2(0.0f, sep_h));
+            if (ItemAdd(bb, 0))
+            {
+                const float y = IM_TRUNC(bb.Min.y + 2.0f);
+                window->DrawList->AddRectFilled(ImVec2(x1, y), ImVec2(x2, y + 1.0f), IM_COL32(0xAA, 0xAA, 0xAA, 255));
+                window->DrawList->AddRectFilled(ImVec2(x1, y + 1.0f), ImVec2(x2, y + 2.0f), IM_COL32(0xFF, 0xFF, 0xFF, 255));
+            }
+            return;
+        }
+
         float x1 = window->DC.CursorPos.x;
         float x2 = window->WorkRect.Max.x;
 
@@ -2591,7 +2620,7 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.87f, 0.87f, 0.87f, 1.0f));            // #DDDDDD Platinum menu bg
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));                // Black border
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));                  // Black text
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2, 2));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2, 3));
         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
     }
@@ -2659,9 +2688,18 @@ bool ImGui::BeginComboPopup(ImGuiID popup_id, const ImRect& bb, ImGuiComboFlags 
 
     // We don't use BeginPopupEx() solely because we have a custom name string, which we could make an argument to BeginPopupEx()
     ImGuiWindowFlags window_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
-    PushStyleVarX(ImGuiStyleVar_WindowPadding, g.Style.FramePadding.x); // Horizontally align ourselves with the framed text
+    if (PLATINUM_STYLE)
+        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 3.0f));
+    else
+        PushStyleVarX(ImGuiStyleVar_WindowPadding, g.Style.FramePadding.x); // Horizontally align ourselves with the framed text
     bool ret = Begin(name, NULL, window_flags);
     PopStyleVar();
+    if (PLATINUM_STYLE)
+    {
+        PushFont(GetDefaultFont());
+        PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
+    }
     if (!ret)
     {
         EndPopup();
@@ -5039,7 +5077,9 @@ void ImGui::PushPasswordFont()
     ImGuiContext& g = *GImGui;
     ImFontBaked* backup = &g.InputTextPasswordFontBackupBaked;
     IM_ASSERT(backup->IndexAdvanceX.Size == 0 && backup->IndexLookup.Size == 0);
-    ImFontGlyph* glyph = g.FontBaked->FindGlyph('*');
+    ImFontGlyph* glyph = g.FontBaked->FindGlyphNoFallback(0x2022);
+    if (!glyph)
+        glyph = g.FontBaked->FindGlyph('*');
     g.InputTextPasswordFontBackupFlags = g.Font->Flags;
     backup->FallbackGlyphIndex = g.FontBaked->FallbackGlyphIndex;
     backup->FallbackAdvanceX = g.FontBaked->FallbackAdvanceX;
@@ -7995,7 +8035,16 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
     // Submit label or explicit size to ItemSize(), whereas ItemAdd() will submit a larger/spanning rectangle.
     ImGuiID id = window->GetID(label);
     ImVec2 label_size = CalcTextSize(label, NULL, true);
+    const bool is_platinum_menu = PLATINUM_STYLE && ((window->Flags & ImGuiWindowFlags_Popup) != 0) && ((window->Flags & (ImGuiWindowFlags_Modal | ImGuiWindowFlags_Tooltip)) == 0);
+    const bool is_platinum_combo_item = is_platinum_menu && (label_size.x > 0.0f);
     ImVec2 size(size_arg.x != 0.0f ? size_arg.x : label_size.x, size_arg.y != 0.0f ? size_arg.y : label_size.y);
+    if (is_platinum_combo_item)
+    {
+        if (size_arg.x == 0.0f)
+            size.x = ImMax(size.x, label_size.x + 28.0f);
+        if (size_arg.y == 0.0f)
+            size.y = ImMax(label_size.y + 4.0f, 19.0f);
+    }
     ImVec2 pos = window->DC.CursorPos;
     pos.y += window->DC.CurrLineTextBaseOffset;
     ItemSize(size, 0.0f);
@@ -8006,12 +8055,12 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
     const float min_x = span_all_columns ? window->ParentWorkRect.Min.x : pos.x;
     const float max_x = span_all_columns ? window->ParentWorkRect.Max.x : window->WorkRect.Max.x;
     if (size_arg.x == 0.0f || (flags & ImGuiSelectableFlags_SpanAvailWidth))
-        size.x = ImMax(label_size.x, max_x - min_x);
+        size.x = ImMax(is_platinum_combo_item ? (label_size.x + 28.0f) : label_size.x, max_x - min_x);
 
     // Selectables are meant to be tightly packed together with no click-gap, so we extend their box to cover spacing between selectable.
     // FIXME: Not part of layout so not included in clipper calculation, but ItemSize currently doesn't allow offsetting CursorPos.
     ImRect bb(min_x, pos.y, min_x + size.x, pos.y + size.y);
-    if ((flags & ImGuiSelectableFlags_NoPadWithHalfSpacing) == 0)
+    if ((flags & ImGuiSelectableFlags_NoPadWithHalfSpacing) == 0 && !is_platinum_menu)
     {
         const float spacing_x = span_all_columns ? 0.0f : style.ItemSpacing.x;
         const float spacing_y = style.ItemSpacing.y;
@@ -8021,6 +8070,12 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
         bb.Min.y -= spacing_U;
         bb.Max.x += (spacing_x - spacing_L);
         bb.Max.y += (spacing_y - spacing_U);
+    }
+    if (is_platinum_menu)
+    {
+        // Flush edge-to-edge inside the 1px black outer border + 1px MDEF 0 inner bevel
+        bb.Min.x = window->Pos.x + 2.0f;
+        bb.Max.x = window->Pos.x + window->Size.x - 2.0f;
     }
     //if (g.IO.KeyCtrl) { GetForegroundDrawList()->AddRect(bb.Min, bb.Max, IM_COL32(0, 255, 0, 255)); }
 
@@ -8121,13 +8176,24 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
         g.LastItemData.StatusFlags |= ImGuiItemStatusFlags_ToggledSelection;
 
     // Render
+    const bool is_popup_menu = (window->Flags & ImGuiWindowFlags_Popup) != 0;
+    const bool sel_win_active = (!PLATINUM_STYLE || is_popup_menu) ? true : PlatinumIsWindowActive();
+    // Classic Mac OS 9 Platinum: lists & tables have NO hover highlight (only popup menus highlight on hover).
+    const bool allow_hover_highlight = !PLATINUM_STYLE || is_popup_menu;
     if (is_visible)
     {
-        const bool highlighted = hovered || (flags & ImGuiSelectableFlags_Highlight);
-        if (highlighted || selected)
+        const bool highlighted = (allow_hover_highlight && hovered) || (flags & ImGuiSelectableFlags_Highlight);
+        // In Mac OS 9 popup/combo menus, selected items carry a left checkmark; only hovered items get the dark accent bar.
+        const bool draw_bg = is_platinum_combo_item ? highlighted : (highlighted || selected);
+        if (draw_bg)
         {
-            // Between 1.91.0 and 1.91.4 we made selected Selectable use an arbitrary lerp between _Header and _HeaderHovered. Removed that now. (#8106)
-            ImU32 col = GetColorU32((held && highlighted) ? ImGuiCol_HeaderActive : highlighted ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
+            ImU32 col;
+            if (is_platinum_menu)
+                col = GetColorU32(ImGuiCol_Header); // Authentic deep Platinum menu highlight (s4)
+            else if (PLATINUM_STYLE && !is_popup_menu && !sel_win_active)
+                col = IM_COL32(0xCC, 0xCC, 0xCC, 255);
+            else
+                col = GetColorU32((held && highlighted) ? ImGuiCol_HeaderActive : highlighted ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
             RenderFrame(bb.Min, bb.Max, col, false, 0.0f);
         }
         if (g.NavId == id)
@@ -8150,11 +8216,32 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
     // Text stays at the submission position. Alignment/clipping extents ignore SpanAllColumns.
     if (is_visible)
     {
-        const bool platinum_invert = PLATINUM_STYLE && !disabled_item && !disabled_global && (hovered || selected || (flags & ImGuiSelectableFlags_Highlight));
+        const bool show_highlight_text = is_platinum_combo_item
+            ? ((allow_hover_highlight && hovered) || (flags & ImGuiSelectableFlags_Highlight))
+            : ((allow_hover_highlight && hovered) || selected || (flags & ImGuiSelectableFlags_Highlight));
+        const bool platinum_invert = PLATINUM_STYLE && !disabled_item && !disabled_global && show_highlight_text && sel_win_active;
+        const bool platinum_inactive_sel = PLATINUM_STYLE && !disabled_item && !disabled_global && show_highlight_text && !sel_win_active;
         if (platinum_invert)
             PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-        RenderTextClipped(pos, ImVec2(ImMin(pos.x + size.x, window->WorkRect.Max.x), pos.y + size.y), label, NULL, &label_size, style.SelectableTextAlign, &bb);
-        if (platinum_invert)
+        else if (platinum_inactive_sel)
+            PushStyleColor(ImGuiCol_Text, IM_COL32(0x44, 0x44, 0x44, 255));
+        if (is_platinum_combo_item)
+        {
+            if (selected)
+            {
+                const float check_sz = g.FontSize * 0.62f;
+                const ImVec2 check_pos(window->Pos.x + 5.0f, pos.y + IM_TRUNC((size.y - check_sz) * 0.5f));
+                RenderCheckMark(window->DrawList, check_pos, GetColorU32(ImGuiCol_Text), check_sz);
+            }
+            const ImVec2 text_min(window->Pos.x + 20.0f, pos.y + IM_TRUNC((size.y - label_size.y) * 0.5f));
+            const ImVec2 text_max(bb.Max.x - 10.0f, pos.y + size.y);
+            RenderTextClipped(text_min, text_max, label, NULL, &label_size, style.SelectableTextAlign, &bb);
+        }
+        else
+        {
+            RenderTextClipped(pos, ImVec2(ImMin(pos.x + size.x, window->WorkRect.Max.x), pos.y + size.y), label, NULL, &label_size, style.SelectableTextAlign, &bb);
+        }
+        if (platinum_invert || platinum_inactive_sel)
             PopStyleColor();
     }
 
@@ -9959,17 +10046,26 @@ bool ImGui::BeginMenuEx(const char* label, const char* icon, bool enabled)
         // Menu inside a regular/vertical menu
         // (In a typical menu window where all items are BeginMenu() or MenuItem() calls, extra_w will always be 0.0f.
         //  Only when they are other items sticking out we're going to add spacing, yet only register minimum width into the layout system.)
+        const bool is_platinum_menu = PLATINUM_STYLE && ((window->Flags & ImGuiWindowFlags_Popup) != 0);
         float icon_w = (icon && icon[0]) ? CalcTextSize(icon, NULL).x : 0.0f;
         float checkmark_w = IM_TRUNC(g.FontSize * 1.20f);
         float min_w = window->DC.MenuColumns.DeclColumns(icon_w, label_size.x, 0.0f, checkmark_w); // Feedback to next frame
-        float extra_w = ImMax(0.0f, GetContentRegionAvail().x - min_w);
-        ImVec2 text_pos(window->DC.CursorPos.x, pos.y + window->DC.CurrLineTextBaseOffset);
-        pressed = Selectable("", menu_is_open, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
+        float left_pad = is_platinum_menu ? 18.0f : 0.0f;
+        float right_pad = is_platinum_menu ? 10.0f : 0.0f;
+        float row_h = is_platinum_menu ? ImMax(label_size.y + 4.0f, 19.0f) : label_size.y;
+        float extra_w = ImMax(0.0f, GetContentRegionAvail().x - (min_w + left_pad + right_pad));
+        ImVec2 text_pos(window->DC.CursorPos.x + left_pad, pos.y + (is_platinum_menu ? IM_TRUNC((row_h - label_size.y) * 0.5f) : window->DC.CurrLineTextBaseOffset));
+        pressed = Selectable("", menu_is_open, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth | (is_platinum_menu ? ImGuiSelectableFlags_NoPadWithHalfSpacing : 0), ImVec2(min_w + left_pad + right_pad, row_h));
+        const bool platinum_sub_hilite = is_platinum_menu && enabled && (menu_is_open || ((g.LastItemData.StatusFlags & ImGuiItemStatusFlags_HoveredRect) != 0));
+        if (platinum_sub_hilite)
+            PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         LogSetNextTextDecoration("", ">");
         RenderText(ImVec2(text_pos.x + offsets->OffsetLabel, text_pos.y), label);
         if (icon_w > 0.0f)
             RenderText(ImVec2(text_pos.x + offsets->OffsetIcon, text_pos.y), icon);
         RenderArrow(window->DrawList, ImVec2(text_pos.x + offsets->OffsetMark + extra_w + g.FontSize * 0.30f, text_pos.y), GetColorU32(ImGuiCol_Text), ImGuiDir_Right);
+        if (platinum_sub_hilite)
+            PopStyleColor();
         popup_pos = ImVec2(pos.x, text_pos.y - style.WindowPadding.y);
     }
     if (!enabled)
@@ -10167,13 +10263,17 @@ bool ImGui::MenuItemEx(const char* label, const char* icon, const char* shortcut
         // Menu item inside a vertical menu
         // (In a typical menu window where all items are BeginMenu() or MenuItem() calls, extra_w will always be 0.0f.
         //  Only when they are other items sticking out we're going to add spacing, yet only register minimum width into the layout system.)
+        const bool is_platinum_menu = PLATINUM_STYLE && ((window->Flags & ImGuiWindowFlags_Popup) != 0);
         float icon_w = (icon && icon[0]) ? CalcTextSize(icon, NULL).x : 0.0f;
         float shortcut_w = (shortcut && shortcut[0]) ? CalcTextSize(shortcut, NULL).x : 0.0f;
-        float checkmark_w = IM_TRUNC(g.FontSize * 1.20f);
+        float checkmark_w = is_platinum_menu ? 0.0f : IM_TRUNC(g.FontSize * 1.20f);
         float min_w = window->DC.MenuColumns.DeclColumns(icon_w, label_size.x, shortcut_w, checkmark_w); // Feedback for next frame
-        float stretch_w = ImMax(0.0f, GetContentRegionAvail().x - min_w);
-        ImVec2 text_pos(pos.x, pos.y + window->DC.CurrLineTextBaseOffset);
-        pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth, ImVec2(min_w, label_size.y));
+        float left_pad = is_platinum_menu ? 18.0f : 0.0f;
+        float right_pad = is_platinum_menu ? 14.0f : 0.0f;
+        float row_h = is_platinum_menu ? ImMax(label_size.y + 4.0f, 19.0f) : label_size.y;
+        float stretch_w = ImMax(0.0f, GetContentRegionAvail().x - (min_w + left_pad + right_pad));
+        ImVec2 text_pos(pos.x + left_pad, pos.y + (is_platinum_menu ? IM_TRUNC((row_h - label_size.y) * 0.5f) : window->DC.CurrLineTextBaseOffset));
+        pressed = Selectable("", false, selectable_flags | ImGuiSelectableFlags_SpanAvailWidth | (is_platinum_menu ? ImGuiSelectableFlags_NoPadWithHalfSpacing : 0), ImVec2(min_w + left_pad + right_pad, row_h));
         if (g.LastItemData.StatusFlags & ImGuiItemStatusFlags_Visible)
         {
             const bool platinum_hilite = PLATINUM_STYLE && enabled && ((g.LastItemData.StatusFlags & ImGuiItemStatusFlags_HoveredRect) != 0);
@@ -10190,7 +10290,17 @@ bool ImGui::MenuItemEx(const char* label, const char* icon, const char* shortcut
                 PopStyleColor();
             }
             if (selected)
-                RenderCheckMark(window->DrawList, text_pos + ImVec2(offsets->OffsetMark + stretch_w + g.FontSize * 0.40f, g.FontSize * 0.134f * 0.5f), GetColorU32(ImGuiCol_Text), g.FontSize * 0.866f);
+            {
+                if (is_platinum_menu)
+                {
+                    const float check_sz = g.FontSize * 0.62f;
+                    RenderCheckMark(window->DrawList, ImVec2(window->Pos.x + 5.0f, pos.y + IM_TRUNC((row_h - check_sz) * 0.5f)), GetColorU32(ImGuiCol_Text), check_sz);
+                }
+                else
+                {
+                    RenderCheckMark(window->DrawList, text_pos + ImVec2(offsets->OffsetMark + stretch_w + g.FontSize * 0.40f, g.FontSize * 0.134f * 0.5f), GetColorU32(ImGuiCol_Text), g.FontSize * 0.866f);
+                }
+            }
             if (platinum_hilite)
                 PopStyleColor();
         }

@@ -14,16 +14,23 @@ import Foundation
 public enum AFPVersionNegotiator {
 
     /// Select the best AFP version supported by both client and server.
-    /// AfterTalk implements the AFP 2.x wire protocol (MacRoman paths, 32-bit fork I/O, FPEnumerate),
-    /// so we only negotiate AFP 2.0–2.2 even if the server also advertises AFP 3.x.
+    /// AfterTalk's file/directory/fork commands use the AFP 2.x wire protocol, so when the
+    /// server advertises AFP 2.2–2.0 we prefer the highest AFP 2.x version (matching Netatalk
+    /// and Classic Mac OS). If a modern server only advertises AFP 3.x (e.g. macOS
+    /// AppleFileServer or AFP 3-only Netatalk), we fall back to the highest AFP 3.4–3.0 version.
     /// - Parameter serverVersions: List of version strings advertised by server
     /// - Returns: Best matching version, or nil if no compatible version found
     public static func selectVersion(serverVersions: [String]) -> AFPVersion? {
-        // Classic Mac servers use "AFPVersion X.X" format; TCP/IP servers may use "AFPX.X"
+        // Classic Mac servers use "AFPVersion X.X" format; TCP/IP servers use "AFPX.X" / "AFPX03"
         let clientVersions: [(AFPVersion, [String])] = [
             (.afp22, ["AFP2.2", "AFPVersion 2.2"]),
             (.afp21, ["AFP2.1", "AFPVersion 2.1"]),
-            (.afp20, ["AFP2.0", "AFPVersion 2.0"])
+            (.afp20, ["AFP2.0", "AFPVersion 2.0"]),
+            (.afp34, ["AFP3.4"]),
+            (.afp33, ["AFP3.3"]),
+            (.afp32, ["AFP3.2"]),
+            (.afp31, ["AFP3.1"]),
+            (.afp30, ["AFPX03", "AFP3.0"]),
         ]
 
         for (version, possibleStrings) in clientVersions {
@@ -37,7 +44,7 @@ public enum AFPVersionNegotiator {
         return nil
     }
 
-    /// Get the exact version string to use in FPLogin
+    /// Get the exact version string to use in FPLogin / FPLoginExt
     /// - Parameters:
     ///   - version: The AFP version to use
     ///   - serverVersions: List of version strings advertised by server
@@ -53,7 +60,7 @@ public enum AFPVersionNegotiator {
         case .afp22:
             possibleStrings = ["AFP2.2", "AFPVersion 2.2"]
         case .afp30:
-            possibleStrings = ["AFP3.0"]
+            possibleStrings = ["AFPX03", "AFP3.0"]
         case .afp31:
             possibleStrings = ["AFP3.1"]
         case .afp32:
@@ -102,13 +109,16 @@ public enum AFPVersionNegotiator {
     }
 
     /// Get preferred authentication methods for a transport type.
-    /// Always prefers challenge-response UAMs (2-Way Randnum -> Randnum) over cleartext across all transports.
+    /// Always prefers Diffie-Hellman UAMs (DHX2 -> DHCAST128) and challenge-response UAMs
+    /// (2-Way Randnum -> Randnum) over cleartext across all transports.
     /// - Parameter transport: The transport being used
     /// - Returns: Ordered list of preferred UAM names
     public static func preferredUAMs(for transport: TransportType) -> [String] {
         switch transport {
         case .appleTalk, .tcp:
             return [
+                "DHX2",
+                "DHCAST128",
                 "2-Way Randnum exchange",
                 "Randnum Exchange",
                 "Cleartxt Passwrd"

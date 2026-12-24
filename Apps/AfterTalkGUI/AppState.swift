@@ -2,7 +2,8 @@
 // AfterTalkGUI
 //
 // Global application state — supports multiple simultaneous AFP servers,
-// volumes, Finder browser windows, Get Info windows, and Chooser/Login flows.
+// volumes, Finder browser windows, Get Info windows, Chooser/Login flows,
+// Control Panels, and Utilities.
 
 import Foundation
 import SwiftImGui
@@ -10,16 +11,104 @@ import AFPProtocol
 import AppleTalkCore
 import Shared
 
+/// Global network access mode for AppleTalk and AFP connections (configured in AppleTalk Control Panel).
+enum NetworkAccessMode: Int32, CaseIterable {
+    case automatic = 0
+    case direct = 1
+    case helper = 2
+
+    var label: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .direct: return "Direct"
+        case .helper: return "AfterTalk Helper"
+        }
+    }
+}
+
+/// Transport mode inside the Server Address dialog.
+enum ServerAddressTransport: Int32, CaseIterable {
+    case tcp = 0
+    case appleTalk = 1
+    case udp = 2
+}
+
+/// A unified row inside the Chooser's server list.
+enum ChooserServerRow {
+    case sectionHeader(String)
+    case discovered(DiscoveredServer)
+    case bonjour(BonjourAFPServer)
+    case saved(SavedServer)
+
+    var stableID: String {
+        switch self {
+        case .sectionHeader(let title):
+            return "section:\(title)"
+        case .discovered(let s):
+            return "disc:\(s.id)"
+        case .bonjour(let b):
+            return "bonjour:\(b.id)"
+        case .saved(let s):
+            return "saved:\(s.key)"
+        }
+    }
+
+    var isSelectable: Bool {
+        switch self {
+        case .sectionHeader: return false
+        case .discovered(let s): return !s.isUnavailable
+        case .bonjour(let b): return b.hasCompatibleUAM
+        case .saved: return true
+        }
+    }
+
+    var liveDisplayName: String? {
+        switch self {
+        case .sectionHeader, .saved: return nil
+        case .discovered(let s): return s.displayName
+        case .bonjour(let b): return b.displayName
+        }
+    }
+}
+
 /// A server selected for connection
 struct ServerSelection {
     enum Transport {
         case etherTalk(interface: String, address: AppleTalkAddress)
         case tcp(host: String, port: UInt16)
-        case udp(address: String, port: UInt16)
+        case udp(bindAddress: String, bindPort: UInt16, serverAddress: AppleTalkAddress)
     }
 
     let name: String
     let transport: Transport
+    let bonjourName: String?
+
+    init(name: String, transport: Transport, bonjourName: String? = nil) {
+        self.name = name
+        self.transport = transport
+        self.bonjourName = bonjourName
+    }
+
+    var subtitle: String {
+        switch transport {
+        case .tcp(let host, let port):
+            let hostStr = port == 548 ? host : "\(host):\(port)"
+            return "\(hostStr) · TCP/IP"
+        case .etherTalk(let iface, let addr):
+            return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
+        case .udp(let bindAddr, let bindPort, let serverAddr):
+            return "\(serverAddr.network).\(serverAddr.node).\(serverAddr.socket) · UDP (\(bindAddr):\(bindPort))"
+        }
+    }
+}
+
+/// Connection metadata tracked per AFPClient for FSKit mounting & Proxy prefill
+struct ClientConnectionContext {
+    let selection: ServerSelection
+    let username: String
+    let password: String
+    let isGuest: Bool
+    let savePassword: Bool
 }
 
 /// State for an open Volume Selection window bound to an authenticated AFPClient
@@ -29,9 +118,15 @@ final class VolumeSelectState {
     let serverName: String
     let machineType: String
     let selection: ServerSelection
+    let username: String
+    let password: String
+    let isGuest: Bool
+    let savePassword: Bool
     @State var volumes: [(name: String, hasPassword: Bool)]
     @State var selectedVolumeIndex: Int32
     @State var volumePassword: String
+    @State var openDestination: Int32  // 0 = AfterTalk, 1 = macOS Finder
+    @State var openReadOnly: Bool
     @State var isLoadingVolumes: Bool = false
     @State var error: String = ""
     @State var isOpen: Bool = true
@@ -41,17 +136,29 @@ final class VolumeSelectState {
         serverName: String,
         machineType: String,
         selection: ServerSelection,
+        username: String = "",
+        password: String = "",
+        isGuest: Bool = true,
+        savePassword: Bool = false,
         volumes: [(name: String, hasPassword: Bool)],
         selectedVolumeIndex: Int32,
-        volumePassword: String
+        volumePassword: String,
+        openDestination: Int32 = 0,
+        openReadOnly: Bool = false
     ) {
         self.client = client
         self.serverName = serverName
         self.machineType = machineType
         self.selection = selection
+        self.username = username
+        self.password = password
+        self.isGuest = isGuest
+        self.savePassword = savePassword
         self.volumes = volumes
         self.selectedVolumeIndex = selectedVolumeIndex
         self.volumePassword = volumePassword
+        self.openDestination = openDestination
+        self.openReadOnly = openReadOnly
     }
 }
 
@@ -72,45 +179,117 @@ struct ActiveDragPayload {
     let items: [AFPFileInfo]
 }
 
-/// Tracks which top-level window was most recently focused (for Cmd+W)
+/// Tracks which top-level window was most recently focused (for Cmd+W and menu scoping)
 enum FocusedWindowKind {
+    case toolbar
     case chooser
+    case serverAddress
     case login
     case volumeSelect
     case browser(BrowserSession)
+    case textViewer(BrowserSession)
+    case resourceViewer(BrowserSession)
     case getInfo(GetInfoEntry)
+    case errorAlert
+    case widgetGallery
+    case settings
+    case appleShareActivity
+    case mountedVolumes
+    case appleTalkTools
+    case helperMonitor
+}
+
+/// Stable ImGui window IDs so renaming visible titles never breaks focus routing
+enum AfterTalkWindowID {
+    static let toolbar = "###toolbar"
+    static let chooser = "###chooser"
+    static let serverAddress = "###server_address"
+    static let login = "###login_dialog"
+    static let volumeSelect = "###volume_select"
+    static let settings = "###settings"
+    static let appleShareActivity = "###appleshare_activity"
+    static let mountedVolumes = "###mounted_volumes"
+    static let appleTalkTools = "###appletalk_tools"
+    static let helperMonitor = "###helper_monitor"
 }
 
 /// Main application state container
 @MainActor
 final class AppState {
     private static let schemeDefaultsKey = "AfterTalkGUI.PlatinumSchemeIndex"
+    private static let networkAccessDefaultsKey = "AfterTalkGUI.NetworkAccessMode"
+    private static let defaultInterfaceDefaultsKey = "AfterTalkGUI.DefaultInterface"
+    private static let browseScopeDefaultsKey = "AfterTalkGUI.BrowseScope"
+    private static let localNodeDefaultsKey = "AfterTalkGUI.LocalNode"
+    private static let browsingActiveDefaultsKey = "AfterTalkGUI.AppleTalkBrowsingActive"
+    private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
 
     // MARK: - Window Visibility State
 
+    @State var showToolbar: Bool = true
+    /// Non-persisted hook used only by automated screenshot QA to open a toolbar popup menu.
+    var demoOpenToolbarPopupID: String?
     @State var showChooser: Bool = true
     @State var showWidgetGallery: Bool = false
+    @State var showSettings: Bool = false
+    @State var selectedSettingsTab: Int32 = 0
+    @State var showAppleShareActivity: Bool = false
+    @State var showMountedVolumes: Bool = false
+    @State var showAppleTalkTools: Bool = false
+    @State var showHelperMonitor: Bool = false
+
+    /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
+    @State var showServerAddressModal: Bool = false
+    @State var addressDraftTransport: Int32 = ServerAddressTransport.tcp.rawValue
+    @State var addressDraftHost: String = ""
+    @State var addressDraftPort: String = "548"
+    @State var addressDraftInterface: String = ""
+    @State var addressDraftAppleTalk: String = ""
+    @State var addressDraftUDPBind: String = "0.0.0.0"
+    @State var addressDraftUDPPort: String = "1029"
+    @State var addressDraftUDPTarget: String = ""
+    @State var addressDraftError: String = ""
+
     /// When set, the widget gallery captures itself to this path after a few frames.
     var widgetGalleryCapturePath: String?
     var widgetGalleryShouldExit: Bool = false
     var loginServer: ServerSelection?
     var volumeSelectState: VolumeSelectState?
 
+    /// When true, connecting via Chooser/File->"Mount in Finder..." defaults VolumeSelect to macOS Finder.
+    var preferFinderDestinationOnNextConnect: Bool = false
+
+    // MARK: - Services (FSKit, File Sharing, Proxies, Resolver, Helper Monitor)
+
+    let fskitService = FSKitMountService()
+    let fileSharingService = FileSharingService()
+    let proxyService = ProxyServerService()
+    let helperMonitor = HelperMonitorService()
+    let resolverService = AppleTalkResolverService()
+    let nbpBrowser = NBPBrowseService()
+    let bonjourBrowser = BonjourAFPBrowser()
+
+    // MARK: - Global AppleTalk & Network Settings (AppleTalk Control Panel)
+
+    @State var networkAccessMode: Int32 = NetworkAccessMode.automatic.rawValue
+    var browseScope: AppleTalkBrowseScope = .automatic
+    @State var selectedInterfaceName: String = ""
+    @State var nbpZone: String = "*"
+    @State var appleTalkBrowsingMode: Int32 = 1  // 1 = Active, 0 = Inactive
+    @State var globalLocalNode: String = "1"
+    @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+
     // MARK: - Chooser State
 
     @State var discoveredServers: [DiscoveredServer] = []
-    @State var selectedServerIndex: Int32 = -1
+    @State var bonjourServers: [BonjourAFPServer] = []
+    @State var selectedChooserIndex: Int32 = -1
+    var selectedChooserRowID: String?
     @State var isDiscovering: Bool = false
+    @State var isBonjourDiscovering: Bool = false
     @State var discoveryError: String = ""
-    @State var transportMode: Int32 = 0  // 0 = EtherTalk, 1 = TCP, 2 = UDP
-    @State var tcpHost: String = ""
-    @State var tcpPort: String = "548"
-    @State var udpAddress: String = "0.0.0.0"
-    @State var udpPort: String = "1029"
     @State var availableInterfaces: [String] = []
-    @State var selectedInterfaceIndex: Int32 = 0
-    @State var readOnlyMode: Bool = false
-    @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+    var interfaceItems: [NetworkInterfaceItem] = []
     var hasAutoStartedDiscovery: Bool = false
 
     // MARK: - Login State
@@ -123,6 +302,7 @@ final class AppState {
     @State var connectionError: String = ""
     @State var errorAlertTitle: String = "The connection could not be made."
     @State var showErrorAlert: Bool = false
+    private var pendingErrorAlerts: [(title: String, message: String)] = []
     @State var connectingServerName: String = ""
 
     // Pending password remembered across Login -> VolumeSelect for Keychain save
@@ -140,7 +320,257 @@ final class AppState {
     var fileClipboard: FileClipboard?
     var activeDrag: ActiveDragPayload?
 
-    /// Open a Get Info window for `item`, or focus the existing one.
+    // MARK: - Saved Servers
+
+    let savedServerStore = SavedServerStore()
+
+    // MARK: - Active Connections (multi-server)
+
+    private var managedClients: [ObjectIdentifier: AFPClient] = [:]
+    private var clientContexts: [ObjectIdentifier: ClientConnectionContext] = [:]
+    private var connectTask: Task<Void, Never>?
+    private var openVolumeTask: Task<Void, Never>?
+
+    // MARK: - Discovery
+
+    var discoveryTask: Task<Void, Never>?
+    private var discoveryGeneration: UInt64 = 0
+    private var networkMonitor: DarwinNetworkInterfaceMonitor?
+
+    // MARK: - Init & Preferences
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let stored = defaults.object(forKey: Self.schemeDefaultsKey) as? Int,
+           stored >= 0, stored < platinumSchemes.count {
+            currentSchemeIndex = stored
+        }
+        if let storedAccess = defaults.object(forKey: Self.networkAccessDefaultsKey) as? Int,
+           let mode = NetworkAccessMode(rawValue: Int32(storedAccess)) {
+            networkAccessMode = mode.rawValue
+        }
+        if let storedIface = defaults.string(forKey: Self.defaultInterfaceDefaultsKey), !storedIface.isEmpty {
+            selectedInterfaceName = storedIface
+        }
+        browseScope = AppleTalkBrowseScope(persistedValue: defaults.string(forKey: Self.browseScopeDefaultsKey))
+        if let storedNode = defaults.string(forKey: Self.localNodeDefaultsKey), !storedNode.isEmpty {
+            globalLocalNode = storedNode
+        }
+        if defaults.object(forKey: Self.browsingActiveDefaultsKey) != nil {
+            appleTalkBrowsingMode = defaults.bool(forKey: Self.browsingActiveDefaultsKey) ? 1 : 0
+        }
+        if let storedTx = defaults.object(forKey: Self.addressTransportDefaultsKey) as? Int,
+           let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
+            addressDraftTransport = tx.rawValue
+        }
+
+        nbpBrowser.onUpdate = { [weak self] in
+            guard let self else { return }
+            self.discoveredServers = self.nbpBrowser.afpServers
+            self.isDiscovering = self.nbpBrowser.isBrowsing
+            self.reconcileChooserSelection()
+        }
+
+        bonjourBrowser.onUpdate = { [weak self] in
+            guard let self else { return }
+            self.bonjourServers = self.bonjourBrowser.servers
+            self.isBonjourDiscovering = self.bonjourBrowser.isBrowsing
+            self.reconcileChooserSelection()
+        }
+
+        // Observe macOS network interface/link changes automatically via SCDynamicStore
+        let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.availableInterfaces
+                NetworkInterfaceDisplay.invalidateCache()
+                self.refreshInterfaces()
+                if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.showChooser {
+                    self.restartDiscovery()
+                }
+            }
+        }
+        monitor.start()
+        networkMonitor = monitor
+    }
+
+    func persistAppleTalkPreferences() {
+        let defaults = UserDefaults.standard
+        defaults.set(Int(networkAccessMode), forKey: Self.networkAccessDefaultsKey)
+        defaults.set(browseScope.persistedValue, forKey: Self.browseScopeDefaultsKey)
+        if !selectedInterfaceName.isEmpty {
+            defaults.set(selectedInterfaceName, forKey: Self.defaultInterfaceDefaultsKey)
+        }
+        defaults.set(globalLocalNode, forKey: Self.localNodeDefaultsKey)
+        defaults.set(appleTalkBrowsingMode == 1, forKey: Self.browsingActiveDefaultsKey)
+    }
+
+    func persistAddressDraftTransport() {
+        UserDefaults.standard.set(Int(addressDraftTransport), forKey: Self.addressTransportDefaultsKey)
+    }
+
+    /// Resolve whether to route a connection or discovery socket through AfterTalkHelper (XPC).
+    func shouldUseHelper(forInterface interface: String? = nil) -> Bool {
+        switch NetworkAccessMode(rawValue: networkAccessMode) ?? .automatic {
+        case .direct:
+            return false
+        case .helper:
+            return true
+        case .automatic:
+            guard fskitService.helperStatus.isWorking else { return false }
+            if let iface = interface, iface.hasPrefix("vmenet") {
+                return false
+            }
+            return interface != nil
+        }
+    }
+
+    var isGlobalLocalNodeValid: Bool {
+        let trimmed = globalLocalNode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed) else { return false }
+        return value >= 1 && value <= 254
+    }
+
+    var parsedGlobalLocalNode: UInt8 {
+        let trimmed = globalLocalNode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = UInt8(trimmed), value >= 1, value <= 254 else { return 1 }
+        return value
+    }
+
+    var hasActiveBackgroundServices: Bool {
+        fileSharingService.isRunning || proxyService.smbRunning || proxyService.davRunning
+    }
+
+    // MARK: - Unified Chooser Server List
+
+    var chooserRows: [ChooserServerRow] {
+        let bonjour = bonjourServers
+        let discovered = discoveredServers
+
+        // Deduplicate NBP AFPServer rows against live Bonjour servers, preferring TCP/Bonjour.
+        // When both report a ServerSignature, compare signatures directly so two distinct servers
+        // sharing a name stay separate (and receive transport suffixes); otherwise match by name.
+        let survivingNBP = discovered.filter { disc in
+            !bonjour.contains { b in
+                if let bSig = b.serverSignature, !bSig.isEmpty,
+                   let dSig = disc.serverSignature, !dSig.isEmpty {
+                    return bSig == dSig
+                }
+                if b.displayName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                if b.serviceName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+        }
+
+        var liveRows: [ChooserServerRow] = []
+        liveRows.reserveCapacity(bonjour.count + survivingNBP.count)
+        for srv in bonjour {
+            liveRows.append(.bonjour(srv))
+        }
+        for srv in survivingNBP {
+            liveRows.append(.discovered(srv))
+        }
+        liveRows.sort { a, b in
+            let nameA = a.liveDisplayName ?? ""
+            let nameB = b.liveDisplayName ?? ""
+            let cmp = nameA.localizedCaseInsensitiveCompare(nameB)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            // Prefer Bonjour/TCP before AppleTalk when names match
+            switch (a, b) {
+            case (.bonjour, .discovered): return true
+            case (.discovered, .bonjour): return false
+            default: return a.stableID < b.stableID
+            }
+        }
+
+        let savedOnly = savedServerStore.servers.filter { saved in
+            switch saved.transportType {
+            case "ethertalk":
+                return !discovered.contains { disc in
+                    let discAddr = "\(disc.network).\(disc.node).\(disc.socket)"
+                    let nameMatches = disc.displayName.caseInsensitiveCompare(saved.name) == .orderedSame
+                    let addrMatches = discAddr == saved.host
+                    let ifaceMatches = saved.interface == nil || disc.interface.isEmpty || saved.interface == disc.interface
+                    return (nameMatches || addrMatches) && ifaceMatches
+                }
+            case "tcp":
+                return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
+            default:
+                return true
+            }
+        }
+
+        var rows: [ChooserServerRow] = []
+        rows.reserveCapacity(liveRows.count + savedOnly.count + 2)
+        if !liveRows.isEmpty {
+            rows.append(.sectionHeader("On Network"))
+            rows.append(contentsOf: liveRows)
+        }
+        if !savedOnly.isEmpty {
+            rows.append(.sectionHeader("Saved Servers"))
+            for saved in savedOnly {
+                rows.append(.saved(saved))
+            }
+        }
+        return rows
+    }
+
+    private func bonjourServer(_ bonjour: BonjourAFPServer, matchesSaved saved: SavedServer) -> Bool {
+        guard saved.transportType == "tcp" else { return false }
+        if let bn = saved.bonjourName, !bn.isEmpty,
+           bn.caseInsensitiveCompare(bonjour.serviceName) == .orderedSame {
+            return true
+        }
+        if let host = bonjour.resolvedHost, !host.isEmpty,
+           saved.host.caseInsensitiveCompare(host) == .orderedSame,
+           saved.port == bonjour.port {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(bonjour.displayName) == .orderedSame {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(bonjour.serviceName) == .orderedSame {
+            return true
+        }
+        return false
+    }
+
+    var selectedChooserRow: ChooserServerRow? {
+        let rows = chooserRows
+        let idx = Int(selectedChooserIndex)
+        guard idx >= 0, idx < rows.count else { return nil }
+        let row = rows[idx]
+        return row.isSelectable ? row : nil
+    }
+
+    func syncChooserSelectionIDFromIndex() {
+        let rows = chooserRows
+        let idx = Int(selectedChooserIndex)
+        if idx >= 0, idx < rows.count, rows[idx].isSelectable {
+            selectedChooserRowID = rows[idx].stableID
+        } else {
+            selectedChooserRowID = nil
+            selectedChooserIndex = -1
+        }
+    }
+
+    func reconcileChooserSelection() {
+        let rows = chooserRows
+        if let targetID = selectedChooserRowID,
+           let newIdx = rows.firstIndex(where: { $0.stableID == targetID && $0.isSelectable }) {
+            selectedChooserIndex = Int32(newIdx)
+        } else {
+            selectedChooserRowID = nil
+            selectedChooserIndex = -1
+        }
+    }
+
+    // MARK: - Get Info
+
     func openGetInfo(item: AFPFileInfo, session: BrowserSession) {
         if let existing = getInfoWindows.first(where: {
             $0.id == item.nodeID && $0.session.volumeID == session.volumeID
@@ -156,12 +586,23 @@ final class AppState {
 
     // MARK: - Focus Tracking (for global menu bar & Cmd+W)
 
+    /// Returns the focused browser session ONLY when a Finder browser window is actually focused.
+    /// Prevents Edit/File menu actions (Delete, Paste, Rename) from firing on a background browser
+    /// while a Control Panel or Utility window is active.
     var focusedSession: BrowserSession? {
-        if let s = _focusedSession, s.isOpen {
+        if case .browser(let s) = _focusedWindow, s.isOpen {
             return s
         }
+        return nil
+    }
+
+    /// Returns the focused browser session or the first open browser (for explicit "Use Current Server" actions).
+    var activeBrowserSession: BrowserSession? {
+        if let s = focusedSession { return s }
+        if let s = _focusedSession, s.isOpen { return s }
         return browserSessions.first(where: { $0.isOpen })
     }
+
     var _focusedSession: BrowserSession?
     var _focusedGetInfo: GetInfoEntry?
     var _focusedWindow: FocusedWindowKind?
@@ -170,9 +611,26 @@ final class AppState {
         browserSessions.contains(where: { $0.isOpen })
     }
 
+    var hasAnyVisibleWindow: Bool {
+        showToolbar || showChooser || hasOpenBrowser || loginServer != nil || volumeSelectState != nil
+            || hasAnyUtilityWindowOpen || getInfoWindows.contains(where: \.isOpen)
+    }
+
     /// Close whichever window is currently focused
     func closeCurrentWindow() {
         switch _focusedWindow {
+        case .toolbar:
+            showToolbar = false
+            _focusedWindow = nil
+        case .errorAlert:
+            dismissErrorAlert()
+            _focusedWindow = nil
+        case .textViewer(let session):
+            session.closeContentViewer()
+            _focusedWindow = session.isOpen ? .browser(session) : nil
+        case .resourceViewer(let session):
+            session.closeResourceViewer()
+            _focusedWindow = session.isOpen ? .browser(session) : nil
         case .getInfo(let entry):
             entry.isOpen = false
             _focusedGetInfo = nil
@@ -188,50 +646,160 @@ final class AppState {
             cancelLogin()
             _focusedWindow = nil
         case .chooser:
-            if hasOpenBrowser {
-                stopDiscovery()
-                showChooser = false
-                _focusedWindow = nil
-            }
+            stopDiscovery()
+            showChooser = false
+            _focusedWindow = nil
+        case .serverAddress:
+            showServerAddressModal = false
+            addressDraftError = ""
+            _focusedWindow = nil
+        case .widgetGallery:
+            showWidgetGallery = false
+            _focusedWindow = nil
+        case .settings:
+            showSettings = false
+            _focusedWindow = nil
+        case .appleShareActivity:
+            showAppleShareActivity = false
+            _focusedWindow = nil
+        case .mountedVolumes:
+            showMountedVolumes = false
+            _focusedWindow = nil
+        case .appleTalkTools:
+            showAppleTalkTools = false
+            _focusedWindow = nil
+        case .helperMonitor:
+            showHelperMonitor = false
+            helperMonitor.disconnect()
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
                 _focusedGetInfo = nil
-            } else if let session = focusedSession {
-                session.isOpen = false
             } else if volumeSelectState != nil {
                 dismissVolumeSelect()
             } else if loginServer != nil {
                 cancelLogin()
+            } else if showChooser {
+                stopDiscovery()
+                showChooser = false
             }
         }
     }
 
+    var hasAnyUtilityWindowOpen: Bool {
+        showWidgetGallery || showSettings || showAppleShareActivity
+            || showMountedVolumes || showAppleTalkTools || showHelperMonitor
+    }
+
+    /// Show (or bring to front) the floating AfterTalk Toolbar palette.
+    func openToolbarWindow() {
+        showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+    }
+
     /// Show (or bring to front) the Chooser window without disturbing open Finder windows.
-    func openChooserWindow() {
+    func openChooserWindow(preferFinderDestination: Bool = false) {
+        preferFinderDestinationOnNextConnect = preferFinderDestination
         showChooser = true
+        startBonjourDiscovery()
         if availableInterfaces.isEmpty {
             refreshInterfaces()
         }
-        autoStartDiscoveryIfNeeded()
-        SetWindowFocus.now("Chooser")
+        if appleTalkBrowsingMode == 1 && !isDiscovering {
+            startDiscovery()
+        }
+        SetWindowFocus.now(AfterTalkWindowID.chooser)
     }
 
-    /// Show a persistent Mac OS 9 Stop-sign error alert.
+    func openSettingsWindow(tab: Int32? = nil) {
+        if let tab {
+            selectedSettingsTab = tab
+        }
+        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3) && availableInterfaces.isEmpty {
+            refreshInterfaces()
+        } else if selectedSettingsTab == 1 {
+            fskitService.refreshAll()
+        }
+        showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+    }
+
+    func openAppleTalkSettingsWindow() {
+        openSettingsWindow(tab: 0)
+    }
+
+    func openFinderIntegrationWindow() {
+        openSettingsWindow(tab: 1)
+    }
+
+    func openAppleShareSettingsWindow() {
+        openSettingsWindow(tab: 2)
+    }
+
+    func openProxySettingsWindow() {
+        openSettingsWindow(tab: 3)
+    }
+
+    func openAppleShareActivityWindow() {
+        showAppleShareActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+    }
+
+    func openMountedVolumesWindow() {
+        showMountedVolumes = true
+        fskitService.refreshMountedVolumes()
+        SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
+    }
+
+    func openAppleTalkToolsWindow() {
+        if availableInterfaces.isEmpty { refreshInterfaces() }
+        showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+    }
+
+    func openHelperMonitorWindow() {
+        showHelperMonitor = true
+        helperMonitor.connectAndRefresh()
+        SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+    }
+
+    /// Open the standalone Server Address window
+    func openServerAddressModal() {
+        addressDraftError = ""
+        if addressDraftInterface.isEmpty || !availableInterfaces.contains(addressDraftInterface) {
+            addressDraftInterface = selectedInterfaceName
+        }
+        showServerAddressModal = true
+        SetWindowFocus.now(AfterTalkWindowID.serverAddress)
+    }
+
+    /// Show a persistent Mac OS 9 Stop-sign error alert (queued if another alert is already visible).
     func showError(title: String = "An error occurred.", message: String) {
+        let friendly = PlatinumForm.friendlyError(message)
+        if showErrorAlert {
+            pendingErrorAlerts.append((title: title, message: friendly))
+            return
+        }
         errorAlertTitle = title
-        connectionError = message
+        connectionError = friendly
         showErrorAlert = true
+        SetWindowFocus.now("###error_alert")
+    }
+
+    func dismissErrorAlert() {
+        if !pendingErrorAlerts.isEmpty {
+            let next = pendingErrorAlerts.removeFirst()
+            errorAlertTitle = next.title
+            connectionError = next.message
+            showErrorAlert = true
+            SetWindowFocus.now("###error_alert")
+        } else {
+            showErrorAlert = false
+        }
     }
 
     // MARK: - Color Scheme Persistence
-
-    init() {
-        if let stored = UserDefaults.standard.object(forKey: Self.schemeDefaultsKey) as? Int,
-           stored >= 0, stored < platinumSchemes.count {
-            currentSchemeIndex = stored
-        }
-    }
 
     func selectScheme(_ index: Int) {
         guard index >= 0, index < platinumSchemes.count else { return }
@@ -245,174 +813,223 @@ final class AppState {
         platinumSchemes[currentSchemeIndex].apply()
     }
 
-    // MARK: - Saved Servers
-
-    let savedServerStore = SavedServerStore()
-    @State var selectedSavedIndex: Int32 = -1
-
-    // MARK: - Active Connections (multi-server)
-
-    private var managedClients: [ObjectIdentifier: AFPClient] = [:]
-    private var connectTask: Task<Void, Never>?
-    private var openVolumeTask: Task<Void, Never>?
-
-    // MARK: - Discovery
-
-    var discoveryTask: Task<Void, Never>?
+    // MARK: - Interfaces & Discovery
 
     func refreshInterfaces() {
-        availableInterfaces = PlatformFactory.activeEthernetInterfaces()
-        if availableInterfaces.isEmpty {
-            availableInterfaces = ["(none)"]
+        let found = PlatformFactory.activeEthernetInterfaces()
+        availableInterfaces = found
+        interfaceItems = NetworkInterfaceDisplay.items(for: found)
+
+        if selectedInterfaceName.isEmpty || !found.contains(selectedInterfaceName) {
+            if let def = PlatformFactory.defaultEthernetInterface(), found.contains(def) {
+                selectedInterfaceName = def
+            } else {
+                selectedInterfaceName = found.first ?? ""
+            }
         }
-        if selectedInterfaceIndex < 0 || Int(selectedInterfaceIndex) >= availableInterfaces.count {
-            selectedInterfaceIndex = 0
+        if addressDraftInterface.isEmpty || !found.contains(addressDraftInterface) {
+            addressDraftInterface = selectedInterfaceName
         }
+
+        // Sync default BSD interface name onto services only when unset or no longer available
+        if fileSharingService.selectedInterface.isEmpty || !found.contains(fileSharingService.selectedInterface) {
+            fileSharingService.selectedInterface = selectedInterfaceName
+        }
+        if proxyService.smbInterface.isEmpty || !found.contains(proxyService.smbInterface) {
+            proxyService.smbInterface = selectedInterfaceName
+        }
+        if proxyService.davInterface.isEmpty || !found.contains(proxyService.davInterface) {
+            proxyService.davInterface = selectedInterfaceName
+        }
+        if resolverService.selectedInterface.isEmpty || !found.contains(resolverService.selectedInterface) {
+            resolverService.selectedInterface = selectedInterfaceName
+        }
+    }
+
+    /// Interfaces scanned by Chooser discovery for the current `browseScope`.
+    var browseInterfaces: [String] {
+        let valid = availableInterfaces.filter { !$0.isEmpty }
+        switch browseScope {
+        case .automatic:
+            return valid
+        case .interface(let bsd):
+            if valid.contains(bsd) { return [bsd] }
+            return valid.isEmpty ? [] : [selectedInterfaceName].filter { !$0.isEmpty }
+        }
+    }
+
+    func setBrowseScope(_ scope: AppleTalkBrowseScope) {
+        guard browseScope != scope else { return }
+        browseScope = scope
+        if case .interface(let bsd) = scope, !bsd.isEmpty {
+            selectedInterfaceName = bsd
+        }
+        persistAppleTalkPreferences()
+        selectedChooserRowID = nil
+        selectedChooserIndex = -1
+        if appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
+    }
+
+    func setSelectedInterface(_ bsdName: String) {
+        setBrowseScope(.interface(bsdName))
+    }
+
+    func setAppleTalkBrowsingActive(_ active: Bool) {
+        let newMode: Int32 = active ? 1 : 0
+        guard appleTalkBrowsingMode != newMode else { return }
+        appleTalkBrowsingMode = newMode
+        persistAppleTalkPreferences()
+        if active {
+            startDiscovery()
+        } else {
+            stopAppleTalkDiscovery()
+            nbpBrowser.clearResults()
+            discoveredServers = []
+            discoveryError = ""
+            reconcileChooserSelection()
+        }
+    }
+
+    func selectAppleTalkZone(_ zone: String) {
+        selectedChooserRowID = nil
+        selectedChooserIndex = -1
+        nbpBrowser.setSelectedZone(zone)
+        discoveredServers = nbpBrowser.afpServers
+        reconcileChooserSelection()
+    }
+
+    func setNetworkAccessMode(_ mode: Int32) {
+        guard networkAccessMode != mode else { return }
+        networkAccessMode = mode
+        persistAppleTalkPreferences()
+        if appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
+    }
+
+    func restartDiscovery() {
+        stopAppleTalkDiscovery()
+        startDiscovery()
     }
 
     func autoStartDiscoveryIfNeeded() {
         guard !hasAutoStartedDiscovery else { return }
-        guard transportMode == 0, !isDiscovering else { return }
-        guard !availableInterfaces.isEmpty, availableInterfaces[0] != "(none)" else { return }
         hasAutoStartedDiscovery = true
+        startBonjourDiscovery()
+        guard appleTalkBrowsingMode == 1, !isDiscovering else { return }
+        guard !browseInterfaces.isEmpty else { return }
         startDiscovery()
     }
 
-    func startDiscovery() {
-        guard !isDiscovering else { return }
-        guard !availableInterfaces.isEmpty, availableInterfaces[0] != "(none)" else {
-            discoveryError = "No network interfaces available"
-            return
-        }
-
-        let ifaceIdx = Int(selectedInterfaceIndex)
-        guard ifaceIdx >= 0 && ifaceIdx < availableInterfaces.count else {
-            discoveryError = "No valid network interface selected"
-            return
-        }
-        let interface = availableInterfaces[ifaceIdx]
-        isDiscovering = true
-        discoveryError = ""
-        discoveredServers = []
-
-        discoveryTask = Task { @MainActor in
-            let io = LocalAppleTalkService()
-            var isOpen = false
-            do {
-                try await io.open(interface: interface, promiscuous: true)
-                isOpen = true
-
-                let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
-                try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-
-                let nbpRequest = NBPBuilder.lookupPacket(
-                    object: "=",
-                    type: "AFPServer",
-                    zone: "*",
-                    id: UInt8.random(in: 1...255),
-                    address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
-                )
-
-                var servers: [String: DiscoveredServer] = [:]
-                var lastLookup = Date.distantPast
-                var lastUpdate = Date.distantPast
-
-                while !Task.isCancelled {
-                    // Send NBP lookup every 2 seconds
-                    if Date().timeIntervalSince(lastLookup) >= 2.0 {
-                        try await io.sendDDP(
-                            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                            sourceSocket: 0x20,
-                            protocolType: DDPConstants.protocolNBP,
-                            payload: nbpRequest
-                        )
-                        try await io.sendDDP(
-                            destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                            sourceSocket: 0x20,
-                            protocolType: DDPConstants.protocolNBP,
-                            payload: nbpRequest
-                        )
-                        lastLookup = Date()
-                    }
-
-                    if let datagram = try await io.readDDP() {
-                        if datagram.protocolType == DDPConstants.protocolNBP {
-                            let tuples = NBPParser.parseLookupReply(datagram.payload)
-                            for tuple in tuples {
-                                let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
-
-                                let server = DiscoveredServer(
-                                    object: tuple.object,
-                                    type: tuple.type,
-                                    zone: tuple.zone,
-                                    network: tuple.network,
-                                    node: tuple.node,
-                                    socket: tuple.socket,
-                                    lastSeen: Date(),
-                                    isUnavailable: false
-                                )
-                                servers[key] = server
-                            }
-                        }
-                    } else {
-                        try await Task.sleep(for: .milliseconds(10))
-                    }
-
-                    // Update state every 0.5 seconds
-                    if Date().timeIntervalSince(lastUpdate) >= 0.5 {
-                        let now = Date()
-                        for (key, server) in servers {
-                            if now.timeIntervalSince(server.lastSeen) >= 30.0 {
-                                servers.removeValue(forKey: key)
-                            }
-                        }
-
-                        let sorted = servers.values.sorted {
-                            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-                        }
-                        self.discoveredServers = sorted
-                        lastUpdate = now
-                    }
-                }
-            } catch is CancellationError {
-                // Normal cancellation
-            } catch {
-                self.discoveryError = error.localizedDescription
-            }
-
-            if isOpen {
-                await io.close()
-            }
-            self.isDiscovering = false
-        }
+    func startBonjourDiscovery() {
+        bonjourBrowser.start()
+        isBonjourDiscovering = bonjourBrowser.isBrowsing
     }
 
-    func stopDiscovery() {
+    func stopBonjourDiscovery() {
+        bonjourBrowser.stop()
+        isBonjourDiscovering = false
+    }
+
+    func startDiscovery() {
+        guard appleTalkBrowsingMode == 1 else { return }
+        let targets = browseInterfaces
+        guard !targets.isEmpty else {
+            discoveryError = "No Ethernet connection is available."
+            nbpBrowser.clearResults()
+            return
+        }
+
+        discoveryError = ""
+        let mode = NetworkAccessMode(rawValue: networkAccessMode) ?? .automatic
+        let helperWorking = fskitService.helperStatus.isWorking
+        nbpBrowser.start(
+            interfaces: targets,
+            accessMode: mode,
+            helperWorking: helperWorking
+        )
+        isDiscovering = nbpBrowser.isBrowsing
+    }
+
+    func stopAppleTalkDiscovery() {
+        discoveryGeneration &+= 1
         discoveryTask?.cancel()
         discoveryTask = nil
+        nbpBrowser.stop()
         isDiscovering = false
     }
 
-    // MARK: - Connection
+    func stopDiscovery() {
+        stopAppleTalkDiscovery()
+        stopBonjourDiscovery()
+    }
+
+    // MARK: - Connection Flow
+
+    func connectBonjourServer(_ server: BonjourAFPServer) {
+        guard server.hasCompatibleUAM else { return }
+        if let host = server.resolvedHost, !host.isEmpty {
+            let selection = ServerSelection(
+                name: server.displayName,
+                transport: .tcp(host: host, port: server.port),
+                bonjourName: server.serviceName
+            )
+            beginLogin(for: selection)
+            return
+        }
+
+        // User clicked before initial resolution finished; resolve on demand.
+        connectTask?.cancel()
+        isConnecting = true
+        connectingServerName = server.displayName
+        connectionError = ""
+        showErrorAlert = false
+
+        connectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let resolved = await self.bonjourBrowser.resolveEndpoint(for: server.id)
+            self.isConnecting = false
+            guard !Task.isCancelled else { return }
+            if let (host, port) = resolved {
+                let selection = ServerSelection(
+                    name: server.displayName,
+                    transport: .tcp(host: host, port: port),
+                    bonjourName: server.serviceName
+                )
+                self.beginLogin(for: selection)
+            } else {
+                self.showError(
+                    title: "The server could not be found.",
+                    message: "Could not resolve the network address for \"\(server.displayName)\"."
+                )
+            }
+        }
+    }
 
     func beginLogin(for selection: ServerSelection) {
-        stopDiscovery()
+        stopAppleTalkDiscovery()
         connectionError = ""
         loginServer = selection
-        // Pre-populate username/mode if matching saved server exists
+
+        // Always reset auth state cleanly before optionally restoring matching saved credentials
+        loginMode = 1
+        username = ""
+        password = ""
+        pendingVolumePassword = ""
+        savePassword = false
+
         if let saved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) }) {
             loginMode = saved.isGuest ? 0 : 1
             username = saved.username
             if saved.hasSavedPassword && !saved.isGuest {
-                password = GUIKeychain.loadLoginPassword(account: saved.key) ?? ""
-                pendingVolumePassword = GUIKeychain.loadVolumePassword(account: saved.key) ?? ""
+                password = loadLoginPassword(for: saved) ?? ""
+                pendingVolumePassword = loadVolumePassword(for: saved) ?? ""
                 savePassword = true
-            } else {
-                password = ""
-                pendingVolumePassword = ""
-                savePassword = false
             }
         }
+        SetWindowFocus.now(AfterTalkWindowID.login)
     }
 
     func cancelLogin() {
@@ -423,8 +1040,12 @@ final class AppState {
         password = ""
         pendingVolumePassword = ""
         connectionError = ""
-        if !hasOpenBrowser && volumeSelectState == nil {
-            showChooser = true
+        preferFinderDestinationOnNextConnect = false
+        if showChooser {
+            startBonjourDiscovery()
+            if appleTalkBrowsingMode == 1 && !isDiscovering {
+                startDiscovery()
+            }
         }
     }
 
@@ -438,9 +1059,18 @@ final class AppState {
         let currentLoginMode = loginMode
         let currentUsername = username
         let currentPassword = password
-        let currentReadOnly = readOnlyMode
+        let currentSavePassword = savePassword
+        let localNode = parsedGlobalLocalNode
+        let useXPC: Bool = {
+            switch selection.transport {
+            case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
+            case .tcp: return shouldUseHelper(forInterface: nil)
+            case .udp: return shouldUseHelper(forInterface: nil)
+            }
+        }()
 
-        connectTask = Task { @MainActor in
+        connectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             var createdClient: AFPClient?
             do {
                 let transport: AFPTransport
@@ -449,17 +1079,25 @@ final class AppState {
                     transport = AppleTalkTransport(
                         interface: interface,
                         serverSLS: address,
-                        localNode: 1,
-                        ioFactory: { LocalAppleTalkService() }
+                        localNode: localNode,
+                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            if useXPC { return XPCDDPDatagramIO() }
+                            return LocalAppleTalkService()
+                        }
                     )
                 case .tcp(let host, let port):
-                    transport = DSITransport(host: host, port: port)
-                case .udp(let address, let port):
+                    transport = useXPC
+                        ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
+                        : DSITransport(host: host, port: port)
+                case .udp(let bindAddress, let bindPort, let serverAddress):
                     transport = AppleTalkTransport(
-                        interface: "\(address):\(port)",
-                        serverSLS: AppleTalkAddress(network: 0, node: 0, socket: 0),
-                        localNode: 1,
-                        ioFactory: { AppleTalkUDPTunnelService(defaultPort: port) }
+                        interface: "\(bindAddress):\(bindPort)",
+                        serverSLS: serverAddress,
+                        localNode: localNode,
+                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            if useXPC { return XPCDDPDatagramIO() }
+                            return AppleTalkUDPTunnelService(defaultPort: bindPort)
+                        }
                     )
                 }
 
@@ -475,10 +1113,6 @@ final class AppState {
                 }
                 try Task.checkCancellation()
 
-                if currentReadOnly {
-                    await client.setReadOnly(true)
-                }
-
                 // Get volumes & server metadata
                 let vols = try await client.getVolumes()
                 try Task.checkCancellation()
@@ -489,14 +1123,26 @@ final class AppState {
                     : selection.name
                 let machineType = await client.machineType
 
-                var preselectedIdx: Int32 = 0
-                if let saved = savedServerStore.servers.first(where: { s in
+                let matchingSaved = savedServerStore.servers.first(where: { s in
                     self.matchesSavedServer(s, selection: selection)
-                }), !saved.lastVolume.isEmpty {
-                    if let idx = vols.firstIndex(where: { $0.name == saved.lastVolume }) {
-                        preselectedIdx = Int32(idx)
-                    }
+                })
+
+                var preselectedIdx: Int32 = 0
+                if let saved = matchingSaved, !saved.lastVolume.isEmpty,
+                   let idx = vols.firstIndex(where: { $0.name == saved.lastVolume }) {
+                    preselectedIdx = Int32(idx)
                 }
+
+                let defaultDest: Int32
+                if preferFinderDestinationOnNextConnect && fskitService.extensionStatus.isWorking {
+                    defaultDest = 1
+                } else if let saved = matchingSaved, saved.preferredOpenInFinder && fskitService.extensionStatus.isWorking {
+                    defaultDest = 1
+                } else {
+                    defaultDest = 0
+                }
+                let defaultReadOnly = matchingSaved?.preferredReadOnly ?? false
+                preferFinderDestinationOnNextConnect = false
 
                 // If another VolumeSelect window was open and unused, clean it up first
                 if let oldVolSelect = volumeSelectState {
@@ -504,16 +1150,30 @@ final class AppState {
                 }
 
                 managedClients[ObjectIdentifier(client)] = client
+                clientContexts[ObjectIdentifier(client)] = ClientConnectionContext(
+                    selection: selection,
+                    username: currentUsername,
+                    password: currentPassword,
+                    isGuest: currentLoginMode == 0,
+                    savePassword: currentSavePassword
+                )
                 loginServer = nil
                 volumeSelectState = VolumeSelectState(
                     client: client,
                     serverName: resolvedServerName,
                     machineType: machineType,
                     selection: selection,
+                    username: currentUsername,
+                    password: currentPassword,
+                    isGuest: currentLoginMode == 0,
+                    savePassword: currentSavePassword,
                     volumes: vols,
                     selectedVolumeIndex: preselectedIdx,
-                    volumePassword: pendingVolumePassword
+                    volumePassword: pendingVolumePassword,
+                    openDestination: defaultDest,
+                    openReadOnly: defaultReadOnly
                 )
+                SetWindowFocus.now(AfterTalkWindowID.volumeSelect)
             } catch is CancellationError {
                 if let client = createdClient {
                     await client.disconnect()
@@ -530,6 +1190,11 @@ final class AppState {
 
     func openVolume(keepDialogOpen: Bool = false) {
         guard let vs = volumeSelectState else { return }
+        if vs.openDestination == 1 {
+            mountSelectedVolumeInFinder()
+            return
+        }
+
         let volIndex = Int(vs.selectedVolumeIndex)
         guard volIndex >= 0, volIndex < vs.volumes.count else { return }
         let vol = vs.volumes[volIndex]
@@ -545,6 +1210,7 @@ final class AppState {
             if !keepDialogOpen {
                 volumeSelectState = nil
                 showChooser = false
+                stopDiscovery()
             }
             return
         }
@@ -555,17 +1221,21 @@ final class AppState {
         let client = vs.client
         let serverName = vs.serverName
         let selection = vs.selection
+        let requestedReadOnly = vs.openReadOnly
 
         openVolumeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                await client.setReadOnly(requestedReadOnly)
                 let volumeID = try await client.openVolume(name: volName, password: volPass)
                 let session = BrowserSession(
                     client: client,
                     volumeID: volumeID,
                     volumeName: volName,
                     serverName: serverName,
-                    ownsVolume: true
+                    ownsVolume: true,
+                    volumePassword: volPass,
+                    isReadOnly: requestedReadOnly
                 )
                 session.onError = { [weak self] message in
                     self?.showError(title: "The operation could not be completed.", message: message)
@@ -573,12 +1243,18 @@ final class AppState {
                 try await session.loadDirectory()
                 self.browserSessions.append(session)
 
-                // Save server to history (Keychain only if user opted in)
+                // Save server to history using the authenticated session's own credentials
                 self.saveServer(
                     selection: selection,
                     serverName: serverName,
                     volumeName: volName,
-                    volumePassword: vs.volumePassword
+                    volumePassword: vs.volumePassword,
+                    isGuest: vs.isGuest,
+                    username: vs.username,
+                    password: vs.password,
+                    savePassword: vs.savePassword,
+                    preferredReadOnly: requestedReadOnly,
+                    preferredOpenInFinder: false
                 )
 
                 // Clear passwords from memory once authenticated
@@ -588,6 +1264,7 @@ final class AppState {
                     vs.volumePassword = ""
                     self.volumeSelectState = nil
                     self.showChooser = false
+                    self.stopDiscovery()
                 } else {
                     vs.volumePassword = ""
                 }
@@ -612,25 +1289,23 @@ final class AppState {
         }
         password = ""
         pendingVolumePassword = ""
-        if !hasOpenBrowser && loginServer == nil {
-            showChooser = true
-        }
     }
 
     func handleClosedSessions(_ closed: [BrowserSession]) {
         guard !closed.isEmpty else { return }
         for session in closed {
             let clientID = ObjectIdentifier(session.client)
-            // Only close the AFP volume if no remaining open window shares the same client + volumeID
             let stillOpenSameVolume = browserSessions.contains {
                 $0.isOpen && ObjectIdentifier($0.client) == clientID && $0.volumeID == session.volumeID
             }
-            // Close any Get Info windows belonging to this closed session
             for entry in getInfoWindows where entry.session === session {
                 entry.isOpen = false
             }
             if _focusedSession === session {
                 _focusedSession = nil
+            }
+            if case .browser(let focused) = _focusedWindow, focused === session {
+                _focusedWindow = nil
             }
             if activeDrag?.sourceSession === session {
                 activeDrag = nil
@@ -652,6 +1327,7 @@ final class AppState {
         } ?? false
         if !usedByBrowser && !usedByVolumeSelect {
             managedClients.removeValue(forKey: clientID)
+            clientContexts.removeValue(forKey: clientID)
             if let clip = fileClipboard, ObjectIdentifier(clip.client) == clientID {
                 fileClipboard = nil
             }
@@ -661,38 +1337,176 @@ final class AppState {
         }
     }
 
-    /// Cleanly close all open AFP volumes and disconnect all clients on app quit.
-    func disconnectAll() {
+    /// Mount the selected volume from VolumeSelect directly in macOS Finder via FSKit.
+    func mountSelectedVolumeInFinder() {
+        guard let vs = volumeSelectState else { return }
+        let volIndex = Int(vs.selectedVolumeIndex)
+        guard volIndex >= 0, volIndex < vs.volumes.count else { return }
+        let vol = vs.volumes[volIndex]
+        let volPass: String? = (vol.hasPassword && !vs.volumePassword.isEmpty) ? vs.volumePassword : nil
+
+        saveServer(
+            selection: vs.selection,
+            serverName: vs.serverName,
+            volumeName: vol.name,
+            volumePassword: vs.volumePassword,
+            isGuest: vs.isGuest,
+            username: vs.username,
+            password: vs.password,
+            savePassword: vs.savePassword,
+            preferredReadOnly: vs.openReadOnly,
+            preferredOpenInFinder: true
+        )
+        fskitService.mountVolume(
+            selection: vs.selection,
+            volumeName: vol.name,
+            volumePassword: volPass,
+            username: vs.username,
+            password: vs.password,
+            isGuest: vs.isGuest,
+            readOnly: vs.openReadOnly,
+            keepPasswordInKeychain: vs.savePassword,
+            revealInFinder: true
+        )
+        dismissVolumeSelect()
+        showChooser = false
         stopDiscovery()
+        openMountedVolumesWindow()
+    }
+
+    /// Disconnect/put away the focused AFP browser volume (closes all browser windows for that volume).
+    func disconnectFocusedSession() {
+        guard let session = focusedSession else { return }
+        let clientID = ObjectIdentifier(session.client)
+        let volID = session.volumeID
+        for s in browserSessions where ObjectIdentifier(s.client) == clientID && s.volumeID == volID {
+            s.isOpen = false
+        }
+    }
+
+    /// Mount the active Platinum Finder browser session's volume in macOS Finder via FSKit.
+    func mountFocusedSessionInFinder() {
+        guard fskitService.extensionStatus.isWorking else {
+            openFinderIntegrationWindow()
+            showError(
+                title: "Finder Integration Is Not Enabled",
+                message: "Enable AfterTalk File System in System Settings → Login Items & Extensions to mount volumes in macOS Finder."
+            )
+            return
+        }
+        guard let session = activeBrowserSession,
+              let ctx = clientContexts[ObjectIdentifier(session.client)] else {
+            openChooserWindow(preferFinderDestination: true)
+            return
+        }
+        fskitService.mountVolume(
+            selection: ctx.selection,
+            volumeName: session.volumeName,
+            volumePassword: session.volumePassword,
+            username: ctx.username,
+            password: ctx.password,
+            isGuest: ctx.isGuest,
+            readOnly: session.isReadOnly,
+            keepPasswordInKeychain: ctx.savePassword,
+            revealInFinder: true
+        )
+        openMountedVolumesWindow()
+    }
+
+    /// Prefill the active stopped SMB/WebDAV proxy tab from the active browser connection (or VolumeSelect).
+    func prefillProxyFromCurrentConnection() -> Bool {
+        if let session = activeBrowserSession, let ctx = clientContexts[ObjectIdentifier(session.client)] {
+            proxyService.prefillActiveTab(
+                selection: ctx.selection,
+                username: ctx.username,
+                password: ctx.password,
+                isGuest: ctx.isGuest
+            )
+            return true
+        }
+        if let vs = volumeSelectState {
+            proxyService.prefillActiveTab(
+                selection: vs.selection,
+                username: vs.username,
+                password: vs.password,
+                isGuest: vs.isGuest
+            )
+            return true
+        }
+        return false
+    }
+
+    /// Prefill active stopped proxy tab from a remembered SavedServer.
+    func prefillProxy(from saved: SavedServer) {
+        let pass = saved.hasSavedPassword ? (loadLoginPassword(for: saved) ?? "") : ""
+        switch saved.transportType {
+        case "tcp":
+            proxyService.prefillActiveTab(
+                selection: ServerSelection(name: saved.name, transport: .tcp(host: saved.host, port: saved.port)),
+                username: saved.username,
+                password: pass,
+                isGuest: saved.isGuest
+            )
+        case "ethertalk":
+            if let addr = try? ProxyServerService.parseAppleTalkAddress(saved.host) {
+                let iface = (saved.interface?.isEmpty == false) ? saved.interface! : selectedInterfaceName
+                proxyService.prefillActiveTab(
+                    selection: ServerSelection(name: saved.name, transport: .etherTalk(interface: iface, address: addr)),
+                    username: saved.username,
+                    password: pass,
+                    isGuest: saved.isGuest
+                )
+            }
+        default:
+            break
+        }
+    }
+
+    /// Cleanly close all open AFP volumes, servers, and disconnect all clients on app quit
+    /// without hopping back to `@MainActor` while waiting.
+    func disconnectAll() {
+        networkMonitor?.stop()
+        networkMonitor = nil
+        stopDiscovery()
+        fileSharingService.stop()
+        proxyService.stopAll()
+        helperMonitor.disconnect()
+        resolverService.cancel()
         connectTask?.cancel()
         connectTask = nil
         openVolumeTask?.cancel()
         openVolumeTask = nil
 
-        let sessionsToClose = browserSessions
+        // Capture Sendable actor handles before clearing UI state so detached shutdown never deadlocks @MainActor
+        var uniqueVolumes: [(AFPClient, UInt16)] = []
+        var seenKeys: Set<String> = []
+        for session in browserSessions {
+            let key = "\(ObjectIdentifier(session.client)):\(session.volumeID)"
+            if seenKeys.insert(key).inserted {
+                uniqueVolumes.append((session.client, session.volumeID))
+            }
+        }
         let clientsToClose = Array(managedClients.values)
+
         browserSessions = []
         getInfoWindows = []
         volumeSelectState = nil
         loginServer = nil
         managedClients = [:]
+        clientContexts = [:]
         _focusedSession = nil
         _focusedGetInfo = nil
         _focusedWindow = nil
         fileClipboard = nil
         activeDrag = nil
 
-        guard !sessionsToClose.isEmpty || !clientsToClose.isEmpty else { return }
+        guard !uniqueVolumes.isEmpty || !clientsToClose.isEmpty else { return }
 
-        // Run a brief bounded cleanup so AFP servers receive FPLogout cleanly before exit
         let group = DispatchGroup()
         group.enter()
         Task.detached(priority: .userInitiated) {
-            var closedVolumes: Set<String> = []
-            for session in sessionsToClose {
-                let key = "\(ObjectIdentifier(session.client)):\(session.volumeID)"
-                let shouldCloseVol = closedVolumes.insert(key).inserted
-                await session.close(closeVolume: shouldCloseVol)
+            for (client, volumeID) in uniqueVolumes {
+                try? await client.closeVolume(volumeID)
             }
             for client in clientsToClose {
                 await client.disconnect()
@@ -704,11 +1518,27 @@ final class AppState {
 
     // MARK: - Saved Server Helpers
 
+    private func loadLoginPassword(for saved: SavedServer) -> String? {
+        GUIKeychain.loadLoginPassword(account: saved.key)
+            ?? GUIKeychain.loadLoginPassword(account: saved.legacyKey)
+    }
+
+    private func loadVolumePassword(for saved: SavedServer) -> String? {
+        GUIKeychain.loadVolumePassword(account: saved.key)
+            ?? GUIKeychain.loadVolumePassword(account: saved.legacyKey)
+    }
+
     private func saveServer(
         selection: ServerSelection,
         serverName: String,
         volumeName: String,
-        volumePassword: String
+        volumePassword: String,
+        isGuest: Bool,
+        username: String,
+        password: String,
+        savePassword: Bool,
+        preferredReadOnly: Bool,
+        preferredOpenInFinder: Bool
     ) {
         let transportType: String
         let host: String
@@ -726,24 +1556,28 @@ final class AppState {
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = 0
             iface = i
-        case .udp(let addr, let p):
+        case .udp(let bindAddr, let p, let serverAddr):
             transportType = "udp"
-            host = addr
+            host = "\(serverAddr.network).\(serverAddr.node).\(serverAddr.socket)"
             port = p
-            iface = nil
+            iface = bindAddr
         }
 
-        let shouldSaveSecrets = savePassword && loginMode != 0
+        let existingSaved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) })
+        let shouldSaveSecrets = savePassword && !isGuest
         let saved = SavedServer(
             name: serverName,
             transportType: transportType,
             host: host,
             port: port,
             interface: iface,
-            isGuest: loginMode == 0,
+            bonjourName: selection.bonjourName ?? existingSaved?.bonjourName,
+            isGuest: isGuest,
             username: username,
             lastVolume: volumeName,
             hasSavedPassword: shouldSaveSecrets,
+            preferredReadOnly: preferredReadOnly,
+            preferredOpenInFinder: preferredOpenInFinder,
             lastConnected: Date()
         )
         savedServerStore.save(
@@ -751,26 +1585,42 @@ final class AppState {
             password: shouldSaveSecrets ? password : nil,
             volumePassword: shouldSaveSecrets ? volumePassword : nil
         )
+        reconcileChooserSelection()
     }
 
     func matchesSavedServer(_ saved: SavedServer, selection: ServerSelection) -> Bool {
         switch selection.transport {
         case .tcp(let h, let p):
-            return saved.transportType == "tcp" && saved.host == h && saved.port == p
-        case .etherTalk(_, let addr):
-            return saved.transportType == "ethertalk" && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
-        case .udp(let a, let p):
-            return saved.transportType == "udp" && saved.host == a && saved.port == p
+            guard saved.transportType == "tcp" else { return false }
+            if saved.host == h && saved.port == p { return true }
+            if let bn = selection.bonjourName, !bn.isEmpty,
+               let sbn = saved.bonjourName, !sbn.isEmpty,
+               sbn.caseInsensitiveCompare(bn) == .orderedSame {
+                return true
+            }
+            return false
+        case .etherTalk(let iface, let addr):
+            let addrMatches = saved.transportType == "ethertalk"
+                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
+            if !addrMatches { return false }
+            return saved.interface == nil || saved.interface == iface
+        case .udp(let bindAddr, let p, let serverAddr):
+            let baseMatches = saved.transportType == "udp"
+                && saved.host == "\(serverAddr.network).\(serverAddr.node).\(serverAddr.socket)"
+                && saved.port == p
+            if !baseMatches { return false }
+            return saved.interface == nil || saved.interface == bindAddr
         }
     }
 
     /// Restore fields from a saved server and initiate connection
     func connectSavedServer(_ saved: SavedServer) {
+        stopDiscovery()
         loginMode = saved.isGuest ? 0 : 1
         username = saved.username
         if saved.hasSavedPassword && !saved.isGuest {
-            password = GUIKeychain.loadLoginPassword(account: saved.key) ?? ""
-            pendingVolumePassword = GUIKeychain.loadVolumePassword(account: saved.key) ?? ""
+            password = loadLoginPassword(for: saved) ?? ""
+            pendingVolumePassword = loadVolumePassword(for: saved) ?? ""
             savePassword = true
         } else {
             password = ""
@@ -783,23 +1633,21 @@ final class AppState {
         case "tcp":
             selection = ServerSelection(
                 name: saved.name,
-                transport: .tcp(host: saved.host, port: saved.port)
+                transport: .tcp(host: saved.host, port: saved.port),
+                bonjourName: saved.bonjourName
             )
         case "ethertalk":
-            let parts = saved.host.split(separator: ".")
-            guard parts.count == 3,
-                  let net = UInt16(parts[0]),
-                  let node = UInt8(parts[1]),
-                  let sock = UInt8(parts[2]) else {
+            guard let addr = try? ProxyServerService.parseAppleTalkAddress(saved.host) else {
                 showError(title: "Invalid Server Address", message: "Invalid saved AppleTalk address: \(saved.host)")
                 return
             }
-            let addr = AppleTalkAddress(network: net, node: node, socket: sock)
-            let iface = (saved.interface?.isEmpty == false)
-                ? saved.interface!
-                : (availableInterfaces.first(where: { $0 != "(none)" }) ?? "")
-            guard !iface.isEmpty else {
-                showError(title: "No Network Interface", message: "No Ethernet interface available for AppleTalk connection")
+            let iface: String
+            if let savedIface = saved.interface, !savedIface.isEmpty, availableInterfaces.contains(savedIface) {
+                iface = savedIface
+            } else if !selectedInterfaceName.isEmpty && selectedInterfaceName != "(none)" {
+                iface = selectedInterfaceName
+            } else {
+                showError(title: "No Network Interface", message: "No Ethernet interface is available for this AppleTalk server.")
                 return
             }
             selection = ServerSelection(
@@ -807,17 +1655,22 @@ final class AppState {
                 transport: .etherTalk(interface: iface, address: addr)
             )
         case "udp":
+            guard let serverAddr = try? ProxyServerService.parseAppleTalkAddress(saved.host) else {
+                showError(title: "Invalid Server Address", message: "Invalid saved UDP AppleTalk address: \(saved.host)")
+                return
+            }
+            let bindAddr = (saved.interface?.isEmpty == false) ? saved.interface! : "0.0.0.0"
             selection = ServerSelection(
                 name: saved.name,
-                transport: .udp(address: saved.host, port: saved.port)
+                transport: .udp(bindAddress: bindAddr, bindPort: saved.port, serverAddress: serverAddr)
             )
         default:
             return
         }
 
-        // If registered user has no stored password, show LoginScreen so user can enter it
         if !saved.isGuest && password.isEmpty {
             loginServer = selection
+            SetWindowFocus.now(AfterTalkWindowID.login)
             return
         }
 

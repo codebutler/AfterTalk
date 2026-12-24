@@ -20,7 +20,7 @@ import Foundation
     ///   - interface: Network interface name (e.g., "vmenet0")
     ///   - socket: DDP socket number to bind to
     ///   - reply: Callback with bind result containing local address, or error
-    func bind(interface: String, socket: UInt8, reply: @escaping (XPCDDPBindResult?, Error?) -> Void)
+    func bind(interface: String, socket: UInt8, reply: @escaping @Sendable (XPCDDPBindResult?, Error?) -> Void)
 
     /// Send a DDP packet to a destination address
     /// - Parameters:
@@ -28,16 +28,20 @@ import Foundation
     ///   - ddpType: DDP protocol type (e.g., 3 for ATP, 2 for NBP)
     ///   - data: Packet payload data
     ///   - reply: Callback with optional error
-    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping (Error?) -> Void)
+    func sendPacket(dest: XPCDDPAddress, ddpType: UInt8, data: Data, reply: @escaping @Sendable (Error?) -> Void)
+
+    /// Send a batch of DDP packets to the same destination in a single XPC round-trip
+    /// (e.g. an 8-packet ATP write burst)
+    func sendPackets(dest: XPCDDPAddress, ddpType: UInt8, payloads: [Data], reply: @escaping @Sendable (Error?) -> Void)
 
     /// Receive the next DDP packet addressed to our bound socket
     /// Blocks until a packet is available or an error occurs.
     /// - Parameter reply: Callback with received packet or error
-    func recvPacket(reply: @escaping (XPCDDPPacket?, Error?) -> Void)
+    func recvPacket(reply: @escaping @Sendable (XPCDDPPacket?, Error?) -> Void)
 
     /// Unbind from the interface and release resources
     /// - Parameter reply: Callback with optional error
-    func unbind(reply: @escaping (Error?) -> Void)
+    func unbind(reply: @escaping @Sendable (Error?) -> Void)
 }
 
 /// Helper for creating NSXPCInterface for the DDP protocol
@@ -59,6 +63,20 @@ public enum AfterTalkDDPXPC {
             NSSet(array: [XPCDDPAddress.self]) as! Set<AnyHashable>,
             for: #selector(AfterTalkDDPProtocol.sendPacket(dest:ddpType:data:reply:)),
             argumentIndex: 0,
+            ofReply: false
+        )
+
+        // Register XPCDDPAddress and [Data] for sendPackets parameters
+        iface.setClasses(
+            NSSet(array: [XPCDDPAddress.self]) as! Set<AnyHashable>,
+            for: #selector(AfterTalkDDPProtocol.sendPackets(dest:ddpType:payloads:reply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        iface.setClasses(
+            NSSet(array: [NSArray.self, NSData.self]) as! Set<AnyHashable>,
+            for: #selector(AfterTalkDDPProtocol.sendPackets(dest:ddpType:payloads:reply:)),
+            argumentIndex: 2,
             ofReply: false
         )
 

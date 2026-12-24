@@ -34,6 +34,9 @@ struct NewFolderDialog: Screen {
                 && !session.newFolderName.trimmingCharacters(in: .whitespaces).isEmpty
 
             Text("Name for new folder:")
+            if UI.isWindowAppearing {
+                SetKeyboardFocusHere()
+            }
             SetNextItemWidth(-1)
             InputText("##newfolder_name", text: session.$newFolderName)
                 .onSubmit { [self] in
@@ -49,15 +52,15 @@ struct NewFolderDialog: Screen {
             Spacing()
             Separator()
             Spacing()
-            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 172)) }
+            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 188)) }
 
-            Button("Cancel", size: ImVec2(76, 0)) { [self] in
+            Button("Cancel", size: ImVec2(82, 0)) { [self] in
                 session.operationError = ""
                 CloseCurrentPopup.now()
             }
             SameLine(spacing: 12)
             BeginDisabled(!canSubmit) {
-                Button(session.isOperationRunning ? "..." : "Create", size: ImVec2(76, 0)) { [self] in
+                Button(session.isOperationRunning ? "Creating..." : "Create", size: ImVec2(88, 0)) { [self] in
                     session.createFolder(name: session.newFolderName)
                 }
                 .isDefault(canSubmit)

@@ -18,17 +18,36 @@ echo
 
 # Build into a deterministic DerivedData directory
 echo "Building AfterTalk ($CONFIG)..."
-xcodebuild \
-    -project AfterTalk.xcodeproj \
-    -scheme AfterTalk \
-    -configuration "$CONFIG" \
-    -derivedDataPath "$DERIVED_DATA" \
-    build | tail -10
+XCODEBUILD_ARGS=(
+    -project AfterTalk.xcodeproj
+    -scheme AfterTalk
+    -configuration "$CONFIG"
+    -derivedDataPath "$DERIVED_DATA"
+)
+if [[ -n "${DEVELOPMENT_TEAM:-}" ]]; then
+    XCODEBUILD_ARGS+=("DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM" -allowProvisioningUpdates)
+fi
 
-APP_PATH="$DERIVED_DATA/Build/Products/$CONFIG/AfterTalk.app"
-HELPER_SRC="$APP_PATH/Contents/XPCServices/AfterTalkHelper.xpc/Contents/MacOS/AfterTalkHelper"
-HELPER_DST="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
-PLIST_SRC="Apps/AfterTalkHelper/com.codebutler.aftertalk.helper.plist"
+BUILD_LOG="$DERIVED_DATA/xcodebuild.log"
+if ! xcodebuild "${XCODEBUILD_ARGS[@]}" build >"$BUILD_LOG" 2>&1; then
+    echo "ERROR: xcodebuild failed. Relevant errors:" >&2
+    grep -E "error:|BUILD FAILED" "$BUILD_LOG" | tail -n 20 >&2 || tail -n 30 "$BUILD_LOG" >&2
+    if [[ -z "${DEVELOPMENT_TEAM:-}" ]]; then
+        echo "" >&2
+        echo "Hint: Pass your Apple Developer Team ID, e.g.:" >&2
+        echo "  DEVELOPMENT_TEAM=<TEAM_ID> $0 $CONFIG" >&2
+    fi
+    exit 1
+fi
+tail -5 "$BUILD_LOG"
+
+APP_NAME="AfterTalk.app"
+APP_PATH="$DERIVED_DATA/Build/Products/$CONFIG/$APP_NAME"
+APP_DST="/Applications/$APP_NAME"
+LEGACY_HOST_APP="/Applications/AfterTalkFSKitHost.app"
+HELPER_SRC="$APP_PATH/Contents/MacOS/AfterTalkHelper"
+HELPER_INSTALLED="$APP_DST/Contents/MacOS/AfterTalkHelper"
+LEGACY_HELPER_DST="/Library/PrivilegedHelperTools/com.codebutler.aftertalk.helper"
 PLIST_DST="/Library/LaunchDaemons/com.codebutler.aftertalk.helper.plist"
 
 if [[ ! -d "$APP_PATH" ]]; then
@@ -42,13 +61,20 @@ fi
 
 echo "Built app: $APP_PATH"
 
+# Remove legacy separate FSKit host app if present
+if [[ -d "$LEGACY_HOST_APP" ]]; then
+    echo "Removing legacy $LEGACY_HOST_APP..."
+    pluginkit -r "$LEGACY_HOST_APP/Contents/Extensions/AfterTalkFS.appex" 2>/dev/null || true
+    sudo rm -rf "$LEGACY_HOST_APP"
+fi
+
 # Install app
 echo
-echo "Installing to /Applications..."
-sudo rm -rf /Applications/AfterTalk.app
-sudo cp -R "$APP_PATH" /Applications/
-sudo chown -R root:wheel /Applications/AfterTalk.app
-echo "Installed /Applications/AfterTalk.app"
+echo "Installing to $APP_DST..."
+sudo rm -rf "$APP_DST"
+sudo cp -R "$APP_PATH" "$APP_DST"
+sudo chown -R root:wheel "$APP_DST"
+echo "Installed $APP_DST"
 
 # Remove legacy user LaunchAgent if present
 echo
@@ -60,25 +86,51 @@ rm -f ~/Library/LaunchAgents/com.codebutler.aftertalk.helper.plist
 echo "Unloading existing launchd daemon (if any)..."
 sudo launchctl bootout system/com.codebutler.aftertalk.helper 2>/dev/null || true
 
-# Install root-owned privileged helper binary (prevents non-root tampering)
-echo
-echo "Installing privileged helper binary to $HELPER_DST..."
-sudo mkdir -p /Library/PrivilegedHelperTools
-sudo install -o root -g wheel -m 0755 "$HELPER_SRC" "$HELPER_DST"
+# Remove legacy bare helper binary if present.
+# The daemon binary is a standalone tool embedded inside the root-owned app bundle
+# (supporting both SMAppService.daemon and direct launchd installation).
+sudo rm -f "$LEGACY_HELPER_DST"
+codesign --verify --strict "$HELPER_INSTALLED"
 
-# Install launchd plist with strict root:wheel 0644 permissions
+# Install launchd daemon plist pointing to the root-owned embedded helper binary
+echo
 echo "Installing launchd daemon plist..."
-sudo install -o root -g wheel -m 0644 "$PLIST_SRC" "$PLIST_DST"
+TMP_PLIST="$DERIVED_DATA/com.codebutler.aftertalk.helper.plist"
+cat > "$TMP_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.codebutler.aftertalk.helper</string>
+    <key>MachServices</key>
+    <dict>
+        <key>com.codebutler.aftertalk.helper</key>
+        <true/>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$HELPER_INSTALLED</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+EOF
+sudo install -o root -g wheel -m 0644 "$TMP_PLIST" "$PLIST_DST"
 sudo launchctl bootstrap system "$PLIST_DST"
+sudo launchctl kickstart -k system/com.codebutler.aftertalk.helper 2>/dev/null || true
 echo "Daemon installed and bootstrapped"
 
 # Verify
 echo
 echo "Verifying daemon is running..."
-if sudo launchctl print system/com.codebutler.aftertalk.helper >/dev/null 2>&1; then
-    echo "SUCCESS: Daemon is registered"
+sleep 1
+if sudo launchctl print system/com.codebutler.aftertalk.helper 2>/dev/null | grep -q "state = running"; then
+    echo "SUCCESS: Daemon is running"
 else
-    echo "WARNING: Daemon not found in launchctl" >&2
+    echo "WARNING: Daemon is not in running state:" >&2
+    sudo launchctl print system/com.codebutler.aftertalk.helper 2>&1 | grep -E "state =|last exit" >&2 || true
 fi
 
 # Reset FSKit
@@ -86,7 +138,7 @@ echo
 echo "Resetting FSKit..."
 sudo pkill -9 fskitd 2>/dev/null || true
 pkill -9 fskit_agent 2>/dev/null || true
-pluginkit -a /Applications/AfterTalk.app/Contents/Extensions/AfterTalkFS.appex || true
+pluginkit -a "$APP_DST/Contents/Extensions/AfterTalkFS.appex" || true
 
 echo
 echo "=== Installation Complete ==="

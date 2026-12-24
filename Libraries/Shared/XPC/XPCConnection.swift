@@ -83,7 +83,7 @@ public final class XPCConnection<Protocol>: @unchecked Sendable {
     }
 
     /// Call an XPC method that returns a result via (T?, Error?) -> Void callback
-    public func call<T: Sendable>(_ block: @escaping @Sendable (Protocol, @escaping (T?, Error?) -> Void) -> Void) async throws -> T {
+    public func call<T: Sendable>(_ block: @escaping @Sendable (Protocol, @escaping @Sendable (T?, Error?) -> Void) -> Void) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             let proxy = self.connection.remoteObjectProxyWithErrorHandler { error in
                 continuation.resume(throwing: error)
@@ -107,7 +107,7 @@ public final class XPCConnection<Protocol>: @unchecked Sendable {
     }
 
     /// Call an XPC method that returns only an error via (Error?) -> Void callback
-    public func callVoid(_ block: @escaping @Sendable (Protocol, @escaping (Error?) -> Void) -> Void) async throws {
+    public func callVoid(_ block: @escaping @Sendable (Protocol, @escaping @Sendable (Error?) -> Void) -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let proxy = self.connection.remoteObjectProxyWithErrorHandler { error in
                 continuation.resume(throwing: error)

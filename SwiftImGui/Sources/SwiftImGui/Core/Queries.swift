@@ -33,9 +33,19 @@ public enum UI {
         ImGui.IsWindowHovered(flags)
     }
 
+    /// Whether the current window is appearing for the first time (e.g. just opened).
+    public static var isWindowAppearing: Bool {
+        ImGui.IsWindowAppearing()
+    }
+
     /// Whether the last item is hovered.
     public static func isItemHovered(_ flags: ImGuiHoveredFlags = 0) -> Bool {
         ImGui.IsItemHovered(flags)
+    }
+
+    /// Whether any widget item is currently hovered.
+    public static var isAnyItemHovered: Bool {
+        ImGui.IsAnyItemHovered()
     }
 
     // MARK: - Keyboard
@@ -127,6 +137,18 @@ public enum UI {
         return ImU32(r) | (ImU32(g) << 8) | (ImU32(b) << 16) | (ImU32(alpha) << 24)
     }
 
+    /// Selection row background for Platinum lists and tables:
+    /// full accent highlight when the window is active, muted #CCCCCC when inactive.
+    public static func platinumRowHighlightU32() -> ImU32 {
+        isWindowActive ? platinumHighlightU32() : 0xFFCCCCCC
+    }
+
+    /// Text color for Platinum list and table rows (white on active selection, #444444 on inactive selection).
+    public static func platinumRowTextColor(selected: Bool) -> ImVec4 {
+        guard selected else { return ImVec4(0, 0, 0, 1) }
+        return isWindowActive ? ImVec4(1, 1, 1, 1) : ImVec4(0.27, 0.27, 0.27, 1)
+    }
+
     /// Printable ASCII/Unicode characters typed this frame (empty when an InputText is focused).
     public static var typedCharacters: String {
         let io = ImGui.GetIO()
@@ -163,6 +185,11 @@ public enum UI {
             return ImGui.CalcTextSize(text, nil, false, wrapWidth)
         }
         return ImGui.CalcTextSize(text, nil, false, wrapWidth)
+    }
+
+    /// Forward a native macOS Edit menu command (Cut/Copy/Paste/Select All) into Dear ImGui's active text input.
+    public static func sendTextEditShortcut(_ key: ImGuiKey) {
+        CImGui_SendTextEditShortcut(key)
     }
 }
 
