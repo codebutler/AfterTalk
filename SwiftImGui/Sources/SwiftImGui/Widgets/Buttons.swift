@@ -414,10 +414,9 @@ public struct PlatinumBevelButton: UIComponent {
             let winActive = PlatinumIsWindowActive()
             platinum_draw_bevel_button(dl, l, t, r, b, winActive, isPressed && winActive, toggled, 0)
 
-            // Draw centered icon (slightly shifted left when popup arrow is shown)
-            let arrowReserve: Float = hasPopupArrow ? 4 : 0
-            let ix = pos.x + (buttonSize.x - arrowReserve - iconSize) * 0.5 + (isPressed && winActive ? 1 : 0)
-            let iy = pos.y + (buttonSize.y - iconSize) * 0.5 + (isPressed && winActive ? 1 : 0)
+            // Draw centered icon inside the bevel button (matches Classic Mac OS 9 AppleShare IP toolbar)
+            let ix = (pos.x + (buttonSize.x - iconSize) * 0.5).rounded() + (isPressed && winActive ? 1 : 0)
+            let iy = (pos.y + (buttonSize.y - iconSize) * 0.5).rounded() + (isPressed && winActive ? 1 : 0)
             let tint: ImU32 = !winActive ? 0x99FFFFFF : (isPressed ? 0xFFBBBBBB : 0xFFFFFFFF)
             dl.pointee.AddImage(
                 ImTextureRef(icon),
@@ -430,8 +429,8 @@ public struct PlatinumBevelButton: UIComponent {
 
             // Classic AppleShare IP bottom-right downward disclosure arrow (7x4 CDEF 12 triangle)
             if hasPopupArrow {
-                let ax = r - 12
-                let ay = b - 10
+                let ax = r - 11
+                let ay = b - 9
                 platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, isPressed && winActive)
             }
         }
