@@ -90,12 +90,27 @@ struct ChooserScreen: Screen {
         }
     }
 
-    // MARK: - Left Column (Classic Chooser Icon Well)
+    // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)
 
     @UIBuilder private func renderLeftIconWell() -> Void {
+        let zones = state.nbpBrowser.availableZones
+        if zones.isEmpty {
+            // Zoneless network (e.g. vmenet0): icon well expands to full left-column height
+            renderIconWellBox(height: iconWellHeight)
+        } else {
+            // Routed AppleTalk internet with zones: authentic Mac OS 9 split left column
+            // Total height: 108 + 6 + 16 + 4 + 108 = 242pt (exact match to iconWellHeight!)
+            renderIconWellBox(height: 108)
+            Spacing()
+            Text("AppleTalk Zones:")
+            renderZonesList(zones: zones, height: 108)
+        }
+    }
+
+    @UIBuilder private func renderIconWellBox(height: Float) -> Void {
         Child(
             "##chooser_service_well",
-            size: ImVec2(leftWidth, iconWellHeight),
+            size: ImVec2(leftWidth, height),
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
             windowFlags: nonScrollingChildFlags
         ) { [self] in
@@ -113,6 +128,33 @@ struct ChooserScreen: Screen {
                 width: tileW,
                 height: tileH
             ) {}
+        }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+    }
+
+    @UIBuilder private func renderZonesList(zones: [String], height: Float) -> Void {
+        let currentZone = state.nbpBrowser.selectedZone
+        let currentIndex = Int32(
+            zones.firstIndex(where: { $0.caseInsensitiveCompare(currentZone) == .orderedSame }) ?? 0
+        )
+        let zoneSelection = Binding<Int32>(
+            get: { currentIndex },
+            set: { newIdx in
+                let i = Int(newIdx)
+                if i >= 0 && i < zones.count {
+                    state.selectAppleTalkZone(zones[i])
+                }
+            }
+        )
+
+        Child(
+            "##chooser_zones",
+            size: ImVec2(leftWidth, height),
+            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+        ) {
+            SelectableList(count: zones.count, selection: zoneSelection) { i in
+                Text(zones[i])
+            }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }

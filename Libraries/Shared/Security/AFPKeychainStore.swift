@@ -13,9 +13,14 @@ import Security
 
 public enum AFPKeychainStore {
     public static let serviceName = "com.codebutler.aftertalk.afp"
+    public static let volumePasswordServiceName = "com.codebutler.aftertalk.afp.volume"
 
     public static func accountKey(serverKey: String, username: String) -> String {
         "\(username)@\(serverKey)"
+    }
+
+    public static func volumeAccountKey(serverKey: String, volumeName: String) -> String {
+        "\(volumeName)@\(serverKey)"
     }
 
     /// Resolve the first `keychain-access-groups` entitlement embedded in the
@@ -137,6 +142,101 @@ public enum AFPKeychainStore {
         let legacyQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(legacyQuery as CFDictionary)
+    }
+
+    // MARK: - Volume Passwords (for password-protected AFP volumes)
+
+    @discardableResult
+    public static func saveVolumePassword(_ password: String, serverKey: String, volumeName: String) -> OSStatus {
+        guard !volumeName.isEmpty else { return errSecParam }
+        let account = volumeAccountKey(serverKey: serverKey, volumeName: volumeName)
+        let data = Data(password.utf8)
+
+        deleteVolumePassword(serverKey: serverKey, volumeName: volumeName)
+
+        if let accessGroup = sharedAccessGroup() {
+            let dpQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: volumePasswordServiceName,
+                kSecAttrAccount as String: account,
+                kSecAttrAccessGroup as String: accessGroup,
+                kSecUseDataProtectionKeychain as String: true,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            ]
+            let status = SecItemAdd(dpQuery as CFDictionary, nil)
+            if status == errSecSuccess || status != errSecMissingEntitlement {
+                return status
+            }
+        }
+
+        let legacyQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: volumePasswordServiceName,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        return SecItemAdd(legacyQuery as CFDictionary, nil)
+    }
+
+    public static func loadVolumePassword(serverKey: String, volumeName: String) -> String? {
+        guard !volumeName.isEmpty else { return nil }
+        let account = volumeAccountKey(serverKey: serverKey, volumeName: volumeName)
+
+        if let accessGroup = sharedAccessGroup() {
+            let dpQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: volumePasswordServiceName,
+                kSecAttrAccount as String: account,
+                kSecAttrAccessGroup as String: accessGroup,
+                kSecUseDataProtectionKeychain as String: true,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(dpQuery as CFDictionary, &result)
+            if status == errSecSuccess, let data = result as? Data {
+                return String(data: data, encoding: .utf8)
+            }
+        }
+
+        let legacyQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: volumePasswordServiceName,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(legacyQuery as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func deleteVolumePassword(serverKey: String, volumeName: String) {
+        guard !volumeName.isEmpty else { return }
+        let account = volumeAccountKey(serverKey: serverKey, volumeName: volumeName)
+
+        if let accessGroup = sharedAccessGroup() {
+            let dpQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: volumePasswordServiceName,
+                kSecAttrAccount as String: account,
+                kSecAttrAccessGroup as String: accessGroup,
+                kSecUseDataProtectionKeychain as String: true
+            ]
+            SecItemDelete(dpQuery as CFDictionary)
+        }
+
+        let legacyQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: volumePasswordServiceName,
             kSecAttrAccount as String: account
         ]
         SecItemDelete(legacyQuery as CFDictionary)

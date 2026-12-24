@@ -892,6 +892,14 @@ final class AppState {
         }
     }
 
+    func selectAppleTalkZone(_ zone: String) {
+        selectedChooserRowID = nil
+        selectedChooserIndex = -1
+        nbpBrowser.setSelectedZone(zone)
+        discoveredServers = nbpBrowser.afpServers
+        reconcileChooserSelection()
+    }
+
     func setNetworkAccessMode(_ mode: Int32) {
         guard networkAccessMode != mode else { return }
         networkAccessMode = mode
@@ -1225,7 +1233,9 @@ final class AppState {
                     volumeID: volumeID,
                     volumeName: volName,
                     serverName: serverName,
-                    ownsVolume: true
+                    ownsVolume: true,
+                    volumePassword: volPass,
+                    isReadOnly: requestedReadOnly
                 )
                 session.onError = { [weak self] message in
                     self?.showError(title: "The operation could not be completed.", message: message)
@@ -1333,13 +1343,7 @@ final class AppState {
         let volIndex = Int(vs.selectedVolumeIndex)
         guard volIndex >= 0, volIndex < vs.volumes.count else { return }
         let vol = vs.volumes[volIndex]
-        guard !vol.hasPassword else {
-            showError(
-                title: "Cannot Mount in Finder",
-                message: "Password-protected volumes are not yet supported for macOS Finder mounts. Open this volume in AfterTalk instead."
-            )
-            return
-        }
+        let volPass: String? = (vol.hasPassword && !vs.volumePassword.isEmpty) ? vs.volumePassword : nil
 
         saveServer(
             selection: vs.selection,
@@ -1356,9 +1360,11 @@ final class AppState {
         fskitService.mountVolume(
             selection: vs.selection,
             volumeName: vol.name,
+            volumePassword: volPass,
             username: vs.username,
             password: vs.password,
             isGuest: vs.isGuest,
+            readOnly: vs.openReadOnly,
             keepPasswordInKeychain: vs.savePassword,
             revealInFinder: true
         )
@@ -1396,9 +1402,11 @@ final class AppState {
         fskitService.mountVolume(
             selection: ctx.selection,
             volumeName: session.volumeName,
+            volumePassword: session.volumePassword,
             username: ctx.username,
             password: ctx.password,
             isGuest: ctx.isGuest,
+            readOnly: session.isReadOnly,
             keepPasswordInKeychain: ctx.savePassword,
             revealInFinder: true
         )

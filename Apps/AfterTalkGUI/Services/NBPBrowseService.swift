@@ -21,16 +21,22 @@ final class NBPBrowseService {
     @State var deviceNodes: [AppleTalkDeviceNode] = []
     @State var allEntries: [DiscoveredServer] = []
     @State var interfaceStatuses: [InterfaceBrowseStatus] = []
+    @State var availableZones: [String] = []
+    @State var selectedZone: String = "*"
 
     /// Callback fired whenever published results or statuses update.
     var onUpdate: (() -> Void)?
 
     private var workerTasks: [Task<Void, Never>] = []
     private var generation: UInt64 = 0
+    private var zoneSelectionVersion: UInt64 = 0
 
     /// Per-interface live entity table keyed by `entity.id`.
     private var entriesByInterface: [String: [String: DiscoveredServer]] = [:]
     private var statusByInterface: [String: InterfaceBrowseStatus] = [:]
+    private var routerByInterface: [String: AppleTalkRouterInfo] = [:]
+    private var zonesByInterface: [String: [String]] = [:]
+    private var myZoneByInterface: [String: String] = [:]
 
     // MARK: - Lifecycle
 
@@ -54,6 +60,11 @@ final class NBPBrowseService {
         isBrowsing = true
         entriesByInterface = [:]
         statusByInterface = [:]
+        routerByInterface = [:]
+        zonesByInterface = [:]
+        myZoneByInterface = [:]
+        availableZones = []
+        selectedZone = "*"
 
         for iface in valid {
             statusByInterface[iface] = InterfaceBrowseStatus(interface: iface, state: .starting)
@@ -87,21 +98,43 @@ final class NBPBrowseService {
     func clearResults() {
         entriesByInterface = [:]
         statusByInterface = [:]
+        routerByInterface = [:]
+        zonesByInterface = [:]
+        myZoneByInterface = [:]
         afpServers = []
         deviceNodes = []
         allEntries = []
         interfaceStatuses = []
+        availableZones = []
+        selectedZone = "*"
         onUpdate?()
+    }
+
+    /// Select an AppleTalk zone to browse via NBP `BrRq` on interfaces whose router advertises it.
+    func setSelectedZone(_ zone: String) {
+        let normalized = zone.isEmpty ? "*" : zone
+        guard normalized != selectedZone else { return }
+        selectedZone = normalized
+        zoneSelectionVersion &+= 1
+        for key in entriesByInterface.keys {
+            entriesByInterface[key] = [:]
+        }
+        recomputePublished()
     }
 
     /// Populate deterministic demo entries & statuses for automated UI screenshot capture.
     func seedDemo(
         entries: [DiscoveredServer],
-        statuses: [InterfaceBrowseStatus]
+        statuses: [InterfaceBrowseStatus],
+        zones: [String] = [],
+        selectedZone: String = "*"
     ) {
         stop()
         entriesByInterface = [:]
         statusByInterface = [:]
+        routerByInterface = [:]
+        zonesByInterface = [:]
+        myZoneByInterface = [:]
         for st in statuses {
             statusByInterface[st.interface] = st
             entriesByInterface[st.interface] = [:]
@@ -113,6 +146,8 @@ final class NBPBrowseService {
             }
             entriesByInterface[iface, default: [:]][entry.id] = entry
         }
+        self.availableZones = zones
+        self.selectedZone = zones.isEmpty ? "*" : (zones.contains(selectedZone) ? selectedZone : (zones.first ?? "*"))
         isBrowsing = true
         recomputePublished()
     }
@@ -169,39 +204,102 @@ final class NBPBrowseService {
                 await io.close()
                 return
             }
+
+            // Probe for an AppleTalk router (ZIP GetNetInfo / RTMP) and zone list on this link
+            let zoneDiscovery = await AppleTalkZoneDiscovery.discoverRouterAndZones(
+                io: io,
+                replySocket: 0x20,
+                probeTimeout: .milliseconds(350),
+                queryTimeout: .milliseconds(900)
+            )
+            guard generation == gen else {
+                await io.close()
+                return
+            }
+            if let router = zoneDiscovery.router {
+                if let localService = io as? LocalAppleTalkService {
+                    await localService.setRouter(router)
+                }
+                registerDiscoveredRouter(
+                    router,
+                    myZone: zoneDiscovery.myZone,
+                    zones: zoneDiscovery.zones,
+                    for: interface,
+                    generation: gen
+                )
+            }
+
             setStatus(interface: interface, state: .browsing, generation: gen)
 
-            // Browse all NBP entities (`=:=@*`) so one socket/node serves AppleShare, Devices, and Tools
-            let nbpRequest = NBPBuilder.lookupPacket(
-                object: "=",
-                type: "=",
-                zone: "*",
-                id: UInt8.random(in: 1...255),
-                address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
-            )
+            let replyAddr = AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
 
             // Progressive backoff: 1s, 2s, 4s, then steady 10s
             let backoffSchedule: [TimeInterval] = [1.0, 2.0, 4.0, 10.0]
             var sendCount = 0
             var lastLookup = Date.distantPast
             var lastPublish = Date.distantPast
+            var lastZoneVersion = zoneSelectionVersion
             var dirty = false
 
             while !Task.isCancelled && generation == gen {
+                // Immediately re-query when the user selects a different zone in the Chooser
+                if zoneSelectionVersion != lastZoneVersion {
+                    lastZoneVersion = zoneSelectionVersion
+                    sendCount = 0
+                    lastLookup = Date.distantPast
+                }
+
                 let interval = backoffSchedule[min(sendCount, backoffSchedule.count - 1)]
                 if Date().timeIntervalSince(lastLookup) >= interval {
-                    try await io.sendDDP(
-                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                        sourceSocket: 0x20,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: nbpRequest
-                    )
-                    try await io.sendDDP(
-                        destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                        sourceSocket: 0x20,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: nbpRequest
-                    )
+                    let targetZone = selectedZone
+                    if let router = routerByInterface[interface] {
+                        let ifaceZones = zonesByInterface[interface] ?? []
+                        let zoneMatchesInterface = targetZone == "*"
+                            || ifaceZones.isEmpty
+                            || ifaceZones.contains(where: { $0.caseInsensitiveCompare(targetZone) == .orderedSame })
+                        if zoneMatchesInterface {
+                            let effectiveZone = router.effectiveNBPZone(for: targetZone)
+                            let brRq = NBPBuilder.broadcastRequestPacket(
+                                object: "=",
+                                type: "=",
+                                zone: effectiveZone,
+                                id: UInt8.random(in: 1...255),
+                                address: replyAddr
+                            )
+                            let routerNIS = AppleTalkAddress(
+                                network: router.address.network,
+                                node: router.address.node,
+                                socket: NBPConstants.nisSocket
+                            )
+                            try await io.sendDDP(
+                                destination: routerNIS,
+                                sourceSocket: 0x20,
+                                protocolType: DDPConstants.protocolNBP,
+                                payload: brRq
+                            )
+                        }
+                    } else if targetZone == "*" || availableZones.isEmpty {
+                        // Zoneless local link: broadcast NBP LkUp to all local nodes
+                        let nbpRequest = NBPBuilder.lookupPacket(
+                            object: "=",
+                            type: "=",
+                            zone: "*",
+                            id: UInt8.random(in: 1...255),
+                            address: replyAddr
+                        )
+                        try await io.sendDDP(
+                            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                            sourceSocket: 0x20,
+                            protocolType: DDPConstants.protocolNBP,
+                            payload: nbpRequest
+                        )
+                        try await io.sendDDP(
+                            destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
+                            sourceSocket: 0x20,
+                            protocolType: DDPConstants.protocolNBP,
+                            payload: nbpRequest
+                        )
+                    }
                     lastLookup = Date()
                     sendCount += 1
                 }
@@ -211,11 +309,15 @@ final class NBPBrowseService {
                         let tuples = NBPParser.parseLookupReply(datagram.payload)
                         if !tuples.isEmpty {
                             let now = Date()
+                            let activeZone = selectedZone
                             for tuple in tuples {
+                                // Per Inside AppleTalk Ch. 7: non-extended responders may echo "*"
+                                // even when queried for a named zone.
+                                let resolvedZone = (tuple.zone == "*" && activeZone != "*") ? activeZone : tuple.zone
                                 let entity = DiscoveredServer(
                                     object: tuple.object,
                                     type: tuple.type,
-                                    zone: tuple.zone,
+                                    zone: resolvedZone,
                                     network: tuple.network,
                                     node: tuple.node,
                                     socket: tuple.socket,
@@ -226,6 +328,38 @@ final class NBPBrowseService {
                                 entriesByInterface[interface, default: [:]][entity.id] = entity
                                 dirty = true
                             }
+                        }
+                    } else if datagram.protocolType == RTMPConstants.dataProtocolType,
+                              routerByInterface[interface] == nil,
+                              let rtmp = RTMPParser.parseData(datagram.payload) {
+                        // Passively detected a router from its periodic 10s RTMP Data broadcast
+                        let detected = AppleTalkRouterInfo(
+                            address: rtmp.routerAddress,
+                            networkRange: rtmp.networkRange,
+                            isExtended: rtmp.isExtended
+                        )
+                        if let localService = io as? LocalAppleTalkService {
+                            await localService.setRouter(detected)
+                        }
+                        let fetched = await AppleTalkZoneDiscovery.fetchZones(
+                            from: detected,
+                            io: io,
+                            replySocket: 0x20,
+                            timeout: .milliseconds(900)
+                        )
+                        if let finalRouter = fetched.router {
+                            if let localService = io as? LocalAppleTalkService {
+                                await localService.setRouter(finalRouter)
+                            }
+                            registerDiscoveredRouter(
+                                finalRouter,
+                                myZone: fetched.myZone,
+                                zones: fetched.zones,
+                                for: interface,
+                                generation: gen
+                            )
+                            sendCount = 0
+                            lastLookup = Date.distantPast
                         }
                     }
                 } else {
@@ -259,6 +393,50 @@ final class NBPBrowseService {
         if isOpen {
             await io.close()
         }
+    }
+
+    private func registerDiscoveredRouter(
+        _ router: AppleTalkRouterInfo,
+        myZone: String?,
+        zones: [String],
+        for interface: String,
+        generation gen: UInt64
+    ) {
+        guard generation == gen else { return }
+        routerByInterface[interface] = router
+        zonesByInterface[interface] = zones
+        if let myZone, !myZone.isEmpty {
+            myZoneByInterface[interface] = myZone
+        }
+        recomputeZones()
+    }
+
+    private func recomputeZones() {
+        var seen = Set<String>()
+        var union: [String] = []
+        for list in zonesByInterface.values {
+            for z in list {
+                let key = z.lowercased()
+                if seen.insert(key).inserted {
+                    union.append(z)
+                }
+            }
+        }
+        union.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        availableZones = union
+
+        if union.isEmpty {
+            selectedZone = "*"
+        } else if selectedZone == "*" || !union.contains(where: { $0.caseInsensitiveCompare(selectedZone) == .orderedSame }) {
+            // Default to this node's own zone (learned via GetNetInfo / GetMyZone), else first zone
+            if let preferred = myZoneByInterface.values.first(where: { !$0.isEmpty }),
+               let match = union.first(where: { $0.caseInsensitiveCompare(preferred) == .orderedSame }) {
+                selectedZone = match
+            } else {
+                selectedZone = union[0]
+            }
+        }
+        onUpdate?()
     }
 
     private func setStatus(interface: String, state: InterfaceBrowseState, generation gen: UInt64) {

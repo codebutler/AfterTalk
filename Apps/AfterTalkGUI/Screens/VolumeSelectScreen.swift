@@ -34,7 +34,7 @@ struct VolumeSelectScreen: Screen {
         Window("Select Volume\(AfterTalkWindowID.volumeSelect)", flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .volumeSelect }
 
-            let canMountFinder = state.fskitService.extensionStatus.isWorking && !hasPasswordVolume
+            let canMountFinder = state.fskitService.extensionStatus.isWorking
             let effectiveDestination: Int32 = canMountFinder ? volumeState.openDestination : 0
             let rightEdgeX = PlatinumForm.windowPadX + contentWidth
 
@@ -130,19 +130,12 @@ struct VolumeSelectScreen: Screen {
                 Button("Finder Settings...", size: ImVec2(126, 0)) { [self] in
                     state.openFinderIntegrationWindow()
                 }
-            } else if hasPasswordVolume {
-                Caption("Password-protected volumes open in AfterTalk.")
             }
 
             Spacing()
 
-            // Per-volume Read-Only option (disabled for Finder mounts until FSKit forwards it)
-            BeginDisabled(effectiveDestination == 1) { [self] in
-                Checkbox("Open read-only", value: volumeState.$openReadOnly)
-            }
-            if effectiveDestination == 1 {
-                Caption("Read-only is currently supported for AfterTalk windows only.")
-            }
+            // Per-volume Read-Only option (supported for both AfterTalk windows and macOS Finder mounts)
+            Checkbox("Open read-only", value: volumeState.$openReadOnly)
 
             Spacing()
             Separator()

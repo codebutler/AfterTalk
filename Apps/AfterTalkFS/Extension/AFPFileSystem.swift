@@ -32,6 +32,10 @@ private enum FSKeychainLookup {
     static func lookupPassword(serverKey: String, username: String) -> String? {
         AFPKeychainStore.loadPassword(serverKey: serverKey, username: username)
     }
+
+    static func lookupVolumePassword(serverKey: String, volumeName: String) -> String? {
+        AFPKeychainStore.loadVolumePassword(serverKey: serverKey, volumeName: volumeName)
+    }
 }
 
 // MARK: - AFP File System
@@ -127,6 +131,23 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let username = components?.user ?? url.user?.removingPercentEncoding ?? ""
         var password = components?.password ?? url.password?.removingPercentEncoding ?? ""
         let isGuest = username.isEmpty || username.lowercased() == "guest"
+
+        // Detect read-only mount request from either mount(8) task options (-o rdonly / -r)
+        // or URL query (?readonly=1 / ?ro=1).
+        let taskRequestsReadOnly = options.taskOptions.contains { opt in
+            let lower = opt.lowercased()
+            if lower == "rdonly" || lower == "ro" || lower == "-r" || lower == "readonly" {
+                return true
+            }
+            return lower.split(separator: ",").contains { $0 == "rdonly" || $0 == "ro" || $0 == "readonly" }
+        }
+        let queryRequestsReadOnly = (components?.queryItems ?? []).contains { item in
+            let name = item.name.lowercased()
+            guard name == "readonly" || name == "ro" || name == "rdonly" else { return false }
+            guard let val = item.value?.lowercased(), !val.isEmpty else { return true }
+            return val == "1" || val == "true" || val == "yes"
+        }
+        let isReadOnly = taskRequestsReadOnly || queryRequestsReadOnly
 
         let transport: AFPTransport
         let connectionInfo: AFPConnectionInfo
@@ -256,6 +277,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
 
         let client = AFPClient(transport: transport)
+        if isReadOnly {
+            await client.setReadOnly(true)
+        }
 
         do {
             try await client.connect()
@@ -277,11 +301,15 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             targetVolume = availableVolumes[0].name
         }
 
-        guard availableVolumes.contains(where: { $0.name == targetVolume }) else {
+        guard let matchedVolume = availableVolumes.first(where: { $0.name == targetVolume }) else {
             throw AFPFSError.volumeNotFound(targetVolume)
         }
 
-        let afpVolumeID = try await client.openVolume(name: targetVolume, password: nil)
+        let volumePassword: String? = matchedVolume.hasPassword
+            ? FSKeychainLookup.lookupVolumePassword(serverKey: keychainServerKey, volumeName: targetVolume)
+            : nil
+
+        let afpVolumeID = try await client.openVolume(name: targetVolume, password: volumePassword)
         let volumeParams = try? await client.getVolumeParams(afpVolumeID)
 
         let volumeID = FSVolume.Identifier(uuid: UUID())
@@ -296,7 +324,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 username: username,
                 password: password,
                 volumeName: targetVolume,
-                isGuest: isGuest
+                volumePassword: volumePassword,
+                isGuest: isGuest,
+                isReadOnly: isReadOnly
             )
         case .appleTalk(let interface, let serverNet, let serverNode, let serverSocket):
             finalConnectionInfo = AFPConnectionInfo(
@@ -307,7 +337,9 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
                 username: username,
                 password: password,
                 volumeName: targetVolume,
-                isGuest: isGuest
+                volumePassword: volumePassword,
+                isGuest: isGuest,
+                isReadOnly: isReadOnly
             )
         }
 
@@ -321,7 +353,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             initialFreeBytes: volumeParams.flatMap { $0.totalBytes > 0 ? $0.freeBytes : nil }
         )
 
-        logger.info("Successfully loaded volume '\(targetVolume)'")
+        logger.info("Successfully loaded volume '\(targetVolume)' (readOnly=\(isReadOnly), hasVolPassword=\(volumePassword != nil))")
         return volume
     }
 

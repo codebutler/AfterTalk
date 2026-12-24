@@ -20,22 +20,48 @@ struct AFPConnectionInfo: Sendable {
     let username: String
     let password: String
     let volumeName: String
+    let volumePassword: String?
     let isGuest: Bool
+    let isReadOnly: Bool
 
-    init(host: String, port: UInt16, username: String, password: String, volumeName: String, isGuest: Bool) {
+    init(
+        host: String,
+        port: UInt16,
+        username: String,
+        password: String,
+        volumeName: String,
+        volumePassword: String? = nil,
+        isGuest: Bool,
+        isReadOnly: Bool = false
+    ) {
         self.transport = .tcp(host: host, port: port)
         self.username = username
         self.password = password
         self.volumeName = volumeName
+        self.volumePassword = volumePassword
         self.isGuest = isGuest
+        self.isReadOnly = isReadOnly
     }
 
-    init(interface: String, serverNet: UInt16, serverNode: UInt8, serverSocket: UInt8, username: String, password: String, volumeName: String, isGuest: Bool) {
+    init(
+        interface: String,
+        serverNet: UInt16,
+        serverNode: UInt8,
+        serverSocket: UInt8,
+        username: String,
+        password: String,
+        volumeName: String,
+        volumePassword: String? = nil,
+        isGuest: Bool,
+        isReadOnly: Bool = false
+    ) {
         self.transport = .appleTalk(interface: interface, serverNet: serverNet, serverNode: serverNode, serverSocket: serverSocket)
         self.username = username
         self.password = password
         self.volumeName = volumeName
+        self.volumePassword = volumePassword
         self.isGuest = isGuest
+        self.isReadOnly = isReadOnly
     }
 }
 
@@ -224,13 +250,17 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
             logger.info("Reconnecting AFP volume '\(self.afpVolumeName)'...")
             try await Task.sleep(nanoseconds: 500_000_000)
 
+            await self.client.setReadOnly(self.connectionInfo.isReadOnly)
             try await self.client.reconnect(
                 username: self.connectionInfo.username,
                 password: self.connectionInfo.password,
                 isGuest: self.connectionInfo.isGuest
             )
 
-            let newVolID = try await self.client.openVolume(name: self.connectionInfo.volumeName, password: nil)
+            let newVolID = try await self.client.openVolume(
+                name: self.connectionInfo.volumeName,
+                password: self.connectionInfo.volumePassword
+            )
             let volParams = try? await self.client.getVolumeParams(newVolID)
 
             self.withStateLock {

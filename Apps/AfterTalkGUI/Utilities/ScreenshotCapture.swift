@@ -312,6 +312,33 @@ enum ScreenshotCapture {
         await waitFrames(350)
         await snap("01-chooser.png", in: outputDir)
 
+        // 1b. Classic Mac OS 9 Chooser with routed AppleTalk Zones
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "Quadra 840AV", type: "AFPServer", zone: "Engineering", network: 200, node: 201, socket: 254, interface: "en0"),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+            ],
+            zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
+            selectedZone: "Engineering"
+        )
+        if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
+            appState.selectedChooserIndex = Int32(firstSelectable)
+        }
+        appState.syncChooserSelectionIDFromIndex()
+        await waitFrames(300)
+        await snap("01b-chooser-zones.png", in: outputDir)
+        // Restore zoneless demo state for subsequent captures
+        appState.nbpBrowser.seedDemo(
+            entries: demoNBPEntries,
+            statuses: [
+                InterfaceBrowseStatus(interface: "vmenet0", state: .browsing),
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+            ]
+        )
+
         // Reset demo Bonjour list for subsequent screenshots
         appState.bonjourBrowser.clearResults()
 

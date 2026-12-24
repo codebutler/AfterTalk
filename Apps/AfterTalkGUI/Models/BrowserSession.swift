@@ -62,6 +62,8 @@ final class BrowserSession: Identifiable {
     let volumeName: String
     let serverName: String
     let ownsVolume: Bool
+    let volumePassword: String?
+    let isReadOnly: Bool
 
     /// Callback invoked when a background operation/transfer fails so AppState can present an ErrorAlertDialog
     var onError: ((String) -> Void)?
@@ -171,12 +173,22 @@ final class BrowserSession: Identifiable {
     /// Icon texture cache for this volume
     lazy var iconCache = IconTextureCache(client: client, volumeID: volumeID)
 
-    init(client: AFPClient, volumeID: UInt16, volumeName: String, serverName: String, ownsVolume: Bool = false) {
+    init(
+        client: AFPClient,
+        volumeID: UInt16,
+        volumeName: String,
+        serverName: String,
+        ownsVolume: Bool = false,
+        volumePassword: String? = nil,
+        isReadOnly: Bool = false
+    ) {
         self.client = client
         self.volumeID = volumeID
         self.volumeName = volumeName
         self.serverName = serverName
         self.ownsVolume = ownsVolume
+        self.volumePassword = volumePassword
+        self.isReadOnly = isReadOnly
     }
 
     /// Cleanly cancel background tasks, destroy viewer textures, close Desktop Database, and optionally close the AFP volume.
@@ -418,7 +430,9 @@ final class BrowserSession: Identifiable {
             client: client,
             volumeID: volumeID,
             volumeName: volumeName,
-            serverName: serverName
+            serverName: serverName,
+            volumePassword: volumePassword,
+            isReadOnly: isReadOnly
         )
         newSession.currentDirectoryID = item.nodeID
         newSession.parentDirectoryID = directoryID(for: item)
@@ -446,7 +460,9 @@ final class BrowserSession: Identifiable {
             client: client,
             volumeID: volumeID,
             volumeName: volumeName,
-            serverName: serverName
+            serverName: serverName,
+            volumePassword: volumePassword,
+            isReadOnly: isReadOnly
         )
         parentSession.currentDirectoryID = targetParentID
         parentSession.pathComponents = Array(pathComponents.dropLast())

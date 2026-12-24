@@ -208,9 +208,11 @@ final class FSKitMountService {
     func mountVolume(
         selection: ServerSelection,
         volumeName: String,
+        volumePassword: String? = nil,
         username: String,
         password: String,
         isGuest: Bool,
+        readOnly: Bool = false,
         keepPasswordInKeychain: Bool,
         revealInFinder: Bool = true
     ) {
@@ -243,6 +245,10 @@ final class FSKitMountService {
             keychainKey = addrStr
         }
 
+        if readOnly {
+            comps.queryItems = [URLQueryItem(name: "readonly", value: "1")]
+        }
+
         if !isGuest && !username.isEmpty {
             comps.user = username
             if !password.isEmpty {
@@ -250,7 +256,15 @@ final class FSKitMountService {
             }
         }
 
+        let storedVolPassword = (volumePassword?.isEmpty == false)
+        if let volPass = volumePassword, !volPass.isEmpty {
+            AFPKeychainStore.saveVolumePassword(volPass, serverKey: keychainKey, volumeName: volumeName)
+        }
+
         guard let mountURL = comps.url else {
+            if storedVolPassword && !keepPasswordInKeychain {
+                AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
+            }
             isMounting = false
             errorMessage = "Could not construct a valid AFP mount address."
             statusMessage = ""
@@ -260,11 +274,16 @@ final class FSKitMountService {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let mountPoint = try await Self.performMount(url: mountURL, volumeName: volumeName)
+                let mountPoint = try await Self.performMount(url: mountURL, volumeName: volumeName, readOnly: readOnly)
                 if !isGuest && !keepPasswordInKeychain && !username.isEmpty {
                     AFPKeychainStore.deletePassword(serverKey: keychainKey, username: username)
                 }
-                self.statusMessage = "Mounted \"\(volumeName)\" in Finder."
+                if storedVolPassword && !keepPasswordInKeychain {
+                    AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
+                }
+                self.statusMessage = readOnly
+                    ? "Mounted \"\(volumeName)\" read-only in Finder."
+                    : "Mounted \"\(volumeName)\" in Finder."
                 self.refreshMountedVolumes()
                 if revealInFinder {
                     NSWorkspace.shared.open(mountPoint)
@@ -272,6 +291,9 @@ final class FSKitMountService {
             } catch {
                 if !isGuest && !keepPasswordInKeychain && !username.isEmpty {
                     AFPKeychainStore.deletePassword(serverKey: keychainKey, username: username)
+                }
+                if storedVolPassword && !keepPasswordInKeychain {
+                    AFPKeychainStore.deleteVolumePassword(serverKey: keychainKey, volumeName: volumeName)
                 }
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = ""
@@ -333,7 +355,7 @@ final class FSKitMountService {
         return filtered
     }
 
-    private nonisolated static func performMount(url: URL, volumeName: String) async throws -> URL {
+    private nonisolated static func performMount(url: URL, volumeName: String, readOnly: Bool = false) async throws -> URL {
         let safeName = sanitizedMountDirectoryName(volumeName.isEmpty ? "AFPVolume" : volumeName)
         let mountsRoot = URL(fileURLWithPath: managedMountsRootPath, isDirectory: true)
         try FileManager.default.createDirectory(
@@ -349,7 +371,13 @@ final class FSKitMountService {
             attributes: [.posixPermissions: 0o700]
         )
 
-        let (status, errMsg) = try await runProcess("/sbin/mount", arguments: ["-F", "-t", "aft", url.absoluteString, mountPoint.path])
+        var args = ["-F", "-t", "aft"]
+        if readOnly {
+            args.append(contentsOf: ["-o", "rdonly"])
+        }
+        args.append(contentsOf: [url.absoluteString, mountPoint.path])
+
+        let (status, errMsg) = try await runProcess("/sbin/mount", arguments: args)
         if status == 0 {
             return mountPoint
         }
