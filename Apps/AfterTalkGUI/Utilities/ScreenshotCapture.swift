@@ -34,7 +34,11 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            await runCaptureSequence(appState: appState, outputDir: outputDir)
+            if ProcessInfo.processInfo.environment["AFTERTALK_HERO_CAPTURE"] == "1" {
+                await runHeroCaptureSequence(appState: appState, outputDir: outputDir)
+            } else {
+                await runCaptureSequence(appState: appState, outputDir: outputDir)
+            }
         }
     }
 
@@ -265,6 +269,98 @@ enum ScreenshotCapture {
         info.modificationDate = modDate
         info.finderInfo = fi
         return info
+    }
+
+    /// Capture the exact window set used for the README hero composite matching QEMU Mac OS 8.1 (Quadra 800).
+    private static func runHeroCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.discoveryError = ""
+        appState.showToolbar = false
+        appState.showChooser = false
+
+        // 1. Chooser with Quadra 800 selected + AppleTalk Zones
+        appState.appleTalkBrowsingMode = 1
+        appState.browseScope = .automatic
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "vmenet0"),
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "vmenet0"),
+                DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Engineering", network: 200, node: 142, socket: 254, interface: "en0"),
+            ],
+            statuses: [
+                InterfaceBrowseStatus(interface: "vmenet0", state: .browsing),
+                InterfaceBrowseStatus(interface: "en0", state: .browsing),
+            ],
+            zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
+            selectedZone: "Engineering"
+        )
+        if let q800Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
+            appState.selectedChooserIndex = Int32(q800Idx)
+        }
+        appState.syncChooserSelectionIDFromIndex()
+        appState.showChooser = true
+        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        await waitFrames(350)
+        await snap("hero-chooser.png", in: outputDir, focusedOnly: true)
+        appState.showChooser = false
+
+        // 2. Platinum Finder Icon View matching QEMU Mac OS 8.1's open `untitled` volume
+        let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 29, 1999
+        let qemuItems: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Stationery", isDir: true, label: 0, loc: (26, 20), offspring: 4, modDate: baseDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Utilities", isDir: true, label: 0, loc: (134, 20), offspring: 9, modDate: baseDate.addingTimeInterval(3600)),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "Web Pages", isDir: true, label: 0, loc: (242, 20), offspring: 3, modDate: baseDate.addingTimeInterval(-7200)),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "controllab_floppies Folder", isDir: true, label: 0, loc: (372, 20), offspring: 6, modDate: baseDate.addingTimeInterval(-86400)),
+            makeDemoItem(nodeID: 20, parentID: 2, name: "stuffit_expander_5.5.img", isDir: false, type: "dImg", creator: "ddsk", label: 0, loc: (92, 114), dataLen: 1_474_560, rsrcLen: 24_576, modDate: baseDate.addingTimeInterval(7200)),
+            makeDemoItem(nodeID: 21, parentID: 2, name: "controllab_floppies.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (272, 114), dataLen: 842_240, rsrcLen: 4_096, modDate: baseDate.addingTimeInterval(-43200)),
+        ]
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "untitled",
+            serverName: "Quadra 800",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "untitled"
+        volInfo.totalBytes = 536_870_912
+        volInfo.freeBytes = 125_829_120 // 120 MB available
+        session.volumeInfo = volInfo
+
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 80, left: 80, bottom: 375, right: 620)
+        session.directoryFinderInfo = dirFI
+        session.items = qemuItems
+        session.rebuildListRows()
+        session.viewMode = .icon
+        session.selectedNodeIDs = [20] // stuffit_expander_5.5.img selected
+        appState.browserSessions = [session]
+        SetWindowFocus.now("###browser_\(session.id)")
+        await waitFrames(350)
+        await snap("hero-finder.png", in: outputDir, focusedOnly: true)
+
+        // 3. Get Info window for stuffit_expander_5.5.img
+        if let imgItem = qemuItems.first(where: { $0.nodeID == 20 }) {
+            appState.openGetInfo(item: imgItem, session: session)
+            await waitFrames(350)
+            await snap("hero-getinfo.png", in: outputDir, focusedOnly: true)
+            for e in appState.getInfoWindows { e.isOpen = false }
+            await waitFrames(120)
+        }
+        appState.browserSessions = []
+
+        // 4. Floating AfterTalk Platinum Toolbar Palette
+        appState.showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        await waitFrames(300)
+        await snap("hero-toolbar.png", in: outputDir, focusedOnly: true)
+        appState.showToolbar = false
+
+        _exit(0)
     }
 
     private static func runCaptureSequence(appState: AppState, outputDir: URL) async {
