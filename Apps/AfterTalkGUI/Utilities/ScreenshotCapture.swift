@@ -321,13 +321,13 @@ enum ScreenshotCapture {
         let session = BrowserSession(
             client: client,
             volumeID: 1,
-            volumeName: "untitled",
+            volumeName: "Macintosh HD",
             serverName: "Quadra 800",
             ownsVolume: false
         )
         var volInfo = AFPVolumeInfo()
         volInfo.volumeID = 1
-        volInfo.name = "untitled"
+        volInfo.name = "Macintosh HD"
         volInfo.totalBytes = 536_870_912
         volInfo.freeBytes = 125_829_120 // 120 MB available
         session.volumeInfo = volInfo
