@@ -10,7 +10,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour), Peers, AppleTalk Router, Packet Monitor, Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser, and Settings (AppleTalk, Finder, AppleShare, Printing, MacIP, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour), Peers, AppleTalk Router, Packet Monitor, Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder, AppleShare, Printing, MacIP, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
@@ -352,7 +352,7 @@ AfterTalk/
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)
 │   ├── Shared/              # Common networking types
-│   └── Utilities/           # MacRoman, AppleDouble, resource fork & icon parsers
+│   └── Utilities/           # MacRoman, AppleDouble, resource fork, icon, snd, PICT & styl decoders
 ├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
 ├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
 ├── Tests/                   # Unit, loopback, & live P2P protocol tests
