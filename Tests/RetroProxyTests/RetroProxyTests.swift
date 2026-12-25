@@ -100,6 +100,96 @@ struct HTTPMessageTests {
         #expect(!serialized.lowercased().contains("content-security-policy"))
         #expect(serialized.hasSuffix("\r\n\r\nHello World!"))
     }
+
+    @Test("Overflow-safe chunk bounds, bounded chunk extensions/trailers, and oversized header rejection")
+    func securityBoundsAndOverflowSafety() {
+        // 1. 64-bit signed Int.max chunk size (`7fffffffffffffff`) must throw .bodyTooLarge without crashing
+        let overflowChunk = Data("7fffffffffffffff\r\nhello\r\n".utf8)
+        #expect(throws: HTTPParseError.bodyTooLarge) {
+            _ = try HTTPChunkedDecoder.decode(from: overflowChunk, maxBytes: 1024)
+        }
+
+        // 2. Oversized unfinished chunk extension line (> 8 KiB) rejected immediately
+        let hugeChunkExt = Data(("5;" + String(repeating: "a", count: HTTPChunkedDecoder.maxChunkLineBytes + 32)).utf8)
+        #expect(throws: HTTPParseError.invalidChunkedEncoding) {
+            _ = try HTTPChunkedDecoder.decode(from: hugeChunkExt)
+        }
+
+        // 3. Oversized trailer block rejected
+        let hugeTrailer = Data(("0\r\nX-Big: " + String(repeating: "t", count: HTTPChunkedDecoder.maxTrailerBytes + 32) + "\r\n\r\n").utf8)
+        #expect(throws: HTTPParseError.headerTooLarge) {
+            _ = try HTTPChunkedDecoder.decode(from: hugeTrailer)
+        }
+
+        // 4. Oversized header rejected even when \r\n\r\n is present in the same buffer
+        let hugeReq = Data(("GET http://example.com/ HTTP/1.0\r\nX-Pad: " + String(repeating: "h", count: HTTPWireParser.maxHeaderBytes + 64) + "\r\n\r\n").utf8)
+        #expect(throws: HTTPParseError.headerTooLarge) {
+            _ = try HTTPWireParser.parseRequest(from: hugeReq)
+        }
+        let hugeResp = Data(("HTTP/1.1 200 OK\r\nX-Pad: " + String(repeating: "h", count: HTTPWireParser.maxHeaderBytes + 64) + "\r\n\r\n").utf8)
+        #expect(throws: HTTPParseError.headerTooLarge) {
+            _ = try HTTPWireParser.parseResponse(from: hugeResp, eofReached: false)
+        }
+    }
+
+    @Test("IPv6 authority brackets, RFC 9110 §8.6 Content-Length rules, 1xx skipping, and ISO-8859-1 error pages")
+    func ipv6HeadStatusAndInformationalResponses() throws {
+        // IPv6 authority re-bracketing
+        let v6 = try #require(HTTPTargetEndpoint.parse(absoluteURL: "http://[::1]:8080/index.html"))
+        #expect(v6.host == "::1")
+        #expect(v6.port == 8080)
+        #expect(v6.hostHeaderValue == "[::1]:8080")
+        #expect(v6.absoluteURLString == "http://[::1]:8080/index.html")
+
+        // HEAD preserves original Content-Length; 204 & 304 without Content-Length omit it
+        let headResp = HTTPResponse(statusCode: 200, headers: [("Content-Length", "4200")], body: Data())
+        let headWire = String(decoding: headResp.serializeForClassicClient(omitBody: true), as: UTF8.self)
+        #expect(headWire.contains("Content-Length: 4200\r\n"))
+
+        let noContentWire = String(decoding: HTTPResponse(statusCode: 204).serializeForClassicClient(), as: UTF8.self)
+        #expect(!noContentWire.lowercased().contains("content-length"))
+
+        let notModWire = String(decoding: HTTPResponse(statusCode: 304).serializeForClassicClient(), as: UTF8.self)
+        #expect(!notModWire.lowercased().contains("content-length"))
+
+        // ISO-8859-1 error page encodes non-ASCII scalars as numeric entities (pure 7-bit ASCII)
+        let errPage = HTTPResponse.plainError(statusCode: 502, title: "Bad Gateway", message: "Café — 日本語")
+        let errText = String(decoding: errPage.body, as: UTF8.self)
+        #expect(errText.unicodeScalars.allSatisfy { $0.value <= 0x7F })
+        #expect(errText.contains("&#233;"))
+
+        // Incremental O(n) parser skips 100 Continue + 103 Early Hints and parses final 200 OK (1 byte at a time)
+        let stream = Data(
+            ("HTTP/1.1 100 Continue\r\n\r\n" +
+             "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n" +
+             "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nHello").utf8
+        )
+        var inc = IncrementalHTTPResponseParser()
+        var finalResp: HTTPResponse?
+        for byte in stream {
+            if let done = try inc.feed(Data([byte])) {
+                finalResp = done
+            }
+        }
+        let parsed = try #require(finalResp)
+        #expect(parsed.statusCode == 200)
+        #expect(String(data: parsed.body, encoding: .utf8) == "Hello")
+
+        // Wayback credential stripping
+        let credReq = HTTPRequest(
+            method: "GET",
+            target: "http://example.com/private",
+            headers: [
+                ("Cookie", "session=secret"),
+                ("Authorization", "Bearer topsecret"),
+                ("Accept", "text/html"),
+            ]
+        )
+        let wbWire = String(decoding: credReq.serializeUpstreamRequest(endpoint: v6, stripCredentials: true), as: UTF8.self)
+        #expect(!wbWire.lowercased().contains("cookie:"))
+        #expect(!wbWire.lowercased().contains("authorization:"))
+        #expect(wbWire.contains("Accept: text/html"))
+    }
 }
 
 // MARK: - 2. Gzip & Deflate Decompression
@@ -141,10 +231,23 @@ struct HTTPDecompressorTests {
         106, 28, 213, 72, 134, 70, 27, 253, 2, 59, 27, 125, 72, 225, 164, 15, 46, 169, 0,
     ]
 
-    @Test("Decompress gzip Content-Encoding")
+    @Test("Decompress gzip Content-Encoding including concatenated RFC 1952 multi-member streams")
     func decompressGzip() throws {
-        let out = try HTTPDecompressor.decompress(Data(Self.gzipBytes), contentEncoding: "gzip")
-        #expect(out == Self.expectedSample)
+        let single = try HTTPDecompressor.decompress(Data(Self.gzipBytes), contentEncoding: "gzip")
+        #expect(single == Self.expectedSample)
+
+        // Concatenated two-member gzip stream (RFC 1952 §2.2)
+        var twoMembers = Data(Self.gzipBytes)
+        twoMembers.append(contentsOf: Self.gzipBytes)
+        let doubleOut = try HTTPDecompressor.decompress(twoMembers, contentEncoding: "gzip")
+        var expectedDouble = Self.expectedSample
+        expectedDouble.append(Self.expectedSample)
+        #expect(doubleOut == expectedDouble)
+
+        // Combined output limit enforced across members
+        #expect(throws: HTTPDecompressionError.outputLimitExceeded) {
+            _ = try HTTPDecompressor.decompress(twoMembers, contentEncoding: "gzip", maxOutputBytes: Self.expectedSample.count + 10)
+        }
     }
 
     @Test("Decompress zlib and raw DEFLATE Content-Encoding")
@@ -331,6 +434,32 @@ struct RewriterTests {
         #expect(ipv6Rule?.remoteHost == "::1")
         #expect(ipv6Rule?.remotePort == 587)
         #expect(ipv6Rule?.startTLS == .smtp)
+
+        // Retro mode preserves `id` anchor targets, preserves downgraded `<base href>`, and emits ASCII-safe ISO-8859-1
+        let anchorDoc = """
+        <html><head>
+        <base href="https://docs.example.com:8443/guide/">
+        <title>Guide Café</title>
+        </head><body>
+        <h2 id="intro" class="big">Introduction — 日本語</h2>
+        <a href="#intro">Jump</a>
+        </body></html>
+        """
+        var downgradedAuthorities: [HTTPSAuthorityKey] = []
+        let retroDoc = HTMLRewriter.simplifyHTMLForRetroBrowser(anchorDoc) { auth in
+            downgradedAuthorities.append(auth)
+        }
+        #expect(retroDoc.contains("<base href=\"http://docs.example.com:8443/guide/\">"))
+        #expect(retroDoc.contains("<h2 id=\"intro\">"))
+        #expect(!retroDoc.contains("class=\"big\""))
+        #expect(retroDoc.unicodeScalars.allSatisfy { $0.value <= 0x7F })
+        #expect(downgradedAuthorities.contains(HTTPSAuthorityKey(host: "docs.example.com", port: 8443)))
+
+        // CSS @charset normalization to UTF-8
+        let latinCSS = "@charset \"iso-8859-1\";\nbody { background: url(https://cdn.example.com/bg.gif); }"
+        let normCSS = HTMLRewriter.rewriteCSSForTLSDowngrade(latinCSS, normalizeCharsetToUTF8: true)
+        #expect(normCSS.contains("@charset \"utf-8\";"))
+        #expect(normCSS.contains("url(http://cdn.example.com/bg.gif)"))
     }
 
     #if canImport(ImageIO) && canImport(CoreGraphics)
@@ -745,6 +874,31 @@ struct LoopbackIntegrationTests {
             let body = String(decoding: resp.body, as: UTF8.self)
             #expect(body.contains("Over Modern TLS!"))
             #expect(body.contains("href=\"http://127.0.0.1/more\""))
+
+            // Verify explicit non-80 TLS port (`https://127.0.0.1:<tlsPort>`) downgraded via HTML
+            // is automatically re-upgraded back to HTTPS on a follow-up plaintext `http://127.0.0.1:<tlsPort>` request!
+            await proxy.rememberHTTPSAuthority(HTTPSAuthorityKey(host: "127.0.0.1", port: tlsPort))
+            let followupReq = Data("GET http://127.0.0.1:\(tlsPort)/followup HTTP/1.0\r\n\r\n".utf8)
+            let followupRaw = try await sendRawTCPRequest(port: proxyPort, payload: followupReq, group: elg)
+            let followupResp = try #require(try HTTPWireParser.parseResponse(from: followupRaw, eofReached: true))
+            #expect(followupResp.statusCode == 200)
+            #expect(String(decoding: followupResp.body, as: UTF8.self).contains("Over Modern TLS!"))
+
+            // Verify corrupt Content-Encoding: gzip throws instead of forwarding corrupt bytes
+            let corruptUpstream = HTTPResponse(
+                statusCode: 200,
+                headers: [("Content-Encoding", "gzip"), ("Content-Type", "text/html")],
+                body: Data([0x00, 0x01, 0x02, 0x03])
+            )
+            #expect(throws: HTTPDecompressionError.invalidHeader) {
+                _ = try RetroHTTPProxyServer.transformResponse(
+                    corruptUpstream,
+                    originalEndpoint: HTTPTargetEndpoint(scheme: "http", host: "example.com", port: 80, pathAndQuery: "/"),
+                    clientHTTPVersion: "HTTP/1.0",
+                    isHeadRequest: false,
+                    configuration: RetroHTTPProxyConfiguration()
+                )
+            }
         } catch {
             await proxy.stop()
             try? await tlsOrigin.close().get()

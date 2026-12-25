@@ -6,8 +6,9 @@
 // 1.2/1.3 (RFC 8446) servers:
 // - Implicit TLS (RFC 8314 §3 / RFC 8143): IRC :6697, IMAPS :993, POP3S :995,
 //   SMTPS :465, NNTPS :563
-// - Explicit STARTTLS upgrades driven by STARTTLSStateMachine: SMTP (RFC 3207),
-//   IMAP (RFC 2595 §3 / RFC 3501 §6.2.1), and POP3 (RFC 2595 §4 / RFC 1939).
+// - Explicit STARTTLS upgrades driven by STARTTLSStateMachine with bounded
+//   handshake deadlines: SMTP (RFC 3207), IMAP (RFC 2595 §3 / RFC 3501 §6.2.1),
+//   and POP3 (RFC 2595 §4 / RFC 1939).
 
 import Foundation
 import Logging
@@ -36,12 +37,16 @@ private let tlsBridgeLogger = Logger(label: "com.codebutler.aftertalk.retroproxy
 /// - In implicit TLS mode (``STARTTLSProtocol/none``), `NIOSSLClientHandler` is attached
 ///   at TCP connect with RFC 6066 §3 SNI (skipping IP literals).
 /// - In STARTTLS mode (`.smtp`, `.imap`, `.pop3`), ``UpstreamSTARTTLSHandler`` runs
-///   ``STARTTLSStateMachine`` in plaintext, dynamically inserts `NIOSSLClientHandler` at
-///   pipeline position `.first` on upgrade, replays the saved server greeting to the
-///   plaintext Classic client, and activates bidirectional piping via ``ProxyByteRelayHandler``.
+///   ``STARTTLSStateMachine`` under a strict deadline (`startTLSTimeoutSeconds`),
+///   dynamically inserts `NIOSSLClientHandler` at pipeline position `.first` on upgrade,
+///   replays the saved server greeting to the plaintext Classic client, and activates
+///   backpressure-aware bidirectional piping via ``ProxyByteRelayHandler``.
 public actor RetroTLSBridgeServer {
     /// Shared thread-safe ring buffer recording TLS bridge session opens, closes, and errors.
     public nonisolated let logBuffer: RetroProxyLogBuffer
+    /// Maximum seconds allowed for a plaintext STARTTLS negotiation + TLS upgrade before
+    /// timing out and tearing down both ends of the bridge.
+    public nonisolated let startTLSTimeoutSeconds: Int
 
     private var group: MultiThreadedEventLoopGroup?
     private var listeners: [UUID: (rule: TLSBridgeForwardRule, channel: Channel, boundPort: UInt16)] = [:]
@@ -50,8 +55,12 @@ public actor RetroTLSBridgeServer {
     private var totalBytesTransferred: UInt64 = 0
 
     /// Creates a new ``RetroTLSBridgeServer`` writing session events to `logBuffer`.
-    public init(logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer()) {
+    public init(
+        logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer(),
+        startTLSTimeoutSeconds: Int = 15
+    ) {
         self.logBuffer = logBuffer
+        self.startTLSTimeoutSeconds = max(1, startTLSTimeoutSeconds)
     }
 
     /// `true` while at least one local forwarding listener is bound and accepting connections.
@@ -270,12 +279,13 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
             }
         } else {
             // Explicit STARTTLS (RFC 3207 / RFC 2595): connect plaintext, drive the
-            // protocol-specific upgrade handshake, insert NIOSSLClientHandler at `.first`,
-            // and replay the initial server greeting to the plaintext Classic Mac client.
+            // protocol-specific upgrade handshake under a strict deadline, insert
+            // NIOSSLClientHandler at `.first`, and replay the initial server greeting.
             let handshakeHandler = UpstreamSTARTTLSHandler(
                 rule: rule,
                 sslContext: sslContext,
                 sniHost: sniHost,
+                timeoutSeconds: bridge.startTLSTimeoutSeconds,
                 onUpgraded: { upstreamChannel, greeting in
                     sessionTracker.markOpened(status: "\(rule.startTLS.shortLabel) Connected")
                     Self.wireBidirectionalPipe(
@@ -377,8 +387,9 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 // MARK: - Upstream STARTTLS Handshake Handler
 
 /// Temporary SwiftNIO handler attached to a freshly opened plaintext upstream socket to
-/// drive ``STARTTLSStateMachine`` (SMTP RFC 3207, IMAP/POP3 RFC 2595), remove itself upon
-/// completion, and insert `NIOSSLClientHandler` at `.first` to initiate TLS 1.2/1.3.
+/// drive ``STARTTLSStateMachine`` (SMTP RFC 3207, IMAP/POP3 RFC 2595) under a strict
+/// handshake deadline, remove itself upon completion, and insert `NIOSSLClientHandler`
+/// at `.first` to initiate TLS 1.2/1.3.
 private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -386,24 +397,42 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
     private let rule: TLSBridgeForwardRule
     private let sslContext: NIOSSLContext
     private let sniHost: String?
+    private let timeoutSeconds: Int
     private let onUpgraded: @Sendable (Channel, Data) -> Void
     private let onFailed: @Sendable (Error) -> Void
     private var stateMachine: STARTTLSStateMachine
+    private var deadlineTask: Scheduled<Void>?
     private var finished = false
 
     init(
         rule: TLSBridgeForwardRule,
         sslContext: NIOSSLContext,
         sniHost: String?,
+        timeoutSeconds: Int = 15,
         onUpgraded: @escaping @Sendable (Channel, Data) -> Void,
         onFailed: @escaping @Sendable (Error) -> Void
     ) {
         self.rule = rule
         self.sslContext = sslContext
         self.sniHost = sniHost
+        self.timeoutSeconds = max(1, timeoutSeconds)
         self.onUpgraded = onUpgraded
         self.onFailed = onFailed
         self.stateMachine = STARTTLSStateMachine(protocol: rule.startTLS)
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        // Enforce a bounded deadline covering the entire STARTTLS plaintext negotiation
+        // (banner + EHLO/CAPABILITY/STLS + TLS pipeline upgrade) so silent/stalled upstream
+        // servers never leave both client and upstream sockets wedged with autoRead=false.
+        let ch = context.channel
+        deadlineTask = context.eventLoop.scheduleTask(in: .seconds(Int64(timeoutSeconds))) { [weak self] in
+            guard let self, !self.finished else { return }
+            self.finished = true
+            self.deadlineTask = nil
+            ch.close(promise: nil)
+            self.onFailed(RetroProxyServerError.upstreamTimeout)
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -423,6 +452,7 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
                     context.writeAndFlush(wrapOutboundOut(out), promise: nil)
                 case .upgradeToTLS(let greeting):
                     finished = true
+                    cancelDeadline()
                     let channel = context.channel
                     let sslCtx = self.sslContext
                     let sni = self.sniHost
@@ -457,6 +487,7 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        cancelDeadline()
         if !finished {
             failOnce(
                 RetroProxyServerError.upstreamConnectionFailed("Upstream closed during \(rule.startTLS.displayLabel)"),
@@ -469,7 +500,13 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
         failOnce(error, context: context)
     }
 
+    private func cancelDeadline() {
+        deadlineTask?.cancel()
+        deadlineTask = nil
+    }
+
     private func failOnce(_ error: Error, context: ChannelHandlerContext) {
+        cancelDeadline()
         guard !finished else { return }
         finished = true
         context.close(promise: nil)

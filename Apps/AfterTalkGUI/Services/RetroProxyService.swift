@@ -64,8 +64,12 @@ final class RetroProxyService {
     private let logBuffer = RetroProxyLogBuffer(capacity: 200)
     private var httpServer: RetroHTTPProxyServer?
     private var httpTask: Task<Void, Never>?
+    private var httpStoppingTask: Task<Void, Never>?
+    private var httpRunToken: UInt64 = 0
     private var tlsServer: RetroTLSBridgeServer?
     private var tlsTask: Task<Void, Never>?
+    private var tlsStoppingTask: Task<Void, Never>?
+    private var tlsRunToken: UInt64 = 0
 
     init() {
         loadPersistedConfig()
@@ -171,23 +175,36 @@ final class RetroProxyService {
 
         persistConfig()
         let cfg = makeHTTPConfiguration(port: port)
+        httpRunToken &+= 1
+        let myToken = httpRunToken
+        let pendingStop = httpStoppingTask
+
         isHTTPStarting = true
         httpStatusMessage = "Starting HTTP proxy on :\(port)..."
 
         let logBuf = self.logBuffer
         httpTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            // Wait for any previous server shutdown to finish releasing its TCP socket
+            // before attempting to bind the same port again.
+            await pendingStop?.value
+            guard let self, self.httpRunToken == myToken, !Task.isCancelled else { return }
+
             let srv = RetroHTTPProxyServer(configuration: cfg, logBuffer: logBuf)
             self.httpServer = srv
             do {
                 let bound = try await srv.start()
+                guard self.httpRunToken == myToken, !Task.isCancelled else {
+                    await srv.stop()
+                    return
+                }
                 self.isHTTPStarting = false
                 self.isHTTPRunning = true
                 self.httpBoundPort = bound
                 self.httpStatusMessage = "Listening on \(cfg.bindHost):\(bound)"
 
-                while !Task.isCancelled && self.isHTTPRunning {
+                while !Task.isCancelled && self.httpRunToken == myToken && self.isHTTPRunning {
                     let st = await srv.stats()
+                    guard self.httpRunToken == myToken else { break }
                     self.httpActiveConnections = st.activeConnections
                     self.httpTotalRequests = st.totalRequests
                     self.httpTotalBytes = st.totalBytesTransferred
@@ -197,10 +214,15 @@ final class RetroProxyService {
             } catch is CancellationError {
                 // Normal stop
             } catch {
-                self.httpErrorMessage = PlatinumForm.friendlyError(error)
+                if self.httpRunToken == myToken {
+                    self.httpErrorMessage = PlatinumForm.friendlyError(error)
+                }
             }
 
             await srv.stop()
+            // Guard teardown with run token so an older cancelled stop cannot clobber
+            // a newly started HTTP proxy instance.
+            guard self.httpRunToken == myToken else { return }
             self.httpServer = nil
             self.isHTTPStarting = false
             self.isHTTPRunning = false
@@ -214,18 +236,30 @@ final class RetroProxyService {
     }
 
     func stopHTTPProxy() {
-        guard isHTTPRunning || isHTTPStarting || httpServer != nil else {
+        guard isHTTPRunning || isHTTPStarting || httpServer != nil || httpTask != nil else {
             httpStatusMessage = "HTTP Proxy is off."
             return
         }
+        httpRunToken &+= 1
         httpStatusMessage = "Stopping HTTP Proxy..."
         isHTTPRunning = false
         isHTTPStarting = false
-        httpTask?.cancel()
+        let prevTask = httpTask
         httpTask = nil
-        if let active = httpServer {
-            httpServer = nil
-            Task { await active.stop() }
+        prevTask?.cancel()
+        let active = httpServer
+        httpServer = nil
+        let previousStop = httpStoppingTask
+        httpStoppingTask = Task { @MainActor [weak self] in
+            await previousStop?.value
+            await active?.stop()
+            await prevTask?.value
+            guard let self, !self.isHTTPRunning, !self.isHTTPStarting else { return }
+            self.httpBoundPort = 0
+            self.httpActiveConnections = 0
+            self.httpStatusMessage = self.httpErrorMessage.isEmpty
+                ? "HTTP Proxy is off."
+                : "HTTP Proxy stopped."
         }
         httpActiveConnections = 0
     }
@@ -243,24 +277,36 @@ final class RetroProxyService {
         }
 
         persistConfig()
+        tlsRunToken &+= 1
+        let myToken = tlsRunToken
+        let pendingStop = tlsStoppingTask
+
         isTLSStarting = true
         tlsStatusMessage = "Starting \(PlatinumForm.plural(enabledRules.count, "listener"))..."
 
         let logBuf = self.logBuffer
         let rulesSnapshot = enabledRules
         tlsTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            // Wait for any previous bridge shutdown to close its listening sockets before rebinding.
+            await pendingStop?.value
+            guard let self, self.tlsRunToken == myToken, !Task.isCancelled else { return }
+
             let srv = RetroTLSBridgeServer(logBuffer: logBuf)
             self.tlsServer = srv
             do {
                 let bound = try await srv.start(rules: rulesSnapshot)
+                guard self.tlsRunToken == myToken, !Task.isCancelled else {
+                    await srv.stop()
+                    return
+                }
                 self.isTLSStarting = false
                 self.isTLSRunning = true
                 self.tlsActiveListeners = bound.count
                 self.tlsStatusMessage = "Active (\(PlatinumForm.plural(bound.count, "port")) forwarded)"
 
-                while !Task.isCancelled && self.isTLSRunning {
+                while !Task.isCancelled && self.tlsRunToken == myToken && self.isTLSRunning {
                     let st = await srv.stats()
+                    guard self.tlsRunToken == myToken else { break }
                     self.tlsActiveListeners = st.activeListeners
                     self.tlsActiveSessions = st.activeSessions
                     self.tlsTotalSessions = st.totalSessions
@@ -271,10 +317,13 @@ final class RetroProxyService {
             } catch is CancellationError {
                 // Normal stop
             } catch {
-                self.tlsErrorMessage = PlatinumForm.friendlyError(error)
+                if self.tlsRunToken == myToken {
+                    self.tlsErrorMessage = PlatinumForm.friendlyError(error)
+                }
             }
 
             await srv.stop()
+            guard self.tlsRunToken == myToken else { return }
             self.tlsServer = nil
             self.isTLSStarting = false
             self.isTLSRunning = false
@@ -288,18 +337,30 @@ final class RetroProxyService {
     }
 
     func stopTLSBridge() {
-        guard isTLSRunning || isTLSStarting || tlsServer != nil else {
+        guard isTLSRunning || isTLSStarting || tlsServer != nil || tlsTask != nil else {
             tlsStatusMessage = "TLS Bridge is off."
             return
         }
+        tlsRunToken &+= 1
         tlsStatusMessage = "Stopping TLS Bridge..."
         isTLSRunning = false
         isTLSStarting = false
-        tlsTask?.cancel()
+        let prevTask = tlsTask
         tlsTask = nil
-        if let active = tlsServer {
-            tlsServer = nil
-            Task { await active.stop() }
+        prevTask?.cancel()
+        let active = tlsServer
+        tlsServer = nil
+        let previousStop = tlsStoppingTask
+        tlsStoppingTask = Task { @MainActor [weak self] in
+            await previousStop?.value
+            await active?.stop()
+            await prevTask?.value
+            guard let self, !self.isTLSRunning, !self.isTLSStarting else { return }
+            self.tlsActiveListeners = 0
+            self.tlsActiveSessions = 0
+            self.tlsStatusMessage = self.tlsErrorMessage.isEmpty
+                ? "TLS Bridge is off."
+                : "TLS Bridge stopped."
         }
         tlsActiveListeners = 0
         tlsActiveSessions = 0

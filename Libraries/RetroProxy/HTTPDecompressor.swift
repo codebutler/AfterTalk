@@ -4,7 +4,7 @@
 // Zero-dependency pure-Swift decompressor implementing:
 // - RFC 1951 (DEFLATE Compressed Data Format Specification v1.3)
 // - RFC 1950 (ZLIB Compressed Data Format Specification v3.3)
-// - RFC 1952 (GZIP File Format Specification v4.3)
+// - RFC 1952 (GZIP File Format Specification v4.3, including concatenated multi-member streams)
 //
 // Runs identically on macOS, Linux, and WebAssembly (WASI) with no C zlib modulemap
 // dependencies, ensuring Classic Mac browsers (which do not support HTTP compression)
@@ -76,52 +76,78 @@ public enum HTTPDecompressor {
         return current
     }
 
-    /// Decompresses an RFC 1952 gzip member stream.
+    /// Decompresses a single or concatenated multi-member RFC 1952 gzip stream.
     ///
-    /// Parses the 10-byte fixed header (`ID1=0x1F`, `ID2=0x8B`, `CM=0x08` DEFLATE,
-    /// `FLG`, `MTIME`, `XFL`, `OS`), skips optional `FEXTRA`, `FNAME`, `FCOMMENT`, and
-    /// `FHCRC` sections (RFC 1952 §2.3.1), and inflates the DEFLATE payload preceding
-    /// the 8-byte `CRC32` + `ISIZE` trailer.
+    /// Per RFC 1952 §2.2, a gzip file/stream consists of a series of one or more
+    /// concatenated members ("multiple members appear one after the other"). Each member
+    /// has a 10-byte fixed header (`ID1=0x1F`, `ID2=0x8B`, `CM=0x08` DEFLATE, `FLG`,
+    /// `MTIME`, `XFL`, `OS`), optional `FEXTRA`/`FNAME`/`FCOMMENT`/`FHCRC` fields
+    /// (RFC 1952 §2.3.1), a DEFLATE payload, and an 8-byte `CRC32` + `ISIZE` trailer.
+    /// The combined `maxOutputBytes` safety limit is enforced across all members.
     public static func gunzip(_ data: Data, maxOutputBytes: Int = defaultMaxOutputBytes) throws -> Data {
         let bytes = [UInt8](data)
-        // Minimum valid gzip member: 10-byte header + 8-byte CRC32/ISIZE trailer.
         guard bytes.count >= 18 else { throw HTTPDecompressionError.invalidHeader }
-        // RFC 1952 §2.3.1: ID1 = 0x1F, ID2 = 0x8B, CM = 8 (DEFLATE).
-        guard bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 0x08 else {
-            throw HTTPDecompressionError.invalidHeader
-        }
-        let flags = bytes[3]
-        var offset = 10
 
-        // Bit 2 (0x04): FEXTRA — 2-byte little-endian XLEN followed by XLEN extra bytes.
-        if (flags & 0x04) != 0 {
-            guard offset + 2 <= bytes.count else { throw HTTPDecompressionError.invalidHeader }
-            let xlen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
-            offset += 2 + xlen
-        }
-        // Bit 3 (0x08): FNAME — NUL-terminated original filename (ISO-8859-1).
-        if (flags & 0x08) != 0 {
-            while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
-            offset += 1
-        }
-        // Bit 4 (0x10): FCOMMENT — NUL-terminated file comment.
-        if (flags & 0x10) != 0 {
-            while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
-            offset += 1
-        }
-        // Bit 1 (0x02): FHCRC — 2-byte CRC16 of the gzip header.
-        if (flags & 0x02) != 0 {
-            offset += 2
+        var offset = 0
+        var combined: [UInt8] = []
+
+        while offset < bytes.count {
+            // Minimum valid gzip member: 10-byte header + 8-byte CRC32/ISIZE trailer.
+            guard bytes.count - offset >= 18 else { throw HTTPDecompressionError.invalidHeader }
+            // RFC 1952 §2.3.1: ID1 = 0x1F, ID2 = 0x8B, CM = 8 (DEFLATE).
+            guard bytes[offset] == 0x1F, bytes[offset + 1] == 0x8B, bytes[offset + 2] == 0x08 else {
+                throw HTTPDecompressionError.invalidHeader
+            }
+            let flags = bytes[offset + 3]
+            offset += 10
+
+            // Bit 2 (0x04): FEXTRA — 2-byte little-endian XLEN followed by XLEN extra bytes.
+            if (flags & 0x04) != 0 {
+                guard offset + 2 <= bytes.count else { throw HTTPDecompressionError.invalidHeader }
+                let xlen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+                guard xlen <= bytes.count - (offset + 2) else { throw HTTPDecompressionError.invalidHeader }
+                offset += 2 + xlen
+            }
+            // Bit 3 (0x08): FNAME — NUL-terminated original filename (ISO-8859-1).
+            if (flags & 0x08) != 0 {
+                while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
+                guard offset < bytes.count else { throw HTTPDecompressionError.invalidHeader }
+                offset += 1
+            }
+            // Bit 4 (0x10): FCOMMENT — NUL-terminated file comment.
+            if (flags & 0x10) != 0 {
+                while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
+                guard offset < bytes.count else { throw HTTPDecompressionError.invalidHeader }
+                offset += 1
+            }
+            // Bit 1 (0x02): FHCRC — 2-byte CRC16 of the gzip header.
+            if (flags & 0x02) != 0 {
+                guard offset + 2 <= bytes.count else { throw HTTPDecompressionError.invalidHeader }
+                offset += 2
+            }
+
+            // Ensure at least 8 trailer bytes remain after the compressed payload.
+            guard offset <= bytes.count - 8 else {
+                throw HTTPDecompressionError.invalidHeader
+            }
+
+            let remainingBudget = maxOutputBytes - combined.count
+            let (memberOutput, consumed) = try inflateRawWithConsumed(
+                bytes,
+                startOffset: offset,
+                maxOutputBytes: remainingBudget
+            )
+            combined.append(contentsOf: memberOutput)
+
+            // Advance past the DEFLATE bitstream and the 8-byte RFC 1952 CRC32 + ISIZE trailer.
+            let afterMember = offset + consumed + 8
+            guard afterMember <= bytes.count else {
+                throw HTTPDecompressionError.invalidHeader
+            }
+            offset = afterMember
         }
 
-        // Ensure at least 1 payload byte sits before the 8-byte CRC32 + ISIZE trailer.
-        guard offset < bytes.count - 8 else {
-            throw HTTPDecompressionError.invalidHeader
-        }
-
-        let payload = Array(bytes[offset..<(bytes.count - 8)])
-        let inflated = try inflateRaw(payload, maxOutputBytes: maxOutputBytes)
-        return Data(inflated)
+        return Data(combined)
     }
 
     /// Decompresses an HTTP `Content-Encoding: deflate` payload.
@@ -146,8 +172,7 @@ public enum HTTPDecompressor {
                 let hasDict = (flg & 0x20) != 0
                 let startOffset = hasDict ? 6 : 2
                 if startOffset < bytes.count {
-                    let payload = Array(bytes[startOffset...])
-                    if let out = try? inflateRaw(payload, maxOutputBytes: maxOutputBytes) {
+                    if let (out, _) = try? inflateRawWithConsumed(bytes, startOffset: startOffset, maxOutputBytes: maxOutputBytes) {
                         return Data(out)
                     }
                 }
@@ -165,9 +190,20 @@ public enum HTTPDecompressor {
     /// - `BTYPE = 01` (RFC 1951 §3.2.6): compressed with fixed Huffman codes.
     /// - `BTYPE = 10` (RFC 1951 §3.2.7): compressed with dynamic Huffman codes.
     public static func inflateRaw(_ bytes: [UInt8], maxOutputBytes: Int = defaultMaxOutputBytes) throws -> [UInt8] {
-        var reader = BitReader(bytes: bytes)
+        try inflateRawWithConsumed(bytes, startOffset: 0, maxOutputBytes: maxOutputBytes).output
+    }
+
+    /// Inflates a raw RFC 1951 DEFLATE stream beginning at `startOffset` and returns both
+    /// the inflated bytes and the exact byte count consumed (byte-aligned after `BFINAL`),
+    /// enabling concatenated multi-member gzip framing per RFC 1952 §2.2.
+    public static func inflateRawWithConsumed(
+        _ bytes: [UInt8],
+        startOffset: Int = 0,
+        maxOutputBytes: Int = defaultMaxOutputBytes
+    ) throws -> (output: [UInt8], bytesConsumed: Int) {
+        var reader = BitReader(bytes: bytes, startOffset: startOffset)
         var output: [UInt8] = []
-        output.reserveCapacity(min(bytes.count * 3, maxOutputBytes))
+        output.reserveCapacity(min(max(0, bytes.count - startOffset) * 3, maxOutputBytes))
 
         while true {
             // RFC 1951 §3.2.3: 3-bit block header (1-bit BFINAL, 2-bit BTYPE).
@@ -184,7 +220,7 @@ public enum HTTPDecompressor {
                     throw HTTPDecompressionError.corruptedStream
                 }
                 let count = Int(len)
-                guard output.count + count <= maxOutputBytes else {
+                guard count <= maxOutputBytes - output.count else {
                     throw HTTPDecompressionError.outputLimitExceeded
                 }
                 let chunk = try reader.readBytes(count)
@@ -221,7 +257,11 @@ public enum HTTPDecompressor {
             }
         }
 
-        return output
+        // Discard remaining padding bits in the final byte so the consumed byte count points
+        // directly at the start of the gzip CRC32/ISIZE trailer (RFC 1952 §2.3.1).
+        reader.alignToByte()
+        let consumed = reader.bytesConsumed(from: startOffset)
+        return (output, consumed)
     }
 
     // MARK: - RFC 1951 Tables & Huffman Tree
@@ -273,14 +313,12 @@ public enum HTTPDecompressor {
         let hdist = try reader.readBits(5) + 1
         let hclen = try reader.readBits(4) + 4
 
-        // Read `hclen` 3-bit lengths for the meta code-length alphabet in permuted order.
         var codeLenLengths = [Int](repeating: 0, count: 19)
         for i in 0..<hclen {
             codeLenLengths[codeLengthOrder[i]] = try reader.readBits(3)
         }
         let codeLenTree = try HuffmanTree(codeLengths: codeLenLengths)
 
-        // Decode `hlit + hdist` combined code lengths using RFC 1951 §3.2.7 RLE symbols 16, 17, 18.
         let totalCodes = hlit + hdist
         var lengths: [Int] = []
         lengths.reserveCapacity(totalCodes)
@@ -290,7 +328,6 @@ public enum HTTPDecompressor {
             if sym < 16 {
                 lengths.append(sym)
             } else if sym == 16 {
-                // Repeat previous code length 3–6 times (2 extra bits).
                 guard let prev = lengths.last else { throw HTTPDecompressionError.corruptedStream }
                 let repeatCount = try reader.readBits(2) + 3
                 guard lengths.count + repeatCount <= totalCodes else {
@@ -298,14 +335,12 @@ public enum HTTPDecompressor {
                 }
                 for _ in 0..<repeatCount { lengths.append(prev) }
             } else if sym == 17 {
-                // Repeat length 0 for 3–10 times (3 extra bits).
                 let repeatCount = try reader.readBits(3) + 3
                 guard lengths.count + repeatCount <= totalCodes else {
                     throw HTTPDecompressionError.corruptedStream
                 }
                 for _ in 0..<repeatCount { lengths.append(0) }
             } else if sym == 18 {
-                // Repeat length 0 for 11–138 times (7 extra bits).
                 let repeatCount = try reader.readBits(7) + 11
                 guard lengths.count + repeatCount <= totalCodes else {
                     throw HTTPDecompressionError.corruptedStream
@@ -338,7 +373,6 @@ public enum HTTPDecompressor {
                 }
                 output.append(UInt8(sym))
             } else if sym == 256 {
-                // Symbol 256 terminates the current DEFLATE block (RFC 1951 §3.2.5).
                 return
             } else {
                 let lenIdx = sym - 257
@@ -356,7 +390,7 @@ public enum HTTPDecompressor {
                 guard distance > 0 && distance <= output.count else {
                     throw HTTPDecompressionError.corruptedStream
                 }
-                guard output.count + length <= maxOutputBytes else {
+                guard length <= maxOutputBytes - output.count else {
                     throw HTTPDecompressionError.outputLimitExceeded
                 }
 
@@ -380,7 +414,6 @@ public enum HTTPDecompressor {
 
         init(codeLengths: [Int]) throws {
             let maxLen = codeLengths.max() ?? 0
-            // RFC 1951 limits all DEFLATE Huffman codes to at most 15 bits.
             if maxLen > 15 { throw HTTPDecompressionError.corruptedStream }
             self.maxBits = maxLen
 
@@ -396,7 +429,6 @@ public enum HTTPDecompressor {
                 total += blCount[bits]
             }
 
-            // Sort symbols ascending within each bit-length bucket (RFC 1951 §3.2.2 rule 1).
             var syms = [Int](repeating: 0, count: total)
             for (symbol, len) in codeLengths.enumerated() where len > 0 {
                 syms[offsets[len]] = symbol
@@ -428,16 +460,17 @@ public enum HTTPDecompressor {
 
     // MARK: - LSB-first Bit Reader
 
-    /// LSB-first bitstream reader per RFC 1951 §3.1.1 (data elements are packed from
-    /// least-significant bit to most-significant bit within each byte).
+    /// LSB-first bitstream reader per RFC 1951 §3.1.1 with exact byte-offset accounting
+    /// for multi-member gzip framing.
     private struct BitReader {
         let bytes: [UInt8]
-        var bytePos: Int = 0
+        var bytePos: Int
         var bitBuf: UInt64 = 0
         var bitCount: Int = 0
 
-        init(bytes: [UInt8]) {
+        init(bytes: [UInt8], startOffset: Int = 0) {
             self.bytes = bytes
+            self.bytePos = startOffset
         }
 
         /// Reads `count` bits (LSB-first) as an unsigned integer.
@@ -457,11 +490,18 @@ public enum HTTPDecompressor {
             return value
         }
 
-        /// Discards remaining bits in the current partial byte (RFC 1951 §3.2.4 stored blocks).
+        /// Discards remaining padding bits in the current partial byte (RFC 1951 §3.2.4).
         mutating func alignToByte() {
             let discard = bitCount & 7
             bitBuf >>= UInt64(discard)
             bitCount -= discard
+        }
+
+        /// Returns the exact number of input bytes consumed from `startOffset` (accounting
+        /// for any unread whole bytes still buffered in `bitBuf`).
+        func bytesConsumed(from startOffset: Int) -> Int {
+            let unreadBufferedBytes = bitCount / 8
+            return (bytePos - unreadBufferedBytes) - startOffset
         }
 
         /// Reads a 16-bit unsigned little-endian integer (used for stored block `LEN`/`NLEN`).
