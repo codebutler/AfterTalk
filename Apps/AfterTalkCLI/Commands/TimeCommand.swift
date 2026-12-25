@@ -159,9 +159,9 @@ struct TimeCommand: AsyncParsableCommand {
                     } catch {
                         if activeTimeLord != nil {
                             // Keep TimeLord running when UDP 123 requires privileges or is already bound.
-                            fputs("Warning: SNTP server could not start: \(error.localizedDescription)\n", stderr)
-                            fputs("         Continuing with TimeLord over AppleTalk only.\n", stderr)
-                            fflush(stderr)
+                            let warning = "Warning: SNTP server could not start: \(error.localizedDescription)\n"
+                                + "         Continuing with TimeLord over AppleTalk only.\n"
+                            FileHandle.standardError.write(Data(warning.utf8))
                         } else {
                             throw error
                         }
