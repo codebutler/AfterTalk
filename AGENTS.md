@@ -63,6 +63,19 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 2. **MUST** upload and embed the actual screenshots directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes or local `/tmp/...` paths.
 3. Non-UI PRs must explicitly note `Screenshots: N/A (no UI changes)` in the PR description.
 
+### Linux GUI & Headless Wayland Testing (Sway)
+To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):
+
+```bash
+# On macOS (runs Ubuntu 24.04 + Swift 6.2 + cached SDL3 + headless Sway in Docker):
+./scripts/test-wayland-headless.sh --docker --out /tmp/wayland-sway-multiwindow.png
+
+# Directly on Linux (with SDL3, sway, grim, Mesa installed):
+./scripts/test-wayland-headless.sh --out /tmp/wayland-sway-multiwindow.png
+```
+
+GitHub Actions runs this automatically on every PR in the `Linux GUI & Headless Wayland (Sway)` job and uploads the `grim` capture as the `wayland-sway-screenshot` artifact.
+
 ### Swift Installation on Linux - Agent MUST Install If Missing
 **CRITICAL**: If Swift is not installed or the wrong version is present:
 1. **DO NOT** tell the user Swift needs to be installed - **INSTALL IT YOURSELF**
