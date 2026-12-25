@@ -148,6 +148,7 @@ MainActor.assumeIsolated {
     let appState = AppState()
     appState.refreshInterfaces()
     parseWidgetGalleryArgs(into: appState)
+    let statusBar = StatusBarController(appState: appState)
     let scene = AfterTalkScene(state: appState)
 
     // Wire OS Finder file drag-and-drop -> upload into focused browser window
@@ -238,8 +239,11 @@ MainActor.assumeIsolated {
                 appState.applyCurrentScheme()
             }
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
-            if !appState.showWidgetGallery && !isCapturing && appState.showChooser {
-                appState.autoStartDiscoveryIfNeeded()
+            if !appState.showWidgetGallery && !isCapturing {
+                statusBar.start()
+                if appState.showChooser {
+                    appState.autoStartDiscoveryIfNeeded()
+                }
             }
             if !isCapturing {
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
@@ -259,6 +263,7 @@ MainActor.assumeIsolated {
             appState.openSettingsWindow()
         },
         onWillTerminate: {
+            statusBar.stop()
             appState.disconnectAll()
         }
     ) {
@@ -652,8 +657,11 @@ MainActor.assumeIsolated {
                 appState.applyCurrentScheme()
             }
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
-            if !appState.showWidgetGallery && !isCapturing && appState.showChooser {
-                appState.autoStartDiscoveryIfNeeded()
+            if !appState.showWidgetGallery && !isCapturing {
+                statusBar.start()
+                if appState.showChooser {
+                    appState.autoStartDiscoveryIfNeeded()
+                }
             }
             if !isCapturing {
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
@@ -670,6 +678,7 @@ MainActor.assumeIsolated {
             ScreenshotCapture.startIfRequested(appState: appState)
         },
         onWillTerminate: {
+            statusBar.stop()
             appState.disconnectAll()
         }
     )

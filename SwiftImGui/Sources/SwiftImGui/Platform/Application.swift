@@ -193,6 +193,7 @@ public final class Application {
         app.run()
 
         // Clean shutdown: destroy all native windows, then root context & shared font atlas.
+        SystemTray.destroyAll()
         renderTimer.invalidate()
         NativeWindowManager.shared.stop()
         macHost.shutdown()
@@ -273,6 +274,7 @@ public final class Application {
         app.activate()
         app.run()
 
+        SystemTray.destroyAll()
         renderTimer.invalidate()
         ImGui_ImplMetal_Bridge_Shutdown()
         ImGui_ImplOSX_Bridge_Shutdown()
@@ -285,6 +287,12 @@ public final class Application {
     @MainActor
     public static func quit() {
         NSApplication.shared.terminate(nil)
+    }
+
+    /// Activates the application, bringing it to the foreground.
+    @MainActor
+    public static func activate() {
+        NSApplication.shared.activate()
     }
 
     /// Brings all visible application windows to the front.
@@ -534,6 +542,11 @@ public final class Application {
     }
 
     @MainActor
+    public static func activate() {
+        // On Linux/Wayland, focusing/opening the target window raises it.
+    }
+
+    @MainActor
     public static func bringAllWindowsToFront() {
         if NativeWindowManager.shared.isEnabled {
             NativeWindowManager.shared.bringAllToFront()
@@ -555,6 +568,7 @@ public final class Application {
         while running {
             let frameStart = SDL_GetTicks()
             pollEvents()
+            SystemTray.tickAll()
 
             if showsMainWindow {
                 ImGuiBootstrap.prepareFrame()
@@ -792,6 +806,8 @@ public final class Application {
             free(ptr)
             iniFilenamePtr = nil
         }
+
+        SystemTray.destroyAll()
 
         SDL_GL_DestroyContext(glContext)
         SDL_DestroyWindow(window)

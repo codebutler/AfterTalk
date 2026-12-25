@@ -58,6 +58,7 @@
 		2FA3FF42D335B675A7FF4775 /* AFPServerCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6374433C33DC9F8DD2212FC /* AFPServerCore.swift */; };
 		2FC9BCAD7A6C31598C3D9FD5 /* TrustStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2657AACD1EC75A3D7CB461 /* TrustStore.swift */; };
 		2FD80CC60F270102738B1B00 /* NewFolderDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 986C15927970E4E436F79C10 /* NewFolderDialog.swift */; };
+		30034D9EA06E2731C1F30F1B /* StatusBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2526327DFF9A43A472679273 /* StatusBarController.swift */; };
 		30F586E9150B111B0731A3D2 /* AppleTalkRouterService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D1DA64ECB7B2F7E7AF0B31 /* AppleTalkRouterService.swift */; };
 		310AB09A938FB6DEE441822B /* IconTextureCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F664D9BBE1F45DCE9752640 /* IconTextureCache.swift */; };
 		312C06FFE12CC0C44B5861EF /* FSKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8D6BEC7DBB1483174F28C4A0 /* FSKit.framework */; };
@@ -713,6 +714,7 @@
 		21033DF5251452EBEA724A29 /* RouterPort.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterPort.swift; sourceTree = "<group>"; };
 		2417E75B38D5C6B38092BAC2 /* AFPSessionHandler+Commands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AFPSessionHandler+Commands.swift"; sourceTree = "<group>"; };
 		241F0FC6D278F752D9EEB633 /* XPCDDPDatagramIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCDDPDatagramIO.swift; sourceTree = "<group>"; };
+		2526327DFF9A43A472679273 /* StatusBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarController.swift; sourceTree = "<group>"; };
 		26C420618429AA284762922A /* DSIPacketBuilderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSIPacketBuilderTests.swift; sourceTree = "<group>"; };
 		27E2F3F7B9CDC69085D10F5E /* LocalAppleTalkService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAppleTalkService.swift; sourceTree = "<group>"; };
 		289B21107B3237F5EA890D72 /* AFPErrorMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPErrorMapper.swift; sourceTree = "<group>"; };
@@ -1070,6 +1072,7 @@
 				6421D5FB75B601731386068A /* PlatformBridge.swift */,
 				EC5D9A08F4EC194EA8169E85 /* PlatinumForm.swift */,
 				F9DBA4F816A3E1B0B294A408 /* ScreenshotCapture.swift */,
+				2526327DFF9A43A472679273 /* StatusBarController.swift */,
 			);
 			path = Utilities;
 			sourceTree = "<group>";
@@ -2403,6 +2406,7 @@
 				B7D12E54F7D2BD956CB1A2B9 /* ScreenshotCapture.swift in Sources */,
 				AB5D8F7A894FBE65EABE9C0A /* ServerAddressDialog.swift in Sources */,
 				40EE9C758FDDE43DA0702F5F /* SettingsScreen.swift in Sources */,
+				30034D9EA06E2731C1F30F1B /* StatusBarController.swift in Sources */,
 				8ADFDBF77EB64BFB9C61C530 /* SystemIconTextures.swift in Sources */,
 				CBFCFE4B2FDD29473CA55932 /* TextViewerDialog.swift in Sources */,
 				47C75639AEF9AD3EEC5FB5F9 /* TimeServerService.swift in Sources */,

@@ -908,3 +908,81 @@ struct NativeWindowManagerLifecycleTests {
         #expect(mgr.activeOverlayCount == 0)
     }
 }
+
+@Suite("SystemTray")
+struct SystemTrayTests {
+    @Test("TrayIcon validates RGBA buffer dimensions")
+    func trayIconValidation() {
+        let valid = TrayIcon(rgba: [UInt8](repeating: 255, count: 4 * 4 * 4), width: 4, height: 4, isTemplate: true)
+        #expect(valid.isValid)
+        #expect(valid.isTemplate)
+
+        let wrongCount = TrayIcon(rgba: [UInt8](repeating: 0, count: 10), width: 4, height: 4)
+        #expect(!wrongCount.isValid)
+
+        let zeroSize = TrayIcon(rgba: [], width: 0, height: 4)
+        #expect(!zeroSize.isValid)
+    }
+
+    @Test("TrayMenuItem signature detects structural and state changes")
+    func trayMenuSignature() {
+        let base: [TrayMenuItem] = [
+            .action(title: "Chooser...") {},
+            .action(title: "AppleShare", isChecked: false, isEnabled: true) {},
+            .separator,
+            .submenu(title: "Tools", items: [
+                .action(title: "AppleTalk Tools...") {},
+            ]),
+        ]
+        let identicalClosuresDifferent: [TrayMenuItem] = [
+            .action(title: "Chooser...") {},
+            .action(title: "AppleShare", isChecked: false, isEnabled: true) {},
+            .separator,
+            .submenu(title: "Tools", items: [
+                .action(title: "AppleTalk Tools...") {},
+            ]),
+        ]
+        #expect(TrayMenuItem.signature(for: base) == TrayMenuItem.signature(for: identicalClosuresDifferent))
+
+        let checkedChanged: [TrayMenuItem] = [
+            .action(title: "Chooser...") {},
+            .action(title: "AppleShare", isChecked: true, isEnabled: true) {},
+            .separator,
+            .submenu(title: "Tools", items: [
+                .action(title: "AppleTalk Tools...") {},
+            ]),
+        ]
+        #expect(TrayMenuItem.signature(for: base) != TrayMenuItem.signature(for: checkedChanged))
+
+        let buttonVsCheckbox: [TrayMenuItem] = [
+            .action(title: "Chooser...") {},
+            .action(title: "AppleShare", isChecked: nil, isEnabled: true) {},
+            .separator,
+            .submenu(title: "Tools", items: [
+                .action(title: "AppleTalk Tools...") {},
+            ]),
+        ]
+        #expect(TrayMenuItem.signature(for: base) != TrayMenuItem.signature(for: buttonVsCheckbox))
+
+        let enabledChanged: [TrayMenuItem] = [
+            .action(title: "Chooser...") {},
+            .action(title: "AppleShare", isChecked: false, isEnabled: false) {},
+            .separator,
+            .submenu(title: "Tools", items: [
+                .action(title: "AppleTalk Tools...") {},
+            ]),
+        ]
+        #expect(TrayMenuItem.signature(for: base) != TrayMenuItem.signature(for: enabledChanged))
+
+        let submenuChanged: [TrayMenuItem] = [
+            .action(title: "Chooser...") {},
+            .action(title: "AppleShare", isChecked: false, isEnabled: true) {},
+            .separator,
+            .submenu(title: "Tools", items: [
+                .action(title: "AppleTalk Tools...") {},
+                .action(title: "Router...") {},
+            ]),
+        ]
+        #expect(TrayMenuItem.signature(for: base) != TrayMenuItem.signature(for: submenuChanged))
+    }
+}
