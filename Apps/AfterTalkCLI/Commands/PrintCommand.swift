@@ -375,7 +375,7 @@ struct PrintCommand: AsyncParsableCommand {
                     } catch {
                         print("Failed to save job '\(title.sanitizedForDisplay())' from \(from): \(error)")
                     }
-                    fflush(stdout)
+                    fflush(nil)
                 }
             )
 
@@ -384,7 +384,7 @@ struct PrintCommand: AsyncParsableCommand {
                 print("Virtual LaserWriter '\(name.sanitizedForDisplay()):\(PAPConstants.nbpType)@\(zone.sanitizedForDisplay())' listening on \(sls.network).\(sls.node).\(sls.socket) (\(iface))")
                 print("Output: \(destinationSummary)")
                 print("Press Ctrl+C to stop.")
-                fflush(stdout)
+                fflush(nil)
 
                 // Wait until cancelled (SIGINT/SIGTERM)
                 await withTaskCancellationHandler {

@@ -300,11 +300,11 @@ enum ScreenshotCapture {
         guard let printer = discovered,
               let idx = appState.discoveredPrinters.firstIndex(where: { $0.id == printer.id }) else {
             print("[PAP-E2E] Failed to discover LaserWriter '\(targetPrinter)' on \(iface)")
-            fflush(stdout)
+            fflush(nil)
             PlatformBridge.exitProcess(1)
         }
         print("[PAP-E2E] Direction A: Discovered '\(printer.object)' at \(printer.addressString) on \(printer.interface)")
-        fflush(stdout)
+        fflush(nil)
 
         // Select printer -> triggers live PAP SendStatus query
         appState.selectPrinter(at: Int32(idx))
@@ -315,7 +315,7 @@ enum ScreenshotCapture {
             }
         }
         print("[PAP-E2E] Direction A: Live PAP status = '\(appState.selectedPrinterStatus)'")
-        fflush(stdout)
+        fflush(nil)
         await waitFrames(300)
         await snap("01-chooser-laserwriter-live.png", in: outputDir, focusedOnly: true)
 
@@ -327,7 +327,7 @@ enum ScreenshotCapture {
                 if !appState.isSendingPrintJob { break }
             }
             print("[PAP-E2E] Direction A: Print finished, status = '\(appState.selectedPrinterStatus)'")
-            fflush(stdout)
+            fflush(nil)
             await waitFrames(300)
             await snap("02-chooser-printed-live.png", in: outputDir, focusedOnly: true)
         }
@@ -355,11 +355,11 @@ enum ScreenshotCapture {
         }
         guard appState.printSharingService.isRunning else {
             print("[PAP-E2E] Direction B: Failed to start Virtual LaserWriter: \(appState.printSharingService.errorMessage)")
-            fflush(stdout)
+            fflush(nil)
             PlatformBridge.exitProcess(1)
         }
         print("[PAP-E2E] Direction B: Virtual LaserWriter '\(serverName)' running at \(appState.printSharingService.boundAddress)")
-        fflush(stdout)
+        fflush(nil)
 
         // Signal external CLI test driver to send jobs into AfterTalkGUI
         let readyFile = outputDir.appendingPathComponent("gui-server-ready.txt")
@@ -376,7 +376,7 @@ enum ScreenshotCapture {
         for job in appState.printSharingService.receivedJobs {
             print("[PAP-E2E]   job: '\(job.title)' (\(job.byteCount) bytes) from \(job.fromAddress) -> \(job.detail)")
         }
-        fflush(stdout)
+        fflush(nil)
 
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(400)
