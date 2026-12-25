@@ -91,6 +91,17 @@ var packageTargets: [Target] = [
         path: "Libraries/AFPSession"
     ),
 
+    // Pure-Swift Linux FUSE 3 filesystem & wire protocol for AFP volumes
+    .target(
+        name: "AFPFuse",
+        dependencies: [
+            "AFPProtocol",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AFPFuse"
+    ),
+
     // Application-facing client services shared by client apps and tests
     .target(
         name: "AfterTalkClient",
@@ -142,6 +153,7 @@ var packageTargets: [Target] = [
             "AFPProtocol",
             "AFPServer",
             "AFPSession",
+            "AFPFuse",
             "AppleTalkCore",
             "Utilities",
             "Shared",
@@ -191,6 +203,13 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/AFPSessionTests"
     ),
+    .testTarget(
+        name: "AFPFuseTests",
+        dependencies: [
+            "AFPFuse", "AFPProtocol", "AFPServer", "AppleTalkCore", "Utilities", "Shared",
+        ],
+        path: "Tests/AFPFuseTests"
+    ),
 ]
 
 #if os(macOS)
@@ -218,6 +237,7 @@ if enableGUI {
             dependencies: [
                 "AFPProtocol",
                 "AFPServer",
+                "AFPFuse",
                 "AfterTalkClient",
                 "AppleTalkCore",
                 "Utilities",
@@ -276,6 +296,11 @@ let package = Package(
         .library(
             name: "AFPSession",
             targets: ["AFPSession"]
+        ),
+        // Pure-Swift Linux FUSE 3 library for mounting AFP volumes
+        .library(
+            name: "AFPFuse",
+            targets: ["AFPFuse"]
         ),
         // Client services shared by GUI/CLI and automated tests
         .library(

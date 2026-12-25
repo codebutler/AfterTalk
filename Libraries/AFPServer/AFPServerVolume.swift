@@ -358,6 +358,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to delete: \(error)")
         }
 
+        // Remove any AppleDouble resource-fork sidecar alongside a deleted file.
+        if !isDir.boolValue,
+           let sidecarURL = try? sidecar(relativePath),
+           FileManager.default.fileExists(atPath: sidecarURL.path) {
+            try? FileManager.default.removeItem(at: sidecarURL)
+        }
+
         // Remove from nodeID cache
         pathToNodeID.removeValue(forKey: relativePath)
 
@@ -387,12 +394,19 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to rename: \(error)")
         }
 
+        // The resource fork (AppleDouble) travels with its renamed file.
+        let parentRelativePath = (relativePath as NSString).deletingLastPathComponent
+        let newRelative = parentRelativePath.isEmpty ? newName : parentRelativePath + "/" + newName
+        if let srcFork = try? sidecar(relativePath),
+           FileManager.default.fileExists(atPath: srcFork.path),
+           let dstFork = try? sidecar(newRelative) {
+            try? FileManager.default.moveItem(at: srcFork, to: dstFork)
+        }
+
         // Update nodeID cache
         if let nodeID = pathToNodeID.removeValue(forKey: relativePath) {
-            let newRelativePath = (relativePath as NSString).deletingLastPathComponent
-            let newPath = newRelativePath.isEmpty ? newName : newRelativePath + "/" + newName
-            pathToNodeID[newPath] = nodeID
-            nodeIDToPath[nodeID] = newPath
+            pathToNodeID[newRelative] = nodeID
+            nodeIDToPath[nodeID] = newRelative
         }
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")

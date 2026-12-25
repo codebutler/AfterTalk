@@ -9,6 +9,11 @@
 import AppKit
 import Darwin
 import ServiceManagement
+#elseif os(Linux)
+import Glibc
+import AFPFuse
+import AFPProtocol
+import AppleTalkCore
 #endif
 import Foundation
 import Shared
@@ -89,6 +94,8 @@ final class FSKitMountService {
     private nonisolated(unsafe) var mountObserver: NSObjectProtocol?
     private nonisolated(unsafe) var unmountObserver: NSObjectProtocol?
     private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
+    #elseif os(Linux)
+    private var activeFuseSessions: [String: (session: FuseMountSession, task: Task<Void, Never>)] = [:]
     #endif
 
     /// Convenience accessor for the currently selected mounted volume by stable ID.
@@ -132,6 +139,10 @@ final class FSKitMountService {
             Task { @MainActor in self?.refreshAll() }
         }
         refreshAll()
+        #elseif os(Linux)
+        extensionStatus = FuseMountSession.isAvailable ? .enabled : .notInstalled
+        helperStatus = .notFound
+        refreshMountedVolumes()
         #else
         extensionStatus = .unavailable
         helperStatus = .notFound
@@ -152,6 +163,9 @@ final class FSKitMountService {
         refreshMountedVolumes()
         refreshHelperStatus()
         Task { await refreshExtensionStatus() }
+        #elseif os(Linux)
+        extensionStatus = FuseMountSession.isAvailable ? .enabled : .notInstalled
+        refreshMountedVolumes()
         #endif
     }
 
@@ -220,6 +234,18 @@ final class FSKitMountService {
         #if os(macOS)
         Task.detached { [weak self] in
             let scanned = Self.scanMountedVolumes()
+            await MainActor.run {
+                guard let self else { return }
+                self.mountedVolumes = scanned
+                if let currentID = self.selectedMountID,
+                   !scanned.contains(where: { $0.id == currentID }) {
+                    self.selectedMountID = nil
+                }
+            }
+        }
+        #elseif os(Linux)
+        Task.detached { [weak self] in
+            let scanned = Self.scanLinuxFuseMounts()
             await MainActor.run {
                 guard let self else { return }
                 self.mountedVolumes = scanned
@@ -328,8 +354,106 @@ final class FSKitMountService {
             }
             self.isMounting = false
         }
+        #elseif os(Linux)
+        guard !isMounting else { return }
+        guard FuseMountSession.isAvailable else {
+            errorMessage = "FUSE mounting requires fuse3 (fusermount3) and /dev/fuse."
+            return
+        }
+        isMounting = true
+        errorMessage = ""
+        statusMessage = "Mounting \"\(volumeName)\" via FUSE..."
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let transport: AFPTransport
+                let hostLabel: String
+                switch selection.transport {
+                case .tcp(let host, let port):
+                    transport = DSITransport(host: host, port: port)
+                    hostLabel = port == 548 ? host : "\(host):\(port)"
+                case .etherTalk(let interface, let address):
+                    transport = AppleTalkTransport(
+                        interface: interface,
+                        serverSLS: address,
+                        localNode: 1,
+                        ioFactory: { @Sendable () in LocalAppleTalkService() }
+                    )
+                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
+                case .udp(let bindAddress, let bindPort, let serverAddress):
+                    transport = AppleTalkTransport(
+                        interface: "\(bindAddress):\(bindPort)",
+                        serverSLS: serverAddress,
+                        localNode: 0xC8,
+                        ioFactory: { @Sendable () in LocalAppleTalkService() }
+                    )
+                    hostLabel = "\(serverAddress.network).\(serverAddress.node).\(serverAddress.socket)"
+                }
+
+                let client = AFPClient(transport: transport)
+                if readOnly { await client.setReadOnly(true) }
+                try await client.connect()
+                if isGuest || username.isEmpty {
+                    try await client.loginGuest()
+                } else {
+                    try await client.login(username: username, password: password)
+                }
+                let volID = try await client.openVolume(name: volumeName, password: volumePassword)
+
+                let mountPointURL = try Self.createLinuxMountPoint(volumeName: volumeName)
+                let mountPath = mountPointURL.path
+                let fs = AFPFuseFileSystem(
+                    client: client,
+                    config: AFPFuseConfiguration(
+                        volumeID: volID,
+                        volumeName: volumeName,
+                        readOnly: readOnly,
+                        uid: UInt32(Glibc.getuid()),
+                        gid: UInt32(Glibc.getgid())
+                    )
+                )
+                let session = FuseMountSession(
+                    mountPoint: mountPath,
+                    filesystem: fs,
+                    fsName: "aft://\(hostLabel)/\(volumeName)"
+                )
+
+                let runTask = Task.detached { [weak self] in
+                    do {
+                        try await session.mountAndRun()
+                    } catch {
+                        await MainActor.run {
+                            self?.errorMessage = PlatinumForm.friendlyError(error)
+                        }
+                    }
+                    try? await client.closeVolume(volID)
+                    await client.disconnect()
+                    Self.removeEmptyManagedMountPoint(mountPath)
+                    await MainActor.run {
+                        self?.activeFuseSessions.removeValue(forKey: mountPath)
+                        self?.refreshMountedVolumes()
+                    }
+                }
+                self.activeFuseSessions[mountPath] = (session, runTask)
+
+                // Give fusermount3 a moment to register in /proc/mounts
+                try? await Task.sleep(for: .milliseconds(250))
+                self.statusMessage = readOnly
+                    ? "Mounted \"\(volumeName)\" read-only at \(mountPath)."
+                    : "Mounted \"\(volumeName)\" at \(mountPath)."
+                self.refreshMountedVolumes()
+                if revealInFinder {
+                    PlatformBridge.openURL(mountPointURL)
+                }
+            } catch {
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = ""
+            }
+            self.isMounting = false
+        }
         #else
-        errorMessage = "Finder Integration requires macOS 15.4 or later."
+        errorMessage = "OS mounting is not supported on this platform."
         #endif
     }
 
@@ -355,11 +479,46 @@ final class FSKitMountService {
                 self.refreshMountedVolumes()
             }
         }
+        #elseif os(Linux)
+        errorMessage = ""
+        statusMessage = "Ejecting \"\(entry.name)\"..."
+        let path = entry.mountPoint.path
+        if let active = activeFuseSessions[path] {
+            active.session.stop()
+        }
+        Task.detached { [weak self] in
+            var errText = ""
+            do {
+                try FuseMountSession.unmount(mountPoint: path)
+            } catch {
+                errText = error.localizedDescription
+            }
+            Self.removeEmptyManagedMountPoint(path)
+            await MainActor.run {
+                guard let self else { return }
+                if errText.isEmpty {
+                    self.statusMessage = "Ejected \"\(entry.name)\"."
+                } else {
+                    self.errorMessage = PlatinumForm.friendlyError(errText)
+                    self.statusMessage = ""
+                }
+                self.refreshMountedVolumes()
+            }
+        }
         #endif
     }
 
     func revealInFinder(_ entry: MountedVolumeEntry) {
         PlatformBridge.openURL(entry.mountPoint)
+    }
+
+    func stopAllManagedMounts() {
+        #if os(Linux)
+        for (_, active) in activeFuseSessions {
+            active.session.stop()
+        }
+        activeFuseSessions.removeAll()
+        #endif
     }
 
     // MARK: - Helpers
@@ -503,13 +662,64 @@ final class FSKitMountService {
         }
         return results
     }
+    #elseif os(Linux)
+    private nonisolated static var managedMountsRootPath: String {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/share/AfterTalk/Mounts", isDirectory: true)
+            .standardizedFileURL.path
+    }
+
+    private nonisolated static func sanitizedMountDirectoryName(_ raw: String) -> String {
+        let filtered = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (filtered.isEmpty || filtered == "." || filtered == "..") ? "AFPVolume" : filtered
+    }
+
+    private nonisolated static func createLinuxMountPoint(volumeName: String) throws -> URL {
+        let safeName = sanitizedMountDirectoryName(volumeName.isEmpty ? "AFPVolume" : volumeName)
+        let root = URL(fileURLWithPath: managedMountsRootPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let mountPoint = root.appendingPathComponent("\(safeName)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        return mountPoint
+    }
+
+    private nonisolated static func removeEmptyManagedMountPoint(_ rawPath: String) {
+        let standardized = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+        let root = managedMountsRootPath
+        guard standardized.hasPrefix(root + "/") else { return }
+        _ = Glibc.rmdir(standardized)
+    }
+
+    private nonisolated static func scanLinuxFuseMounts() -> [MountedVolumeEntry] {
+        FuseMountSession.listActiveMounts().map { m in
+            var sv = statvfs()
+            var totalBytes: UInt64 = 0
+            var freeBytes: UInt64 = 0
+            if statvfs(m.mountPoint, &sv) == 0 {
+                let frsize = UInt64(sv.f_frsize > 0 ? sv.f_frsize : sv.f_bsize)
+                totalBytes = UInt64(sv.f_blocks) * frsize
+                freeBytes = UInt64(sv.f_bavail) * frsize
+            }
+            let url = URL(fileURLWithPath: m.mountPoint, isDirectory: true)
+            let parsed = URL(string: m.source)
+            let name = parsed?.lastPathComponent.isEmpty == false ? parsed!.lastPathComponent : url.lastPathComponent
+            let host = parsed?.host ?? m.source
+            return MountedVolumeEntry(
+                id: m.mountPoint,
+                name: name,
+                sourceURL: m.source,
+                serverHost: host,
+                mountPoint: url,
+                isReadOnly: m.isReadOnly,
+                totalBytes: totalBytes,
+                freeBytes: freeBytes
+            )
+        }
+    }
     #else
     private nonisolated static func removeEmptyManagedMountPoint(_ rawPath: String) {}
-    private nonisolated static func performMount(url: URL, volumeName: String, readOnly: Bool = false) async throws -> URL {
-        throw NSError(domain: "AfterTalkFSKit", code: -1, userInfo: [NSLocalizedDescriptionKey: "Finder Integration requires macOS 15.4 or later."])
-    }
-    private nonisolated static func runProcess(_ executable: String, arguments: [String]) async throws -> (Int32, String) {
-        (-1, "Unsupported on Linux.")
-    }
     #endif
 }
