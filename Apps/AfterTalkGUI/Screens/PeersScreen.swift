@@ -19,7 +19,6 @@ struct PeersScreen: Screen {
     let appState: AppState
 
     private var p2p: P2PService { appState.p2pService }
-    private var sharing: FileSharingService { appState.fileSharingService }
 
     // Outer 576pt -> usable content width = 547pt; tab inner = 523pt
     private let panelWidth: Float = 576
@@ -254,38 +253,6 @@ struct PeersScreen: Screen {
                 Checkbox("Bridge Local Macs", value: bridgeBinding)
                 SameLine(offsetFromStartX: 220)
                 Checkbox("Hub Mode", value: hubBinding)
-
-                // Per-share access override table
-                if !sharing.volumes.isEmpty {
-                    Spacing()
-                    Separator()
-                    Spacing()
-                    Text("Shared Folder Access:")
-                    let comboW: Float = 152
-                    let comboStartX = max(180, boxInner - comboW)
-                    ForEachIndex(0..<min(4, sharing.volumes.count)) { vi in
-                        let vol = sharing.volumes[vi]
-                        let currentOverride = peer.shareOverrides[vol.name]
-                        let preview = currentOverride?.displayLabel ?? "Default"
-                        Image(textureID: SystemIconTextures.shared.folder16, size: ImVec2(14, 14))
-                        SameLine(spacing: 6)
-                        Text(vol.name).alignTextToFramePadding()
-                        SameLine(offsetFromStartX: comboStartX)
-                        SetNextItemWidth(comboW)
-                        Combo("##peer_share_\(peer.peerID)_\(vi)", previewValue: preview) { [self] in
-                            Selectable("Default", selected: .constant(currentOverride == nil)) {
-                                p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: nil)
-                            }
-                            Separator()
-                            ForEachIndex(AFPShareAccessLevel.allCases.indices) { li in
-                                let lvl = AFPShareAccessLevel.allCases[li]
-                                Selectable(lvl.displayLabel, selected: .constant(currentOverride == lvl)) {
-                                    p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: lvl)
-                                }
-                            }
-                        }
-                    }
-                }
 
                 Spacing()
 

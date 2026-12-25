@@ -55,6 +55,7 @@ final class P2PService {
     @State var selectedDirectoryIndex: Int32 = -1
     @State var directorySearch: String = ""
     @State var showAddPeerModal: Bool = false
+    @State var showFolderPeersModal: Bool = false
     @State var addPeerCodeDraft: String = ""
     @State var addPeerNoteDraft: String = ""
     @State var statusFeedback: String = ""

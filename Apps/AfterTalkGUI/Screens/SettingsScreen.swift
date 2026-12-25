@@ -675,13 +675,31 @@ struct SettingsScreen: Screen {
                 )
                 Text("P2P Access:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
+                let peersBtnW: Float = 84
+                let audienceComboW = max(120, fieldWidth - peersBtnW - 8)
                 Combo(
                     "##fs_vol_p2p_audience",
                     currentItem: audienceBinding,
                     items: AFPP2PAudience.allCases.map(\.displayLabel)
                 )
-                .itemWidth(fieldWidth)
+                .itemWidth(audienceComboW)
+                SameLine(spacing: 8)
+                Button("Peers...", size: ImVec2(peersBtnW, 0)) { [self] in
+                    appState.p2pService.showFolderPeersModal = true
+                }
             }
+
+            if hasSelectedVolume {
+                let selVol = sharing.volumes[Int(sharing.selectedVolumeIndex)]
+                let overrides = appState.p2pService.snapshot.trustedPeers.compactMap { peer -> String? in
+                    guard let lvl = peer.shareOverrides[selVol.name] else { return nil }
+                    return "\(peer.displayName): \(lvl.displayLabel)"
+                }
+                if !overrides.isEmpty {
+                    Caption("Custom peer overrides: \(overrides.joined(separator: " · "))", wrapped: true)
+                }
+            }
+            renderFolderPeersModal()
         }
 
         Spacing()
@@ -1233,6 +1251,72 @@ struct SettingsScreen: Screen {
     }
 
     // MARK: - Helpers
+
+    @UIBuilder private func renderFolderPeersModal() -> Void {
+        let p2p = appState.p2pService
+        OpenPopupTrigger("Folder Peer Access###fs_folder_peers_modal", trigger: p2p.$showFolderPeersModal)
+        let modalFlags = ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )
+        PopupModal("Folder Peer Access###fs_folder_peers_modal", flags: modalFlags) { [self] in
+            if hasSelectedVolume {
+                let vol = sharing.volumes[Int(sharing.selectedVolumeIndex)]
+                let peers = p2p.snapshot.trustedPeers
+                Text("Folder: \(vol.name)")
+                Caption("Default P2P Access: \(vol.p2pAudience.displayLabel)")
+                Spacing()
+
+                if peers.isEmpty {
+                    TextDisabled("No trusted peers yet. Add peers in the Peers window.")
+                } else {
+                    let modalW: Float = 360
+                    let comboW: Float = 148
+                    let comboX = modalW - comboW
+                    ForEachIndex(0..<peers.count) { pi in
+                        let peer = peers[pi]
+                        let current = peer.shareOverrides[vol.name]
+                        let preview = current?.displayLabel ?? "Default"
+                        Image(textureID: SystemIconTextures.shared.peers16, size: ImVec2(14, 14))
+                        SameLine(spacing: 6)
+                        Text(peer.displayName).alignTextToFramePadding()
+                        SameLine(offsetFromStartX: comboX)
+                        SetNextItemWidth(comboW)
+                        Combo("##fs_peer_ov_\(pi)", previewValue: preview) {
+                            Selectable("Default", selected: .constant(current == nil)) {
+                                p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: nil)
+                            }
+                            Separator()
+                            ForEachIndex(AFPShareAccessLevel.allCases.indices) { li in
+                                let lvl = AFPShareAccessLevel.allCases[li]
+                                Selectable(lvl.displayLabel, selected: .constant(current == lvl)) {
+                                    p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: lvl)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacing()
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Done", minWidth: 84, isDefault: true) {
+                            p2p.showFolderPeersModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ],
+                    width: 360
+                )
+            } else {
+                TextDisabled("Select a shared folder first.")
+                Spacing()
+                Button("Done", size: ImVec2(84, 0)) {
+                    p2p.showFolderPeersModal = false
+                    CloseCurrentPopup.now()
+                }
+                .isDefault(true)
+            }
+        }
+    }
 
     private var hasSelectedVolume: Bool {
         sharing.selectedVolumeIndex >= 0 && sharing.selectedVolumeIndex < Int32(sharing.volumes.count)
