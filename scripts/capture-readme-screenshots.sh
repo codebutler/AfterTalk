@@ -28,7 +28,7 @@ MODE="${1:-help}"
 OUT_DIR="${OUT_DIR:-/tmp/aftertalk-shots}"
 
 usage() {
-  sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
