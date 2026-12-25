@@ -192,7 +192,7 @@ public enum EmbedOp: UInt16, Sendable {
     case forkGetLength = 0x004A
     /// In: u32 handle, u64 length.
     case forkSetLength = 0x004B
-    /// In: u32 handle.
+    /// In: u32 handle, u8 reason (0 client FPCloseFork, 1 engine cleanup).
     case forkClose = 0x004C
     /// FPSetFileParms / FPSetDirParms / FPSetFileDirParms. In: u16 volume,
     /// u32 directory ID, str path, u16 bitmap (bit 0 attributes, 2 creation
@@ -225,6 +225,10 @@ public enum EmbedOp: UInt16, Sendable {
     case dtGetComment = 0x0056
     /// In: u16 volume, u32 node ID, comment bytes (≤ 199; none removes it).
     case dtSetComment = 0x0057
+    /// FPFlush. In: u16 volume. A host that declines (-2 / -5024) writes through (NoErr).
+    case volumeFlush = 0x0058
+    /// FPFlushFork. In: u32 handle. A host that declines (-2 / -5024) writes through (NoErr).
+    case forkFlush = 0x0059
 
     // Events (module → host).
     /// The response to request `id` is ready for `at_take_response`; the

@@ -99,6 +99,15 @@ public struct HostVolume: AFPServerVolume {
         }
     }
 
+    public func flush() async throws {
+        do {
+            _ = try await call(.volumeFlush)
+        } catch where declined(error) {
+            // Hosts that do not implement volumeFlush write through.
+            return
+        }
+    }
+
     private func call(_ op: EmbedOp, _ fill: (inout RecordWriter) -> Void = { _ in }) async throws -> RecordReader {
         var writer = RecordWriter()
         writer.u16(volumeID)
@@ -278,8 +287,21 @@ struct HostFork: ForkHandle {
         _ = try await call(.forkSetLength) { $0.u64(UInt64(max(0, length))) }
     }
 
+    func flush() async throws {
+        do {
+            _ = try await call(.forkFlush)
+        } catch where declined(error) {
+            // Hosts that do not implement forkFlush write through.
+            return
+        }
+    }
+
     func close() async throws {
-        _ = try await call(.forkClose)
+        try await close(reason: .client)
+    }
+
+    func close(reason: ForkCloseReason) async throws {
+        _ = try await call(.forkClose) { $0.u8(reason.rawValue) }
     }
 }
 
