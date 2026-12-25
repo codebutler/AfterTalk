@@ -129,8 +129,10 @@ struct ResourceViewerDialog: Screen {
                         Caption("Icon Preview (\(Int(w)) x \(Int(h))):")
                         Spacing()
                         Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(w * 2, h * 2))
+                            .pixelArt()
                         SameLine(spacing: 16)
                         Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(w, h))
+                            .pixelArt()
                         Spacing()
                         if session.resourceViewerShowHex {
                             Separator()
