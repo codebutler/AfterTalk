@@ -60,6 +60,7 @@ public enum ImGuiBootstrap {
             colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
                 colors[Int(ImGuiCol_Text.rawValue)]                 = ImVec4(0.0, 0.0, 0.0, 1.0)
                 colors[Int(ImGuiCol_TextDisabled.rawValue)]         = ImVec4(0.47, 0.47, 0.47, 1.0) // #777777
+                colors[Int(ImGuiCol_TextLink.rawValue)]             = ImVec4(0.0, 0.20, 0.72, 1.0)  // Classic Mac blue link (#0033B8)
                 colors[Int(ImGuiCol_WindowBg.rawValue)]             = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD
                 colors[Int(ImGuiCol_ChildBg.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 0.0)
                 colors[Int(ImGuiCol_PopupBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD
