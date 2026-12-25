@@ -794,7 +794,7 @@ public actor UserspaceNATEngine {
         let bootstrap = ClientBootstrap(group: eventLoopGroup)
             .connectTimeout(.seconds(10))
             .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+            .channelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
             .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .channelInitializer { ch in
                 ch.pipeline.addHandler(handler)
@@ -805,6 +805,7 @@ public actor UserspaceNATEngine {
                 let channel = try await bootstrap.connect(host: key.remoteIP.description, port: Int(key.remotePort)).get()
                 await self?.handleTCPHostConnected(key: key, channel: channel)
             } catch {
+                natLogger.debug("NAT TCP connect to \(key.remoteIP):\(key.remotePort) failed: \(error)")
                 await self?.handleTCPHostConnectFailed(key: key)
             }
         }
