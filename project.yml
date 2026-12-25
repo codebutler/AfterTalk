@@ -11,6 +11,12 @@ packages:
   swift-nio:
     url: https://github.com/apple/swift-nio
     from: "2.65.0"
+  swift-nio-ssl:
+    url: https://github.com/apple/swift-nio-ssl
+    from: "2.29.0"
+  swift-crypto:
+    url: https://github.com/apple/swift-crypto
+    from: "3.10.0"
   swift-log:
     url: https://github.com/apple/swift-log
     from: "1.5.0"
@@ -85,6 +91,7 @@ targets:
           - "-lAfterTalkClient"
           - "-lAppleTalkCore"
           - "-lAppleTalkRouter"
+          - "-lAppleTalkP2P"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
           - "-lShared"
@@ -100,6 +107,7 @@ targets:
       - target: AfterTalkClient
       - target: AppleTalkCore
       - target: AppleTalkRouter
+      - target: AppleTalkP2P
       - target: MacIPGateway
       - target: PAPProtocol
       - target: Utilities
@@ -380,6 +388,58 @@ targets:
       - package: swift-log
         product: Logging
 
+  AppleTalkP2P:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/AppleTalkP2P
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AppleTalkP2P
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AppleTalkCore
+      - target: AppleTalkRouter
+      - target: AFPServer
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-crypto
+        product: Crypto
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-nio
+        product: NIOWebSocket
+      - package: swift-nio-ssl
+        product: NIOSSL
+
   PAPProtocol:
     type: library.static
     platform: macOS
@@ -553,6 +613,7 @@ schemes:
         AfterTalk: all
         AFPProtocol: all
         AppleTalkRouter: all
+        AppleTalkP2P: all
         MacIPGateway: all
         PAPProtocol: all
         Utilities: all

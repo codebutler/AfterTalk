@@ -49,11 +49,13 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             return interface.isEmpty ? "239.192.76.84:1954" : interface
         case .aurp:
             return interface.isEmpty ? "Peer" : interface
+        case .p2p:
+            return interface.isEmpty ? "P2P Peer" : interface
         }
     }
 
     var displayRange: String {
-        if kind == .aurp { return "—" }
+        if kind == .aurp || kind == .p2p { return "—" }
         if seedMode == .nonSeed { return "Auto" }
         let s = rangeStart.trimmingCharacters(in: .whitespaces)
         let e = rangeEnd.trimmingCharacters(in: .whitespaces)
@@ -128,6 +130,14 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             }
             let localPortNum = UInt16(localPort.trimmingCharacters(in: .whitespaces)) ?? AURPConstants.defaultPort
             return try RouterPortConfig.parseAURPPeerSpec(trimmedIface, localPort: localPortNum)
+
+        case .p2p:
+            return RouterPortConfig(
+                id: "p2p-\(index)",
+                kind: .p2p,
+                interface: trimmedIface.isEmpty ? "p2p" : trimmedIface,
+                seedMode: .nonSeed
+            )
         }
     }
 
@@ -154,6 +164,7 @@ final class AppleTalkRouterService {
     private var router: AppleTalkRouter?
     private var pollTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
+    var onRouterStateChanged: ((AppleTalkRouter?) -> Void)?
 
     init() {
         loadPersistedPorts()
@@ -268,6 +279,7 @@ final class AppleTalkRouterService {
                     self.isStarting = false
                     self.isRunning = true
                     self.snapshot = await instance.snapshot()
+                    self.onRouterStateChanged?(instance)
                     self.startPolling(instance)
                 } catch {
                     self.isStarting = false
@@ -290,6 +302,7 @@ final class AppleTalkRouterService {
 
         let active = router
         router = nil
+        onRouterStateChanged?(nil)
         isStarting = false
         isRunning = false
         snapshot = .stopped

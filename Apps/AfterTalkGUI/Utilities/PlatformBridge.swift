@@ -28,6 +28,25 @@ enum PlatformBridge {
         #endif
     }
 
+    /// Post a native desktop notification (macOS / Linux notify-send) when a P2P request or approval arrives.
+    static func postNotification(title: String, body: String) {
+        #if os(macOS)
+        // Works both in bundled .app and unbundled `swift run` builds without requiring notification entitlements
+        let escapedTitle = title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedBody = body.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "display notification \"\(escapedBody)\" with title \"\(escapedTitle)\""
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        try? process.run()
+        #else
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["notify-send", title, body]
+        try? process.run()
+        #endif
+    }
+
     /// Open a file URL or web URL using the host desktop handler.
     static func openURL(_ url: URL) {
         #if os(macOS)

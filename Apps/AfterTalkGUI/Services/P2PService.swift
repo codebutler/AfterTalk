@@ -1,0 +1,714 @@
+// P2PService.swift
+// AfterTalkGUI
+//
+// MainActor wrapper around `AppleTalkP2P.P2PManager` for the Platinum GUI:
+// - Persists P2P enablement, visibility, display name, zone, note, relays, and TURN config
+// - Exposes live `@State` snapshot for `ToolbarScreen`, `PeersScreen`, `SettingsScreen`,
+//   `ChooserScreen`, `AppleShareActivityScreen`, and `PrintSharingService`
+// - Fires native OS notifications (macOS / Linux notify-send) on incoming Trust Requests & approvals
+// - Provides `seedDemo()` for automated Retina visual QA screenshots
+
+import Foundation
+import AFPServer
+import AppleTalkCore
+import AppleTalkP2P
+import AppleTalkRouter
+import SwiftImGui
+
+private struct PersistedP2PPreferences: Codable {
+    var enabled: Bool
+    var displayName: String
+    var zoneName: String
+    var note: String
+    var visibility: PeerVisibility
+    var privacyPolicy: RequestPrivacyPolicy
+    var relaysText: String
+    var turnHost: String
+    var turnPort: String
+    var turnUsername: String
+    var turnPassword: String
+    var turnRelayOnly: Bool
+}
+
+@MainActor
+final class P2PService {
+    private static let defaultsKey = "AfterTalkGUI.P2PPreferences.v1"
+
+    // Persisted preferences
+    @State var isEnabled: Bool = false
+    @State var displayName: String = P2PNodeConfig.defaultLocalHostName
+    @State var zoneName: String = "AfterTalk"
+    @State var note: String = ""
+    @State var visibilityIndex: Int32 = 0 // 0 = Unlisted, 1 = Discoverable, 2 = Public
+    @State var privacyPolicyIndex: Int32 = 0
+    @State var relaysText: String = TrysteroTopics.defaultRelays.joined(separator: "\n")
+    @State var turnHost: String = ""
+    @State var turnPort: String = "3478"
+    @State var turnUsername: String = ""
+    @State var turnPassword: String = ""
+    @State var turnRelayOnly: Bool = false
+
+    // Live UI state
+    @State var snapshot: P2PSnapshot = P2PSnapshot()
+    @State var selectedPeersTab: Int32 = 0 // 0 = Trusted, 1 = Requests (N), 2 = Directory (N)
+    @State var selectedTrustedIndex: Int32 = -1
+    @State var selectedDirectoryIndex: Int32 = -1
+    @State var directorySearch: String = ""
+    @State var showAddPeerModal: Bool = false
+    @State var addPeerCodeDraft: String = ""
+    @State var addPeerNoteDraft: String = ""
+    @State var statusFeedback: String = ""
+    @State var errorMessage: String = ""
+
+    // Passphrase modal state for Export/Import Identity
+    @State var showBackupPassphraseModal: Bool = false
+    @State var backupModalIsImport: Bool = false
+    @State var backupPassphraseDraft: String = ""
+    @State var backupTargetURL: URL?
+
+    // Draft per-request permissions in Requests tab (keyed by peerID)
+    var requestDraftPermissions: [String: PeerPermissions] = [:]
+
+    private(set) var identity: NodeIdentity?
+    private(set) var manager: P2PManager?
+    private var notificationTask: Task<Void, Never>?
+    private var demoMode = false
+
+    var onOpenPeerInChooser: ((String, String) -> Void)?
+
+    var visibility: PeerVisibility {
+        let all = PeerVisibility.allCases
+        let idx = Int(visibilityIndex)
+        return (idx >= 0 && idx < all.count) ? all[idx] : .unlisted
+    }
+
+    var privacyPolicy: RequestPrivacyPolicy {
+        let all = RequestPrivacyPolicy.allCases
+        let idx = Int(privacyPolicyIndex)
+        return (idx >= 0 && idx < all.count) ? all[idx] : .directoryAndCodes
+    }
+
+    init() {
+        loadPreferences()
+        if let id = try? NodeIdentity.loadOrCreate() {
+            self.identity = id
+            let store = TrustStore()
+            self.snapshot = P2PSnapshot(
+                isRunning: false,
+                peerID: id.peerID,
+                peerCode: id.peerCode,
+                fingerprint: id.fingerprint,
+                virtualNetwork: id.defaultVirtualNetwork,
+                visibility: visibility,
+                connectedRelayCount: 0,
+                trustedPeers: store.trustedPeers,
+                incomingRequests: store.incomingRequests,
+                outgoingRequests: store.outgoingRequests,
+                blockedPeers: store.blockedPeers
+            )
+            let mgr = P2PManager(identity: id, trustStore: store, config: buildNodeConfig())
+            self.manager = mgr
+        }
+    }
+
+    func buildNodeConfig() -> P2PNodeConfig {
+        let relays = relaysText
+            .split(whereSeparator: { $0.isNewline || $0 == "," })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let turn = TURNServerConfig(
+            host: turnHost.trimmingCharacters(in: .whitespacesAndNewlines),
+            port: UInt16(turnPort.trimmingCharacters(in: .whitespaces)) ?? 3478,
+            username: turnUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: turnPassword,
+            relayOnly: turnRelayOnly
+        )
+        return P2PNodeConfig(
+            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk Mac" : displayName,
+            zoneName: zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName,
+            note: note,
+            visibility: visibility,
+            privacyPolicy: privacyPolicy,
+            relays: relays.isEmpty ? TrysteroTopics.defaultRelays : relays,
+            turnServer: turn
+        )
+    }
+
+    func persistPreferences() {
+        let prefs = PersistedP2PPreferences(
+            enabled: isEnabled,
+            displayName: displayName,
+            zoneName: zoneName,
+            note: note,
+            visibility: visibility,
+            privacyPolicy: privacyPolicy,
+            relaysText: relaysText,
+            turnHost: turnHost,
+            turnPort: turnPort,
+            turnUsername: turnUsername,
+            turnPassword: turnPassword,
+            turnRelayOnly: turnRelayOnly
+        )
+        if let data = try? JSONEncoder().encode(prefs) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+
+    private func loadPreferences() {
+        guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+              let prefs = try? JSONDecoder().decode(PersistedP2PPreferences.self, from: data) else {
+            return
+        }
+        isEnabled = prefs.enabled
+        displayName = prefs.displayName
+        zoneName = prefs.zoneName
+        note = prefs.note
+        if let vIdx = PeerVisibility.allCases.firstIndex(of: prefs.visibility) {
+            visibilityIndex = Int32(vIdx)
+        }
+        if let pIdx = RequestPrivacyPolicy.allCases.firstIndex(of: prefs.privacyPolicy) {
+            privacyPolicyIndex = Int32(pIdx)
+        }
+        relaysText = prefs.relaysText
+        turnHost = prefs.turnHost
+        turnPort = prefs.turnPort
+        turnUsername = prefs.turnUsername
+        turnPassword = prefs.turnPassword
+        turnRelayOnly = prefs.turnRelayOnly
+    }
+
+    // MARK: - Lifecycle
+
+    func startIfEnabled() {
+        guard isEnabled, !demoMode else { return }
+        start()
+    }
+
+    func start() {
+        demoMode = false
+        isEnabled = true
+        persistPreferences()
+        errorMessage = ""
+
+        guard let mgr = manager else { return }
+        let cfg = buildNodeConfig()
+
+        notificationTask?.cancel()
+        notificationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await mgr.updateConfig { $0 = cfg }
+            await mgr.start()
+            self.snapshot = await mgr.snapshot()
+            for await event in mgr.notifications {
+                guard !Task.isCancelled else { break }
+                self.handleNotification(event)
+                self.snapshot = await mgr.snapshot()
+                if self.selectedTrustedIndex < 0 && !self.snapshot.trustedPeers.isEmpty {
+                    self.selectedTrustedIndex = 0
+                }
+            }
+        }
+    }
+
+    func stop() {
+        isEnabled = false
+        persistPreferences()
+        notificationTask?.cancel()
+        notificationTask = nil
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.stop()
+            if let self {
+                self.snapshot = await mgr.snapshot()
+            }
+        }
+    }
+
+    func attachRouter(_ router: AppleTalkRouter?) {
+        guard let mgr = manager else { return }
+        Task { await mgr.attachRouter(router) }
+    }
+
+    func attachAFPServer(_ server: AFPServerCore?) {
+        guard let mgr = manager else { return }
+        Task { await mgr.attachAFPServer(server) }
+    }
+
+    func setVisibility(_ vis: PeerVisibility) {
+        if let idx = PeerVisibility.allCases.firstIndex(of: vis) {
+            visibilityIndex = Int32(idx)
+        }
+        persistPreferences()
+        if demoMode {
+            snapshot = P2PSnapshot(
+                isRunning: snapshot.isRunning,
+                peerID: snapshot.peerID,
+                peerCode: snapshot.peerCode,
+                fingerprint: snapshot.fingerprint,
+                virtualNetwork: snapshot.virtualNetwork,
+                visibility: vis,
+                connectedRelayCount: snapshot.connectedRelayCount,
+                trustedPeers: snapshot.trustedPeers,
+                incomingRequests: snapshot.incomingRequests,
+                outgoingRequests: snapshot.outgoingRequests,
+                blockedPeers: snapshot.blockedPeers,
+                directoryPeers: snapshot.directoryPeers,
+                connectionStates: snapshot.connectionStates,
+                activeAliases: snapshot.activeAliases,
+                activeGuestPeerIDs: snapshot.activeGuestPeerIDs
+            )
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.setVisibility(vis)
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    func applySettingsChanges() {
+        persistPreferences()
+        guard let mgr = manager, !demoMode else { return }
+        let cfg = buildNodeConfig()
+        Task { @MainActor [weak self] in
+            await mgr.updateConfig { $0 = cfg }
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    // MARK: - User Actions
+
+    func copyMyPeerCode() {
+        let code = snapshot.peerCode
+        guard !code.isEmpty else { return }
+        PlatformBridge.copyToClipboard(code)
+        statusFeedback = "Copied Peer Code (\(snapshot.fingerprint)) to clipboard."
+    }
+
+    func createAndCopyInviteLink() {
+        if demoMode {
+            let fake = "aftertalk://peer/\(snapshot.peerCode)?invite=7a9c4e12f801"
+            PlatformBridge.copyToClipboard(fake)
+            statusFeedback = "Copied one-time Invite Link to clipboard."
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            let res = await mgr.createInviteURI(permissions: .defaultTrusted)
+            PlatformBridge.copyToClipboard(res.uri)
+            self?.statusFeedback = "Copied one-time Invite Link (single-use, expires in 7 days)."
+        }
+    }
+
+    func sendTrustRequestFromDraft() {
+        let ref = addPeerCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noteText = addPeerNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ref.isEmpty else { return }
+        errorMessage = ""
+
+        if demoMode {
+            showAddPeerModal = false
+            addPeerCodeDraft = ""
+            addPeerNoteDraft = ""
+            statusFeedback = "Sent Trust Request."
+            return
+        }
+
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                if !self.snapshot.isRunning {
+                    self.start()
+                }
+                let req = try await mgr.sendTrustRequest(peerReference: ref, note: noteText)
+                self.addPeerCodeDraft = ""
+                self.addPeerNoteDraft = ""
+                self.showAddPeerModal = false
+                self.statusFeedback = "Sent Trust Request to \(req.displayName) (\(req.fingerprint))."
+                self.snapshot = await mgr.snapshot()
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func requestDirectoryPeer(_ card: DirectoryPeerCard) {
+        if demoMode {
+            statusFeedback = card.isPublicOpen
+                ? "Connected as Guest to \(card.displayName)."
+                : "Sent Trust Request to \(card.displayName)."
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                if card.isPublicOpen {
+                    try await mgr.connectPublicGuest(peerID: card.peerID)
+                    self.statusFeedback = "Connected to \(card.displayName) (Public Guest)."
+                } else {
+                    _ = try await mgr.sendTrustRequest(
+                        peerID: card.peerID,
+                        encryptionPublicKeyHex: card.encryptionPublicKeyHex,
+                        displayName: card.displayName,
+                        zoneName: card.zoneName,
+                        note: self.note
+                    )
+                    self.statusFeedback = "Sent Trust Request to \(card.displayName)."
+                }
+                self.snapshot = await mgr.snapshot()
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func approveRequest(_ req: PendingTrustRequest) {
+        let perms = requestDraftPermissions[req.peerID] ?? req.draftPermissions
+        if demoMode {
+            var trusted = snapshot.trustedPeers
+            trusted.insert(TrustedPeerRecord(
+                peerID: req.peerID,
+                encryptionPublicKeyHex: req.encryptionPublicKeyHex,
+                displayName: req.displayName,
+                zoneName: req.zoneName,
+                note: req.note,
+                permissions: perms
+            ), at: 0)
+            let remaining = snapshot.incomingRequests.filter { $0.peerID != req.peerID }
+            snapshot = P2PSnapshot(
+                isRunning: snapshot.isRunning, peerID: snapshot.peerID, peerCode: snapshot.peerCode,
+                fingerprint: snapshot.fingerprint, virtualNetwork: snapshot.virtualNetwork,
+                visibility: snapshot.visibility, connectedRelayCount: snapshot.connectedRelayCount,
+                trustedPeers: trusted, incomingRequests: remaining, outgoingRequests: snapshot.outgoingRequests,
+                blockedPeers: snapshot.blockedPeers, directoryPeers: snapshot.directoryPeers,
+                connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
+                activeGuestPeerIDs: snapshot.activeGuestPeerIDs
+            )
+            statusFeedback = "Approved \(req.displayName)."
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = try? await mgr.approveRequest(peerID: req.peerID, permissions: perms)
+            self.requestDraftPermissions.removeValue(forKey: req.peerID)
+            self.statusFeedback = "Approved \(req.displayName)."
+            self.snapshot = await mgr.snapshot()
+        }
+    }
+
+    func ignoreRequest(_ req: PendingTrustRequest) {
+        if demoMode {
+            let remaining = snapshot.incomingRequests.filter { $0.peerID != req.peerID }
+            snapshot = P2PSnapshot(
+                isRunning: snapshot.isRunning, peerID: snapshot.peerID, peerCode: snapshot.peerCode,
+                fingerprint: snapshot.fingerprint, virtualNetwork: snapshot.virtualNetwork,
+                visibility: snapshot.visibility, connectedRelayCount: snapshot.connectedRelayCount,
+                trustedPeers: snapshot.trustedPeers, incomingRequests: remaining, outgoingRequests: snapshot.outgoingRequests,
+                blockedPeers: snapshot.blockedPeers, directoryPeers: snapshot.directoryPeers,
+                connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
+                activeGuestPeerIDs: snapshot.activeGuestPeerIDs
+            )
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.ignoreRequest(peerID: req.peerID)
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    func cancelOutgoing(_ req: PendingTrustRequest) {
+        guard let mgr = manager, !demoMode else { return }
+        Task { @MainActor [weak self] in
+            await mgr.cancelOutgoingRequest(peerID: req.peerID)
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    func revokePeer(_ peer: TrustedPeerRecord) {
+        if demoMode {
+            let remaining = snapshot.trustedPeers.filter { $0.peerID != peer.peerID }
+            snapshot = P2PSnapshot(
+                isRunning: snapshot.isRunning, peerID: snapshot.peerID, peerCode: snapshot.peerCode,
+                fingerprint: snapshot.fingerprint, virtualNetwork: snapshot.virtualNetwork,
+                visibility: snapshot.visibility, connectedRelayCount: snapshot.connectedRelayCount,
+                trustedPeers: remaining, incomingRequests: snapshot.incomingRequests, outgoingRequests: snapshot.outgoingRequests,
+                blockedPeers: snapshot.blockedPeers, directoryPeers: snapshot.directoryPeers,
+                connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
+                activeGuestPeerIDs: snapshot.activeGuestPeerIDs
+            )
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.revokePeer(peerID: peer.peerID)
+            if let self {
+                self.statusFeedback = "Removed \(peer.displayName)."
+                self.snapshot = await mgr.snapshot()
+            }
+        }
+    }
+
+    func blockPeer(peerID: String, displayName: String) {
+        guard let mgr = manager, !demoMode else { return }
+        Task { @MainActor [weak self] in
+            await mgr.blockPeer(peerID: peerID, displayName: displayName)
+            if let self {
+                self.statusFeedback = "Blocked \(displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName)."
+                self.snapshot = await mgr.snapshot()
+            }
+        }
+    }
+
+    func updatePermission(peerID: String, _ mutate: @escaping @Sendable (inout PeerPermissions) -> Void) {
+        if demoMode {
+            var peers = snapshot.trustedPeers
+            if let idx = peers.firstIndex(where: { $0.peerID == peerID }) {
+                mutate(&peers[idx].permissions)
+                snapshot = P2PSnapshot(
+                    isRunning: snapshot.isRunning, peerID: snapshot.peerID, peerCode: snapshot.peerCode,
+                    fingerprint: snapshot.fingerprint, virtualNetwork: snapshot.virtualNetwork,
+                    visibility: snapshot.visibility, connectedRelayCount: snapshot.connectedRelayCount,
+                    trustedPeers: peers, incomingRequests: snapshot.incomingRequests, outgoingRequests: snapshot.outgoingRequests,
+                    blockedPeers: snapshot.blockedPeers, directoryPeers: snapshot.directoryPeers,
+                    connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
+                    activeGuestPeerIDs: snapshot.activeGuestPeerIDs
+                )
+            }
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.updatePeerPermissions(peerID: peerID, mutate)
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    func setShareOverride(peerID: String, shareName: String, level: AFPShareAccessLevel?) {
+        if demoMode {
+            var peers = snapshot.trustedPeers
+            if let idx = peers.firstIndex(where: { $0.peerID == peerID }) {
+                if let level {
+                    peers[idx].shareOverrides[shareName] = level
+                } else {
+                    peers[idx].shareOverrides.removeValue(forKey: shareName)
+                }
+                snapshot = P2PSnapshot(
+                    isRunning: snapshot.isRunning, peerID: snapshot.peerID, peerCode: snapshot.peerCode,
+                    fingerprint: snapshot.fingerprint, virtualNetwork: snapshot.virtualNetwork,
+                    visibility: snapshot.visibility, connectedRelayCount: snapshot.connectedRelayCount,
+                    trustedPeers: peers, incomingRequests: snapshot.incomingRequests, outgoingRequests: snapshot.outgoingRequests,
+                    blockedPeers: snapshot.blockedPeers, directoryPeers: snapshot.directoryPeers,
+                    connectionStates: snapshot.connectionStates, activeAliases: snapshot.activeAliases,
+                    activeGuestPeerIDs: snapshot.activeGuestPeerIDs
+                )
+            }
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.setShareOverride(peerID: peerID, shareName: shareName, level: level)
+            if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    // MARK: - Identity Backup / Restore
+
+    func beginExportIdentity() {
+        guard let url = PlatformBridge.chooseSaveURL(title: "Export P2P Identity", defaultName: "AfterTalk-Identity.aftkey") else {
+            return
+        }
+        backupTargetURL = url
+        backupModalIsImport = false
+        backupPassphraseDraft = ""
+        showBackupPassphraseModal = true
+    }
+
+    func beginImportIdentity() {
+        let urls = PlatformBridge.chooseOpenURLs(title: "Import P2P Identity", prompt: "Import", canChooseFiles: true, canChooseDirectories: false)
+        guard let url = urls.first else { return }
+        backupTargetURL = url
+        backupModalIsImport = true
+        backupPassphraseDraft = ""
+        showBackupPassphraseModal = true
+    }
+
+    func confirmBackupPassphrase() {
+        guard let url = backupTargetURL else { return }
+        let pass = backupPassphraseDraft
+        guard !pass.isEmpty else {
+            errorMessage = "Enter a passphrase."
+            return
+        }
+        errorMessage = ""
+        do {
+            if backupModalIsImport {
+                let data = try Data(contentsOf: url)
+                let restored = try NodeIdentity.importEncryptedBackup(data, passphrase: pass)
+                try restored.save()
+                self.identity = restored
+                let wasRunning = snapshot.isRunning
+                let store = TrustStore()
+                let newMgr = P2PManager(identity: restored, trustStore: store, config: buildNodeConfig())
+                self.manager = newMgr
+                self.snapshot = P2PSnapshot(
+                    isRunning: false,
+                    peerID: restored.peerID,
+                    peerCode: restored.peerCode,
+                    fingerprint: restored.fingerprint,
+                    virtualNetwork: restored.defaultVirtualNetwork,
+                    visibility: visibility,
+                    trustedPeers: store.trustedPeers,
+                    incomingRequests: store.incomingRequests,
+                    outgoingRequests: store.outgoingRequests,
+                    blockedPeers: store.blockedPeers
+                )
+                if wasRunning { start() }
+                statusFeedback = "Restored identity \(restored.fingerprint)."
+            } else if let id = identity {
+                let data = try id.exportEncryptedBackup(passphrase: pass)
+                try data.write(to: url, options: .atomic)
+                statusFeedback = "Exported encrypted identity backup to \(url.lastPathComponent)."
+            }
+            showBackupPassphraseModal = false
+            backupPassphraseDraft = ""
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Notifications
+
+    private func handleNotification(_ event: P2PNotificationEvent) {
+        switch event {
+        case .incomingTrustRequest(let req):
+            let noteSuffix = req.note.isEmpty ? "" : " — \"\(req.note)\""
+            PlatformBridge.postNotification(
+                title: "AfterTalk Peer Request",
+                body: "\(req.displayName) (\(req.fingerprint)) wants to connect\(noteSuffix)"
+            )
+        case .trustAutoApproved(let peer):
+            PlatformBridge.postNotification(
+                title: "AfterTalk Peer Connected",
+                body: "\(peer.displayName) joined via your one-time invite link."
+            )
+        case .trustAccepted(let peer):
+            PlatformBridge.postNotification(
+                title: "AfterTalk Request Approved",
+                body: "\(peer.displayName) approved your request! You can now browse their shares."
+            )
+        default:
+            break
+        }
+    }
+
+    // MARK: - Deterministic Demo Seeding for Visual QA
+
+    func seedDemo() {
+        demoMode = true
+        isEnabled = true
+        displayName = "Eric's Mac"
+        zoneName = "Eric's Lab"
+        visibilityIndex = 1 // Discoverable
+
+        let aliceID = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+        let bobID   = "22334455667788990011bbccddeeff0022334455667788990011bbccddeeff00"
+        let retroID = "33445566778899001122ccddeeff001133445566778899001122ccddeeff0011"
+        let daveID  = "44556677889900112233ddeeff00112244556677889900112233ddeeff001122"
+        let eveID   = "55667788990011223344eeff0011223355667788990011223344eeff00112233"
+        let dir1ID  = "66778899001122334455ff001122334466778899001122334455ff0011223344"
+        let dir2ID  = "7788990011223344556600112233445577889900112233445566001122334455"
+
+        let alice = TrustedPeerRecord(
+            peerID: aliceID,
+            encryptionPublicKeyHex: aliceID,
+            displayName: "Alice's Mac",
+            zoneName: "Alice's Lab",
+            note: "Quadra 800 + LaserWriter 16/600",
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true, allowPeerToPeerTransit: false),
+            shareOverrides: ["Software Archive": .readOnly, "Drop Box": .readWrite, "Private Backups": .hidden]
+        )
+        let bob = TrustedPeerRecord(
+            peerID: bobID,
+            encryptionPublicKeyHex: bobID,
+            displayName: "Bob's PowerMac",
+            zoneName: "Bob's Den",
+            note: "PowerMac 7500/100",
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false, allowPeerToPeerTransit: false),
+            shareOverrides: ["Software Archive": .readOnly]
+        )
+        let retro = TrustedPeerRecord(
+            peerID: retroID,
+            encryptionPublicKeyHex: retroID,
+            displayName: "RetroClub Hub",
+            zoneName: "PDX Retro",
+            note: "Community Classic Mac software mirror",
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true, allowPeerToPeerTransit: false)
+        )
+
+        let req1 = PendingTrustRequest(
+            direction: .incoming,
+            peerID: daveID,
+            encryptionPublicKeyHex: daveID,
+            displayName: "Dave's SE/30",
+            zoneName: "Dave's Study",
+            note: "Hey! Met on 68kMLA — want to swap System 7 fonts?",
+            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false, allowPeerToPeerTransit: false)
+        )
+        let req2 = PendingTrustRequest(
+            direction: .incoming,
+            peerID: eveID,
+            encryptionPublicKeyHex: eveID,
+            displayName: "Maya's Color Classic",
+            zoneName: "Maya's Desk",
+            note: "Testing my BlueSCSI Wi-Fi bridge with AfterTalk!",
+            draftPermissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: false, allowPeerToPeerTransit: false)
+        )
+
+        let dirCards: [DirectoryPeerCard] = [
+            DirectoryPeerCard(peerID: dir1ID, encryptionPublicKeyHex: dir1ID, displayName: "Classic Software Mirror", zoneName: "Public Archive", note: "Read-only System 7 & Mac OS 9 freeware", accessMode: "public", services: ["AppleShare"]),
+            DirectoryPeerCard(peerID: dir2ID, encryptionPublicKeyHex: dir2ID, displayName: "Kira's IIci", zoneName: "Tokyo 68k", note: "Macintosh IIci + ImageWriter II", accessMode: "approval", services: ["AppleShare", "LaserWriter"]),
+            DirectoryPeerCard(peerID: daveID, encryptionPublicKeyHex: daveID, displayName: "Dave's SE/30", zoneName: "Dave's Study", note: "68kMLA font & HyperCard stacks", accessMode: "approval", services: ["AppleShare"]),
+            DirectoryPeerCard(peerID: retroID, encryptionPublicKeyHex: retroID, displayName: "RetroClub Hub", zoneName: "PDX Retro", note: "Open community AppleTalk zone", accessMode: "public", services: ["AppleShare", "LaserWriter"]),
+        ]
+
+        let states: [String: PeerConnectionState] = [
+            aliceID: .connectedDirect(latencyMs: 14),
+            bobID: .connectedRelayed(latencyMs: 38),
+            retroID: .offline,
+        ]
+
+        let aliases: [String: [NetworkRangeAlias]] = [
+            aliceID: [NetworkRangeAlias(
+                remoteRange: AppleTalkNetworkRange(start: 100, end: 105),
+                localAliasRange: AppleTalkNetworkRange(start: 40000, end: 40005)
+            )]
+        ]
+
+        let peerCode = identity?.peerCode ?? "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khce6mua7l"
+        let fp = identity?.fingerprint ?? "A7F2-91C4"
+
+        snapshot = P2PSnapshot(
+            isRunning: true,
+            peerID: identity?.peerID ?? aliceID,
+            peerCode: peerCode,
+            fingerprint: fp,
+            virtualNetwork: identity?.defaultVirtualNetwork ?? 24810,
+            visibility: .discoverable,
+            connectedRelayCount: 3,
+            trustedPeers: [alice, bob, retro],
+            incomingRequests: [req1, req2],
+            outgoingRequests: [],
+            blockedPeers: [],
+            directoryPeers: dirCards,
+            connectionStates: states,
+            activeAliases: aliases,
+            activeGuestPeerIDs: []
+        )
+        selectedTrustedIndex = 0
+        selectedDirectoryIndex = 0
+    }
+}

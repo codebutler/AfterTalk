@@ -10,6 +10,7 @@
 
 import SwiftImGui
 import CImGui
+import AppleTalkP2P
 
 @MainActor
 struct ToolbarScreen: Screen {
@@ -157,7 +158,65 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 4. Network Utilities & Settings
+            // 4. Peers (Serverless P2P Trusted Peers + pending-request badge)
+            let p2p = appState.p2pService
+            let p2pSnap = p2p.snapshot
+            let pendingCount = p2pSnap.pendingRequestCount
+            let peersTooltip: String = {
+                if pendingCount > 0 {
+                    return "Peers (\(PlatinumForm.plural(pendingCount, "Pending Request")))"
+                }
+                if p2pSnap.isRunning {
+                    return "Peers (\(PlatinumForm.plural(p2pSnap.onlineTrustedCount, "Online")))"
+                }
+                return "Peers"
+            }()
+            PlatinumBevelButton(
+                "tb_peers",
+                icon: icons.peers32,
+                size: btnSize,
+                toggled: appState.showPeers || p2pSnap.isRunning,
+                badgeCount: pendingCount,
+                tooltip: peersTooltip
+            ) { [self] in
+                MenuItem("Open Peers...") {
+                    appState.openPeersWindow(tab: 0)
+                }
+                if pendingCount > 0 {
+                    MenuItem("Pending Requests (\(pendingCount))...") {
+                        appState.openPeersWindow(tab: 1)
+                    }
+                }
+                Separator()
+                MenuItem("Copy My Peer Code") {
+                    p2p.copyMyPeerCode()
+                }
+                MenuItem("Create Invite Link") {
+                    p2p.createAndCopyInviteLink()
+                }
+                Separator()
+                ForEachIndex(PeerVisibility.allCases.indices) { vi in
+                    let vis = PeerVisibility.allCases[vi]
+                    let isSel = Binding<Bool>(get: { p2pSnap.visibility == vis }, set: { _ in })
+                    MenuItem("Visibility: \(vis.displayLabel)", selected: isSel) {
+                        p2p.setVisibility(vis)
+                    }
+                }
+                let onlineTrusted = p2pSnap.trustedPeers.filter { p2pSnap.connectionStates[$0.peerID]?.isConnected == true }
+                if !onlineTrusted.isEmpty {
+                    Separator()
+                    ForEachIndex(0..<min(6, onlineTrusted.count)) { pi in
+                        let peer = onlineTrusted[pi]
+                        MenuItem("Browse \(peer.displayName)") {
+                            appState.openChooserForP2PPeer(peerID: peer.peerID, displayName: peer.displayName)
+                        }
+                    }
+                }
+            }
+
+            SameLine(spacing: 0)
+
+            // 5. Network Utilities & Settings
             let router = appState.routerService
             PlatinumBevelButton(
                 "tb_utilities",

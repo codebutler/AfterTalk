@@ -190,9 +190,9 @@ extension AFPSessionHandler {
     }
 
     /// Whether this session may change `volume`: not on a read-only volume,
-    /// nor as a guest where the host made the volume read-only for guests.
+    /// nor where per-peer/per-user/guest access marks the volume read-only.
     func isReadOnly(_ volume: AFPServerVolume) -> Bool {
-        volume.isReadOnly || (isGuest && config.access(for: volume.volumeID).guestReadOnly)
+        volume.isReadOnly || effectiveAccess(for: volume) != .readWrite
     }
 
     // MARK: - Names

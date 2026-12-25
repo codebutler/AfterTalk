@@ -23,6 +23,10 @@ public struct AFPServerSessionInfo: Sendable, Equatable {
     public var client: AppleTalkAddress?
     /// Human-readable client endpoint (AppleTalk `net.node.socket` or TCP `ip:port`).
     public var clientDescription: String
+    /// Verified P2P peer ID (nil for local LAN sessions).
+    public var peerID: String?
+    /// Verified P2P peer display name (nil for local LAN sessions).
+    public var peerDisplayName: String?
     /// The user logged in, "" before login.
     public var userName: String
     public var isLoggedIn: Bool
@@ -34,6 +38,7 @@ public struct AFPServerSessionInfo: Sendable, Equatable {
 
     public init(
         id: UInt32, aspSessionID: UInt8, client: AppleTalkAddress?, clientDescription: String = "",
+        peerID: String? = nil, peerDisplayName: String? = nil,
         userName: String = "", isLoggedIn: Bool = false,
         isGuest: Bool = false, openForks: Int = 0, openVolumes: [String] = [], connectedSince: Date
     ) {
@@ -41,6 +46,8 @@ public struct AFPServerSessionInfo: Sendable, Equatable {
         self.aspSessionID = aspSessionID
         self.client = client
         self.clientDescription = clientDescription
+        self.peerID = peerID
+        self.peerDisplayName = peerDisplayName
         self.userName = userName
         self.isLoggedIn = isLoggedIn
         self.isGuest = isGuest
@@ -362,6 +369,20 @@ public actor AFPServerCore {
         }
         sessionHandlers[id] = Running(handler: handler, task: task)
         observer?(.opened(opened))
+    }
+
+    /// Immediately terminate all active AFP sessions belonging to a revoked/blocked P2P peer.
+    public func disconnectPeer(peerID: String) async {
+        var matching: [Running] = []
+        for entry in sessionHandlers.values {
+            let snap = await entry.handler.snapshot()
+            if snap.peerID == peerID {
+                matching.append(entry)
+            }
+        }
+        for entry in matching {
+            await entry.handler.drain(replyTimeout: .seconds(1))
+        }
     }
 
     /// Stop the server. With a grace period every session is first told the

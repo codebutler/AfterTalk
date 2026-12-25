@@ -102,14 +102,22 @@ struct AppleShareActivityScreen: Screen {
                             let s = sessions[i]
                             TableNextRow()
                             TableNextColumn()
-                            let userDisplay = s.isGuest ? "Guest" : (s.userName.isEmpty ? "(signing in)" : s.userName)
-                            Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
+                            let userDisplay: String = {
+                                if let peerName = s.peerDisplayName, !peerName.isEmpty {
+                                    return peerName
+                                }
+                                return s.isGuest ? "Guest" : (s.userName.isEmpty ? "(signing in)" : s.userName)
+                            }()
+                            let rowIcon = s.peerID != nil ? SystemIconTextures.shared.peers16 : SystemIconTextures.shared.finder16
+                            Image(textureID: rowIcon, size: ImVec2(14, 14))
                             SameLine(spacing: 5)
                             Text(userDisplay)
 
                             TableNextColumn()
-                            let addrStr = s.client.map { "\($0.network).\($0.node).\($0.socket)" }
-                                ?? (s.clientDescription.isEmpty ? "—" : s.clientDescription)
+                            let addrStr = s.peerID != nil
+                                ? "P2P Peer"
+                                : (s.client.map { "\($0.network).\($0.node).\($0.socket)" }
+                                   ?? (s.clientDescription.isEmpty ? "—" : s.clientDescription))
                             Text(addrStr)
 
                             TableNextColumn()

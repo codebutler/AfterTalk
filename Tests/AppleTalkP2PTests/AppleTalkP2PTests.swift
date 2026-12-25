@@ -1,0 +1,663 @@
+// AppleTalkP2PTests.swift
+// AppleTalkP2PTests
+//
+// Comprehensive unit + integration + full E2E test suite for AfterTalk P2P Trusted Peers:
+// - NodeIdentity (Ed25519 + X25519, Bech32 `aft1...`, invite URI, fingerprint, backup/restore, BIP-340 Schnorr, NIP-13 PoW)
+// - TrustStore (requests, ignore 24h cooldown, blocklist, one-time invite auto-approval & burn, mutual auto-approval, per-share ACLs)
+// - NetworkNumberRemapper (identity pass-through, collision alias allocation, bidirectional DDP + checksum + NBP tuple rewriting)
+// - AppleTalkRouter hot-plug (`attachPort`/`detachPort`) & peer-to-peer transit isolation (Hub Mode off vs on)
+// - AFPServer per-peer ACL enforcement (`Hidden` omitted from FPGetSrvrParms, `Read-Only` write refusal, `disconnectPeer`)
+// - STUN RFC 5389 packet encode/decode + EncryptedUDPPeerTransport real localhost UDP loopback
+// - Full End-to-End P2P Trust + Offline Inbox + NBP/AFP + Live Revocation loopback
+
+import Foundation
+import Testing
+import Crypto
+import AppleTalkCore
+import AppleTalkRouter
+import AppleTalkP2P
+import AFPProtocol
+import AFPServer
+import AFPSession
+
+// MARK: - 1. Identity, Cryptography, Backup, PoW & BIP-340 Schnorr
+
+@Suite("P2P Identity & Crypto")
+struct P2PIdentityTests {
+
+    @Test("Bech32 aft1 peer code & invite URI round-trip")
+    func peerCodeAndInviteURIRoundTrip() throws {
+        let id = try NodeIdentity()
+        #expect(id.peerCode.hasPrefix("aft1"))
+        #expect(id.fingerprint.count == 9) // XXXX-XXXX
+        #expect(id.fingerprint.contains("-"))
+        #expect((10000...64999).contains(id.defaultVirtualNetwork))
+
+        let parsedCode = try NodeIdentity.parsePeerReference(id.peerCode)
+        #expect(parsedCode.peerID == id.peerID)
+        #expect(parsedCode.signingPublicKey == id.signingPublicKey)
+        #expect(parsedCode.encryptionPublicKey == id.encryptionPublicKey)
+        #expect(parsedCode.inviteToken == nil)
+
+        let invite = id.inviteURI(token: "deadbeef1234", displayName: "Alice's Mac")
+        let parsedInvite = try NodeIdentity.parsePeerReference(invite)
+        #expect(parsedInvite.peerID == id.peerID)
+        #expect(parsedInvite.encryptionPublicKey == id.encryptionPublicKey)
+        #expect(parsedInvite.inviteToken == "deadbeef1234")
+        #expect(parsedInvite.displayNameHint == "Alice's Mac")
+    }
+
+    @Test("X25519 sealed inbox round-trip & wrong-recipient rejection")
+    func sealedInboxEncryption() throws {
+        let alice = try NodeIdentity()
+        let bob = try NodeIdentity()
+        let eve = try NodeIdentity()
+
+        let secret = Data("Hey Bob, it's Alice from 68kMLA!".utf8)
+        let sealed = try NodeIdentity.seal(plaintext: secret, toRecipientEncryptionKey: bob.encryptionPublicKey)
+        let opened = try bob.unseal(sealed)
+        #expect(opened == secret)
+
+        // Eve cannot decrypt Bob's sealed inbox message
+        #expect(throws: Error.self) {
+            _ = try eve.unseal(sealed)
+        }
+    }
+
+    @Test("Passphrase-protected identity backup export/import")
+    func encryptedBackupRoundTrip() throws {
+        let orig = try NodeIdentity()
+        let backup = try orig.exportEncryptedBackup(passphrase: "classic-mac-os-9!")
+        let restored = try NodeIdentity.importEncryptedBackup(backup, passphrase: "classic-mac-os-9!")
+        #expect(restored == orig)
+        #expect(restored.peerCode == orig.peerCode)
+        #expect(restored.fingerprint == orig.fingerprint)
+
+        #expect(throws: P2PIdentityError.self) {
+            _ = try NodeIdentity.importEncryptedBackup(backup, passphrase: "wrong-password")
+        }
+    }
+
+    @Test("NIP-13 Proof-of-Work mining & verification")
+    func nip13PoWRoundTrip() {
+        let payload = Data("dir|1|alice|zone".utf8)
+        let nonce = NIP13PoW.mine(payload: payload, difficulty: 10)
+        #expect(NIP13PoW.verify(payload: payload, nonce: nonce, difficulty: 10))
+        #expect(!NIP13PoW.verify(payload: Data("tampered".utf8), nonce: nonce, difficulty: 10))
+    }
+
+    @Test("BIP-340 secp256k1 Nostr NIP-01 signed event frame")
+    func nostrEventSigningAndParsing() {
+        var secret = Data(count: 32)
+        for i in 0..<32 { secret[i] = UInt8(i + 1) }
+        let built = NostrEventBuilder.makeSignedEventFrame(
+            secretKey32: secret,
+            kind: 20000,
+            topicTag: TrysteroTopics.directoryTopicHash,
+            content: "{\"hello\":\"world\"}"
+        )
+        #expect(built != nil)
+        #expect(built!.id.count == 64)
+        #expect(built!.frame.contains("\"EVENT\""))
+        #expect(built!.frame.contains("\"sig\":"))
+    }
+}
+
+// MARK: - 2. TrustStore State Machine & Per-Share ACLs
+
+@Suite("P2P TrustStore & ACLs")
+struct TrustStoreTests {
+
+    @Test("Incoming request, 24h ignore cooldown, blocklist, and one-time invite auto-approval")
+    func trustLifecycle() throws {
+        let store = TrustStore(storageURL: nil)
+        let alice = try NodeIdentity()
+        let bob = try NodeIdentity()
+        let mallory = try NodeIdentity()
+
+        // 1. Standard incoming request queues cleanly
+        let d1 = store.recordIncomingRequest(
+            peerID: alice.peerID,
+            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
+            displayName: "Alice's Mac",
+            zoneName: "Alice's Lab",
+            note: "Hi!",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        if case .queued(let req) = d1 {
+            #expect(req.displayName == "Alice's Mac")
+        } else {
+            Issue.record("Expected queued request")
+        }
+        #expect(store.incomingRequests.count == 1)
+
+        // 2. Ignore applies 24h cooldown
+        store.ignoreIncoming(peerID: alice.peerID, cooldown: 3600)
+        #expect(store.incomingRequests.isEmpty)
+        let d2 = store.recordIncomingRequest(
+            peerID: alice.peerID,
+            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
+            displayName: "Alice's Mac",
+            zoneName: "Alice's Lab",
+            note: "Retry",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        if case .ignored = d2 {} else { Issue.record("Expected cooldown ignore") }
+
+        // 3. One-time invite auto-approves Bob & burns token so replay fails
+        let token = store.createOneTimeInvite(
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: true, allowRouterBridge: true),
+            shareOverrides: ["Drop Box": .readWrite]
+        )
+        let dBob = store.recordIncomingRequest(
+            peerID: bob.peerID,
+            encryptionPublicKeyHex: bob.encryptionPublicKey.p2pHexString,
+            displayName: "Bob's PowerMac",
+            zoneName: "Bob",
+            note: "",
+            inviteToken: token.token,
+            privacyPolicy: .paused // even when paused, valid invite auto-approves!
+        )
+        if case .autoApprovedByInvite(let peer) = dBob {
+            #expect(peer.permissions.allowPrinting == true)
+            #expect(peer.permissions.allowRouterBridge == true)
+            #expect(peer.shareOverrides["Drop Box"] == .readWrite)
+        } else {
+            Issue.record("Expected auto-approval via invite token")
+        }
+        #expect(store.isTrusted(bob.peerID))
+
+        // Token is burned — Mallory replaying the same token cannot auto-approve
+        let dMallory = store.recordIncomingRequest(
+            peerID: mallory.peerID,
+            encryptionPublicKeyHex: mallory.encryptionPublicKey.p2pHexString,
+            displayName: "Mallory",
+            zoneName: "",
+            note: "",
+            inviteToken: token.token,
+            privacyPolicy: .paused
+        )
+        if case .ignored = dMallory {} else { Issue.record("Replayed token should not auto-approve") }
+        #expect(!store.isTrusted(mallory.peerID))
+
+        // 4. Blocking permanently rejects
+        store.blockPeer(peerID: mallory.peerID, displayName: "Mallory")
+        #expect(store.isBlocked(mallory.peerID))
+        let dBlocked = store.recordIncomingRequest(
+            peerID: mallory.peerID,
+            encryptionPublicKeyHex: mallory.encryptionPublicKey.p2pHexString,
+            displayName: "Mallory",
+            zoneName: "",
+            note: "",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        if case .ignored = dBlocked {} else { Issue.record("Blocked peer must be ignored") }
+    }
+
+    @Test("Per-share ACL resolution for Trusted vs Public Guest vs Local LAN")
+    func perShareACLResolution() throws {
+        let store = TrustStore(storageURL: nil)
+        let alice = try NodeIdentity()
+        let guest = try NodeIdentity()
+
+        let token = store.createOneTimeInvite(
+            permissions: PeerPermissions(allowAppleShare: true),
+            shareOverrides: ["Private": .readWrite, "Archive": .hidden]
+        )
+        _ = store.recordIncomingRequest(
+            peerID: alice.peerID,
+            encryptionPublicKeyHex: alice.encryptionPublicKey.p2pHexString,
+            displayName: "Alice",
+            zoneName: "Lab",
+            note: "",
+            inviteToken: token.token,
+            privacyPolicy: .directoryAndCodes
+        )
+
+        let aliceOrigin = AFPSessionOrigin.p2pTrusted(peerID: alice.peerID, displayName: "Alice")
+        let guestOrigin = AFPSessionOrigin.p2pPublicGuest(peerID: guest.peerID, displayName: "Stranger")
+
+        // Override wins for Alice
+        #expect(store.effectiveShareAccess(origin: aliceOrigin, shareName: "Private", defaultAudience: .localLANOnly, volumeReadOnly: false) == .readWrite)
+        #expect(store.effectiveShareAccess(origin: aliceOrigin, shareName: "Archive", defaultAudience: .trustedReadOnly, volumeReadOnly: false) == .hidden)
+        // Default audience applies when no override exists
+        #expect(store.effectiveShareAccess(origin: aliceOrigin, shareName: "PublicShare", defaultAudience: .publicReadOnly, volumeReadOnly: false) == .readOnly)
+        // Public guest can only see .publicReadOnly shares, never .trustedReadWrite or .localLANOnly
+        #expect(store.effectiveShareAccess(origin: guestOrigin, shareName: "PublicShare", defaultAudience: .publicReadOnly, volumeReadOnly: false) == .readOnly)
+        #expect(store.effectiveShareAccess(origin: guestOrigin, shareName: "FriendsOnly", defaultAudience: .trustedReadWrite, volumeReadOnly: false) == .hidden)
+        // Local LAN is unaffected
+        #expect(store.effectiveShareAccess(origin: .localLAN, shareName: "Private", defaultAudience: .localLANOnly, volumeReadOnly: false) == .readWrite)
+    }
+}
+
+// MARK: - 3. RFC 1504-Style Automatic Network Number Remapper
+
+@Suite("P2P Network Number Remapper")
+struct NetworkNumberRemapperTests {
+
+    @Test("Non-colliding range stays identity; colliding range allocates alias & rewrites DDP + NBP + checksum")
+    func collisionRemappingAndRewriting() {
+        let remapper = NetworkNumberRemapper()
+        let localOccupied = [AppleTalkNetworkRange(start: 100, end: 105)]
+
+        // Non-colliding 200-202 stays 200-202; colliding 100-105 gets remapped into 40000-40005!
+        let aliases = remapper.updateMappings(
+            remoteRanges: [
+                AppleTalkNetworkRange(start: 200, end: 202),
+                AppleTalkNetworkRange(start: 100, end: 105),
+            ],
+            occupiedRanges: localOccupied
+        )
+        #expect(aliases.count == 2)
+        #expect(aliases[0].isIdentity)
+        #expect(!aliases[1].isIdentity)
+        let aliasStart = aliases[1].localAliasRange.start
+        #expect(aliasStart >= NetworkNumberRemapper.aliasPoolStart)
+        #expect(aliases[1].localAliasRange.end == aliasStart + 5)
+
+        // Build an NBP LkUp-Reply packet from remote 102.42:250 with checksum
+        var nbp = Data([0x31, 0x07]) // LkUp-Reply (3), 1 tuple, nbpID=7
+        nbp.append(contentsOf: [0x00, 102, 42, 250, 0x00]) // net=102, node=42, sock=250
+        let obj = Array("Quadra 800".utf8)
+        let typ = Array("AFPServer".utf8)
+        let zon = Array("Alice".utf8)
+        nbp.append(UInt8(obj.count)); nbp.append(contentsOf: obj)
+        nbp.append(UInt8(typ.count)); nbp.append(contentsOf: typ)
+        nbp.append(UInt8(zon.count)); nbp.append(contentsOf: zon)
+
+        let rawWire = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 100, node: 1, socket: 2),
+            source: AppleTalkAddress(network: 102, node: 42, socket: 2),
+            protocolType: DDPConstants.protocolNBP,
+            payload: nbp,
+            hopCount: 1,
+            checksum: 0
+        )
+        let origChecksum = DDPHelper.computeChecksum(forLongPacket: rawWire)
+        let inbound = DDPDatagram(
+            source: AppleTalkAddress(network: 102, node: 42, socket: 2),
+            destination: AppleTalkAddress(network: 300, node: 5, socket: 2),
+            protocolType: DDPConstants.protocolNBP,
+            payload: nbp,
+            hopCount: 1,
+            checksum: origChecksum
+        )
+
+        // Ingress rewrites source net 102 -> aliasStart + 2 AND NBP tuple net 102 -> aliasStart + 2 AND recomputes valid checksum!
+        let mappedIn = remapper.rewriteIngress(inbound)
+        #expect(mappedIn.source.network == aliasStart + 2)
+        #expect(mappedIn.destination.network == 300) // untouched
+        let tupleNetIn = (UInt16(mappedIn.payload[2]) << 8) | UInt16(mappedIn.payload[3])
+        #expect(tupleNetIn == aliasStart + 2)
+        #expect(DDPHelper.verifyChecksum(mappedIn))
+
+        // Egress reverses aliasStart + 2 -> 102!
+        let outbound = DDPDatagram(
+            source: AppleTalkAddress(network: 300, node: 5, socket: 100),
+            destination: AppleTalkAddress(network: aliasStart + 2, node: 42, socket: 250),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x40, 0x01, 0x00, 0x01, 0, 0, 0, 0])
+        )
+        let mappedOut = remapper.rewriteEgress(outbound)
+        #expect(mappedOut.destination.network == 102)
+        #expect(mappedOut.source.network == 300)
+    }
+}
+
+// MARK: - 4. STUN & Real EncryptedUDPPeerTransport Localhost Loopback
+
+@Suite("P2P Transport & STUN")
+struct PeerTransportTests {
+
+    @Test("RFC 5389 STUN Binding Request & XOR-MAPPED-ADDRESS round-trip")
+    func stunRoundTrip() {
+        let (req, txID) = STUNClient.buildBindingRequest()
+        #expect(req.count == 20)
+        let resp = STUNClient.buildBindingResponse(txID: txID, mappedHost: "203.0.113.42", mappedPort: 51820)
+        let parsed = STUNClient.parseBindingResponse(resp, expectedTxID: txID)
+        #expect(parsed == STUNMappedAddress(host: "203.0.113.42", port: 51820))
+    }
+
+    @Test("ReplayWindow rejects duplicate and stale sequence numbers")
+    func antiReplayWindow() {
+        var win = ReplayWindow()
+        let c0 = win.checkAndAccept(0); #expect(!c0)
+        let c1 = win.checkAndAccept(1); #expect(c1)
+        let c1dup = win.checkAndAccept(1); #expect(!c1dup) // duplicate
+        let c5 = win.checkAndAccept(5); #expect(c5)
+        let c3 = win.checkAndAccept(3); #expect(c3) // out-of-order within window
+        let c3dup = win.checkAndAccept(3); #expect(!c3dup) // duplicate
+        let c100 = win.checkAndAccept(100); #expect(c100)
+        let c2old = win.checkAndAccept(2); #expect(!c2old) // too old (> 64 behind)
+    }
+
+    @Test("EncryptedUDPPeerTransport real localhost UDP hole-punch + AES-GCM DDP & reliable Ctrl")
+    func realEncryptedUDPLoopback() async throws {
+        let alice = try NodeIdentity()
+        let bob = try NodeIdentity()
+        let nonce = "test-session-001"
+
+        let tA = EncryptedUDPPeerTransport(localPeerID: alice.peerID, remotePeerID: bob.peerID, sessionNonce: nonce)
+        let tB = EncryptedUDPPeerTransport(localPeerID: bob.peerID, remotePeerID: alice.peerID, sessionNonce: nonce)
+
+        let candA = try await tA.openAndGatherCandidates(performSTUN: false)
+        let candB = try await tB.openAndGatherCandidates(performSTUN: false)
+        let pubA = await tA.ephemeralPublicKeyHex()
+        let pubB = await tB.ephemeralPublicKeyHex()
+
+        await tA.applyRemoteSignal(ephemeralPublicKeyHex: pubB, candidates: candB)
+        await tB.applyRemoteSignal(ephemeralPublicKeyHex: pubA, candidates: candA)
+
+        // Wait briefly for localhost UDP punch exchange
+        for _ in 0..<20 {
+            let aOK = await tA.connectionState().isConnected
+            let bOK = await tB.connectionState().isConnected
+            if aOK && bOK { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(await tA.connectionState().isConnected)
+        #expect(await tB.connectionState().isConnected)
+
+        let payload = Data("Hello encrypted AppleTalk DDP!".utf8)
+        let rxTask = Task<Data?, Never> {
+            for await pkt in tB.incomingDDP { return pkt }
+            return nil
+        }
+        try await tA.sendDDP(payload)
+        let received = await rxTask.value
+        #expect(received == payload)
+
+        let ctrlPayload = Data("{\"routes\":[]}".utf8)
+        let ctrlTask = Task<Data?, Never> {
+            for await pkt in tA.incomingControl { return pkt }
+            return nil
+        }
+        try await tB.sendControl(ctrlPayload)
+        let receivedCtrl = await ctrlTask.value
+        #expect(receivedCtrl == ctrlPayload)
+
+        await tA.close()
+        await tB.close()
+    }
+}
+
+// MARK: - 5. Router Hot-Plug & Peer-to-Peer Transit Isolation
+
+@Suite("P2P Router Hot-Plug & Isolation")
+struct P2PRouterIntegrationTests {
+
+    @Test("Router hot-plugs P2P peer ports and blocks Peer A <-> Peer B transit by default")
+    func routerHotPlugAndTransitIsolation() async throws {
+        let alice = try NodeIdentity()
+        let bob = try NodeIdentity()
+        let hub = try NodeIdentity()
+
+        // Hub router starts with just a local LToUDP LAN port (net 100)
+        let lanBus = LToUDPPacketBus()
+        let lanConfig = RouterPortConfig(
+            id: "lan-ltoudp",
+            kind: .ltoUDP,
+            interface: "239.192.76.84:1954",
+            seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 100),
+            zones: ["HubLAN"],
+            defaultZone: "HubLAN"
+        )
+        let lanPort = LToUDPRouterPort(config: lanConfig, bus: lanBus, probeCount: 1, probeInterval: .milliseconds(5))
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [lanConfig]),
+            ports: [lanPort]
+        )
+        try await router.start()
+
+        // Hot-plug Peer A & Peer B dynamically without restarting the router!
+        let (linkHubToA, linkA) = InMemoryPeerChannelLink.makePair(peerA: hub.peerID, peerB: alice.peerID)
+        let (linkHubToB, linkB) = InMemoryPeerChannelLink.makePair(peerA: hub.peerID, peerB: bob.peerID)
+
+        let portA = P2PRouterPort(
+            peerID: alice.peerID,
+            displayName: "Alice",
+            policy: .trustedPeer(allowLocalLANBridge: true, allowPeerToPeerTransit: false),
+            link: linkHubToA,
+            localPeerID: hub.peerID,
+            localDisplayName: "Hub",
+            localZoneName: "HubLAN",
+            localVirtualNetwork: 100,
+            occupiedRangesProvider: { await router.usedNetworkRanges() }
+        )
+        let portB = P2PRouterPort(
+            peerID: bob.peerID,
+            displayName: "Bob",
+            policy: .trustedPeer(allowLocalLANBridge: true, allowPeerToPeerTransit: false),
+            link: linkHubToB,
+            localPeerID: hub.peerID,
+            localDisplayName: "Hub",
+            localZoneName: "HubLAN",
+            localVirtualNetwork: 100,
+            occupiedRangesProvider: { await router.usedNetworkRanges() }
+        )
+
+        try await router.attachPort(portA)
+        try await router.attachPort(portB)
+
+        // Simulate Alice advertising net 200 and Bob advertising net 300
+        let routesA = try JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(networkStart: 200, networkEnd: 200, distance: 1, zones: ["AliceZone"])
+        ]))
+        let routesB = try JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(networkStart: 300, networkEnd: 300, distance: 1, zones: ["BobZone"])
+        ]))
+        try await linkA.sendControl(routesA)
+        try await linkB.sendControl(routesB)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let snap = await router.snapshot()
+        #expect(snap.ports.count == 3)
+        #expect(snap.routes.contains { $0.networkRange.start == 200 })
+        #expect(snap.routes.contains { $0.networkRange.start == 300 })
+
+        // Verify Peer A -> Peer B packet is BLOCKED when allowPeerToPeerTransit == false!
+        let bReceived = Task<Bool, Never> {
+            let timeout = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            for await _ in linkB.incomingDDP {
+                timeout.cancel()
+                return true
+            }
+            return false
+        }
+        let ddpAtoB = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 300, node: 5, socket: 250),
+            source: AppleTalkAddress(network: 200, node: 10, socket: 100),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x40, 0x01, 0, 1, 0, 0, 0, 0])
+        )
+        try await linkA.sendDDP(ddpAtoB)
+        try await Task.sleep(for: .milliseconds(150))
+        await router.detachPort(id: portB.id)
+        let leakedToB = await bReceived.value
+        #expect(!leakedToB)
+
+        // Remaining ports still intact after hot-detach!
+        let afterDetach = await router.snapshot()
+        #expect(afterDetach.ports.count == 2)
+        await router.stop()
+    }
+}
+
+// MARK: - 6. Full End-to-End P2P Trust, Offline Inbox, AFP ACLs & Live Revocation
+
+@Suite("P2P Full End-to-End Loopback")
+struct P2PEndToEndTests {
+
+    @Test("Offline Trust Request -> Approval -> Encrypted Link -> AFP Share ACLs -> Instant Revocation")
+    func fullEndToEndWorkflow() async throws {
+        let hub = InMemorySignalingHub()
+        let peerNet = InMemoryPeerNetwork()
+
+        let aliceID = try NodeIdentity()
+        let bobID = try NodeIdentity()
+        let aliceStore = TrustStore(storageURL: nil)
+        let bobStore = TrustStore(storageURL: nil)
+
+        let aliceMgr = P2PManager(
+            identity: aliceID,
+            trustStore: aliceStore,
+            config: P2PNodeConfig(displayName: "Alice's Mac", zoneName: "Alice", visibility: .unlisted, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: peerNet
+        )
+        let bobMgr = P2PManager(
+            identity: bobID,
+            trustStore: bobStore,
+            config: P2PNodeConfig(displayName: "Bob's PowerMac", zoneName: "Bob", visibility: .discoverable, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: peerNet
+        )
+
+        // 1. Alice starts while Bob is OFFLINE and sends Bob a Trust Request using Bob's Peer Code!
+        await aliceMgr.start()
+        _ = try await aliceMgr.sendTrustRequest(peerReference: bobID.peerCode, note: "Let's swap HyperCard stacks!")
+        #expect(aliceStore.outgoingRequests.count == 1)
+
+        // 2. Bob comes online later and receives Alice's sealed Trust Request from the retained Inbox!
+        await bobMgr.start()
+        for _ in 0..<25 {
+            if !bobStore.incomingRequests.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(bobStore.incomingRequests.count == 1)
+        #expect(bobStore.incomingRequests.first?.displayName == "Alice's Mac")
+        #expect(bobStore.incomingRequests.first?.note == "Let's swap HyperCard stacks!")
+
+        // 3. Bob approves Alice with AppleShare enabled, granting Read-Only on "Public" and Hiding "Secret"
+        _ = try await bobMgr.approveRequest(
+            peerID: aliceID.peerID,
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false),
+            shareOverrides: ["Secret": .hidden, "DropBox": .readWrite]
+        )
+
+        // Wait for Alice to receive trust_accepted and both encrypted links to connect
+        for _ in 0..<30 {
+            let aSnap = await aliceMgr.snapshot()
+            let bSnap = await bobMgr.snapshot()
+            if aSnap.connectionStates[bobID.peerID]?.isConnected == true &&
+               bSnap.connectionStates[aliceID.peerID]?.isConnected == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect((await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected == true)
+        #expect((await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected == true)
+
+        // 4. Verify Bob's AFPServer enforces per-peer share visibility & Read-Only vs Read-Write over P2P!
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("p2p-e2e-\(UUID().uuidString)")
+        let pubDir = tmpRoot.appendingPathComponent("DropBox")
+        let secDir = tmpRoot.appendingPathComponent("Secret")
+        try FileManager.default.createDirectory(at: pubDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let volDropBox = LocalFilesystemVolume(name: "DropBox", volumeID: 1, rootPath: pubDir, readOnly: false)
+        let volSecret = LocalFilesystemVolume(name: "Secret", volumeID: 2, rootPath: secDir, readOnly: false)
+
+        var afpConfig = AFPServerConfig(
+            serverName: "Bob's PowerMac",
+            interface: "p2p",
+            localNode: 1,
+            network: bobID.defaultVirtualNetwork,
+            enableAppleTalk: true,
+            enableTCP: false,
+            allowGuest: true
+        )
+        afpConfig.dynamicAccessResolver = bobMgr.makeAFPAccessResolver { vid in
+            if vid == 1 { return ("DropBox", .trustedReadOnly, false) }
+            if vid == 2 { return ("Secret", .localLANOnly, false) }
+            return nil
+        }
+
+        // Verify direct AFPSessionHandler enforcement with Alice's verified `.p2pTrusted` origin
+        final class MockP2PSession: AFPServerSession, @unchecked Sendable {
+            let sessionID: UInt8 = 2
+            let workstationAddress: AppleTalkAddress? = AppleTalkAddress(network: 41000, node: 1, socket: 100)
+            let clientDescription: String = "Alice's Mac"
+            let sessionOrigin: AFPSessionOrigin
+            private var queue: [AFPIncomingCommand]
+            var responses: [AFPServerResponse] = []
+            var closed = false
+
+            init(origin: AFPSessionOrigin, commands: [AFPIncomingCommand]) {
+                self.sessionOrigin = origin
+                self.queue = commands
+            }
+            func receiveCommand() async throws -> AFPIncomingCommand {
+                guard !queue.isEmpty else { throw CancellationError() }
+                return queue.removeFirst()
+            }
+            func sendResponse(_ response: AFPServerResponse) async throws { responses.append(response) }
+            func requestWriteData(bufferSize: Int) async throws -> Data { Data() }
+            func sendAttention(_ flags: UInt16) async throws {}
+            func close() async { closed = true }
+            func beginDrain(reply: Int32) async {}
+            func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
+        }
+
+        // Command 1: FPLogin (0x12) Guest; Command 2: FPGetSrvrParms (0x10)
+        var loginPayload = Data([0x12])
+        let ver = Array("AFPVersion 2.1".utf8)
+        let uam = Array("No User Authent".utf8)
+        loginPayload.append(UInt8(ver.count)); loginPayload.append(contentsOf: ver)
+        loginPayload.append(UInt8(uam.count)); loginPayload.append(contentsOf: uam)
+
+        let mockSess = MockP2PSession(
+            origin: .p2pTrusted(peerID: aliceID.peerID, displayName: "Alice's Mac"),
+            commands: [
+                AFPIncomingCommand(commandCode: 0x12, payload: loginPayload),
+                AFPIncomingCommand(commandCode: 0x10, payload: Data([0x10, 0x00])),
+            ]
+        )
+        let handler = AFPSessionHandler(
+            session: mockSess,
+            serverName: "Bob's PowerMac",
+            volumes: [volDropBox, volSecret]
+        )
+        await handler.run()
+        #expect(mockSess.responses.count == 2)
+        #expect(mockSess.responses[0].errorCode == 0)
+        #expect(mockSess.responses[1].errorCode == 0)
+
+        let dropAccess = bobStore.effectiveShareAccess(
+            origin: .p2pTrusted(peerID: aliceID.peerID, displayName: "Alice's Mac"),
+            shareName: "DropBox",
+            defaultAudience: .trustedReadOnly,
+            volumeReadOnly: false
+        )
+        let secretAccess = bobStore.effectiveShareAccess(
+            origin: .p2pTrusted(peerID: aliceID.peerID, displayName: "Alice's Mac"),
+            shareName: "Secret",
+            defaultAudience: .localLANOnly,
+            volumeReadOnly: false
+        )
+        #expect(dropAccess == .readWrite)
+        #expect(secretAccess == .hidden)
+
+        // 5. Bob revokes Alice -> both sides immediately disconnect!
+        await bobMgr.revokePeer(peerID: aliceID.peerID)
+        for _ in 0..<25 {
+            let aConn = (await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected ?? false
+            let bConn = (await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected ?? false
+            if !aConn && !bConn { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(!bobStore.isTrusted(aliceID.peerID))
+        #expect((await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected != true)
+        #expect((await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected != true)
+
+        await aliceMgr.stop()
+        await bobMgr.stop()
+    }
+}

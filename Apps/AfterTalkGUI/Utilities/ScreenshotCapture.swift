@@ -40,7 +40,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
+                await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
@@ -1303,6 +1305,65 @@ enum ScreenshotCapture {
         await snap("packet-monitor.png", in: outputDir, focusedOnly: true)
         appState.packetMonitor.clear()
         appState.showAppleTalkTools = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    private static func runP2PCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Lavender Platinum
+        await waitFrames(250)
+
+        let savedVolumes = appState.fileSharingService.volumes
+        appState.fileSharingService.volumes = [
+            SharedVolumeConfig(name: "Software Archive", path: "/Users/Shared/Software Archive", p2pAudience: .trustedReadOnly),
+            SharedVolumeConfig(name: "Drop Box", path: "/Users/Shared/Drop Box", p2pAudience: .trustedReadWrite),
+            SharedVolumeConfig(name: "Private Backups", path: "/Users/Shared/Private Backups", p2pAudience: .localLANOnly),
+        ]
+        appState.fileSharingService.selectedVolumeIndex = 0
+        appState.p2pService.seedDemo()
+
+        // 1. Floating Toolbar with 5th Peers button + live red pending badge ("2")
+        appState.showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        await waitFrames(400)
+        await snap("01-toolbar-peers-badge.png", in: outputDir, focusedOnly: true)
+        appState.showToolbar = false
+
+        // 2. Peers — Trusted tab (Alice selected, permissions + auto-remap note + per-share overrides)
+        appState.p2pService.selectedPeersTab = 0
+        appState.p2pService.selectedTrustedIndex = 0
+        appState.showPeers = true
+        SetWindowFocus.now(AfterTalkWindowID.peers)
+        await waitFrames(450)
+        await snap("02-peers-trusted.png", in: outputDir, focusedOnly: true)
+
+        // 3. Peers — Requests (2) tab
+        appState.p2pService.selectedPeersTab = 1
+        await waitFrames(350)
+        await snap("03-peers-requests.png", in: outputDir, focusedOnly: true)
+
+        // 4. Peers — Directory (4) tab
+        appState.p2pService.selectedPeersTab = 2
+        await waitFrames(350)
+        await snap("04-peers-directory.png", in: outputDir, focusedOnly: true)
+        appState.showPeers = false
+
+        // 5. Settings — AppleTalk tab showing Peer-to-Peer section
+        appState.selectedSettingsTab = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("05-settings-appletalk-p2p.png", in: outputDir, focusedOnly: true)
+
+        // 6. Settings — AppleShare tab showing per-share P2P Access dropdown
+        appState.selectedSettingsTab = 2
+        await waitFrames(350)
+        await snap("06-settings-appleshare-p2p.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+
+        appState.fileSharingService.volumes = savedVolumes
         await waitFrames(150)
         Application.quit()
     }

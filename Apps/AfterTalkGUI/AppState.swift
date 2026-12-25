@@ -209,6 +209,7 @@ enum FocusedWindowKind {
     case appleTalkTools
     case appleTalkRouter
     case helperMonitor
+    case peers
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -224,6 +225,7 @@ enum AfterTalkWindowID {
     static let appleTalkTools = "###appletalk_tools"
     static let appleTalkRouter = "###appletalk_router"
     static let helperMonitor = "###helper_monitor"
+    static let peers = "###peers"
 }
 
 /// Main application state container
@@ -253,6 +255,7 @@ final class AppState {
     @State var showAppleTalkTools: Bool = false
     @State var showAppleTalkRouter: Bool = false
     @State var showHelperMonitor: Bool = false
+    @State var showPeers: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -287,6 +290,7 @@ final class AppState {
     let resolverService = AppleTalkResolverService()
     let packetMonitor = AppleTalkPacketMonitorService()
     let routerService = AppleTalkRouterService()
+    let p2pService = P2PService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
 
@@ -947,6 +951,9 @@ final class AppState {
             showHelperMonitor = false
             helperMonitor.disconnect()
             _focusedWindow = nil
+        case .peers:
+            showPeers = false
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -1051,6 +1058,17 @@ final class AppState {
         showHelperMonitor = true
         helperMonitor.connectAndRefresh()
         SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+    }
+
+    func openPeersWindow(tab: Int32 = 0) {
+        p2pService.selectedPeersTab = tab
+        showPeers = true
+        SetWindowFocus.now(AfterTalkWindowID.peers)
+    }
+
+    func openChooserForP2PPeer(peerID: String, displayName: String) {
+        openChooserWindow()
+        p2pService.statusFeedback = "Browsing \(displayName) in Chooser."
     }
 
     /// Open the standalone Server Address window
@@ -1853,6 +1871,7 @@ final class AppState {
         printSharingService.stop()
         macIPGatewayService.stop()
         routerService.stop()
+        p2pService.stop()
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()

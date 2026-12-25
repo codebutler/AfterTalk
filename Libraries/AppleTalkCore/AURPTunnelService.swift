@@ -152,8 +152,17 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         localDI: AURPDomainIdentifier,
         peerDI: AURPDomainIdentifier
     ) {
-        let resolvedPeerIP = try Self.resolveIPv4(host: peerHost)
-        let peerDI = Self.domainIdentifier(from: resolvedPeerIP)
+        let trimmedHost = peerHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isWildcardPassive = trimmedHost.isEmpty || trimmedHost == "*" || trimmedHost == "0.0.0.0" || trimmedHost == "listen"
+        let resolvedPeerIP: in_addr
+        let peerDI: AURPDomainIdentifier
+        if isWildcardPassive {
+            resolvedPeerIP = in_addr(s_addr: 0)
+            peerDI = .null
+        } else {
+            resolvedPeerIP = try Self.resolveIPv4(host: peerHost)
+            peerDI = Self.domainIdentifier(from: resolvedPeerIP)
+        }
 
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -202,7 +211,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
 
             let expectedPeerAddr = resolvedPeerIP.s_addr
             let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: readQueue)
-            source.setEventHandler {
+            source.setEventHandler { [weak self] in
                 var buf = [UInt8](repeating: 0, count: 4096)
                 while true {
                     var sender = sockaddr_in()
@@ -220,8 +229,13 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
                         }
                     }
                     if received > 0 {
-                        // Accept packets from our configured peer IP (or loopback)
-                        if sender.sin_addr.s_addr == expectedPeerAddr || expectedPeerAddr == 0 {
+                        // Accept packets from our configured peer IP (or learn LAN sender in passive wildcard mode)
+                        if expectedPeerAddr == 0 {
+                            self?.lock.withLock {
+                                self?.peerAddr = sender
+                            }
+                            onPacket(Data(buf.prefix(received)))
+                        } else if sender.sin_addr.s_addr == expectedPeerAddr {
                             onPacket(Data(buf.prefix(received)))
                         }
                     } else {

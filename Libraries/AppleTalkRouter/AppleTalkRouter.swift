@@ -26,6 +26,7 @@ public actor AppleTalkRouter {
         var address: AppleTalkAddress
         var networkRange: AppleTalkNetworkRange?
         var isSeeded: Bool
+        var policy: PortForwardingPolicy
         var rxPackets: UInt64 = 0
         var txPackets: UInt64 = 0
         var forwardedPackets: UInt64 = 0
@@ -98,16 +99,17 @@ public actor AppleTalkRouter {
                     }
                 )
 
-                let alreadyLearnedExterior = (port.config.kind == .aurp)
+                let alreadyLearnedExterior = port.config.kind.isExterior
                     && routingTable.entries.contains { $0.portID == port.id }
                 var active = ActivePort(
                     port: port,
                     address: addr,
                     networkRange: nil,
-                    isSeeded: alreadyLearnedExterior
+                    isSeeded: alreadyLearnedExterior,
+                    policy: port.config.forwardingPolicy
                 )
 
-                if port.config.kind != .aurp && port.config.seedMode == .seed,
+                if !port.config.kind.isExterior && port.config.seedMode == .seed,
                    let range = port.config.networkRange {
                     active.networkRange = range
                     active.isSeeded = true
@@ -133,7 +135,7 @@ public actor AppleTalkRouter {
 
         // Kick off non-seed and soft-seed discovery probes
         for portID in portOrder {
-            guard let active = activePorts[portID], active.port.config.kind != .aurp else { continue }
+            guard let active = activePorts[portID], !active.port.config.kind.isExterior else { continue }
             switch active.port.config.seedMode {
             case .seed:
                 break
@@ -181,6 +183,90 @@ public actor AppleTalkRouter {
             await port.close()
         }
         routerLogger.info("AppleTalkRouter stopped")
+    }
+
+    // MARK: - Dynamic Hot-Plug Ports (P2P Trusted Peers & Runtime Bridging)
+
+    /// Dynamically attach and open a `RouterPort` while the router is running
+    /// (used for `P2PRouterPort` as Trusted Peers come online without restarting local LAN ports).
+    public func attachPort(_ port: any RouterPort) async throws {
+        guard isRunning else {
+            throw RouterConfigError.invalidPortSpec("Router is not running")
+        }
+        if activePorts[port.id] != nil {
+            await detachPort(id: port.id)
+        }
+
+        let addr = try await port.open(
+            onPacket: { [weak self] packet in
+                Task { await self?.handleIncomingPacket(packet) }
+            },
+            onExteriorEvent: { [weak self] event in
+                await self?.handleExteriorEvent(event)
+            },
+            exportRoutesAndZones: { [weak self] in
+                guard let self else { return ([], [:]) }
+                return await self.exportRoutesAndZones(forDestinationPort: port.id)
+            }
+        )
+
+        let alreadyLearnedExterior = port.config.kind.isExterior
+            && routingTable.entries.contains { $0.portID == port.id }
+        var active = ActivePort(
+            port: port,
+            address: addr,
+            networkRange: nil,
+            isSeeded: alreadyLearnedExterior,
+            policy: port.config.forwardingPolicy
+        )
+        if !port.config.kind.isExterior && port.config.seedMode == .seed,
+           let range = port.config.networkRange {
+            active.networkRange = range
+            active.isSeeded = true
+            routingTable.addDirectlyConnected(range: range, portID: port.id, isExtended: port.isExtended)
+            zit.setCompleteZones(for: range, zones: port.config.zones, defaultZone: port.config.effectiveDefaultZone)
+        }
+
+        activePorts[port.id] = active
+        portOrder.append(port.id)
+        await broadcastRTMPDataAllPorts()
+        routerLogger.info("Hot-plugged router port '\(port.id)' (\(port.config.kind.rawValue))")
+    }
+
+    /// Dynamically detach and close a port, withdrawing its routes/zones and notifying peers.
+    public func detachPort(id portID: String) async {
+        softSeedTasks[portID]?.cancel()
+        softSeedTasks.removeValue(forKey: portID)
+
+        let removed = routingTable.removeRoutes(forPort: portID)
+        for range in removed {
+            zit.removeNetwork(range)
+        }
+
+        let port = activePorts.removeValue(forKey: portID)?.port
+        portOrder.removeAll { $0 == portID }
+
+        if let port {
+            await port.close()
+        }
+        if !removed.isEmpty {
+            await pushAURPDeletion(removed)
+            await broadcastRTMPDataAllPorts()
+        }
+        routerLogger.info("Detached router port '\(portID)' (withdrew \(removed.count) route(s))")
+    }
+
+    /// Update a port's wire-level forwarding and zone-export policy live without disconnecting it.
+    public func updatePortPolicy(id portID: String, policy: PortForwardingPolicy) async {
+        guard var active = activePorts[portID] else { return }
+        active.policy = policy
+        activePorts[portID] = active
+    }
+
+    /// Returns all AppleTalk network ranges currently present in the routing table
+    /// (used by P2P Network Number Remapping to pick collision-free alias ranges).
+    public func usedNetworkRanges() -> [AppleTalkNetworkRange] {
+        routingTable.entries.map(\.networkRange)
     }
 
     // MARK: - Snapshots & Inspection
@@ -297,8 +383,11 @@ public actor AppleTalkRouter {
                 #if os(WASI)
                 throw AppleTalkIOError.rawDevicesUnavailable
                 #else
-                ports.append(AURPRouterPort(config: cfg))
+                ports.append(AURPRouterPort(config: cfg, passiveOnly: cfg.passiveOnly))
                 #endif
+            case .p2p:
+                // P2P ports are attached dynamically via attachPort(_:) by P2PManager.
+                break
             }
         }
         return ports
@@ -336,8 +425,8 @@ public actor AppleTalkRouter {
     }
 
     private func performValidityAging() async {
-        let aurpPorts = Set(activePorts.values.filter { $0.port.config.kind == .aurp }.map(\.port.id))
-        let deletedRanges = routingTable.ageRoutes(excludingPorts: aurpPorts)
+        let exteriorPorts = Set(activePorts.values.filter { $0.port.config.kind.isExterior }.map(\.port.id))
+        let deletedRanges = routingTable.ageRoutes(excludingPorts: exteriorPorts)
         for range in deletedRanges {
             zit.removeNetwork(range)
         }
@@ -503,10 +592,35 @@ public actor AppleTalkRouter {
         egressPortID: String,
         target: RouterPortDeliveryTarget
     ) async {
-        guard var egress = activePorts[egressPortID] else {
+        guard let ingress = activePorts[ingressPortID],
+              var egress = activePorts[egressPortID] else {
             recordDrop(on: ingressPortID)
             return
         }
+
+        // Enforce per-port forwarding policies (P2P isolation, Hub Mode, LAN bridge guard)
+        if ingressPortID != egressPortID {
+            let inExt = ingress.port.config.kind.isExterior
+            let outExt = egress.port.config.kind.isExterior
+            if inExt && outExt {
+                // Prevent accidental Peer A <-> Peer B transitive bridging unless both opt in
+                guard ingress.policy.allowPeerToPeerTransit && egress.policy.allowPeerToPeerTransit else {
+                    recordDrop(on: ingressPortID)
+                    return
+                }
+            } else if inExt && !outExt {
+                guard ingress.policy.allowLocalLANBridge else {
+                    recordDrop(on: ingressPortID)
+                    return
+                }
+            } else if !inExt && outExt {
+                guard egress.policy.allowLocalLANBridge else {
+                    recordDrop(on: ingressPortID)
+                    return
+                }
+            }
+        }
+
         do {
             try await egress.port.sendDDP(datagram, target: target)
             egress.txPackets += 1
@@ -1090,12 +1204,37 @@ public actor AppleTalkRouter {
         }
     }
 
-    // MARK: - AURP Exterior Routing Integration
+    // MARK: - Exterior Routing Integration (AURP & P2P)
 
     private func exportRoutesAndZones(excludingPort excludedPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+        exportRoutesAndZones(forDestinationPort: excludedPortID)
+    }
+
+    private func exportRoutesAndZones(forDestinationPort destPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+        let destActive = activePorts[destPortID]
+        let destPolicy = destActive?.policy ?? .unrestricted
+        let destIsExterior = destActive?.port.config.kind.isExterior ?? false
+
         var routes: [AURPRouteTuple] = []
         var zones: [UInt16: [String]] = [:]
-        for entry in routingTable.entries where entry.portID != excludedPortID && !entry.state.isBad && entry.distance < RTMPConstants.maxDistance {
+        for entry in routingTable.entries where entry.portID != destPortID && !entry.state.isBad && entry.distance < RTMPConstants.maxDistance {
+            let srcActive = activePorts[entry.portID]
+            let srcIsExterior = srcActive?.port.config.kind.isExterior ?? false
+
+            if destIsExterior && srcIsExterior {
+                let srcPolicy = srcActive?.policy ?? .unrestricted
+                guard destPolicy.allowPeerToPeerTransit && srcPolicy.allowPeerToPeerTransit else { continue }
+            }
+            if destIsExterior && !srcIsExterior && !destPolicy.allowLocalLANBridge {
+                continue
+            }
+
+            let rawZones = zit.localZones(for: entry.networkRange)
+            let filteredZones = rawZones.filter { destPolicy.allowsZone($0) }
+            if destPolicy.allowedZones != nil && filteredZones.isEmpty {
+                continue
+            }
+
             let dist = max(1, entry.distance)
             routes.append(AURPRouteTuple(
                 rangeStart: entry.networkRange.start,
@@ -1103,9 +1242,8 @@ public actor AppleTalkRouter {
                 isExtended: entry.isExtended,
                 distance: dist
             ))
-            let z = zit.localZones(for: entry.networkRange)
-            if !z.isEmpty {
-                zones[entry.networkRange.start] = z
+            if !filteredZones.isEmpty {
+                zones[entry.networkRange.start] = filteredZones
             }
         }
         return (routes, zones)
@@ -1193,7 +1331,7 @@ public actor AppleTalkRouter {
                 )
             )
         }
-        for active in activePorts.values where active.port.config.kind == .aurp {
+        for active in activePorts.values where active.port.config.kind.isExterior {
             await active.port.pushExteriorUpdate(events)
         }
     }

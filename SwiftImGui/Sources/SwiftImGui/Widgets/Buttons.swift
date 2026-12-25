@@ -341,6 +341,7 @@ public struct PlatinumBevelButton: UIComponent {
     private let iconSize: Float
     private let buttonSize: ImVec2
     private let toggled: Bool
+    private let badgeCount: Int
     private let hasPopupArrow: Bool
     private let tooltip: String?
     private let action: (() -> Void)?
@@ -352,6 +353,7 @@ public struct PlatinumBevelButton: UIComponent {
         iconSize: Float = 32,
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
+        badgeCount: Int = 0,
         hasPopupArrow: Bool = false,
         tooltip: String? = nil,
         action: (() -> Void)? = nil
@@ -361,6 +363,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.iconSize = iconSize
         self.buttonSize = size
         self.toggled = toggled
+        self.badgeCount = badgeCount
         self.hasPopupArrow = hasPopupArrow
         self.tooltip = tooltip
         self.action = action
@@ -373,6 +376,7 @@ public struct PlatinumBevelButton: UIComponent {
         iconSize: Float = 32,
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
+        badgeCount: Int = 0,
         tooltip: String? = nil,
         @UIBuilder menu: @escaping () -> Void
     ) {
@@ -381,6 +385,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.iconSize = iconSize
         self.buttonSize = size
         self.toggled = toggled
+        self.badgeCount = badgeCount
         self.hasPopupArrow = true
         self.tooltip = tooltip
         self.action = nil
@@ -450,6 +455,27 @@ public struct PlatinumBevelButton: UIComponent {
                 let ax = r - 11
                 let ay = b - 9
                 platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, isPressed && winActive)
+            }
+
+            // Crisp Classic Mac top-right notification badge (e.g., pending P2P Trust Requests)
+            if badgeCount > 0 {
+                let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
+                let textSize = badgeLabel.withCString { ImGui.CalcTextSize($0, nil, false, -1) }
+                let pillH: Float = 15
+                let pillW: Float = max(pillH, textSize.x + 8)
+                let bx2 = Float(r) - 2
+                let by1 = Float(t) + 2
+                let bx1 = bx2 - pillW
+                let by2 = by1 + pillH
+                let fill: ImU32 = winActive ? 0xFF2828CC : 0xFF777799 // ABGR crisp classic crimson
+                let border: ImU32 = winActive ? 0xFF000000 : 0xFF555555
+                dl.pointee.AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2), fill, pillH * 0.5, 0)
+                dl.pointee.AddRect(ImVec2(bx1, by1), ImVec2(bx2, by2), border, pillH * 0.5, 0, 1.0)
+                let tx = (bx1 + (pillW - textSize.x) * 0.5).rounded()
+                let ty = (by1 + (pillH - textSize.y) * 0.5).rounded()
+                badgeLabel.withCString { cstr in
+                    dl.pointee.AddText(ImVec2(tx, ty), 0xFFFFFFFF, cstr, nil)
+                }
             }
         }
 
