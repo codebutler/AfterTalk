@@ -8160,7 +8160,7 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     }
 
     ImRect layout_r(title_bar_rect.Min.x + text_pad_l, title_bar_rect.Min.y, title_bar_rect.Max.x - text_pad_r, title_bar_rect.Max.y);
-    ImRect clip_r(layout_r.Min.x, layout_r.Min.y, ImMin(layout_r.Max.x + g.Style.ItemInnerSpacing.x, title_bar_rect.Max.x), layout_r.Max.y);
+    ImRect clip_r(layout_r.Min.x, layout_r.Min.y, ImMin(layout_r.Max.x + g.Style.ItemInnerSpacing.x, title_bar_rect.Max.x), layout_r.Max.y + IM_ROUND(1.0f * tb_scale));
 
     if (flags & ImGuiWindowFlags_UnsavedDocument)
     {
@@ -8186,9 +8186,11 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
             bg_col);
     }
 
-    // Title text rendering — use FindRenderedTextEnd to strip ### ID suffix
+    // Title text rendering — use FindRenderedTextEnd to strip ### ID suffix.
+    // Offset down by 1.0pt to visually center Charcoal's cap-height (rather than its full
+    // ascender+descender em-box) inside the 22pt WDEF 64 title bar and 6-pinstripe band.
     const char* name_end = FindRenderedTextEnd(name);
-    float text_y = layout_r.Min.y + (layout_r.GetHeight() - text_size.y) * style.WindowTitleAlign.y;
+    float text_y = layout_r.Min.y + (layout_r.GetHeight() - text_size.y) * style.WindowTitleAlign.y + 1.0f * tb_scale;
     ImVec2 text_pos(text_x, text_y);
 
     window->DrawList->PushClipRect(clip_r.Min, clip_r.Max, true);
