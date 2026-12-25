@@ -343,3 +343,16 @@ public struct Bullet: UIComponent {
         ImGui.Bullet()
     }
 }
+
+/// Calls `ImGui::SetScrollHereY` to scroll the current scrollable region to the cursor Y position.
+public struct ScrollHereY: UIComponent {
+    private let centerYRatio: Float
+
+    public init(_ centerYRatio: Float = 1.0) {
+        self.centerYRatio = centerYRatio
+    }
+
+    public func render() {
+        ImGui.SetScrollHereY(centerYRatio)
+    }
+}
