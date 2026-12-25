@@ -219,40 +219,42 @@ public final class Application {
         let hasWindow = showsMainWindow
         nonisolated(unsafe) let fallbackRPDRef = fallbackRPD
         let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak mtkView] _ in
-            if hasWindow {
-                // Windowed: drive through MTKView (which calls the delegate)
-                guard let mtkView = mtkView else { return }
-                if mtkView.window?.occlusionState.contains(.visible) != true {
-                    return
-                }
-                mtkView.draw()
-            } else {
-                // Windowless: run ImGui frame directly, only viewport windows render
-                ImGuiBootstrap.prepareFrame()
+            MainActor.assumeIsolated {
+                if hasWindow {
+                    // Windowed: drive through MTKView (which calls the delegate)
+                    guard let mtkView = mtkView else { return }
+                    if mtkView.window?.occlusionState.contains(.visible) != true {
+                        return
+                    }
+                    mtkView.draw()
+                } else {
+                    // Windowless: run ImGui frame directly, only viewport windows render
+                    ImGuiBootstrap.prepareFrame()
 
-                ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPDRef).toOpaque())
-                ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
-                ImGuiBootstrap.applyFrameEnvironmentOverrides()
-                ImGui.NewFrame()
+                    ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPDRef).toOpaque())
+                    ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
+                    ImGuiBootstrap.applyFrameEnvironmentOverrides()
+                    ImGui.NewFrame()
 
-                scene.render()
-                WindowFocusTracker.shared.endFrame()
+                    scene.render()
+                    WindowFocusTracker.shared.endFrame()
 
-                ImGui.Render()
+                    ImGui.Render()
 
-                ImGui.UpdatePlatformWindows()
-                ImGui.RenderPlatformWindowsDefault()
+                    ImGui.UpdatePlatformWindows()
+                    ImGui.RenderPlatformWindowsDefault()
 
-                if let req = Application.pendingSnapshot {
-                    Application.pendingSnapshot = nil
-                    Application.captureViewportsPNG(
-                        device: device,
-                        commandQueue: commandQueue,
-                        dpiScale: dpiScale,
-                        focusedOnly: req.focusedOnly,
-                        to: req.url
-                    )
-                    req.completion?()
+                    if let req = Application.pendingSnapshot {
+                        Application.pendingSnapshot = nil
+                        Application.captureViewportsPNG(
+                            device: device,
+                            commandQueue: commandQueue,
+                            dpiScale: dpiScale,
+                            focusedOnly: req.focusedOnly,
+                            to: req.url
+                        )
+                        req.completion?()
+                    }
                 }
             }
         }

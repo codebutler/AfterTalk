@@ -335,7 +335,7 @@ struct IconGridView: Screen {
                     dl.pointee.AddRect(
                         ImVec2(winPos.x + 1, winPos.y + 1),
                         ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
-                        UI.platinumHighlightU32(alpha: 220), 0, 0, 2.0
+                        UI.platinumHighlightU32(alpha: 220), 0.0, Float(2.0), ImDrawFlags(0)
                     )
                 }
             }
@@ -566,7 +566,7 @@ struct IconGridView: Screen {
                 )
                 drawList.pointee.AddRect(
                     ImVec2(minX, minY), ImVec2(maxX, maxY),
-                    UI.platinumHighlightU32(alpha: 190), 0, 0, 1
+                    UI.platinumHighlightU32(alpha: 190), 0.0, Float(1.0), ImDrawFlags(0)
                 )
             }
 

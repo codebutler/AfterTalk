@@ -103,4 +103,36 @@ extension UIComponent {
             after: { ImGui.PopClipRect() }
         )
     }
+
+    /// Marks the control (e.g. `Checkbox`, `InputText`) as displaying a mixed/indeterminate value
+    /// using Dear ImGui v1.93+'s official `ImGuiItemFlags_MixedValue`.
+    public func mixedValue(_ isMixed: Bool = true) -> ModifiedComponent {
+        modifier(
+            before: { ImGui.PushItemFlag(ImGuiItemFlags(ImGuiItemFlags_MixedValue.rawValue), isMixed) },
+            after: { ImGui.PopItemFlag() }
+        )
+    }
+
+    /// Controls whether `InputText` applies edits on every keystroke (`true`, default) or only
+    /// on validation / focus loss (`false`) using Dear ImGui v1.93+'s `ImGuiItemFlags_LiveEditOnInputText`.
+    public func liveEdit(_ enabled: Bool) -> ModifiedComponent {
+        modifier(
+            before: { ImGui.PushItemFlag(ImGuiItemFlags(ImGuiItemFlags_LiveEditOnInputText.rawValue), enabled) },
+            after: { ImGui.PopItemFlag() }
+        )
+    }
+
+    /// Renders texture-backed widgets (e.g. classic 16×16 / 32×32 Mac icons) using crisp
+    /// nearest-neighbor texture sampling via Dear ImGui v1.93.1's `DrawCallback_SetSamplerNearest`,
+    /// restoring linear sampling immediately afterward.
+    public func pixelArt(_ enabled: Bool = true) -> ModifiedComponent {
+        modifier(
+            before: {
+                if enabled { CImGui_SetDrawListSamplerNearest(true) }
+            },
+            after: {
+                if enabled { CImGui_SetDrawListSamplerNearest(false) }
+            }
+        )
+    }
 }

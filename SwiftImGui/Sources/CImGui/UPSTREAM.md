@@ -2,7 +2,7 @@
 
 - **Repository:** `https://github.com/ocornut/imgui`
 - **Branch:** `docking`
-- **Current Version:** `v1.92.6 WIP` (upgrade target: `v1.93.1-docking`)
+- **Current Version:** `v1.93.1-docking` (`144727fad6ded3055d388dadc4072c9c25ee1891`)
 
 ## Our Custom Files (Not From Upstream)
 - `include/CImGui.h` — Swift C++ interop helpers & cross-platform texture/clipboard/shortcut wrappers

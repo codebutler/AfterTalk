@@ -66,20 +66,6 @@ struct CDEFBox: Screen {
     }
 }
 
-/// Checkbox forced into ImGui's mixed/indeterminate glyph.
-struct MixedCheckbox: UIComponent {
-    let label: String
-    let value: Binding<Bool>
-
-    func render() {
-        ImGui.PushItemFlag(ImGuiItemFlags(1 << 12), true)
-        value.withUnsafeMutablePointer { ptr in
-            _ = ImGui.Checkbox(label, ptr)
-        }
-        ImGui.PopItemFlag()
-    }
-}
-
 @MainActor
 struct WidgetGalleryScreen: Screen {
     let appState: AppState
@@ -183,7 +169,7 @@ struct WidgetGalleryScreen: Screen {
         SameLine(spacing: 16)
         Checkbox("Checked", value: state.$checkboxOn)
         SameLine(spacing: 16)
-        MixedCheckbox(label: "Mixed", value: state.$checkboxMixed)
+        Checkbox("Mixed", value: state.$checkboxMixed).mixedValue()
         SameLine(spacing: 16)
         BeginDisabled(true) {
             Checkbox("Inactive", value: state.$checkboxOff)

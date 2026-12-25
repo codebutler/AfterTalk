@@ -260,7 +260,7 @@ struct GetInfoDialog: Screen {
             let pMin = ImVec2(swatchOrigin.x, swatchOrigin.y + 2)
             let pMax = ImVec2(swatchOrigin.x + 14, swatchOrigin.y + 16)
             dl.pointee.AddRectFilled(pMin, pMax, currentLabel.colorU32, 0, 0)
-            dl.pointee.AddRect(pMin, pMax, IM_COL32(0, 0, 0, 255), 0, 0, 1.0)
+            dl.pointee.AddRect(pMin, pMax, IM_COL32(0, 0, 0, 255), 0.0, Float(1.0), ImDrawFlags(0))
         }
 
         SameLine(spacing: 6)

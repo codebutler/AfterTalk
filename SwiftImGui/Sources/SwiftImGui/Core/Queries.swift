@@ -26,6 +26,16 @@ public enum UI {
         ImGui.IsMouseDoubleClicked(button)
     }
 
+    /// Disambiguates single-click from double-click on the last item using Dear ImGui v1.93.1's
+    /// delayed click counter. Returns `1` after single-click delay (no double-click followed),
+    /// `2+` on double-click or repeated clicks, or `0` otherwise.
+    public static func itemClickedCountWithSingleClickDelay(
+        button: ImGuiMouseButton = 0,
+        delay: Float = -1.0
+    ) -> Int {
+        Int(ImGui.GetItemClickedCountWithSingleClickDelay(button, delay))
+    }
+
     // MARK: - Window State
 
     /// Whether the current window is hovered.
