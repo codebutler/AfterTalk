@@ -664,6 +664,29 @@ final class AppState {
         }
     }
 
+    private func makeDatagramIO(forInterface iface: String, replySocket: UInt8, useXPC: Bool) -> AppleTalkDatagramIO {
+        if iface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
+            let parsed = LToUDPConstants.parseSpec(iface)
+            return LToUDPService(
+                group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
+                port: parsed?.port ?? LToUDPConstants.defaultPort
+            )
+        }
+        if iface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+           let parsed = AURPConstants.parseSpec(iface) {
+            return AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort
+            )
+        }
+        #if os(macOS)
+        return useXPC ? XPCDDPDatagramIO(socket: replySocket) : LocalAppleTalkService()
+        #else
+        return LocalAppleTalkService()
+        #endif
+    }
+
     func refreshSelectedPrinterStatus() {
         guard let printer = selectedPrinter else { return }
         let iface = printer.interface.isEmpty ? selectedInterfaceName : printer.interface
@@ -682,13 +705,7 @@ final class AppState {
         printerStatusTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let replySocket: UInt8 = 0x24
-            #if os(macOS)
-            let io: AppleTalkDatagramIO = useXPC
-                ? XPCDDPDatagramIO(socket: replySocket)
-                : LocalAppleTalkService()
-            #else
-            let io: AppleTalkDatagramIO = LocalAppleTalkService()
-            #endif
+            let io = self.makeDatagramIO(forInterface: iface, replySocket: replySocket, useXPC: useXPC)
 
             do {
                 try await io.open(interface: iface, promiscuous: true)
@@ -763,13 +780,7 @@ final class AppState {
             }
 
             let replySocket: UInt8 = 0x25
-            #if os(macOS)
-            let io: AppleTalkDatagramIO = useXPC
-                ? XPCDDPDatagramIO(socket: replySocket)
-                : LocalAppleTalkService()
-            #else
-            let io: AppleTalkDatagramIO = LocalAppleTalkService()
-            #endif
+            let io = self.makeDatagramIO(forInterface: iface, replySocket: replySocket, useXPC: useXPC)
 
             do {
                 self.printJobStatusText = "Connecting to \(printerName)..."

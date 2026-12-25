@@ -386,7 +386,7 @@ private final class PAPServerLock: @unchecked Sendable {
 ///
 /// Can run either on a shared `AppleTalkNode` (registering NBP on the node's NIS and
 /// allocating per-connection `Rs` sockets directly from the node) OR standalone over any
-/// `AppleTalkDatagramIO` (`LocalAppleTalkService`, `XPCDDPDatagramIO`, `AppleTalkUDPTunnelService`).
+/// `AppleTalkDatagramIO` (`LocalAppleTalkService`, `XPCDDPDatagramIO`, `LToUDPService`, `AURPTunnelService`).
 public actor PAPServer {
     private enum Mode {
         case node(AppleTalkNode)

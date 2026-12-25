@@ -26,8 +26,20 @@ struct PrintCommand: AsyncParsableCommand {
     @Option(name: [.short, .long], help: "Ethernet interface (default: system default route)")
     var interface: String?
 
-    @Option(name: .long, help: "UDP tunnel address:port (e.g., 0.0.0.0:1029)")
-    var udp: String?
+    @Flag(name: .long, help: "Use zero-privilege LocalTalk over UDP (239.192.76.84:1954)")
+    var ltoudp: Bool = false
+
+    @Option(name: .long, help: "LToUDP multicast group[:port] (default: 239.192.76.84:1954)")
+    var ltoudpGroup: String?
+
+    @Option(name: .long, help: "AURP tunnel peer host[:port] (default port: 387)")
+    var aurp: String?
+
+    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
+    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
+
+    @Option(name: .long, help: "Transport: ethertalk, ltoudp, or aurp")
+    var transport: String?
 
     func resolveInterface() -> String {
         if let explicit = interface, !explicit.isEmpty {
@@ -36,20 +48,30 @@ struct PrintCommand: AsyncParsableCommand {
         return NetworkInterfaces.defaultEthernetInterface()
     }
 
-    func openDatagramIO(replySocket: UInt8) async throws -> (io: AppleTalkDatagramIO, interfaceName: String) {
+    func openDatagramIO(replySocket: UInt8, isServerNode: Bool = false) async throws -> (io: AppleTalkDatagramIO, interfaceName: String) {
         let iface: String
         let io: AppleTalkDatagramIO
+        var isEtherTalk = false
 
-        if let udpSpec = udp, !udpSpec.isEmpty {
-            let parts = udpSpec.split(separator: ":")
-            if parts.count == 2, let port = UInt16(parts[1]) {
-                iface = "\(parts[0]):\(port)"
-                io = AppleTalkUDPTunnelService(defaultPort: port)
-            } else {
-                iface = "\(udpSpec):1029"
-                io = AppleTalkUDPTunnelService(defaultPort: 1029)
-            }
+        if let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) {
+            iface = AURPConstants.interfaceString(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: aurpLocalPort
+            )
+            io = AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: aurpLocalPort
+            )
+        } else if ltoudp || ltoudpGroup != nil || transport?.lowercased() == "ltoudp" {
+            let parsed = ltoudpGroup.flatMap { LToUDPConstants.parseSpec($0) }
+            let group = parsed?.group ?? LToUDPConstants.defaultMulticastGroup
+            let port = parsed?.port ?? LToUDPConstants.defaultPort
+            iface = LToUDPConstants.interfaceString(group: group, port: port)
+            io = LToUDPService(group: group, port: port, isServerNode: isServerNode)
         } else {
+            isEtherTalk = true
             iface = resolveInterface()
             #if os(macOS)
             if root.globalOptions.mode == .xpc {
@@ -62,7 +84,7 @@ struct PrintCommand: AsyncParsableCommand {
             #endif
         }
 
-        let spec = root.globalOptions.receiveInterface != nil
+        let spec = (isEtherTalk && root.globalOptions.receiveInterface != nil)
             ? "\(iface),\(root.globalOptions.receiveInterface!)"
             : iface
         try await io.open(interface: spec, promiscuous: true)
@@ -359,7 +381,7 @@ struct PrintCommand: AsyncParsableCommand {
                 maxConcurrentJobs: max(1, maxJobs)
             )
 
-            let (io, iface) = try await parent.openDatagramIO(replySocket: config.slsSocket)
+            let (io, iface) = try await parent.openDatagramIO(replySocket: config.slsSocket, isServerNode: true)
 
             let server = PAPServer(
                 io: io,
