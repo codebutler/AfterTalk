@@ -48,10 +48,10 @@ final class IconTextureCache {
 
     deinit {
         for (_, icon) in cache {
-            ImGui_ImplMetal_Bridge_DestroyTexture(icon.textureID)
+            CImGui_DestroyTexture(icon.textureID)
         }
         for (_, texID) in transformCache {
-            ImGui_ImplMetal_Bridge_DestroyTexture(texID)
+            CImGui_DestroyTexture(texID)
         }
     }
 
@@ -110,7 +110,7 @@ final class IconTextureCache {
             cached.rgba, width: cached.width, height: cached.height, transform: transform
         )
         let texID = transformed.withUnsafeBufferPointer { ptr in
-            ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(cached.width), Int32(cached.height))
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(cached.width), Int32(cached.height))
         }
         if texID != ImTextureID_Invalid {
             insertTransformTexture(key: transformKey, texID: texID)
@@ -182,10 +182,10 @@ final class IconTextureCache {
             return
         }
 
-        // Convert RGBA to Metal texture
+        // Convert RGBA to GPU texture
         let rgbaData = [UInt8](icon.rgba)
         let texID = rgbaData.withUnsafeBufferPointer { ptr -> ImTextureID in
-            ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
         }
 
         guard texID != ImTextureID_Invalid else {
@@ -239,7 +239,7 @@ final class IconTextureCache {
     /// already referenced by this frame's ImDrawList is never freed before submission.
     private func destroyTextureDeferred(_ texID: ImTextureID) {
         DeferredActionQueue.shared.enqueue {
-            ImGui_ImplMetal_Bridge_DestroyTexture(texID)
+            CImGui_DestroyTexture(texID)
         }
     }
 }

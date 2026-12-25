@@ -6,7 +6,6 @@
 // - NBP name + AARP MAC resolution (`aft talk resolve`)
 // Tracks interface by BSD name and routes both tabs through AfterTalk Helper when needed.
 
-import AppKit
 import Foundation
 import AppleTalkCore
 import AFPProtocol
@@ -84,7 +83,11 @@ final class AppleTalkResolverService {
 
         lookupTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            #if os(macOS)
             let io: AppleTalkDatagramIO = useXPC ? XPCDDPDatagramIO(socket: 0x22) : LocalAppleTalkService()
+            #else
+            let io: AppleTalkDatagramIO = LocalAppleTalkService()
+            #endif
             var isOpen = false
             do {
                 try await io.open(interface: iface, promiscuous: true)
@@ -204,7 +207,11 @@ final class AppleTalkResolverService {
 
         resolveTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            #if os(macOS)
             let io: AppleTalkDatagramIO = useXPC ? XPCDDPDatagramIO(socket: 0x20) : LocalAppleTalkService()
+            #else
+            let io: AppleTalkDatagramIO = LocalAppleTalkService()
+            #endif
             var isOpen = false
             do {
                 try await io.open(interface: iface, promiscuous: true)
@@ -299,9 +306,7 @@ final class AppleTalkResolverService {
     }
 
     func copyToClipboard(_ text: String) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
+        PlatformBridge.copyToClipboard(text)
     }
 
     private static func parseAddress(_ input: String) -> AppleTalkAddress? {

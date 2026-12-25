@@ -30,11 +30,13 @@ let swiftImGuiDeps: [Target.Dependency] = ["CImGui"]
 let backendSources: [String] = [
     "backends/imgui_impl_sdl3.cpp",
     "backends/imgui_impl_opengl3.cpp",
+    "backends/imgui_impl_opengl3_bridge.cpp",
 ]
 let cimguiDeps: [Target.Dependency] = ["CSDL3"]
 let cimguiLinker: [LinkerSetting] = [
     .linkedLibrary("m"),
     .linkedLibrary("GL"),
+    .linkedLibrary("png"),
 ]
 let swiftImGuiDeps: [Target.Dependency] = ["CImGui", "CSDL3"]
 #endif

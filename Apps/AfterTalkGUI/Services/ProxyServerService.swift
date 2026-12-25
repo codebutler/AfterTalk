@@ -5,7 +5,6 @@
 // exposing AFP servers over SMB or WebDAV. Persists non-secret configuration,
 // tracks interfaces by BSD name, and prefills only the active stopped tab.
 
-import AppKit
 import Foundation
 import AFPProtocol
 import AppleTalkCore
@@ -386,9 +385,7 @@ final class ProxyServerService {
     }
 
     func copyToClipboard(_ text: String) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
+        PlatformBridge.copyToClipboard(text)
     }
 
     // MARK: - Transport Factory
@@ -411,15 +408,21 @@ final class ProxyServerService {
                 serverSLS: addr,
                 localNode: localNode,
                 ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                    #if os(macOS)
                     if useXPC { return XPCDDPDatagramIO() }
+                    #endif
                     return LocalAppleTalkService()
                 }
             )
             return AFPClient(transport: transport)
         } else {
+            #if os(macOS)
             let transport: AFPTransport = useXPC
                 ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
                 : DSITransport(host: host, port: port)
+            #else
+            let transport: AFPTransport = DSITransport(host: host, port: port)
+            #endif
             return AFPClient(transport: transport)
         }
     }

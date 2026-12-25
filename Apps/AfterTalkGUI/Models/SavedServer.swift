@@ -4,7 +4,9 @@
 // Persisted server connection history (metadata in 0600 JSON, secrets in Keychain)
 
 import Foundation
+#if os(macOS)
 import Security
+#endif
 import SwiftImGui
 
 /// A saved server connection (credentials stored in macOS Keychain, never in JSON)
@@ -145,6 +147,7 @@ enum GUIKeychain {
     }
 
     private static func save(_ secret: String, service: String, account: String) {
+        #if os(macOS)
         guard let data = secret.data(using: .utf8) else { return }
         delete(service: service, account: account)
         guard !secret.isEmpty else { return }
@@ -156,9 +159,11 @@ enum GUIKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
         SecItemAdd(query as CFDictionary, nil)
+        #endif
     }
 
     private static func load(service: String, account: String) -> String? {
+        #if os(macOS)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -170,15 +175,20 @@ enum GUIKeychain {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
+        #else
+        return nil
+        #endif
     }
 
     private static func delete(service: String, account: String) {
+        #if os(macOS)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
+        #endif
     }
 }
 

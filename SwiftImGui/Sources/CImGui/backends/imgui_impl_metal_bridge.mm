@@ -77,6 +77,14 @@ void ImGui_ImplMetal_Bridge_DestroyTexture(ImTextureID texID) {
     CFBridgingRelease((void*)(intptr_t)texID);
 }
 
+ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height) {
+    return ImGui_ImplMetal_Bridge_CreateTextureRGBA(pixels, width, height);
+}
+
+void CImGui_DestroyTexture(ImTextureID texID) {
+    ImGui_ImplMetal_Bridge_DestroyTexture(texID);
+}
+
 void ImGui_ImplOSX_Bridge_Init(void* view) {
     if (!view) return;
     ImGui_ImplOSX_Init((__bridge NSView*)view);

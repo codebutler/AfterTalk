@@ -184,6 +184,7 @@
 		9FC5771DCFA36EE4E66CFBC3 /* SavedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE800A7703D3295BD329613B /* SavedServer.swift */; };
 		A02051559072D5D50DEAB928 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = D262EB646EFFA0C6A05E93A3 /* main.swift */; };
 		A0301083213B060E6D2AAADE /* AppleTalkIOAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA83D28D121F9BE962AEE7AD /* AppleTalkIOAdapter.swift */; };
+		A29137149258800186CF8F83 /* PlatformBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6421D5FB75B601731386068A /* PlatformBridge.swift */; };
 		A309A9113E8F0054808DDE5E /* libUtilities.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 080171155EB3D1BE1BEA1383 /* libUtilities.a */; };
 		A68AEBC8F79C5EB29DD6B41A /* AFPPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 321451296A5142DC4E12AE55 /* AFPPath.swift */; };
 		A7A437049BC830BEBCF34BC4 /* AFPItemCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8177E592EFD3E3F79885E920 /* AFPItemCache.swift */; };
@@ -686,6 +687,7 @@
 		5F470A8696FFB0EB2923EDDD /* libWebDAVServer.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libWebDAVServer.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		631CF298C699FC52D964B5A6 /* TransferProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferProgress.swift; sourceTree = "<group>"; };
 		63863FF9DA28774BC3B4484C /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		6421D5FB75B601731386068A /* PlatformBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformBridge.swift; sourceTree = "<group>"; };
 		647D75E7E1B3105DDFCB8167 /* DSICommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSICommand.swift; sourceTree = "<group>"; };
 		650C92659D313165F76DE04F /* DSIHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSIHandler.swift; sourceTree = "<group>"; };
 		65C209850ACB358A751B7F1F /* AFPServerConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPServerConfig.swift; sourceTree = "<group>"; };
@@ -949,6 +951,7 @@
 				A83EFF9032F82AC6673209D7 /* ColorSchemes.swift */,
 				3F3BF0168EA03CF6FFD70AE9 /* Formatters.swift */,
 				495B07650BFE72B33662FFC0 /* NetworkInterfaceDisplay.swift */,
+				6421D5FB75B601731386068A /* PlatformBridge.swift */,
 				EC5D9A08F4EC194EA8169E85 /* PlatinumForm.swift */,
 				F9DBA4F816A3E1B0B294A408 /* ScreenshotCapture.swift */,
 			);
@@ -2106,6 +2109,7 @@
 				34FE239DC016750FC5923EC3 /* NBPBrowseService.swift in Sources */,
 				AD1574D7E521FAE293D38BFE /* NetworkInterfaceDisplay.swift in Sources */,
 				2FD80CC60F270102738B1B00 /* NewFolderDialog.swift in Sources */,
+				A29137149258800186CF8F83 /* PlatformBridge.swift in Sources */,
 				66B84617FEA9D8A9A36CD17D /* PlatinumForm.swift in Sources */,
 				8829A6D6D5D401273E1C5FFB /* ProgressDialog.swift in Sources */,
 				60EAA021D969D899EC697ADD /* ProxyServerService.swift in Sources */,

@@ -4,11 +4,14 @@
 // AfterTalk GUI - Classic Mac OS 9 Chooser, Finder & Control Panels experience
 // Built with SwiftImGui (Dear ImGui + Metal + Mac OS 9 Platinum CDEF/WDEF)
 
+import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
 import AppleTalkCore
+#if os(macOS)
 import AppKit
+#endif
 
 // MARK: - Main Scene
 
@@ -157,6 +160,7 @@ MainActor.assumeIsolated {
         }
     }
 
+    #if os(macOS)
     // Confirm quit when File Sharing or Proxy Servers are actively running
     Application.onShouldTerminate = {
         guard appState.hasActiveBackgroundServices else { return .terminateNow }
@@ -586,4 +590,33 @@ MainActor.assumeIsolated {
             }
         }
     }
+    #else
+    let app = Application()
+    app.appName = "AfterTalk"
+    app.showsMainWindow = appState.showWidgetGallery
+    if appState.showWidgetGallery {
+        app.initialWindowSize = (width: 1280, height: 760)
+    }
+    app.run(
+        scene,
+        onConfigure: { dpiScale in
+            AppFonts.load(dpiScale: dpiScale)
+            if appState.showWidgetGallery {
+                platinumSchemes[0].apply()
+                let io = ImGui.GetIO()
+                io.pointee.ConfigFlags &= ~Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
+            } else {
+                appState.applyCurrentScheme()
+            }
+            let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
+            if !appState.showWidgetGallery && !isCapturing && appState.showChooser {
+                appState.autoStartDiscoveryIfNeeded()
+            }
+            ScreenshotCapture.startIfRequested(appState: appState)
+        },
+        onWillTerminate: {
+            appState.disconnectAll()
+        }
+    )
+    #endif
 }

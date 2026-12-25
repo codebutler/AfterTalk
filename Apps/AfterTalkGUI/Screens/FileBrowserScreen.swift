@@ -6,7 +6,7 @@
 import SwiftImGui
 import CImGui
 import AFPProtocol
-import AppKit
+import Foundation
 
 @MainActor
 struct FileBrowserScreen: Screen {
@@ -436,19 +436,17 @@ struct FileBrowserScreen: Screen {
     private func triggerDownload(items: [AFPFileInfo]) {
         guard !items.isEmpty else { return }
         if items.count == 1, let single = items.first, !single.isDirectory {
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = single.name
-            panel.canCreateDirectories = true
-            if panel.runModal() == .OK, let url = panel.url {
+            if let url = PlatformBridge.chooseSaveURL(title: "Download File", defaultName: single.name) {
                 session.downloadItem(single, to: url)
             }
         } else {
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.canCreateDirectories = true
-            panel.prompt = "Download Here"
-            if panel.runModal() == .OK, let dirURL = panel.url {
+            if let dirURL = PlatformBridge.chooseOpenURLs(
+                title: "Download Items",
+                prompt: "Download Here",
+                canChooseFiles: false,
+                canChooseDirectories: true,
+                allowsMultipleSelection: false
+            ).first {
                 session.downloadItems(items, to: dirURL)
             }
         }
@@ -504,13 +502,15 @@ struct FileBrowserScreen: Screen {
             session.showNewFolderDialog = true
         }
         MenuItem("Upload Files...", enabled: !session.isTransferring) { [self] in
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = true
-            panel.canChooseDirectories = true
-            panel.allowsMultipleSelection = true
-            panel.prompt = "Upload"
-            if panel.runModal() == .OK && !panel.urls.isEmpty {
-                session.uploadURLs(panel.urls)
+            let urls = PlatformBridge.chooseOpenURLs(
+                title: "Upload Files",
+                prompt: "Upload",
+                canChooseFiles: true,
+                canChooseDirectories: true,
+                allowsMultipleSelection: true
+            )
+            if !urls.isEmpty {
+                session.uploadURLs(urls)
             }
         }
         Separator()

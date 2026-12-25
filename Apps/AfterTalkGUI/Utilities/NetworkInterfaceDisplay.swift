@@ -5,7 +5,9 @@
 // interface pop-up component (`NetworkInterfacePicker`).
 
 import Foundation
+#if os(macOS)
 import SystemConfiguration
+#endif
 import SwiftImGui
 import CImGui
 
@@ -64,6 +66,7 @@ enum NetworkInterfaceDisplay {
     }
 
     private static func systemConfigurationNames() -> [String: String] {
+        #if os(macOS)
         if let cached = cachedSCNames {
             return cached
         }
@@ -79,12 +82,16 @@ enum NetworkInterfaceDisplay {
         }
         cachedSCNames = result
         return result
+        #else
+        return [:]
+        #endif
     }
 
     private static func heuristicName(for bsd: String) -> String {
-        if bsd.hasPrefix("vmenet") { return "Virtual Ethernet" }
-        if bsd.hasPrefix("bridge") { return "Bridge" }
-        if bsd.hasPrefix("en") { return "Ethernet" }
+        if bsd.hasPrefix("vmenet") || bsd.hasPrefix("veth") { return "Virtual Ethernet" }
+        if bsd.hasPrefix("bridge") || bsd.hasPrefix("br") { return "Bridge" }
+        if bsd.hasPrefix("wl") { return "Wi-Fi" }
+        if bsd.hasPrefix("en") || bsd.hasPrefix("eth") { return "Ethernet" }
         if bsd.hasPrefix("tap") || bsd.hasPrefix("utun") { return "Tunnel" }
         return ""
     }

@@ -1,3 +1,4 @@
+import Foundation
 import CImGui
 
 /// A declarative list of selectable rows with built-in support for

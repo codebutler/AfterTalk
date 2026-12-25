@@ -4,7 +4,6 @@
 // Live XPC monitor for AfterTalkHelper daemon: automatically polls active
 // connections and helper log entries while open (disconnects on close).
 
-import AppKit
 import Foundation
 import CImGui
 import SwiftImGui
@@ -149,9 +148,7 @@ struct HelperMonitorScreen: Screen {
                                 let ts = Self.timeFormatter.string(from: entry.timestamp)
                                 return "[\(ts)] [\(entry.level.uppercased())] [\(entry.category)] \(entry.message)"
                             }.joined(separator: "\n")
-                            let pb = NSPasteboard.general
-                            pb.clearContents()
-                            pb.setString(text, forType: .string)
+                            PlatformBridge.copyToClipboard(text)
                         }
                     }
                     SameLine(spacing: 8)

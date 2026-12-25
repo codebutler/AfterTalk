@@ -235,41 +235,57 @@ var packageTargets: [Target] = [
 ]
 
 #if os(macOS)
-packageDependencies.append(.package(path: "SwiftImGui"))
-packageTargets.append(
-    // GUI client (macOS only, ImGui + Metal)
-    .executableTarget(
-        name: "AfterTalkGUI",
-        dependencies: [
-            "AFPProtocol",
-            "AFPServer",
-            "AfterTalkClient",
-            "AppleTalkCore",
-            "SMBServer",
-            "WebDAVServer",
-            "Utilities",
-            "Shared",
-            .product(name: "SwiftImGui", package: "SwiftImGui"),
-            .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Apps/AfterTalkGUI",
-        exclude: [
-            "Info.plist",
-            "AfterTalk.entitlements",
-            "AfterTalk.debug.entitlements",
-            "Resources/Assets.xcassets",
-            "Resources/AppIcon.icns",
-        ],
-        resources: [
-            .copy("Resources/Icons"),
-            .copy("Resources/Fonts"),
-        ],
-        swiftSettings: [
-            .interoperabilityMode(.Cxx),
-        ]
-    )
-)
+let enableGUI = true
+#elseif os(Linux)
+import Foundation
+let sdl3PkgConfigPaths = [
+    "/usr/local/lib/pkgconfig/sdl3.pc",
+    "/usr/lib/pkgconfig/sdl3.pc",
+    "/usr/lib/aarch64-linux-gnu/pkgconfig/sdl3.pc",
+    "/usr/lib/x86_64-linux-gnu/pkgconfig/sdl3.pc",
+]
+let enableGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_LINUX_GUI"] == "1"
+    || sdl3PkgConfigPaths.contains { FileManager.default.fileExists(atPath: $0) }
+#else
+let enableGUI = false
 #endif
+
+if enableGUI {
+    packageDependencies.append(.package(path: "SwiftImGui"))
+    packageTargets.append(
+        // GUI client (macOS Metal / Linux SDL3 + OpenGL3)
+        .executableTarget(
+            name: "AfterTalkGUI",
+            dependencies: [
+                "AFPProtocol",
+                "AFPServer",
+                "AfterTalkClient",
+                "AppleTalkCore",
+                "SMBServer",
+                "WebDAVServer",
+                "Utilities",
+                "Shared",
+                .product(name: "SwiftImGui", package: "SwiftImGui"),
+                .product(name: "Logging", package: "swift-log"),
+            ],
+            path: "Apps/AfterTalkGUI",
+            exclude: [
+                "Info.plist",
+                "AfterTalk.entitlements",
+                "AfterTalk.debug.entitlements",
+                "Resources/Assets.xcassets",
+                "Resources/AppIcon.icns",
+            ],
+            resources: [
+                .copy("Resources/Icons"),
+                .copy("Resources/Fonts"),
+            ],
+            swiftSettings: [
+                .interoperabilityMode(.Cxx),
+            ]
+        )
+    )
+}
 
 let package = Package(
     name: "AfterTalk",

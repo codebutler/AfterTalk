@@ -5,6 +5,7 @@
 // drag-and-drop repositioning, drag-into-folder & cross-window moves,
 // marquee (rubber-band) selection, and per-icon rendering on white Finder canvas.
 
+import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -394,8 +395,8 @@ struct IconGridView: Screen {
                 let scaleY = Float(h) / iconSize
                 let texMinX = min(max(Int((overlapMinX - iconScreenX) * scaleX), 0), w - 1)
                 let texMinY = min(max(Int((overlapMinY - iconScreenY) * scaleY), 0), h - 1)
-                let texMaxX = min(max(Int(ceilf((overlapMaxX - iconScreenX) * scaleX)), 0), w - 1)
-                let texMaxY = min(max(Int(ceilf((overlapMaxY - iconScreenY) * scaleY)), 0), h - 1)
+                let texMaxX = min(max(Int(Foundation.ceil((overlapMaxX - iconScreenX) * scaleX)), 0), w - 1)
+                let texMaxY = min(max(Int(Foundation.ceil((overlapMaxY - iconScreenY) * scaleY)), 0), h - 1)
                 if texMinY <= texMaxY && texMinX <= texMaxX {
                     for texY in texMinY...texMaxY {
                         for texX in texMinX...texMaxX {

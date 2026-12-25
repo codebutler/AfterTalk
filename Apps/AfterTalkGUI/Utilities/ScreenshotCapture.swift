@@ -4,7 +4,6 @@
 // Automated Retina Metal screenshot capture driver for documentation and visual QA.
 // Only active when the AFTERTALK_CAPTURE_DIR environment variable is set.
 
-import Darwin
 import Foundation
 import SwiftImGui
 import CImGui
@@ -58,14 +57,7 @@ enum ScreenshotCapture {
     }
 
     private static func readXattr(_ path: String, name: String) -> Data? {
-        let sz = getxattr(path, name, nil, 0, 0, 0)
-        guard sz > 0 else { return nil }
-        var buf = Data(count: sz)
-        let n = buf.withUnsafeMutableBytes { ptr in
-            getxattr(path, name, ptr.baseAddress, ptr.count, 0, 0)
-        }
-        guard n > 0 else { return nil }
-        return n < sz ? buf.prefix(n) : buf
+        PlatformBridge.readXattr(path, name: name)
     }
 
     /// Build a valid Classic Mac OS Resource Fork binary blob with icl8, ICN#, STR#, and vers
@@ -306,12 +298,12 @@ enum ScreenshotCapture {
             }
         } else {
             print("[LIVE] Failed to discover \(targetName)")
-            _exit(1)
+            PlatformBridge.exitProcess(1)
         }
         await waitFrames(300)
         await snap("live-chooser.png", in: outputDir, focusedOnly: true)
 
-        guard let server = discovered else { _exit(1) }
+        guard let server = discovered else { PlatformBridge.exitProcess(1) }
         let selection = ServerSelection(
             name: server.object,
             transport: .etherTalk(
@@ -331,12 +323,12 @@ enum ScreenshotCapture {
             if appState.volumeSelectState != nil { break }
             if appState.showErrorAlert {
                 print("[LIVE] Connect error: \(appState.errorAlertTitle) - \(appState.connectionError)")
-                _exit(1)
+                PlatformBridge.exitProcess(1)
             }
         }
         guard let vs = appState.volumeSelectState else {
             print("[LIVE] Timed out waiting for Volume Select")
-            _exit(1)
+            PlatformBridge.exitProcess(1)
         }
         if let vIdx = vs.volumes.firstIndex(where: { $0.name == volumeName }) {
             vs.selectedVolumeIndex = Int32(vIdx)
@@ -355,7 +347,7 @@ enum ScreenshotCapture {
         }
         guard let session = activeSession else {
             print("[LIVE] Timed out waiting for directory items")
-            _exit(1)
+            PlatformBridge.exitProcess(1)
         }
 
         // Wait extra time for live icon textures (Icon\r + Desktop DB) to finish fetching over EtherTalk
@@ -377,6 +369,34 @@ enum ScreenshotCapture {
         if let targetInfoItem {
             session.selectedNodeIDs = [targetInfoItem.nodeID]
         }
+
+        if env["AFTERTALK_LIVE_DESKTOP"] == "1" {
+            // Keep all 4 live Platinum windows visible simultaneously on the real desktop!
+            appState.showChooser = true
+            appState.showToolbar = true
+            if let targetInfoItem {
+                appState.openGetInfo(item: targetInfoItem, session: session)
+            }
+            await waitFrames(800)
+
+            // Arrange balanced non-overlapping layout alongside QEMU (left at x=52..852, y=132..756)
+            SetWindowPosition.now("###browser_\(session.id)", x: 898, y: 132)
+            SetWindowPosition.now(AfterTalkWindowID.toolbar, x: 52, y: 792)
+            SetWindowPosition.now(AfterTalkWindowID.chooser, x: 898, y: 516)
+            if let entry = appState.getInfoWindows.first {
+                SetWindowPosition.now("###getinfo_\(entry.windowID)", x: 1492, y: 312)
+            }
+            SetWindowFocus.now("###browser_\(session.id)")
+            await waitFrames(800)
+
+            let readyURL = outputDir.appendingPathComponent("live-ready.txt")
+            try? "READY\n".write(to: readyURL, atomically: true, encoding: .utf8)
+            print("[LIVE] Desktop ready — keeping windows open for scrot capture")
+            while true {
+                await waitFrames(1000)
+            }
+        }
+
         SetWindowFocus.now("###browser_\(session.id)")
         await waitFrames(500)
         await snap("live-finder.png", in: outputDir, focusedOnly: true)
@@ -398,7 +418,7 @@ enum ScreenshotCapture {
         await waitFrames(300)
         await snap("live-toolbar.png", in: outputDir, focusedOnly: true)
 
-        _exit(0)
+        PlatformBridge.exitProcess(0)
     }
 
     private static func runHeroCaptureSequence(appState: AppState, outputDir: URL) async {
@@ -497,7 +517,7 @@ enum ScreenshotCapture {
         await snap("hero-toolbar.png", in: outputDir, focusedOnly: true)
         appState.showToolbar = false
 
-        _exit(0)
+        PlatformBridge.exitProcess(0)
     }
 
     private static func runCaptureSequence(appState: AppState, outputDir: URL) async {
