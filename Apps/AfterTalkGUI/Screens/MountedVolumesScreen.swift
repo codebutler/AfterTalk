@@ -6,7 +6,7 @@
 // Platinum table in Geneva. Updates automatically via NSWorkspace mount/unmount
 // notifications and tracks selection by stable volume ID.
 
-import AppKit
+import Foundation
 import CImGui
 import SwiftImGui
 

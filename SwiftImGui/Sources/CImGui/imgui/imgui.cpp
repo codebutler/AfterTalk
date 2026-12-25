@@ -7423,6 +7423,11 @@ static void RenderWindowOuterSingleBorder(ImGuiWindow* window, int border_n, ImU
 // Returns true if the window's viewport has platform focus
 extern "C" bool PlatinumIsWindowActive(void)
 {
+    static const bool force_active = []() {
+        const char* v = getenv("AFTERTALK_FORCE_ACTIVE");
+        return v != NULL && v[0] == '1';
+    }();
+    if (force_active) return true;
     ImGuiContext& g = *GImGui;
     if (!g.IO.AppFocused) return false;
     ImGuiWindow* window = g.CurrentWindow;
@@ -9117,7 +9122,11 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
 
         // Compute title bar highlight state (used by both RenderWindowDecorations and RenderWindowTitleBarContents)
         const ImGuiWindow* window_to_highlight = g.NavWindowingTarget ? g.NavWindowingTarget : g.NavWindow;
-        bool title_bar_is_highlight = g.IO.AppFocused && (want_focus || (window_to_highlight && (window->RootWindowForTitleBarHighlight == window_to_highlight->RootWindowForTitleBarHighlight || (window->DockNode && window->DockNode == window_to_highlight->DockNode))));
+        static const bool force_active_tb = []() {
+            const char* v = getenv("AFTERTALK_FORCE_ACTIVE");
+            return v != NULL && v[0] == '1';
+        }();
+        bool title_bar_is_highlight = force_active_tb || (g.IO.AppFocused && (want_focus || (window_to_highlight && (window->RootWindowForTitleBarHighlight == window_to_highlight->RootWindowForTitleBarHighlight || (window->DockNode && window->DockNode == window_to_highlight->DockNode)))));
         // Platinum fix: in multi-viewport mode, use the viewport's platform focus
         // state rather than ImGui's NavWindow tracking. This prevents the title bar
         // from going inactive when clicking child widgets (InputText, Selectable,

@@ -335,7 +335,9 @@ final class AppState {
 
     var discoveryTask: Task<Void, Never>?
     private var discoveryGeneration: UInt64 = 0
+    #if os(macOS)
     private var networkMonitor: DarwinNetworkInterfaceMonitor?
+    #endif
 
     // MARK: - Init & Preferences
 
@@ -378,6 +380,7 @@ final class AppState {
             self.reconcileChooserSelection()
         }
 
+        #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
         let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
             Task { @MainActor [weak self] in
@@ -392,6 +395,7 @@ final class AppState {
         }
         monitor.start()
         networkMonitor = monitor
+        #endif
     }
 
     func persistAppleTalkPreferences() {
@@ -1081,21 +1085,29 @@ final class AppState {
                         serverSLS: address,
                         localNode: localNode,
                         ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            #if os(macOS)
                             if useXPC { return XPCDDPDatagramIO() }
+                            #endif
                             return LocalAppleTalkService()
                         }
                     )
                 case .tcp(let host, let port):
+                    #if os(macOS)
                     transport = useXPC
                         ? DSITransport(frameTransport: XPCDSIFrameTransport(host: host, port: port))
                         : DSITransport(host: host, port: port)
+                    #else
+                    transport = DSITransport(host: host, port: port)
+                    #endif
                 case .udp(let bindAddress, let bindPort, let serverAddress):
                     transport = AppleTalkTransport(
                         interface: "\(bindAddress):\(bindPort)",
                         serverSLS: serverAddress,
                         localNode: localNode,
                         ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            #if os(macOS)
                             if useXPC { return XPCDDPDatagramIO() }
+                            #endif
                             return AppleTalkUDPTunnelService(defaultPort: bindPort)
                         }
                     )
@@ -1465,8 +1477,10 @@ final class AppState {
     /// Cleanly close all open AFP volumes, servers, and disconnect all clients on app quit
     /// without hopping back to `@MainActor` while waiting.
     func disconnectAll() {
+        #if os(macOS)
         networkMonitor?.stop()
         networkMonitor = nil
+        #endif
         stopDiscovery()
         fileSharingService.stop()
         proxyService.stopAll()

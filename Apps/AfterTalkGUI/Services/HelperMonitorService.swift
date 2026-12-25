@@ -33,10 +33,13 @@ final class HelperMonitorService {
     @State var logs: [HelperLogRow] = []
     @State var errorMessage: String = ""
 
+    #if os(macOS)
     private var connection: NSXPCConnection?
     private var pollTask: Task<Void, Never>?
+    #endif
 
     func connectAndRefresh() {
+        #if os(macOS)
         errorMessage = ""
         if connection == nil {
             let conn = NSXPCConnection(machServiceName: AfterTalkHelperServiceName, options: .privileged)
@@ -57,8 +60,13 @@ final class HelperMonitorService {
         }
         refresh()
         startPollingIfNeeded()
+        #else
+        isConnected = false
+        errorMessage = "AfterTalk Helper is only used on macOS."
+        #endif
     }
 
+    #if os(macOS)
     private func startPollingIfNeeded() {
         guard pollTask == nil else { return }
         pollTask = Task { @MainActor [weak self] in
@@ -69,8 +77,10 @@ final class HelperMonitorService {
             }
         }
     }
+    #endif
 
     func refresh() {
+        #if os(macOS)
         guard let conn = connection else {
             connectAndRefresh()
             return
@@ -122,6 +132,9 @@ final class HelperMonitorService {
                 self.activeConnections = rows
             }
         }
+        #else
+        isConnected = false
+        #endif
     }
 
     func clearLogs() {
@@ -129,6 +142,7 @@ final class HelperMonitorService {
     }
 
     func disconnect() {
+        #if os(macOS)
         pollTask?.cancel()
         pollTask = nil
         if let conn = connection {
@@ -138,6 +152,7 @@ final class HelperMonitorService {
             conn.invalidate()
         }
         connection = nil
+        #endif
         isConnected = false
     }
 }

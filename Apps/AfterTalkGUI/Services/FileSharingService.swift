@@ -198,9 +198,13 @@ final class FileSharingService {
         let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: interfaceName)
         statusMessage = "Starting \"\(name)\" on \(ifaceLabel)..."
 
+        #if os(macOS)
         let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = useXPC
             ? { @Sendable () throws -> any AppleTalkDatagramIO in XPCDDPDatagramIO() }
             : nil
+        #else
+        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
+        #endif
 
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }

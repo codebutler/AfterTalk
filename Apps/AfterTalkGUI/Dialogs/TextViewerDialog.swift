@@ -4,7 +4,7 @@
 // Enhanced content viewer — displays text files (with MacRoman / UTF-8 encoding
 // switcher and full-file loading) and inline image previews (PNG, JPEG, GIF, BMP, TIFF).
 
-import AppKit
+import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -98,9 +98,7 @@ struct TextViewerDialog: Screen {
         if !session.textViewerContent.isEmpty {
             SameLine(spacing: 10)
             Button("Copy All", size: ImVec2(76, 0)) { [self] in
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(session.textViewerContent, forType: .string)
+                PlatformBridge.copyToClipboard(session.textViewerContent)
             }
         }
 

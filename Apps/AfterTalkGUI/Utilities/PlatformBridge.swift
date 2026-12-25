@@ -1,0 +1,225 @@
+// PlatformBridge.swift
+// AfterTalkGUI
+//
+// Cross-platform OS utilities (clipboard, file pickers, URL opening, PNG decoding, xattrs, exit).
+// Uses AppKit/CoreGraphics/Darwin on macOS and SDL3/libpng/xdg-open/Glibc on Linux.
+
+import Foundation
+import CImGui
+#if os(macOS)
+import AppKit
+import Darwin
+#elseif os(Linux)
+import Glibc
+#endif
+
+@MainActor
+enum PlatformBridge {
+    /// Copy plain text to the system clipboard.
+    static func copyToClipboard(_ text: String) {
+        #if os(macOS)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        #else
+        text.withCString { ptr in
+            CImGui_SetClipboardText(ptr)
+        }
+        #endif
+    }
+
+    /// Open a file URL or web URL using the host desktop handler.
+    static func openURL(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["xdg-open", url.isFileURL ? url.path : url.absoluteString]
+        try? process.run()
+        #endif
+    }
+
+    /// Present an OS open panel to choose files or directories.
+    static func chooseOpenURLs(
+        title: String,
+        prompt: String? = nil,
+        canChooseFiles: Bool = true,
+        canChooseDirectories: Bool = false,
+        allowsMultipleSelection: Bool = false
+    ) -> [URL] {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.title = title
+        if let prompt { panel.prompt = prompt }
+        panel.canChooseFiles = canChooseFiles
+        panel.canChooseDirectories = canChooseDirectories
+        panel.allowsMultipleSelection = allowsMultipleSelection
+        return panel.runModal() == .OK ? panel.urls : []
+        #else
+        return runZenityFileDialog(
+            title: title,
+            isSave: false,
+            directoryOnly: canChooseDirectories && !canChooseFiles,
+            multiple: allowsMultipleSelection,
+            defaultName: nil
+        )
+        #endif
+    }
+
+    /// Present an OS save panel to choose a single destination path.
+    static func chooseSaveURL(title: String, defaultName: String) -> URL? {
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.nameFieldStringValue = defaultName
+        return panel.runModal() == .OK ? panel.url : nil
+        #else
+        return runZenityFileDialog(
+            title: title,
+            isSave: true,
+            directoryOnly: false,
+            multiple: false,
+            defaultName: defaultName
+        ).first
+        #endif
+    }
+
+    /// Decode raw PNG bytes into RGBA8888 pixel buffer.
+    nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
+        #if os(macOS)
+        guard let image = NSImage(data: data),
+              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else { return nil }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (rgba, width, height)
+        #else
+        var w: Int32 = 0
+        var h: Int32 = 0
+        guard let rawPtr = data.withUnsafeBytes({ buf -> UnsafeMutablePointer<UInt8>? in
+            guard let base = buf.baseAddress else { return nil }
+            return CImGui_DecodePNG(base, buf.count, &w, &h)
+        }) else {
+            return nil
+        }
+        defer { CImGui_FreeBuffer(rawPtr) }
+        let width = Int(w), height = Int(h)
+        guard width > 0, height > 0 else { return nil }
+        let count = width * height * 4
+        let rgba = Array(UnsafeBufferPointer(start: rawPtr, count: count))
+        return (rgba, width, height)
+        #endif
+    }
+
+    /// Decode any image data supported by the platform (PNG/JPEG/GIF/TIFF/BMP on macOS; PNG on Linux).
+    nonisolated static func decodeImage(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
+        #if os(macOS)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (rgba, width, height)
+        #else
+        return decodePNG(data)
+        #endif
+    }
+
+    /// Read a macOS extended attribute (returns nil on Linux).
+    nonisolated static func readXattr(_ path: String, name: String) -> Data? {
+        #if os(macOS)
+        let sz = getxattr(path, name, nil, 0, 0, 0)
+        guard sz > 0 else { return nil }
+        var buf = Data(count: sz)
+        let n = buf.withUnsafeMutableBytes { ptr in
+            getxattr(path, name, ptr.baseAddress, ptr.count, 0, 0)
+        }
+        guard n > 0 else { return nil }
+        return n < sz ? buf.prefix(n) : buf
+        #else
+        return nil
+        #endif
+    }
+
+    /// Write a macOS extended attribute (no-op on Linux).
+    nonisolated static func writeXattr(_ path: String, name: String, data: Data) {
+        #if os(macOS)
+        data.withUnsafeBytes { ptr in
+            _ = setxattr(path, name, ptr.baseAddress, ptr.count, 0, 0)
+        }
+        #endif
+    }
+
+    /// Terminate immediately (used by automated screenshot capture).
+    nonisolated static func exitProcess(_ code: Int32) -> Never {
+        #if os(macOS)
+        Darwin._exit(code)
+        #else
+        Glibc._exit(code)
+        #endif
+    }
+
+    #if !os(macOS)
+    private static func runZenityFileDialog(
+        title: String,
+        isSave: Bool,
+        directoryOnly: Bool,
+        multiple: Bool,
+        defaultName: String?
+    ) -> [URL] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        var args = ["zenity", "--file-selection", "--title=\(title)"]
+        if isSave { args.append("--save"); args.append("--confirm-overwrite") }
+        if directoryOnly { args.append("--directory") }
+        if multiple { args.append("--multiple"); args.append("--separator=\n") }
+        if let defaultName { args.append("--filename=\(defaultName)") }
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return [] }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            guard let output = String(data: data, encoding: .utf8) else { return [] }
+            return output
+                .split(separator: "\n")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .map { URL(fileURLWithPath: $0) }
+        } catch {
+            return []
+        }
+    }
+    #endif
+}

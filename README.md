@@ -21,18 +21,22 @@ AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure
 
 ## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
 
-Build and launch the Platinum Finder/Chooser GUI on macOS:
+Build and launch the Platinum Finder/Chooser GUI on macOS (Metal) or Linux (SDL3 + OpenGL 3.3):
 
 ```bash
 swift run AfterTalkGUI
 ```
+
+On Linux, install SDL3 (`sdl3.pc` via `pkg-config`), OpenGL 3.3, and `libpng-dev`. `Package.swift` automatically enables `AfterTalkGUI` on Linux when `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set).
+
+![AfterTalkGUI running natively on Linux (XFCE4, SDL3 + OpenGL 3.3) connected over AF_PACKET EtherTalk to Mac OS 8.1 under QEMU](docs/screenshots/aftertalk-linux.png)
 
 ## Requirements
 
 - **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
 - **macOS 14+** for CLI tool and `AfterTalkGUI`
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Swift 6.2+ (Ubuntu 22.04+), root privileges required for EtherTalk
+- **Linux** - Swift 6.2+ (Ubuntu 22.04+); root privileges (or `CAP_NET_RAW`) required for EtherTalk; SDL3, OpenGL 3.3, and `libpng` for `AfterTalkGUI`
 
 ## Installation
 

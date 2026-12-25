@@ -174,6 +174,7 @@ final class NBPBrowseService {
             }
             useXPC = true
         case .automatic:
+            #if os(macOS)
             if isVirtual {
                 useXPC = false
             } else if helperWorking {
@@ -183,9 +184,16 @@ final class NBPBrowseService {
                 setStatus(interface: interface, state: .needsHelper, generation: gen)
                 return
             }
+            #else
+            useXPC = false
+            #endif
         }
 
+        #if os(macOS)
         let io: AppleTalkDatagramIO = useXPC ? XPCDDPDatagramIO(socket: 0x20) : LocalAppleTalkService()
+        #else
+        let io: AppleTalkDatagramIO = LocalAppleTalkService()
+        #endif
         var isOpen = false
         do {
             try await io.open(interface: interface, promiscuous: true)

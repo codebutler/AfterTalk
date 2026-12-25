@@ -6,11 +6,13 @@
 // each discovered endpoint with DSI GetStatus (FPGetSrvrInfo, no login) to fetch
 // server name, ServerSignature, AFP versions, and UAM compatibility.
 
+#if os(macOS)
 import Darwin
-import Foundation
-import Logging
 import Network
 import os
+#endif
+import Foundation
+import Logging
 import AFPProtocol
 import SwiftImGui
 
@@ -97,6 +99,7 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
     }
 }
 
+#if os(macOS)
 private enum BonjourProbeError: Error, Sendable {
     case timeout
     case noEndpoint
@@ -651,3 +654,26 @@ final class BonjourAFPBrowser {
         return String(decoding: utf8Bytes, as: UTF8.self)
     }
 }
+#else
+@MainActor
+final class BonjourAFPBrowser {
+    @State var isBrowsing: Bool = false
+    @State var servers: [BonjourAFPServer] = []
+    var onUpdate: (() -> Void)?
+
+    func start() {}
+    func stop() { isBrowsing = false }
+    func clearResults() { servers = [] }
+    func seedDemo(servers demoServers: [BonjourAFPServer]) {
+        servers = demoServers
+        onUpdate?()
+    }
+    func resolveEndpoint(for serverID: String) async -> (host: String, port: UInt16)? {
+        guard let server = servers.first(where: { $0.id == serverID }),
+              let host = server.resolvedHost else {
+            return nil
+        }
+        return (host, server.port)
+    }
+}
+#endif

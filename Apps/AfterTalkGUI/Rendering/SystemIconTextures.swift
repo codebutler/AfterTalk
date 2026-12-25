@@ -3,7 +3,7 @@
 //
 // Loads system icon PNGs from the resource bundle as Metal textures
 
-import AppKit
+import Foundation
 import CImGui
 import AFPProtocol
 import Utilities
@@ -84,7 +84,7 @@ final class SystemIconTextures {
         if let (rgba, w, h) = loadIconRGBA("folder_32") {
             var transformed = Self.applyTransform(rgba, width: w, height: h, transform: .open)
             openFolder32 = transformed.withUnsafeMutableBufferPointer { ptr in
-                ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+                CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
             }
         }
 
@@ -109,7 +109,7 @@ final class SystemIconTextures {
         if let (rgba, w, h) = loadIconRGBA("folder_16") {
             var transformed = Self.applyTransform(rgba, width: w, height: h, transform: .open)
             openFolder16 = transformed.withUnsafeMutableBufferPointer { ptr in
-                ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+                CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
             }
         }
     }
@@ -144,12 +144,12 @@ final class SystemIconTextures {
 
     // MARK: - PNG Loading
 
-    /// Load a PNG from the Icons resource bundle and create a Metal texture
+    /// Load a PNG from the Icons resource bundle and create a GPU texture
     private func loadIcon(_ name: String) -> ImTextureID {
         guard let (rgba, w, h) = loadIconRGBA(name) else { return ImTextureID_Invalid }
         rgbaStore[name] = (rgba, w, h)
         return rgba.withUnsafeBufferPointer { ptr in
-            ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
         }
     }
 
@@ -177,27 +177,10 @@ final class SystemIconTextures {
     /// Load a PNG from the Icons resource bundle as RGBA pixel data
     private func loadIconRGBA(_ name: String) -> (rgba: [UInt8], width: Int, height: Int)? {
         guard let url = AppResources.bundle.url(forResource: name, withExtension: "png", subdirectory: "Icons"),
-              let image = NSImage(contentsOf: url),
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+              let data = try? Data(contentsOf: url) else {
             return nil
         }
-
-        let width = cgImage.width
-        let height = cgImage.height
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-
-        guard let context = CGContext(
-            data: &rgba,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return (rgba, width, height)
+        return PlatformBridge.decodePNG(data)
     }
 
     // MARK: - Icon Transforms (per ICON_TRANSFORM_SPEC.md)

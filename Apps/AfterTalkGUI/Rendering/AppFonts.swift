@@ -40,12 +40,15 @@ enum AppFonts {
             genevaList = CImGui_LoadFontFromFile(url.path, 13.0 * dpiScale)
             genevaMedium = CImGui_LoadFontFromFile(url.path, 15.0 * dpiScale)
         }
-        // Classic Mac Monaco / Menlo / SF Mono for hex dumps & plain-text viewing.
+        // Classic Mac Monaco / Menlo / SF Mono (macOS) or DejaVu/Liberation Mono (Linux)
         let monoCandidates = [
             "/System/Library/Fonts/Monaco.ttf",
             "/System/Library/Fonts/Menlo.ttc",
             "/System/Library/Fonts/SFNSMono.ttf",
             "/System/Library/Fonts/Courier.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
         ]
         for path in monoCandidates where FileManager.default.fileExists(atPath: path) {
             if let loaded = CImGui_LoadFontFromFile(path, 12.0 * dpiScale) {

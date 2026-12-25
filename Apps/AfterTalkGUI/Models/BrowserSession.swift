@@ -3,10 +3,7 @@
 //
 // Per-volume / per-folder session state for a Finder browser window
 
-import Darwin
 import Foundation
-import CoreGraphics
-import ImageIO
 import CImGui
 import SwiftImGui
 import AFPProtocol
@@ -1311,10 +1308,7 @@ final class BrowserSession: Identifiable {
             }
 
             if !resData.isEmpty {
-                let path = tempURL.path
-                resData.withUnsafeBytes { ptr in
-                    _ = setxattr(path, "com.apple.ResourceFork", ptr.baseAddress, ptr.count, 0, 0)
-                }
+                PlatformBridge.writeXattr(tempURL.path, name: "com.apple.ResourceFork", data: resData)
             }
         }
 
@@ -1322,10 +1316,7 @@ final class BrowserSession: Identifiable {
         if let finderInfo = item.finderInfo {
             let fiData = finderInfo.data
             if fiData.count == 32 {
-                let path = tempURL.path
-                fiData.withUnsafeBytes { ptr in
-                    _ = setxattr(path, "com.apple.FinderInfo", ptr.baseAddress, ptr.count, 0, 0)
-                }
+                PlatformBridge.writeXattr(tempURL.path, name: "com.apple.FinderInfo", data: fiData)
             }
         }
 
@@ -1417,7 +1408,7 @@ final class BrowserSession: Identifiable {
                 }
             } else {
                 let size = ((try? fm.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
-                let resSize = max(0, getxattr(url.path, "com.apple.ResourceFork", nil, 0, 0, 0))
+                let resSize = PlatformBridge.readXattr(url.path, name: "com.apple.ResourceFork")?.count ?? 0
                 total += size + Int64(resSize)
             }
         }
@@ -1472,14 +1463,9 @@ final class BrowserSession: Identifiable {
 
         let localPath = localURL.path
         let resData: Data? = {
-            let size = getxattr(localPath, "com.apple.ResourceFork", nil, 0, 0, 0)
-            guard size > 0, size <= Int(Int32.max) else { return nil }
-            var buffer = Data(count: size)
-            let read = buffer.withUnsafeMutableBytes { ptr in
-                getxattr(localPath, "com.apple.ResourceFork", ptr.baseAddress, ptr.count, 0, 0)
-            }
-            guard read > 0 else { return nil }
-            return read < size ? buffer.prefix(read) : buffer
+            guard let data = PlatformBridge.readXattr(localPath, name: "com.apple.ResourceFork"),
+                  data.count <= Int(Int32.max) else { return nil }
+            return data
         }()
 
         try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: name)
@@ -1535,18 +1521,12 @@ final class BrowserSession: Identifiable {
             }
         }
 
-        let fiSize = getxattr(localPath, "com.apple.FinderInfo", nil, 0, 0, 0)
-        if fiSize == 32 {
-            var fiBuffer = Data(count: 32)
-            let fiRead = fiBuffer.withUnsafeMutableBytes { ptr in
-                getxattr(localPath, "com.apple.FinderInfo", ptr.baseAddress, ptr.count, 0, 0)
-            }
-            if fiRead == 32 {
-                let finderInfo = FinderInfo(data: fiBuffer)
-                try? await client.setFileDirParams(
-                    volumeID: volumeID, directoryID: directoryID, path: name, finderInfo: finderInfo
-                )
-            }
+        if let fiBuffer = PlatformBridge.readXattr(localPath, name: "com.apple.FinderInfo"),
+           fiBuffer.count == 32 {
+            let finderInfo = FinderInfo(data: fiBuffer)
+            try? await client.setFileDirParams(
+                volumeID: volumeID, directoryID: directoryID, path: name, finderInfo: finderInfo
+            )
         }
     }
 
@@ -1753,7 +1733,7 @@ final class BrowserSession: Identifiable {
             textViewerImageTextureID = ImTextureID_Invalid
             textViewerImageSize = ImVec2(0, 0)
             DeferredActionQueue.shared.enqueue {
-                ImGui_ImplMetal_Bridge_DestroyTexture(tex)
+                CImGui_DestroyTexture(tex)
             }
         }
     }
@@ -1778,30 +1758,13 @@ final class BrowserSession: Identifiable {
     }
 
     private static func createMetalTextureFromImageData(_ data: Data) -> (ImTextureID, Int, Int)? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        guard let (rgba, w, h) = PlatformBridge.decodeImage(data),
+              w > 0, h > 0, w <= 4096, h <= 4096 else {
             return nil
         }
-        let w = cgImage.width
-        let h = cgImage.height
-        guard w > 0, h > 0, w <= 4096, h <= 4096 else { return nil }
-
-        var rgba = [UInt8](repeating: 0, count: w * h * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let drawn: Bool = rgba.withUnsafeMutableBytes { ptr in
-            guard let ctx = CGContext(
-                data: ptr.baseAddress, width: w, height: h,
-                bitsPerComponent: 8, bytesPerRow: w * 4,
-                space: colorSpace, bitmapInfo: bitmapInfo
-            ) else { return false }
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
-        }
-        guard drawn else { return nil }
 
         let texID = rgba.withUnsafeBufferPointer { ptr in
-            ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
         }
         guard texID != ImTextureID_Invalid else { return nil }
         return (texID, w, h)
@@ -1905,7 +1868,7 @@ final class BrowserSession: Identifiable {
             if let icon = MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) {
                 let bytes = [UInt8](icon.rgba)
                 let texID = bytes.withUnsafeBufferPointer { ptr in
-                    ImGui_ImplMetal_Bridge_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
+                    CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
                 }
                 if texID != ImTextureID_Invalid {
                     resourceViewerPreviewTextureID = texID
@@ -1928,7 +1891,7 @@ final class BrowserSession: Identifiable {
             resourceViewerPreviewTextureID = ImTextureID_Invalid
             resourceViewerPreviewImageSize = ImVec2(0, 0)
             DeferredActionQueue.shared.enqueue {
-                ImGui_ImplMetal_Bridge_DestroyTexture(tex)
+                CImGui_DestroyTexture(tex)
             }
         }
     }

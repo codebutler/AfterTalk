@@ -150,6 +150,13 @@ public struct SetWindowFocus: UIComponent {
     }
 }
 
+/// Repositions a named window to absolute desktop coordinates.
+public struct SetWindowPosition {
+    public static func now(_ name: String, x: Float, y: Float) {
+        ImGui.SetWindowPos(name, ImVec2(x, y), Int32(ImGuiCond_Always.rawValue))
+    }
+}
+
 /// Sets a named window's collapsed (WindowShade) state.
 public struct SetWindowCollapsed: UIComponent {
     private let name: String

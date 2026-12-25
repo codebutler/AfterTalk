@@ -29,9 +29,8 @@ struct Put: AsyncParsableCommand {
         // Read data fork
         let data = try Data(contentsOf: url)
 
-        // Read resource fork (macOS stores at path/..namedfork/rsrc)
-        let rsrcPath = REPLHelpers.resourceForkPath(for: localPath)
-        let resourceFork = (try? Data(contentsOf: URL(fileURLWithPath: rsrcPath))) ?? Data()
+        // Read resource fork (macOS named fork or Linux AppleDouble sidecar)
+        let resourceFork = MetadataPreserver.readResourceFork(at: localPath) ?? Data()
 
         // Get FinderInfo from xattr or infer from extension
         var finderInfo = MetadataPreserver.getFinderInfo(at: url.path)

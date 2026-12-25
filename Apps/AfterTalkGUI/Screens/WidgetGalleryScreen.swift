@@ -4,7 +4,7 @@
 // Side-by-side visual catalog of every Platinum control AfterTalk draws.
 // Layout mirrors the appearence reference demo so screenshots can be compared.
 
-import AppKit
+import Foundation
 import CImGui
 import SwiftImGui
 
@@ -475,7 +475,7 @@ struct WidgetGalleryScreen: Screen {
         Application.pendingFramebufferCapturePath = path
         if appState.widgetGalleryShouldExit {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                NSApp.terminate(nil)
+                Application.quit()
             }
         }
     }

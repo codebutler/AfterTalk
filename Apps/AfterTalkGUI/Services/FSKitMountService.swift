@@ -5,10 +5,12 @@
 // scans currently mounted aft:// / aft+at:// / aft+udp:// volumes, and checks
 // FSKit extension + SMAppService LaunchDaemon status automatically via system notifications.
 
+#if os(macOS)
 import AppKit
 import Darwin
-import Foundation
 import ServiceManagement
+#endif
+import Foundation
 import Shared
 import SwiftImGui
 #if canImport(FSKit)
@@ -83,9 +85,11 @@ final class FSKitMountService {
     @State var statusMessage: String = ""
     @State var errorMessage: String = ""
 
+    #if os(macOS)
     private nonisolated(unsafe) var mountObserver: NSObjectProtocol?
     private nonisolated(unsafe) var unmountObserver: NSObjectProtocol?
     private nonisolated(unsafe) var activeObserver: NSObjectProtocol?
+    #endif
 
     /// Convenience accessor for the currently selected mounted volume by stable ID.
     var selectedMountEntry: MountedVolumeEntry? {
@@ -95,10 +99,15 @@ final class FSKitMountService {
 
     /// True when the running executable is inside `/Applications/AfterTalk.app`.
     var isRunningFromApplications: Bool {
+        #if os(macOS)
         Bundle.main.bundlePath.hasPrefix("/Applications/") && Bundle.main.bundlePath.hasSuffix(".app")
+        #else
+        false
+        #endif
     }
 
     init() {
+        #if os(macOS)
         let ws = NSWorkspace.shared.notificationCenter
         mountObserver = ws.addObserver(
             forName: NSWorkspace.didMountNotification,
@@ -123,22 +132,31 @@ final class FSKitMountService {
             Task { @MainActor in self?.refreshAll() }
         }
         refreshAll()
+        #else
+        extensionStatus = .unavailable
+        helperStatus = .notFound
+        #endif
     }
 
     deinit {
+        #if os(macOS)
         let ws = NSWorkspace.shared.notificationCenter
         if let mountObserver { ws.removeObserver(mountObserver) }
         if let unmountObserver { ws.removeObserver(unmountObserver) }
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        #endif
     }
 
     func refreshAll() {
+        #if os(macOS)
         refreshMountedVolumes()
         refreshHelperStatus()
         Task { await refreshExtensionStatus() }
+        #endif
     }
 
     func refreshHelperStatus() {
+        #if os(macOS)
         let service = SMAppService.daemon(plistName: Self.helperPlistName)
         switch service.status {
         case .enabled: helperStatus = .enabled
@@ -147,9 +165,13 @@ final class FSKitMountService {
         case .notFound: helperStatus = .notFound
         @unknown default: helperStatus = .notRegistered
         }
+        #else
+        helperStatus = .notFound
+        #endif
     }
 
     func registerHelperDaemon() {
+        #if os(macOS)
         errorMessage = ""
         let service = SMAppService.daemon(plistName: Self.helperPlistName)
         do {
@@ -162,6 +184,7 @@ final class FSKitMountService {
             helperStatus = .error(error.localizedDescription)
             errorMessage = PlatinumForm.friendlyError(error)
         }
+        #endif
     }
 
     func refreshExtensionStatus() async {
@@ -186,12 +209,15 @@ final class FSKitMountService {
     }
 
     func openSystemExtensionSettings() {
+        #if os(macOS)
         if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
             NSWorkspace.shared.open(url)
         }
+        #endif
     }
 
     func refreshMountedVolumes() {
+        #if os(macOS)
         Task.detached { [weak self] in
             let scanned = Self.scanMountedVolumes()
             await MainActor.run {
@@ -203,6 +229,7 @@ final class FSKitMountService {
                 }
             }
         }
+        #endif
     }
 
     func mountVolume(
@@ -216,6 +243,7 @@ final class FSKitMountService {
         keepPasswordInKeychain: Bool,
         revealInFinder: Bool = true
     ) {
+        #if os(macOS)
         guard !isMounting else { return }
         isMounting = true
         errorMessage = ""
@@ -286,7 +314,7 @@ final class FSKitMountService {
                     : "Mounted \"\(volumeName)\" in Finder."
                 self.refreshMountedVolumes()
                 if revealInFinder {
-                    NSWorkspace.shared.open(mountPoint)
+                    PlatformBridge.openURL(mountPoint)
                 }
             } catch {
                 if !isGuest && !keepPasswordInKeychain && !username.isEmpty {
@@ -300,9 +328,13 @@ final class FSKitMountService {
             }
             self.isMounting = false
         }
+        #else
+        errorMessage = "Finder Integration requires macOS 15.4 or later."
+        #endif
     }
 
     func unmountVolume(_ entry: MountedVolumeEntry) {
+        #if os(macOS)
         errorMessage = ""
         statusMessage = "Ejecting \"\(entry.name)\"..."
         let path = entry.mountPoint.path
@@ -323,14 +355,16 @@ final class FSKitMountService {
                 self.refreshMountedVolumes()
             }
         }
+        #endif
     }
 
     func revealInFinder(_ entry: MountedVolumeEntry) {
-        NSWorkspace.shared.open(entry.mountPoint)
+        PlatformBridge.openURL(entry.mountPoint)
     }
 
     // MARK: - Helpers
 
+    #if os(macOS)
     private nonisolated static var managedMountsRootPath: String {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AfterTalk/Mounts", isDirectory: true)
@@ -469,4 +503,13 @@ final class FSKitMountService {
         }
         return results
     }
+    #else
+    private nonisolated static func removeEmptyManagedMountPoint(_ rawPath: String) {}
+    private nonisolated static func performMount(url: URL, volumeName: String, readOnly: Bool = false) async throws -> URL {
+        throw NSError(domain: "AfterTalkFSKit", code: -1, userInfo: [NSLocalizedDescriptionKey: "Finder Integration requires macOS 15.4 or later."])
+    }
+    private nonisolated static func runProcess(_ executable: String, arguments: [String]) async throws -> (Int32, String) {
+        (-1, "Unsupported on Linux.")
+    }
+    #endif
 }

@@ -100,6 +100,26 @@ inline void CImGui_SendTextEditShortcut(ImGuiKey key) {
     io.AddKeyEvent(ImGuiMod_Super, false);
 }
 
+// Cross-platform RGBA texture creation & destruction (Metal on macOS, OpenGL3 on Linux).
+#ifdef __cplusplus
+extern "C" {
+#endif
+ImTextureID CImGui_CreateTextureRGBA(const void* pixels, int width, int height);
+void CImGui_DestroyTexture(ImTextureID texID);
+#if !defined(__APPLE__)
+uint8_t* CImGui_DecodePNG(const void* data, size_t len, int* outWidth, int* outHeight);
+void CImGui_FreeBuffer(void* ptr);
+bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, bool flipVertical);
+#endif
+#ifdef __cplusplus
+}
+#endif
+
+// Cross-platform clipboard setter via Dear ImGui backend (AppKit on macOS, SDL3 on Linux).
+inline void CImGui_SetClipboardText(const char* text) {
+    ImGui::SetClipboardText(text);
+}
+
 // Register a callback for OS file drag-and-drop onto macOS viewport windows.
 #ifdef __APPLE__
 #ifdef __cplusplus

@@ -9,7 +9,6 @@
 // - Proxies:    SMB & WebDAV proxy server setup (Protocol radio switch — no nested tabs).
 // - Appearance: Classic Mac OS 9 Platinum color variation picker with live color swatches.
 
-import AppKit
 import Foundation
 import SwiftImGui
 import CImGui
@@ -423,15 +422,15 @@ struct SettingsScreen: Screen {
 
             BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
                 Button("Add...", size: ImVec2(76, 0)) { [self] in
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    panel.allowsMultipleSelection = true
-                    panel.prompt = "Share Folder"
-                    if panel.runModal() == .OK {
-                        for url in panel.urls {
-                            sharing.addVolume(url: url)
-                        }
+                    let urls = PlatformBridge.chooseOpenURLs(
+                        title: "Share Folder",
+                        prompt: "Share Folder",
+                        canChooseFiles: false,
+                        canChooseDirectories: true,
+                        allowsMultipleSelection: true
+                    )
+                    for url in urls {
+                        sharing.addVolume(url: url)
                     }
                 }
                 SameLine(spacing: 8)
@@ -717,7 +716,7 @@ struct SettingsScreen: Screen {
             BeginDisabled(!proxy.smbRunning || proxy.smbConnectURL.isEmpty) { [self] in
                 Button("Open in Finder", size: ImVec2(openW, 0)) { [self] in
                     if let url = URL(string: proxy.smbConnectURL) {
-                        NSWorkspace.shared.open(url)
+                        PlatformBridge.openURL(url)
                     }
                 }
                 SameLine(spacing: 8)
@@ -847,7 +846,7 @@ struct SettingsScreen: Screen {
             BeginDisabled(!proxy.davRunning || proxy.webdavConnectURL.isEmpty) { [self] in
                 Button("Open in Finder##dav", size: ImVec2(openW, 0)) { [self] in
                     if let url = URL(string: proxy.webdavConnectURL) {
-                        NSWorkspace.shared.open(url)
+                        PlatformBridge.openURL(url)
                     }
                 }
                 SameLine(spacing: 8)
