@@ -20,7 +20,6 @@ struct AppleTalkRouterScreen: Screen {
     private var router: AppleTalkRouterService { appState.routerService }
 
     private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoDocking.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
