@@ -46,6 +46,7 @@ enum ChooserServerRow {
     case sectionHeader(String)
     case discovered(DiscoveredServer)
     case bonjour(BonjourAFPServer)
+    case slp(SLPAFPServer)
     case saved(SavedServer)
 
     var stableID: String {
@@ -56,6 +57,8 @@ enum ChooserServerRow {
             return "disc:\(s.id)"
         case .bonjour(let b):
             return "bonjour:\(b.id)"
+        case .slp(let s):
+            return "slp:\(s.id)"
         case .saved(let s):
             return "saved:\(s.key)"
         }
@@ -66,6 +69,7 @@ enum ChooserServerRow {
         case .sectionHeader: return false
         case .discovered(let s): return !s.isUnavailable
         case .bonjour(let b): return b.hasCompatibleUAM
+        case .slp(let s): return s.hasCompatibleUAM
         case .saved: return true
         }
     }
@@ -75,6 +79,7 @@ enum ChooserServerRow {
         case .sectionHeader, .saved: return nil
         case .discovered(let s): return s.displayName
         case .bonjour(let b): return b.displayName
+        case .slp(let s): return s.displayName
         }
     }
 }
@@ -302,6 +307,7 @@ final class AppState {
     let p2pService = P2PService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
+    let slpBrowser = SLPAFPBrowser()
 
     // MARK: - Global AppleTalk & Network Settings (AppleTalk Control Panel)
 
@@ -323,6 +329,7 @@ final class AppState {
     @State var discoveredServers: [DiscoveredServer] = []
     @State var discoveredPrinters: [DiscoveredServer] = []
     @State var bonjourServers: [BonjourAFPServer] = []
+    @State var slpServers: [SLPAFPServer] = []
     @State var selectedChooserIndex: Int32 = -1
     var selectedChooserRowID: String?
     @State var selectedPrinterIndex: Int32 = -1
@@ -333,6 +340,7 @@ final class AppState {
     @State var printJobStatusText: String = ""
     @State var isDiscovering: Bool = false
     @State var isBonjourDiscovering: Bool = false
+    @State var isSLPDiscovering: Bool = false
     @State var discoveryError: String = ""
     @State var availableInterfaces: [String] = []
     var interfaceItems: [NetworkInterfaceItem] = []
@@ -440,6 +448,13 @@ final class AppState {
             self.reconcileChooserSelection()
         }
 
+        slpBrowser.onUpdate = { [weak self] in
+            guard let self else { return }
+            self.slpServers = self.slpBrowser.servers
+            self.isSLPDiscovering = self.slpBrowser.isBrowsing
+            self.reconcileChooserSelection()
+        }
+
         #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
         let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
@@ -519,13 +534,34 @@ final class AppState {
 
     var chooserRows: [ChooserServerRow] {
         let bonjour = bonjourServers
+        let slp = slpServers
         let discovered = discoveredServers
 
-        // Deduplicate NBP AFPServer rows against live Bonjour servers, preferring TCP/Bonjour.
+        // Deduplicate SLP servers against live Bonjour servers, preferring Bonjour when both
+        // advertise the same endpoint, ServerSignature, or server name.
+        let survivingSLP = slp.filter { s in
+            !bonjour.contains { b in
+                if let bSig = b.serverSignature, !bSig.isEmpty,
+                   let sSig = s.serverSignature, !sSig.isEmpty {
+                    return bSig == sSig
+                }
+                if let bHost = b.resolvedHost, !bHost.isEmpty,
+                   bHost.caseInsensitiveCompare(s.host) == .orderedSame,
+                   b.port == s.port {
+                    return true
+                }
+                if b.displayName.caseInsensitiveCompare(s.displayName) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+        }
+
+        // Deduplicate NBP AFPServer rows against live Bonjour and SLP servers, preferring TCP/IP.
         // When both report a ServerSignature, compare signatures directly so two distinct servers
         // sharing a name stay separate (and receive transport suffixes); otherwise match by name.
         let survivingNBP = discovered.filter { disc in
-            !bonjour.contains { b in
+            let matchedBonjour = bonjour.contains { b in
                 if let bSig = b.serverSignature, !bSig.isEmpty,
                    let dSig = disc.serverSignature, !dSig.isEmpty {
                     return bSig == dSig
@@ -538,12 +574,31 @@ final class AppState {
                 }
                 return false
             }
+            if matchedBonjour { return false }
+
+            let matchedSLP = survivingSLP.contains { s in
+                if let sSig = s.serverSignature, !sSig.isEmpty,
+                   let dSig = disc.serverSignature, !dSig.isEmpty {
+                    return sSig == dSig
+                }
+                if s.displayName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                if s.serviceName.caseInsensitiveCompare(disc.displayName) == .orderedSame {
+                    return true
+                }
+                return false
+            }
+            return !matchedSLP
         }
 
         var liveRows: [ChooserServerRow] = []
-        liveRows.reserveCapacity(bonjour.count + survivingNBP.count)
+        liveRows.reserveCapacity(bonjour.count + survivingSLP.count + survivingNBP.count)
         for srv in bonjour {
             liveRows.append(.bonjour(srv))
+        }
+        for srv in survivingSLP {
+            liveRows.append(.slp(srv))
         }
         for srv in survivingNBP {
             liveRows.append(.discovered(srv))
@@ -553,12 +608,19 @@ final class AppState {
             let nameB = b.liveDisplayName ?? ""
             let cmp = nameA.localizedCaseInsensitiveCompare(nameB)
             if cmp != .orderedSame { return cmp == .orderedAscending }
-            // Prefer Bonjour/TCP before AppleTalk when names match
-            switch (a, b) {
-            case (.bonjour, .discovered): return true
-            case (.discovered, .bonjour): return false
-            default: return a.stableID < b.stableID
+            // Prefer Bonjour -> SLP -> AppleTalk when names match
+            func rank(_ row: ChooserServerRow) -> Int {
+                switch row {
+                case .bonjour: return 0
+                case .slp: return 1
+                case .discovered: return 2
+                default: return 3
+                }
             }
+            let rA = rank(a)
+            let rB = rank(b)
+            if rA != rB { return rA < rB }
+            return a.stableID < b.stableID
         }
 
         let savedOnly = savedServerStore.servers.filter { saved in
@@ -573,6 +635,7 @@ final class AppState {
                 }
             case "tcp":
                 return !bonjour.contains { bonjourServer($0, matchesSaved: saved) }
+                    && !survivingSLP.contains { slpServer($0, matchesSaved: saved) }
             default:
                 return true
             }
@@ -591,6 +654,20 @@ final class AppState {
             }
         }
         return rows
+    }
+
+    private func slpServer(_ slp: SLPAFPServer, matchesSaved saved: SavedServer) -> Bool {
+        guard saved.transportType == "tcp" else { return false }
+        if saved.host.caseInsensitiveCompare(slp.host) == .orderedSame && saved.port == slp.port {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(slp.displayName) == .orderedSame {
+            return true
+        }
+        if saved.name.caseInsensitiveCompare(slp.serviceName) == .orderedSame {
+            return true
+        }
+        return false
     }
 
     private func bonjourServer(_ bonjour: BonjourAFPServer, matchesSaved saved: SavedServer) -> Bool {
@@ -1460,11 +1537,15 @@ final class AppState {
     func startBonjourDiscovery() {
         bonjourBrowser.start()
         isBonjourDiscovering = bonjourBrowser.isBrowsing
+        slpBrowser.start()
+        isSLPDiscovering = slpBrowser.isBrowsing
     }
 
     func stopBonjourDiscovery() {
         bonjourBrowser.stop()
         isBonjourDiscovering = false
+        slpBrowser.stop()
+        isSLPDiscovering = false
     }
 
     func startDiscovery() {
@@ -1501,6 +1582,15 @@ final class AppState {
     }
 
     // MARK: - Connection Flow
+
+    func connectSLPServer(_ server: SLPAFPServer) {
+        guard server.hasCompatibleUAM else { return }
+        let selection = ServerSelection(
+            name: server.displayName,
+            transport: .tcp(host: server.host, port: server.port)
+        )
+        beginLogin(for: selection)
+    }
 
     func connectBonjourServer(_ server: BonjourAFPServer) {
         guard server.hasCompatibleUAM else { return }

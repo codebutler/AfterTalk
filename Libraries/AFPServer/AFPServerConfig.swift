@@ -43,6 +43,12 @@ public struct AFPServerConfig: Sendable {
     /// Publish `_afpovertcp._tcp` via Bonjour on macOS when `enableTCP` is true
     public var enableBonjour: Bool
 
+    /// Advertise `service:afpovertcp://` via SLP (UDP port 427, RFC 2165/2608) when `enableTCP` is true
+    public var enableSLP: Bool
+
+    /// UDP port for the SLP Service Agent (default `427`; `0` picks an ephemeral port for testing)
+    public var slpPort: UInt16
+
     /// Machine type string
     public var machineType: String
 
@@ -94,6 +100,8 @@ public struct AFPServerConfig: Sendable {
         tcpPort: UInt16 = 548,
         advertisedTCPAddresses: [String] = [],
         enableBonjour: Bool = true,
+        enableSLP: Bool = true,
+        slpPort: UInt16 = SLPConstants.port,
         machineType: String = "AfterTalk",
         supportedVersions: [String] = ["AFPVersion 2.1", "AFPVersion 2.0"],
         supportedUAMs: [String] = ["No User Authent"],
@@ -113,6 +121,8 @@ public struct AFPServerConfig: Sendable {
         self.tcpPort = tcpPort
         self.advertisedTCPAddresses = advertisedTCPAddresses
         self.enableBonjour = enableBonjour
+        self.enableSLP = enableSLP
+        self.slpPort = slpPort
         self.machineType = machineType
         self.supportedVersions = supportedVersions
         self.supportedUAMs = supportedUAMs

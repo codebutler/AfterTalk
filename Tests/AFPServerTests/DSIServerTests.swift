@@ -42,6 +42,7 @@ struct DSIServerTests {
             tcpPort: 0,
             advertisedTCPAddresses: ["127.0.0.1"],
             enableBonjour: false,
+            enableSLP: false,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: true,
             users: [AFPServerUser(username: "alice", password: "secret")]
@@ -202,6 +203,7 @@ struct DSIServerTests {
             tcpPort: 0,
             advertisedTCPAddresses: ["127.0.0.1"],
             enableBonjour: false,
+            enableSLP: false,
             supportedUAMs: AFPServerUAM.allNames,
             allowGuest: false,
             users: [AFPServerUser(username: "macuser", password: "p@ssword")]
@@ -265,6 +267,7 @@ struct DSIServerTests {
             tcpPort: 0,
             advertisedTCPAddresses: ["127.0.0.1"],
             enableBonjour: false,
+            enableSLP: false,
             supportedUAMs: ["No User Authent"],
             allowGuest: true
         )
@@ -331,6 +334,69 @@ struct DSIServerTests {
         await aspClient.disconnect()
         await server.stop()
         serverTask.cancel()
+    }
+
+    @Test("AFPServerCore advertises TCP/DSI service via SLPServiceAgent and stops cleanly")
+    func slpAdvertisementIntegration() async throws {
+        let rootDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let volume = LocalFilesystemVolume(name: "SLPShare", volumeID: 1, rootPath: rootDir, readOnly: false)
+        let config = AFPServerConfig(
+            serverName: "SLP Test Mac",
+            interface: "",
+            localNode: 1,
+            enableAppleTalk: false,
+            enableTCP: true,
+            tcpHost: "127.0.0.1",
+            tcpPort: 0,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            enableSLP: true,
+            slpPort: 0, // ephemeral UDP port for privilege-free test
+            supportedUAMs: ["No User Authent"],
+            allowGuest: true
+        )
+
+        let server = try await AFPServerCore(config: config, volumes: [volume])
+        let serverTask = Task { try? await server.start() }
+        await server.waitUntilListening()
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+
+        let tcpPort = try #require(await server.boundTCPPort)
+        let agent = try #require(await server.activeSLPAgent)
+        let slpPort = await agent.boundPort
+        #expect(await server.isSLPActive == true)
+        #expect(slpPort > 0)
+
+        // Discover the live AFPServerCore via SLPUserAgent (both SLPv2 & SLPv1)
+        let ua = SLPUserAgent(targetPort: slpPort, unicastHost: "127.0.0.1")
+        let discovered = try await ua.discoverAFPServers(
+            versions: [.v2, .v1],
+            timeout: .milliseconds(300),
+            retries: 1
+        )
+        let entry = try #require(discovered.first)
+        #expect(entry.name == "SLP Test Mac")
+        #expect(entry.host == "127.0.0.1")
+        #expect(entry.port == tcpPort)
+
+        // Verify we can actually connect to the SLP-discovered host & port via DSITransport
+        let client = AFPClient(transport: DSITransport(host: entry.host, port: entry.port))
+        try await client.connect()
+        try await client.loginGuest()
+        let vols = try await client.getVolumes()
+        #expect(vols.map(\.name) == ["SLPShare"])
+        await client.disconnect()
+
+        await server.stop()
+        serverTask.cancel()
+        #expect(await server.isSLPActive == false)
     }
 }
 

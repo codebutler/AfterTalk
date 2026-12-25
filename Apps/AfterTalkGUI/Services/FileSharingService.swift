@@ -46,6 +46,8 @@ private struct PersistedFileSharingConfig: Codable {
     var volumes: [SharedVolumeConfig]
     var enableTCP: Bool?
     var tcpPort: String?
+    var enableBonjour: Bool?
+    var enableSLP: Bool?
 }
 
 @MainActor
@@ -58,6 +60,8 @@ final class FileSharingService {
     @State var localNode: String = "1"
     @State var enableTCP: Bool = false
     @State var tcpPort: String = "548"
+    @State var enableBonjour: Bool = true
+    @State var enableSLP: Bool = true
     @State var allowGuest: Bool = true
     @State var readOnly: Bool = false
     @State var authUsername: String = ""
@@ -82,6 +86,7 @@ final class FileSharingService {
     var boundInterface: String = ""
     var boundAddress: String = ""
     var boundTCPAddress: String = ""
+    var slpActive: Bool = false
     var startedAt: Date?
 
     private var serverCore: AFPServerCore?
@@ -104,7 +109,9 @@ final class FileSharingService {
             authUsername: authUsername,
             volumes: volumes,
             enableTCP: enableTCP,
-            tcpPort: tcpPort
+            tcpPort: tcpPort,
+            enableBonjour: enableBonjour,
+            enableSLP: enableSLP
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -126,6 +133,8 @@ final class FileSharingService {
         volumes = cfg.volumes
         enableTCP = cfg.enableTCP ?? false
         tcpPort = cfg.tcpPort ?? "548"
+        enableBonjour = cfg.enableBonjour ?? true
+        enableSLP = cfg.enableSLP ?? true
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 
@@ -226,6 +235,8 @@ final class FileSharingService {
             enableAppleTalk: useAppleTalk,
             enableTCP: enableTCP,
             tcpPort: parsedTCPPort,
+            enableBonjour: enableBonjour,
+            enableSLP: enableSLP,
             supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
             allowGuest: allowGuest,
             users: users
@@ -293,7 +304,14 @@ final class FileSharingService {
                     self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
                 }
 
+                let statusWatcher = Task { @MainActor [weak self] in
+                    await core.waitUntilListening()
+                    guard let self, self.serverCore != nil else { return }
+                    self.slpActive = await core.isSLPActive
+                }
+
                 try await core.start()
+                statusWatcher.cancel()
             } catch is CancellationError {
                 // Normal stop
             } catch {
@@ -308,6 +326,7 @@ final class FileSharingService {
             self.boundInterface = ""
             self.boundAddress = ""
             self.boundTCPAddress = ""
+            self.slpActive = false
             self.connectedSessions = []
             self.connectedClients = 0
             if self.errorMessage.isEmpty {

@@ -1,0 +1,588 @@
+// SLPTests.swift
+// AppleTalkCoreTests
+//
+// Comprehensive unit and round-trip tests for SLPv1 (RFC 2165) and SLPv2 (RFC 2608):
+// wire encoding/decoding, exact header & URL entry layouts, URL parsing/formatting,
+// scope & predicate matching, PRList & multicast silence rules, extensible registry
+// (AFP + LPR), and SA <-> UA round-trips (in-process bus + live loopback UDP).
+
+import Testing
+import Foundation
+@testable import AppleTalkCore
+
+@Suite("SLP (Service Location Protocol v1 & v2) Tests")
+struct SLPTests {
+
+    // MARK: - SLPv1 (RFC 2165) Wire Encoding & Decoding
+
+    @Test("SLPv1 SrvRqst wire layout matches RFC 2165 §4 & §5 (12-byte header + single predicate)")
+    func slpV1SrvRqstWireFormat() throws {
+        let req = SLPSrvRqst(
+            prList: ["192.168.1.10"],
+            serviceType: "afpovertcp",
+            scopes: ["DEFAULT"],
+            predicate: "(NAME==Mac9)"
+        )
+        let pkt = SLPPacket(
+            version: .v1,
+            xid: 0x1234,
+            languageTag: "en",
+            charEncoding: SLPConstants.charsetUTF8,
+            body: .srvRqst(req)
+        )
+
+        let wire = try SLPCodec.encode(pkt)
+
+        // RFC 2165 §4: 12-byte fixed header
+        #expect(wire[0] == 0x01) // Version = 1
+        #expect(wire[1] == 0x01) // Function = SrvReq (1)
+        let declaredLen = (Int(wire[2]) << 8) | Int(wire[3])
+        #expect(declaredLen == wire.count)
+        #expect(wire[4] == 0x00) // Flags
+        #expect(wire[5] == 0x00) // Dialect = 0
+        #expect(wire[6] == UInt8(ascii: "e"))
+        #expect(wire[7] == UInt8(ascii: "n"))
+        let charset = (UInt16(wire[8]) << 8) | UInt16(wire[9])
+        #expect(charset == SLPConstants.charsetUTF8)
+        let xid = (UInt16(wire[10]) << 8) | UInt16(wire[11])
+        #expect(xid == 0x1234)
+
+        // Decode round-trip
+        let decoded = try SLPCodec.decode(wire)
+        #expect(decoded.version == .v1)
+        #expect(decoded.xid == 0x1234)
+        #expect(decoded.languageTag == "en")
+        #expect(decoded.charEncoding == SLPConstants.charsetUTF8)
+        if case .srvRqst(let d) = decoded.body {
+            #expect(d.prList == ["192.168.1.10"])
+            #expect(d.serviceType == "afpovertcp")
+            #expect(d.scopes == ["DEFAULT"])
+            #expect(d.predicate == "(NAME==Mac9)")
+        } else {
+            Issue.record("Expected .srvRqst body")
+        }
+    }
+
+    @Test("SLPv1 SrvRply wire layout matches RFC 2165 §4.2 & §6 (no reserved byte, no auth count)")
+    func slpV1SrvRplyWireFormat() throws {
+        let entry = SLPURLEntry(lifetime: 3600, url: "service:afpovertcp://192.168.1.42/?NAME=Mac9")
+        let pkt = SLPPacket(
+            version: .v1,
+            xid: 0x00AB,
+            body: .srvRply(SLPSrvRply(errorCode: 0, entries: [entry]))
+        )
+
+        let wire = try SLPCodec.encode(pkt)
+
+        // Header(12) + errCode(2) + count(2) + lifetime(2) + urlLen(2) + urlBytes
+        let expectedLen = 12 + 2 + 2 + 2 + 2 + entry.url.utf8.count
+        #expect(wire.count == expectedLen)
+        #expect(wire[1] == SLPFunction.srvRply.rawValue)
+        // Byte 12..13 = errorCode (0), 14..15 = count (1), 16..17 = lifetime (3600)
+        let lifetime = (UInt16(wire[16]) << 8) | UInt16(wire[17])
+        #expect(lifetime == 3600)
+        let urlLen = (UInt16(wire[18]) << 8) | UInt16(wire[19])
+        #expect(Int(urlLen) == entry.url.utf8.count)
+
+        let decoded = try SLPCodec.decode(wire)
+        #expect(decoded == pkt)
+    }
+
+    @Test("SLPv1 SrvTypeRqst & SrvTypeRply wire layout matches RFC 2165 §7 & §8 (item count, not byte length)")
+    func slpV1SrvTypeRoundTrip() throws {
+        for na in [SLPNamingAuthority.iana, .all, .named("apple")] {
+            let rqst = SLPPacket(
+                version: .v1,
+                xid: 0x0042,
+                body: .srvTypeRqst(SLPSrvTypeRqst(namingAuthority: na, scopes: ["DEFAULT"]))
+            )
+            let rqstWire = try SLPCodec.encode(rqst)
+            let decodedRqst = try SLPCodec.decode(rqstWire)
+            #expect(decodedRqst == rqst)
+        }
+
+        let rply = SLPPacket(
+            version: .v1,
+            xid: 0x0042,
+            body: .srvTypeRply(SLPSrvTypeRply(errorCode: 0, serviceTypes: ["service:afpovertcp", "service:lpr"]))
+        )
+        let rplyWire = try SLPCodec.encode(rply)
+        // Byte 14..15 must be item count (2), NOT byte length!
+        let itemCount = (UInt16(rplyWire[14]) << 8) | UInt16(rplyWire[15])
+        #expect(itemCount == 2)
+
+        let decodedRply = try SLPCodec.decode(rplyWire)
+        #expect(decodedRply == rply)
+    }
+
+    @Test("SLPv1 AttrRqst & AttrRply encode/decode with escaping and MacRoman charset")
+    func slpV1AttrRoundTrip() throws {
+        let req = SLPPacket(
+            version: .v1,
+            xid: 0x0701,
+            charEncoding: SLPConstants.charsetMacRoman,
+            body: .attrRqst(SLPAttrRqst(
+                urlOrServiceType: "service:afpovertcp://192.168.1.42",
+                scopes: ["DEFAULT"],
+                tags: ["NAME", "port"]
+            ))
+        )
+        let reqWire = try SLPCodec.encode(req)
+        #expect(try SLPCodec.decode(reqWire) == req)
+
+        let rply = SLPPacket(
+            version: .v1,
+            xid: 0x0701,
+            body: .attrRply(SLPAttrRply(attributes: [
+                SLPAttribute(tag: "NAME", value: "Quadra (800), Lab"),
+                SLPAttribute(tag: "port", value: "548"),
+            ]))
+        )
+        let rplyWire = try SLPCodec.encode(rply)
+        let decodedRply = try SLPCodec.decode(rplyWire)
+        #expect(decodedRply == rply)
+    }
+
+    // MARK: - SLPv2 (RFC 2608) Wire Encoding & Decoding
+
+    @Test("SLPv2 SrvRqst wire layout matches RFC 2608 §8 & §8.1 (14B + langTag, 24-bit length, 16-bit flags)")
+    func slpV2SrvRqstWireFormat() throws {
+        let req = SLPSrvRqst(
+            prList: ["192.168.1.2", "192.168.1.3"],
+            serviceType: "service:afpovertcp",
+            scopes: ["DEFAULT"],
+            predicate: "(NAME=AfterTalk)",
+            spi: ""
+        )
+        let pkt = SLPPacket(
+            version: .v2,
+            xid: 0xCAFE,
+            languageTag: "en",
+            isMulticast: true,
+            body: .srvRqst(req)
+        )
+
+        let wire = try SLPCodec.encode(pkt)
+
+        #expect(wire[0] == 0x02) // Version = 2
+        #expect(wire[1] == 0x01) // Function = SrvRqst (1)
+        let len24 = (Int(wire[2]) << 16) | (Int(wire[3]) << 8) | Int(wire[4])
+        #expect(len24 == wire.count)
+        let flags16 = (UInt16(wire[5]) << 8) | UInt16(wire[6])
+        #expect(flags16 == SLPv2Flags.requestMulticast.rawValue) // 0x2000
+        let nextExt = (Int(wire[7]) << 16) | (Int(wire[8]) << 8) | Int(wire[9])
+        #expect(nextExt == 0)
+        let xid = (UInt16(wire[10]) << 8) | UInt16(wire[11])
+        #expect(xid == 0xCAFE)
+        let langLen = (UInt16(wire[12]) << 8) | UInt16(wire[13])
+        #expect(langLen == 2)
+        #expect(wire[14] == UInt8(ascii: "e"))
+        #expect(wire[15] == UInt8(ascii: "n"))
+
+        let decoded = try SLPCodec.decode(wire)
+        #expect(decoded == pkt)
+    }
+
+    @Test("SLPv2 SrvRply wire layout matches RFC 2608 §4.3 & §8.2 (1B reserved + lifetime + url + 1B authCount)")
+    func slpV2SrvRplyWireFormat() throws {
+        let entry = SLPURLEntry(lifetime: 10800, url: "service:afpovertcp://10.0.1.5/?NAME=AfterTalk")
+        let pkt = SLPPacket(
+            version: .v2,
+            xid: 0x5678,
+            languageTag: "en",
+            body: .srvRply(SLPSrvRply(errorCode: 0, entries: [entry]))
+        )
+
+        let wire = try SLPCodec.encode(pkt)
+
+        // Header(14 + 2 = 16) + errCode(2) + count(2) + reserved(1) + lifetime(2) + urlLen(2) + url + numAuths(1)
+        let expectedLen = 16 + 2 + 2 + 1 + 2 + 2 + entry.url.utf8.count + 1
+        #expect(wire.count == expectedLen)
+        #expect(wire[20] == 0x00) // 1-byte Reserved field BEFORE lifetime!
+        let lifetime = (UInt16(wire[21]) << 8) | UInt16(wire[22])
+        #expect(lifetime == 10800)
+        #expect(wire.last == 0x00) // numUrlAuths = 0
+
+        let decoded = try SLPCodec.decode(wire)
+        #expect(decoded == pkt)
+    }
+
+    @Test("SLPv2 SrvTypeRqst, SrvTypeRply, AttrRqst, AttrRply, and SAAdvert round-trip")
+    func slpV2AllMessagesRoundTrip() throws {
+        let srvTypeRqst = SLPPacket(
+            version: .v2,
+            xid: 10,
+            isMulticast: true,
+            body: .srvTypeRqst(SLPSrvTypeRqst(namingAuthority: .all, scopes: ["DEFAULT"]))
+        )
+        #expect(try SLPCodec.decode(try SLPCodec.encode(srvTypeRqst)) == srvTypeRqst)
+
+        let srvTypeRply = SLPPacket(
+            version: .v2,
+            xid: 10,
+            body: .srvTypeRply(SLPSrvTypeRply(errorCode: 0, serviceTypes: ["service:afpovertcp", "service:lpr"]))
+        )
+        let stWire = try SLPCodec.encode(srvTypeRply)
+        // Byte 18..19 must be byte length of "service:afpovertcp,service:lpr" (30 bytes), NOT item count!
+        let listByteLen = (UInt16(stWire[18]) << 8) | UInt16(stWire[19])
+        #expect(listByteLen == UInt16("service:afpovertcp,service:lpr".utf8.count))
+        #expect(try SLPCodec.decode(stWire) == srvTypeRply)
+
+        let attrRqst = SLPPacket(
+            version: .v2,
+            xid: 11,
+            body: .attrRqst(SLPAttrRqst(
+                urlOrServiceType: "service:afpovertcp://192.168.1.42",
+                scopes: ["DEFAULT"],
+                tags: ["NAME", "server-*"]
+            ))
+        )
+        #expect(try SLPCodec.decode(try SLPCodec.encode(attrRqst)) == attrRqst)
+
+        let attrRply = SLPPacket(
+            version: .v2,
+            xid: 11,
+            body: .attrRply(SLPAttrRply(attributes: [
+                SLPAttribute(tag: "NAME", value: "Eric's Mac (Lab)"),
+                SLPAttribute(tag: "tags", values: ["a=b", "c,d"]),
+                SLPAttribute(keyword: "afp22"),
+            ]))
+        )
+        #expect(try SLPCodec.decode(try SLPCodec.encode(attrRply)) == attrRply)
+
+        let saAdvert = SLPPacket(
+            version: .v2,
+            xid: 12,
+            body: .saAdvert(SLPSAAdvert(
+                url: "service:service-agent://192.168.1.42",
+                scopes: ["DEFAULT"],
+                attributes: [SLPAttribute(tag: "service-type", values: ["service:afpovertcp", "service:lpr"])]
+            ))
+        )
+        #expect(try SLPCodec.decode(try SLPCodec.encode(saAdvert)) == saAdvert)
+    }
+
+    @Test("SLPCodec rejects malformed, truncated, or unsupported version packets")
+    func codecErrorHandling() {
+        #expect(throws: SLPCodecError.self) {
+            _ = try SLPCodec.decode(Data([0x02]))
+        }
+        #expect(throws: SLPCodecError.unsupportedVersion(3)) {
+            _ = try SLPCodec.decode(Data(repeating: 0x03, count: 16))
+        }
+        #expect(throws: SLPCodecError.self) {
+            // Valid v2 header prefix claiming 100 bytes when only 16 bytes exist
+            _ = try SLPCodec.decode(Data([0x02, 0x01, 0x00, 0x00, 0x64, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0x65, 0x6E]))
+        }
+    }
+
+    // MARK: - URL Parsing & Formatting
+
+    @Test("SLPServiceURL parses service:afpovertcp://, legacy afp://, AppleTalk :/at/, and service:lpr://")
+    func urlParsingAndFormatting() throws {
+        // 1. Canonical service:afpovertcp:// with default port 548 + ?NAME=
+        let url1 = try #require(SLPServiceURL.parse("service:afpovertcp://192.168.1.42/?NAME=PowerMac%20G4"))
+        #expect(url1.isAFPOverTCP)
+        #expect(!url1.isAppleTalk)
+        #expect(url1.host == "192.168.1.42")
+        #expect(url1.port == 548)
+        #expect(url1.name == "PowerMac G4")
+
+        // 2. Custom port
+        let url2 = try #require(SLPServiceURL.parse("service:afpovertcp://files.local:10548/?NAME=Custom%20AFP"))
+        #expect(url2.isAFPOverTCP)
+        #expect(url2.host == "files.local")
+        #expect(url2.port == 10548)
+        #expect(url2.name == "Custom AFP")
+
+        // 3. Netatalk / Mac OS 9 legacy afp:// with NAME & ZONE
+        let url3 = try #require(SLPServiceURL.parse("afp://10.0.0.5/?NAME=Mac%20OS%209&ZONE=Engineering"))
+        #expect(url3.isAFPOverTCP)
+        #expect(url3.host == "10.0.0.5")
+        #expect(url3.port == 548)
+        #expect(url3.name == "Mac OS 9")
+        #expect(url3.zone == "Engineering")
+
+        // 4. MacRoman percent-encoded fallback (0x8E = 'é' in MacRoman)
+        let url4 = try #require(SLPServiceURL.parse("afp://10.0.0.6/?NAME=Caf%8E"))
+        #expect(url4.name == "Café")
+
+        // 5. AppleTalk transport URL (service:afpovertcp:/at/...) — parsed cleanly, not marked TCP
+        let url5 = try #require(SLPServiceURL.parse("service:afpovertcp:/at/Quadra%20800:Engineering"))
+        #expect(url5.isAppleTalk)
+        #expect(!url5.isAFPOverTCP)
+        #expect(url5.host == nil)
+        #expect(url5.name == "Quadra 800")
+        #expect(url5.zone == "Engineering")
+
+        // 6. LPR printer URL
+        let url6 = try #require(SLPServiceURL.parse("service:lpr://192.168.1.20/LaserWriter"))
+        #expect(!url6.isAFPOverTCP)
+        #expect(url6.concreteType == "lpr")
+        #expect(url6.host == "192.168.1.20")
+        #expect(url6.port == 515)
+        #expect(url6.path == "LaserWriter")
+
+        // 7. Formatters round-trip cleanly
+        let formattedAFP = SLPServiceURL.afpOverTCPURL(host: "192.168.1.42", port: 548, name: "Eric's Mac")
+        #expect(formattedAFP == "service:afpovertcp://192.168.1.42/?NAME=Eric%27s%20Mac")
+        let reparsed = try #require(SLPServiceURL.parse(formattedAFP))
+        #expect(reparsed.name == "Eric's Mac")
+        #expect(reparsed.host == "192.168.1.42")
+        #expect(reparsed.port == 548)
+
+        let formattedLPR = SLPServiceURL.lprURL(host: "192.168.1.42", port: 515, queue: "AfterTalk")
+        #expect(formattedLPR == "service:lpr://192.168.1.42/AfterTalk")
+    }
+
+    // MARK: - Scope & Predicate Matching
+
+    @Test("Scope matching enforces RFC 2165 & RFC 2608 rules including case-insensitivity and v1 unscoped interop")
+    func scopeAndPredicateMatching() {
+        // Case-insensitive & whitespace folding
+        #expect(SLPMatcher.scopeMatches(requested: ["default"], registered: ["DEFAULT"], version: .v2))
+        #expect(SLPMatcher.scopeMatches(requested: ["  Lab   One "], registered: ["lab one"], version: .v2))
+        #expect(!SLPMatcher.scopeMatches(requested: ["OTHER"], registered: ["DEFAULT"], version: .v2))
+
+        // SLPv2 forbids empty scope list on regular requests
+        #expect(!SLPMatcher.scopeMatches(requested: [], registered: ["DEFAULT"], version: .v2))
+
+        // SLPv1 unscoped request matches DEFAULT (RFC 2608 App. A) and unscoped registrations
+        #expect(SLPMatcher.scopeMatches(requested: [], registered: ["DEFAULT"], version: .v1))
+        #expect(SLPMatcher.scopeMatches(requested: ["DEFAULT"], registered: ["DEFAULT"], version: .v1))
+        #expect(!SLPMatcher.scopeMatches(requested: ["OTHER"], registered: ["DEFAULT"], version: .v1))
+
+        // Predicates
+        let attrs = [
+            SLPAttribute(tag: "NAME", value: "AfterTalk Server"),
+            SLPAttribute(tag: "port", value: "548"),
+        ]
+        #expect(SLPMatcher.predicateMatches("", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(NAME=AfterTalk*)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(&(NAME=*Server)(port=548))", attributes: attrs))
+        #expect(!SLPMatcher.predicateMatches("(&(NAME=*Server)(port=999))", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(|(port=999)(port=548))", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(!(port=999))", attributes: attrs))
+    }
+
+    // MARK: - Service Agent Responder Protocol Rules
+
+    @Test("SLPServiceResponder enforces PRList suppression, multicast silence, alias URLs, and SAAdvert")
+    func responderProtocolRules() throws {
+        let afpReg = SLPServiceRegistration.afpOverTCP(name: "AfterTalk", host: "192.168.1.42", port: 548)
+        let lprReg = SLPServiceRegistration.lpr(name: "LaserWriter", host: "192.168.1.42", queue: "lw")
+        let regs = [afpReg, lprReg]
+        let localIPs: Set<String> = ["192.168.1.42"]
+
+        // 1. PRList containing SA's own IP suppresses reply completely
+        let suppressedReq = SLPPacket(
+            version: .v2,
+            xid: 1,
+            isMulticast: true,
+            body: .srvRqst(SLPSrvRqst(prList: ["192.168.1.42"], serviceType: "service:afpovertcp"))
+        )
+        #expect(SLPServiceResponder.handleRequest(suppressedReq, registrations: regs, localAddresses: localIPs, receivedViaMulticast: true) == nil)
+
+        // 2. Multicast query for unknown type produces NO reply (silence rule)
+        let unknownMcast = SLPPacket(
+            version: .v2,
+            xid: 2,
+            isMulticast: true,
+            body: .srvRqst(SLPSrvRqst(serviceType: "service:unknown"))
+        )
+        #expect(SLPServiceResponder.handleRequest(unknownMcast, registrations: regs, localAddresses: localIPs, receivedViaMulticast: true) == nil)
+
+        // 3. Unicast query for wrong scope returns SCOPE_NOT_SUPPORTED
+        let badScopeUnicast = SLPPacket(
+            version: .v2,
+            xid: 3,
+            isMulticast: false,
+            body: .srvRqst(SLPSrvRqst(serviceType: "service:afpovertcp", scopes: ["OTHER"]))
+        )
+        let errReply = try #require(SLPServiceResponder.handleRequest(badScopeUnicast, registrations: regs, localAddresses: localIPs, receivedViaMulticast: false))
+        if case .srvRply(let r) = errReply.body {
+            #expect(r.errorCode == SLPErrorCode.scopeNotSupported.rawValue)
+            #expect(r.entries.isEmpty)
+        } else {
+            Issue.record("Expected SrvRply error")
+        }
+
+        // 4. Querying `afp` alias returns `afp://...`, while `service:afpovertcp` returns `service:afpovertcp://...`
+        let afpLegacyReq = SLPPacket(version: .v1, xid: 4, body: .srvRqst(SLPSrvRqst(serviceType: "afp", scopes: [])))
+        let afpLegacyReply = try #require(SLPServiceResponder.handleRequest(afpLegacyReq, registrations: regs, localAddresses: localIPs, receivedViaMulticast: true))
+        if case .srvRply(let r) = afpLegacyReply.body {
+            #expect(r.entries.first?.url == "afp://192.168.1.42/?NAME=AfterTalk")
+        } else {
+            Issue.record("Expected SrvRply for legacy afp query")
+        }
+
+        // 5. SLPv2 SA discovery (`service:service-agent`) returns SAAdvert with both registered types
+        let saReq = SLPPacket(version: .v2, xid: 5, isMulticast: true, body: .srvRqst(SLPSrvRqst(serviceType: "service:service-agent", scopes: [])))
+        let saReply = try #require(SLPServiceResponder.handleRequest(saReq, registrations: regs, localAddresses: localIPs, receivedViaMulticast: true))
+        if case .saAdvert(let advert) = saReply.body {
+            #expect(advert.url == "service:service-agent://192.168.1.42")
+            #expect(advert.scopes == ["DEFAULT"])
+            let svcTypes = advert.attributes.first(where: { $0.tag == "service-type" })?.values ?? []
+            #expect(svcTypes.contains("service:afpovertcp"))
+            #expect(svcTypes.contains("service:lpr"))
+        } else {
+            Issue.record("Expected SAAdvert reply")
+        }
+    }
+
+    // MARK: - Deterministic Bus SA <-> UA Round-Trip (SLPv1 & SLPv2)
+
+    @Test("SA <-> UA round-trip over SLPPacketBus discovers AFP & LPR via both SLPv1 and SLPv2")
+    func busRoundTripV1AndV2() async throws {
+        let bus = SLPPacketBus()
+        let sa = SLPServiceAgent(
+            port: SLPConstants.port,
+            localAddresses: ["192.168.1.42"],
+            bus: bus
+        )
+        await sa.register(SLPServiceRegistration.afpOverTCP(name: "Quadra 840AV", host: "192.168.1.42", port: 548))
+        await sa.register(SLPServiceRegistration.lpr(name: "LaserWriter IIg", host: "192.168.1.42", queue: "lw"))
+        try await sa.start()
+        defer { Task { await sa.stop() } }
+
+        let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
+
+        // 1. SLPv1-only AFP discovery (224.0.1.22:427)
+        let v1Servers = try await ua.discoverAFPServers(
+            versions: [.v1],
+            timeout: .milliseconds(120),
+            retries: 1
+        )
+        #expect(v1Servers.count == 1)
+        #expect(v1Servers.first?.name == "Quadra 840AV")
+        #expect(v1Servers.first?.host == "192.168.1.42")
+        #expect(v1Servers.first?.port == 548)
+        #expect(v1Servers.first?.slpVersion == .v1)
+
+        // 2. SLPv2-only AFP discovery (239.255.255.253:427)
+        let v2Servers = try await ua.discoverAFPServers(
+            versions: [.v2],
+            timeout: .milliseconds(120),
+            retries: 1
+        )
+        #expect(v2Servers.count == 1)
+        #expect(v2Servers.first?.name == "Quadra 840AV")
+        #expect(v2Servers.first?.slpVersion == .v2)
+
+        // 3. Combined SLPv1 + SLPv2 deduplicates cleanly to 1 server preferring SLPv2
+        let combined = try await ua.discoverAFPServers(
+            versions: [.v2, .v1],
+            timeout: .milliseconds(150),
+            retries: 2
+        )
+        #expect(combined.count == 1)
+        #expect(combined.first?.slpVersion == .v2)
+
+        // 4. SrvTypeRqst discovers both AFP and LPR
+        let typesV2 = try await ua.discoverServiceTypes(versions: [.v2], timeout: .milliseconds(100))
+        #expect(typesV2.contains("service:afpovertcp"))
+        #expect(typesV2.contains("service:lpr"))
+
+        let typesV1 = try await ua.discoverServiceTypes(versions: [.v1], timeout: .milliseconds(100))
+        #expect(typesV1.contains("service:afpovertcp"))
+        #expect(typesV1.contains("service:lpr"))
+
+        // 5. AttrRqst fetches attributes by URL
+        let attrs = try await ua.queryAttributes(
+            urlOrServiceType: "service:afpovertcp://192.168.1.42",
+            from: "192.168.1.42",
+            version: .v2,
+            timeout: .milliseconds(150)
+        )
+        #expect(attrs.first(where: { $0.tag == "NAME" })?.firstValue == "Quadra 840AV")
+        #expect(attrs.first(where: { $0.tag == "port" })?.firstValue == "548")
+    }
+
+    @Test("UA resolves missing server name via AttrRqst when SrvRply URL omits ?NAME=")
+    func busMissingNameFetchedViaAttrRqst() async throws {
+        let bus = SLPPacketBus()
+        let sa = SLPServiceAgent(
+            port: SLPConstants.port,
+            localAddresses: ["10.0.0.9"],
+            bus: bus
+        )
+        await sa.register(SLPServiceRegistration(
+            serviceType: SLPConstants.afpOverTCPServiceType,
+            url: "service:afpovertcp://10.0.0.9",
+            attributes: [SLPAttribute(tag: "NAME", value: "PowerMac 9600")]
+        ))
+        try await sa.start()
+        defer { Task { await sa.stop() } }
+
+        let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
+        let servers = try await ua.discoverAFPServers(
+            versions: [.v2],
+            timeout: .milliseconds(120),
+            retries: 1,
+            fetchMissingNames: true
+        )
+        #expect(servers.count == 1)
+        #expect(servers.first?.name == "PowerMac 9600")
+        #expect(servers.first?.host == "10.0.0.9")
+    }
+
+    // MARK: - Live Loopback UDP Round-Trip (Ephemeral Port)
+
+    @Test("Live UDP loopback SA <-> UA round-trip on ephemeral port handles SLPv1 & SLPv2")
+    func liveLoopbackUDPRoundTrip() async throws {
+        let sa = SLPServiceAgent(
+            port: 0, // ephemeral port, requires no privileges
+            localAddresses: ["127.0.0.1"]
+        )
+        await sa.register(SLPServiceRegistration.afpOverTCP(name: "Loopback Mac", host: "127.0.0.1", port: 10548))
+        try await sa.start()
+        defer { Task { await sa.stop() } }
+
+        let boundPort = await sa.boundPort
+        #expect(boundPort > 0)
+
+        let ua = SLPUserAgent(targetPort: boundPort, unicastHost: "127.0.0.1")
+
+        let discoveredV2 = try await ua.discoverAFPServers(
+            versions: [.v2],
+            timeout: .milliseconds(300),
+            retries: 1
+        )
+        #expect(discoveredV2.count == 1)
+        #expect(discoveredV2.first?.name == "Loopback Mac")
+        #expect(discoveredV2.first?.host == "127.0.0.1")
+        #expect(discoveredV2.first?.port == 10548)
+
+        let discoveredV1 = try await ua.discoverAFPServers(
+            versions: [.v1],
+            timeout: .milliseconds(300),
+            retries: 1
+        )
+        #expect(discoveredV1.count == 1)
+        #expect(discoveredV1.first?.name == "Loopback Mac")
+        #expect(discoveredV1.first?.slpVersion == .v1)
+
+        let attrs = try await ua.queryAttributes(
+            urlOrServiceType: "service:afpovertcp",
+            from: "127.0.0.1",
+            port: boundPort,
+            version: .v2,
+            timeout: .milliseconds(300)
+        )
+        #expect(attrs.first(where: { $0.tag == "NAME" })?.firstValue == "Loopback Mac")
+    }
+
+    @Test("SLPServiceAgent.startGracefully() returns false without crashing on invalid bind configuration")
+    func gracefulFallbackDoesNotThrow() async {
+        // Invalid multicast group address triggers open() failure and exercises graceful fallback path
+        let sa = SLPServiceAgent(
+            port: 0,
+            v1MulticastGroup: "not-an-ip",
+            v2MulticastGroup: "239.255.255.253"
+        )
+        let started = await sa.startGracefully()
+        #expect(!started)
+        #expect(await sa.isRunning == false)
+        #expect(await sa.lastStartError != nil)
+    }
+}
