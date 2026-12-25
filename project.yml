@@ -84,6 +84,7 @@ targets:
           - "-lAFPServer"
           - "-lAfterTalkClient"
           - "-lAppleTalkCore"
+          - "-lMacIPGateway"
           - "-lPAPProtocol"
           - "-lShared"
           - "-lUtilities"
@@ -97,6 +98,7 @@ targets:
       - target: AFPServer
       - target: AfterTalkClient
       - target: AppleTalkCore
+      - target: MacIPGateway
       - target: PAPProtocol
       - target: Utilities
       - target: Shared
@@ -376,6 +378,48 @@ targets:
       - package: swift-log
         product: Logging
 
+  MacIPGateway:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/MacIPGateway
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: MacIPGateway
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+
   Utilities:
     type: library.static
     platform: macOS
@@ -468,6 +512,7 @@ schemes:
       targets:
         AfterTalk: all
         AFPProtocol: all
+        MacIPGateway: all
         PAPProtocol: all
         Utilities: all
         Shared: all

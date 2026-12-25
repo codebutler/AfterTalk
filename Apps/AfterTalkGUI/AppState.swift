@@ -279,6 +279,7 @@ final class AppState {
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
     let printSharingService = PrintSharingService()
+    let macIPGatewayService = MacIPGatewayService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
     let packetMonitor = AppleTalkPacketMonitorService()
@@ -491,7 +492,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning
     }
 
     // MARK: - Unified Chooser Server List
@@ -983,7 +984,7 @@ final class AppState {
         if let tab {
             selectedSettingsTab = tab
         }
-        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3) && availableInterfaces.isEmpty {
+        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3 || selectedSettingsTab == 4) && availableInterfaces.isEmpty {
             refreshInterfaces()
         } else if selectedSettingsTab == 1 {
             fskitService.refreshAll()
@@ -1009,6 +1010,10 @@ final class AppState {
 
     func openPrintingSettingsWindow() {
         openSettingsWindow(tab: 3)
+    }
+
+    func openMacIPSettingsWindow() {
+        openSettingsWindow(tab: 4)
     }
 
     func openAppleShareActivityWindow() {
@@ -1108,6 +1113,11 @@ final class AppState {
         let validPrintIfaces = printSharingInterfaces
         if printSharingService.selectedInterface.isEmpty || !validPrintIfaces.contains(printSharingService.selectedInterface) {
             printSharingService.selectedInterface = !selectedInterfaceName.isEmpty
+                ? selectedInterfaceName
+                : (validPrintIfaces.first ?? "")
+        }
+        if macIPGatewayService.selectedInterface.isEmpty || !validPrintIfaces.contains(macIPGatewayService.selectedInterface) {
+            macIPGatewayService.selectedInterface = !selectedInterfaceName.isEmpty
                 ? selectedInterfaceName
                 : (validPrintIfaces.first ?? "")
         }
@@ -1827,6 +1837,7 @@ final class AppState {
         stopDiscovery()
         fileSharingService.stop()
         printSharingService.stop()
+        macIPGatewayService.stop()
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()

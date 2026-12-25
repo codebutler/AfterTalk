@@ -64,6 +64,19 @@ var packageTargets: [Target] = [
         path: "Libraries/PAPProtocol"
     ),
 
+    // MacIP / KIP Gateway (IP over AppleTalk, DDP type 22 + zero-root userspace NAT)
+    .target(
+        name: "MacIPGateway",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/MacIPGateway"
+    ),
+
     // Utilities
     .target(
         name: "Utilities",
@@ -169,6 +182,7 @@ var packageTargets: [Target] = [
             "AFPSession",
             "AFPFuse",
             "AppleTalkCore",
+            "MacIPGateway",
             "PAPProtocol",
             "Utilities",
             "Shared",
@@ -232,6 +246,15 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/PAPProtocolTests"
     ),
+    .testTarget(
+        name: "MacIPGatewayTests",
+        dependencies: [
+            "MacIPGateway", "AppleTalkCore", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/MacIPGatewayTests"
+    ),
 ]
 
 #if os(macOS)
@@ -262,6 +285,7 @@ if enableGUI {
                 "AFPFuse",
                 "AfterTalkClient",
                 "AppleTalkCore",
+                "MacIPGateway",
                 "PAPProtocol",
                 "Utilities",
                 "Shared",
@@ -339,6 +363,11 @@ let package = Package(
         .library(
             name: "PAPProtocol",
             targets: ["PAPProtocol"]
+        ),
+        // MacIP Gateway (IP over AppleTalk + zero-root userspace NAT)
+        .library(
+            name: "MacIPGateway",
+            targets: ["MacIPGateway"]
         ),
         // AFP CLI client
         .executable(

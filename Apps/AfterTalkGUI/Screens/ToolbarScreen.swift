@@ -150,6 +150,10 @@ struct ToolbarScreen: Screen {
                 MenuItem("Printing Settings...") {
                     appState.openPrintingSettingsWindow()
                 }
+                Separator()
+                MenuItem("MacIP Gateway Settings...") {
+                    appState.openMacIPSettingsWindow()
+                }
             }
 
             SameLine(spacing: 0)

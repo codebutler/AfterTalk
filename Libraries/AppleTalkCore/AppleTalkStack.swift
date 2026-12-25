@@ -219,6 +219,8 @@ public enum DDPConstants {
     public static let protocolAEP: UInt8 = 0x04
     public static let protocolRTMPRequest: UInt8 = 0x05
     public static let protocolZIP: UInt8 = 0x06
+    public static let protocolIP: UInt8 = 0x16 // 22 (MacIP / KIP IP over AppleTalk)
+    public static let maxPayloadSize = 586
     public static let rtmpSocket: UInt8 = 1
     public static let nisSocket: UInt8 = 2
     public static let aepSocket: UInt8 = 4
@@ -672,6 +674,7 @@ public enum DDPHelper {
         case 5: return "RTMP-Req"
         case 6: return "ZIP"
         case 7: return "ADSP"
+        case 22: return "MacIP"
         default: return "?"
         }
     }
