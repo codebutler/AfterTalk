@@ -60,7 +60,7 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 ### Pull Requests - ALWAYS Include Screenshots for UI Changes
 **IMPORTANT**: Every PR that touches GUI or visual code (`Apps/AfterTalkGUI/`, `SwiftImGui/`, `Apps/AfterTalk/`, icons, themes, layout, dialogs):
 1. **MUST** capture and visually inspect screenshots of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa` or `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`) before opening or merging the PR.
-2. **MUST** include screenshots (or before/after captures) in the PR description / review summary.
+2. **MUST** upload and embed the actual screenshots directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes or local `/tmp/...` paths.
 3. Non-UI PRs must explicitly note `Screenshots: N/A (no UI changes)` in the PR description.
 
 ### Swift Installation on Linux - Agent MUST Install If Missing
