@@ -18,6 +18,7 @@ import SwiftImGui
 final class NBPBrowseService {
     @State var isBrowsing: Bool = false
     @State var afpServers: [DiscoveredServer] = []
+    @State var laserWriters: [DiscoveredServer] = []
     @State var deviceNodes: [AppleTalkDeviceNode] = []
     @State var allEntries: [DiscoveredServer] = []
     @State var interfaceStatuses: [InterfaceBrowseStatus] = []
@@ -110,6 +111,7 @@ final class NBPBrowseService {
         zonesByInterface = [:]
         myZoneByInterface = [:]
         afpServers = []
+        laserWriters = []
         deviceNodes = []
         allEntries = []
         interfaceStatuses = []
@@ -525,6 +527,25 @@ final class NBPBrowseService {
             }
         }
         afpServers = bridgedMap.values.sorted { a, b in
+            let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return a.interface < b.interface
+        }
+
+        // 2b. LaserWriter rows: case-insensitive NBP type match + bridged dedupe preferring vmenet*
+        let rawPrinters = allRaw.filter { $0.type.caseInsensitiveCompare("LaserWriter") == .orderedSame }
+        var bridgedPrinters: [String: DiscoveredServer] = [:]
+        for printer in rawPrinters {
+            let bridgeKey = "\(printer.object.lowercased())@\(printer.network).\(printer.node).\(printer.socket)"
+            if let existing = bridgedPrinters[bridgeKey] {
+                if printer.interface.hasPrefix("vmenet") && !existing.interface.hasPrefix("vmenet") {
+                    bridgedPrinters[bridgeKey] = printer
+                }
+            } else {
+                bridgedPrinters[bridgeKey] = printer
+            }
+        }
+        laserWriters = bridgedPrinters.values.sorted { a, b in
             let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
             if cmp != .orderedSame { return cmp == .orderedAscending }
             return a.interface < b.interface

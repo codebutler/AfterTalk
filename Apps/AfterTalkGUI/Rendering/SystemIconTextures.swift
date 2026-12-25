@@ -31,6 +31,7 @@ final class SystemIconTextures {
     private(set) var monitor32: ImTextureID = ImTextureID_Invalid
     private(set) var finder32: ImTextureID = ImTextureID_Invalid
     private(set) var devices32: ImTextureID = ImTextureID_Invalid
+    private(set) var laserWriter32: ImTextureID = ImTextureID_Invalid
 
     // 16x16 icons
     private(set) var folder16: ImTextureID = ImTextureID_Invalid
@@ -49,6 +50,7 @@ final class SystemIconTextures {
     private(set) var monitor16: ImTextureID = ImTextureID_Invalid
     private(set) var finder16: ImTextureID = ImTextureID_Invalid
     private(set) var devices16: ImTextureID = ImTextureID_Invalid
+    private(set) var laserWriter16: ImTextureID = ImTextureID_Invalid
 
     private var loaded = false
 
@@ -76,6 +78,7 @@ final class SystemIconTextures {
         monitor32 = loadIcon("monitor_32")
         finder32 = loadIcon("finder_32")
         devices32 = loadIcon("devices_32")
+        laserWriter32 = loadIcon("laserWriter_32")
 
         // Open folder: load the normal folder and apply the ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_32") {
@@ -100,6 +103,7 @@ final class SystemIconTextures {
         monitor16 = loadIcon("monitor_16")
         finder16 = loadIcon("finder_16")
         devices16 = loadIcon("devices_16")
+        laserWriter16 = loadIcon("laserWriter_16")
 
         // Open folder 16: apply ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_16") {

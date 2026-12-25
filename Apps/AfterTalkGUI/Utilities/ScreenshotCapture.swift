@@ -33,7 +33,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {
+                await runLivePAPCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
                 await runLiveHeroCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_HERO_CAPTURE"] == "1" {
                 await runHeroCaptureSequence(appState: appState, outputDir: outputDir)
@@ -262,6 +264,134 @@ enum ScreenshotCapture {
         info.modificationDate = modDate
         info.finderInfo = fi
         return info
+    }
+
+    /// Live end-to-end two-way PAP printing QA & screenshot capture:
+    /// Direction A: Chooser (LaserWriter) discovers live external PAP server, queries PAP status, sends a real print job.
+    /// Direction B: Settings -> Printing starts GUI Virtual LaserWriter, receives live jobs from external CLI, captures UI.
+    private static func runLivePAPCaptureSequence(appState: AppState, outputDir: URL) async {
+        let env = ProcessInfo.processInfo.environment
+        let iface = env["AFTERTALK_PAP_IFACE"] ?? "vmenet0"
+        let targetPrinter = env["AFTERTALK_PAP_TARGET_PRINTER"] ?? "LaserWriter 16/600 PS"
+        let sendFile = env["AFTERTALK_PAP_SEND_FILE"] ?? ""
+        let serverName = env["AFTERTALK_PAP_SERVER_NAME"] ?? "AfterTalk Virtual LW"
+        let serverOutDir = env["AFTERTALK_PAP_SERVER_OUT_DIR"] ?? outputDir.appendingPathComponent("received").path
+        let expectedJobs = Int(env["AFTERTALK_PAP_EXPECTED_JOBS"] ?? "2") ?? 2
+
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.showToolbar = false
+        appState.showChooser = true
+        appState.appleTalkBrowsingMode = 1
+        appState.setBrowseScope(.interface(iface))
+        appState.selectChooserService(.laserWriter)
+        appState.startDiscovery()
+        SetWindowFocus.now(AfterTalkWindowID.chooser)
+
+        // Direction A.1: Wait for live NBP discovery of the external LaserWriter
+        var discovered: DiscoveredServer? = nil
+        for _ in 0..<60 {
+            await waitFrames(200)
+            if let hit = appState.discoveredPrinters.first(where: { $0.object == targetPrinter }) {
+                discovered = hit
+                break
+            }
+        }
+
+        guard let printer = discovered,
+              let idx = appState.discoveredPrinters.firstIndex(where: { $0.id == printer.id }) else {
+            print("[PAP-E2E] Failed to discover LaserWriter '\(targetPrinter)' on \(iface)")
+            fflush(nil)
+            PlatformBridge.exitProcess(1)
+        }
+        print("[PAP-E2E] Direction A: Discovered '\(printer.object)' at \(printer.addressString) on \(printer.interface)")
+        fflush(nil)
+
+        // Select printer -> triggers live PAP SendStatus query
+        appState.selectPrinter(at: Int32(idx))
+        for _ in 0..<40 {
+            await waitFrames(150)
+            if !appState.isQueryingPrinterStatus && !appState.selectedPrinterStatus.isEmpty {
+                break
+            }
+        }
+        print("[PAP-E2E] Direction A: Live PAP status = '\(appState.selectedPrinterStatus)'")
+        fflush(nil)
+        await waitFrames(300)
+        await snap("01-chooser-laserwriter-live.png", in: outputDir, focusedOnly: true)
+
+        // Direction A.2: Send a real file over PAP from GUI -> external LaserWriter
+        if !sendFile.isEmpty {
+            appState.printFile(URL(fileURLWithPath: sendFile), to: printer)
+            for _ in 0..<80 {
+                await waitFrames(150)
+                if !appState.isSendingPrintJob { break }
+            }
+            print("[PAP-E2E] Direction A: Print finished, status = '\(appState.selectedPrinterStatus)'")
+            fflush(nil)
+            await waitFrames(300)
+            await snap("02-chooser-printed-live.png", in: outputDir, focusedOnly: true)
+        }
+
+        // Stop Chooser discovery before starting GUI Virtual LaserWriter
+        appState.stopDiscovery()
+        appState.showChooser = false
+        await waitFrames(250)
+
+        // Direction B: Start GUI Virtual LaserWriter in Settings -> Printing tab
+        appState.printSharingService.printerName = serverName
+        appState.printSharingService.selectedInterface = iface
+        appState.printSharingService.destinationKind = PrintDestinationKind.savePDF.rawValue
+        appState.printSharingService.outputDirectory = serverOutDir
+        appState.printSharingService.clearJobHistory()
+        appState.openPrintingSettingsWindow()
+        await waitFrames(250)
+        SetWindowCollapsed.now("Settings\(AfterTalkWindowID.settings)", collapsed: false)
+        await waitFrames(150)
+
+        appState.printSharingService.start(availableInterfaces: [iface], useXPC: false)
+        for _ in 0..<50 {
+            await waitFrames(150)
+            if appState.printSharingService.isRunning { break }
+        }
+        guard appState.printSharingService.isRunning else {
+            print("[PAP-E2E] Direction B: Failed to start Virtual LaserWriter: \(appState.printSharingService.errorMessage)")
+            fflush(nil)
+            PlatformBridge.exitProcess(1)
+        }
+        print("[PAP-E2E] Direction B: Virtual LaserWriter '\(serverName)' running at \(appState.printSharingService.boundAddress)")
+        fflush(nil)
+
+        // Signal external CLI test driver to send jobs into AfterTalkGUI
+        let readyFile = outputDir.appendingPathComponent("gui-server-ready.txt")
+        try? "\(appState.printSharingService.boundAddress)\n".write(to: readyFile, atomically: true, encoding: .utf8)
+
+        // Wait up to 35s for expected live print jobs to arrive from CLI
+        for _ in 0..<175 {
+            await waitFrames(200)
+            if appState.printSharingService.receivedJobs.count >= expectedJobs {
+                break
+            }
+        }
+        print("[PAP-E2E] Direction B: Received \(appState.printSharingService.receivedJobs.count) live job(s)")
+        for job in appState.printSharingService.receivedJobs {
+            print("[PAP-E2E]   job: '\(job.title)' (\(job.byteCount) bytes) from \(job.fromAddress) -> \(job.detail)")
+        }
+        fflush(nil)
+
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(400)
+        await snap("03-settings-printing-live.png", in: outputDir, focusedOnly: true)
+
+        // Also capture the Toolbar with the AppleShare & Printing menu open!
+        appState.showSettings = false
+        appState.showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        await waitFrames(300)
+        await snap("04-toolbar-printing-active.png", in: outputDir, focusedOnly: true)
+
+        appState.printSharingService.stop()
+        await waitFrames(300)
+        PlatformBridge.exitProcess(0)
     }
 
     /// Capture the exact window set used for the README hero composite matching QEMU Mac OS 8.1 (Quadra 800).

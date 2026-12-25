@@ -20,9 +20,10 @@ struct ChooserScreen: Screen {
     let state: AppState
 
     // Exact Platinum WDEF insets: left 6 + right 7 + window padding 8*2 = 29pt
-    // outerWidth 541 -> usable content width 512pt (164 + 12 + 336 = 512)
-    private let outerWidth: Float = 541
-    private let leftWidth: Float = 164
+    // outerWidth 553 -> usable content width 524pt (176 + 12 + 336 = 524)
+    // Left icon well fits the 2-column classic Chooser grid (AppleShare + LaserWriter).
+    private let outerWidth: Float = 553
+    private let leftWidth: Float = 176
     private let columnGutter: Float = 12
     private let rightWidth: Float = 336
     private let serverListHeight: Float = 178
@@ -50,14 +51,23 @@ struct ChooserScreen: Screen {
             OnWindowFocused { [self] in state._focusedWindow = .chooser }
 
             let rows = state.chooserRows
+            let isLaserWriter = (state.selectedChooserService == .laserWriter)
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
-                if canConnectServer(rows: rows) {
+                if isLaserWriter {
+                    if state.selectedPrinter != nil && !state.isSendingPrintJob {
+                        state.printFileToSelectedPrinter()
+                    }
+                } else if canConnectServer(rows: rows) {
                     handleConnectServer(rows: rows)
                 }
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
-                if canConnectServer(rows: rows) {
+                if isLaserWriter {
+                    if state.selectedPrinter != nil && !state.isSendingPrintJob {
+                        state.printFileToSelectedPrinter()
+                    }
+                } else if canConnectServer(rows: rows) {
                     handleConnectServer(rows: rows)
                 }
             }
@@ -66,10 +76,18 @@ struct ChooserScreen: Screen {
                 state.showChooser = false
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue)) { [self] in
-                moveSelection(in: rows, delta: -1)
+                if isLaserWriter {
+                    movePrinterSelection(delta: -1)
+                } else {
+                    moveSelection(in: rows, delta: -1)
+                }
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue)) { [self] in
-                moveSelection(in: rows, delta: 1)
+                if isLaserWriter {
+                    movePrinterSelection(delta: 1)
+                } else {
+                    moveSelection(in: rows, delta: 1)
+                }
             }
 
             // Two-column authentic Mac OS 9 Chooser layout
@@ -115,20 +133,36 @@ struct ChooserScreen: Screen {
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
             windowFlags: nonScrollingChildFlags
         ) { [self] in
-            let tileW: Float = 84
+            // Classic 2-column Mac OS 9 Chooser icon grid: AppleShare + LaserWriter side-by-side
+            let tileW: Float = 76
             let tileH: Float = 64
-            let startX: Float = 8
+            let startX: Float = 4
             let startY: Float = 10
+            let tileGap: Float = 4
 
             SetCursorPos(ImVec2(startX, startY))
             renderServiceTile(
                 id: "tile_appleshare",
                 title: "AppleShare",
                 icon: SystemIconTextures.shared.appleShare32,
-                selected: true,
+                selected: state.selectedChooserService == .appleShare,
                 width: tileW,
                 height: tileH
-            ) {}
+            ) {
+                state.selectChooserService(.appleShare)
+            }
+
+            SetCursorPos(ImVec2(startX + tileW + tileGap, startY))
+            renderServiceTile(
+                id: "tile_laserwriter",
+                title: "LaserWriter",
+                icon: SystemIconTextures.shared.laserWriter32,
+                selected: state.selectedChooserService == .laserWriter,
+                width: tileW,
+                height: tileH
+            ) {
+                state.selectChooserService(.laserWriter)
+            }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
     }
@@ -215,9 +249,13 @@ struct ChooserScreen: Screen {
     // MARK: - Right Column (Unified Server List + Status + Lower-Right AppleTalk Active/Inactive)
 
     @UIBuilder private func renderRightColumn(rows: [ChooserServerRow]) -> Void {
-        Text("Select a file server:")
-
-        renderAppleShareList(rows: rows)
+        if state.selectedChooserService == .laserWriter {
+            Text("Select a PostScript printer:")
+            renderLaserWriterList()
+        } else {
+            Text("Select a file server:")
+            renderAppleShareList(rows: rows)
+        }
 
         Spacing()
 
@@ -228,7 +266,11 @@ struct ChooserScreen: Screen {
             childFlags: 0,
             windowFlags: nonScrollingChildFlags
         ) { [self] in
-            Caption(statusLineText(rows: rows))
+            if state.selectedChooserService == .laserWriter {
+                Caption(printerStatusLineText())
+            } else {
+                Caption(statusLineText(rows: rows))
+            }
         }
 
         Spacing()
@@ -413,12 +455,76 @@ struct ChooserScreen: Screen {
         }
     }
 
+    @UIBuilder private func renderLaserWriterList() -> Void {
+        let printers = state.discoveredPrinters
+        let selectionBinding = Binding<Int32>(
+            get: { state.selectedPrinterIndex },
+            set: { newValue in
+                state.selectPrinter(at: newValue)
+            }
+        )
+
+        var countsByName: [String: Int] = [:]
+        for p in printers {
+            countsByName[p.displayName.lowercased(), default: 0] += 1
+        }
+
+        Child(
+            "##chooser_printers",
+            size: ImVec2(rightWidth, serverListHeight),
+            childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+        ) { [self] in
+            if printers.isEmpty {
+                if state.appleTalkBrowsingMode == 0 {
+                    TextDisabled("AppleTalk is inactive.")
+                    TextDisabled("Turn AppleTalk Active to browse printers.")
+                } else if state.isDiscovering {
+                    TextDisabled("Looking for PostScript printers...")
+                } else {
+                    TextDisabled("No PostScript printers have been found.")
+                }
+            } else {
+                SelectableList(count: printers.count, selection: selectionBinding) { [self] i in
+                    let printer = printers[i]
+                    Image(textureID: SystemIconTextures.shared.laserWriter16, size: ImVec2(16, 16))
+                    SameLine(spacing: 6)
+                    let key = printer.displayName.lowercased()
+                    var label = printer.displayName
+                    if (countsByName[key] ?? 0) > 1 && !printer.interface.isEmpty {
+                        label += " (\(NetworkInterfaceDisplay.shortLabel(for: printer.interface)))"
+                    }
+                    Text(label)
+                }
+                .onDoubleClick { [self] i in
+                    guard i >= 0, i < printers.count else { return }
+                    state.selectPrinter(at: Int32(i))
+                    if !state.isSendingPrintJob {
+                        state.printFileToSelectedPrinter()
+                    }
+                }
+                .rowContextMenu { [self] i in
+                    if i >= 0 && i < printers.count {
+                        MenuItem("Print File...") {
+                            state.selectPrinter(at: Int32(i))
+                            state.printFileToSelectedPrinter()
+                        }
+                        MenuItem("Refresh Status") {
+                            state.selectPrinter(at: Int32(i))
+                            state.refreshSelectedPrinterStatus()
+                        }
+                    }
+                }
+            }
+        }
+        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+    }
+
     // MARK: - Footer
 
     @UIBuilder private func renderFooter(rows: [ChooserServerRow]) -> Void {
         let totalContentWidth = leftWidth + columnGutter + rightWidth
         let leftBtnWidth: Float = 136
-        let rightBtnWidth: Float = 92
+        let rightBtnWidth: Float = 104
         let spacing: Float = 12
         // Window-local right edge is windowPadX + totalContentWidth; leave 3pt for default ring
         let rightEdgeX = PlatinumForm.windowPadX + totalContentWidth - 3
@@ -427,18 +533,38 @@ struct ChooserScreen: Screen {
         Dummy(size: ImVec2(0, 0))
         SameLine(offsetFromStartX: startX)
 
-        Button("Server Address...", size: ImVec2(leftBtnWidth, 0)) { [self] in
-            state.openServerAddressModal()
-        }
-
-        SameLine(spacing: spacing)
-
-        let enabled = canConnectServer(rows: rows)
-        BeginDisabled(!enabled) { [self] in
-            Button("OK", size: ImVec2(rightBtnWidth, 0)) {
-                handleConnectServer(rows: rows)
+        if state.selectedChooserService == .laserWriter {
+            let hasPrinter = (state.selectedPrinter != nil)
+            let canRefresh = hasPrinter && !state.isQueryingPrinterStatus && !state.isSendingPrintJob
+            BeginDisabled(!canRefresh) { [self] in
+                Button("Refresh Status", size: ImVec2(leftBtnWidth, 0)) {
+                    state.refreshSelectedPrinterStatus()
+                }
             }
-            .isDefault(enabled)
+
+            SameLine(spacing: spacing)
+
+            let canPrint = hasPrinter && !state.isSendingPrintJob
+            BeginDisabled(!canPrint) { [self] in
+                Button("Print File...", size: ImVec2(rightBtnWidth, 0)) {
+                    state.printFileToSelectedPrinter()
+                }
+                .isDefault(canPrint)
+            }
+        } else {
+            Button("Server Address...", size: ImVec2(leftBtnWidth, 0)) { [self] in
+                state.openServerAddressModal()
+            }
+
+            SameLine(spacing: spacing)
+
+            let enabled = canConnectServer(rows: rows)
+            BeginDisabled(!enabled) { [self] in
+                Button("OK", size: ImVec2(rightBtnWidth, 0)) {
+                    handleConnectServer(rows: rows)
+                }
+                .isDefault(enabled)
+            }
         }
         Spacing()
     }
@@ -483,6 +609,56 @@ struct ChooserScreen: Screen {
             return "No file servers found in \(zone)."
         }
         return "No file servers found on the network."
+    }
+
+    private func printerStatusLineText() -> String {
+        if state.isSendingPrintJob && !state.printJobStatusText.isEmpty {
+            return state.printJobStatusText
+        }
+        if state.selectedPrinter != nil {
+            if !state.selectedPrinterStatus.isEmpty {
+                return state.selectedPrinterStatus
+            }
+            if state.isQueryingPrinterStatus {
+                return "Checking printer status..."
+            }
+        }
+        if state.appleTalkBrowsingMode == 0 {
+            return "AppleTalk is inactive."
+        }
+        let count = state.discoveredPrinters.count
+        let activeZone = (!state.nbpBrowser.availableZones.isEmpty && state.nbpBrowser.selectedZone != "*")
+            ? state.nbpBrowser.selectedZone
+            : nil
+        if count > 0 {
+            if let zone = activeZone {
+                return "\(PlatinumForm.plural(count, "PostScript printer")) in \(zone)."
+            }
+            return "\(PlatinumForm.plural(count, "PostScript printer")) on network."
+        }
+        if state.isDiscovering {
+            if let zone = activeZone {
+                return "Looking for PostScript printers in \(zone)..."
+            }
+            return "Looking for PostScript printers..."
+        }
+        if let zone = activeZone {
+            return "No PostScript printers found in \(zone)."
+        }
+        return "No PostScript printers found on the network."
+    }
+
+    private func movePrinterSelection(delta: Int) {
+        let count = state.discoveredPrinters.count
+        guard count > 0 else { return }
+        let current = Int(state.selectedPrinterIndex)
+        let next: Int
+        if current >= 0 && current < count {
+            next = max(0, min(count - 1, current + delta))
+        } else {
+            next = delta > 0 ? 0 : count - 1
+        }
+        state.selectPrinter(at: Int32(next))
     }
 
     private func moveSelection(in rows: [ChooserServerRow], delta: Int) {

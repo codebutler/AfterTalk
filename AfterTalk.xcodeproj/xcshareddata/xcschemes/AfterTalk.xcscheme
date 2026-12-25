@@ -44,6 +44,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "F6A760203530476598371F5A"
+               BuildableName = "libPAPProtocol.a"
+               BlueprintName = "PAPProtocol"
+               ReferencedContainer = "container:AfterTalk.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "088474F01C7921EA8AEA04A3"
                BuildableName = "libShared.a"
                BlueprintName = "Shared"
