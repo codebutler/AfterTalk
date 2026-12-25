@@ -106,6 +106,7 @@ public actor AFPSessionHandler {
     func snapshot() -> AFPServerSessionInfo {
         AFPServerSessionInfo(
             id: id, aspSessionID: session.sessionID, client: session.workstationAddress,
+            clientDescription: session.clientDescription,
             userName: isLoggedIn ? (username ?? "") : "", isLoggedIn: isLoggedIn, isGuest: isLoggedIn && isGuest,
             openForks: openForks.count,
             openVolumes: openVolumes.sorted { $0.key < $1.key }.map(\.value.name),

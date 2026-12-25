@@ -38,6 +38,10 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     /// Error from channel closure
     private var channelError: Error?
 
+    /// Monotonic generation incremented on connect/disconnect so stale callbacks
+    /// from a closed channel never tear down a freshly reconnected channel.
+    private var connectionGeneration: UInt64 = 0
+
     // MARK: - Initialization
 
     public init(host: String, port: UInt16 = 548) {
@@ -60,15 +64,20 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     public func connect() async throws {
         guard !isConnected else { return }
 
+        connectionGeneration &+= 1
+        let gen = connectionGeneration
+        channelError = nil
+        frameQueue.removeAll()
+
         #if os(macOS)
         os_log(.error, log: nioLog, "NIO DSI: Connecting to %{public}@:%{public}d", self.host, self.port)
         #endif
         logger.info("Connecting to \(self.host):\(self.port)")
 
         let handler = NIODSIFrameHandler { [weak self] frameData in
-            Task { await self?.handleFrame(frameData) }
+            Task { await self?.handleFrame(frameData, generation: gen) }
         } onError: { [weak self] error in
-            Task { await self?.handleError(error) }
+            Task { await self?.handleError(error, generation: gen) }
         }
 
         let bootstrap = ClientBootstrap(group: eventLoopGroup)
@@ -129,10 +138,14 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
     public func disconnect() async {
         logger.debug("Disconnecting from \(self.host)")
 
+        connectionGeneration &+= 1
+
         // Close channel
         try? await channel?.close()
         channel = nil
         isConnected = false
+        channelError = nil
+        frameQueue.removeAll()
 
         // Fail all waiting continuations
         let pendingWaiters = waiters
@@ -144,7 +157,8 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
 
     // MARK: - Frame Handling
 
-    private func handleFrame(_ frameData: Data) {
+    private func handleFrame(_ frameData: Data, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         if !waiters.isEmpty {
             let waiter = waiters.removeFirst()
             waiter.resume(returning: frameData)
@@ -153,7 +167,8 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         }
     }
 
-    private func handleError(_ error: Error?) {
+    private func handleError(_ error: Error?, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         isConnected = false
         channelError = error ?? DSIError.connectionClosed
 

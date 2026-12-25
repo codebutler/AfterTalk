@@ -16,7 +16,7 @@ public struct AFPServerConfig: Sendable {
     /// Server name (visible in Chooser)
     public var serverName: String
 
-    /// Network interface for EtherTalk
+    /// Network interface for EtherTalk / LToUDP
     public var interface: String
 
     /// Local node address
@@ -24,6 +24,24 @@ public struct AFPServerConfig: Sendable {
 
     /// Network number
     public var network: UInt16
+
+    /// Whether to serve over AppleTalk (EtherTalk / LToUDP / injected IO)
+    public var enableAppleTalk: Bool
+
+    /// Whether to serve over AFP-over-TCP (DSI, default port 548)
+    public var enableTCP: Bool
+
+    /// Bind host for TCP/DSI listener (default `"0.0.0.0"`)
+    public var tcpHost: String
+
+    /// TCP/DSI listening port (default `548`; `0` picks an ephemeral port)
+    public var tcpPort: UInt16
+
+    /// Explicit IPv4 addresses to advertise in FPGetSrvrInfo (empty = auto-detect local IPv4s)
+    public var advertisedTCPAddresses: [String]
+
+    /// Publish `_afpovertcp._tcp` via Bonjour on macOS when `enableTCP` is true
+    public var enableBonjour: Bool
 
     /// Machine type string
     public var machineType: String
@@ -57,9 +75,15 @@ public struct AFPServerConfig: Sendable {
 
     public init(
         serverName: String,
-        interface: String,
-        localNode: UInt8,
+        interface: String = "",
+        localNode: UInt8 = 1,
         network: UInt16 = 0xFF00,
+        enableAppleTalk: Bool = true,
+        enableTCP: Bool = false,
+        tcpHost: String = "0.0.0.0",
+        tcpPort: UInt16 = 548,
+        advertisedTCPAddresses: [String] = [],
+        enableBonjour: Bool = true,
         machineType: String = "AfterTalk",
         supportedVersions: [String] = ["AFPVersion 2.1", "AFPVersion 2.0"],
         supportedUAMs: [String] = ["No User Authent"],
@@ -72,6 +96,12 @@ public struct AFPServerConfig: Sendable {
         self.interface = interface
         self.localNode = localNode
         self.network = network
+        self.enableAppleTalk = enableAppleTalk
+        self.enableTCP = enableTCP
+        self.tcpHost = tcpHost
+        self.tcpPort = tcpPort
+        self.advertisedTCPAddresses = advertisedTCPAddresses
+        self.enableBonjour = enableBonjour
         self.machineType = machineType
         self.supportedVersions = supportedVersions
         self.supportedUAMs = supportedUAMs
@@ -111,12 +141,14 @@ public struct AFPVolumeAccess: Sendable, Equatable {
     }
 }
 
-/// GetSrvrInfo Flags word bits (AFP 2.1).
+/// GetSrvrInfo Flags word bits (AFP 2.1 / 2.2).
 public enum AFPServerFlags {
     public static let supportsCopyFile: UInt16 = 1 << 0
     public static let supportsChangePassword: UInt16 = 1 << 1
     public static let dontAllowSavePassword: UInt16 = 1 << 2
     public static let supportsServerMessages: UInt16 = 1 << 3
+    public static let supportsServerSignature: UInt16 = 1 << 4
+    public static let supportsTCP: UInt16 = 1 << 5
 }
 
 /// The user authentication methods this server implements.

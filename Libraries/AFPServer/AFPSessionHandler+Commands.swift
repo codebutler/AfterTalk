@@ -173,7 +173,7 @@ extension AFPSessionHandler {
     /// travels as ASP GetStatus and never reaches a session).
     static let preLoginCommands: Set<UInt8> = [0x12, 0x13]
 
-    var isAFP21: Bool { negotiatedVersion.contains("2.1") }
+    var isAFP21: Bool { negotiatedVersion.contains("2.1") || negotiatedVersion.contains("2.2") }
 
     func r(_ code: AFPServerResultCode) -> AFPServerResponse { .error(code.rawValue) }
 
@@ -244,7 +244,7 @@ extension AFPSessionHandler {
         }
         logger.debug("Login: version='\(version)' UAM='\(uamName)'")
 
-        guard ["AFPVersion 2.0", "AFPVersion 2.1", "AFP2.0", "AFP2.1"].contains(version) else {
+        guard ["AFPVersion 2.0", "AFPVersion 2.1", "AFPVersion 2.2", "AFP2.0", "AFP2.1", "AFP2.2"].contains(version) else {
             return r(.badVersNum)
         }
         guard !isLoggedIn else { return r(.miscErr) }  // "User is already authenticated"

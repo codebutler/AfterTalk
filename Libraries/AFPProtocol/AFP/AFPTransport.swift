@@ -67,6 +67,11 @@ public actor DSITransport: AFPTransport {
     public func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data {
         try await session.sendAFPWrite(commandData, writeData: writeData)
     }
+
+    /// Register a callback invoked when the server sends a `DSIAttention` packet.
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {
+        await session.onAttention(handler)
+    }
 }
 
 actor UnsupportedAppleTalkTransport: AFPTransport {

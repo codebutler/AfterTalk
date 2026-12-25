@@ -387,7 +387,7 @@ struct SettingsScreen: Screen {
             }
         } else {
             SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && !appState.availableInterfaces.isEmpty
+            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
             if sharing.isStarting {
                 Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
                     sharing.stop()
@@ -457,6 +457,27 @@ struct SettingsScreen: Screen {
                 SameLine(spacing: 6)
                 SetNextItemWidth(56)
                 InputText("##fs_node", text: nodeBinding)
+
+                Spacing()
+                let tcpBinding = Binding<Bool>(
+                    get: { sharing.enableTCP },
+                    set: { sharing.enableTCP = $0; sharing.persistConfig() }
+                )
+                let tcpPortBinding = Binding<String>(
+                    get: { sharing.tcpPort },
+                    set: { sharing.tcpPort = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
+                )
+                Checkbox("Enable TCP/IP (port 548)", value: tcpBinding)
+                if sharing.enableTCP {
+                    SameLine(spacing: 14)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(64)
+                    InputText("##fs_tcp_port", text: tcpPortBinding)
+                }
+            }
+            if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {
+                Caption("TCP/IP active at afp://\(sharing.boundTCPAddress)")
             }
         }
 

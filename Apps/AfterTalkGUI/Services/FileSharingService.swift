@@ -33,6 +33,8 @@ private struct PersistedFileSharingConfig: Codable {
     var readOnly: Bool
     var authUsername: String
     var volumes: [SharedVolumeConfig]
+    var enableTCP: Bool?
+    var tcpPort: String?
 }
 
 @MainActor
@@ -43,6 +45,8 @@ final class FileSharingService {
     @State var selectedInterface: String = ""
     @State var networkNumber: String = "65280"
     @State var localNode: String = "1"
+    @State var enableTCP: Bool = false
+    @State var tcpPort: String = "548"
     @State var allowGuest: Bool = true
     @State var readOnly: Bool = false
     @State var authUsername: String = ""
@@ -66,6 +70,7 @@ final class FileSharingService {
     /// Live bound runtime values captured when the server starts (shown in Server Info).
     var boundInterface: String = ""
     var boundAddress: String = ""
+    var boundTCPAddress: String = ""
     var startedAt: Date?
 
     private var serverCore: AFPServerCore?
@@ -84,7 +89,9 @@ final class FileSharingService {
             allowGuest: allowGuest,
             readOnly: readOnly,
             authUsername: authUsername,
-            volumes: volumes
+            volumes: volumes,
+            enableTCP: enableTCP,
+            tcpPort: tcpPort
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -104,6 +111,8 @@ final class FileSharingService {
         readOnly = cfg.readOnly
         authUsername = cfg.authUsername
         volumes = cfg.volumes
+        enableTCP = cfg.enableTCP ?? false
+        tcpPort = cfg.tcpPort ?? "548"
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 
@@ -137,13 +146,25 @@ final class FileSharingService {
 
         let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
         let interfaceName: String
+        let useAppleTalk: Bool
         if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
             interfaceName = selectedInterface
+            useAppleTalk = true
         } else if let first = validInterfaces.first {
             interfaceName = first
             selectedInterface = first
+            useAppleTalk = true
+        } else if enableTCP {
+            interfaceName = ""
+            useAppleTalk = false
         } else {
             errorMessage = "No active network interface is available."
+            return
+        }
+
+        let parsedTCPPort = UInt16(tcpPort.trimmingCharacters(in: .whitespaces)) ?? 548
+        if enableTCP && parsedTCPPort == 0 {
+            errorMessage = "Enter a valid TCP port (1–65535)."
             return
         }
 
@@ -189,23 +210,27 @@ final class FileSharingService {
             interface: interfaceName,
             localNode: node,
             network: net,
+            enableAppleTalk: useAppleTalk,
+            enableTCP: enableTCP,
+            tcpPort: parsedTCPPort,
             supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
             allowGuest: allowGuest,
             users: users
         )
 
         isStarting = true
-        let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: interfaceName)
+        let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "TCP/IP"
         statusMessage = "Starting \"\(name)\" on \(ifaceLabel)..."
 
         #if os(macOS)
-        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = useXPC
+        let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = (useAppleTalk && useXPC)
             ? { @Sendable () throws -> any AppleTalkDatagramIO in XPCDDPDatagramIO() }
             : nil
         #else
         let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
         #endif
 
+        let tcpEnabled = enableTCP
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -223,10 +248,22 @@ final class FileSharingService {
                 self.isRunning = true
                 self.startedAt = Date()
                 self.boundInterface = interfaceName
-                self.boundAddress = "\(net).\(node).250"
+                self.boundAddress = useAppleTalk ? "\(net).\(node).250" : "—"
+                if tcpEnabled {
+                    let hostIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
+                    self.boundTCPAddress = parsedTCPPort == 548 ? hostIP : "\(hostIP):\(parsedTCPPort)"
+                } else {
+                    self.boundTCPAddress = ""
+                }
                 self.connectedSessions = []
                 self.connectedClients = 0
-                self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
+                if tcpEnabled && useAppleTalk {
+                    self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel) & TCP/IP (\(self.boundTCPAddress))"
+                } else if tcpEnabled {
+                    self.statusMessage = "Sharing \"\(name)\" on TCP/IP (\(self.boundTCPAddress))"
+                } else {
+                    self.statusMessage = "Sharing \"\(name)\" on \(ifaceLabel)"
+                }
 
                 try await core.start()
             } catch is CancellationError {
@@ -241,6 +278,7 @@ final class FileSharingService {
             self.startedAt = nil
             self.boundInterface = ""
             self.boundAddress = ""
+            self.boundTCPAddress = ""
             self.connectedSessions = []
             self.connectedClients = 0
             if self.errorMessage.isEmpty {

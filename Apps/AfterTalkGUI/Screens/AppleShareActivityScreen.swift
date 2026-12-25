@@ -59,7 +59,7 @@ struct AppleShareActivityScreen: Screen {
 
             let actionW: Float = 88
             SameLine(offsetFromStartX: rightEdgeX - actionW)
-            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && !appState.availableInterfaces.isEmpty
+            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
             if sharing.isRunning {
                 Button("Stop", size: ImVec2(actionW, 0)) { [self] in
                     sharing.stop()
@@ -109,7 +109,8 @@ struct AppleShareActivityScreen: Screen {
                             Text(userDisplay)
 
                             TableNextColumn()
-                            let addrStr = s.client.map { "\($0.network).\($0.node).\($0.socket)" } ?? "—"
+                            let addrStr = s.client.map { "\($0.network).\($0.node).\($0.socket)" }
+                                ?? (s.clientDescription.isEmpty ? "—" : s.clientDescription)
                             Text(addrStr)
 
                             TableNextColumn()
@@ -185,6 +186,13 @@ struct AppleShareActivityScreen: Screen {
                         rightLabel: "Read-Only:", rightValue: sharing.readOnly ? "On" : "Off",
                         leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
                     )
+                    if !sharing.boundTCPAddress.isEmpty {
+                        renderInfoRow(
+                            leftLabel: "TCP/IP Address:", leftValue: sharing.boundTCPAddress,
+                            rightLabel: "Bonjour:", rightValue: "On",
+                            leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
+                        )
+                    }
                     renderInfoRow(
                         leftLabel: "Shared Folders:", leftValue: "\(sharing.volumes.count)",
                         rightLabel: "Running Time:", rightValue: uptimeText,

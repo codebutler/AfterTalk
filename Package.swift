@@ -86,6 +86,8 @@ var packageTargets: [Target] = [
             "Shared",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
             .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Libraries/AFPServer"
     ),
