@@ -62,6 +62,82 @@ jobs:
       - name: Run tests
         run: swift test
 
+  build-linux-gui-wayland:
+    name: Linux GUI & Headless Wayland (Sway)
+    runs-on: ubuntu-24.04
+    env:
+      SDL3_VERSION: "3.2.8"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.2"
+
+      - name: Install Linux GUI & Wayland dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config python3 \
+            sway grim \
+            libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev \
+            libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
+            libdbus-1-dev libfuse3-dev libpng-dev
+
+      - name: Cache SDL3
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/sdl3
+          key: linux-sdl3-${{ env.SDL3_VERSION }}-${{ runner.arch }}
+
+      - name: Build & install SDL3
+        run: |
+          if [ ! -f "$HOME/.local/sdl3/lib/pkgconfig/sdl3.pc" ]; then
+            curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
+              | tar -xz -C /tmp
+            cmake -S "/tmp/SDL3-${SDL3_VERSION}" -B /tmp/sdl3-build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/usr/local \
+              -DSDL_WAYLAND=ON -DSDL_X11=ON -DSDL_OPENGL=ON \
+              -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+            cmake --build /tmp/sdl3-build -j
+            DESTDIR=/tmp/sdl3-install cmake --install /tmp/sdl3-build
+            mkdir -p "$HOME/.local/sdl3"
+            cp -a /tmp/sdl3-install/usr/local/. "$HOME/.local/sdl3/"
+            rm -rf "/tmp/SDL3-${SDL3_VERSION}" /tmp/sdl3-build /tmp/sdl3-install
+          fi
+          sudo cp -a "$HOME/.local/sdl3/." /usr/local/
+          sudo ldconfig
+          pkg-config --modversion sdl3
+
+      - name: Cache SwiftPM dependencies (Linux GUI)
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-gui-${{ github.repository }}-spm-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-gui-${{ github.repository }}-spm-
+
+      - name: Build AfterTalkGUI & run SwiftImGuiTests
+        run: |
+          swift build --product AfterTalkGUI
+          swift test --filter SwiftImGuiTests
+
+      - name: Run headless Wayland (Sway) multi-window verification
+        run: ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png
+
+      - name: Upload live Wayland screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wayland-sway-screenshot
+          path: /tmp/wayland-sway-multiwindow.png
+          if-no-files-found: ignore
+
   build-wasm:
     name: WebAssembly embed (build + two-station proof)
     runs-on: ubuntu-24.04
