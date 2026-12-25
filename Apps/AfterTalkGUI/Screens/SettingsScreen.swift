@@ -629,6 +629,18 @@ struct SettingsScreen: Screen {
             }
         }
 
+        let printInterfaces = appState.printSharingInterfaces
+        let printInterfaceItems = appState.printSharingInterfaceItems
+        let effectivePrintInterface: String = {
+            if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
+                return printing.selectedInterface
+            }
+            if !appState.selectedInterfaceName.isEmpty && printInterfaces.contains(appState.selectedInterfaceName) {
+                return appState.selectedInterfaceName
+            }
+            return printInterfaces.first ?? ""
+        }()
+
         let startBtnW: Float = 84
         SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
         if printing.isRunning {
@@ -640,13 +652,12 @@ struct SettingsScreen: Screen {
                 printing.stop()
             }
         } else {
-            let canStart = !appState.availableInterfaces.isEmpty && printing.currentOutputMode != nil
+            let canStart = !printInterfaces.isEmpty && printing.currentOutputMode != nil
             BeginDisabled(!canStart) { [self] in
                 Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                    let iface = printing.selectedInterface.isEmpty ? appState.selectedInterfaceName : printing.selectedInterface
                     printing.start(
-                        availableInterfaces: appState.availableInterfaces,
-                        useXPC: appState.shouldUseHelper(forInterface: iface)
+                        availableInterfaces: printInterfaces,
+                        useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
                     )
                 }
             }
@@ -655,12 +666,7 @@ struct SettingsScreen: Screen {
         Spacing()
 
         let ifaceBinding = Binding<String>(
-            get: {
-                if !printing.selectedInterface.isEmpty && appState.availableInterfaces.contains(printing.selectedInterface) {
-                    return printing.selectedInterface
-                }
-                return appState.selectedInterfaceName
-            },
+            get: { effectivePrintInterface },
             set: { newBSD in
                 printing.selectedInterface = newBSD
                 printing.persistConfig()
@@ -682,7 +688,7 @@ struct SettingsScreen: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 NetworkInterfacePicker(
                     "##pap_iface",
-                    items: appState.interfaceItems,
+                    items: printInterfaceItems,
                     selectedBSDName: ifaceBinding,
                     width: fieldWidth
                 )

@@ -455,6 +455,14 @@ final class AppState {
 
     /// Resolve whether to route a connection or discovery socket through AfterTalkHelper (XPC).
     func shouldUseHelper(forInterface interface: String? = nil) -> Bool {
+        if let iface = interface {
+            let lower = iface.lowercased()
+            // LToUDP and AURP are pure userspace UDP transports; never route through BPF Helper.
+            if lower.hasPrefix(LToUDPConstants.interfacePrefix)
+                || lower.hasPrefix(AURPConstants.interfacePrefix) {
+                return false
+            }
+        }
         switch NetworkAccessMode(rawValue: networkAccessMode) ?? .automatic {
         case .direct:
             return false
@@ -1095,12 +1103,36 @@ final class AppState {
         if fileSharingService.selectedInterface.isEmpty || !found.contains(fileSharingService.selectedInterface) {
             fileSharingService.selectedInterface = selectedInterfaceName
         }
-        if printSharingService.selectedInterface.isEmpty || !found.contains(printSharingService.selectedInterface) {
-            printSharingService.selectedInterface = selectedInterfaceName
+        let validPrintIfaces = printSharingInterfaces
+        if printSharingService.selectedInterface.isEmpty || !validPrintIfaces.contains(printSharingService.selectedInterface) {
+            printSharingService.selectedInterface = !selectedInterfaceName.isEmpty
+                ? selectedInterfaceName
+                : (validPrintIfaces.first ?? "")
         }
         if resolverService.selectedInterface.isEmpty || !found.contains(resolverService.selectedInterface) {
             resolverService.selectedInterface = selectedInterfaceName
         }
+    }
+
+    /// Interfaces available for Virtual LaserWriter (PAP) sharing:
+    /// active Ethernet interfaces, LocalTalk over UDP (LToUDP), and configured AURP peers.
+    var printSharingInterfaces: [String] {
+        var list = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
+        list.append(LToUDPConstants.interfaceString())
+        for peer in aurpPeers {
+            if let parsed = AURPConstants.parseSpec(peer) {
+                list.append(AURPConstants.interfaceString(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                ))
+            }
+        }
+        return list
+    }
+
+    var printSharingInterfaceItems: [NetworkInterfaceItem] {
+        NetworkInterfaceDisplay.items(for: printSharingInterfaces)
     }
 
     /// Interfaces scanned by Chooser discovery for the current `browseScope`.

@@ -595,9 +595,15 @@ public actor PAPServer {
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
         guard let slsAddr = slsAddress else { return }
 
-        // In standalone mode, filter out foreign/echo frames, handle NBP LkUp, and route Rs packets
+        // In standalone mode, filter out foreign/echo frames, handle NBP LkUp/FwdReq, and route Rs packets
         if let mux = standaloneMux {
-            let isForUs = datagram.destinationNode == slsAddr.node || datagram.destinationNode == 0xFF
+            let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
+                && (datagram.destinationNet == slsAddr.network || datagram.destinationNet == 0)
+                && datagram.protocolType == DDPConstants.protocolNBP
+                && datagram.destinationSocket == NBPConstants.nisSocket
+            let isForUs = datagram.destinationNode == slsAddr.node
+                || datagram.destinationNode == 0xFF
+                || isNBPLookupForLocalNet
             guard isForUs else { return }
             let isOwnEcho = datagram.sourceNode == slsAddr.node
                 && (datagram.sourceNet == slsAddr.network || datagram.sourceNet == 0)
@@ -646,15 +652,33 @@ public actor PAPServer {
     }
 
     private func handleStandaloneNBP(_ datagram: AppleTalkDatagram, slsAddress: AppleTalkAddress) async {
-        guard let (id, req) = NBPParser.parseLookupRequest(datagram.payload) else { return }
+        // Accept both local NBP LkUp (function 2) and router-forwarded NBP FwdReq (function 4,
+        // e.g. from a remote AURP exterior router targeting our local network's NIS).
+        var payload = datagram.payload
+        guard !payload.isEmpty else { return }
+        let nbpFunc = payload[payload.startIndex] >> 4
+        let isForwarded = (nbpFunc == NBPConstants.fwdReq)
+        if isForwarded {
+            var normalized = Data(payload)
+            normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
+            payload = normalized
+        }
+        guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
         let name = NBPNameMatcher.fitted(configuration.printerName)
-        guard AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: name),
-              AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: configuration.nbpType),
-              AppleTalkNameCodec.matchesNBPZone(
+        let zoneMatches: Bool
+        if isForwarded && (configuration.zone.isEmpty || configuration.zone == "*") {
+            // Inside AppleTalk Ch. 7: the forwarding router already resolved the zone to our network.
+            zoneMatches = true
+        } else {
+            zoneMatches = AppleTalkNameCodec.matchesNBPZone(
                 pattern: req.zone,
                 entityZone: configuration.zone,
                 localZone: learnedLocalZone
-              ) else {
+            )
+        }
+        guard AppleTalkNameCodec.matchesNBPField(pattern: req.object, value: name),
+              AppleTalkNameCodec.matchesNBPField(pattern: req.type, value: configuration.nbpType),
+              zoneMatches else {
             return
         }
         let tuple = NBPTuple(
