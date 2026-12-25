@@ -283,7 +283,8 @@ swift build
 
 ### Phase 4: FSKit
 ```bash
-# Rebuild and install
+# Regenerate Xcode project, rebuild, and install
+xcodegen generate
 xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug build
 sudo ./install-daemon.sh
 # Toggle extension in System Settings

@@ -45,14 +45,14 @@ Documentation is mandatory at **all three levels**:
 2. **ALWAYS** use a real, spec-compliant parser or tokenizer (a vetted Swift package or a proper lexer, state machine, or DOM parser).
 3. **Regexes are acceptable ONLY** for trivial, bounded lexical patterns (e.g., matching a fixed token or validating a simple identifier), never for nested or grammar-defined formats.
 
-### Xcode Project Changes - NEVER Edit .xcodeproj Directly
-**IMPORTANT**: The Xcode project is generated from `project.yml` using XcodeGen.
-1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly
+### Xcode Project Changes - NEVER Edit or Commit .xcodeproj
+**IMPORTANT**: `project.yml` is the source of truth for the Xcode project. `AfterTalk.xcodeproj/` is **gitignored** and generated locally with XcodeGen so parallel PRs never conflict on `project.pbxproj`.
+1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly and **NEVER** commit `AfterTalk.xcodeproj/` to git
 2. **ALWAYS** edit `project.yml` to add files, targets, build settings, etc.
-3. **ALWAYS** run `xcodegen` after modifying `project.yml` to regenerate the project
+3. **ALWAYS** run `xcodegen generate` locally after cloning or modifying `project.yml` before opening Xcode or running `xcodebuild`
 
 ```bash
-# After editing project.yml
+# Generate / regenerate AfterTalk.xcodeproj from project.yml
 xcodegen generate
 ```
 
@@ -280,6 +280,9 @@ FSKit Extension (fskitd namespace) ──XPC──> AfterTalkHelper (system daem
 ### Build and Install
 
 ```bash
+# Generate the Xcode project from project.yml (AfterTalk.xcodeproj is gitignored)
+xcodegen generate
+
 # Build
 xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalk -configuration Debug build
 

@@ -59,7 +59,7 @@ The CLI binary will be at `.build/debug/aft` (or `.build/release/aft`).
 
 ### Xcode Project
 
-The Xcode project is generated from `project.yml` using XcodeGen:
+`project.yml` is the source of truth for the Xcode project. `AfterTalk.xcodeproj/` is gitignored and not committed to the repository — generate it locally with [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) before opening in Xcode or running `xcodebuild`:
 
 ```bash
 xcodegen generate

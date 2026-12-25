@@ -11,7 +11,7 @@ For non-UI PRs, write: Screenshots: N/A (no UI changes).
 
 ## Verification
 - [ ] `swift build` and `swift test` pass
-- [ ] Xcode project regenerated (`xcodegen generate`) and built if `project.yml` changed
+- [ ] `project.yml` updated and verified locally with `xcodegen generate` if files/targets/settings changed (`AfterTalk.xcodeproj/` is gitignored and never committed)
 - [ ] `README.md` updated (if user-facing features, CLI commands, transports, or screens changed)
 - [ ] Visually inspected screenshots (if UI changed)
 - [ ] UI changes strictly follow Classic Mac OS 8/9 Platinum HIG (no colored accent bars, pastel/tinted banners, pill badges/chips, colored category headings, toast stacks, or activity-feed cards)
