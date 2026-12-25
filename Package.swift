@@ -285,6 +285,18 @@ if enableGUI {
             ]
         )
     )
+    packageTargets.append(
+        .testTarget(
+            name: "SwiftImGuiTests",
+            dependencies: [
+                .product(name: "SwiftImGui", package: "SwiftImGui"),
+            ],
+            path: "Tests/SwiftImGuiTests",
+            swiftSettings: [
+                .interoperabilityMode(.Cxx),
+            ]
+        )
+    )
 }
 
 let package = Package(
