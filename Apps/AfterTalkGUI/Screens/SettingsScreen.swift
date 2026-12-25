@@ -1277,7 +1277,7 @@ struct SettingsScreen: Screen {
                         let peer = peers[pi]
                         let current = peer.shareOverrides[vol.name]
                         let preview = current?.displayLabel ?? "Default"
-                        Image(textureID: SystemIconTextures.shared.peers16, size: ImVec2(14, 14))
+                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
                         SameLine(spacing: 6)
                         Text(peer.displayName).alignTextToFramePadding()
                         SameLine(offsetFromStartX: comboX)

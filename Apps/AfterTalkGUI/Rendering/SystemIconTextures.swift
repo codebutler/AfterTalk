@@ -53,6 +53,7 @@ final class SystemIconTextures {
     private(set) var devices16: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter16: ImTextureID = ImTextureID_Invalid
     private(set) var peers16: ImTextureID = ImTextureID_Invalid
+    private(set) var peer16: ImTextureID = ImTextureID_Invalid
 
     private var loaded = false
 
@@ -108,6 +109,7 @@ final class SystemIconTextures {
         devices16 = loadIcon("devices_16")
         laserWriter16 = loadIcon("laserWriter_16")
         peers16 = loadIcon("peers_16")
+        peer16 = loadIcon("peer_16")
 
         // Open folder 16: apply ttOpen silhouette transform
         if let (rgba, w, h) = loadIconRGBA("folder_16") {

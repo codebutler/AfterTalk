@@ -432,7 +432,7 @@ struct PeersScreen: Screen {
                         TableNextRow()
 
                         TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.peers16, size: ImVec2(14, 14))
+                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Text(card.displayName).tooltip("ID \(card.fingerprint)\(card.note.isEmpty ? "" : "\n\(card.note)")")
 

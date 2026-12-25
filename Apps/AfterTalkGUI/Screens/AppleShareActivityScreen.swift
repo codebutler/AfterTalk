@@ -108,7 +108,7 @@ struct AppleShareActivityScreen: Screen {
                                 }
                                 return s.isGuest ? "Guest" : (s.userName.isEmpty ? "(signing in)" : s.userName)
                             }()
-                            let rowIcon = s.peerID != nil ? SystemIconTextures.shared.peers16 : SystemIconTextures.shared.finder16
+                            let rowIcon = s.peerID != nil ? SystemIconTextures.shared.peer16 : SystemIconTextures.shared.finder16
                             Image(textureID: rowIcon, size: ImVec2(14, 14))
                             SameLine(spacing: 5)
                             Text(userDisplay)
