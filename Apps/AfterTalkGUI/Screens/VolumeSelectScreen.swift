@@ -28,10 +28,11 @@ struct VolumeSelectScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(dialogWidth, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
         // Movable modal (no close box, matching LoginScreen — Cancel / Escape dismisses)
-        Window("Select Volume\(AfterTalkWindowID.volumeSelect)", flags: windowFlags) { [self] in
+        Window("Select Volume\(AfterTalkWindowID.volumeSelect)",
+               size: ImVec2(dialogWidth, 0),
+               sizeCondition: .always,
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .volumeSelect }
 
             let canMountFinder = state.fskitService.extensionStatus.isWorking

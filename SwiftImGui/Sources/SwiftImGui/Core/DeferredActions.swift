@@ -3,6 +3,7 @@
 /// Actions enqueued during `render()` are flushed at the start of the next frame,
 /// before `ImGui.NewFrame()`, preventing index-out-of-bounds crashes when
 /// iterating collections with `ForEachIndex`.
+@MainActor
 public final class DeferredActionQueue {
     public static let shared = DeferredActionQueue()
 

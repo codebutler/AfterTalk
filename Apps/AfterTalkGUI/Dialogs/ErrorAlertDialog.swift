@@ -12,9 +12,10 @@ struct ErrorAlertDialog: Screen {
 
     @UIBuilder var body: Void {
         if state.showErrorAlert {
-            SetNextWindowSize(ImVec2(360, 0))
-                .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-            Window("Alert###error_alert", flags: ImGuiWindowFlags(
+            Window("Alert###error_alert",
+                   size: ImVec2(360, 0),
+                   sizeCondition: .always,
+                   flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoCollapse.rawValue |
                 ImGuiWindowFlags_NoDocking.rawValue |
                 ImGuiWindowFlags_NoResize.rawValue |

@@ -12,9 +12,10 @@ struct ProgressDialog: Screen {
 
     @UIBuilder var body: Void {
         if session.isTransferring {
-            SetNextWindowSize(ImVec2(360, 0))
-                .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-            Window("\(session.transferStatusLabel)###progress_\(session.id)", flags: ImGuiWindowFlags(
+            Window("\(session.transferStatusLabel)###progress_\(session.id)",
+                   size: ImVec2(360, 0),
+                   sizeCondition: .always,
+                   flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoResize.rawValue |
                 ImGuiWindowFlags_NoCollapse.rawValue |
                 ImGuiWindowFlags_NoDocking.rawValue |

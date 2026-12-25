@@ -23,11 +23,13 @@ struct MountedVolumesScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(520, 310))
-            .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-        SetNextWindowSizeConstraints(min: ImVec2(440, 240), max: ImVec2(1200, 900))
-
-        Window("Mounted Volumes\(AfterTalkWindowID.mountedVolumes)", open: appState.$showMountedVolumes, flags: windowFlags) { [self] in
+        Window("Mounted Volumes\(AfterTalkWindowID.mountedVolumes)",
+               open: appState.$showMountedVolumes,
+               size: ImVec2(520, 310),
+               sizeCondition: .firstUseEver,
+               minSize: ImVec2(440, 240),
+               maxSize: ImVec2(1200, 900),
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mountedVolumes }
 
             ContentRegion { avail in

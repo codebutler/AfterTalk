@@ -82,8 +82,10 @@ struct GetInfoDialog: Screen {
         let valueX = labelRightX + 8
         let rightEdgeX = PlatinumForm.windowPadX + contentWidth
 
-        SetNextWindowContentSize(ImVec2(contentWidth, 0))
-        Window("\(item.name) Info###getinfo_\(entry.windowID)", open: entry.$isOpen, flags: ImGuiWindowFlags(
+        Window("\(item.name) Info###getinfo_\(entry.windowID)",
+               open: entry.$isOpen,
+               contentSize: ImVec2(contentWidth, 0),
+               flags: ImGuiWindowFlags(
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
             | ImGuiWindowFlags_NoDocking.rawValue
             | ImGuiWindowFlags_NoScrollbar.rawValue

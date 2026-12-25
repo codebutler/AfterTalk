@@ -17,10 +17,10 @@ struct TextViewerDialog: Screen {
     @UIBuilder var body: Void {
         if session.showTextViewer {
             let title = session.textViewerFileName.isEmpty ? "Viewer" : session.textViewerFileName
-            SetNextWindowSize(ImVec2(540, 420))
-                .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
             Window("\(title)###textviewer_\(session.id)",
-                   open: session.$showTextViewer) { [self] in
+                   open: session.$showTextViewer,
+                   size: ImVec2(540, 420),
+                   sizeCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .textViewer(session)
                 }
@@ -46,10 +46,9 @@ struct TextViewerDialog: Screen {
     @UIBuilder private func renderImageView() -> Void {
         let w = Int(session.textViewerImageSize.x)
         let h = Int(session.textViewerImageSize.y)
-        HStack(spacing: 12) {
-            Text("\(w) x \(h) px")
-            Caption("(\(Formatters.formatSize(session.textViewerTotalSize)))")
-        }
+        Text("\(w) x \(h) px")
+        SameLine(spacing: 12)
+        Caption("(\(Formatters.formatSize(session.textViewerTotalSize)))")
         Separator()
 
         let paneHeight = max(80, UI.contentRegionAvail.y - PlatinumForm.resizableBottomGutter)

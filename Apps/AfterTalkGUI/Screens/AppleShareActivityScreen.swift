@@ -30,10 +30,11 @@ struct AppleShareActivityScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(panelWidth, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-
-        Window("AppleShare Activity\(AfterTalkWindowID.appleShareActivity)", open: appState.$showAppleShareActivity, flags: windowFlags) { [self] in
+        Window("AppleShare Activity\(AfterTalkWindowID.appleShareActivity)",
+               open: appState.$showAppleShareActivity,
+               size: ImVec2(panelWidth, 0),
+               sizeCondition: .always,
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleShareActivity }
 
             let rightEdgeX = PlatinumForm.windowPadX + contentWidth

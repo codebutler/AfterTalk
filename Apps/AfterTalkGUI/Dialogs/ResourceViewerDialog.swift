@@ -18,10 +18,10 @@ struct ResourceViewerDialog: Screen {
 
     @UIBuilder var body: Void {
         if session.showResourceViewer {
-            SetNextWindowSize(ImVec2(680, 440))
-                .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
             Window("Resources — \(session.resourceViewerFileName)###rsrcviewer_\(session.id)",
-                   open: session.$showResourceViewer) { [self] in
+                   open: session.$showResourceViewer,
+                   size: ImVec2(680, 440),
+                   sizeCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .resourceViewer(session)
                 }

@@ -15,17 +15,11 @@ import AppKit
 
 // MARK: - Main Scene
 
+@MainActor
 struct AfterTalkScene: Scene {
     let state: AppState
 
-    nonisolated func render() {
-        MainActor.assumeIsolated {
-            _render()
-        }
-    }
-
-    @MainActor
-    private func _render() {
+    func render() {
         // Load system icon textures on first frame (Metal device is ready by now)
         SystemIconTextures.shared.loadAll()
 

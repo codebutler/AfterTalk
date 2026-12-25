@@ -14,9 +14,10 @@ struct NewFolderDialog: Screen {
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
-        SetNextWindowSize(ImVec2(300, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        PopupModal("New Folder", flags: Int32(
+        PopupModal("New Folder",
+                   size: ImVec2(300, 0),
+                   sizeCondition: .always,
+                   flags: Int32(
             ImGuiWindowFlags_NoResize.rawValue |
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )) { [self] in

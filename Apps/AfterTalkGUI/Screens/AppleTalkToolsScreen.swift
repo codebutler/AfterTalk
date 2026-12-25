@@ -23,11 +23,13 @@ struct AppleTalkToolsScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(560, 390))
-            .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-        SetNextWindowSizeConstraints(min: ImVec2(500, 320), max: ImVec2(1200, 900))
-
-        Window("AppleTalk Tools\(AfterTalkWindowID.appleTalkTools)", open: appState.$showAppleTalkTools, flags: windowFlags) { [self] in
+        Window("AppleTalk Tools\(AfterTalkWindowID.appleTalkTools)",
+               open: appState.$showAppleTalkTools,
+               size: ImVec2(560, 390),
+               sizeCondition: .firstUseEver,
+               minSize: ImVec2(500, 320),
+               maxSize: ImVec2(1200, 900),
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleTalkTools }
 
             let ifaceBinding = Binding<String>(

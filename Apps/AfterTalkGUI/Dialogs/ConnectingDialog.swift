@@ -12,9 +12,10 @@ struct ConnectingDialog: Screen {
 
     @UIBuilder var body: Void {
         if state.isConnecting {
-            SetNextWindowSize(ImVec2(290, 0))
-                .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-            Window("Connecting###connecting_dlg", flags: ImGuiWindowFlags(
+            Window("Connecting###connecting_dlg",
+                   size: ImVec2(290, 0),
+                   sizeCondition: .always,
+                   flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoCollapse.rawValue |
                 ImGuiWindowFlags_NoDocking.rawValue |
                 ImGuiWindowFlags_NoResize.rawValue |

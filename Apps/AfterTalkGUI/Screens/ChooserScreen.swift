@@ -42,10 +42,11 @@ struct ChooserScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(outerWidth, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-
-        Window("Chooser\(AfterTalkWindowID.chooser)", open: state.$showChooser, flags: windowFlags) { [self] in
+        Window("Chooser\(AfterTalkWindowID.chooser)",
+               open: state.$showChooser,
+               size: ImVec2(outerWidth, 0),
+               sizeCondition: .always,
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .chooser }
 
             let rows = state.chooserRows

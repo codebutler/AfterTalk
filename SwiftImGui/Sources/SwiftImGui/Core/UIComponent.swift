@@ -1,27 +1,14 @@
-/// Protocol that all UI components conform to.
-/// Components are rendered each frame in immediate mode.
+/// Protocol that all immediate-mode UI components conform to.
+/// Components are rendered each frame on the main actor.
+@MainActor
 public protocol UIComponent {
     func render()
 }
 
-/// A composable screen or dialog — the SwiftImGui equivalent of SwiftUI's `View`.
+/// A composable screen or dialog built with `@UIBuilder`.
 ///
-/// Implement `body` using `@UIBuilder` to declare your UI.  The default
-/// `render()` simply calls `body`, which executes the builder closure
-/// and renders all components via `buildExpression`.
-///
-/// ```swift
-/// struct MyDialog: Screen {
-///     @UIBuilder var body: Void {
-///         Button("OK") { print("clicked") }
-///             .tooltip("Confirm")
-///         Text("Hello")
-///     }
-/// }
-///
-/// // Call site:
-/// MyDialog().render()
-/// ```
+/// Implement `body` using `@UIBuilder`. State lives on `@MainActor` model
+/// classes (not value-type `Screen` structs) and is passed in directly or via `Binding`.
 @MainActor
 public protocol Screen {
     @UIBuilder var body: Void { get }
