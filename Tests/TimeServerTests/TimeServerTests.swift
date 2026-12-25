@@ -109,6 +109,22 @@ struct TimeLordWireTests {
 
         let badATP = try #require(TimeLordATPHeader.parse(badData))
         #expect(TimeLordResponse.parse(atpHeader: badATP) == .bad(message: "Bad request!"))
+
+        // Verify ATP CI bits 2..0 TRel timeout decoding per Inside AppleTalk Ch. 9 p. 9-15
+        let expectedTimeouts: [(UInt8, TimeInterval)] = [
+            (0b000, 30.0), (0b001, 60.0), (0b010, 120.0),
+            (0b011, 240.0), (0b100, 480.0), (0b111, 30.0),
+        ]
+        for (bits, expected) in expectedTimeouts {
+            let hdr = TimeLordATPHeader(
+                controlInfo: TimeLordATPHeader.funcTReq | TimeLordATPHeader.flagXO | bits,
+                bitmapOrSeq: 0x01,
+                transactionID: 1,
+                userBytes: (0, 0, 0, 0),
+                data: Data()
+            )
+            #expect(hdr.trelTimeoutSeconds == expected)
+        }
     }
 }
 
@@ -169,7 +185,7 @@ struct SNTPWireTests {
             #expect(parsedReply.poll == 6)
             #expect(parsedReply.precision == SNTPConstants.defaultPrecision)
             #expect(parsedReply.referenceID == SNTPConstants.referenceIDLocal) // "LOCL"
-            // RFC 4330 §5: Originate Timestamp MUST echo client's Transmit Timestamp verbatim
+            // RFC 4330 §6 / RFC 5905 §8: Originate Timestamp MUST echo client's Transmit Timestamp verbatim
             #expect(parsedReply.originateTimestamp == clientReq.transmitTimestamp)
             #expect(parsedReply.receiveTimestamp == NTPTimestamp(date: serverRecv))
             #expect(parsedReply.transmitTimestamp == NTPTimestamp(date: serverXmit))

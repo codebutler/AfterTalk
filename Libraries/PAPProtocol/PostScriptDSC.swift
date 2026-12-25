@@ -2,7 +2,11 @@
 // PAPProtocol
 //
 // PostScript Document Structuring Conventions (DSC 2.0) metadata parser and
-// query responder per Inside AppleTalk, 2nd Ed., Chapter 14 (pp. 14-1 to 14-43).
+// LaserWriter / spooler query responder per Inside AppleTalk, Second Edition (1990),
+// Chapter 14: Print Spooling Architecture (pp. 14-1 to 14-43):
+// - Document Structuring Conventions (pp. 14-18 to 14-33): header, body, trailer & resource comments
+// - Query Comments (pp. 14-34 to 14-40): paired `%%?Begin...` / `%%?End...: <default>` blocks
+// - Sample Print Streams (pp. 14-41 to 14-43): standard, query, and exitserver jobs
 
 #if os(WASI)
 import FoundationEssentials
@@ -13,16 +17,28 @@ import Utilities
 
 // MARK: - DSC Metadata
 
-/// Metadata extracted from PostScript DSC header/trailer comments.
+/// Metadata extracted from PostScript DSC 2.0 header and trailer comments per
+/// *Inside AppleTalk, Second Edition*, Ch. 14 (pp. 14-18–14-33).
+///
+/// Supports `(atend)` deferred header values resolved in the `%%Trailer` section (Ch. 14 p. 14-21),
+/// CR / LF / CRLF line endings, and MacRoman fallback decoding for Classic Mac OS job titles.
 public struct PostScriptMetadata: Equatable, Sendable {
+    /// `%%Title:` document title (Ch. 14 p. 14-27), with optional `(...)` / `"..."` delimiters stripped.
     public var title: String?
+    /// `%%Creator:` originating application / LaserWriter driver name (Ch. 14 p. 14-25).
     public var creator: String?
+    /// `%%For:` originating user name (Ch. 14 p. 14-26).
     public var forUser: String?
+    /// `%%CreationDate:` document creation timestamp string (Ch. 14 p. 14-25).
     public var creationDate: String?
+    /// `%%Pages:` total page count (Ch. 14 p. 14-27), falling back to counting `%%Page:` comments (p. 14-29).
     public var pages: Int?
+    /// True if line 0 declares a DSC query job (`%!PS-Adobe-2.0 Query`, Ch. 14 pp. 14-34, 14-42).
     public var isQueryJob: Bool
+    /// True if line 0 declares an exitserver job (`%!PS-Adobe-2.0 Exitserver`, Ch. 14 pp. 14-28, 14-43).
     public var isExitServerJob: Bool
 
+    /// Create a PostScript DSC metadata value.
     public init(
         title: String? = nil,
         creator: String? = nil,
@@ -41,7 +57,8 @@ public struct PostScriptMetadata: Equatable, Sendable {
         self.isExitServerJob = isExitServerJob
     }
 
-    /// Parse DSC comments from raw PostScript bytes (handles CR, LF, and CRLF line endings).
+    /// Parse DSC 2.0 structure comments from raw PostScript bytes (handles CR, LF, and CRLF line endings)
+    /// per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-18–14-33).
     public static func parse(_ data: Data) -> PostScriptMetadata {
         let text = decodePostScriptText(data)
         let lines = splitLines(text)
@@ -53,7 +70,8 @@ public struct PostScriptMetadata: Equatable, Sendable {
         var pageCommentCount = 0
 
         for (index, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            let line = trimDSCWhitespace(rawLine)
+            // Line 0: DSC job-type comment (`%!PS-Adobe-2.0`, `Query`, or `Exitserver`; Ch. 14 pp. 14-20, 14-41–14-43).
             if index == 0, line.hasPrefix("%!") {
                 let lowered = line.lowercased()
                 if lowered.contains("query") {
@@ -65,19 +83,23 @@ public struct PostScriptMetadata: Equatable, Sendable {
                 continue
             }
 
+            // Ch. 14 p. 14-27: `%%EndComments` explicitly terminates the DSC header section.
             if line == "%%EndComments" {
                 inHeader = false
                 continue
             }
+            // Ch. 14 p. 14-31: `%%Trailer` begins the trailer where `(atend)` values are resolved.
             if line == "%%Trailer" {
                 inHeader = false
                 inTrailer = true
                 continue
             }
+            // Ch. 14 p. 14-29: count `%%Page:` markers as fallback if `%%Pages:` is absent.
             if line.hasPrefix("%%Page:") {
                 pageCommentCount += 1
             }
 
+            // Ch. 14 p. 14-27: any non-comment line implicitly terminates the header section.
             if inHeader && !line.hasPrefix("%") {
                 inHeader = false
             }
@@ -86,9 +108,10 @@ public struct PostScriptMetadata: Equatable, Sendable {
             guard line.hasPrefix("%%"), let colonIdx = line.firstIndex(of: ":") else { continue }
 
             let key = String(line[..<colonIdx])
-            let rawValue = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            let rawValue = trimDSCWhitespace(String(line[line.index(after: colonIdx)...]))
             let cleanedValue = stripOptionalDelimiters(rawValue)
 
+            // Ch. 14 p. 14-21: `(atend)` defers the value until the `%%Trailer` section.
             if rawValue == "(atend)" {
                 if inHeader {
                     deferredKeys.insert(key)
@@ -118,6 +141,7 @@ public struct PostScriptMetadata: Equatable, Sendable {
                 }
             case "%%Pages":
                 if meta.pages == nil {
+                    // `%%Pages: <num> [<order>]` — take only the leading page-count token.
                     let firstToken = cleanedValue.split(whereSeparator: { $0 == " " || $0 == "\t" }).first
                     if let firstToken, let n = Int(firstToken) {
                         meta.pages = n
@@ -216,7 +240,12 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
 // MARK: - DSC 2.0 Query Responder
 
 /// Parses and answers PostScript DSC 2.0 queries (`%!PS-Adobe-2.0 Query` and
-/// inline `%%?Begin...` / `%%?End...` blocks) per Inside AppleTalk Ch. 14.
+/// inline `%%?Begin...` / `%%?End...: <default>` blocks) per *Inside AppleTalk, Second Edition*,
+/// Chapter 14 (pp. 14-34–14-40).
+///
+/// Supports all 8 query categories defined in Ch. 14 (Feature p. 14-37, File p. 14-37,
+/// Font List p. 14-38, Font p. 14-38, Global p. 14-39, Printer p. 14-39, ProcSet p. 14-40,
+/// and VM Status p. 14-40) plus LaserWriter 8 extensions (`UAMethodsQuery`, `PassThroughQuery`).
 public struct PostScriptQueryResponder: Sendable {
     public let profile: PostScriptPrinterProfile
     private let fontSet: Set<String>
@@ -226,8 +255,8 @@ public struct PostScriptQueryResponder: Sendable {
         self.fontSet = Set(profile.fonts)
     }
 
-    /// Returns true if the document is a DSC query job (`%!PS-Adobe-2.0 Query` or
-    /// consists solely of DSC comments and `%%?Begin...%%?End...` query blocks).
+    /// Returns true if the document is a DSC query job (`%!PS-Adobe-2.0 Query`, Ch. 14 pp. 14-34, 14-42)
+    /// or consists solely of DSC comments and `%%?Begin...%%?End...` query blocks.
     public func isQueryDocument(_ data: Data) -> Bool {
         let text = decodePostScriptText(data)
         let lines = splitLines(text)
@@ -235,7 +264,7 @@ public struct PostScriptQueryResponder: Sendable {
         var inQueryBlock = false
 
         for (index, rawLine) in lines.enumerated() {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let trimmed = trimDSCWhitespace(rawLine)
             if trimmed.isEmpty { continue }
 
             if index == 0, trimmed.hasPrefix("%!") {
@@ -266,14 +295,14 @@ public struct PostScriptQueryResponder: Sendable {
         return sawQueryBlock
     }
 
-    /// Returns true if the buffer contains at least one complete `%%?Begin...%%?End...` block.
+    /// Returns true if the buffer contains at least one complete paired `%%?Begin...%%?End...` block.
     public func hasCompleteQueryBlock(_ data: Data) -> Bool {
         let text = decodePostScriptText(data)
         let lines = splitLines(text)
         var inQueryBlock = false
         var completed = false
         for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let trimmed = trimDSCWhitespace(rawLine)
             if trimmed.hasPrefix("%%?Begin") {
                 inQueryBlock = true
             } else if trimmed.hasPrefix("%%?End"), inQueryBlock {
@@ -285,10 +314,11 @@ public struct PostScriptQueryResponder: Sendable {
     }
 
     /// Evaluate all DSC 2.0 query blocks in `queryData` and return the concatenated
-    /// CR-delimited response bytes to send back over PAP.
+    /// CR-delimited response bytes to send back over PAP (Ch. 14 pp. 14-35–14-40).
     public func respond(to queryData: Data) -> Data {
         let text = decodePostScriptText(queryData)
         let rawLines = splitLines(text)
+        // Ch. 14 p. 14-21: merge `%%+` continuation lines before parsing query arguments.
         let lines = joinContinuationLines(rawLines)
 
         var output = ""
@@ -296,7 +326,7 @@ public struct PostScriptQueryResponder: Sendable {
         var currentArgs: String = ""
 
         for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let trimmed = trimDSCWhitespace(rawLine)
             if trimmed.hasPrefix("%%?Begin") {
                 let (keyword, args) = parseDirective(trimmed)
                 currentKeyword = keyword
@@ -312,9 +342,11 @@ public struct PostScriptQueryResponder: Sendable {
         return Data(output.utf8)
     }
 
+    /// Answer a single DSC 2.0 query block per *Inside AppleTalk, 2nd Ed.*, Ch. 14 (pp. 14-35–14-40).
     private func answerQuery(keyword: String, args: String, defaultResponse: String) -> String {
         switch keyword {
         case "%%?BeginQuery":
+            // Ch. 14 p. 14-39: Global Query (e.g. `rUaSpooler` used by LaserWriter 8).
             let queryName = firstToken(in: args)
             if queryName == "rUaSpooler" {
                 return "\(profile.isSpooler ? "true" : "false")\r"
@@ -322,15 +354,19 @@ public struct PostScriptQueryResponder: Sendable {
             return defaultLine(defaultResponse)
 
         case "%%?BeginUAMethodsQuery":
+            // LaserWriter 8 authentication query extension: advertise guest/no-login printing.
             return "NoUserLogin\r"
 
         case "%%?BeginPassThroughQuery":
+            // LaserWriter 8 pass-through capability query extension.
             return "false\r"
 
         case "%%?BeginPrinterQuery":
+            // Ch. 14 p. 14-39: Printer Query returns 3 CR-terminated lines: product, version, revision.
             return "\(profile.product)\r\(profile.version)\r\(profile.revision)\r"
 
         case "%%?BeginFeatureQuery":
+            // Ch. 14 p. 14-37: Feature Query returns the PPD feature value or `<default>`.
             let feature = firstToken(in: args)
             switch feature {
             case "*LanguageLevel":
@@ -350,6 +386,7 @@ public struct PostScriptQueryResponder: Sendable {
             }
 
         case "%%?BeginFontListQuery":
+            // Ch. 14 p. 14-38: Font List Query returns one font name per line, terminated by `*\r`.
             var reply = ""
             for font in profile.fonts {
                 reply += "\(font)\r"
@@ -358,6 +395,7 @@ public struct PostScriptQueryResponder: Sendable {
             return reply
 
         case "%%?BeginFontQuery":
+            // Ch. 14 p. 14-38: Font Query returns `1\r` (present) or `0\r` (absent) per font, then `*\r`.
             let requested = args.split(whereSeparator: { $0 == " " || $0 == "\t" }).map { token -> String in
                 let s = String(token)
                 return s.hasPrefix("/") ? String(s.dropFirst()) : s
@@ -373,16 +411,19 @@ public struct PostScriptQueryResponder: Sendable {
             return reply
 
         case "%%?BeginProcSetQuery":
+            // Ch. 14 p. 14-40: ProcSet Query returns `0\r` (not resident; driver should include procset).
             return "0\r"
 
         case "%%?BeginFileQuery":
+            // Ch. 14 p. 14-37: File Query returns `<default>` or `0\r` (file not present).
             return defaultResponse.isEmpty ? "0\r" : defaultLine(defaultResponse)
 
         case "%%?BeginVMStatusQuery":
+            // Ch. 14 p. 14-40: VM Status Query returns 3 lines (available, max, used) — here freeVM/used/level.
             return "\(profile.freeVM)\r1048576\r0\r"
 
         default:
-            // Ch. 14 p. 14-35: unrecognized queries MUST return <default>.
+            // Ch. 14 pp. 14-35–14-36: unrecognized queries MUST return `<default>` from `%%?End...: <default>`.
             return defaultLine(defaultResponse)
         }
     }
@@ -399,25 +440,25 @@ public struct PostScriptQueryResponder: Sendable {
     /// `"%%?EndPassThroughQuery false"` into `(keyword, args)`.
     private func parseDirective(_ line: String) -> (keyword: String, args: String) {
         if let colonIdx = line.firstIndex(of: ":") {
-            let keyword = String(line[..<colonIdx]).trimmingCharacters(in: .whitespaces)
-            let args = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            let keyword = trimDSCWhitespace(String(line[..<colonIdx]))
+            let args = trimDSCWhitespace(String(line[line.index(after: colonIdx)...]))
             return (keyword, args)
         }
         if let spaceIdx = line.firstIndex(where: { $0 == " " || $0 == "\t" }) {
             let keyword = String(line[..<spaceIdx])
-            let args = String(line[line.index(after: spaceIdx)...]).trimmingCharacters(in: .whitespaces)
+            let args = trimDSCWhitespace(String(line[line.index(after: spaceIdx)...]))
             return (keyword, args)
         }
         return (line, "")
     }
 
-    /// Join DSC `%%+` continuation lines onto the preceding directive line.
+    /// Join DSC `%%+` continuation lines onto the preceding directive line (Ch. 14 p. 14-21).
     private func joinContinuationLines(_ lines: [String]) -> [String] {
         var merged: [String] = []
         merged.reserveCapacity(lines.count)
         for line in lines {
             if line.hasPrefix("%%+"), !merged.isEmpty {
-                let tail = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                let tail = trimDSCWhitespace(String(line.dropFirst(3)))
                 if !tail.isEmpty {
                     merged[merged.count - 1] += " " + tail
                 }
@@ -430,6 +471,18 @@ public struct PostScriptQueryResponder: Sendable {
 }
 
 // MARK: - Text Helpers
+
+/// Trim leading and trailing ASCII space/tab characters (WASI-safe without `CharacterSet`).
+private func trimDSCWhitespace(_ text: String) -> String {
+    var slice = text[...]
+    while let first = slice.first, first == " " || first == "\t" {
+        slice = slice.dropFirst()
+    }
+    while let last = slice.last, last == " " || last == "\t" {
+        slice = slice.dropLast()
+    }
+    return String(slice)
+}
 
 private func decodePostScriptText(_ data: Data) -> String {
     if let utf8 = String(data: data, encoding: .utf8) {

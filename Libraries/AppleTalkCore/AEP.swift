@@ -1,8 +1,13 @@
 // AEP.swift
 // AppleTalkCore
 //
-// AppleTalk Echo Protocol (AEP) per Inside AppleTalk, Second Edition, Chapter 6:
-// - Wire constants, packet encoding/decoding, and validation (DDP type 4, socket 4)
+// AppleTalk Echo Protocol (AEP) per Inside AppleTalk, Second Edition (1990):
+// - Chapter 6: AppleTalk Echo Protocol (pp. 6-1 to 6-4, Figure 6-1 p. 6-3)
+// - Chapter 4: Datagram Delivery Protocol (pp. 4-5 to 4-17, Figures 4-3 & 4-4)
+// - Appendix C: AppleTalk Parameters (DDP pp. C-6 to C-8, Figs. C-3 & C-4; AEP p. C-9)
+//
+// Implements:
+// - Wire constants, packet encoding/decoding, and validation (DDP type 4, SAS socket 4)
 // - Always-on Echoer responder logic (Echo Request 0x01 -> Echo Reply 0x02)
 // - Async AEP ping client, target parser (numeric address or NBP name), and RTT statistics
 //   shared by `aft talk ping` and `AfterTalkGUI` diagnostics.
@@ -15,40 +20,59 @@ import Foundation
 
 // MARK: - Constants
 
-/// Constants for AEP (AppleTalk Echo Protocol, Inside AppleTalk 2nd Ed., Ch. 6 & Appendix C).
+/// Constants for AEP (AppleTalk Echo Protocol).
+///
+/// Specification references (*Inside AppleTalk, Second Edition*, 1990):
+/// - **Chapter 6** (pp. 6-2–6-4, **Figure 6-1** *AEP packet format*, p. 6-3)
+/// - **Chapter 4** (p. 4-5 SAS/DAS socket ranges, p. 4-13 max 586-byte DDP data)
+/// - **Appendix C** (pp. C-6–C-9, **Figure C-3** *DDP type field values* p. C-7,
+///   **Figure C-4** *DDP socket numbers* p. C-8, *AEP parameters* p. C-9)
+///
+/// Wire layout inside DDP Data (protocol type `4`, destination socket `4`):
+/// ```
+/// +-------------------+-----------------------------------+
+/// | Echo function (1B)| AEP data (0 to 585 bytes)         |
+/// | 1 = Echo Request  | arbitrary client-chosen payload   |
+/// | 2 = Echo Reply    | echoed verbatim by Echoer         |
+/// +-------------------+-----------------------------------+
+/// ```
 public enum AEPConstants {
-    /// DDP protocol type for AEP (`0x04`).
+    /// DDP protocol type for AEP (`0x04`, Ch. 6 Fig. 6-1 p. 6-3; App. C Fig. C-3 p. C-7 & p. C-9).
     public static let protocolType: UInt8 = DDPConstants.protocolAEP
 
-    /// Well-known Statically Assigned Socket (SAS) for the Echoer (`4`).
+    /// Well-known Statically Assigned Socket (SAS) for the Echoer (`4`, Ch. 6 p. 6-2; App. C Fig. C-4 p. C-8 & p. C-9).
     public static let echoerSocket: UInt8 = DDPConstants.aepSocket
 
-    /// AEP function code: Echo Request (`0x01`).
+    /// AEP Echo function code: Echo Request (`0x01`, Ch. 6 p. 6-3, Fig. 6-1; App. C p. C-9).
     public static let echoRequest: UInt8 = 1
 
-    /// AEP function code: Echo Reply (`0x02`).
+    /// AEP Echo function code: Echo Reply (`0x02`, Ch. 6 p. 6-3, Fig. 6-1; App. C p. C-9).
     public static let echoReply: UInt8 = 2
 
-    /// Minimum valid AEP packet size (1-byte function code + 0 bytes of AEP data).
+    /// Minimum valid AEP packet size in DDP data (1-byte Echo function + 0 bytes AEP data; Ch. 6 p. 6-3).
     public static let minimumPacketSize = 1
 
-    /// Maximum valid AEP packet size in DDP data (586 bytes = 1-byte function + 585 bytes data).
+    /// Maximum valid AEP packet size in DDP data (`586` bytes = 1-byte function + 585-byte data; Ch. 4 p. 4-13, App. C p. C-6).
     public static let maxPacketSize = DDPConstants.maxPayloadSize
 
-    /// Maximum AEP echo data payload size (585 bytes, per Inside AppleTalk Ch. 6 Fig. 6-1 & App. C).
+    /// Maximum AEP echo data payload size (`585` bytes, Ch. 6 Fig. 6-1 p. 6-3 & App. C p. C-9).
     public static let maxDataSize = DDPConstants.maxPayloadSize - 1
 
-    /// Default AEP echo data payload size in bytes for ping clients.
+    /// Default AEP echo data payload size in bytes for ping clients (fits comfortably in any DDP frame).
     public static let defaultPingPayloadSize = 32
 
-    /// Default dynamic local DDP socket used by `AEPPingClient` when the underlying IO
-    /// is not already bound to a specific socket.
+    /// Default Dynamically Assigned Socket (DAS `128...254`, Ch. 4 p. 4-5 & App. C Fig. C-4 p. C-8)
+    /// used by ``AEPPingClient`` when the underlying IO is not already bound to a specific socket.
     public static let defaultClientSocket: UInt8 = 240
 }
 
 // MARK: - Parsed Packet
 
-/// Parsed AEP packet (Inside AppleTalk Ch. 6, Figure 6-1).
+/// Parsed AEP packet (*Inside AppleTalk, 2nd Ed.*, Ch. 6, Figure 6-1, p. 6-3).
+///
+/// Represents the DDP data payload of a datagram carrying DDP type `4`:
+/// byte `0` holds the `Echo function` (`1` = Echo Request, `2` = Echo Reply) and
+/// bytes `1..<N` hold `0...585` bytes of opaque client-defined echo data.
 public enum AEPPacket: Equatable, Sendable {
     /// Echo Request (function `0x01`) with 0...585 bytes of opaque AEP data.
     case request(echoData: Data)
@@ -101,38 +125,49 @@ public enum AEPPacket: Equatable, Sendable {
 
 // MARK: - Packet Builder & Parser
 
-/// Pure functions for building, validating, and parsing AEP packets.
+/// Pure functions for building, validating, and parsing AEP packets per
+/// *Inside AppleTalk, Second Edition*, Ch. 6 (pp. 6-2–6-4, Fig. 6-1) and App. C (p. C-9).
 public enum AEPPacketBuilder {
 
     // MARK: - Validation
 
-    /// Result of validating an incoming datagram for AEP Echo Request processing.
+    /// Result of validating an incoming DDP datagram against the Echoer rules in
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 6 (p. 6-3).
     public enum ValidationResult: Equatable, Sendable {
-        /// Not an AEP packet (DDP protocol type != 4).
+        /// Not an AEP packet (DDP protocol type != `4`, Ch. 6 p. 6-3).
         case notAEP
-        /// AEP packet, but function code != 1 (e.g. Echo Reply or unknown code).
+        /// AEP packet, but byte 0 Echo function != `1` (e.g. Echo Reply `2` or unknown code; must be ignored per Ch. 6 p. 6-3).
         case notEchoRequest
-        /// Invalid packet (empty or exceeds DDP 586-byte maximum).
+        /// Invalid packet (DDP data length == `0` per Ch. 6 p. 6-3, or > `586` bytes per Ch. 4 p. 4-13).
         case invalid
-        /// Valid Echo Request with its opaque echo data (excluding byte 0).
+        /// Valid Echo Request (`0x01`) with its `0...585` bytes of opaque echo data (excluding byte 0).
         case echoRequest(echoData: Data)
     }
 
-    /// Validate an incoming datagram as an AEP Echo Request.
+    /// Validate an incoming DDP datagram as an AEP Echo Request (*Inside AppleTalk, 2nd Ed.*, Ch. 6 p. 6-3).
+    ///
+    /// Enforces the three Echoer preconditions:
+    /// 1. `DDP type == 4` (AEP; otherwise discard)
+    /// 2. `1 <= DDP data length <= 586` (empty packets discarded per Ch. 6 p. 6-3; > 586 rejected per Ch. 4 p. 4-13)
+    /// 3. Byte 0 `Echo function == 1` (`Echo Request`; any other value is ignored without replying)
     public static func validateEchoRequest(_ datagram: AppleTalkDatagram) -> ValidationResult {
+        // Ch. 6 p. 6-3: Echoer discards packets whose DDP type is not 4.
         guard datagram.protocolType == AEPConstants.protocolType else {
             return .notAEP
         }
 
+        // Ch. 6 p. 6-3 (data length 0 discarded) & Ch. 4 p. 4-13 (max DDP data 586 bytes).
         guard datagram.payload.count >= AEPConstants.minimumPacketSize,
               datagram.payload.count <= AEPConstants.maxPacketSize else {
             return .invalid
         }
 
+        // Ch. 6 p. 6-3: Echoer responds ONLY when Echo function byte == 1 (Echo Request).
         guard datagram.payload[datagram.payload.startIndex] == AEPConstants.echoRequest else {
             return .notEchoRequest
         }
 
+        // Bytes 1..N carry 0...585 bytes of opaque AEP data (Fig. 6-1, p. 6-3).
         let echoData = datagram.payload.count > 1
             ? Data(datagram.payload.dropFirst())
             : Data()
@@ -140,7 +175,7 @@ public enum AEPPacketBuilder {
         return .echoRequest(echoData: echoData)
     }
 
-    /// Quick check for whether a datagram carries a valid AEP Echo Request.
+    /// Quick check for whether a datagram carries a valid AEP Echo Request (Ch. 6 p. 6-3).
     public static func isEchoRequest(_ datagram: AppleTalkDatagram) -> Bool {
         if case .echoRequest = validateEchoRequest(datagram) {
             return true
@@ -150,25 +185,28 @@ public enum AEPPacketBuilder {
 
     // MARK: - Packet Building
 
-    /// Build an AEP Echo Request payload (`[0x01] + echoData`).
+    /// Build an AEP Echo Request DDP payload (`[0x01] + echoData`) per Ch. 6 Fig. 6-1 (p. 6-3).
     public static func echoRequestPacket(echoData: Data = Data()) -> Data {
         var packet = Data(capacity: 1 + echoData.count)
+        // Byte 0: Echo function = 1 (Echo Request), followed by opaque AEP data (0...585B).
         packet.append(AEPConstants.echoRequest)
         packet.append(echoData)
         return packet
     }
 
-    /// Build an AEP Echo Reply payload (`[0x02] + echoData`).
+    /// Build an AEP Echo Reply DDP payload (`[0x02] + echoData`) per Ch. 6 Fig. 6-1 (p. 6-3).
     public static func echoReplyPacket(echoData: Data) -> Data {
         var packet = Data(capacity: 1 + echoData.count)
+        // Byte 0: Echo function = 2 (Echo Reply), followed by echoed AEP data verbatim.
         packet.append(AEPConstants.echoReply)
         packet.append(echoData)
         return packet
     }
 
     /// Transform an incoming Echo Request payload into an Echo Reply payload per
-    /// Inside AppleTalk Ch. 6: change byte 0 from `0x01` to `0x02` and preserve all
-    /// subsequent bytes verbatim. Returns `nil` if empty, > 586 bytes, or byte 0 != `0x01`.
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 6 (p. 6-3): overwrite byte 0 from `0x01` (`Echo Request`)
+    /// to `0x02` (`Echo Reply`) and preserve all subsequent `0...585` bytes verbatim.
+    /// Returns `nil` if empty, `> 586` bytes, or byte 0 != `0x01`.
     public static func buildReplyFromRequest(_ requestPayload: Data) -> Data? {
         guard requestPayload.count >= AEPConstants.minimumPacketSize,
               requestPayload.count <= AEPConstants.maxPacketSize,
@@ -176,6 +214,7 @@ public enum AEPPacketBuilder {
             return nil
         }
 
+        // Ch. 6 p. 6-3: Echoer changes the first byte to 2 (Echo Reply) and leaves remaining bytes untouched.
         var reply = Data(requestPayload)
         reply[reply.startIndex] = AEPConstants.echoReply
         return reply
@@ -183,9 +222,12 @@ public enum AEPPacketBuilder {
 
     /// Build deterministic AEP echo data for ping sequence correlation and integrity checking.
     ///
-    /// Layout (clamped to `0...585` bytes):
-    /// - `size >= 6`: `[4-byte BE sessionToken][2-byte BE sequence][repeating 0x00..0xFF pattern]`
-    /// - `2 <= size < 6`: `[2-byte BE sequence][repeating pattern]`
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 6 (p. 6-4), AEP data is opaque to the Echoer, so
+    /// the client embeds correlation fields to match replies to outstanding requests.
+    ///
+    /// Layout (clamped to `0...585` bytes per Ch. 6 Fig. 6-1 & App. C p. C-9):
+    /// - `size >= 6`: `[4-byte BE sessionToken][2-byte BE sequence][repeating 0x10..0xFF, 0x00.. wrapping fill]`
+    /// - `2 <= size < 6`: `[2-byte BE sequence][repeating 0x10.. wrapping fill]`
     /// - `size == 1`: `[low byte of sequence]`
     /// - `size == 0`: empty `Data`
     public static func buildPingPayload(
@@ -193,23 +235,28 @@ public enum AEPPacketBuilder {
         sequence: UInt16,
         size: Int
     ) -> Data {
+        // Clamp to Appendix C p. C-9 AEP maximum data size (585 bytes).
         let clamped = max(0, min(size, AEPConstants.maxDataSize))
         guard clamped > 0 else { return Data() }
 
         var data = Data(capacity: clamped)
         if clamped >= 6 {
+            // Bytes 0..3: big-endian 32-bit session token isolates concurrent ping runs.
             data.append(UInt8((sessionToken >> 24) & 0xFF))
             data.append(UInt8((sessionToken >> 16) & 0xFF))
             data.append(UInt8((sessionToken >> 8) & 0xFF))
             data.append(UInt8(sessionToken & 0xFF))
+            // Bytes 4..5: big-endian 16-bit sequence number identifies the request.
             data.append(UInt8((sequence >> 8) & 0xFF))
             data.append(UInt8(sequence & 0xFF))
+            // Bytes 6..<clamped: deterministic wrapping fill pattern starting at 0x10 for integrity checks.
             var fill: UInt8 = 0x10
             for _ in 6..<clamped {
                 data.append(fill)
                 fill &+= 1
             }
         } else if clamped >= 2 {
+            // Compact layout when payloadSize is 2..5: big-endian sequence + wrapping 0x10 fill.
             data.append(UInt8((sequence >> 8) & 0xFF))
             data.append(UInt8(sequence & 0xFF))
             var fill: UInt8 = 0x10
@@ -218,6 +265,7 @@ public enum AEPPacketBuilder {
                 fill &+= 1
             }
         } else {
+            // 1-byte payload: low octet of sequence number.
             data.append(UInt8(sequence & 0xFF))
         }
         return data
@@ -225,8 +273,11 @@ public enum AEPPacketBuilder {
 
     // MARK: - Response Address Calculation
 
-    /// Calculate the destination address for an Echo Reply.
-    /// Uses `localNode` only as a fallback if `datagram.sourceNode == 0`.
+    /// Calculate the destination internet socket address for an Echo Reply per Ch. 6 (p. 6-3).
+    ///
+    /// Returns the Echo Request's originating `(sourceNet, sourceNode, sourceSocket)`, substituting
+    /// `localNode` only as a defensive fallback if `datagram.sourceNode == 0` (unknown node ID,
+    /// Ch. 4 pp. 4-6–4-7).
     public static func replyDestination(
         for datagram: AppleTalkDatagram,
         localNode: UInt8
@@ -241,14 +292,17 @@ public enum AEPPacketBuilder {
 
     // MARK: - Parsing
 
-    /// Parse an AEP payload (DDP data of protocol type 4).
-    /// Returns `nil` if empty, exceeds 586 bytes, or carries an unknown function code.
+    /// Parse an AEP payload (DDP data of protocol type `4`, Ch. 6 Fig. 6-1 p. 6-3).
+    ///
+    /// Returns `nil` if empty, exceeds `586` bytes (Ch. 4 p. 4-13), or carries an Echo function
+    /// code other than `1` (`Echo Request`) or `2` (`Echo Reply`).
     public static func parse(_ payload: Data) -> AEPPacket? {
         guard payload.count >= AEPConstants.minimumPacketSize,
               payload.count <= AEPConstants.maxPacketSize else {
             return nil
         }
 
+        // Byte 0 = Echo function; bytes 1..N = AEP data (0...585 bytes, Fig. 6-1 p. 6-3).
         let functionCode = payload[payload.startIndex]
         let echoData = payload.count > 1
             ? Data(payload.dropFirst())
@@ -267,22 +321,28 @@ public enum AEPPacketBuilder {
 
 // MARK: - Always-On AEP Responder (Echoer on Socket 4)
 
-/// Pure AEP Echoer responder (DDP socket 4, protocol type 4) per Inside AppleTalk Ch. 6.
+/// Pure AEP Echoer responder (DDP SAS socket `4`, DDP type `4`) per
+/// *Inside AppleTalk, Second Edition*, Ch. 6 (pp. 6-2–6-3, Fig. 6-1) and App. C (p. C-9).
 ///
 /// Used by `LocalAppleTalkService`, `LToUDPService`, `AURPTunnelService`, `AppleTalkNode`,
-/// and `AppleTalkRouter` so Classic Macs (e.g. InterPoll) can ping AfterTalk whenever any
+/// and `AppleTalkRouter` so Classic Macs (e.g. Apple InterPoll) can ping AfterTalk whenever any
 /// AppleTalk transport is active.
 public enum AEPResponder {
-    /// A prepared Echo Reply ready for transmission back to the requester.
+    /// A prepared AEP Echo Reply ready for transmission back to the requester's originating socket.
     public struct Reply: Equatable, Sendable {
+        /// Originating requester internet socket address `(sourceNet, sourceNode, sourceSocket)`.
         public let destination: AppleTalkAddress
+        /// Always SAS socket `4` (Echoer socket, Ch. 6 p. 6-2 & App. C Fig. C-4 p. C-8).
         public let sourceSocket: UInt8
+        /// Always DDP protocol type `4` (AEP, Ch. 6 p. 6-3 & App. C Fig. C-3 p. C-7).
         public let protocolType: UInt8
+        /// Echo Reply payload (`[0x02] + original echoData`, `1...586` bytes).
         public let payload: Data
         /// Unicast 6-byte source hardware address from the request frame, if available
         /// (for direct-link EtherTalk replies without an extra AARP round-trip).
         public let replyHardwareAddress: [UInt8]?
 
+        /// Create a prepared Echo Reply descriptor.
         public init(
             destination: AppleTalkAddress,
             sourceSocket: UInt8 = AEPConstants.echoerSocket,
@@ -299,7 +359,7 @@ public enum AEPResponder {
     }
 
     /// Evaluate an incoming DDP datagram and construct the Echo Reply if it is a valid
-    /// AEP Echo Request addressed to this node's Echoer (socket 4).
+    /// AEP Echo Request addressed to this node's Echoer (SAS socket `4`, Ch. 6 pp. 6-2–6-3).
     ///
     /// - Parameters:
     ///   - datagram: Incoming DDP datagram.
@@ -307,7 +367,7 @@ public enum AEPResponder {
     ///   - networkRange: Optional local cable `THIS-NET-RANGE` for Phase 2 broadcast matching.
     ///   - allowIntranodeSelf: If `true`, allows an intranode ping from another socket on the
     ///     same node (never from socket 4 to prevent loops). Wire transports pass `false`.
-    /// - Returns: A `Reply` to transmit, or `nil` if the datagram should not be echoed.
+    /// - Returns: A ``Reply`` to transmit, or `nil` if the datagram should not be echoed.
     public static func makeReply(
         for datagram: AppleTalkDatagram,
         localAddress: AppleTalkAddress?,
@@ -315,18 +375,20 @@ public enum AEPResponder {
         allowIntranodeSelf: Bool = false
     ) -> Reply? {
         guard let localAddress else { return nil }
+        // Ch. 6 pp. 6-2–6-3: Echoer listens strictly on SAS socket 4 and requires DDP type 4.
         guard datagram.protocolType == AEPConstants.protocolType,
               datagram.destinationSocket == AEPConstants.echoerSocket else {
             return nil
         }
 
-        // DDP source node 0 (unknown) and 255 (broadcast), and sockets 0 / 255 are invalid reply targets.
+        // Ch. 4 pp. 4-5–4-7 & App. C Fig. C-4: node 0 (unknown), node 255 (broadcast),
+        // and sockets 0 / 255 (reserved/invalid) are never valid unicast reply targets.
         guard datagram.sourceNode != 0, datagram.sourceNode != 0xFF,
               datagram.sourceSocket != 0, datagram.sourceSocket != 0xFF else {
             return nil
         }
 
-        // Prevent self-echo loops: ignore wire frames claiming our own node on our network.
+        // Prevent self-echo loops: ignore wire frames claiming our own node on our local network.
         let sameNode = datagram.sourceNode == localAddress.node
         let sameLocalNet = datagram.sourceNet == localAddress.network
             || datagram.sourceNet == 0
@@ -337,27 +399,32 @@ public enum AEPResponder {
             }
         }
 
-        // Verify destination addresses this node (or broadcast 0xFF on our cable).
+        // Verify destination node matches our node ID or cable broadcast 0xFF (Ch. 4 pp. 4-6–4-7).
         let destNodeMatches = datagram.destinationNode == localAddress.node || datagram.destinationNode == 0xFF
         guard destNodeMatches else { return nil }
 
+        // Verify destination network matches our network, 0 (this-cable wildcard, Ch. 4 p. 4-6),
+        // or a Phase 2 cable-wide broadcast within THIS-NET-RANGE.
         let destNetMatches = datagram.destinationNet == localAddress.network
             || datagram.destinationNet == 0
             || localAddress.network == 0
             || (datagram.destinationNode == 0xFF && (networkRange?.contains(datagram.destinationNet) ?? false))
         guard destNetMatches else { return nil }
 
-        // Transform function code 0x01 -> 0x02, preserving all 0...585 AEP data bytes verbatim.
+        // Ch. 6 p. 6-3: flip byte 0 from 0x01 (Echo Request) -> 0x02 (Echo Reply), keeping bytes 1..N intact.
         guard let replyPayload = AEPPacketBuilder.buildReplyFromRequest(datagram.payload) else {
             return nil
         }
 
+        // Ch. 6 p. 6-3: reply to the Echo Request sender's internet socket address.
         let destination = AppleTalkAddress(
             network: datagram.sourceNet,
             node: datagram.sourceNode,
             socket: datagram.sourceSocket
         )
 
+        // Only reuse linkSource as a direct-reply MAC when it is a valid 6-byte unicast address
+        // (IEEE 802.3 I/G multicast bit 0 of byte 0 == 0).
         let directMAC: [UInt8]?
         if let mac = datagram.linkSource, mac.count == 6, (mac[0] & 0x01) == 0 {
             directMAC = mac
@@ -659,30 +726,46 @@ public struct AEPPingResult: Equatable, Sendable {
 
 /// Async AppleTalk Echo Protocol (AEP) ping client over any `AppleTalkDatagramIO`.
 ///
+/// Implements the AEP client operation described in *Inside AppleTalk, Second Edition*,
+/// Ch. 6 (p. 6-4): resolves an optional NBP target to its network/node, transmits Echo Requests
+/// (`DDP type = 4`, `Echo function = 1`) from an open client socket to destination SAS socket `4`,
+/// correlates Echo Replies (`Echo function = 2`) by exact payload equality, and estimates RTT.
+///
 /// Works over EtherTalk (`LocalAppleTalkService`), `AppleTalkSocket`, `LToUDPService`,
 /// `AURPTunnelService`, XPC helper proxy (`XPCDDPDatagramIO`), and in-memory test mocks.
 public struct AEPPingClient: Sendable {
+    /// Underlying DDP datagram transport used to send Echo Requests and receive Echo Replies.
     public let io: any AppleTalkDatagramIO
 
+    /// Create an AEP ping client backed by `io`.
     public init(io: any AppleTalkDatagramIO) {
         self.io = io
     }
 
     /// Check whether an incoming DDP datagram is an exact matching Echo Reply for a sent request.
+    ///
+    /// Verifies per *Inside AppleTalk, 2nd Ed.*, Ch. 6 (pp. 6-3–6-4):
+    /// - `DDP type == 4` (AEP)
+    /// - `destinationSocket == expectedSourceSocket` (Echoer returns reply to requester's socket)
+    /// - `sourceSocket == 4` (Echoer SAS socket)
+    /// - Responder network/node matches `expectedTarget` (allowing node `0xFF` broadcast and
+    ///   network `0` local-cable wildcard per Ch. 4 pp. 4-6–4-7)
+    /// - Payload decodes as `.reply` (`0x02`) with byte-for-byte identical echo data
     public static func matchesReply(
         _ datagram: AppleTalkDatagram,
         expectedTarget: AppleTalkAddress,
         expectedSourceSocket: UInt8,
         expectedEchoData: Data
     ) -> Bool {
+        // Ch. 6 pp. 6-3–6-4: Echo Reply uses DDP type 4 from Echoer SAS 4 back to requester's socket.
         guard datagram.protocolType == AEPConstants.protocolType,
               datagram.destinationSocket == expectedSourceSocket,
               datagram.sourceSocket == AEPConstants.echoerSocket else {
             return false
         }
 
-        // Broadcast target (node 0xFF) accepts replies from any responder node;
-        // unicast target must match responder node and network (0 = local wildcard per Ch. 4 p. 4-21).
+        // Broadcast target (node 0xFF, Ch. 4 p. 4-7) accepts replies from any responder node;
+        // unicast target must match responder node and network (0 = local cable wildcard, Ch. 4 p. 4-6).
         if expectedTarget.node != 0xFF {
             guard datagram.sourceNode == expectedTarget.node else { return false }
             let netMatches = expectedTarget.network == 0
@@ -691,6 +774,7 @@ public struct AEPPingClient: Sendable {
             guard netMatches else { return false }
         }
 
+        // Ch. 6 p. 6-4: correlate Echo Reply (function 2) by comparing echoed client-chosen data.
         guard case .reply(let echoedData) = AEPPacketBuilder.parse(datagram.payload) else {
             return false
         }
@@ -698,8 +782,12 @@ public struct AEPPingClient: Sendable {
         return echoedData == expectedEchoData
     }
 
-    /// Resolve an `AEPPingTarget` (numeric address or NBP name) to a concrete destination
-    /// address with socket 4 (`AEPConstants.echoerSocket`).
+    /// Resolve an ``AEPPingTarget`` (numeric address or NBP name) to a concrete destination
+    /// address with socket `4` (``AEPConstants/echoerSocket``).
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 6 (p. 6-4), an AEP client resolving a target via NBP
+    /// keeps the resolved network and node numbers and targets SAS socket `4` (Echoer) rather than
+    /// the NBP entity's service socket.
     public static func resolveTarget(
         _ target: AEPPingTarget,
         io: any AppleTalkDatagramIO,
@@ -710,6 +798,7 @@ public struct AEPPingClient: Sendable {
     ) async throws -> (address: AppleTalkAddress, resolvedNBPName: String?) {
         switch target {
         case .address(let addr):
+            // Normalize destination socket to Echoer SAS 4 (Ch. 6 p. 6-2).
             let normalized = AppleTalkAddress(
                 network: addr.network,
                 node: addr.node,
@@ -733,8 +822,8 @@ public struct AEPPingClient: Sendable {
             guard let tuple = tuples.first else {
                 throw AEPPingError.nbpNotFound(target.displayDescription)
             }
-            // Per Inside AppleTalk Ch. 6 & Inside Macintosh DDP p. 7-33:
-            // keep the resolved network and node, and set socket to 4 (Echoer).
+            // Per Inside AppleTalk 2nd Ed., Ch. 6 (p. 6-4): keep the NBP-resolved network and node
+            // and direct the Echo Request to SAS socket 4 (Echoer).
             let echoAddr = AppleTalkAddress(
                 network: tuple.network,
                 node: tuple.node,

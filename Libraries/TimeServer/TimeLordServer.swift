@@ -4,8 +4,19 @@
 // AppleTalk ATP TimeLord server (`<name>:TimeLord@<zone>`) compatible with
 // Classic Mac System 6–8.1 Tardis / TimeLord CDEVs and Apple IIgs DaveX clients,
 // plus a lightweight TimeLord ATP client for CLI queries and automated testing.
+//
+// Specification references:
+// - Inside AppleTalk, Second Edition (1990), Chapter 7: Name Binding Protocol (NBP, pp. 7-1 to 7-17)
+// - Inside AppleTalk, Second Edition (1990), Chapter 8: Zone Information Protocol (ZIP, pp. 8-1 to 8-24)
+// - Inside AppleTalk, Second Edition (1990), Chapter 9: AppleTalk Transaction Protocol (ATP, pp. 9-1 to 9-28;
+//   ALO pp. 9-5 to 9-6; XO RspCB caching & TRel release timer pp. 9-6 to 9-8, 9-15, 9-21 to 9-25)
+// - Netatalk `etc/timelord/timelord.c` & University of Melbourne CAP Timelord / Tardis wire protocol
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import AppleTalkCore
 import Logging
 
@@ -13,15 +24,23 @@ private let timeLordLogger = Logger(label: "com.codebutler.aftertalk.timelord")
 
 // MARK: - Configuration, Records, Events & Snapshot
 
+/// Runtime configuration for ``TimeLordServer``.
+///
+/// Controls the NBP entity identity (`<serverName>:TimeLord@<zone>`), GMT vs. local epoch mode
+/// (``TimeLordTimeZoneMode``), and optional explicit DDP socket binding.
 public struct TimeLordServerConfiguration: Sendable, Equatable {
+    /// NBP Object name (fitted to the 32-byte NBP field limit per *Inside AppleTalk*, Ch. 7 p. 7-17).
     public var serverName: String
+    /// NBP Zone name (`"*"` registers in the node's default/local zone per Ch. 7 p. 7-17).
     public var zone: String
+    /// Whether served Mac epoch timestamps use UTC (`.gmt`) or local wall-clock time (`.local`).
     public var timeZoneMode: TimeLordTimeZoneMode
-    /// Optional explicit DDP socket number. When `nil`, allocates a dynamic socket
-    /// on `AppleTalkNode` or defaults to `TimeLordConstants.defaultStandaloneSocket` (204)
-    /// in standalone mode.
+    /// Optional explicit DDP socket number. When `nil`, allocates a dynamic socket (DAS `128...254`,
+    /// Ch. 4 p. 4-5) on `AppleTalkNode` or defaults to ``TimeLordConstants/defaultStandaloneSocket``
+    /// (`204`) in standalone mode.
     public var socket: UInt8?
 
+    /// Create a TimeLord server configuration.
     public init(
         serverName: String = TimeLordServerConfiguration.defaultServerName(),
         zone: String = "*",
@@ -34,28 +53,42 @@ public struct TimeLordServerConfiguration: Sendable, Equatable {
         self.socket = socket
     }
 
+    /// Derive a default NBP-safe server name from the host's short hostname (falling back to `"AfterTalk"`).
     public static func defaultServerName() -> String {
+        #if os(WASI)
+        return "AfterTalk"
+        #else
         let host = ProcessInfo.processInfo.hostName
             .split(separator: ".")
             .first
-            .map(String.init)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if host.isEmpty {
+            .map(String.init) ?? ""
+        let trimmed = trimWhitespace(host)
+        if trimmed.isEmpty {
             return "AfterTalk"
         }
-        return NBPNameMatcher.fitted(host)
+        return NBPNameMatcher.fitted(trimmed)
+        #endif
     }
 }
 
+/// Audit record of a single TimeLord `TL_GETTIME` request served by ``TimeLordServer``.
 public struct TimeLordSyncRecord: Sendable, Equatable, Identifiable {
+    /// Monotonically increasing record ID for UI table identity.
     public let id: UInt64
+    /// Server clock instant when the request was handled.
     public let timestamp: Date
+    /// Requester AppleTalk address formatted as `"net.node.socket"`.
     public let clientAddress: String
+    /// Optional MacRoman machine name supplied by Tardis clients.
     public let clientName: String?
+    /// Optional Tardis context (`at boot` vs `in chooser`).
     public let context: TimeLordRequestContext?
+    /// 32-bit unsigned Classic Mac epoch timestamp returned in `TL_OK`.
     public let servedMacTime: UInt32
+    /// True if `TL_OK` was served; false for failed/invalid requests.
     public let succeeded: Bool
 
+    /// Create a TimeLord sync record.
     public init(
         id: UInt64,
         timestamp: Date,
@@ -75,24 +108,40 @@ public struct TimeLordSyncRecord: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Asynchronous lifecycle and traffic events emitted by ``TimeLordServer``.
 public enum TimeLordServerEvent: Sendable, Equatable {
+    /// Server bound its AppleTalk socket and began answering TimeLord ATP requests.
     case started(address: AppleTalkAddress, interface: String)
+    /// Server answered a `TL_GETTIME` request with `TL_OK`.
     case timeServed(TimeLordSyncRecord)
+    /// Server rejected an unrecognized command code with `TL_BAD`.
     case invalidRequest(command: UInt32, client: AppleTalkAddress)
+    /// Server stopped and released its AppleTalk socket.
     case stopped
 }
 
+/// Point-in-time status snapshot returned by ``TimeLordServer/snapshot()`` for CLI/GUI views.
 public struct TimeLordServerSnapshot: Sendable, Equatable {
+    /// Whether the server read loop is active.
     public let isRunning: Bool
+    /// Configured NBP server object name.
     public let serverName: String
+    /// Active AppleTalk interface label (or `"node"` when sharing an `AppleTalkNode`).
     public let interface: String
+    /// Bound `(network, node, socket)` address while running, or `nil` when stopped.
     public let boundAddress: AppleTalkAddress?
+    /// Active GMT vs. local epoch mode.
     public let timeZoneMode: TimeLordTimeZoneMode
+    /// Total unique `TL_GETTIME` requests served (XO retransmissions do not increment this count).
     public let requestsServed: UInt64
+    /// Total requests rejected with `TL_BAD`.
     public let invalidRequests: UInt64
+    /// Most recent sync records (newest first, capped at 50 entries).
     public let recentSyncs: [TimeLordSyncRecord]
+    /// Timestamp when the server was started, or `nil` when stopped.
     public let startedAt: Date?
 
+    /// Create a server status snapshot.
     public init(
         isRunning: Bool,
         serverName: String,
@@ -121,25 +170,37 @@ public struct TimeLordServerSnapshot: Sendable, Equatable {
 /// AppleTalk ATP TimeLord server supporting both a shared `AppleTalkNode` and
 /// standalone `AppleTalkDatagramIO` (`LocalAppleTalkService`, `LToUDPService`,
 /// `AURPTunnelService`, `XPCDDPDatagramIO`).
+///
+/// Implements both ATP transaction modes defined in *Inside AppleTalk, Second Edition*, Ch. 9:
+/// - **At-Least-Once (ALO, `XO = 0`, pp. 9-5–9-6)**: answers every `TReq` directly with a fresh
+///   `TResp` (`0x90`, `EOM = 1`, `seq = 0`).
+/// - **Exactly-Once (XO, `XO = 1`, pp. 9-6–9-8, 9-15, 9-24–9-25)**: caches each `TResp` in an
+///   in-memory RspCB table keyed by `(requesterAddress, TID)` for the client's requested `TRel`
+///   release-timer duration (CI bits 2–0: 30 s to 8 min, defaulting to 30 s), replays the cached
+///   `TResp` on duplicate `TReq` without double-counting, resets the release timer on replay, and
+///   frees the entry immediately upon receiving a matching `TRel` (`0xC0`).
 public actor TimeLordServer {
     private enum Mode {
         case node(AppleTalkNode)
         case standalone(io: AppleTalkDatagramIO, interface: String, preferredAddress: AppleTalkAddress?, ownsIO: Bool)
     }
 
+    /// ATP RspCB lookup key per *Inside AppleTalk*, Ch. 9 p. 9-24 (requester socket address + TID).
     private struct XOKey: Hashable {
         let requester: AppleTalkAddress
         let transactionID: UInt16
     }
 
+    /// Cached ATP XO response buffer (RspCB) with its release-timer timestamp and negotiated TTL.
     private struct CachedXOReply {
         let payload: Data
-        let createdAt: Date
+        var lastActivityAt: Date
+        let releaseTimeout: TimeInterval
     }
 
     private static let maxRecentSyncs = 50
-    private static let xoCacheTTL: TimeInterval = 30.0
 
+    /// Immutable server configuration provided at initialization.
     public let configuration: TimeLordServerConfiguration
     private let mode: Mode
     private let clock: @Sendable () -> Date
@@ -162,7 +223,8 @@ public actor TimeLordServer {
     private var invalidRequests: UInt64 = 0
     private var recentSyncs: [TimeLordSyncRecord] = []
 
-    /// Create a TimeLord server running on an existing `AppleTalkNode`.
+    /// Create a TimeLord server running on an existing shared `AppleTalkNode`
+    /// (which handles address acquisition, NBP NIS registration, and socket multiplexing).
     public init(
         node: AppleTalkNode,
         configuration: TimeLordServerConfiguration = TimeLordServerConfiguration(),
@@ -177,7 +239,8 @@ public actor TimeLordServer {
         self.onEvent = onEvent
     }
 
-    /// Create a standalone TimeLord server running directly over any `AppleTalkDatagramIO`.
+    /// Create a standalone TimeLord server running directly over any `AppleTalkDatagramIO`
+    /// (handling its own address acquisition and NBP `LkUp`/`FwdReq` responses on socket 2).
     public init(
         io: AppleTalkDatagramIO,
         interface: String,
@@ -196,6 +259,7 @@ public actor TimeLordServer {
         self.onEvent = onEvent
     }
 
+    /// Bound AppleTalk internet socket address while running, or `nil` when stopped.
     public var listeningAddress: AppleTalkAddress? { serverAddress }
 
     /// Start the TimeLord server, bind an ATP socket, register `<name>:TimeLord@<zone>`,
@@ -271,7 +335,7 @@ public actor TimeLordServer {
         return bound
     }
 
-    /// Stop the TimeLord server and release its AppleTalk socket.
+    /// Stop the TimeLord server, cancel its receive task, clear XO RspCB cache, and release the socket.
     public func stop() async {
         guard isRunning || serverIO != nil else { return }
         isRunning = false
@@ -296,7 +360,7 @@ public actor TimeLordServer {
         await onEvent?(.stopped)
     }
 
-    /// Actor-safe live snapshot for CLI status displays and Platinum GUI tables.
+    /// Return an actor-safe live status snapshot for CLI status displays and Platinum GUI tables.
     public func snapshot() -> TimeLordServerSnapshot {
         TimeLordServerSnapshot(
             isRunning: isRunning,
@@ -313,6 +377,7 @@ public actor TimeLordServer {
 
     // MARK: - Receive Loop
 
+    /// Continuously poll `serverIO.readDDP()` until stopped or cancelled.
     private func runReadLoop() async {
         guard let io = serverIO else { return }
         while !Task.isCancelled && isRunning {
@@ -335,10 +400,14 @@ public actor TimeLordServer {
         }
     }
 
+    /// Filter and dispatch an incoming DDP datagram to standalone NBP NIS handling or ATP handling.
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
         guard let srvAddr = serverAddress else { return }
 
         if isStandaloneMode {
+            // Standalone mode sees all cable traffic: accept unicast to our node, cable broadcast 0xFF,
+            // and Phase 2 zone-multicast NBP LkUp packets addressed to node 0x00 on NIS socket 2
+            // (Inside AppleTalk Ch. 7 & Ch. 8).
             let isNBPLookupForLocalNet = datagram.destinationNode == 0x00
                 && (datagram.destinationNet == srvAddr.network || datagram.destinationNet == 0)
                 && datagram.protocolType == DDPConstants.protocolNBP
@@ -348,10 +417,12 @@ public actor TimeLordServer {
                 || isNBPLookupForLocalNet
             guard isForUs else { return }
 
+            // Drop looped-back echoes of our own transmitted packets.
             let isOwnEcho = datagram.sourceNode == srvAddr.node
                 && (datagram.sourceNet == srvAddr.network || datagram.sourceNet == 0)
             if isOwnEcho { return }
 
+            // Answer NBP lookups on SAS socket 2 (NIS, Inside AppleTalk Ch. 7 p. 7-10 & App. C Fig. C-4).
             if datagram.protocolType == DDPConstants.protocolNBP
                 && datagram.destinationSocket == NBPConstants.nisSocket {
                 await handleStandaloneNBPRequest(datagram, serverAddress: srvAddr)
@@ -361,6 +432,7 @@ public actor TimeLordServer {
             guard datagram.destinationSocket == srvAddr.socket else { return }
         }
 
+        // Dispatch DDP protocol type 3 (ATP, Inside AppleTalk Ch. 9 & App. C Fig. C-3) to TimeLord.
         if datagram.protocolType == DDPConstants.protocolATP {
             await handleATPDatagram(datagram)
         }
@@ -368,14 +440,19 @@ public actor TimeLordServer {
 
     // MARK: - Standalone NBP Responder
 
+    /// Answer NBP `LkUp` (`0x02`) and router-forwarded `FwdReq` (`0x04`) queries matching
+    /// `<serverName>:TimeLord@<zone>` per *Inside AppleTalk, 2nd Ed.*, Ch. 7 (pp. 7-10–7-17)
+    /// and Ch. 8 (p. 8-20).
     private func handleStandaloneNBPRequest(_ datagram: AppleTalkDatagram, serverAddress: AppleTalkAddress) async {
         var payload = datagram.payload
         guard let firstByte = payload.first else { return }
+        // NBP byte 0 high nibble = function (1=BrRq, 2=LkUp, 3=LkUp-Reply, 4=FwdReq; Ch. 7 p. 7-15).
         let nbpFunc = (firstByte >> 4) & 0x0F
         guard nbpFunc == NBPConstants.lookup || nbpFunc == NBPConstants.fwdReq else { return }
 
         let isForwarded = (nbpFunc == NBPConstants.fwdReq)
         if isForwarded {
+            // Normalize FwdReq nibble -> LkUp so NBPParser parses the identical tuple wire layout.
             var normalized = Data(payload)
             normalized[0] = (NBPConstants.lookup << 4) | (normalized[0] & 0x0F)
             payload = normalized
@@ -384,6 +461,7 @@ public actor TimeLordServer {
 
         let zoneMatches: Bool
         if isForwarded && (configuration.zone.isEmpty || configuration.zone == "*") {
+            // Forwarding router already matched the target zone onto our cable (Ch. 7 / Ch. 8).
             zoneMatches = true
         } else {
             zoneMatches = AppleTalkNameCodec.matchesNBPZone(
@@ -400,6 +478,7 @@ public actor TimeLordServer {
             return
         }
 
+        // Ch. 7 p. 7-17: LkUp-Reply tuples always carry "*" in the zone field.
         let tuple = NBPTuple(
             network: serverAddress.network,
             node: serverAddress.node,
@@ -410,6 +489,8 @@ public actor TimeLordServer {
         )
         let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: [tuple])
 
+        // Ch. 8 p. 8-20: reply directly to the internet address embedded in the NBP request tuple
+        // (essential when a router forwarded the request via FwdReq from another network).
         let requester: AppleTalkAddress
         if req.node != 0 || req.socket != 0 {
             requester = AppleTalkAddress(network: req.network, node: req.node, socket: req.socket)
@@ -445,6 +526,8 @@ public actor TimeLordServer {
 
     // MARK: - ATP Transaction Handling (Inside AppleTalk Ch. 9)
 
+    /// Process a single ATP packet (`TReq` or `TRel`) for TimeLord per *Inside AppleTalk, 2nd Ed.*,
+    /// Ch. 9 (pp. 9-5–9-8, 9-15, 9-24–9-25) and Netatalk `timelord.c`.
     private func handleATPDatagram(_ datagram: AppleTalkDatagram) async {
         guard let atp = TimeLordATPHeader.parse(datagram.payload) else { return }
         let requester = AppleTalkAddress(
@@ -453,22 +536,27 @@ public actor TimeLordServer {
             socket: datagram.sourceSocket
         )
 
-        // Handle ATP TRel: release cached XO response.
+        // Ch. 9 pp. 9-6, 9-25: on receiving TRel, remove the matching RspCB and free cached response.
         if atp.isRelease {
             xoCache.removeValue(forKey: XOKey(requester: requester, transactionID: atp.transactionID))
             return
         }
 
+        // Ignore TResp or malformed control codes sent to the server socket.
         guard atp.isRequest else { return }
 
         let now = clock()
+        // Ch. 9 p. 9-25: expire any RspCB whose release timer has elapsed since last activity.
         if !xoCache.isEmpty {
-            xoCache = xoCache.filter { now.timeIntervalSince($0.value.createdAt) < Self.xoCacheTTL }
+            xoCache = xoCache.filter { now.timeIntervalSince($0.value.lastActivityAt) < $0.value.releaseTimeout }
         }
 
-        // Handle XO duplicate TReq by re-sending cached TResp without re-executing.
+        // Ch. 9 pp. 9-6–9-7, 9-24–9-25: if an XO TReq matches an active RspCB, retransmit the
+        // cached TResp without re-executing the command and reset the RspCB release timer.
         let xoKey = XOKey(requester: requester, transactionID: atp.transactionID)
-        if atp.isXO, let cached = xoCache[xoKey] {
+        if atp.isXO, var cached = xoCache[xoKey] {
+            cached.lastActivityAt = now
+            xoCache[xoKey] = cached
             await sendReply(cached.payload, to: requester, replyingTo: datagram.linkSource)
             return
         }
@@ -511,12 +599,18 @@ public actor TimeLordServer {
 
         let replyPayload = response.encodeATPResponse(transactionID: atp.transactionID)
         if atp.isXO {
-            xoCache[xoKey] = CachedXOReply(payload: replyPayload, createdAt: now)
+            // Ch. 9 pp. 9-15, 9-24: store RspCB with release timer from TReq CI bits 2..0 (30s..8m).
+            xoCache[xoKey] = CachedXOReply(
+                payload: replyPayload,
+                lastActivityAt: now,
+                releaseTimeout: atp.trelTimeoutSeconds
+            )
         }
 
         await sendReply(replyPayload, to: requester, replyingTo: datagram.linkSource)
     }
 
+    /// Prepend a sync record to the bounded `recentSyncs` ring (max 50 entries).
     private func recordSync(_ record: TimeLordSyncRecord) {
         recentSyncs.insert(record, at: 0)
         if recentSyncs.count > Self.maxRecentSyncs {
@@ -524,6 +618,7 @@ public actor TimeLordServer {
         }
     }
 
+    /// Transmit an ATP `TResp` back to `destination`, reusing direct link MAC when supported.
     private func sendReply(
         _ payload: Data,
         to destination: AppleTalkAddress,
@@ -558,11 +653,16 @@ public actor TimeLordServer {
 
 // MARK: - TimeLord Client Helper
 
+/// Errors thrown by ``TimeLordClient/query(io:localSocket:serverAddress:transactionID:xo:clientName:timeout:)``.
 public enum TimeLordClientError: Error, LocalizedError, Sendable {
+    /// No matching ATP `TResp` arrived before the query deadline.
     case timeout
+    /// Server replied with `TL_BAD` (`10`) and the enclosed error message.
     case badRequest(String)
+    /// Received an ATP `TResp` whose TimeLord payload failed wire validation.
     case malformedResponse
 
+    /// Human-readable error message.
     public var errorDescription: String? {
         switch self {
         case .timeout:
@@ -575,18 +675,28 @@ public enum TimeLordClientError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Successful output of a ``TimeLordClient`` ATP time query.
 public struct TimeLordQueryResult: Sendable, Equatable {
+    /// Responding TimeLord server internet socket address.
     public let serverAddress: AppleTalkAddress
+    /// Raw 32-bit unsigned Classic Mac epoch seconds returned in `TL_OK`.
     public let macTimestamp: UInt32
+    /// Measured client-side round-trip duration in seconds.
     public let roundTripSeconds: TimeInterval
 
+    /// Convert `macTimestamp` into a Swift `Date` interpreting it under `mode` and `timeZone`.
     public func date(mode: TimeLordTimeZoneMode, timeZone: TimeZone = .current) -> Date {
         TimeLordEpoch.date(fromMacSeconds: macTimestamp, mode: mode, timeZone: timeZone)
     }
 }
 
-/// Minimal TimeLord ATP client for verifying servers from CLI (`aft time query`) and tests.
+/// Minimal TimeLord ATP requester client for verifying servers from CLI (`aft time query`) and tests.
+///
+/// Implements the ATP requester retry and XO `TRel` release lifecycle per
+/// *Inside AppleTalk, Second Edition*, Ch. 9 (pp. 9-5–9-7, 9-22–9-23).
 public enum TimeLordClient {
+    /// Send a `TL_GETTIME` ATP `TReq` to `serverAddress`, retrying every 1 second until a matching
+    /// `TResp` arrives or `timeout` elapses. Sends `TRel` automatically when `xo == true`.
     public static func query(
         io: AppleTalkDatagramIO,
         localSocket: UInt8,
@@ -617,6 +727,7 @@ public enum TimeLordClient {
         var lastSend = ContinuousClock.now
         while ContinuousClock.now < deadline {
             if let datagram = try await io.readDDP() {
+                // Match DDP type 3 (ATP), our local reply socket, TResp, and exact TID (Ch. 9 p. 9-23).
                 guard datagram.protocolType == DDPConstants.protocolATP,
                       datagram.destinationSocket == localSocket,
                       let atp = TimeLordATPHeader.parse(datagram.payload),
@@ -625,6 +736,7 @@ public enum TimeLordClient {
                     continue
                 }
                 if xo {
+                    // Ch. 9 pp. 9-6, 9-23: release responder's XO RspCB once all response packets arrive.
                     let trel = TimeLordATPHeader.buildRelease(transactionID: transactionID)
                     try? await io.sendDDP(
                         destination: serverAddress,
@@ -647,6 +759,7 @@ public enum TimeLordClient {
                     throw TimeLordClientError.badRequest(message)
                 }
             } else {
+                // Ch. 9 p. 9-5 & Fig. 9-2: retransmit TReq on client retry interval (1 s) until response/timeout.
                 if ContinuousClock.now - lastSend >= .seconds(1) {
                     try? await io.sendDDP(
                         destination: serverAddress,
@@ -662,4 +775,18 @@ public enum TimeLordClient {
 
         throw TimeLordClientError.timeout
     }
+}
+
+// MARK: - Private Text Helper
+
+/// Trim leading/trailing whitespace and newlines (WASI-safe without `CharacterSet`).
+private func trimWhitespace(_ string: String) -> String {
+    var slice = string[...]
+    while let first = slice.first, first.isWhitespace || first.isNewline {
+        slice = slice.dropFirst()
+    }
+    while let last = slice.last, last.isWhitespace || last.isNewline {
+        slice = slice.dropLast()
+    }
+    return String(slice)
 }

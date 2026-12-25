@@ -222,22 +222,26 @@ struct FuseProtocolTests {
         #expect(buf.count == 32 + 40) // 24 + 10 = 34 -> padded to 40
     }
 
-    @Test("FuseMountSession.parseProcMounts filters fuse.aftertalk and unescapes spaces")
+    @Test("FuseMountSession.parseProcMounts filters fuse.aftertalk and decodes single-pass octal escapes")
     func parseProcMounts() {
         let sample = """
         /dev/sda1 / ext4 rw,relatime 0 0
         aft://192.168.1.10/Macintosh\\040HD /home/eric/AfterTalk/Macintosh\\040HD fuse.aftertalk rw,nosuid,nodev,relatime 0 0
         aft://65280.226.251/Archive /mnt/archive fuse.aftertalk ro,nosuid 0 0
+        aft://10.0.0.1/Tab\\011LF\\012CR\\015Hash\\043Lit\\134040 /mnt/edge\\134case\\040dir fuse.aftertalk rw 0 0
         gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
         """
         let mounts = FuseMountSession.parseProcMounts(sample)
-        #expect(mounts.count == 2)
+        #expect(mounts.count == 3)
         #expect(mounts[0].source == "aft://192.168.1.10/Macintosh HD")
         #expect(mounts[0].mountPoint == "/home/eric/AfterTalk/Macintosh HD")
         #expect(mounts[0].isReadOnly == false)
         #expect(mounts[1].source == "aft://65280.226.251/Archive")
         #expect(mounts[1].mountPoint == "/mnt/archive")
         #expect(mounts[1].isReadOnly == true)
+        // Verify single-pass octal decoding: \134040 -> literal "\040" (not space), plus \011, \012, \015, \043
+        #expect(mounts[2].source == "aft://10.0.0.1/Tab\tLF\nCR\rHash#Lit\\040")
+        #expect(mounts[2].mountPoint == "/mnt/edge\\case dir")
     }
 
     @Test("AFPFuseItemCache maps FUSE root 1 <-> AFP root 2 and handles case-insensitive lookup")

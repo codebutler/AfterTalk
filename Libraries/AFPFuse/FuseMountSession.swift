@@ -108,7 +108,12 @@ public final class FuseMountSession: @unchecked Sendable {
         #endif
     }
 
-    /// Parses `/proc/mounts` format lines for active AfterTalk FUSE mounts (`fuse.aftertalk`).
+    /// Parses `/proc/mounts` lines (`fstab(5)` / `getmntent(3)` 6-field whitespace-delimited format)
+    /// for active AfterTalk FUSE mounts (`fuse.aftertalk`).
+    ///
+    /// Per Linux kernel `fs/proc_namespace.c` (`show_vfsmnt`), each line has the form:
+    /// `<source> <mountpoint> <fstype> <options> <dump> <pass>`
+    /// where `<source>` and `<mountpoint>` octal-escape whitespace and backslashes via `mangle_path()`.
     public static func parseProcMounts(_ contents: String) -> [FuseMountedVolumeInfo] {
         var results: [FuseMountedVolumeInfo] = []
         for rawLine in contents.split(separator: "\n") {
@@ -130,7 +135,7 @@ public final class FuseMountSession: @unchecked Sendable {
         return results
     }
 
-    /// Lists currently mounted `fuse.aftertalk` volumes on Linux.
+    /// Lists currently mounted `fuse.aftertalk` volumes on Linux by reading `/proc/mounts`.
     public static func listActiveMounts() -> [FuseMountedVolumeInfo] {
         #if os(Linux)
         guard let text = try? String(contentsOfFile: "/proc/mounts", encoding: .utf8) else {
@@ -142,11 +147,42 @@ public final class FuseMountSession: @unchecked Sendable {
         #endif
     }
 
-    private static func unescapeMountField(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "\\040", with: " ")
-            .replacingOccurrences(of: "\\011", with: "\t")
-            .replacingOccurrences(of: "\\012", with: "\n")
-            .replacingOccurrences(of: "\\134", with: "\\")
+    /// Single-pass octal unescaper for Linux `/proc/mounts` fields (`fs/proc_namespace.c` `mangle_path`
+    /// and `getmntent(3)`).
+    ///
+    /// Decodes 3-digit octal sequences `\OOO` (`'0'...'7'`, value `0...255`, such as `\040` space,
+    /// `\011` tab, `\012` LF, `\015` CR, `\043` `#`, and `\134` `\`) directly over UTF-8 bytes in a
+    /// single left-to-right pass so escaped backslashes followed by octal digits (e.g. `\134040` ->
+    /// literal `\040`) are never double-decoded. Malformed/incomplete backslashes are preserved verbatim.
+    static func unescapeMountField(_ raw: String) -> String {
+        let bytes = Array(raw.utf8)
+        var decoded: [UInt8] = []
+        decoded.reserveCapacity(bytes.count)
+
+        var i = 0
+        while i < bytes.count {
+            // Check for `\` (0x5C) followed by three octal ASCII digits `'0'...'7'` (0x30...0x37).
+            if bytes[i] == 0x5C, i + 3 < bytes.count {
+                let d0 = bytes[i + 1]
+                let d1 = bytes[i + 2]
+                let d2 = bytes[i + 3]
+                if d0 >= 0x30 && d0 <= 0x37,
+                   d1 >= 0x30 && d1 <= 0x37,
+                   d2 >= 0x30 && d2 <= 0x37 {
+                    let value = (UInt16(d0 - 0x30) << 6)
+                        | (UInt16(d1 - 0x30) << 3)
+                        | UInt16(d2 - 0x30)
+                    if value <= 0xFF {
+                        decoded.append(UInt8(value))
+                        i += 4
+                        continue
+                    }
+                }
+            }
+            decoded.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: decoded, as: UTF8.self)
     }
 
     /// Unmounts a FUSE mount point via `fusermount3 -u` (falling back to lazy `-uz`).
