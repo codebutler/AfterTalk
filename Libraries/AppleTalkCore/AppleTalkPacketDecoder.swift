@@ -5,8 +5,17 @@
 // packet inspection (`aft talk sniff` and the Platinum GUI Packet Monitor).
 //
 // Decodes raw Ethernet/802.3 SNAP (and IEEE 802.1Q VLAN) frames as well as
-// DDP datagrams across AARP, RTMP, ZIP (DDP + ATP), NBP, ATP, ASP/AFP
-// (with credential redaction), PAP, AEP, ADSP, and generic DDP.
+// DDP datagrams across the full Inside AppleTalk, Second Edition (1990) stack:
+// - AARP (Ch. 2, pp. 2-1 to 2-12) and ELAP / IEEE 802.3 SNAP (Ch. 3, pp. 3-1 to 3-12)
+// - DDP short & extended headers (Ch. 4, pp. 4-13 to 4-17, Figs. 4-3 & 4-4)
+// - RTMP Request / Data / Response (Ch. 5, pp. 5-1 to 5-26)
+// - AEP Echo Request / Echo Reply (Ch. 6, pp. 6-1 to 6-4, Fig. 6-1; App. C p. C-9)
+// - NBP BrRq / LkUp / LkUp-Reply / FwdReq (Ch. 7, pp. 7-1 to 7-17)
+// - ZIP DDP & ZIP-over-ATP queries/replies (Ch. 8, pp. 8-1 to 8-24)
+// - ATP TReq / TResp / TRel (Ch. 9, pp. 9-13 to 9-15, Fig. 9-7; App. C p. C-10)
+// - PAP OpenConn / Data / Tickle / Close / Status (Ch. 10, pp. 10-12 to 10-16, Figs. 10-3 to 10-6)
+// - ASP / AFP with credential redaction (Ch. 11 & Ch. 13; AFP 2.1–3.x)
+// - ADSP Control & Data headers (Ch. 12, pp. 12-1 to 12-39)
 
 #if os(WASI)
 import FoundationEssentials
@@ -247,12 +256,21 @@ public struct DecodedAppleTalkPacket: Identifiable, Sendable {
 
 // MARK: - Protocol Dissector
 
-/// Pure-Swift, stateless AppleTalk packet decoder.
+/// Pure-Swift, stateless AppleTalk packet dissector covering Ethernet/802.3 SNAP L2 framing
+/// (*Inside AppleTalk, 2nd Ed.*, Ch. 2–3) through DDP (Ch. 4) and all upper-layer protocols
+/// (RTMP Ch. 5, AEP Ch. 6, NBP Ch. 7, ZIP Ch. 8, ATP Ch. 9, PAP Ch. 10, ASP Ch. 11,
+/// ADSP Ch. 12, and AFP Ch. 13 / AFP 2.1–3.x).
 public enum AppleTalkPacketDecoder {
 
     // MARK: - Public Entry Points
 
-    /// Decode a raw Ethernet / IEEE 802.3 SNAP (or 802.1Q VLAN-tagged) frame.
+    /// Decode a raw Ethernet / IEEE 802.3 SNAP (or IEEE 802.1Q VLAN-tagged) frame into a
+    /// structured ``DecodedAppleTalkPacket``.
+    ///
+    /// Handles both Phase 1 Ethernet II (`EtherType 0x809B` AppleTalk / `0x80F3` AARP) and
+    /// Phase 2 IEEE 802.3 + 802.2 LLC/SNAP (*Inside AppleTalk, 2nd Ed.*, Ch. 3 pp. 3-5–3-8),
+    /// computing exact DDP header length (13-byte extended vs 5-byte short, Ch. 4 Figs. 4-3/4-4)
+    /// so credential redaction offsets align accurately with `rawPayload`.
     /// Returns `nil` if the frame is not an AppleTalk (EtherTalk / AARP) frame.
     public static func decodeFrame(
         _ frame: Data,
@@ -270,12 +288,14 @@ public enum AppleTalkPacketDecoder {
         let dstMAC = formatMAC(dstMACBytes)
         let srcMAC = formatMAC(srcMACBytes)
 
-        // Inspect L2 framing (802.1Q VLAN tag + Ethernet II vs 802.3 SNAP)
+        // Inspect L2 framing: optional 4-byte IEEE 802.1Q VLAN tag (TPID 0x8100), then
+        // Phase 1 Ethernet II (no LLC/SNAP) vs Phase 2 802.3 + 8-byte LLC/SNAP (Ch. 3 pp. 3-5–3-8).
         var typeOffset = 12
         var vlanID: UInt16?
         let firstType = readUInt16BE(frame, at: typeOffset) ?? 0
         if firstType == EtherTalkConstants.vlanEtherType, frame.count >= 18 {
             if let tci = readUInt16BE(frame, at: 14) {
+                // IEEE 802.1Q TCI bits 11..0 hold the 12-bit VLAN Identifier (VID).
                 vlanID = tci & 0x0FFF
             }
             typeOffset = 16
@@ -306,7 +326,7 @@ public enum AppleTalkPacketDecoder {
             )
         }
 
-        // AppleTalk DDP inside EtherTalk frame
+        // AppleTalk DDP inside EtherTalk frame (Ch. 4 pp. 4-13–4-17).
         guard let ddp = DDPHelper.parse(parsed.payload) else {
             var details = l2Details
             details.append(("DDP", "Malformed or truncated (\(parsed.payload.count) bytes)"))
@@ -326,7 +346,9 @@ public enum AppleTalkPacketDecoder {
             )
         }
 
-        // Compute exact DDP header metadata & payload offset inside the raw frame
+        // Extract DDP header metadata per Inside AppleTalk Ch. 4 Figs. 4-3 & 4-4 (pp. 4-15–4-17):
+        // Bytes 0..1: bits 15..14 reserved 0, bits 13..10 = 4-bit hop count (0..15), bits 9..0 = 10-bit length.
+        // Extended (long) 13-byte headers are always required on EtherTalk/extended networks (Ch. 4 p. 4-14).
         let ddpLenWord = readUInt16BE(parsed.payload, at: 0) ?? 0
         let ddpLength = Int(ddpLenWord & DDPConstants.lengthMask)
         let isLongDDP = ddpLength >= DDPConstants.longHeaderSize && parsed.payload.count >= DDPConstants.longHeaderSize
@@ -390,6 +412,9 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - AARP Dissector
 
+    /// Dissect an AppleTalk Address Resolution Protocol (AARP) packet (`EtherType/SNAP PID 0x80F3`)
+    /// per *Inside AppleTalk, Second Edition*, Ch. 2 (pp. 2-1–2-12: function `1`=Request,
+    /// `2`=Response, `3`=Probe; 4-byte `[0x00, netHi, netLo, node]` protocol addresses).
     private static func decodeAARP(
         payload: Data,
         frame: Data,
@@ -489,6 +514,8 @@ public enum AppleTalkPacketDecoder {
         details.append(("DDP Type", "\(datagram.protocolType) (\(ddpTypeName))"))
         details.append(("DDP Payload", "\(datagram.payload.count) bytes"))
 
+        // Dispatch on DDP protocol type per Inside AppleTalk 2nd Ed., App. C Fig. C-3 (p. C-7):
+        // 1=RTMP Data, 2=NBP, 3=ATP, 4=AEP, 5=RTMP Request, 6=ZIP, 7=ADSP.
         let decoded: UpperLayerResult
         switch datagram.protocolType {
         case DDPConstants.protocolRTMPData:
@@ -506,7 +533,7 @@ public enum AppleTalkPacketDecoder {
             )
         case DDPConstants.protocolAEP:
             decoded = decodeAEP(datagram.payload)
-        case 7: // ADSP
+        case 7: // ADSP (DDP type 7, Inside AppleTalk 2nd Ed., Ch. 12 & App. C Fig. C-3 p. C-7)
             decoded = decodeADSP(datagram.payload)
         default:
             decoded = UpperLayerResult(
@@ -545,6 +572,9 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - RTMP Dissector
 
+    /// Dissect an RTMP Data or Response packet (DDP protocol type `1`) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 5 (pp. 5-1–5-26: Phase 2 extended 6-byte range
+    /// tuples `[startNet:2][0x80|dist:1][endNet:2][ver:1]` vs Phase 1 3-byte tuples).
     private static func decodeRTMPData(_ payload: Data) -> UpperLayerResult {
         guard let header = RTMPParser.parseData(payload) else {
             return UpperLayerResult(
@@ -586,6 +616,9 @@ public enum AppleTalkPacketDecoder {
         return UpperLayerResult(protocolKind: .rtmp, summary: summary, details: details, redactedRanges: [])
     }
 
+    /// Dissect an RTMP Request or Route Data Request packet (DDP protocol type `5`) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 5 (`0x01`=Request, `0x02`=RDR split horizon,
+    /// `0x03`=RDR no split horizon).
     private static func decodeRTMPRequest(_ payload: Data) -> UpperLayerResult {
         guard let fn = payload.first else {
             return UpperLayerResult(
@@ -659,6 +692,9 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - DDP ZIP Dissector
 
+    /// Dissect a Zone Information Protocol (ZIP) DDP packet (DDP protocol type `6`) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 8 (pp. 8-1–8-24: `1`=Query, `2`=Reply,
+    /// `5`=GetNetInfo Request, `6`=GetNetInfo Reply, `7`=Notify, `8`=Extended Reply).
     private static func decodeDDPZIP(_ payload: Data) -> UpperLayerResult {
         guard let fn = payload.first else {
             return UpperLayerResult(
@@ -798,6 +834,9 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - NBP Dissector
 
+    /// Dissect a Name Binding Protocol (NBP) packet (DDP protocol type `2`) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 7 (pp. 7-1–7-17: byte 0 = `[Func:4][TupleCount:4]`,
+    /// byte 1 = `NBP ID`; functions `1`=BrRq, `2`=LkUp, `3`=LkUp-Reply, `4`=FwdReq).
     private static func decodeNBP(_ payload: Data) -> UpperLayerResult {
         guard payload.count >= 2 else {
             return UpperLayerResult(
@@ -904,11 +943,15 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - ATP / ZIP-over-ATP / PAP / ASP Dissector
 
+    /// Dissect an ATP packet (DDP protocol type `3`) and its upper-layer ZIP, PAP, or ASP/AFP payload
+    /// per *Inside AppleTalk, Second Edition*, Ch. 9 (pp. 9-13–9-15, **Fig. 9-7** p. 9-14),
+    /// Ch. 8 (ZIP-over-ATP), Ch. 10 (PAP), and Ch. 11/13 (ASP/AFP).
     private static func decodeATP(
         datagram: AppleTalkDatagram,
         payloadBaseOffset: Int
     ) -> UpperLayerResult {
         let payload = datagram.payload
+        // Ch. 9 Fig. 9-7 (p. 9-14): fixed 8-byte ATP header (CI, Bitmap/Seq, TID[2], UserBytes[4]).
         guard payload.count >= 8 else {
             return UpperLayerResult(
                 protocolKind: .atp,
@@ -919,16 +962,19 @@ public enum AppleTalkPacketDecoder {
         }
 
         let base = payload.startIndex
-        let ctrl = payload[base]
-        let bitmapOrSeq = payload[base + 1]
-        let tid = (UInt16(payload[base + 2]) << 8) | UInt16(payload[base + 3])
-        let u0 = payload[base + 4]
+        let ctrl = payload[base]                                                // Byte 0: Control Information
+        let bitmapOrSeq = payload[base + 1]                                     // Byte 1: Bitmap (TReq) / SeqNo 0..7 (TResp)
+        let tid = (UInt16(payload[base + 2]) << 8) | UInt16(payload[base + 3])  // Bytes 2..3: 16-bit BE Transaction ID
+        let u0 = payload[base + 4]                                              // Bytes 4..7: 4 ATP User Bytes
         let u1 = payload[base + 5]
         let u2 = payload[base + 6]
         let u3 = payload[base + 7]
         let atpBody = payload.count > 8 ? Data(payload[(base + 8)..<payload.endIndex]) : Data()
         let atpBodyBaseOffset = payloadBaseOffset + 8
 
+        // Control Information bitmasks (Ch. 9 Fig. 9-7 & p. 9-15):
+        // Bits 7..6 (0xC0): 01=TReq (0x40), 10=TResp (0x80), 11=TRel (0xC0)
+        // Bit 5 (0x20)=XO, Bit 4 (0x10)=EOM, Bit 3 (0x08)=STS, Bits 2..0=TRel timeout indicator
         let ctrlType = ctrl & 0xC0
         let isTReq = (ctrlType == 0x40)
         let isTResp = (ctrlType == 0x80)
@@ -1031,6 +1077,9 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - ZIP-over-ATP Dissector
 
+    /// Dissect a ZIP-over-ATP transaction targeting SAS socket `6` (ZIS) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 8 (pp. 8-6–8-8: ATP user byte 0 = `7` GetMyZone,
+    /// `8` GetZoneList, `9` GetLocalZones; user bytes 2–3 = 1-based start index).
     private static func decodeZIPOverATP(
         payload: Data,
         isTReq: Bool,
@@ -1106,6 +1155,10 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - PAP-over-ATP Dissector
 
+    /// Heuristically identify and dissect a Printer Access Protocol (PAP) packet riding inside ATP
+    /// per *Inside AppleTalk, Second Edition*, Ch. 10 (pp. 10-12–10-16, **Figs. 10-3–10-6**;
+    /// ATP user byte 0 = `ConnID`, user byte 1 = PAP function `1...9`), avoiding false positives
+    /// with ASP packets (Ch. 11) that share ATP transport.
     private static func tryDecodePAP(
         isTReq: Bool,
         isTResp: Bool,
@@ -1265,6 +1318,10 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - ASP / AFP Dissector
 
+    /// Heuristically identify and dissect an AppleTalk Session Protocol (ASP) packet riding inside ATP
+    /// per *Inside AppleTalk, Second Edition*, Ch. 11 (pp. 11-1–11-39: ATP user byte 0 = ASP function
+    /// `1` CloseSess .. `8` Attention) and its embedded AFP command (Ch. 13 / AFP 2.1–3.x) with
+    /// automatic credential redaction for login and password-change commands.
     private static func tryDecodeASP(
         isTReq: Bool,
         isTResp: Bool,
@@ -1443,6 +1500,10 @@ public enum AppleTalkPacketDecoder {
         let redactedRanges: [Range<Int>]
     }
 
+    /// Dissect an AFP command block inside ASP `Command` / `Write` (Ch. 13 & AFP 2.1–3.x),
+    /// recording exact byte ranges inside `rawPayload` for sensitive auth material (`FPLogin`,
+    /// `FPLoginCont`, `FPLoginExt`, `FPChangePassword`, `FPOpenVol` volume password) so hex dumps
+    /// mask credentials as `**`.
     private static func decodeAFPCommand(_ afp: Data, baseOffset: Int) -> AFPCommandDecoded {
         guard !afp.isEmpty else {
             return AFPCommandDecoded(summary: "AFP (empty)", details: [], redactedRanges: [])
@@ -1680,7 +1741,15 @@ public enum AppleTalkPacketDecoder {
 
     // MARK: - AEP & ADSP Dissectors
 
+    /// Dissect an AppleTalk Echo Protocol (AEP) payload (DDP protocol type `4`) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 6 (pp. 6-2–6-4, **Fig. 6-1** p. 6-3) and
+    /// App. C (*AEP parameters*, p. C-9).
+    ///
+    /// Wire layout inside DDP Data:
+    /// - Byte `0`: Echo function (`1` = Echo Request, `2` = Echo Reply)
+    /// - Bytes `1..<N`: `0...585` bytes of opaque AEP echo data (`total <= 586` bytes per Ch. 4 p. 4-13)
     private static func decodeAEP(_ payload: Data) -> UpperLayerResult {
+        // Ch. 6 p. 6-3: an empty DDP payload (length 0) is invalid and discarded by the Echoer.
         guard let fn = payload.first else {
             return UpperLayerResult(
                 protocolKind: .aep,
@@ -1689,17 +1758,19 @@ public enum AppleTalkPacketDecoder {
                 redactedRanges: []
             )
         }
+        // AEP echo data excludes the 1-byte Echo function header (max 585 bytes, App. C p. C-9).
         let dataLen = max(0, payload.count - 1)
         let fnName: String
         switch fn {
-        case AEPConstants.echoRequest: fnName = "Echo Request"
-        case AEPConstants.echoReply:   fnName = "Echo Reply"
+        case AEPConstants.echoRequest: fnName = "Echo Request" // Ch. 6 Fig. 6-1: 0x01
+        case AEPConstants.echoReply:   fnName = "Echo Reply"   // Ch. 6 Fig. 6-1: 0x02
         default:                       fnName = "Unknown (\(fn))"
         }
         var details: [(field: String, value: String)] = [
             ("AEP Function", "\(fnName) (\(fn))"),
             ("Echo Data Length", "\(dataLen) bytes"),
         ]
+        // Flag packets exceeding the 586-byte DDP maximum data length (Ch. 4 p. 4-13; App. C p. C-6).
         if payload.count > AEPConstants.maxPacketSize {
             details.append(("Warning", "Exceeds DDP maximum (\(AEPConstants.maxPacketSize) bytes)"))
         }
@@ -1711,13 +1782,18 @@ public enum AppleTalkPacketDecoder {
         )
     }
 
+    /// Dissect an AppleTalk Data Stream Protocol (ADSP) header (DDP protocol type `7`) per
+    /// *Inside AppleTalk, Second Edition*, Ch. 12 (pp. 12-1–12-39; 13-byte fixed ADSP header:
+    /// bytes `0..1` = Source ConnID, byte `12` = ADSP Descriptor with bit `7` (`0x80`) = Control flag).
     private static func decodeADSP(_ payload: Data) -> UpperLayerResult {
         var details: [(field: String, value: String)] = [
             ("ADSP Length", "\(payload.count) bytes"),
         ]
         if payload.count >= 13 {
             let s = payload.startIndex
+            // Bytes 0..1: Source Connection ID (16-bit big-endian).
             let cid = (UInt16(payload[s]) << 8) | UInt16(payload[s + 1])
+            // Byte 12: ADSP Descriptor — bit 7 (0x80) distinguishes Control (1) vs Data (0) packets.
             let desc = payload[s + 12]
             let isControl = (desc & 0x80) != 0
             details.append(("Connection ID", "\(cid)"))

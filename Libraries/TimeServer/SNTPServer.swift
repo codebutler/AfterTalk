@@ -1,11 +1,16 @@
 // SNTPServer.swift
 // TimeServer
 //
-// Lightweight RFC 4330 SNTPv3/v4 UDP responder (default UDP port 123, configurable)
-// so stock Mac OS 8.5–9 Date & Time ("Use a Network Time Server") can sync directly
-// against AfterTalk with zero extra client software.
+// Lightweight RFC 4330 §6 / RFC 5905 §8 stateless SNTPv3/v4 UDP responder
+// (default UDP port 123, configurable) so stock Mac OS 8.5–9 Date & Time
+// ("Use a Network Time Server") can sync directly against AfterTalk with zero
+// extra client software.
 
+#if os(WASI)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Logging
 
 #if !os(WASI)
@@ -21,15 +26,21 @@ private let sntpLogger = Logger(label: "com.codebutler.aftertalk.sntp")
 
 // MARK: - Configuration, Errors, Records, Events & Snapshot
 
+/// Runtime configuration for ``SNTPServer``.
+///
+/// Defaults to UDP port `123` (RFC 4330 §4), stratum `1`, and Reference Identifier `"LOCL"`
+/// (`0x4C4F434C`) per RFC 4330 §4 & §6 recommendations for stateless local-clock SNTP servers.
 public struct SNTPServerConfiguration: Sendable, Equatable {
+    /// Local bind IP address (default `"0.0.0.0"` to listen on all IPv4 interfaces).
     public var host: String
-    /// UDP port to bind (`123` by default; `0` selects an ephemeral port).
+    /// UDP port to bind (RFC 4330 §4 default `123`; `0` selects an OS ephemeral port).
     public var port: UInt16
-    /// Stratum reported in server replies (default `1` with `"LOCL"` per RFC 4330 §4).
+    /// Stratum reported in server replies (default `1` paired with `"LOCL"` per RFC 4330 §4 & §6).
     public var stratum: UInt8
-    /// 4-byte Reference Identifier (default `"LOCL"` = `0x4C4F434C`).
+    /// 4-octet Reference Identifier (default `"LOCL"` = `0x4C4F434C`, RFC 4330 §4).
     public var referenceID: UInt32
 
+    /// Create an SNTP server configuration.
     public init(
         host: String = "0.0.0.0",
         port: UInt16 = SNTPConstants.defaultPort,
@@ -43,11 +54,16 @@ public struct SNTPServerConfiguration: Sendable, Equatable {
     }
 }
 
+/// Bind and startup errors thrown by ``SNTPServer/start()``.
 public enum SNTPServerError: Error, LocalizedError, Sendable, Equatable {
+    /// OS denied binding a privileged UDP port (< 1024, such as RFC 4330 §4 port 123).
     case permissionDenied(port: UInt16)
+    /// Another time daemon (e.g. `timed`, `ntpd`, `chronyd`) is already bound to `port`.
     case addressInUse(port: UInt16)
+    /// Generic UDP bind failure with underlying error description.
     case bindFailed(port: UInt16, underlying: String)
 
+    /// Actionable human-readable error message.
     public var errorDescription: String? {
         switch self {
         case .permissionDenied(let port):
@@ -60,13 +76,20 @@ public enum SNTPServerError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
+/// Audit record of a single SNTP client request answered by ``SNTPServer``.
 public struct SNTPSyncRecord: Sendable, Equatable, Identifiable {
+    /// Monotonically increasing record ID for UI tables.
     public let id: UInt64
+    /// Server transmit timestamp (`T3`) when the reply was dispatched.
     public let timestamp: Date
+    /// Client UDP socket address formatted as `"ip:port"`.
     public let clientAddress: String
+    /// Client NTP/SNTP version echoed in the reply (e.g. `3` for Mac OS 8.5–9, `4` for SNTPv4).
     public let ntpVersion: UInt8
+    /// True if a valid mode-4 reply was transmitted.
     public let succeeded: Bool
 
+    /// Create an SNTP sync record.
     public init(
         id: UInt64,
         timestamp: Date,
@@ -82,22 +105,36 @@ public struct SNTPSyncRecord: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Asynchronous lifecycle and packet events emitted by ``SNTPServer``.
 public enum SNTPServerEvent: Sendable, Equatable {
+    /// UDP listener bound and ready to serve RFC 4330 §6 replies.
     case started(host: String, port: UInt16)
+    /// Server answered a valid client request (`Mode = 3`) with a server reply (`Mode = 4`).
     case timeServed(SNTPSyncRecord)
+    /// Server silently ignored a truncated or unsupported UDP datagram (RFC 4330 §6).
     case invalidPacket(from: String, reason: String)
+    /// UDP listener stopped and released.
     case stopped
 }
 
+/// Point-in-time status snapshot returned by ``SNTPServer/snapshot()`` for CLI/GUI views.
 public struct SNTPServerSnapshot: Sendable, Equatable {
+    /// Whether the UDP listener is currently running.
     public let isRunning: Bool
+    /// Configured bind host string.
     public let boundHost: String
+    /// Actual bound UDP port while running, or `nil` when stopped.
     public let boundPort: UInt16?
+    /// Total valid client requests served.
     public let requestsServed: UInt64
+    /// Total malformed or non-client datagrams ignored.
     public let invalidPackets: UInt64
+    /// Most recent sync records (newest first, capped at 50 entries).
     public let recentSyncs: [SNTPSyncRecord]
+    /// Timestamp when the server started, or `nil` when stopped.
     public let startedAt: Date?
 
+    /// Create an SNTP server snapshot.
     public init(
         isRunning: Bool,
         boundHost: String,
@@ -119,6 +156,8 @@ public struct SNTPServerSnapshot: Sendable, Equatable {
 
 // MARK: - NIO Datagram Handler
 
+/// SwiftNIO stateless UDP handler executing the RFC 4330 §6 / RFC 5905 §8 server fast-path
+/// directly on the NIO `EventLoop` to minimize jitter between `T2` (receive) and `T3` (transmit).
 private final class SNTPDatagramHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     typealias OutboundOut = AddressedEnvelope<ByteBuffer>
@@ -141,6 +180,7 @@ private final class SNTPDatagramHandler: ChannelInboundHandler, @unchecked Senda
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        // Capture Receive Timestamp (T2, RFC 4330 §6 / RFC 5905 §8) immediately on datagram arrival.
         let receiveTime = clock()
         let envelope = unwrapInboundIn(data)
         let remoteDesc = Self.formatAddress(envelope.remoteAddress)
@@ -151,12 +191,14 @@ private final class SNTPDatagramHandler: ChannelInboundHandler, @unchecked Senda
             return
         }
 
+        // RFC 4330 §4: discard packets shorter than the 48-byte base NTP/SNTP header.
         let rawData = Data(bytes)
         guard let request = SNTPPacket.parse(rawData) else {
             onHandled(remoteDesc, nil, false, "Packet shorter than 48 bytes (\(rawData.count)B)", receiveTime)
             return
         }
 
+        // Capture Transmit Timestamp (T3) and synthesize RFC 4330 §6 stateless mode-4 reply.
         let transmitTime = clock()
         guard let reply = SNTPPacket.makeServerReply(
             to: request,
@@ -198,10 +240,16 @@ private final class SNTPDatagramHandler: ChannelInboundHandler, @unchecked Senda
 
 // MARK: - SNTP Server Actor
 
-/// Lightweight RFC 4330 SNTPv3/v4 UDP responder for Mac OS 8.5–9 Date & Time.
+/// Lightweight RFC 4330 §6 / RFC 5905 §8 stateless SNTPv3/v4 UDP responder for
+/// Mac OS 8.5–9 Date & Time ("Use a Network Time Server") and standard NTP/SNTP clients.
+///
+/// Runs packet timestamping (`T2`/`T3`) and reply transmission directly on its NIO event loop
+/// without actor-hop latency, then records metrics and emits ``SNTPServerEvent`` notifications
+/// asynchronously on this actor.
 public actor SNTPServer {
     private static let maxRecentSyncs = 50
 
+    /// Immutable server configuration provided at initialization.
     public let configuration: SNTPServerConfiguration
     private let clock: @Sendable () -> Date
     private let onEvent: (@Sendable (SNTPServerEvent) async -> Void)?
@@ -217,6 +265,8 @@ public actor SNTPServer {
     private var invalidPackets: UInt64 = 0
     private var recentSyncs: [SNTPSyncRecord] = []
 
+    /// Create an SNTP server actor with an optional injectable `clock` (for deterministic tests)
+    /// and asynchronous `onEvent` observer.
     public init(
         configuration: SNTPServerConfiguration = SNTPServerConfiguration(),
         clock: (@Sendable () -> Date)? = nil,
@@ -227,9 +277,13 @@ public actor SNTPServer {
         self.onEvent = onEvent
     }
 
+    /// Actual bound UDP port while running, or `nil` when stopped.
     public var boundPort: UInt16? { boundPortValue }
 
     /// Start listening on UDP `configuration.host:configuration.port` and return the actual bound port.
+    ///
+    /// Idempotent when already running. Translates POSIX `EACCES`/`EPERM` and `EADDRINUSE`
+    /// bind failures into ``SNTPServerError``.
     @discardableResult
     public func start() async throws -> UInt16 {
         if isRunning, let port = boundPortValue {
@@ -285,7 +339,7 @@ public actor SNTPServer {
         }
     }
 
-    /// Stop listening and release the UDP socket.
+    /// Stop listening, close the UDP channel, and gracefully shut down the NIO event loop group.
     public func stop() async {
         guard isRunning || channel != nil || eventLoopGroup != nil else { return }
         isRunning = false
@@ -305,6 +359,7 @@ public actor SNTPServer {
         await onEvent?(.stopped)
     }
 
+    /// Return an actor-safe live status snapshot for CLI output and Platinum GUI panels.
     public func snapshot() -> SNTPServerSnapshot {
         SNTPServerSnapshot(
             isRunning: isRunning,
@@ -317,6 +372,7 @@ public actor SNTPServer {
         )
     }
 
+    /// Update counters, maintain the 50-entry recent sync log, and emit `onEvent`.
     private func recordPacketOutcome(
         remote: String,
         version: UInt8?,
@@ -348,6 +404,7 @@ public actor SNTPServer {
         }
     }
 
+    /// Classify POSIX `IOError` bind failures into structured ``SNTPServerError`` cases.
     private static func classifyBindError(_ error: Error, port: UInt16) -> SNTPServerError {
         if let ioErr = error as? IOError {
             if ioErr.errnoCode == EACCES || ioErr.errnoCode == EPERM {
@@ -363,10 +420,14 @@ public actor SNTPServer {
 
 // MARK: - SNTP Client Helper
 
+/// Errors thrown by ``SNTPClient/query(host:port:version:timeout:)``.
 public enum SNTPClientError: Error, LocalizedError, Sendable {
+    /// No UDP reply arrived before `timeout`.
     case timeout
+    /// Server reply was shorter than the 48-byte RFC 4330 §4 header.
     case malformedReply
 
+    /// Human-readable error message.
     public var errorDescription: String? {
         switch self {
         case .timeout:
@@ -377,16 +438,22 @@ public enum SNTPClientError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Result of a single RFC 4330 §5 SNTP client query exchange.
 public struct SNTPQueryResult: Sendable, Equatable {
+    /// Client request packet (`Mode = 3`) transmitted to the server.
     public let request: SNTPPacket
+    /// Server reply packet (`Mode = 4`) returned by the server.
     public let reply: SNTPPacket
+    /// Measured client-side round-trip duration in seconds (`T4 - T1`).
     public let roundTripSeconds: TimeInterval
 
+    /// Server clock date decoded from `reply.transmitTimestamp` (`T3`, RFC 4330 §3 & §5).
     public var serverDate: Date {
         reply.transmitTimestamp.date
     }
 }
 
+/// Thread-safe one-shot bridge resuming a Swift `CheckedContinuation` from the NIO event loop.
 private final class SNTPClientReplyBox: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Data, Error>?
@@ -404,6 +471,7 @@ private final class SNTPClientReplyBox: @unchecked Sendable {
     }
 }
 
+/// NIO inbound handler capturing the first UDP reply datagram for ``SNTPClient``.
 private final class SNTPClientHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let box: SNTPClientReplyBox
@@ -425,8 +493,10 @@ private final class SNTPClientHandler: ChannelInboundHandler, @unchecked Sendabl
     }
 }
 
-/// Minimal SNTP UDP client for `aft time query` and loopback tests.
+/// Minimal RFC 4330 §5 SNTP UDP client for `aft time query` and loopback verification tests.
 public enum SNTPClient {
+    /// Send a single 48-byte SNTP client request (`Mode = 3`, RFC 4330 §5) to `host:port`
+    /// and wait up to `timeout` for the server's reply (`Mode = 4`, RFC 4330 §6).
     public static func query(
         host: String,
         port: UInt16 = SNTPConstants.defaultPort,
@@ -443,6 +513,7 @@ public enum SNTPClient {
             let replyData: Data = try await withCheckedThrowingContinuation { continuation in
                 let box = SNTPClientReplyBox(continuation)
                 let handler = SNTPClientHandler(box: box)
+                // Match local ephemeral socket address family to the resolved server address (IPv4 vs IPv6).
                 let bindHost = targetAddress.protocol == .inet6 ? "::" : "0.0.0.0"
 
                 let bootstrap = DatagramBootstrap(group: group)

@@ -1,8 +1,16 @@
 // LPRServer.swift
 // PAPProtocol
 //
-// SwiftNIO RFC 1179 LPR/LPD TCP print server (default port 515) for Classic Mac OS 8.1-9
-// LaserWriter 8.5.1+ Desktop Printer Utility (LPR) and standard Unix/macOS `lpr` clients.
+// SwiftNIO RFC 1179 Line Printer Daemon (LPD / LPR) TCP virtual print server
+// (default TCP port 515) for Classic Mac OS 8.1–9 LaserWriter 8.5.1+ Desktop
+// Printer Utility (LPR) and standard Unix/macOS `lpr` / `lpq` clients.
+//
+// Specification references:
+// - RFC 1179 §3.1: TCP transport on port 515 (`printer`)
+// - RFC 1179 §5.1–§5.5: Daemon commands & §5.3–§5.4 plain-text queue status
+// - RFC 1179 §6.1–§6.3: Receive-job subcommands & single-octet 0x00 ACK framing
+// - Apple LaserWriter 8.5.1+ quirk: TCP write half-close (`allowRemoteHalfClosure`)
+//   terminates `0`-length streaming data files, expecting a final `0x00` ACK before close.
 
 #if !os(WASI)
 
@@ -21,13 +29,23 @@ private let lprServerLogger = Logger(label: "com.codebutler.aftertalk.lpr.server
 
 // MARK: - Configuration & Errors
 
+/// Runtime configuration for ``LPRServer``.
+///
+/// Defaults to RFC 1179 §3.1 TCP port `515` on all interfaces (`0.0.0.0`), with safety limits
+/// from ``LPRConstants`` for control files (§6.2) and data files (§6.3).
 public struct LPRServerConfiguration: Sendable, Equatable {
+    /// Human-readable printer name reported in RFC 1179 §5.3/§5.4 queue status replies.
     public var printerName: String
+    /// Local IPv4/IPv6 bind address (default `"0.0.0.0"` to listen on all IPv4 interfaces).
     public var bindHost: String
+    /// TCP port to listen on (RFC 1179 §3.1 default `515`; `0` requests an OS ephemeral port).
     public var port: UInt16
+    /// Maximum accepted RFC 1179 §6.2 control file byte count per connection.
     public var maxControlFileBytes: Int
+    /// Maximum accepted RFC 1179 §6.3 data file byte count per connection.
     public var maxDataFileBytes: Int
 
+    /// Create an LPR server configuration.
     public init(
         printerName: String = "AfterTalk LaserWriter",
         bindHost: String = "0.0.0.0",
@@ -43,11 +61,20 @@ public struct LPRServerConfiguration: Sendable, Equatable {
     }
 }
 
+/// Bind and startup errors thrown by ``LPRServer/start()``.
+///
+/// Classifies common POSIX socket errors (`EACCES`/`EPERM` on privileged port 515 per RFC 1179
+/// §3.1, and `EADDRINUSE` when CUPS `cups-lpd` or another daemon holds port 515) into actionable
+/// messages.
 public enum LPRServerError: Error, LocalizedError, Sendable, Equatable {
+    /// OS denied binding a privileged port (< 1024, such as RFC 1179 §3.1 port 515).
     case privilegedPortDenied(port: UInt16)
+    /// Another process (e.g. `cups-lpd` or `lpd`) is already bound to `port`.
     case addressInUse(port: UInt16)
+    /// Generic TCP listener bind failure with underlying error detail.
     case bindFailed(String)
 
+    /// Actionable human-readable description suitable for CLI errors and GUI alerts.
     public var errorDescription: String? {
         switch self {
         case .privilegedPortDenied(let port):
@@ -62,8 +89,13 @@ public enum LPRServerError: Error, LocalizedError, Sendable, Equatable {
 
 // MARK: - Network Helper
 
+/// Host network interface helpers for displaying reachable IPv4 addresses to Classic Mac users
+/// configuring Mac OS 8.1–9 Desktop Printer Utility (LPR).
 public enum LPRNetworkHelper {
-    /// Discover active, non-loopback IPv4 addresses on the host for display hints.
+    /// Discover active, non-loopback, non-link-local IPv4 addresses on the host.
+    ///
+    /// Enumerates `getifaddrs(3)` entries where `IFF_UP` is set, `IFF_LOOPBACK` is clear,
+    /// `sa_family == AF_INET`, and the address is not IPv4 link-local (`169.254.0.0/16`, RFC 3927).
     public static func localIPv4Addresses() -> [String] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
@@ -75,6 +107,7 @@ public enum LPRNetworkHelper {
         while let current = ptr {
             defer { ptr = current.pointee.ifa_next }
             let flags = Int(current.pointee.ifa_flags)
+            // Skip downed interfaces and loopback (127.0.0.1 is unreachable from remote Classic Macs).
             guard (flags & Int(IFF_UP)) != 0, (flags & Int(IFF_LOOPBACK)) == 0 else { continue }
             guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
                 continue
@@ -82,7 +115,9 @@ public enum LPRNetworkHelper {
             var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                let ip = String(cString: buf)
+                let utf8Bytes = buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:))
+                let ip = String(decoding: utf8Bytes, as: UTF8.self)
+                // Filter RFC 3927 APIPA link-local addresses (169.254.0.0/16) and duplicates.
                 if !ip.hasPrefix("169.254.") && seen.insert(ip).inserted {
                     results.append(ip)
                 }
@@ -94,20 +129,32 @@ public enum LPRNetworkHelper {
 
 // MARK: - LPR TCP Server Actor
 
-/// SwiftNIO RFC 1179 LPR virtual print server actor.
+/// SwiftNIO RFC 1179 Line Printer Daemon (LPD / LPR) virtual print server actor.
+///
+/// Accepts TCP connections on `configuration.bindHost:configuration.port` (default port 515 per
+/// RFC 1179 §3.1), drives one ``LPRSessionStateMachine`` per connection on a single-threaded
+/// `MultiThreadedEventLoopGroup`, and delivers completed ``LPRReceivedJob`` instances to
+/// `onJobReceived`.
+///
+/// Supports both standard fixed-length RFC 1179 §6.3 transfers and Apple LaserWriter 8.5.1+
+/// `0`-length stream-until-EOF transfers by enabling TCP `allowRemoteHalfClosure`.
 public actor LPRServer {
+    /// Immutable server configuration provided at initialization.
     public let configuration: LPRServerConfiguration
     private let onJobReceived: (@Sendable (LPRReceivedJob) async -> Void)?
 
-    /// Actual bound TCP port (useful when `configuration.port == 0` for ephemeral ports).
+    /// Actual bound TCP port (useful when `configuration.port == 0` requests an ephemeral port).
     public private(set) var boundPort: UInt16 = 0
+    /// Whether the TCP listener socket is currently active.
     public private(set) var isRunning = false
+    /// Total number of completed print jobs delivered since server creation.
     public private(set) var completedJobCount: Int = 0
 
     private var eventLoopGroup: MultiThreadedEventLoopGroup?
     private var serverChannel: (any Channel)?
     private var activeChannels: [ObjectIdentifier: any Channel] = [:]
 
+    /// Create an LPR server actor with the given configuration and optional job delivery callback.
     public init(
         configuration: LPRServerConfiguration = LPRServerConfiguration(),
         onJobReceived: (@Sendable (LPRReceivedJob) async -> Void)? = nil
@@ -116,11 +163,14 @@ public actor LPRServer {
         self.onJobReceived = onJobReceived
     }
 
+    /// Number of currently open client TCP connections.
     public var activeConnectionCount: Int {
         activeChannels.count
     }
 
-    /// Start listening for RFC 1179 TCP connections. Returns the actual bound port.
+    /// Start listening for RFC 1179 TCP connections and return the actual bound TCP port.
+    ///
+    /// Idempotent when already running. Translates POSIX bind failures into ``LPRServerError``.
     @discardableResult
     public func start() async throws -> UInt16 {
         guard !isRunning else { return boundPort }
@@ -139,7 +189,10 @@ public actor LPRServer {
                 }
             }
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            // Disable Nagle's algorithm so single-byte RFC 1179 §5/§6 0x00 ACK octets flush immediately.
             .childChannelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
+            // Keep outbound half open when a client sends FIN (required for Apple LaserWriter 8.5.1+
+            // 0-length streaming where the server must still send its final 0x00 ACK after client EOF).
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
 
@@ -157,7 +210,7 @@ public actor LPRServer {
         }
     }
 
-    /// Stop listening, close active client connections, and shut down the NIO event loop group.
+    /// Stop listening, close all active client connections, and gracefully shut down NIO.
     public func stop() async {
         guard isRunning || serverChannel != nil || eventLoopGroup != nil else { return }
         isRunning = false
@@ -182,14 +235,17 @@ public actor LPRServer {
 
     // MARK: - Internal Connection Coordination
 
+    /// Track an active client channel for clean shutdown and queue-status job counting.
     func registerChannel(_ channel: any Channel) {
         activeChannels[ObjectIdentifier(channel)] = channel
     }
 
+    /// Remove a closed client channel from the active set.
     func unregisterChannel(_ channel: any Channel) {
         activeChannels.removeValue(forKey: ObjectIdentifier(channel))
     }
 
+    /// Format an RFC 1179 §5.3 (short) or §5.4 (long) queue status reply using live server state.
     func formatQueueStatus(queue: String, long: Bool) -> String {
         // Subtract the status-query connection itself so an idle printer reports 0 active jobs.
         let activeJobs = max(0, activeChannels.count - 1)
@@ -201,6 +257,7 @@ public actor LPRServer {
         )
     }
 
+    /// Enrich a completed ``LPRCompletedRawJob`` with PostScript DSC metadata and invoke `onJobReceived`.
     func deliverJob(_ raw: LPRCompletedRawJob, peerAddress: String) async {
         completedJobCount += 1
         let job = LPRReceivedJob(
@@ -220,8 +277,10 @@ public actor LPRServer {
         }
     }
 
+    /// Map low-level NIO `IOError` / POSIX `errno` bind failures to structured ``LPRServerError`` cases.
     private static func classifyBindError(_ error: Error, host: String, port: UInt16) -> LPRServerError {
         if let ioError = error as? IOError {
+            // RFC 1179 §3.1 port 515 is in the privileged range (< 1024); classify EACCES/EPERM specifically.
             if (ioError.errnoCode == EACCES || ioError.errnoCode == EPERM) && port > 0 && port < 1024 {
                 return .privilegedPortDenied(port: port)
             }
@@ -242,6 +301,10 @@ public actor LPRServer {
 
 // MARK: - Per-Connection NIO Handler
 
+/// SwiftNIO inbound channel handler bridging TCP byte streams to ``LPRSessionStateMachine``.
+///
+/// Confined to its assigned NIO `EventLoop` thread; bridges asynchronously to ``LPRServer`` only
+/// for channel registration, RFC 1179 §5.3/§5.4 queue status snapshots, and completed job delivery.
 private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -278,6 +341,8 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        // Remote write half-close (TCP FIN with `allowRemoteHalfClosure = true`):
+        // completes RFC 1179 §6.3 0-length streaming jobs while keeping the return path open for 0x00 ACK.
         if let channelEvent = event as? ChannelEvent, case .inputClosed = channelEvent {
             let actions = stateMachine.finishEOF()
             execute(actions, context: context)
@@ -287,6 +352,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        // Ensure fixed-length or un-half-closed sessions still emit completed jobs on full disconnect.
         let actions = stateMachine.finishEOF()
         execute(actions, context: context)
         let ch = channel
@@ -299,6 +365,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         context.close(promise: nil)
     }
 
+    /// Execute ordered ``LPRSessionAction`` outputs from the state machine onto the NIO channel.
     private func execute(_ actions: [LPRSessionAction], context: ChannelHandlerContext) {
         var deferCloseForAsyncReply = false
         var shouldClose = false
@@ -307,6 +374,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
         for action in actions {
             switch action {
             case .sendAck:
+                // RFC 1179 §5–§6: single 0x00 octet positive acknowledgment.
                 if context.channel.isActive {
                     var buf = context.channel.allocator.buffer(capacity: 1)
                     buf.writeInteger(LPRConstants.ackByte)
@@ -314,6 +382,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
                 }
 
             case .sendNak:
+                // RFC 1179 §5–§6: single non-zero (0x01) octet error acknowledgment.
                 if context.channel.isActive {
                     var buf = context.channel.allocator.buffer(capacity: 1)
                     buf.writeInteger(LPRConstants.nakByte)
@@ -321,6 +390,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
                 }
 
             case .sendQueueStatus(let queue, let long, _):
+                // RFC 1179 §5.3–§5.4: query actor state asynchronously, write plain-text report, then close.
                 deferCloseForAsyncReply = true
                 let ch = self.channel
                 let srv = self.server
@@ -348,6 +418,7 @@ private final class LPRConnectionHandler: ChannelInboundHandler, @unchecked Send
             }
         }
 
+        // Wait for any final ACK/NAK write to flush to the kernel socket buffer before closing.
         if shouldClose && !deferCloseForAsyncReply && context.channel.isActive {
             let ch = context.channel
             if let writeFuture = pendingWriteFuture {
