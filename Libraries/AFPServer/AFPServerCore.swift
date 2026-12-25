@@ -145,6 +145,7 @@ public actor AFPServerCore {
     private let aspTransport: ASPServer?
     #if !os(WASI)
     private let dsiTransport: DSIServer?
+    private var slpAgent: SLPServiceAgent?
     #endif
     #if os(macOS)
     private var bonjourAdvertiser: DSIBonjourAdvertiser?
@@ -223,6 +224,22 @@ public actor AFPServerCore {
             #endif
         }
     }
+
+    #if !os(WASI)
+    /// The active SLP Service Agent (if `enableTCP && enableSLP` succeeded in starting).
+    /// Additional services such as LPR (`service:lpr://`) may register on this agent.
+    public var activeSLPAgent: SLPServiceAgent? {
+        slpAgent
+    }
+
+    /// True if the SLP Service Agent is actively bound and responding on UDP.
+    public var isSLPActive: Bool {
+        get async {
+            guard let slpAgent else { return false }
+            return await slpAgent.isRunning
+        }
+    }
+    #endif
 
     /// Wait until all configured transports have bound and begun listening.
     public func waitUntilListening() async {
@@ -341,6 +358,40 @@ public actor AFPServerCore {
         }
         #endif
 
+        #if !os(WASI)
+        // Start SLPv1 (RFC 2165, 224.0.1.22:427) + SLPv2 (RFC 2608, 239.255.255.253:427) Service Agent
+        // alongside Bonjour so Mac OS 8.5–9 Network Browser & Mac OS X 10.0–10.1 discover this DSI server.
+        // Uses `startGracefully()` so an unprivileged or busy UDP port 427 never aborts TCP/DSI serving.
+        if config.enableTCP && config.enableSLP, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
+            let advertisedHosts: [String] = {
+                if !config.advertisedTCPAddresses.isEmpty {
+                    return config.advertisedTCPAddresses
+                }
+                let local = DSINetworkAddressHelper.localIPv4Addresses()
+                return local.isEmpty ? ["127.0.0.1"] : local
+            }()
+            let agent = SLPServiceAgent(port: config.slpPort, localAddresses: advertisedHosts)
+            for host in advertisedHosts {
+                // Registers `service:afpovertcp://` plus legacy `afp://` alias for Mac OS 8.5–9 / Netatalk UAs.
+                await agent.register(SLPServiceRegistration.afpOverTCP(
+                    name: config.serverName,
+                    host: host,
+                    port: port
+                ))
+            }
+            if stopping || stopped {
+                // Shutdown began while awaiting registration; do not start the Service Agent.
+            } else if await agent.startGracefully() {
+                if stopping || stopped {
+                    // Shutdown raced with `startGracefully()`; stop immediately so the socket is not leaked.
+                    await agent.stop()
+                } else {
+                    self.slpAgent = agent
+                }
+            }
+        }
+        #endif
+
         transportsStarted = true
         for waiter in readyWaiters { waiter.resume() }
         readyWaiters.removeAll()
@@ -456,6 +507,13 @@ public actor AFPServerCore {
         #if os(macOS)
         bonjourAdvertiser?.stop()
         bonjourAdvertiser = nil
+        #endif
+
+        #if !os(WASI)
+        if let agent = slpAgent {
+            slpAgent = nil
+            await agent.stop()
+        }
         #endif
 
         await aspTransport?.stopAcceptingSessions()

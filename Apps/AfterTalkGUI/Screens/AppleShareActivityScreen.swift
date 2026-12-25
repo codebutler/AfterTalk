@@ -194,9 +194,14 @@ struct AppleShareActivityScreen: Screen {
                         leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
                     )
                     if !sharing.boundTCPAddress.isEmpty {
+                        let bonjourText = sharing.enableBonjour ? "On" : "Off"
+                        let slpText: String = {
+                            guard sharing.enableSLP else { return "Off" }
+                            return sharing.slpActive ? "On" : "Unavailable"
+                        }()
                         renderInfoRow(
                             leftLabel: "TCP/IP Address:", leftValue: sharing.boundTCPAddress,
-                            rightLabel: "Bonjour:", rightValue: "On",
+                            rightLabel: "Bonjour / SLP:", rightValue: "\(bonjourText) / \(slpText)",
                             leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
                         )
                     }

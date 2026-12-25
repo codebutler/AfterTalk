@@ -438,6 +438,12 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TCP port alias (default: 548)")
         var port: UInt16 = 548
 
+        @Flag(name: .long, help: "Disable Bonjour (_afpovertcp._tcp) advertisement when TCP/IP is enabled")
+        var noBonjour: Bool = false
+
+        @Flag(name: .long, help: "Disable SLP (UDP 427) advertisement when TCP/IP is enabled")
+        var noSLP: Bool = false
+
         @Option(name: .long, help: "Local AppleTalk node ID for EtherTalk (default: auto-acquire via AARP)")
         var localNode: UInt8?
 
@@ -551,6 +557,8 @@ struct AFPCommand: AsyncParsableCommand {
                     enableAppleTalk: enableAppleTalk,
                     enableTCP: enableTCP,
                     tcpPort: effectiveTCPPort,
+                    enableBonjour: !noBonjour,
+                    enableSLP: !noSLP,
                     supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
                     allowGuest: !noGuest,
                     users: users

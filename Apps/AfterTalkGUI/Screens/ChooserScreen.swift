@@ -306,7 +306,7 @@ struct ChooserScreen: Screen {
             childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
         ) { [self] in
             if rows.isEmpty {
-                if state.isDiscovering || state.isBonjourDiscovering {
+                if state.isDiscovering || state.isBonjourDiscovering || state.isSLPDiscovering {
                     if state.appleTalkBrowsingMode == 0 {
                         TextDisabled("Looking for TCP/IP file servers...")
                         TextDisabled("AppleTalk is inactive.")
@@ -361,6 +361,10 @@ struct ChooserScreen: Screen {
                             MenuItem("Connect...") {
                                 state.connectBonjourServer(srv)
                             }
+                        case .slp(let srv) where srv.hasCompatibleUAM:
+                            MenuItem("Connect...") {
+                                state.connectSLPServer(srv)
+                            }
                         default:
                             Dummy(size: ImVec2(0, 0))
                         }
@@ -386,6 +390,10 @@ struct ChooserScreen: Screen {
             for row in rows {
                 switch row {
                 case .bonjour(let srv):
+                    let key = srv.displayName.lowercased()
+                    total[key, default: 0] += 1
+                    hasBonjour.insert(key)
+                case .slp(let srv):
                     let key = srv.displayName.lowercased()
                     total[key, default: 0] += 1
                     hasBonjour.insert(key)
@@ -438,6 +446,23 @@ struct ChooserScreen: Screen {
                     label += " (\(host))"
                 } else {
                     label += " (TCP/IP)"
+                }
+            }
+            if !srv.hasCompatibleUAM {
+                Text(label).tooltip(srv.incompatibilityTooltip)
+            } else {
+                Text(label)
+            }
+        case .slp(let srv):
+            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            SameLine(spacing: 6)
+            let key = srv.displayName.lowercased()
+            var label = srv.displayName
+            if (collision.totalByName[key] ?? 0) > 1 {
+                if collision.hasNBPByName.contains(key) {
+                    label += " (TCP/IP)"
+                } else {
+                    label += " (\(srv.host))"
                 }
             }
             if !srv.hasCompatibleUAM {
@@ -573,7 +598,7 @@ struct ChooserScreen: Screen {
     private func statusLineText(rows: [ChooserServerRow]) -> String {
         let liveCount = rows.reduce(0) { acc, row in
             switch row {
-            case .discovered, .bonjour: return acc + 1
+            case .discovered, .bonjour, .slp: return acc + 1
             case .sectionHeader, .saved: return acc
             }
         }
@@ -582,7 +607,7 @@ struct ChooserScreen: Screen {
             if liveCount > 0 {
                 return "\(PlatinumForm.plural(liveCount, "file server")) on network. AppleTalk is inactive."
             }
-            if state.isBonjourDiscovering {
+            if state.isBonjourDiscovering || state.isSLPDiscovering {
                 return "Looking for TCP/IP file servers. AppleTalk is inactive."
             }
             return "AppleTalk is inactive."
@@ -598,7 +623,7 @@ struct ChooserScreen: Screen {
             }
             return "\(PlatinumForm.plural(liveCount, "file server")) on network."
         }
-        if state.isDiscovering || state.isBonjourDiscovering {
+        if state.isDiscovering || state.isBonjourDiscovering || state.isSLPDiscovering {
             if let zone = activeZone {
                 return "Looking for file servers in \(zone)..."
             }
@@ -694,6 +719,10 @@ struct ChooserScreen: Screen {
         case .bonjour(let server):
             guard server.hasCompatibleUAM else { return }
             state.connectBonjourServer(server)
+
+        case .slp(let server):
+            guard server.hasCompatibleUAM else { return }
+            state.connectSLPServer(server)
 
         case .saved(let saved):
             state.connectSavedServer(saved)

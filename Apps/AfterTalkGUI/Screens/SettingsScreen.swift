@@ -627,6 +627,19 @@ struct SettingsScreen: Screen {
                     SameLine(spacing: 6)
                     SetNextItemWidth(64)
                     InputText("##fs_tcp_port", text: tcpPortBinding)
+
+                    let bonjourBinding = Binding<Bool>(
+                        get: { sharing.enableBonjour },
+                        set: { sharing.enableBonjour = $0; sharing.persistConfig() }
+                    )
+                    let slpBinding = Binding<Bool>(
+                        get: { sharing.enableSLP },
+                        set: { sharing.enableSLP = $0; sharing.persistConfig() }
+                    )
+                    Checkbox("Advertise via Bonjour", value: bonjourBinding)
+                    SameLine(spacing: 18)
+                    Checkbox("Advertise via SLP", value: slpBinding)
+                    Caption("Bonjour for Mac OS X 10.2+; SLP for Mac OS 8.5–9 Network Browser.", wrapped: true)
                 }
             }
             if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {

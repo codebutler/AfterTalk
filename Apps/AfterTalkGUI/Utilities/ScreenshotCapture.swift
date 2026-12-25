@@ -176,6 +176,7 @@ enum ScreenshotCapture {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
         appState.discoveryError = ""
 
         appState.appleTalkBrowsingMode = 1
@@ -760,6 +761,7 @@ enum ScreenshotCapture {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
         appState.discoveryError = ""
         appState.showToolbar = false
         appState.showChooser = false
@@ -860,6 +862,7 @@ enum ScreenshotCapture {
         appState.selectScheme(10)
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
         appState.discoveryError = ""
         appState.showToolbar = false
 
@@ -887,6 +890,18 @@ enum ScreenshotCapture {
                 serverName: "Synology NAS",
                 supportedUAMs: ["DHX2", "DHCAST128"],
                 supportedAFPVersions: ["AFP3.4", "AFP2.2"],
+                hasCompatibleUAM: true
+            ),
+        ])
+        appState.slpBrowser.seedDemo(servers: [
+            SLPAFPServer(
+                serviceName: "AppleShare IP 6.3",
+                host: "192.168.1.60",
+                port: 548,
+                slpVersion: .v2,
+                serverName: "AppleShare IP 6.3",
+                supportedUAMs: ["2-Way Randnum exchange", "No User Authent"],
+                supportedAFPVersions: ["AFP2.2", "AFPVersion 2.1"],
                 hasCompatibleUAM: true
             ),
         ])
@@ -927,8 +942,9 @@ enum ScreenshotCapture {
             ]
         )
 
-        // Reset demo Bonjour list for subsequent screenshots
+        // Reset demo Bonjour & SLP lists for subsequent screenshots
         appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
 
         // Build rich demo BrowserSession (falling back to built-in fixtures if /tmp/aft-demo is absent)
         let demoRoot = "/tmp/aft-demo"
@@ -1140,10 +1156,14 @@ enum ScreenshotCapture {
             await waitFrames(150)
             appState.showSettings = false
 
-            // 13. Settings — AppleShare tab (Setup, with TCP/IP port 548 enabled)
+            // 13. Settings — AppleShare tab (Setup, with TCP/IP port 548 + Bonjour + SLP enabled)
             let savedEnableTCP = appState.fileSharingService.enableTCP
+            let savedEnableBonjour = appState.fileSharingService.enableBonjour
+            let savedEnableSLP = appState.fileSharingService.enableSLP
             appState.fileSharingService.serverName = "Eric's Mac"
             appState.fileSharingService.enableTCP = true
+            appState.fileSharingService.enableBonjour = true
+            appState.fileSharingService.enableSLP = true
             appState.fileSharingService.tcpPort = "548"
             appState.fileSharingService.volumes = [
                 SharedVolumeConfig(name: "Macintosh Files", path: "/Users/eric/Shared/Macintosh Files"),
@@ -1162,6 +1182,7 @@ enum ScreenshotCapture {
             appState.fileSharingService.boundInterface = "vmenet0"
             appState.fileSharingService.boundAddress = "65280.1:250"
             appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
+            appState.fileSharingService.slpActive = true
             appState.fileSharingService.statusMessage = "Sharing 'Eric's Mac' on Virtual Network (vmenet0) (65280.1:250) + TCP 192.168.1.42:548"
             appState.fileSharingService.startedAt = Date().addingTimeInterval(-5400)
             appState.fileSharingService.connectedSessions = [
@@ -1191,7 +1212,10 @@ enum ScreenshotCapture {
             appState.fileSharingService.boundInterface = ""
             appState.fileSharingService.boundAddress = ""
             appState.fileSharingService.boundTCPAddress = ""
+            appState.fileSharingService.slpActive = false
             appState.fileSharingService.enableTCP = savedEnableTCP
+            appState.fileSharingService.enableBonjour = savedEnableBonjour
+            appState.fileSharingService.enableSLP = savedEnableSLP
             appState.fileSharingService.connectedSessions = []
             appState.fileSharingService.connectedClients = 0
             appState.showAppleShareActivity = false
