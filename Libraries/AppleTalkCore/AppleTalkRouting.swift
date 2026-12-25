@@ -760,7 +760,7 @@ public enum AppleTalkZoneDiscovery {
             }
         }
 
-        return results.sorted { $0.object.localizedCaseInsensitiveCompare($1.object) == .orderedAscending }
+        return results.sorted { $0.object.lowercased() < $1.object.lowercased() }
     }
 
     /// Probe for `A-ROUTER` using ZIP `GetNetInfo` (DDP type 6, socket 6) and RTMP Request (DDP type 5, socket 1).
