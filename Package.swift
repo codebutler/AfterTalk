@@ -41,6 +41,7 @@ var packageTargets: [Target] = [
         path: "Libraries/AFPProtocol"
     ),
 
+    // AppleTalk Core - Transport layer and discovery
     .target(
         name: "AppleTalkCore",
         dependencies: [
@@ -50,6 +51,17 @@ var packageTargets: [Target] = [
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Libraries/AppleTalkCore"
+    ),
+
+    // PAP (Printer Access Protocol) + PostScript DSC 2.0 client/server
+    .target(
+        name: "PAPProtocol",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/PAPProtocol"
     ),
 
     // Utilities
@@ -155,6 +167,7 @@ var packageTargets: [Target] = [
             "AFPSession",
             "AFPFuse",
             "AppleTalkCore",
+            "PAPProtocol",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -210,6 +223,13 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/AFPFuseTests"
     ),
+    .testTarget(
+        name: "PAPProtocolTests",
+        dependencies: [
+            "PAPProtocol", "AppleTalkCore", "Utilities",
+        ],
+        path: "Tests/PAPProtocolTests"
+    ),
 ]
 
 #if os(macOS)
@@ -240,6 +260,7 @@ if enableGUI {
                 "AFPFuse",
                 "AfterTalkClient",
                 "AppleTalkCore",
+                "PAPProtocol",
                 "Utilities",
                 "Shared",
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
@@ -311,6 +332,11 @@ let package = Package(
         .library(
             name: "AppleTalkCore",
             targets: ["AppleTalkCore"]
+        ),
+        // PAP (Printer Access Protocol) + PostScript DSC 2.0
+        .library(
+            name: "PAPProtocol",
+            targets: ["PAPProtocol"]
         ),
         // AFP CLI client
         .executable(

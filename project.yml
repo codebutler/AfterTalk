@@ -84,6 +84,7 @@ targets:
           - "-lAFPServer"
           - "-lAfterTalkClient"
           - "-lAppleTalkCore"
+          - "-lPAPProtocol"
           - "-lShared"
           - "-lUtilities"
       configs:
@@ -96,6 +97,7 @@ targets:
       - target: AFPServer
       - target: AfterTalkClient
       - target: AppleTalkCore
+      - target: PAPProtocol
       - target: Utilities
       - target: Shared
       - sdk: FSKit.framework
@@ -332,6 +334,44 @@ targets:
       - package: swift-log
         product: Logging
 
+  PAPProtocol:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/PAPProtocol
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: PAPProtocol
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+
   Utilities:
     type: library.static
     platform: macOS
@@ -424,6 +464,7 @@ schemes:
       targets:
         AfterTalk: all
         AFPProtocol: all
+        PAPProtocol: all
         Utilities: all
         Shared: all
     run:

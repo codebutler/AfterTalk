@@ -9,7 +9,14 @@ import Foundation
 import SwiftImGui
 import AFPProtocol
 import AppleTalkCore
+import PAPProtocol
 import Shared
+
+/// Active Chooser service tile on the left icon well.
+enum ChooserServiceKind: Int32, CaseIterable {
+    case appleShare = 0
+    case laserWriter = 1
+}
 
 /// Global network access mode for AppleTalk and AFP connections (configured in AppleTalk Control Panel).
 enum NetworkAccessMode: Int32, CaseIterable {
@@ -263,6 +270,7 @@ final class AppState {
 
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
+    let printSharingService = PrintSharingService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
     let nbpBrowser = NBPBrowseService()
@@ -280,10 +288,18 @@ final class AppState {
 
     // MARK: - Chooser State
 
+    @State var selectedChooserService: ChooserServiceKind = .appleShare
     @State var discoveredServers: [DiscoveredServer] = []
+    @State var discoveredPrinters: [DiscoveredServer] = []
     @State var bonjourServers: [BonjourAFPServer] = []
     @State var selectedChooserIndex: Int32 = -1
     var selectedChooserRowID: String?
+    @State var selectedPrinterIndex: Int32 = -1
+    var selectedPrinterID: String?
+    @State var selectedPrinterStatus: String = ""
+    @State var isQueryingPrinterStatus: Bool = false
+    @State var isSendingPrintJob: Bool = false
+    @State var printJobStatusText: String = ""
     @State var isDiscovering: Bool = false
     @State var isBonjourDiscovering: Bool = false
     @State var discoveryError: String = ""
@@ -329,6 +345,8 @@ final class AppState {
     private var clientContexts: [ObjectIdentifier: ClientConnectionContext] = [:]
     private var connectTask: Task<Void, Never>?
     private var openVolumeTask: Task<Void, Never>?
+    private var printerStatusTask: Task<Void, Never>?
+    private var printJobTask: Task<Void, Never>?
 
     // MARK: - Discovery
 
@@ -368,8 +386,10 @@ final class AppState {
         nbpBrowser.onUpdate = { [weak self] in
             guard let self else { return }
             self.discoveredServers = self.nbpBrowser.afpServers
+            self.discoveredPrinters = self.nbpBrowser.laserWriters
             self.isDiscovering = self.nbpBrowser.isBrowsing
             self.reconcileChooserSelection()
+            self.reconcilePrinterSelection()
         }
 
         bonjourBrowser.onUpdate = { [weak self] in
@@ -441,7 +461,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning
+        fileSharingService.isRunning || printSharingService.isRunning
     }
 
     // MARK: - Unified Chooser Server List
@@ -569,6 +589,203 @@ final class AppState {
         } else {
             selectedChooserRowID = nil
             selectedChooserIndex = -1
+        }
+    }
+
+    // MARK: - Chooser LaserWriter / PAP Printing
+
+    var selectedPrinter: DiscoveredServer? {
+        let idx = Int(selectedPrinterIndex)
+        guard idx >= 0, idx < discoveredPrinters.count else { return nil }
+        return discoveredPrinters[idx]
+    }
+
+    func selectChooserService(_ service: ChooserServiceKind) {
+        guard selectedChooserService != service else { return }
+        selectedChooserService = service
+        if service == .laserWriter {
+            reconcilePrinterSelection()
+            if selectedPrinter != nil && selectedPrinterStatus.isEmpty && !isQueryingPrinterStatus {
+                refreshSelectedPrinterStatus()
+            }
+        }
+    }
+
+    func selectPrinter(at index: Int32) {
+        let i = Int(index)
+        guard i >= 0, i < discoveredPrinters.count else {
+            selectedPrinterIndex = -1
+            selectedPrinterID = nil
+            selectedPrinterStatus = ""
+            printerStatusTask?.cancel()
+            printerStatusTask = nil
+            isQueryingPrinterStatus = false
+            return
+        }
+        let printer = discoveredPrinters[i]
+        let changed = (selectedPrinterID != printer.id)
+        selectedPrinterIndex = index
+        selectedPrinterID = printer.id
+        if changed {
+            selectedPrinterStatus = ""
+            refreshSelectedPrinterStatus()
+        }
+    }
+
+    func reconcilePrinterSelection() {
+        if let targetID = selectedPrinterID,
+           let newIdx = discoveredPrinters.firstIndex(where: { $0.id == targetID }) {
+            selectedPrinterIndex = Int32(newIdx)
+        } else {
+            selectedPrinterID = nil
+            selectedPrinterIndex = -1
+            selectedPrinterStatus = ""
+        }
+    }
+
+    func refreshSelectedPrinterStatus() {
+        guard let printer = selectedPrinter else { return }
+        let iface = printer.interface.isEmpty ? selectedInterfaceName : printer.interface
+        guard !iface.isEmpty else {
+            selectedPrinterStatus = "No network interface available."
+            return
+        }
+        let useXPC = shouldUseHelper(forInterface: iface)
+        let sls = AppleTalkAddress(network: printer.network, node: printer.node, socket: printer.socket)
+        let targetID = printer.id
+
+        printerStatusTask?.cancel()
+        isQueryingPrinterStatus = true
+        selectedPrinterStatus = "Checking status..."
+
+        printerStatusTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let replySocket: UInt8 = 0x24
+            #if os(macOS)
+            let io: AppleTalkDatagramIO = useXPC
+                ? XPCDDPDatagramIO(socket: replySocket)
+                : LocalAppleTalkService()
+            #else
+            let io: AppleTalkDatagramIO = LocalAppleTalkService()
+            #endif
+
+            do {
+                try await io.open(interface: iface, promiscuous: true)
+                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: iface,
+                    io: io,
+                    replySocket: replySocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(300)
+                )
+                let client = PAPClient(io: io, localSocket: replySocket)
+                let status = try await client.getStatus(at: sls)
+                await io.close()
+                guard !Task.isCancelled, self.selectedPrinterID == targetID else { return }
+                self.selectedPrinterStatus = status.isEmpty ? "Ready" : status
+            } catch is CancellationError {
+                await io.close()
+                return
+            } catch {
+                await io.close()
+                guard !Task.isCancelled, self.selectedPrinterID == targetID else { return }
+                self.selectedPrinterStatus = PlatinumForm.friendlyError(error)
+            }
+            if self.selectedPrinterID == targetID {
+                self.isQueryingPrinterStatus = false
+            }
+        }
+    }
+
+    func printFileToSelectedPrinter() {
+        guard !isSendingPrintJob, let printer = selectedPrinter else { return }
+        let urls = PlatformBridge.chooseOpenURLs(
+            title: "Print to \(printer.displayName)",
+            prompt: "Print",
+            canChooseFiles: true,
+            canChooseDirectories: false,
+            allowsMultipleSelection: false
+        )
+        guard let fileURL = urls.first else { return }
+
+        let iface = printer.interface.isEmpty ? selectedInterfaceName : printer.interface
+        guard !iface.isEmpty else {
+            showError(title: "No Network Interface", message: "No active network interface is available.")
+            return
+        }
+        let useXPC = shouldUseHelper(forInterface: iface)
+        let sls = AppleTalkAddress(network: printer.network, node: printer.node, socket: printer.socket)
+        let printerName = printer.displayName
+        let fileName = fileURL.lastPathComponent
+
+        printJobTask?.cancel()
+        isSendingPrintJob = true
+        printJobStatusText = "Preparing \(fileName)..."
+
+        printJobTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let psData: Data
+            do {
+                psData = try await Task.detached(priority: .userInitiated) {
+                    try PrintOutputBackend.preparePostScript(from: fileURL)
+                }.value
+            } catch {
+                self.isSendingPrintJob = false
+                self.printJobStatusText = ""
+                self.showError(title: "Could Not Prepare File for Printing", message: "\(error)")
+                return
+            }
+
+            let replySocket: UInt8 = 0x25
+            #if os(macOS)
+            let io: AppleTalkDatagramIO = useXPC
+                ? XPCDDPDatagramIO(socket: replySocket)
+                : LocalAppleTalkService()
+            #else
+            let io: AppleTalkDatagramIO = LocalAppleTalkService()
+            #endif
+
+            do {
+                self.printJobStatusText = "Connecting to \(printerName)..."
+                try await io.open(interface: iface, promiscuous: true)
+                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: iface,
+                    io: io,
+                    replySocket: replySocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(300)
+                )
+                let client = PAPClient(io: io, localSocket: replySocket)
+                try await client.sendJob(
+                    psData,
+                    to: sls,
+                    statusHandler: { [weak self] status in
+                        guard !status.isEmpty else { return }
+                        Task { @MainActor [weak self] in
+                            self?.selectedPrinterStatus = status
+                        }
+                    },
+                    progress: { [weak self] sent, total in
+                        let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 100
+                        Task { @MainActor [weak self] in
+                            self?.printJobStatusText = "Printing \(fileName)... \(pct)%"
+                        }
+                    }
+                )
+                await io.close()
+                self.isSendingPrintJob = false
+                self.printJobStatusText = ""
+                self.selectedPrinterStatus = "Printed \(fileName) to \(printerName)."
+            } catch is CancellationError {
+                await io.close()
+                self.isSendingPrintJob = false
+                self.printJobStatusText = ""
+            } catch {
+                await io.close()
+                self.isSendingPrintJob = false
+                self.printJobStatusText = ""
+                self.showError(title: "Print Failed", message: "\(error)")
+            }
         }
     }
 
@@ -719,10 +936,13 @@ final class AppState {
         if let tab {
             selectedSettingsTab = tab
         }
-        if (selectedSettingsTab == 0 || selectedSettingsTab == 2) && availableInterfaces.isEmpty {
+        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3) && availableInterfaces.isEmpty {
             refreshInterfaces()
         } else if selectedSettingsTab == 1 {
             fskitService.refreshAll()
+        }
+        if selectedSettingsTab == 3 {
+            printSharingService.refreshCUPSPrinters()
         }
         showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -738,6 +958,10 @@ final class AppState {
 
     func openAppleShareSettingsWindow() {
         openSettingsWindow(tab: 2)
+    }
+
+    func openPrintingSettingsWindow() {
+        openSettingsWindow(tab: 3)
     }
 
     func openAppleShareActivityWindow() {
@@ -834,6 +1058,9 @@ final class AppState {
         if fileSharingService.selectedInterface.isEmpty || !found.contains(fileSharingService.selectedInterface) {
             fileSharingService.selectedInterface = selectedInterfaceName
         }
+        if printSharingService.selectedInterface.isEmpty || !found.contains(printSharingService.selectedInterface) {
+            printSharingService.selectedInterface = selectedInterfaceName
+        }
         if resolverService.selectedInterface.isEmpty || !found.contains(resolverService.selectedInterface) {
             resolverService.selectedInterface = selectedInterfaceName
         }
@@ -880,17 +1107,24 @@ final class AppState {
             stopAppleTalkDiscovery()
             nbpBrowser.clearResults()
             discoveredServers = []
+            discoveredPrinters = []
             discoveryError = ""
             reconcileChooserSelection()
+            reconcilePrinterSelection()
         }
     }
 
     func selectAppleTalkZone(_ zone: String) {
         selectedChooserRowID = nil
         selectedChooserIndex = -1
+        selectedPrinterID = nil
+        selectedPrinterIndex = -1
+        selectedPrinterStatus = ""
         nbpBrowser.setSelectedZone(zone)
         discoveredServers = nbpBrowser.afpServers
+        discoveredPrinters = nbpBrowser.laserWriters
         reconcileChooserSelection()
+        reconcilePrinterSelection()
     }
 
     func setNetworkAccessMode(_ mode: Int32) {
@@ -1423,6 +1657,7 @@ final class AppState {
         #endif
         stopDiscovery()
         fileSharingService.stop()
+        printSharingService.stop()
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()
@@ -1430,6 +1665,10 @@ final class AppState {
         connectTask = nil
         openVolumeTask?.cancel()
         openVolumeTask = nil
+        printerStatusTask?.cancel()
+        printerStatusTask = nil
+        printJobTask?.cancel()
+        printJobTask = nil
 
         // Capture Sendable actor handles before clearing UI state so detached shutdown never deadlocks @MainActor
         var uniqueVolumes: [(AFPClient, UInt16)] = []

@@ -18,6 +18,7 @@ struct SettingsScreen: Screen {
 
     private var fskit: FSKitMountService { appState.fskitService }
     private var sharing: FileSharingService { appState.fileSharingService }
+    private var printing: PrintSharingService { appState.printSharingService }
 
     // Outer 532pt -> usable content width = 532 - 29 = 503pt (fits all 5 top tabs cleanly on one row)
     private let panelWidth: Float = 532
@@ -45,17 +46,20 @@ struct SettingsScreen: Screen {
                 get: { appState.selectedSettingsTab },
                 set: { newValue in
                     appState.selectedSettingsTab = newValue
-                    if (newValue == 0 || newValue == 2) && appState.availableInterfaces.isEmpty {
+                    if (newValue == 0 || newValue == 2 || newValue == 3) && appState.availableInterfaces.isEmpty {
                         appState.refreshInterfaces()
                     } else if newValue == 1 {
                         appState.fskitService.refreshAll()
+                    }
+                    if newValue == 3 {
+                        appState.printSharingService.refreshCUPSPrinters()
                     }
                 }
             )
 
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", "Finder", "AppleShare", "Appearance"],
+                tabs: ["AppleTalk", "Finder", "AppleShare", "Printing", "Appearance"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in
@@ -66,6 +70,8 @@ struct SettingsScreen: Screen {
                     renderFinderTab()
                 case 2:
                     renderAppleShareTab()
+                case 3:
+                    renderPrintingTab()
                 default:
                     renderAppearanceTab()
                 }
@@ -517,7 +523,239 @@ struct SettingsScreen: Screen {
         }
     }
 
-    // MARK: - Tab 3: Appearance
+    // MARK: - Tab 3: Printing (Virtual LaserWriter)
+
+    @UIBuilder private func renderPrintingTab() -> Void {
+        let boxInnerWidth: Float = tabInnerWidth - 20
+        let labelColX = PlatinumForm.labelColumnX(
+            labels: ["Printer Name:", "Share on:", "Destination:", "Output Folder:", "CUPS Printer:"],
+            startX: 0,
+            gap: 10
+        )
+        let fieldWidth = max(120, boxInnerWidth - labelColX)
+
+        // Header with LaserWriter icon, status, and Start/Stop button
+        Image(textureID: SystemIconTextures.shared.laserWriter32, size: ImVec2(32, 32))
+        SameLine(spacing: 12)
+        Group {
+            if printing.isRunning {
+                Text("Virtual LaserWriter is on.")
+                let displayName = printing.printerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let namePart = displayName.isEmpty ? "AfterTalk LaserWriter" : "\"\(displayName)\""
+                Caption("Advertising \(namePart) · \(PlatinumForm.plural(printing.receivedJobs.count, "print job")).")
+            } else if printing.isStarting {
+                Text("Starting Virtual LaserWriter...")
+                Caption("Registering LaserWriter on AppleTalk...")
+            } else {
+                Text("Virtual LaserWriter is off.")
+                if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual LaserWriter is off." {
+                    Caption(printing.statusMessage)
+                } else {
+                    Caption("Accepts PostScript print jobs from Classic Macs over PAP.")
+                }
+            }
+        }
+
+        let startBtnW: Float = 84
+        SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
+        if printing.isRunning {
+            Button("Stop", size: ImVec2(startBtnW, 0)) { [self] in
+                printing.stop()
+            }
+        } else if printing.isStarting {
+            Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
+                printing.stop()
+            }
+        } else {
+            let canStart = !appState.availableInterfaces.isEmpty && printing.currentOutputMode != nil
+            BeginDisabled(!canStart) { [self] in
+                Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
+                    let iface = printing.selectedInterface.isEmpty ? appState.selectedInterfaceName : printing.selectedInterface
+                    printing.start(
+                        availableInterfaces: appState.availableInterfaces,
+                        useXPC: appState.shouldUseHelper(forInterface: iface)
+                    )
+                }
+            }
+        }
+
+        Spacing()
+
+        let ifaceBinding = Binding<String>(
+            get: {
+                if !printing.selectedInterface.isEmpty && appState.availableInterfaces.contains(printing.selectedInterface) {
+                    return printing.selectedInterface
+                }
+                return appState.selectedInterfaceName
+            },
+            set: { newBSD in
+                printing.selectedInterface = newBSD
+                printing.persistConfig()
+            }
+        )
+
+        PlatinumGroupBox("Printer Identity", width: tabInnerWidth) { [self] in
+            BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
+                let nameBinding = Binding<String>(
+                    get: { printing.printerName },
+                    set: { printing.printerName = $0; printing.persistConfig() }
+                )
+                Text("Printer Name:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                SetNextItemWidth(fieldWidth)
+                InputText("##pap_printer_name", text: nameBinding)
+
+                Text("Share on:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                NetworkInterfacePicker(
+                    "##pap_iface",
+                    items: appState.interfaceItems,
+                    selectedBSDName: ifaceBinding,
+                    width: fieldWidth
+                )
+            }
+        }
+
+        Spacing()
+
+        let destKind = PrintDestinationKind(rawValue: printing.destinationKind) ?? .savePDF
+        let destBinding = Binding<Int32>(
+            get: { printing.destinationKind },
+            set: { newValue in
+                printing.destinationKind = newValue
+                printing.persistConfig()
+                if newValue == PrintDestinationKind.cupsPrinter.rawValue {
+                    printing.refreshCUPSPrinters()
+                }
+            }
+        )
+
+        PlatinumGroupBox("Output Destination", width: tabInnerWidth) { [self] in
+            BeginDisabled(printing.isRunning || printing.isStarting) { [self] in
+                Text("Destination:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: labelColX)
+                Combo(
+                    "##pap_dest",
+                    currentItem: destBinding,
+                    items: PrintDestinationKind.allCases.map(\.label)
+                )
+                .itemWidth(fieldWidth)
+
+                if destKind == .cupsPrinter {
+                    let refreshW: Float = 74
+                    let comboW = max(100, fieldWidth - refreshW - 8)
+                    let printers = printing.availableCUPSPrinters
+                    let preview = printing.cupsPrinterName.isEmpty
+                        ? (printers.isEmpty ? "(No CUPS printers found)" : printers[0])
+                        : printing.cupsPrinterName
+
+                    Text("CUPS Printer:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(comboW)
+                    Combo("##pap_cups_printer", previewValue: preview) { [self] in
+                        if printers.isEmpty {
+                            TextDisabled("No local CUPS printers detected")
+                        } else {
+                            ForEachIndex(printers.indices) { i in
+                                let name = printers[i]
+                                let selected = (printing.cupsPrinterName == name)
+                                Selectable(name, selected: .constant(selected)) {
+                                    printing.cupsPrinterName = name
+                                    printing.persistConfig()
+                                }
+                            }
+                        }
+                    }
+                    SameLine(spacing: 8)
+                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
+                        printing.refreshCUPSPrinters()
+                    }
+                } else {
+                    let chooseW: Float = 80
+                    let pathW = max(100, fieldWidth - chooseW - 8)
+                    let dirBinding = Binding<String>(
+                        get: { printing.outputDirectory },
+                        set: { printing.outputDirectory = $0; printing.persistConfig() }
+                    )
+                    Text("Output Folder:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(pathW)
+                    InputText("##pap_out_dir", text: dirBinding)
+                    SameLine(spacing: 8)
+                    Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
+                        let urls = PlatformBridge.chooseOpenURLs(
+                            title: "Choose Print Output Folder",
+                            prompt: "Select Folder",
+                            canChooseFiles: false,
+                            canChooseDirectories: true,
+                            allowsMultipleSelection: false
+                        )
+                        if let url = urls.first {
+                            printing.outputDirectory = url.path
+                            printing.persistConfig()
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Recent Print Jobs", width: tabInnerWidth) { [self] in
+            Child("##pap_recent_jobs", size: ImVec2(boxInnerWidth, 96),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                if printing.receivedJobs.isEmpty {
+                    TextDisabled("No print jobs received yet.")
+                } else {
+                    ListFontScope { [self] in
+                        SelectableList(count: printing.receivedJobs.count, selection: printing.$selectedJobIndex) { [self] i in
+                            let job = printing.receivedJobs[i]
+                            Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(16, 16))
+                            SameLine(spacing: 6)
+                            Text("\(job.title)  —  \(job.format) (\(job.fromAddress))")
+                                .tooltip(job.detail)
+                        }
+                        .onDoubleClick { [self] i in
+                            guard i >= 0, i < printing.receivedJobs.count else { return }
+                            printing.selectedJobIndex = Int32(i)
+                            printing.openSelectedJob()
+                        }
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+
+            Spacing()
+
+            let canOpenJob = (printing.selectedJob?.outputPath != nil)
+            BeginDisabled(!canOpenJob) { [self] in
+                Button("Open File", size: ImVec2(88, 0)) { [self] in
+                    printing.openSelectedJob()
+                }
+            }
+            if destKind != .cupsPrinter {
+                SameLine(spacing: 8)
+                Button("Open Folder", size: ImVec2(96, 0)) { [self] in
+                    printing.openOutputFolder()
+                }
+            }
+            SameLine(spacing: 8)
+            BeginDisabled(printing.receivedJobs.isEmpty) { [self] in
+                Button("Clear", size: ImVec2(68, 0)) { [self] in
+                    printing.clearJobHistory()
+                }
+            }
+        }
+
+        if !printing.errorMessage.isEmpty {
+            Spacing()
+            Text(printing.errorMessage)
+                .wrapped()
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+        }
+    }
+
+    // MARK: - Tab 4: Appearance
 
     @UIBuilder private func renderAppearanceTab() -> Void {
         let schemeBinding = Binding<Int32>(

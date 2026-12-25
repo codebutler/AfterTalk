@@ -1,0 +1,856 @@
+// PAPProtocolTests.swift
+// PAPProtocolTests
+//
+// Comprehensive unit tests and in-process AppleTalkNode / QueuedFrameDevice
+// loopback & cross-zone routed tests for PAP (Inside AppleTalk Ch. 10) and
+// PostScript DSC 2.0 queries (Inside AppleTalk Ch. 14).
+
+import Foundation
+import Testing
+@testable import AppleTalkCore
+@testable import PAPProtocol
+
+// MARK: - In-Process Virtual Ethernet Hub & Router Helpers
+
+private final class VirtualHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextID = 0
+    private var devices: [(id: Int, device: QueuedFrameDevice)] = []
+
+    func attach() -> QueuedFrameDevice {
+        let myID = lock.withLock {
+            nextID += 1
+            return nextID
+        }
+        let device = QueuedFrameDevice { [weak self] frame in
+            guard let self else { return }
+            let targets: [QueuedFrameDevice] = self.lock.withLock {
+                self.devices.compactMap { $0.id == myID ? nil : $0.device }
+            }
+            for target in targets {
+                target.deliver(frame)
+            }
+        }
+        lock.withLock { devices.append((myID, device)) }
+        return device
+    }
+
+    func closeAll() {
+        let all = lock.withLock { devices.map(\.device) }
+        for dev in all {
+            dev.close()
+        }
+    }
+}
+
+/// Simulated two-network AppleTalk Phase 2 router connecting:
+/// - Link A: Net 100 (range 100...100), Zone "Engineering", Router 100.1
+/// - Link B: Net 200 (range 200...200), Zone "PrintRoom", Router 200.1
+private final class SimulatedAppleTalkRouter: @unchecked Sendable {
+    let netA: UInt16 = 100
+    let netB: UInt16 = 200
+    let routerNode: UInt8 = 1
+    let macA: [UInt8] = [0x02, 0x00, 0x10, 0x00, 0x00, 0x01]
+    let macB: [UInt8] = [0x02, 0x00, 0x20, 0x00, 0x00, 0x01]
+    let zoneA = "Engineering"
+    let zoneB = "PrintRoom"
+
+    private let lock = NSLock()
+    private var macTableA: [UInt8: [UInt8]] = [:]
+    private var macTableB: [UInt8: [UInt8]] = [:]
+    private var devA: QueuedFrameDevice?
+    private var devB: QueuedFrameDevice?
+
+    func makeDevices() -> (linkA: QueuedFrameDevice, linkB: QueuedFrameDevice) {
+        let a = QueuedFrameDevice { [weak self] frame in
+            self?.handleFrame(frame, fromLinkA: true)
+        }
+        let b = QueuedFrameDevice { [weak self] frame in
+            self?.handleFrame(frame, fromLinkA: false)
+        }
+        lock.withLock {
+            self.devA = a
+            self.devB = b
+        }
+        return (a, b)
+    }
+
+    func close() {
+        let (a, b) = lock.withLock { (devA, devB) }
+        a?.close()
+        b?.close()
+    }
+
+    private func handleFrame(_ frame: Data, fromLinkA: Bool) {
+        guard let parsed = EtherTalkFramer.parse(frame) else { return }
+        let srcMac = Array(frame[(frame.startIndex + 6)..<(frame.startIndex + 12)])
+        let localNet = fromLinkA ? netA : netB
+        let localRouterMac = fromLinkA ? macA : macB
+        let localRouterProto: [UInt8] = [0, UInt8(localNet >> 8), UInt8(localNet & 0xFF), routerNode]
+        let localDev = lock.withLock { fromLinkA ? devA : devB }
+
+        if !parsed.isAppleTalk, let aarp = AARPHelper.parse(parsed.payload) {
+            let srcNode = aarp.sourceProto[3]
+            if srcNode != 0 && srcNode != 0xFF {
+                lock.withLock {
+                    if fromLinkA { macTableA[srcNode] = srcMac } else { macTableB[srcNode] = srcMac }
+                }
+            }
+            if aarp.function == 1 && aarp.targetProto == localRouterProto {
+                let resp = AARPHelper.buildResponse(
+                    sourceMac: MacAddress(bytes: localRouterMac),
+                    sourceProto: localRouterProto,
+                    targetMac: MacAddress(bytes: srcMac),
+                    targetProto: aarp.sourceProto
+                )
+                localDev?.deliver(EtherTalkFramer.buildAARPFrame(
+                    destination: MacAddress(bytes: srcMac),
+                    source: MacAddress(bytes: localRouterMac),
+                    payload: resp
+                ))
+            }
+            return
+        }
+
+        guard parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) else { return }
+
+        // Learn sender MAC on incoming link
+        if ddp.source.node != 0 && ddp.source.node != 0xFF {
+            lock.withLock {
+                if fromLinkA { macTableA[ddp.source.node] = srcMac } else { macTableB[ddp.source.node] = srcMac }
+            }
+        }
+
+        // Answer ZIP GetNetInfo on incoming link
+        if ddp.protocolType == ZIPConstants.ddpProtocolType,
+           ddp.destination.socket == ZIPConstants.socket,
+           ddp.payload.first == ZIPConstants.getNetInfoRequest {
+            let myZone = fromLinkA ? zoneA : zoneB
+            let gni = ZIPBuilder.getNetInfoReply(
+                flags: ZIPConstants.flagZoneInvalid | ZIPConstants.flagOnlyOneZone,
+                networkRange: AppleTalkNetworkRange(start: localNet, end: localNet),
+                requestedZoneName: "",
+                multicastAddress: ZIPZoneMulticast.ethernetAddress(for: myZone),
+                defaultZoneName: myZone
+            )
+            let replyDDP = DDPHelper.buildLongHeader(
+                destination: ddp.source,
+                source: AppleTalkAddress(network: localNet, node: routerNode, socket: ZIPConstants.socket),
+                protocolType: ZIPConstants.ddpProtocolType,
+                payload: gni
+            )
+            localDev?.deliver(EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: srcMac),
+                source: MacAddress(bytes: localRouterMac),
+                payload: replyDDP
+            ))
+            return
+        }
+
+        // Handle NBP BrRq addressed to router NIS -> convert to LkUp on target zone's network
+        if ddp.protocolType == DDPConstants.protocolNBP,
+           ddp.destination.socket == NBPConstants.nisSocket,
+           ddp.payload.count >= 2,
+           (ddp.payload[0] >> 4) == NBPConstants.brRq {
+            // Rewrite function nibble from BrRq (1) to LkUp (2) and broadcast on matching network
+            var lkupPayload = Data(ddp.payload)
+            lkupPayload[0] = (NBPConstants.lookup << 4) | (lkupPayload[0] & 0x0F)
+            if let (_, reqTuple) = NBPParser.parseLookupRequest(lkupPayload) {
+                let targetIsB = AppleTalkNameCodec.equalsCaseInsensitive(reqTuple.zone, zoneB)
+                let targetIsA = AppleTalkNameCodec.equalsCaseInsensitive(reqTuple.zone, zoneA)
+                if targetIsB {
+                    let fwdDDP = DDPHelper.buildLongHeader(
+                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                        source: AppleTalkAddress(network: netB, node: routerNode, socket: NBPConstants.nisSocket),
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: lkupPayload
+                    )
+                    lock.withLock { devB }?.deliver(EtherTalkFramer.buildAppleTalkFrame(
+                        destination: EtherTalkConstants.broadcastMac,
+                        source: MacAddress(bytes: macB),
+                        payload: fwdDDP
+                    ))
+                }
+                if targetIsA {
+                    let fwdDDP = DDPHelper.buildLongHeader(
+                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                        source: AppleTalkAddress(network: netA, node: routerNode, socket: NBPConstants.nisSocket),
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: lkupPayload
+                    )
+                    lock.withLock { devA }?.deliver(EtherTalkFramer.buildAppleTalkFrame(
+                        destination: EtherTalkConstants.broadcastMac,
+                        source: MacAddress(bytes: macA),
+                        payload: fwdDDP
+                    ))
+                }
+            }
+            return
+        }
+
+        // Forward off-network DDP packets between Link A (net 100) and Link B (net 200)
+        if fromLinkA && ddp.destination.network == netB {
+            let dstMac = lock.withLock { macTableB[ddp.destination.node] } ?? EtherTalkConstants.broadcastMac.bytes
+            let fwdDDP = DDPHelper.buildLongHeader(
+                destination: ddp.destination,
+                source: ddp.source,
+                protocolType: ddp.protocolType,
+                payload: ddp.payload
+            )
+            lock.withLock { devB }?.deliver(EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: dstMac),
+                source: MacAddress(bytes: macB),
+                payload: fwdDDP
+            ))
+        } else if !fromLinkA && ddp.destination.network == netA {
+            let dstMac = lock.withLock { macTableA[ddp.destination.node] } ?? EtherTalkConstants.broadcastMac.bytes
+            let fwdDDP = DDPHelper.buildLongHeader(
+                destination: ddp.destination,
+                source: ddp.source,
+                protocolType: ddp.protocolType,
+                payload: ddp.payload
+            )
+            lock.withLock { devA }?.deliver(EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: dstMac),
+                source: MacAddress(bytes: macA),
+                payload: fwdDDP
+            ))
+        }
+    }
+}
+
+private final class JobCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var jobs: [PAPReceivedJob] = []
+
+    func append(_ job: PAPReceivedJob) {
+        lock.withLock { jobs.append(job) }
+    }
+
+    var all: [PAPReceivedJob] {
+        lock.withLock { jobs }
+    }
+}
+
+// MARK: - Test Suite
+
+@Suite("PAP Protocol & PostScript DSC 2.0 Tests")
+struct PAPProtocolTests {
+
+    // MARK: - 1. Wire Codec Tests (All 9 Functions)
+
+    @Test("OpenConn and OpenConnReply wire format (NoError + PrinterBusy + MacRoman status)")
+    func testOpenConnWireFormat() {
+        let openRaw = PAPWire.buildOpenConn(
+            transactionID: 0x1234,
+            connID: 0x42,
+            workstationSocket: 0x81,
+            flowQuantum: 8,
+            waitTime: 0x0102
+        )
+        #expect(openRaw.count == 12) // 8B ATP + 4B PAP OpenConn data
+        let openHdr = PAPATPHeader.parse(openRaw)
+        #expect(openHdr != nil)
+        #expect(openHdr?.isRequest == true)
+        #expect(openHdr?.transactionID == 0x1234)
+        #expect(openHdr?.userByte0 == 0x42)
+        #expect(openHdr?.userByte1 == PAPFunction.openConn.rawValue)
+        #expect(openHdr?.userByte2 == 0)
+        #expect(openHdr?.userByte3 == 0)
+
+        let openReq = openHdr.flatMap(PAPWire.parseOpenConn)
+        #expect(openReq == PAPOpenConnRequest(connID: 0x42, workstationSocket: 0x81, flowQuantum: 8, waitTime: 0x0102))
+
+        // OpenConnReply NoError
+        let okRaw = PAPWire.buildOpenConnReply(
+            transactionID: 0x1234,
+            connID: 0x42,
+            serverSocket: 0x90,
+            flowQuantum: 8,
+            result: .noError,
+            status: "status: idle — Café"
+        )
+        let okHdr = PAPATPHeader.parse(okRaw)
+        #expect(okHdr?.isResponse == true)
+        #expect(okHdr?.isEndOfMessage == true)
+        #expect(okHdr?.papFunction == .openConnReply)
+        let okReply = okHdr.flatMap(PAPWire.parseOpenConnReply)
+        #expect(okReply == PAPOpenConnReply(
+            connID: 0x42,
+            serverSocket: 0x90,
+            flowQuantum: 8,
+            result: .noError,
+            status: "status: idle — Café"
+        ))
+
+        // OpenConnReply PrinterBusy (0xFFFF)
+        let busyRaw = PAPWire.buildOpenConnReply(
+            transactionID: 0x1234,
+            connID: 0x42,
+            serverSocket: 0,
+            flowQuantum: 8,
+            result: .printerBusy,
+            status: "status: busy"
+        )
+        let busyReply = PAPATPHeader.parse(busyRaw).flatMap(PAPWire.parseOpenConnReply)
+        #expect(busyReply?.result == .printerBusy)
+        #expect(busyReply?.status == "status: busy")
+    }
+
+    @Test("SendData XO wire format, bitmap calculation, and SeqNo wrap (65535 -> 1, 0 unsequenced)")
+    func testSendDataAndSequenceNumbers() {
+        #expect(PAPATPControl.bitmap(forFlowQuantum: 1) == 0x01)
+        #expect(PAPATPControl.bitmap(forFlowQuantum: 4) == 0x0F)
+        #expect(PAPATPControl.bitmap(forFlowQuantum: 8) == 0xFF)
+
+        let raw = PAPWire.buildSendData(transactionID: 0xABCD, connID: 7, sequenceNumber: 0xFFFF, flowQuantum: 8)
+        #expect(raw.count == 8)
+        #expect(raw[0] == 0x60) // TReq + XO, NO EOM
+        #expect(raw[1] == 0xFF) // Quantum 8 bitmap
+        let hdr = PAPATPHeader.parse(raw)
+        #expect(hdr?.isRequest == true)
+        #expect(hdr?.isExactlyOnce == true)
+        #expect(hdr?.isEndOfMessage == false)
+        let req = hdr.flatMap(PAPWire.parseSendData)
+        #expect(req == PAPSendDataRequest(connID: 7, sequenceNumber: 0xFFFF, bitmap: 0xFF))
+
+        // Sequence wrap: 1 -> 2, 65535 -> 1, 0 -> 1
+        #expect(PAPSequenceNumber.next(after: 0) == 1)
+        #expect(PAPSequenceNumber.next(after: 1) == 2)
+        #expect(PAPSequenceNumber.next(after: 65534) == 65535)
+        #expect(PAPSequenceNumber.next(after: 65535) == 1)
+
+        // Legacy unsequenced 0 is always accepted; non-zero must match expected
+        #expect(PAPSequenceNumber.isAccepted(incoming: 0, expected: 1))
+        #expect(PAPSequenceNumber.isAccepted(incoming: 0, expected: 42))
+        #expect(PAPSequenceNumber.isAccepted(incoming: 42, expected: 42))
+        #expect(!PAPSequenceNumber.isAccepted(incoming: 41, expected: 42))
+    }
+
+    @Test("Data packet 512B chunking, EOM only on last packet, and 0-byte EOF packet")
+    func testDataChunkingAndZeroByteEOF() {
+        // 1200 bytes -> 512 + 512 + 176 (strictly <= 512B per packet, NOT 578B!)
+        let payload = Data((0..<1200).map { UInt8($0 & 0xFF) })
+        let packets = PAPWire.buildDataPackets(transactionID: 0x0055, connID: 9, payload: payload, eof: true)
+        #expect(packets.count == 3)
+
+        let parsed = packets.compactMap { PAPATPHeader.parse($0).flatMap(PAPWire.parseData) }
+        #expect(parsed.count == 3)
+        #expect(parsed[0].sequenceIndex == 0)
+        #expect(parsed[0].payload.count == 512)
+        #expect(parsed[0].endOfMessage == false)
+        #expect(parsed[0].eof == true)
+
+        #expect(parsed[1].sequenceIndex == 1)
+        #expect(parsed[1].payload.count == 512)
+        #expect(parsed[1].endOfMessage == false)
+
+        #expect(parsed[2].sequenceIndex == 2)
+        #expect(parsed[2].payload.count == 176)
+        #expect(parsed[2].endOfMessage == true)
+        #expect(parsed[2].eof == true)
+
+        var reassembled = Data()
+        for p in parsed { reassembled.append(p.payload) }
+        #expect(reassembled == payload)
+
+        // 0-byte Data with EOF = true is valid
+        let zeroEOF = PAPWire.buildDataPackets(transactionID: 0x0056, connID: 9, payload: Data(), eof: true)
+        #expect(zeroEOF.count == 1)
+        let zParsed = PAPATPHeader.parse(zeroEOF[0]).flatMap(PAPWire.parseData)
+        #expect(zParsed == PAPDataPacket(connID: 9, sequenceIndex: 0, eof: true, endOfMessage: true, payload: Data()))
+
+        // Reject packets claiming > 512 bytes payload
+        let oversized = PAPATPHeader(
+            control: PAPATPControl.responseControl(endOfMessage: true),
+            bitmapOrSeq: 0,
+            transactionID: 1,
+            userBytes: (9, PAPFunction.data.rawValue, 0, 0),
+            payload: Data(repeating: 0x41, count: 513)
+        )
+        #expect(PAPWire.parseData(oversized) == nil)
+    }
+
+    @Test("Tickle, CloseConn, CloseConnReply, SendStatus, and Status (4-byte offset, U0 == 0)")
+    func testControlAndStatusPackets() {
+        // Tickle: ALO (0x40), bitmap 0, U = [connID, 5, 0, 0]
+        let tickleRaw = PAPWire.buildTickle(transactionID: 10, connID: 33)
+        let tickle = PAPATPHeader.parse(tickleRaw)
+        #expect(tickle?.control == 0x40)
+        #expect(tickle?.bitmapOrSeq == 0x00)
+        #expect(tickle?.connID == 33)
+        #expect(tickle?.papFunction == .tickle)
+        #expect(tickle?.payload.isEmpty == true)
+
+        // CloseConn & CloseConnReply
+        let closeReq = PAPATPHeader.parse(PAPWire.buildCloseConn(transactionID: 11, connID: 33))
+        #expect(closeReq?.isRequest == true)
+        #expect(closeReq?.papFunction == .closeConn)
+        #expect(closeReq?.connID == 33)
+
+        let closeRep = PAPATPHeader.parse(PAPWire.buildCloseConnReply(transactionID: 11, connID: 33))
+        #expect(closeRep?.isResponse == true)
+        #expect(closeRep?.isEndOfMessage == true)
+        #expect(closeRep?.papFunction == .closeConnReply)
+        #expect(closeRep?.connID == 33)
+
+        // SendStatus: U0 MUST be 0, U1 = 8
+        let sendStatusRaw = PAPWire.buildSendStatus(transactionID: 0x0077)
+        let sendStatus = PAPATPHeader.parse(sendStatusRaw)
+        #expect(sendStatus?.userByte0 == 0x00)
+        #expect(sendStatus?.papFunction == .sendStatus)
+        #expect(sendStatus?.payload.isEmpty == true)
+
+        // Status: U0 MUST be 0, U1 = 9, 4 unused zero bytes before Pascal string
+        let statusRaw = PAPWire.buildStatus(transactionID: 0x0077, status: "status: idle")
+        let statusHdr = PAPATPHeader.parse(statusRaw)
+        #expect(statusHdr?.userByte0 == 0x00)
+        #expect(statusHdr?.papFunction == .status)
+        #expect(Array(statusHdr!.payload.prefix(4)) == [0x00, 0x00, 0x00, 0x00])
+        #expect(statusHdr!.payload[4] == UInt8("status: idle".count))
+        let parsedStatus = statusHdr.flatMap(PAPWire.parseStatus)
+        #expect(parsedStatus == PAPStatusReply(status: "status: idle"))
+
+        // Non-zero U0 on Status must be rejected
+        let badStatus = PAPATPHeader(
+            control: PAPATPControl.responseControl(endOfMessage: true),
+            bitmapOrSeq: 0,
+            transactionID: 1,
+            userBytes: (0x01, PAPFunction.status.rawValue, 0, 0),
+            payload: Data([0, 0, 0, 0, 2, 0x4F, 0x4B])
+        )
+        #expect(PAPWire.parseStatus(badStatus) == nil)
+    }
+
+    // MARK: - 2. Server Arbitration State Machine Tests (Fig. 10-2)
+
+    @Test("Arbitration selects highest WaitTime, rejects lower immediately, transitions Blocked/Waiting/Unblocked")
+    func testServerArbitrationStateMachine() {
+        var sm = PAPArbitrationStateMachine(maxConcurrentJobs: 1)
+        #expect(sm.state == .blocked)
+
+        let c1 = PAPArbitrationCandidate(
+            requester: AppleTalkAddress(network: 100, node: 10, socket: 128),
+            transactionID: 1,
+            request: PAPOpenConnRequest(connID: 1, workstationSocket: 128, flowQuantum: 8, waitTime: 5)
+        )
+        let cLow = PAPArbitrationCandidate(
+            requester: AppleTalkAddress(network: 100, node: 11, socket: 129),
+            transactionID: 2,
+            request: PAPOpenConnRequest(connID: 2, workstationSocket: 129, flowQuantum: 8, waitTime: 2)
+        )
+        let cHigh = PAPArbitrationCandidate(
+            requester: AppleTalkAddress(network: 100, node: 12, socket: 130),
+            transactionID: 3,
+            request: PAPOpenConnRequest(connID: 3, workstationSocket: 130, flowQuantum: 8, waitTime: 12)
+        )
+
+        // Blocked -> immediate PrinterBusy
+        #expect(sm.receiveOpenConn(c1) == .replyBusy(c1))
+
+        // Open slot -> Waiting
+        sm.openJobSlots(1)
+        #expect(sm.state == .waiting)
+
+        // First OpenConn -> Arbitration
+        #expect(sm.receiveOpenConn(c1) == .startArbitration)
+        #expect(sm.state == .arbitration)
+
+        // Smaller WaitTime rejected immediately with PrinterBusy
+        #expect(sm.receiveOpenConn(cLow) == .replyBusy(cLow))
+
+        // Larger WaitTime displaces c1 (c1 gets PrinterBusy)
+        #expect(sm.receiveOpenConn(cHigh) == .displace(rejected: c1))
+
+        // Finish ARB -> cHigh wins; 0 slots left -> Blocked
+        let winners = sm.finishArbitration()
+        #expect(winners == [cHigh])
+        #expect(sm.state == .blocked)
+
+        // Job finishes -> Waiting
+        sm.jobCompleted()
+        #expect(sm.state == .waiting)
+
+        // Multi-slot spooler -> Unblocked accepts immediately without ARB
+        var spooler = PAPArbitrationStateMachine(maxConcurrentJobs: 2)
+        spooler.openJobSlots(2)
+        #expect(spooler.receiveOpenConn(c1) == .startArbitration)
+        let spoolWinners = spooler.finishArbitration()
+        #expect(spoolWinners == [c1])
+        #expect(spooler.state == .unblocked)
+        #expect(spooler.receiveOpenConn(cLow) == .acceptImmediately(cLow))
+        #expect(spooler.state == .blocked)
+    }
+
+    // MARK: - 3. PostScript DSC 2.0 Metadata & Query Responder Tests
+
+    @Test("PostScript DSC metadata parser extracts Title, Creator, For, CreationDate, Pages (with CR and atend)")
+    func testPostScriptMetadataParsing() {
+        let ps = [
+            "%!PS-Adobe-2.0",
+            "%%Title: (Quarterly Report)",
+            "%%Creator: SimpleText",
+            "%%For: \"Alice\"",
+            "%%CreationDate: Friday, Dec 25, 2026",
+            "%%Pages: (atend)",
+            "%%EndComments",
+            "%%Page: 1 1",
+            "showpage",
+            "%%Page: 2 2",
+            "showpage",
+            "%%Trailer",
+            "%%Pages: 2",
+            "%%EOF",
+        ].joined(separator: "\r")
+
+        let meta = PostScriptMetadata.parse(Data(ps.utf8))
+        #expect(meta.title == "Quarterly Report")
+        #expect(meta.creator == "SimpleText")
+        #expect(meta.forUser == "Alice")
+        #expect(meta.creationDate == "Friday, Dec 25, 2026")
+        #expect(meta.pages == 2)
+        #expect(meta.isQueryJob == false)
+    }
+
+    @Test("PostScript DSC 2.0 query responder handles all standard queries and unknown <default> fallback")
+    func testPostScriptDSCQueries() {
+        let responder = PostScriptQueryResponder()
+
+        let queryDoc = [
+            "%!PS-Adobe-2.0 Query",
+            "%%?BeginQuery: rUaSpooler",
+            "false = flush",
+            "%%?EndQuery: true",
+            "%%?BeginPrinterQuery",
+            "statusdict begin product = version = revision = end flush",
+            "%%?EndPrinterQuery: Unknown",
+            "%%?BeginFeatureQuery: *LanguageLevel 2",
+            "languagelevel = flush",
+            "%%?EndFeatureQuery: 1",
+            "%%?BeginFeatureQuery: *ColorDevice",
+            "%%?EndFeatureQuery: false",
+            "%%?BeginFeatureQuery: *TTRasterizer",
+            "%%?EndFeatureQuery: None",
+            "%%?BeginFeatureQuery: *FreeVM",
+            "%%?EndFeatureQuery: 0",
+            "%%?BeginFeatureQuery: *Product",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *PSVersion",
+            "%%?EndFeatureQuery: Unknown",
+            "%%?BeginFeatureQuery: *SomeUnknownOption",
+            "%%?EndFeatureQuery: FallbackOpt",
+            "%%?BeginFontQuery: Times-Roman NonExistentFont Helvetica",
+            "%%?EndFontQuery: 0",
+            "%%?BeginProcSetQuery: \"AppleDict md\" 71 0",
+            "%%?EndProcSetQuery: 0",
+            "%%?BeginCustomFutureQuery: foo bar",
+            "(custom) = flush",
+            "%%?EndCustomFutureQuery: CustomDefault42",
+            "%%EOF",
+        ].joined(separator: "\r")
+
+        let data = Data(queryDoc.utf8)
+        #expect(responder.isQueryDocument(data) == true)
+
+        let reply = String(decoding: responder.respond(to: data), as: UTF8.self)
+        let expected = [
+            "false",
+            "LaserWriter 16/600 PS",
+            "2014.106",
+            "1",
+            "2",
+            "true",
+            "Type42",
+            "8388608",
+            "(LaserWriter 16/600 PS)",
+            "(2014.106) 1",
+            "FallbackOpt",
+            "1",
+            "0",
+            "1",
+            "*",
+            "0",
+            "CustomDefault42",
+        ].joined(separator: "\r") + "\r"
+        #expect(reply == expected)
+
+        // FontListQuery returns all 35 fonts terminated by *\r
+        let fontListQuery = Data("%!PS-Adobe-2.0 Query\r%%?BeginFontListQuery\r%%?EndFontListQuery: *\r%%EOF\r".utf8)
+        let fontListReply = String(decoding: responder.respond(to: fontListQuery), as: UTF8.self)
+        let fontLines = fontListReply.split(separator: "\r").map(String.init)
+        #expect(fontLines.count == 36) // 35 fonts + "*"
+        #expect(fontLines.first == "AvantGarde-Book")
+        #expect(fontLines.contains("Times-Roman"))
+        #expect(fontLines.last == "*")
+    }
+
+    @Test("PrintOutputBackend wraps plain text into valid DSC 2.0 PostScript and saves .ps")
+    func testPrintOutputBackendPlainTextAndSavePS() throws {
+        let ps = PrintOutputBackend.wrapPlainTextAsPostScript("Hello LaserWriter!\nLine 2", title: "Test Note")
+        let meta = PostScriptMetadata.parse(ps)
+        #expect(meta.title == "Test Note")
+        #expect(meta.creator == "AfterTalk")
+        #expect(meta.pages == 1)
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-pap-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let job = PAPReceivedJob(
+            data: ps,
+            metadata: meta,
+            sourceAddress: AppleTalkAddress(network: 65280, node: 5, socket: 128)
+        )
+        let res = try PrintOutputBackend.process(job: job, mode: .savePostScript(directory: tmpDir))
+        #expect(res.format == "PostScript")
+        #expect(res.outputURL != nil)
+        let saved = try Data(contentsOf: res.outputURL!)
+        #expect(saved == ps)
+    }
+
+    // MARK: - 4. In-Process Loopback Tests over QueuedFrameDevice / AppleTalkNode
+
+    private static var fastTiming: PAPTiming {
+        PAPTiming(
+            openConnRetryInterval: .milliseconds(250),
+            printerBusyRetryInterval: .milliseconds(80),
+            arbitrationDuration: .milliseconds(40),
+            sendDataRetryInterval: .milliseconds(400),
+            tickleInterval: .seconds(5),
+            connectionTimeout: .seconds(15),
+            statusTimeout: .seconds(2),
+            statusRetryInterval: .milliseconds(250),
+            closeTimeout: .milliseconds(250)
+        )
+    }
+
+    @Test("Loopback: PAPClient.getStatus <-> PAPServer")
+    func testLoopbackGetStatus() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x01, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x01, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let config = PAPServerConfiguration(
+            printerName: "Lab LaserWriter",
+            idleStatus: "status: idle; toner: full",
+            timing: Self.fastTiming
+        )
+        let server = PAPServer(node: serverNode, configuration: config)
+        let sls = try await server.start()
+        defer { Task { await server.stop() } }
+
+        // Discover via NBP first
+        let found = try await clientNode.lookup(object: "=", type: PAPConstants.nbpType, zone: "*", timeout: .milliseconds(400), interval: .milliseconds(150))
+        #expect(found.count == 1)
+        #expect(found.first?.object == "Lab LaserWriter")
+        #expect(found.first?.socket == sls.socket)
+
+        let client = PAPClient(node: clientNode, timing: Self.fastTiming)
+        let status = try await client.getStatus(at: sls)
+        #expect(status == "status: idle; toner: full")
+
+        await server.stop()
+    }
+
+    @Test("Loopback: PAPClient.sendQuery (%!PS-Adobe-2.0 Query) <-> PAPServer DSC query round-trip")
+    func testLoopbackDSCQueryRoundTrip() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x02, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "QueryWriter", timing: Self.fastTiming),
+            onJobReceived: { job in collector.append(job) }
+        )
+        let sls = try await server.start()
+
+        let query = Data([
+            "%!PS-Adobe-2.0 Query",
+            "%%?BeginQuery: rUaSpooler",
+            "false = flush",
+            "%%?EndQuery: true",
+            "%%?BeginPrinterQuery",
+            "%%?EndPrinterQuery: Unknown",
+            "%%?BeginFeatureQuery: *LanguageLevel 2",
+            "%%?EndFeatureQuery: 1",
+            "%%EOF",
+        ].joined(separator: "\r").utf8)
+
+        let client = PAPClient(node: clientNode, timing: Self.fastTiming)
+        let response = try await client.sendQuery(query, to: sls)
+        let replyText = String(decoding: response, as: UTF8.self)
+        #expect(replyText == "false\rLaserWriter 16/600 PS\r2014.106\r1\r2\r")
+
+        // Query jobs must NOT be delivered to print job output handler
+        #expect(collector.all.isEmpty)
+
+        await server.stop()
+    }
+
+    @Test("Loopback: Multi-quantum (16 KB) PostScript print job byte-for-byte integrity and DSC metadata")
+    func testLoopbackMultiQuantumPrintJob() async throws {
+        let hub = VirtualHub()
+        defer { hub.closeAll() }
+
+        let serverNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x01])
+        let clientNode = AppleTalkNode(device: hub.attach(), mac: [0x02, 0xAA, 0x00, 0x00, 0x03, 0x02])
+        defer {
+            serverNode.close()
+            clientNode.close()
+        }
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            node: serverNode,
+            configuration: PAPServerConfiguration(printerName: "BigJob LW", timing: Self.fastTiming),
+            onJobReceived: { job in collector.append(job) }
+        )
+        let sls = try await server.start()
+
+        // Build > 16 KB PostScript document (> 4 flow quanta of 4096B each)
+        var body = """
+        %!PS-Adobe-2.0
+        %%Title: (16KB Multi-Quantum Test)
+        %%Creator: AfterTalk Test Suite
+        %%For: Eric
+        %%Pages: 1
+        %%EndComments
+        %%Page: 1 1
+        /Courier findfont 10 scalefont setfont
+
+        """
+        for i in 0..<320 {
+            body += "72 \(700 - (i % 50) * 12) moveto (Line \(i) — The quick brown fox jumps over the lazy dog 0123456789) show\n"
+        }
+        body += "showpage\n%%Trailer\n%%EOF\n"
+        let psData = Data(body.utf8)
+        #expect(psData.count > 16_384)
+
+        let client = PAPClient(node: clientNode, timing: Self.fastTiming)
+        try await client.sendJob(psData, to: sls)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && collector.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let jobs = collector.all
+        #expect(jobs.count == 1)
+        #expect(jobs.first?.data == psData)
+        #expect(jobs.first?.metadata.title == "16KB Multi-Quantum Test")
+        #expect(jobs.first?.metadata.creator == "AfterTalk Test Suite")
+        #expect(jobs.first?.metadata.forUser == "Eric")
+        #expect(jobs.first?.metadata.pages == 1)
+
+        await server.stop()
+    }
+
+    @Test("Cross-zone routed PAP: Net 100 (Engineering) discovers and prints to LaserWriter on Net 200 (PrintRoom)")
+    func testCrossZoneRoutedPAP() async throws {
+        let router = SimulatedAppleTalkRouter()
+        let (devA, devB) = router.makeDevices()
+        defer { router.close() }
+
+        let clientIO = LocalAppleTalkService(device: devA, mac: [0x02, 0x00, 0x10, 0x00, 0x00, 0x10])
+        let serverIO = LocalAppleTalkService(device: devB, mac: [0x02, 0x00, 0x20, 0x00, 0x00, 0x20])
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            io: serverIO,
+            interface: "linkB",
+            ownsIO: false,
+            configuration: PAPServerConfiguration(
+                printerName: "Remote LaserWriter",
+                zone: "*",
+                idleStatus: "status: idle in PrintRoom",
+                timing: Self.fastTiming
+            ),
+            onJobReceived: { job in collector.append(job) }
+        )
+
+        // Server on Link B (Net 200) acquires Phase 2 address via GetNetInfo and registers in zone PrintRoom
+        let serverSLS = try await server.start()
+        #expect(serverSLS.network == router.netB)
+
+        // Client on Link A (Net 100) acquires Phase 2 address via GetNetInfo in zone Engineering
+        let replySocket: UInt8 = 0x22
+        let (clientAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "linkA",
+            io: clientIO,
+            replySocket: replySocket,
+            fetchZoneList: false,
+            probeTimeout: .milliseconds(350)
+        )
+        #expect(clientAddr.network == router.netA)
+        #expect(discovery.myZone == router.zoneA)
+        #expect(discovery.router?.address == AppleTalkAddress(network: router.netA, node: router.routerNode, socket: 0))
+
+        // Client sends NBP BrRq for LaserWriter in remote zone "PrintRoom"
+        let printers = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: clientIO,
+            localAddress: clientAddr,
+            replySocket: replySocket,
+            router: discovery.router,
+            object: "=",
+            type: PAPConstants.nbpType,
+            zone: router.zoneB,
+            timeout: .milliseconds(600),
+            retryInterval: .milliseconds(200)
+        )
+        #expect(printers.count == 1)
+        #expect(printers.first?.object == "Remote LaserWriter")
+        #expect(printers.first?.network == router.netB)
+        #expect(printers.first?.socket == serverSLS.socket)
+
+        let discoveredSLS = AppleTalkAddress(
+            network: printers[0].network,
+            node: printers[0].node,
+            socket: printers[0].socket
+        )
+
+        // Query live PAP status across the router
+        let client = PAPClient(io: clientIO, localSocket: replySocket, timing: Self.fastTiming)
+        let status = try await client.getStatus(at: discoveredSLS)
+        #expect(status == "status: idle in PrintRoom")
+
+        // Print a PostScript job across Net 100 -> Router -> Net 200
+        let psJob = Data("""
+        %!PS-Adobe-2.0
+        %%Title: (Cross-Zone Print Job)
+        %%Creator: Engineering Mac
+        %%Pages: 1
+        %%EndComments
+        %%Page: 1 1
+        showpage
+        %%EOF
+        """.utf8)
+        try await client.sendJob(psJob, to: discoveredSLS)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && collector.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let jobs = collector.all
+        #expect(jobs.count == 1)
+        #expect(jobs.first?.data == psJob)
+        #expect(jobs.first?.metadata.title == "Cross-Zone Print Job")
+        #expect(jobs.first?.sourceAddress.network == router.netA)
+
+        await server.stop()
+    }
+}

@@ -95,19 +95,25 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 3. AppleShare (AFP 2.x Server)
+            // 3. AppleShare & Print Sharing (AFP 2.x Server + Virtual LaserWriter)
             let sharing = appState.fileSharingService
+            let printing = appState.printSharingService
             let sharingToggle = Binding<Bool>(
                 get: { sharing.isRunning },
                 set: { _ in }
             )
+            let printingToggle = Binding<Bool>(
+                get: { printing.isRunning },
+                set: { _ in }
+            )
             let canToggleAppleShare = sharing.isRunning || (!sharing.isStarting && !sharing.volumes.isEmpty)
+            let canTogglePrinting = printing.isRunning || (!printing.isStarting && !appState.availableInterfaces.isEmpty && printing.currentOutputMode != nil)
             PlatinumBevelButton(
                 "tb_filesharing",
                 icon: icons.appleShare32,
                 size: btnSize,
-                toggled: sharing.isRunning,
-                tooltip: sharing.isRunning ? "AppleShare (Running)" : "AppleShare"
+                toggled: sharing.isRunning || printing.isRunning,
+                tooltip: (sharing.isRunning || printing.isRunning) ? "AppleShare & Printing (Running)" : "AppleShare & Printing"
             ) { [self] in
                 MenuItem("AppleShare", selected: sharingToggle, enabled: canToggleAppleShare) {
                     if sharing.isRunning {
@@ -123,9 +129,23 @@ struct ToolbarScreen: Screen {
                 MenuItem("AppleShare Activity...") {
                     appState.openAppleShareActivityWindow()
                 }
-                Separator()
                 MenuItem("AppleShare Settings...") {
                     appState.openAppleShareSettingsWindow()
+                }
+                Separator()
+                MenuItem("Virtual LaserWriter", selected: printingToggle, enabled: canTogglePrinting) {
+                    if printing.isRunning {
+                        printing.stop()
+                    } else {
+                        let iface = printing.selectedInterface.isEmpty ? appState.selectedInterfaceName : printing.selectedInterface
+                        printing.start(
+                            availableInterfaces: appState.availableInterfaces,
+                            useXPC: appState.shouldUseHelper(forInterface: iface)
+                        )
+                    }
+                }
+                MenuItem("Printing Settings...") {
+                    appState.openPrintingSettingsWindow()
                 }
             }
 
