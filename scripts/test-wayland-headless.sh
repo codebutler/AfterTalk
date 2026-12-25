@@ -84,7 +84,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
         libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
         libwayland-dev wayland-protocols libxkbcommon-dev \
         libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
-        libdbus-1-dev libfuse3-dev >/dev/null
+        libdbus-1-dev libfuse3-dev libpng-dev >/dev/null
 
       if [[ ! -f /opt/sdl3-cache/lib/pkgconfig/sdl3.pc ]]; then
         echo '==> Building SDL ${SDL3_VERSION} into cached volume...'

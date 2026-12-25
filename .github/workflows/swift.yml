@@ -85,7 +85,7 @@ jobs:
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
-            libdbus-1-dev libfuse3-dev
+            libdbus-1-dev libfuse3-dev libpng-dev
 
       - name: Cache SDL3
         id: cache-sdl3
