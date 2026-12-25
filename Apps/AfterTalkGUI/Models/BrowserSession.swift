@@ -2054,6 +2054,13 @@ final class BrowserSession: Identifiable {
             if data[0] == 0x89, data[1] == 0x50, data[2] == 0x4E, data[3] == 0x47 { return (type: "PNGf", creator: "ogle") }
             if first4.hasPrefix("SITD") || first4.hasPrefix("SIT!") { return (type: "SITD", creator: "SIT!") }
         }
+        if data.count >= 8, let first8 = String(data: data.prefix(8), encoding: .ascii), first8.hasPrefix("StuffIt ") {
+            return (type: "SIT5", creator: "SIT!")
+        }
+        // Disk Copy 4.2 header: byte 82..83 == 0x01 0x00 (private magic) and Pascal volume name <= 63 chars
+        if data.count >= 84, data[0] > 0, data[0] <= 63, data[82] == 0x01, data[83] == 0x00 {
+            return (type: "dImg", creator: "dCpy")
+        }
         if data.count >= 2, data[0] == 0xFF, data[1] == 0xD8 { return (type: "JPEG", creator: "ogle") }
         if data.count >= 2, data[0] == 0x42, data[1] == 0x4D { return (type: "BMPf", creator: "ogle") }
         if let str = String(data: data.prefix(10), encoding: .ascii), str.hasPrefix("(This file") {
@@ -2067,7 +2074,16 @@ final class BrowserSession: Identifiable {
         if sampleSize > 0 && printableCount == sampleSize {
             return (type: "TEXT", creator: "ttxt")
         }
-        return nil
+
+        // Extension fallback for raw disk images / archives with no magic header in the first 1 KB
+        switch (item.name as NSString).pathExtension.lowercased() {
+        case "img", "dsk", "smi":
+            return (type: "dImg", creator: "ddsk")
+        case "sit":
+            return (type: "SITD", creator: "SIT!")
+        default:
+            return nil
+        }
     }
 
     func setTypeCreator(_ item: AFPFileInfo, type: String, creator: String, completion: (@MainActor (AFPFileInfo?) -> Void)? = nil) {

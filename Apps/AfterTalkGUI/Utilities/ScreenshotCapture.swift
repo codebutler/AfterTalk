@@ -34,7 +34,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_HERO_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
+                await runLiveHeroCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_HERO_CAPTURE"] == "1" {
                 await runHeroCaptureSequence(appState: appState, outputDir: outputDir)
             } else {
                 await runCaptureSequence(appState: appState, outputDir: outputDir)
@@ -272,6 +274,133 @@ enum ScreenshotCapture {
     }
 
     /// Capture the exact window set used for the README hero composite matching QEMU Mac OS 8.1 (Quadra 800).
+    private static func runLiveHeroCaptureSequence(appState: AppState, outputDir: URL) async {
+        let env = ProcessInfo.processInfo.environment
+        let targetName = env["AFTERTALK_LIVE_SERVER"] ?? "Quadra 800"
+        let user = env["AFTERTALK_LIVE_USER"] ?? "eric"
+        let pass = env["AFTERTALK_LIVE_PASSWORD"] ?? "test1234"
+        let volumeName = env["AFTERTALK_LIVE_VOLUME"] ?? "Macintosh HD"
+
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.showToolbar = false
+        appState.showChooser = true
+        appState.appleTalkBrowsingMode = 1
+        appState.startDiscovery()
+        SetWindowFocus.now(AfterTalkWindowID.chooser)
+
+        // Wait up to 12 seconds for live NBP discovery of target server
+        var discovered: DiscoveredServer? = nil
+        for _ in 0..<60 {
+            await waitFrames(200)
+            if let hit = appState.discoveredServers.first(where: { $0.object == targetName }) {
+                discovered = hit
+                break
+            }
+        }
+
+        if let hit = discovered {
+            print("[LIVE] Discovered \(hit.object) at \(hit.addressString) on \(hit.interface)")
+            if let idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == hit.object }) {
+                appState.selectedChooserIndex = Int32(idx)
+                appState.syncChooserSelectionIDFromIndex()
+            }
+        } else {
+            print("[LIVE] Failed to discover \(targetName)")
+            _exit(1)
+        }
+        await waitFrames(300)
+        await snap("live-chooser.png", in: outputDir, focusedOnly: true)
+
+        guard let server = discovered else { _exit(1) }
+        let selection = ServerSelection(
+            name: server.object,
+            transport: .etherTalk(
+                interface: server.interface,
+                address: AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+            )
+        )
+        appState.loginMode = 1
+        appState.username = user
+        appState.password = pass
+        appState.savePassword = false
+        appState.connectToServer(selection)
+
+        // Wait up to 15s for volume list
+        for _ in 0..<75 {
+            await waitFrames(200)
+            if appState.volumeSelectState != nil { break }
+            if appState.showErrorAlert {
+                print("[LIVE] Connect error: \(appState.errorAlertTitle) - \(appState.connectionError)")
+                _exit(1)
+            }
+        }
+        guard let vs = appState.volumeSelectState else {
+            print("[LIVE] Timed out waiting for Volume Select")
+            _exit(1)
+        }
+        if let vIdx = vs.volumes.firstIndex(where: { $0.name == volumeName }) {
+            vs.selectedVolumeIndex = Int32(vIdx)
+        }
+        vs.openDestination = 0
+        appState.openVolume(keepDialogOpen: false)
+
+        // Wait up to 15s for BrowserSession to load directory
+        var activeSession: BrowserSession? = nil
+        for _ in 0..<75 {
+            await waitFrames(200)
+            if let s = appState.browserSessions.first, !s.isLoading, !s.items.isEmpty {
+                activeSession = s
+                break
+            }
+        }
+        guard let session = activeSession else {
+            print("[LIVE] Timed out waiting for directory items")
+            _exit(1)
+        }
+
+        // Wait extra time for live icon textures (Icon\r + Desktop DB) to finish fetching over EtherTalk
+        await waitFrames(3000)
+
+        print("[LIVE] Directory loaded: \(session.items.count) items (windowRect=\(String(describing: session.directoryFinderInfo?.windowRect)))")
+        for item in session.items {
+            let loc = item.finderInfo?.location ?? (v: 0, h: 0)
+            let flags = item.finderInfo?.finderFlags.rawValue ?? 0
+            let typeStr = item.finderInfo?.fileType.stringValue ?? ""
+            let creatorStr = item.finderInfo?.creator.stringValue ?? ""
+            let hasCached = session.iconCache.getIcon(for: item) != nil
+            print("[LIVE]   \(item.isDirectory ? "DIR " : "FILE") '\(item.name)' id=\(item.nodeID) loc=(\(loc.h),\(loc.v)) flags=0x\(String(flags, radix: 16)) type='\(typeStr)' creator='\(creatorStr)' cachedIcon=\(hasCached)")
+        }
+
+        // Select controllab_floppies.sit (with real live Desktop DB StuffIt icon!) if present
+        let targetInfoItem = session.items.first(where: { $0.name == "controllab_floppies.sit" })
+            ?? session.items.first(where: { $0.name == "stuffit_expander_5.5.img" })
+        if let targetInfoItem {
+            session.selectedNodeIDs = [targetInfoItem.nodeID]
+        }
+        SetWindowFocus.now("###browser_\(session.id)")
+        await waitFrames(500)
+        await snap("live-finder.png", in: outputDir, focusedOnly: true)
+
+        // Open real Get Info for the selected item
+        if let targetInfoItem {
+            appState.openGetInfo(item: targetInfoItem, session: session)
+            await waitFrames(600)
+            await snap("live-getinfo.png", in: outputDir, focusedOnly: true)
+            for e in appState.getInfoWindows { e.isOpen = false }
+            await waitFrames(150)
+        }
+
+        // Capture Toolbar
+        for s in appState.browserSessions { s.isOpen = false }
+        appState.browserSessions = []
+        appState.showToolbar = true
+        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        await waitFrames(300)
+        await snap("live-toolbar.png", in: outputDir, focusedOnly: true)
+
+        _exit(0)
+    }
+
     private static func runHeroCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.stopDiscovery()

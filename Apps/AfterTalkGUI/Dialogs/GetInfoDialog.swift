@@ -12,6 +12,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import Utilities
 
 /// State for a single open Get Info window.
 @MainActor
@@ -28,13 +29,18 @@ final class GetInfoEntry {
     @State var isInvisible: Bool
     @State var selectedLabelPos: Int32
 
+    fileprivate static func editableFourCharCode(_ code: Utilities.FourCharCode?) -> String {
+        guard let code, code.value != 0 else { return "" }
+        return code.stringValue
+    }
+
     init(item: AFPFileInfo, session: BrowserSession) {
         self.id = item.nodeID
         self.item = item
         self.session = session
         self.editName = item.name
-        self.editType = item.finderInfo?.fileType.stringValue ?? ""
-        self.editCreator = item.finderInfo?.creator.stringValue ?? ""
+        self.editType = Self.editableFourCharCode(item.finderInfo?.fileType)
+        self.editCreator = Self.editableFourCharCode(item.finderInfo?.creator)
         self.isLocked = item.attributes.contains(.writeInhibit)
         self.isInvisible = item.attributes.contains(.invisible)
             || (item.finderInfo?.finderFlags.contains(.isInvisible) == true)
@@ -45,8 +51,8 @@ final class GetInfoEntry {
     func refreshFrom(item updated: AFPFileInfo) {
         self.item = updated
         self.editName = updated.name
-        self.editType = updated.finderInfo?.fileType.stringValue ?? ""
-        self.editCreator = updated.finderInfo?.creator.stringValue ?? ""
+        self.editType = Self.editableFourCharCode(updated.finderInfo?.fileType)
+        self.editCreator = Self.editableFourCharCode(updated.finderInfo?.creator)
         self.isLocked = updated.attributes.contains(.writeInhibit)
         self.isInvisible = updated.attributes.contains(.invisible)
             || (updated.finderInfo?.finderFlags.contains(.isInvisible) == true)
@@ -311,6 +317,9 @@ struct GetInfoDialog: Screen {
     }
 
     private func applyTypeCreator() {
+        let currentType = GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.fileType)
+        let currentCreator = GetInfoEntry.editableFourCharCode(entry.item.finderInfo?.creator)
+        guard entry.editType != currentType || entry.editCreator != currentCreator else { return }
         entry.session.setTypeCreator(entry.item, type: entry.editType, creator: entry.editCreator) { refreshed in
             if let refreshed {
                 entry.refreshFrom(item: refreshed)

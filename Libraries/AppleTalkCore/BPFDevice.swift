@@ -272,18 +272,24 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
     // MARK: - Parsing
 
+    private static let minimumBPFHeaderSize =
+        (MemoryLayout<bpf_hdr>.offset(of: \.bh_hdrlen) ?? 16) + MemoryLayout<UInt16>.size
+
     private func parseFrames(from buffer: [UInt8], bytesRead: Int) -> [Data] {
         var frames: [Data] = []
-        let bpfHeaderSize = MemoryLayout<bpf_hdr>.size
+        let bpfStructSize = MemoryLayout<bpf_hdr>.size
         let safeLimit = min(bytesRead, buffer.count)
         var offset = 0
-        while offset + bpfHeaderSize <= safeLimit {
+        while offset + bpfStructSize <= safeLimit {
             let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
                 rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
             let headerLength = Int(bpfHeader.bh_hdrlen)
             let capturedLength = Int(bpfHeader.bh_caplen)
-            guard headerLength >= bpfHeaderSize, capturedLength >= 0 else { break }
+            // On macOS, bh_hdrlen is SIZEOF_BPF_HDR (18 bytes, unpadded) so the
+            // 14-byte Ethernet header lands the payload on a 4-byte boundary, while
+            // MemoryLayout<bpf_hdr>.size is 20 due to struct tail padding.
+            guard headerLength >= Self.minimumBPFHeaderSize, capturedLength >= 0 else { break }
             let (packetStart, startOverflow) = offset.addingReportingOverflow(headerLength)
             guard !startOverflow else { break }
             let (packetEnd, endOverflow) = packetStart.addingReportingOverflow(capturedLength)
@@ -298,16 +304,16 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
     private func parsePackets(from buffer: [UInt8], bytesRead: Int) -> [BPFPacket] {
         var packets: [BPFPacket] = []
-        let bpfHeaderSize = MemoryLayout<bpf_hdr>.size
+        let bpfStructSize = MemoryLayout<bpf_hdr>.size
         let safeLimit = min(bytesRead, buffer.count)
         var offset = 0
-        while offset + bpfHeaderSize <= safeLimit {
+        while offset + bpfStructSize <= safeLimit {
             let bpfHeader = buffer.withUnsafeBytes { rawBuffer in
                 rawBuffer.loadUnaligned(fromByteOffset: offset, as: bpf_hdr.self)
             }
             let headerLength = Int(bpfHeader.bh_hdrlen)
             let capturedLength = Int(bpfHeader.bh_caplen)
-            guard headerLength >= bpfHeaderSize, capturedLength >= 0 else { break }
+            guard headerLength >= Self.minimumBPFHeaderSize, capturedLength >= 0 else { break }
             let (packetStart, startOverflow) = offset.addingReportingOverflow(headerLength)
             guard !startOverflow else { break }
             let (packetEnd, endOverflow) = packetStart.addingReportingOverflow(capturedLength)
@@ -365,8 +371,9 @@ private func bpfWordAlign(_ length: Int) -> Int {
 
 // MARK: - ioctl Constants
 
-private let IOC_IN: UInt = 0x80000000
+private let IOC_VOID: UInt = 0x20000000
 private let IOC_OUT: UInt = 0x40000000
+private let IOC_IN: UInt = 0x80000000
 private let IOC_INOUT: UInt = IOC_IN | IOC_OUT
 private let IOCPARM_MASK: UInt = 0x1FFF
 
@@ -383,7 +390,7 @@ private func IOR(_ group: UInt8, _ num: UInt8, _ length: UInt) -> UInt {
 }
 
 private func IO(_ group: UInt8, _ num: UInt8) -> UInt {
-    IOC(0, group, num, 0)
+    IOC(IOC_VOID, group, num, 0)
 }
 
 private let BIOCSETIF: UInt = IOW(0x42, 108, UInt(MemoryLayout<ifreq>.size))

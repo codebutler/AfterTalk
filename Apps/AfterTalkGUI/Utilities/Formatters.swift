@@ -82,11 +82,14 @@ enum Formatters {
         }
 
         // Try to use type/creator codes
-        if let fi = item.finderInfo {
+        if let fi = item.finderInfo,
+           fi.fileType.value != 0,
+           fi.fileType.value != 0x3F3F3F3F { // '????'
             let typeStr = fi.fileType.stringValue
+            let creatorStr = fi.creator.value != 0 ? fi.creator.stringValue : ""
             switch typeStr {
             case "APPL": return "Application"
-            case "TEXT": return "Text Document"
+            case "TEXT", "ttro": return "Text Document"
             case "PICT": return "Picture"
             case "PNGf": return "PNG Image"
             case "JPEG": return "JPEG Image"
@@ -95,8 +98,12 @@ enum Formatters {
             case "TIFF": return "TIFF Image"
             case "PDF ": return "PDF Document"
             case "snd ": return "Sound"
-            case "SITD", "SIT!": return "StuffIt Archive"
-            case "dImg", "ROhd": return "Disk Copy Image"
+            case "SITD", "SIT!", "SIT5", "SIT2", "SIT ": return "StuffIt Archive"
+            case "dImg", "ROhd", "rohd", "UDIF", "ndif": return "Disk Copy Image"
+            case "disk":
+                return ["SIT!", "SITx", "SIT2", "STi0"].contains(creatorStr)
+                    ? "StuffIt Archive"
+                    : "Disk Copy Image"
             case "ZSYS", "zsys": return "System File"
             case "INIT": return "Extension"
             case "cdev": return "Control Panel"
@@ -107,8 +114,7 @@ enum Formatters {
             case "clpp": return "Clipping"
             case "ALIAS", "adrp": return "Alias"
             default:
-                if !typeStr.trimmingCharacters(in: .whitespaces).isEmpty
-                    && typeStr != "\0\0\0\0" {
+                if !typeStr.trimmingCharacters(in: .whitespaces).isEmpty {
                     return "\(typeStr) Document"
                 }
             }
@@ -121,8 +127,8 @@ enum Formatters {
         case "jpg", "jpeg", "png", "gif", "bmp", "tiff": return "Image"
         case "pdf": return "PDF Document"
         case "html", "htm": return "HTML Document"
-        case "sit": return "StuffIt Archive"
-        case "img", "dsk": return "Disk Image"
+        case "sit", "sea": return "StuffIt Archive"
+        case "img", "dsk", "smi": return "Disk Copy Image"
         case "hqx": return "BinHex Archive"
         case "bin": return "MacBinary"
         default: return "Document"
