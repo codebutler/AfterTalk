@@ -198,7 +198,7 @@ struct ServerAddressDialog: Screen {
         case .appleTalk:
             let iface = state.addressDraftInterface
             guard !iface.isEmpty, iface != "(none)" else { return nil }
-            guard let addr = try? ProxyServerService.parseAppleTalkAddress(state.addressDraftAppleTalk) else {
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftAppleTalk) else {
                 return nil
             }
             let label = "\(addr.network).\(addr.node).\(addr.socket)"
@@ -216,7 +216,7 @@ struct ServerAddressDialog: Screen {
             } else {
                 return nil
             }
-            guard let targetAddr = try? ProxyServerService.parseAppleTalkAddress(state.addressDraftUDPTarget) else {
+            guard let targetAddr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftUDPTarget) else {
                 return nil
             }
             let label = "\(targetAddr.network).\(targetAddr.node).\(targetAddr.socket)"

@@ -10,6 +10,8 @@
 import Foundation
 import SwiftImGui
 import CImGui
+import AppleTalkCore
+import AfterTalkClient
 
 /// Classic Mac OS 9 informational caption rendered in black small system font (Geneva),
 /// reserving dimmed gray strictly for disabled controls and empty-list placeholders.
@@ -186,7 +188,7 @@ enum PlatinumForm {
         return "\(mins)m"
     }
 
-    /// Unified display label for a saved server across Chooser, menus, toolbar, and Proxy pickers.
+    /// Unified display label for a saved server across Chooser, menus, and toolbar.
     static func formatSavedServer(_ saved: SavedServer) -> String {
         switch saved.transportType {
         case "tcp":
@@ -206,6 +208,22 @@ enum PlatinumForm {
         default:
             return saved.name
         }
+    }
+
+    /// Parses a dotted `network.node.socket` AppleTalk address string.
+    static func parseAppleTalkAddress(_ input: String) throws -> AppleTalkAddress {
+        let parts = input.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
+        guard parts.count == 3,
+              let net = UInt16(parts[0]),
+              let node = UInt8(parts[1]),
+              let sock = UInt8(parts[2]) else {
+            throw NSError(
+                domain: "AfterTalk",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Enter a valid AppleTalk address (for example, 65280.128.250)."]
+            )
+        }
+        return AppleTalkAddress(network: net, node: node, socket: sock)
     }
 
     /// Map raw AFP, XPC, POSIX, and mount error strings into calm, plain-English user messages.

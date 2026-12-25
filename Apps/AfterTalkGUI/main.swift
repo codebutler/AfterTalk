@@ -155,13 +155,13 @@ MainActor.assumeIsolated {
     }
 
     #if os(macOS)
-    // Confirm quit when File Sharing or Proxy Servers are actively running
+    // Confirm quit when File Sharing is actively running
     Application.onShouldTerminate = {
         guard appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Stop active network services and quit AfterTalk?"
-        alert.informativeText = "AppleShare or a Proxy Server is currently running. Quitting AfterTalk will stop sharing and disconnect any active clients."
+        alert.messageText = "Stop AppleShare and quit AfterTalk?"
+        alert.informativeText = "AppleShare is currently running. Quitting AfterTalk will stop sharing and disconnect any active clients."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel

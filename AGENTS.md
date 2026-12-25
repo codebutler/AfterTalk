@@ -126,8 +126,6 @@ aft [--log-level debug] <command> [subcommand] [options]
 - `afp` - AFP client & server operations
   - `connect` - Connect to an AFP server (supports `--password-stdin` or `AFTERTALK_PASSWORD`)
   - `serve` - Serve a local directory over EtherTalk/ASP AFP 2.x (`Libraries/AFPServer`)
-- `smb` - SMB2/3 proxy server exposing an AFP share
-- `webdav` - WebDAV server exposing an AFP share
 
 **Additional macOS targets:**
 - `AfterTalkGUI` - Classic Mac OS Platinum Finder/Chooser GUI (`SwiftImGui` + Metal)

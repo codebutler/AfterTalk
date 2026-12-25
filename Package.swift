@@ -64,35 +64,6 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // WebDAV Server library
-    .target(
-        name: "WebDAVServer",
-        dependencies: [
-            "AFPProtocol",
-            "Utilities",
-            "Shared",
-            .product(name: "NIOCore", package: "swift-nio"),
-            .product(name: "NIOPosix", package: "swift-nio"),
-            .product(name: "NIOHTTP1", package: "swift-nio"),
-            .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Libraries/WebDAVServer"
-    ),
-
-    // SMB Server library - exposes AFP via SMB2/3 for Finder access
-    .target(
-        name: "SMBServer",
-        dependencies: [
-            "AFPProtocol",
-            "Utilities",
-            "Shared",
-            .product(name: "NIOCore", package: "swift-nio"),
-            .product(name: "NIOPosix", package: "swift-nio"),
-            .product(name: "Logging", package: "swift-log"),
-        ],
-        path: "Libraries/SMBServer"
-    ),
-
     // AFP Server library - AFP file server implementation
     .target(
         name: "AFPServer",
@@ -172,8 +143,6 @@ var packageTargets: [Target] = [
             "AFPServer",
             "AFPSession",
             "AppleTalkCore",
-            "WebDAVServer",
-            "SMBServer",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -193,16 +162,6 @@ var packageTargets: [Target] = [
         name: "UtilitiesTests",
         dependencies: ["Utilities"],
         path: "Tests/UtilitiesTests"
-    ),
-    .testTarget(
-        name: "SMBServerTests",
-        dependencies: ["SMBServer", "AFPProtocol"],
-        path: "Tests/SMBServerTests"
-    ),
-    .testTarget(
-        name: "WebDAVServerTests",
-        dependencies: ["WebDAVServer", "AFPProtocol"],
-        path: "Tests/WebDAVServerTests"
     ),
     .testTarget(
         name: "SharedTests",
@@ -261,8 +220,6 @@ if enableGUI {
                 "AFPServer",
                 "AfterTalkClient",
                 "AppleTalkCore",
-                "SMBServer",
-                "WebDAVServer",
                 "Utilities",
                 "Shared",
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
