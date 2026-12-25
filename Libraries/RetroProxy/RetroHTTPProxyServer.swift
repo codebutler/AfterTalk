@@ -1,10 +1,12 @@
 // RetroHTTPProxyServer.swift
 // RetroProxy
 //
-// HTTP/1.0-1.1 proxy server for Classic Mac browsers (Netscape, IE, MacWeb,
-// Classilla, iCab). Terminates modern TLS 1.2/1.3 upstream via SwiftNIO + NIOSSL,
-// de-chunks & decompresses gzip/deflate bodies, applies TLS downgrade / Retro /
-// Wayback transformations, and serves clean plaintext HTTP/1.0-1.1 responses.
+// Cross-platform HTTP/1.0–1.1 forward proxy (RFC 9110 / RFC 9112) tailored for
+// Classic Mac OS browsers (Netscape Navigator, Internet Explorer, MacWeb, Classilla,
+// iCab). Terminates modern TLS 1.2/1.3 (RFC 8446) upstream via SwiftNIO + NIOSSL,
+// de-chunks (RFC 9112 §7.1) and decompresses gzip/deflate (RFC 1950–1952) bodies,
+// applies DOM-based TLS downgrade / Retro / Wayback rewrites, and serves clean
+// uncompressed HTTP/1.0–1.1 plaintext responses downstream.
 
 import Foundation
 import Logging
@@ -21,12 +23,20 @@ import Glibc
 
 private let httpProxyLogger = Logger(label: "com.codebutler.aftertalk.retroproxy.http")
 
+/// Lifecycle and upstream transport errors emitted by ``RetroHTTPProxyServer`` and
+/// ``RetroTLSBridgeServer``.
 public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
+    /// Server sockets are unavailable on this build target (e.g. WASI).
     case unsupportedPlatform
+    /// `start()` was called while the server already holds active listening sockets.
     case alreadyRunning
+    /// Local TCP listener failed to bind the requested host/port.
     case invalidBindAddress(String)
+    /// Outbound TCP or TLS connection to the upstream origin failed.
     case upstreamConnectionFailed(String)
+    /// Upstream origin failed to complete its response within the configured timeout.
     case upstreamTimeout
+    /// Configured Wayback Machine date pin failed ``WaybackURLRewriter/isValidDatePin(_:)``.
     case invalidWaybackDate(String)
 
     public var errorDescription: String? {
@@ -49,8 +59,30 @@ public enum RetroProxyServerError: Error, LocalizedError, Equatable, Sendable {
 
 #if !os(WASI)
 
+/// Actor-isolated SwiftNIO HTTP/1.0–1.1 proxy server terminating modern HTTPS upstream
+/// and delivering vintage-friendly plaintext HTTP downstream.
+///
+/// Request lifecycle per client connection:
+/// 1. ``HTTPProxyClientHandler`` frames the incoming client request using ``HTTPWireParser``.
+///    If the request method is `CONNECT` (RFC 9110 §9.3.6), a transparent TCP tunnel is
+///    opened so newer browsers (e.g. Classilla) can still tunnel directly when requested.
+/// 2. Standard HTTP requests resolve their target ``HTTPTargetEndpoint`` and apply
+///    Wayback pinning (``RetroTransformMode/wayback``) or optimistic `http://` → `https://`
+///    upgrade (falling back to plaintext HTTP on port 80 if TLS connect fails).
+/// 3. Same-host `http://` → `https://` 3xx redirects (and Wayback archive snapshot
+///    redirects) are followed internally (up to 4 hops) and cached in `httpsHosts`,
+///    preventing infinite redirect loops when `Location: https://...` is rewritten to `http://`.
+/// 4. ``transformResponse(_:originalEndpoint:clientHTTPVersion:isHeadRequest:configuration:)``
+///    inflates `gzip`/`deflate`, rewrites `Location`/`Set-Cookie`, runs `SwiftSoup` DOM
+///    rewriting or Retro simplification, and optionally transcodes modern images via
+///    ``RetroImageTranscoder``.
+/// 5. The response is serialized via ``HTTPResponse/serializeForClassicClient(clientHTTPVersion:omitBody:)``
+///    with an exact `Content-Length`, no chunked encoding, and `Connection: close`.
 public actor RetroHTTPProxyServer {
+    /// Active proxy configuration (transform mode, Wayback date, upgrade/transcode flags
+    /// may be updated live via ``updateConfiguration(_:)``).
     public private(set) var configuration: RetroHTTPProxyConfiguration
+    /// Thread-safe ring buffer recording every proxied HTTP request and CONNECT tunnel.
     public nonisolated let logBuffer: RetroProxyLogBuffer
 
     private var group: MultiThreadedEventLoopGroup?
@@ -59,8 +91,11 @@ public actor RetroHTTPProxyServer {
     private var activeConnections: Int = 0
     private var totalRequests: UInt64 = 0
     private var totalBytesTransferred: UInt64 = 0
+    /// Cache of hostnames known to redirect `http://` to `https://` so repeat visits
+    /// skip the redundant plaintext redirect hop.
     private var httpsHosts: Set<String> = []
 
+    /// Creates a new ``RetroHTTPProxyServer`` with the given configuration and shared log buffer.
     public init(
         configuration: RetroHTTPProxyConfiguration = RetroHTTPProxyConfiguration(),
         logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer()
@@ -69,14 +104,18 @@ public actor RetroHTTPProxyServer {
         self.logBuffer = logBuffer
     }
 
+    /// `true` while the TCP listening socket is bound and accepting Classic Mac connections.
     public var isRunning: Bool {
         serverChannel != nil
     }
 
+    /// Applies updated runtime transformation settings (mode, Wayback date, image transcoding)
+    /// to subsequent requests without restarting the listener.
     public func updateConfiguration(_ newConfig: RetroHTTPProxyConfiguration) {
         self.configuration = newConfig
     }
 
+    /// Returns a point-in-time ``RetroHTTPProxyStats`` snapshot of active connections and totals.
     public func stats() -> RetroHTTPProxyStats {
         RetroHTTPProxyStats(
             activeConnections: activeConnections,
@@ -86,7 +125,8 @@ public actor RetroHTTPProxyServer {
         )
     }
 
-    /// Starts listening for Classic Mac HTTP proxy requests and returns the actual bound port.
+    /// Binds the TCP listening socket on `configuration.bindHost:configuration.port` and
+    /// returns the actual bound port (supporting ephemeral port `0` in tests).
     @discardableResult
     public func start() async throws -> UInt16 {
         guard serverChannel == nil else {
@@ -130,6 +170,7 @@ public actor RetroHTTPProxyServer {
         }
     }
 
+    /// Closes the listening socket and gracefully shuts down the SwiftNIO event loop group.
     public func stop() async {
         if let ch = serverChannel {
             serverChannel = nil
@@ -168,6 +209,9 @@ public actor RetroHTTPProxyServer {
 
     // MARK: - Core Proxy Pipeline
 
+    /// Executes one proxied HTTP transaction: resolves destination, handles Wayback or
+    /// HTTPS upgrade + fallback, follows internal scheme-upgrade redirects, transforms
+    /// the response, and records telemetry in ``logBuffer``.
     fileprivate func processRequest(
         _ request: HTTPRequest,
         clientAddress: String,
@@ -197,7 +241,7 @@ public actor RetroHTTPProxyServer {
             return resp
         }
 
-        // Determine initial upstream endpoint based on mode
+        // Select initial upstream scheme/destination based on active transform mode.
         let initialEndpoint: HTTPTargetEndpoint
         var allowPlainHTTPFallback = false
 
@@ -211,6 +255,8 @@ public actor RetroHTTPProxyServer {
         } else if originalEndpoint.scheme == "http" &&
                   originalEndpoint.port == 80 &&
                   (cfg.upgradeHTTPToHTTPS || hostPrefersHTTPS(originalEndpoint.host)) {
+            // Try HTTPS on port 443 first; allow fallback to plaintext port 80 for HTTP-only
+            // retro sites or local intranet hosts that do not speak TLS.
             initialEndpoint = originalEndpoint.withScheme("https")
             allowPlainHTTPFallback = true
         } else {
@@ -245,8 +291,9 @@ public actor RetroHTTPProxyServer {
                 }
             }
 
-            // Transparently follow same-URL HTTP->HTTPS upgrade redirects (and Wayback
-            // archive redirects) so vintage browsers never enter an infinite redirect loop.
+            // Follow same-URL HTTP->HTTPS upgrade redirects (RFC 9110 §15.4) and Wayback
+            // archive snapshot redirects internally (max 4 hops) so rewriting Location back
+            // to `http://` never traps a Classic browser in an infinite redirect loop.
             let canFollow = (request.method == "GET" || request.method == "HEAD")
             var hops = 0
             while canFollow && hops < 4 &&
@@ -279,6 +326,7 @@ public actor RetroHTTPProxyServer {
                     )
                     hops += 1
                 } else {
+                    // Remember HTTPS preference for cross-path redirects before downgrading Location.
                     if resolvedRedirect.scheme == "https" {
                         rememberHTTPSHost(resolvedRedirect.host)
                     }
@@ -306,6 +354,8 @@ public actor RetroHTTPProxyServer {
             )
             return transformed
         } catch {
+            // Map upstream timeouts to 504 Gateway Timeout (RFC 9110 §15.6.5) and other
+            // transport/TLS errors to 502 Bad Gateway (RFC 9110 §15.6.3).
             let statusCode = (error as? RetroProxyServerError) == .upstreamTimeout ? 504 : 502
             let title = statusCode == 504 ? "Gateway Timeout" : "Bad Gateway"
             let errResp = HTTPResponse.plainError(
@@ -329,6 +379,8 @@ public actor RetroHTTPProxyServer {
 
     // MARK: - Response Transformation
 
+    /// Applies decompression, header rewriting, DOM-based HTML/CSS transformation, and
+    /// optional image transcoding to an upstream ``HTTPResponse`` according to `configuration`.
     public static func transformResponse(
         _ upstream: HTTPResponse,
         originalEndpoint: HTTPTargetEndpoint,
@@ -339,7 +391,7 @@ public actor RetroHTTPProxyServer {
         var response = upstream
         response.version = clientHTTPVersion
 
-        // 1. Decompress gzip / deflate bodies so vintage browsers receive plaintext
+        // 1. Inflate gzip/deflate bodies (RFC 9110 §8.4) so vintage browsers receive raw bytes.
         if !isHeadRequest, let encoding = response.headerValue(named: "Content-Encoding"), !response.body.isEmpty {
             if let decompressed = try? HTTPDecompressor.decompress(
                 response.body,
@@ -351,13 +403,13 @@ public actor RetroHTTPProxyServer {
             }
         }
 
-        // 2. Rewrite Location & Set-Cookie headers
+        // 2. Rewrite Location redirects (RFC 9110 §10.2.2) and strip Secure/SameSite cookies (RFC 6265).
         response.headers = HTMLRewriter.rewriteResponseHeaders(
             response.headers,
             mode: configuration.transformMode
         )
 
-        // 3. Transform body based on Content-Type and mode
+        // 3. Transform payload by MIME media type (RFC 9110 §8.3.1) and active proxy mode.
         if !isHeadRequest, !response.body.isEmpty,
            let contentType = response.headerValue(named: "Content-Type") {
             let mediaType = contentType
@@ -407,6 +459,7 @@ public actor RetroHTTPProxyServer {
         return response
     }
 
+    /// Decodes HTML payload bytes preferring UTF-8 with ISO-8859-1 fallback for 1990s web pages.
     private static func decodeHTMLString(_ data: Data) -> String {
         if let utf8 = String(data: data, encoding: .utf8) {
             return utf8
@@ -417,6 +470,8 @@ public actor RetroHTTPProxyServer {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Resolves an absolute, protocol-relative (`//host/...`), or root-relative `Location`
+    /// header reference against `base` per RFC 3986 §5.2.
     static func resolveRedirectLocation(
         _ location: String,
         relativeTo base: HTTPTargetEndpoint
@@ -437,6 +492,9 @@ public actor RetroHTTPProxyServer {
 
     // MARK: - Upstream SwiftNIO + NIOSSL HTTP/HTTPS Fetcher
 
+    /// Connects to `endpoint` via SwiftNIO `ClientBootstrap` (attaching `NIOSSLClientHandler`
+    /// with RFC 6066 SNI when `endpoint.scheme == "https"`), sends an HTTP/1.1 origin-form
+    /// request, and collects the complete ``HTTPResponse``.
     private static func fetchUpstream(
         request: HTTPRequest,
         endpoint: HTTPTargetEndpoint,
@@ -460,6 +518,7 @@ public actor RetroHTTPProxyServer {
         let responsePromise = eventLoopGroup.next().makePromise(of: HTTPResponse.self)
         let requestBytes = request.serializeUpstreamRequest(endpoint: endpoint)
         let isHead = (request.method.uppercased() == "HEAD")
+        // RFC 6066 §3 forbids IP address literals in the TLS SNI extension.
         let sniHost = RetroTLSBridgeServer.sniHostname(for: endpoint.host)
 
         let bootstrap = ClientBootstrap(group: eventLoopGroup)
@@ -493,7 +552,7 @@ public actor RetroHTTPProxyServer {
             throw RetroProxyServerError.upstreamConnectionFailed("\(endpoint.host):\(endpoint.port) — \(error.localizedDescription)")
         }
 
-        // Schedule read timeout
+        // Enforce bounded response completion timeout so hung origins release resources.
         let timeoutTask = channel.eventLoop.scheduleTask(in: .seconds(Int64(max(5, timeoutSeconds * 2)))) {
             responsePromise.fail(RetroProxyServerError.upstreamTimeout)
             channel.close(promise: nil)
@@ -510,6 +569,9 @@ public actor RetroHTTPProxyServer {
 
 // MARK: - Client Connection Channel Handler
 
+/// Per-connection SwiftNIO inbound handler reading one Classic Mac HTTP proxy request
+/// and dispatching either to ``RetroHTTPProxyServer/processRequest(_:clientAddress:eventLoopGroup:)``
+/// or to a transparent RFC 9110 §9.3.6 `CONNECT` TCP tunnel.
 private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -612,8 +674,8 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
         context.close(promise: nil)
     }
 
-    /// Supports transparent HTTP CONNECT tunneling if a newer Classic browser (e.g. Classilla)
-    /// explicitly requests a CONNECT tunnel.
+    /// Establishes a transparent RFC 9110 §9.3.6 `HTTP CONNECT` TCP tunnel for browsers
+    /// (such as Classilla) that explicitly request end-to-end tunneling.
     private func handleConnectTunnel(
         request: HTTPRequest,
         channel: Channel,
@@ -630,6 +692,7 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
             return
         }
 
+        // Pause client reads until the upstream TCP socket is connected and relay handlers are wired.
         _ = channel.setOption(ChannelOptions.autoRead, value: false)
         let bootstrap = ClientBootstrap(group: eventLoopGroup)
             .connectTimeout(.seconds(15))
@@ -690,6 +753,8 @@ private final class HTTPProxyClientHandler: ChannelInboundHandler, RemovableChan
 
 // MARK: - Upstream HTTP Response Collector Handler
 
+/// SwiftNIO client handler transmitting a serialized HTTP/1.1 upstream request on
+/// `channelActive` and feeding received bytes into ``HTTPWireParser/parseResponse(from:eofReached:isHeadResponse:maxBodyBytes:)``.
 private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -735,7 +800,9 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        // NIOSSL may report uncleanShutdown after the full HTTP response body arrived
+        // Many HTTPS servers close TCP after sending a full HTTP/1.1 `Connection: close`
+        // response without sending a TLS close_notify alert (RFC 8446 §6.1). If the buffered
+        // response is already complete, succeed cleanly rather than failing with uncleanShutdown.
         if !completed && !buffer.isEmpty {
             if let resp = try? HTTPWireParser.parseResponse(
                 from: buffer,
@@ -781,6 +848,8 @@ private final class UpstreamHTTPResponseHandler: ChannelInboundHandler, @uncheck
 
 // MARK: - Bidirectional Byte Relay Helper
 
+/// Generic zero-copy SwiftNIO `ByteBuffer` forwarding handler shared by `HTTP CONNECT`
+/// tunnels and ``RetroTLSBridgeServer`` bidirectional pipes.
 final class ProxyByteRelayHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer

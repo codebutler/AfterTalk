@@ -1,11 +1,13 @@
 // RetroTLSBridgeServer.swift
 // RetroProxy
 //
-// Built-in mini `stunnel` for Classic Mac internet apps (Eudora, Claris Emailer,
-// Outlook Express, Ircle, NewsWatcher). Listens on configurable local plaintext
-// TCP ports and tunnels them to modern TLS 1.2/1.3 endpoints, supporting both
-// implicit TLS (IRC :6697, IMAPS :993, POP3S :995, SMTPS :465, NNTPS :563) and
-// explicit STARTTLS upgrades (SMTP, IMAP, POP3).
+// Built-in client-mode mini `stunnel` bridging plaintext Classic Mac TCP clients
+// (Eudora, Claris Emailer, Outlook Express, Ircle, MT-NewsWatcher) to modern TLS
+// 1.2/1.3 (RFC 8446) servers:
+// - Implicit TLS (RFC 8314 §3 / RFC 8143): IRC :6697, IMAPS :993, POP3S :995,
+//   SMTPS :465, NNTPS :563
+// - Explicit STARTTLS upgrades driven by STARTTLSStateMachine: SMTP (RFC 3207),
+//   IMAP (RFC 2595 §3 / RFC 3501 §6.2.1), and POP3 (RFC 2595 §4 / RFC 1939).
 
 import Foundation
 import Logging
@@ -24,7 +26,21 @@ private let tlsBridgeLogger = Logger(label: "com.codebutler.aftertalk.retroproxy
 
 #if !os(WASI)
 
+/// Actor-isolated SwiftNIO multi-port TCP-to-TLS bridge managing one listening socket
+/// per enabled ``TLSBridgeForwardRule``.
+///
+/// For each accepted plaintext Classic Mac TCP connection:
+/// - Client reads are paused (`ChannelOptions.autoRead = false`) until the upstream
+///   TLS handshake (and any explicit ``STARTTLSProtocol`` exchange) completes so early
+///   client bytes are never dropped or sent in cleartext.
+/// - In implicit TLS mode (``STARTTLSProtocol/none``), `NIOSSLClientHandler` is attached
+///   at TCP connect with RFC 6066 §3 SNI (skipping IP literals).
+/// - In STARTTLS mode (`.smtp`, `.imap`, `.pop3`), ``UpstreamSTARTTLSHandler`` runs
+///   ``STARTTLSStateMachine`` in plaintext, dynamically inserts `NIOSSLClientHandler` at
+///   pipeline position `.first` on upgrade, replays the saved server greeting to the
+///   plaintext Classic client, and activates bidirectional piping via ``ProxyByteRelayHandler``.
 public actor RetroTLSBridgeServer {
+    /// Shared thread-safe ring buffer recording TLS bridge session opens, closes, and errors.
     public nonisolated let logBuffer: RetroProxyLogBuffer
 
     private var group: MultiThreadedEventLoopGroup?
@@ -33,14 +49,17 @@ public actor RetroTLSBridgeServer {
     private var totalSessions: UInt64 = 0
     private var totalBytesTransferred: UInt64 = 0
 
+    /// Creates a new ``RetroTLSBridgeServer`` writing session events to `logBuffer`.
     public init(logBuffer: RetroProxyLogBuffer = RetroProxyLogBuffer()) {
         self.logBuffer = logBuffer
     }
 
+    /// `true` while at least one local forwarding listener is bound and accepting connections.
     public var isRunning: Bool {
         !listeners.isEmpty
     }
 
+    /// Returns a point-in-time ``RetroTLSBridgeStats`` snapshot of listeners, sessions, and bytes.
     public func stats() -> RetroTLSBridgeStats {
         RetroTLSBridgeStats(
             activeListeners: listeners.count,
@@ -50,6 +69,8 @@ public actor RetroTLSBridgeServer {
         )
     }
 
+    /// Returns a mapping from each active rule's `id` to its actual bound local TCP port
+    /// (especially useful when rules bind ephemeral port `0` in loopback tests).
     public func boundPorts() -> [UUID: UInt16] {
         var result: [UUID: UInt16] = [:]
         for (id, entry) in listeners {
@@ -58,7 +79,9 @@ public actor RetroTLSBridgeServer {
         return result
     }
 
-    /// Starts TCP listeners for all enabled rules. Returns `[rule.id: boundLocalPort]`.
+    /// Binds local TCP listeners for all enabled `rules` and returns `[rule.id: boundLocalPort]`.
+    /// If any listener fails to bind (e.g. `EADDRINUSE`), all previously bound listeners in
+    /// the batch are torn down atomically before rethrowing.
     @discardableResult
     public func start(rules: [TLSBridgeForwardRule]) async throws -> [UUID: UInt16] {
         guard listeners.isEmpty else {
@@ -82,6 +105,7 @@ public actor RetroTLSBridgeServer {
                     .serverChannelOption(ChannelOptions.backlog, value: 128)
                     .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                     .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                    // Hold client reads until upstream TLS/STARTTLS setup finishes.
                     .childChannelOption(ChannelOptions.autoRead, value: false)
                     .childChannelInitializer { clientChannel in
                         clientChannel.pipeline.addHandler(
@@ -106,6 +130,7 @@ public actor RetroTLSBridgeServer {
         }
     }
 
+    /// Closes all active forwarding listeners and shuts down the SwiftNIO event loop group.
     public func stop() async {
         let active = listeners
         listeners.removeAll()
@@ -136,7 +161,9 @@ public actor RetroTLSBridgeServer {
 
     // MARK: - SNI Helper
 
-    /// RFC 6066 forbids IP address literals in the TLS SNI extension, and NIOSSL rejects them.
+    /// Returns a valid TLS Server Name Indication (SNI) DNS hostname per RFC 6066 §3,
+    /// or `nil` when `host` is an IPv4/IPv6 literal (RFC 6066 §3 forbids IP literals in
+    /// SNI `HostName`, and `NIOSSLClientHandler` rejects them).
     public static func sniHostname(for host: String) -> String? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -154,6 +181,9 @@ public actor RetroTLSBridgeServer {
 
 // MARK: - Incoming Plaintext Client Handler
 
+/// Per-accepted-client SwiftNIO handler dialing the configured upstream TLS server
+/// (either implicitly or via ``UpstreamSTARTTLSHandler``) before replacing itself
+/// with a ``ProxyByteRelayHandler``.
 private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
@@ -201,7 +231,8 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         )
 
         if rule.startTLS == .none {
-            // Implicit TLS: attach NIOSSLClientHandler immediately at connect
+            // Implicit TLS (RFC 8314 §3 / RFC 8143): wrap the upstream channel in NIOSSL
+            // immediately upon TCP connect.
             let bootstrap = ClientBootstrap(group: elg)
                 .connectTimeout(.seconds(20))
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -238,8 +269,9 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                 }
             }
         } else {
-            // Explicit STARTTLS: connect plaintext, negotiate SMTP/IMAP/POP3 STARTTLS,
-            // then insert NIOSSLClientHandler at position .first and replay initial greeting.
+            // Explicit STARTTLS (RFC 3207 / RFC 2595): connect plaintext, drive the
+            // protocol-specific upgrade handshake, insert NIOSSLClientHandler at `.first`,
+            // and replay the initial server greeting to the plaintext Classic Mac client.
             let handshakeHandler = UpstreamSTARTTLSHandler(
                 rule: rule,
                 sslContext: sslContext,
@@ -290,6 +322,9 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
         context.close(promise: nil)
     }
 
+    /// Replaces `acceptHandler` with bidirectional ``ProxyByteRelayHandler`` instances,
+    /// optionally writes the saved STARTTLS greeting to the Classic client, and re-enables
+    /// `ChannelOptions.autoRead` on the client channel.
     private static func wireBidirectionalPipe(
         clientChannel: Channel,
         acceptHandler: TLSBridgeClientAcceptHandler,
@@ -326,6 +361,8 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
                     return
                 }
 
+                // Replay the saved plaintext banner (e.g. SMTP `220`, IMAP `* OK`, POP3 `+OK`)
+                // so the Classic Mac mail client begins its normal session inside TLS.
                 if let greeting = initialGreetingForClient, !greeting.isEmpty {
                     var buf = clientChannel.allocator.buffer(capacity: greeting.count)
                     buf.writeBytes(greeting)
@@ -339,6 +376,9 @@ private final class TLSBridgeClientAcceptHandler: ChannelInboundHandler, Removab
 
 // MARK: - Upstream STARTTLS Handshake Handler
 
+/// Temporary SwiftNIO handler attached to a freshly opened plaintext upstream socket to
+/// drive ``STARTTLSStateMachine`` (SMTP RFC 3207, IMAP/POP3 RFC 2595), remove itself upon
+/// completion, and insert `NIOSSLClientHandler` at `.first` to initiate TLS 1.2/1.3.
 private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
@@ -388,6 +428,9 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
                     let sni = self.sniHost
                     let onUpgraded = self.onUpgraded
                     let onFailed = self.onFailed
+                    // Remove this plaintext handler first, then install NIOSSLClientHandler
+                    // at position `.first` on the channel's EventLoop so TLS ClientHello is
+                    // sent immediately on the active socket.
                     channel.pipeline.removeHandler(self).flatMap {
                         channel.eventLoop.makeCompletedFuture {
                             let sslHandler = try NIOSSLClientHandler(
@@ -436,6 +479,8 @@ private final class UpstreamSTARTTLSHandler: ChannelInboundHandler, RemovableCha
 
 // MARK: - Session Lifecycle Tracker
 
+/// Thread-safe one-shot session accounting helper ensuring each bridged TCP connection
+/// logs exactly one open and one close entry even when both peer channels tear down simultaneously.
 private final class BridgeSessionTracker: @unchecked Sendable {
     private let lock = NSLock()
     private let rule: TLSBridgeForwardRule

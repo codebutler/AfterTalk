@@ -295,6 +295,44 @@ struct RewriterTests {
         #expect(retro.contains("href=\"http://example.com/greater\""))
     }
 
+    @Test("WHATWG srcset, meta refresh, and CSS Syntax Level 3 lexers handle commas, comments, and strings")
+    func whatwgAndCSSLexerEdgeCases() {
+        // WHATWG §4.8.4.2.1: commas inside CDN URLs must NOT split the URL
+        let srcset = "https://cdn.example.com/w_400,q_80/mac.jpg 1x, https://cdn.example.com/w_800,q_80/mac.jpg 2x"
+        let rewrittenSrcset = HTMLRewriter.rewriteSrcset(srcset, unwrapWayback: false)
+        #expect(rewrittenSrcset == "http://cdn.example.com/w_400,q_80/mac.jpg 1x, http://cdn.example.com/w_800,q_80/mac.jpg 2x")
+
+        // WHATWG §4.2.5.3: comma delimiter + quoted URL + omitted url= prefix
+        #expect(
+            HTMLRewriter.rewriteMetaRefreshContent("3, url='https://example.com/next'", unwrapWayback: false)
+            == "3,url='http://example.com/next'"
+        )
+        #expect(
+            HTMLRewriter.rewriteMetaRefreshContent("0; https://example.com/go", unwrapWayback: false)
+            == "0;http://example.com/go"
+        )
+
+        // CSS Syntax Level 3: comments & content strings preserved verbatim; @import and url() rewritten
+        let css = """
+        /* comment with url(https://ignored.example.com/a.gif) */
+        @import "https://cdn.example.com/base.css";
+        .note::after { content: "url(https://literal.example.com/keep)"; }
+        .hero { background: url(https://cdn.example.com/hero.gif); }
+        """
+        let rewrittenCSS = HTMLRewriter.rewriteCSSForTLSDowngrade(css)
+        #expect(rewrittenCSS.contains("/* comment with url(https://ignored.example.com/a.gif) */"))
+        #expect(rewrittenCSS.contains("@import \"http://cdn.example.com/base.css\";"))
+        #expect(rewrittenCSS.contains("content: \"url(https://literal.example.com/keep)\""))
+        #expect(rewrittenCSS.contains("url(http://cdn.example.com/hero.gif)"))
+
+        // Bracketed IPv6 CLI --forward rule parsing
+        let ipv6Rule = TLSBridgeForwardRule.parse(spec: "1587:[::1]:587:smtp")
+        #expect(ipv6Rule?.localPort == 1587)
+        #expect(ipv6Rule?.remoteHost == "::1")
+        #expect(ipv6Rule?.remotePort == 587)
+        #expect(ipv6Rule?.startTLS == .smtp)
+    }
+
     #if canImport(ImageIO) && canImport(CoreGraphics)
     @Test("Retro image transcoder converts opaque PNG to JPEG and transparent PNG to GIF on macOS")
     func retroImageTranscodingOnMacOS() throws {

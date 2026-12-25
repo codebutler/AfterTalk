@@ -1,20 +1,26 @@
 // STARTTLSStateMachine.swift
 // RetroProxy
 //
-// Pure-Swift client-side STARTTLS protocol negotiation state machine for:
-// - SMTP (RFC 3207): 220 greeting -> EHLO -> 250 STARTTLS -> STARTTLS -> 220 Ready
-// - IMAP (RFC 2595/3501): * OK greeting -> CAPABILITY -> STARTTLS -> OK
-// - POP3 (RFC 2595): +OK greeting -> STLS -> +OK
+// Pure-Swift, I/O-independent client-side STARTTLS upgrade state machines for:
+// - SMTP (RFC 3207 / RFC 5321 §4.2): 220 banner -> EHLO -> 250 STARTTLS -> STARTTLS -> 220
+// - IMAP (RFC 2595 §3 / RFC 3501 §6.2.1): * OK banner -> CAPABILITY -> STARTTLS -> OK
+// - POP3 (RFC 2595 §4 / RFC 1939 §3): +OK banner -> STLS -> +OK
 //
-// Captures the server's initial greeting so that once the upstream connection is
-// upgraded to TLS, the bridge can replay that greeting to the plaintext Classic Mac
-// mail client (Eudora, Claris Emailer, Outlook Express), matching stunnel client mode.
+// Captures the server's initial plaintext greeting so that once the upstream TCP
+// socket is upgraded to TLS 1.2/1.3 (RFC 8446), RetroTLSBridgeServer can replay that
+// greeting to the plaintext Classic Mac mail client (Eudora, Claris Emailer, Outlook
+// Express) — matching `stunnel` client-mode STARTTLS behavior.
 
 import Foundation
 
+/// Protocol negotiation errors thrown by ``STARTTLSStateMachine`` during plaintext
+/// pre-TLS handshakes.
 public enum STARTTLSError: Error, LocalizedError, Equatable, Sendable {
+    /// Upstream server returned an unexpected status code or negative reply (`-ERR`, `NO`, `4xx`/`5xx`).
     case unexpectedResponse(protocol: STARTTLSProtocol, line: String)
+    /// Upstream server's capability list omitted `STARTTLS` (RFC 3207 §4 / RFC 2595 §3).
     case startTLSNotAdvertised(protocol: STARTTLSProtocol)
+    /// Upstream sent an excessively long unterminated response line before newline framing.
     case lineTooLong
 
     public var errorDescription: String? {
@@ -29,18 +35,41 @@ public enum STARTTLSError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Output directive emitted by ``STARTTLSStateMachine/receiveUpstreamBytes(_:)`` telling
+/// the network transport layer what to do next.
 public enum STARTTLSAction: Sendable, Equatable {
-    /// Wait for more bytes from the upstream server.
+    /// More upstream bytes are required to finish the current CRLF-delimited response line.
     case waitForMoreData
-    /// Send plaintext command bytes to the upstream server.
+    /// Transmit the given plaintext protocol command bytes to the upstream server.
     case sendToUpstream(Data)
-    /// Negotiation succeeded: upgrade the upstream socket to TLS, then deliver
-    /// `initialServerGreeting` to the local plaintext client before piping.
+    /// Plaintext STARTTLS negotiation succeeded: attach `NIOSSLClientHandler` to the
+    /// upstream TCP socket immediately, then forward `initialServerGreeting` to the local
+    /// plaintext Classic Mac client before starting bidirectional byte piping.
     case upgradeToTLS(initialServerGreeting: Data)
 }
 
+/// Deterministic, value-type state machine driving plaintext STARTTLS upgrades before
+/// TLS record-layer framing begins on the upstream socket.
+///
+/// Protocol state transitions:
+/// - **SMTP (RFC 3207 §4.2):**
+///   `waitingGreeting` (save `220` banner, send `EHLO`) →
+///   `smtpWaitingEHLO` (require `250-STARTTLS` / `250 STARTTLS`, send `STARTTLS`) →
+///   `smtpWaitingSTARTTLS` (expect `220`, emit `.upgradeToTLS`) → `upgraded`.
+///   Per RFC 3207 §4.2, the server resets SMTP session state after TLS completes and
+///   does NOT send a second `220` banner; replaying `savedGreeting` lets legacy clients
+///   proceed normally with their own `HELO`/`EHLO` inside the TLS tunnel.
+/// - **IMAP (RFC 2595 §3 / RFC 3501 §6.2.1):**
+///   `waitingGreeting` (save `* OK` banner, send `A000 CAPABILITY`) →
+///   `imapWaitingCapability` (require `STARTTLS` in `* CAPABILITY`, send `A001 STARTTLS`) →
+///   `imapWaitingSTARTTLS` (expect `A001 OK`, emit `.upgradeToTLS`) → `upgraded`.
+/// - **POP3 (RFC 2595 §4 / RFC 1939 §3):**
+///   `waitingGreeting` (save `+OK` banner, send `STLS`) →
+///   `pop3WaitingSTLS` (expect `+OK`, emit `.upgradeToTLS`) → `upgraded`.
 public struct STARTTLSStateMachine: Sendable {
+    /// Application protocol whose STARTTLS upgrade sequence this machine drives.
     public let `protocol`: STARTTLSProtocol
+    /// Domain literal sent in SMTP `EHLO <clientHostname>` (RFC 5321 §4.1.1.1).
     public let clientHostname: String
 
     private enum Phase: Sendable {
@@ -59,17 +88,19 @@ public struct STARTTLSStateMachine: Sendable {
     private var sawStartTLSCapability = false
     private let maxLineBytes = 16 * 1024
 
+    /// Creates a new state machine for `proto`, optionally customizing the SMTP `EHLO` hostname.
     public init(protocol proto: STARTTLSProtocol, clientHostname: String = "aftertalk.local") {
         self.protocol = proto
         self.clientHostname = clientHostname
     }
 
+    /// `true` once `.upgradeToTLS` has been emitted and plaintext framing is complete.
     public var isUpgraded: Bool {
         phase == .upgraded
     }
 
-    /// Feeds bytes received from the upstream server before TLS upgrade and returns
-    /// ordered actions to take (e.g., send command, upgrade to TLS).
+    /// Feeds raw plaintext bytes received from the upstream server and returns ordered
+    /// ``STARTTLSAction`` instructions for the channel handler.
     public mutating func receiveUpstreamBytes(_ data: Data) throws -> [STARTTLSAction] {
         guard phase != .upgraded else { return [] }
         lineBuffer.append(data)
@@ -114,16 +145,20 @@ public struct STARTTLSStateMachine: Sendable {
         return actions
     }
 
-    // MARK: - SMTP (RFC 3207)
+    // MARK: - SMTP (RFC 3207 / RFC 5321 §4.2)
 
+    /// Processes a single SMTP reply line (`XYZ-text` continuation or `XYZ text` final line,
+    /// RFC 5321 §4.2.1).
     private mutating func handleSMTPLine(_ line: String, rawLine: Data) throws -> STARTTLSAction? {
         guard line.count >= 3, let code = Int(line.prefix(3)) else {
             throw STARTTLSError.unexpectedResponse(protocol: .smtp, line: line)
         }
+        // RFC 5321 §4.2.1: hyphen in column 4 marks a multi-line reply continuation.
         let isContinuation = line.count >= 4 && line[line.index(line.startIndex, offsetBy: 3)] == "-"
 
         switch phase {
         case .waitingGreeting:
+            // RFC 5321 §4.2: initial server greeting must be 220 Service ready.
             guard code == 220 else {
                 throw STARTTLSError.unexpectedResponse(protocol: .smtp, line: line)
             }
@@ -135,6 +170,7 @@ public struct STARTTLSStateMachine: Sendable {
             return nil
 
         case .smtpWaitingEHLO:
+            // RFC 5321 §4.1.1.1: EHLO capability lines carry reply code 250.
             guard code == 250 else {
                 throw STARTTLSError.unexpectedResponse(protocol: .smtp, line: line)
             }
@@ -152,6 +188,7 @@ public struct STARTTLSStateMachine: Sendable {
             return nil
 
         case .smtpWaitingSTARTTLS:
+            // RFC 3207 §4.2: 220 Ready to start TLS signals immediate switch to TLS ClientHello.
             guard code == 220 else {
                 throw STARTTLSError.unexpectedResponse(protocol: .smtp, line: line)
             }
@@ -166,13 +203,15 @@ public struct STARTTLSStateMachine: Sendable {
         }
     }
 
-    // MARK: - IMAP (RFC 2595 / RFC 3501)
+    // MARK: - IMAP (RFC 2595 §3 / RFC 3501 §6.2.1)
 
+    /// Processes a single IMAP tagged or untagged response line (RFC 3501 §2.2.2).
     private mutating func handleIMAPLine(_ line: String, rawLine: Data) throws -> STARTTLSAction? {
         let upper = line.uppercased()
 
         switch phase {
         case .waitingGreeting:
+            // RFC 3501 §7.1: greeting is untagged `* OK` (or `* PREAUTH`).
             guard upper.hasPrefix("* OK") || upper.hasPrefix("* PREAUTH") else {
                 throw STARTTLSError.unexpectedResponse(protocol: .imap, line: line)
             }
@@ -182,6 +221,7 @@ public struct STARTTLSStateMachine: Sendable {
 
         case .imapWaitingCapability:
             if upper.hasPrefix("* CAPABILITY") {
+                // RFC 2595 §3.1: server advertises `STARTTLS` token in CAPABILITY response.
                 if upper.contains("STARTTLS") {
                     sawStartTLSCapability = true
                 }
@@ -197,10 +237,11 @@ public struct STARTTLSStateMachine: Sendable {
             if upper.hasPrefix("A000 ") {
                 throw STARTTLSError.unexpectedResponse(protocol: .imap, line: line)
             }
-            // Ignore other untagged status lines during CAPABILITY
+            // Ignore unrelated untagged status notices during CAPABILITY.
             return nil
 
         case .imapWaitingSTARTTLS:
+            // RFC 3501 §6.2.1: tagged `OK` response confirms immediate TLS negotiation.
             if upper.hasPrefix("A001 OK") {
                 phase = .upgraded
                 return .upgradeToTLS(initialServerGreeting: savedGreeting)
@@ -215,8 +256,9 @@ public struct STARTTLSStateMachine: Sendable {
         }
     }
 
-    // MARK: - POP3 (RFC 2595)
+    // MARK: - POP3 (RFC 2595 §4 / RFC 1939 §3)
 
+    /// Processes a single POP3 status line (`+OK ...` or `-ERR ...`, RFC 1939 §3).
     private mutating func handlePOP3Line(_ line: String, rawLine: Data) throws -> STARTTLSAction? {
         let upper = line.uppercased()
 
@@ -227,6 +269,7 @@ public struct STARTTLSStateMachine: Sendable {
             }
             savedGreeting.append(rawLine)
             phase = .pop3WaitingSTLS
+            // RFC 2595 §4: issue STLS command to upgrade the POP3 session to TLS.
             return .sendToUpstream(Data("STLS\r\n".utf8))
 
         case .pop3WaitingSTLS:
@@ -243,6 +286,8 @@ public struct STARTTLSStateMachine: Sendable {
 
     // MARK: - Line Framing
 
+    /// Extracts the next `LF`-terminated line from `lineBuffer`, preserving raw bytes so
+    /// replayed greetings retain original `CRLF` endings.
     private mutating func popNextLine() -> Data? {
         guard let lfIndex = lineBuffer.firstIndex(of: 0x0A) else {
             return nil

@@ -103,13 +103,13 @@ struct RetroProxyLogScreen: Screen {
                 let footerReserve: Float = 24 + PlatinumForm.resizableBottomGutter
                 let tableH = max(100, avail.y - footerReserve)
 
-                ListFontScope { [self] in
+                ListFontScope {
                     Table(
                         "##proxy_live_log_table",
                         columns: 6,
                         flags: PlatinumForm.tableFlags,
                         outerSize: ImVec2(avail.x, tableH)
-                    ) { [self] in
+                    ) {
                         TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
                         TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 40)
                         TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
