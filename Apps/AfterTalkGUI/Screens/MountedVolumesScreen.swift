@@ -31,10 +31,11 @@ struct MountedVolumesScreen: Screen {
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mountedVolumes }
 
+            let labels = appState.mountLabels
             ContentRegion { avail in
                 let originX = UI.cursorPos.x
                 let countStr = "\(PlatinumForm.plural(fskit.mountedVolumes.count, "Volume"))."
-                Text("Volumes mounted in macOS Finder:")
+                Text(labels.mountedVolumesHeader)
                 SameLine(spacing: 0)
                 GenevaScope {
                     let textW = UI.calcTextSize(countStr).x
@@ -51,7 +52,7 @@ struct MountedVolumesScreen: Screen {
                 Child("##mounted_volumes_empty", size: ImVec2(-1, -bottomReserve),
                       childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                     TextDisabled("No AfterTalk volumes are currently mounted.")
-                    TextDisabled("Connect to a server in Chooser and choose macOS Finder to mount a volume.")
+                    TextDisabled(labels.mountedVolumesEmptyHint)
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             } else {
@@ -101,11 +102,11 @@ struct MountedVolumesScreen: Screen {
                                 }
                                 .contextMenu { [self] in
                                     let _ = { fskit.selectedMountID = vol.id }()
-                                    MenuItem("Open in Finder") {
+                                    MenuItem(labels.mountedVolumesOpenMenuItem) {
                                         fskit.revealInFinder(vol)
                                     }
                                     Separator()
-                                    MenuItem("Eject") {
+                                    MenuItem(labels.mountedVolumesUnmountAction) {
                                         fskit.unmountVolume(vol)
                                     }
                                 }
@@ -154,7 +155,7 @@ struct MountedVolumesScreen: Screen {
                     DialogButton("Open", minWidth: 76, enabled: selected != nil) {
                         if let entry = selected { fskit.revealInFinder(entry) }
                     },
-                    DialogButton("Eject", minWidth: 76, enabled: selected != nil) {
+                    DialogButton(labels.mountedVolumesUnmountAction, minWidth: 80, enabled: selected != nil) {
                         if let entry = selected { fskit.unmountVolume(entry) }
                     }
                 ],

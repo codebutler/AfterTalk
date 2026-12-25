@@ -10,6 +10,7 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+import AfterTalkClient
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -56,6 +57,8 @@ enum ScreenshotCapture {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {
                 await runArchivesCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_FUSE_CAPTURE"] == "1" {
+                await runFuseSettingsCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PROXY_CAPTURE"] == "1" {
@@ -2544,6 +2547,138 @@ enum ScreenshotCapture {
         await waitFrames(350)
         await snap("04-settings-finder-archives.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
+    }
+
+    /// Captures macOS Finder Settings tab (regression check) and Linux FUSE Mounts Settings,
+    /// AppleTalk Settings, Mounted Volumes, and Volume Select previews.
+    private static func runFuseSettingsCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(250)
+
+        let savedPlatformOverride = appState.mountUIPlatformOverride
+        let savedFuseStatus = appState.fskitService.linuxFuseStatus
+        let savedMountBase = appState.fskitService.linuxMountBaseDirectory
+        let savedMounts = appState.fskitService.mountedVolumes
+        let savedSelectedID = appState.fskitService.selectedMountID
+        let savedExtStatus = appState.fskitService.extensionStatus
+
+        // 1. macOS Settings -> Finder tab (confirm no regression on macOS)
+        appState.mountUIPlatformOverride = .macOS
+        appState.selectedSettingsTab = 1
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("01-settings-macos-finder.png", in: outputDir, focusedOnly: true)
+
+        // 2. Linux Settings -> FUSE Mounts tab (Ready state with active fuse.aftertalk mounts)
+        appState.mountUIPlatformOverride = .linux
+        appState.fskitService.linuxFuseStatus = LinuxFuseStatusInfo(
+            fuseDevicePath: "/dev/fuse",
+            fuseDeviceExists: true,
+            fuseDeviceAccessible: true,
+            fusermountPath: "/usr/bin/fusermount3"
+        )
+        appState.fskitService.extensionStatus = .enabled
+        appState.fskitService.linuxMountBaseDirectory = "~/AfterTalk"
+        appState.fskitService.mountedVolumes = [
+            MountedVolumeEntry(
+                id: "/home/eric/AfterTalk/Macintosh HD",
+                name: "Macintosh HD",
+                sourceURL: "aft://192.168.1.42/Macintosh HD",
+                serverHost: "192.168.1.42",
+                mountPoint: URL(fileURLWithPath: "/home/eric/AfterTalk/Macintosh HD", isDirectory: true),
+                isReadOnly: false,
+                totalBytes: 4_294_967_296,
+                freeBytes: 2_847_391_744
+            ),
+            MountedVolumeEntry(
+                id: "/home/eric/AfterTalk/Classic Archive",
+                name: "Classic Archive",
+                sourceURL: "aft://65280.226.251/Classic Archive",
+                serverHost: "65280.226.251",
+                mountPoint: URL(fileURLWithPath: "/home/eric/AfterTalk/Classic Archive", isDirectory: true),
+                isReadOnly: true,
+                totalBytes: 1_073_741_824,
+                freeBytes: 412_316_860
+            ),
+        ]
+        appState.fskitService.selectedMountID = "/home/eric/AfterTalk/Macintosh HD"
+        appState.selectedSettingsTab = 1
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("02-settings-linux-fuse-ready.png", in: outputDir, focusedOnly: true)
+
+        // 3. Linux Settings -> FUSE Mounts tab (Unavailable state showing /dev/fuse + fusermount3 guidance)
+        appState.fskitService.linuxFuseStatus = LinuxFuseStatusInfo(
+            fuseDevicePath: "/dev/fuse",
+            fuseDeviceExists: true,
+            fuseDeviceAccessible: false,
+            fusermountPath: nil
+        )
+        appState.fskitService.extensionStatus = .notInstalled
+        appState.fskitService.mountedVolumes = []
+        appState.fskitService.selectedMountID = nil
+        await waitFrames(300)
+        await snap("03-settings-linux-fuse-unavailable.png", in: outputDir, focusedOnly: true)
+
+        // 4. Linux Settings -> AppleTalk tab (no macOS Helper / Network Access controls)
+        let savedAdvancedOpen = appState.showAppleTalkAdvancedSection
+        appState.showAppleTalkAdvancedSection = true
+        appState.selectedSettingsTab = 0
+        await waitFrames(300)
+        await snap("04-settings-linux-appletalk.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkAdvancedSection = savedAdvancedOpen
+        appState.showSettings = false
+
+        // 5. Linux Mounted Volumes window
+        appState.fskitService.extensionStatus = .enabled
+        appState.fskitService.mountedVolumes = [
+            MountedVolumeEntry(
+                id: "/home/eric/AfterTalk/Macintosh HD",
+                name: "Macintosh HD",
+                sourceURL: "aft://192.168.1.42/Macintosh HD",
+                serverHost: "192.168.1.42",
+                mountPoint: URL(fileURLWithPath: "/home/eric/AfterTalk/Macintosh HD", isDirectory: true),
+                isReadOnly: false,
+                totalBytes: 4_294_967_296,
+                freeBytes: 2_847_391_744
+            ),
+        ]
+        appState.fskitService.selectedMountID = "/home/eric/AfterTalk/Macintosh HD"
+        appState.showMountedVolumes = true
+        SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
+        await waitFrames(350)
+        await snap("05-mounted-volumes-linux.png", in: outputDir, focusedOnly: true)
+        appState.showMountedVolumes = false
+
+        // 6. Linux Volume Select dialog ("File Manager (FUSE)")
+        let demoClient = AFPClient(transport: DemoNoOpAFPTransport())
+        appState.volumeSelectState = VolumeSelectState(
+            client: demoClient,
+            serverName: "Quadra 800",
+            machineType: "Macintosh",
+            selection: ServerSelection(name: "Quadra 800", transport: .tcp(host: "192.168.1.42", port: 548)),
+            volumes: [("Macintosh HD", false), ("Classic Archive", false)],
+            selectedVolumeIndex: 0,
+            volumePassword: "",
+            openDestination: 1
+        )
+        SetWindowFocus.now(AfterTalkWindowID.volumeSelect)
+        await waitFrames(350)
+        await snap("06-volume-select-linux.png", in: outputDir, focusedOnly: true)
+        appState.volumeSelectState = nil
+
+        // Restore state cleanly
+        appState.mountUIPlatformOverride = savedPlatformOverride
+        appState.fskitService.linuxFuseStatus = savedFuseStatus
+        appState.fskitService.linuxMountBaseDirectory = savedMountBase
+        appState.fskitService.mountedVolumes = savedMounts
+        appState.fskitService.selectedMountID = savedSelectedID
+        appState.fskitService.extensionStatus = savedExtStatus
         await waitFrames(150)
         PlatformBridge.exitProcess(0)
     }

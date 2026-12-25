@@ -62,7 +62,8 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 2. Finder & Mounted Volumes
+            // 2. Finder (macOS) / FUSE Mounts (Linux) & Mounted Volumes
+            let labels = appState.mountLabels
             let mounted = appState.fskitService.mountedVolumes
             let canMountActive = appState.fskitService.extensionStatus.isWorking && appState.activeBrowserSession != nil
             PlatinumBevelButton(
@@ -70,12 +71,12 @@ struct ToolbarScreen: Screen {
                 icon: icons.finder32,
                 size: btnSize,
                 toggled: !mounted.isEmpty,
-                tooltip: mounted.isEmpty ? "Finder & Mounted Volumes" : "Finder (\(PlatinumForm.plural(mounted.count, "Mounted Volume")))"
+                tooltip: mounted.isEmpty ? labels.toolbarTooltipEmpty : labels.toolbarTooltipMounted(count: mounted.count)
             ) { [self] in
                 MenuItem("Mounted Volumes...") {
                     appState.openMountedVolumesWindow()
                 }
-                MenuItem("Mount Current Volume in Finder", enabled: canMountActive) {
+                MenuItem(labels.toolbarMountCurrentItem, enabled: canMountActive) {
                     appState.mountFocusedSessionInFinder()
                 }
                 if !mounted.isEmpty {
@@ -88,7 +89,7 @@ struct ToolbarScreen: Screen {
                     }
                 }
                 Separator()
-                MenuItem("Finder Settings...") {
+                MenuItem(labels.toolbarSettingsItem) {
                     appState.openFinderIntegrationWindow()
                 }
             }
@@ -210,11 +211,12 @@ struct ToolbarScreen: Screen {
 
             // 5. Network Utilities & Settings
             let router = appState.routerService
+            let helperOpen = labels.supportsHelperDaemon && appState.showHelperMonitor
             PlatinumBevelButton(
                 "tb_utilities",
                 icon: icons.appleTalk32,
                 size: btnSize,
-                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showHelperMonitor || router.isRunning,
+                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || helperOpen || router.isRunning,
                 tooltip: router.isRunning ? "Network Utilities (Router Running)" : "Network Utilities"
             ) { [self] in
                 MenuItem("Network Inspector...") {
@@ -226,8 +228,10 @@ struct ToolbarScreen: Screen {
                 MenuItem("AppleTalk Router...") {
                     appState.openAppleTalkRouterWindow()
                 }
-                MenuItem("Helper Monitor...") {
-                    appState.openHelperMonitorWindow()
+                if labels.supportsHelperDaemon {
+                    MenuItem("Helper Monitor...") {
+                        appState.openHelperMonitorWindow()
+                    }
                 }
                 Separator()
                 MenuItem("AppleTalk Settings...") {

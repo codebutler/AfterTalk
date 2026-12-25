@@ -105,8 +105,15 @@ struct AFPMountCommand: AsyncParsableCommand {
         #else
         parent.root.globalOptions.configureLogging()
 
-        guard FuseMountSession.isAvailable else {
+        let fuseEnv = FuseMountSession.probeEnvironment()
+        guard fuseEnv.fusermountPath != nil else {
             throw FuseMountError.fusermountNotFound
+        }
+        guard fuseEnv.fuseDeviceExists else {
+            throw FuseMountError.fuseDeviceUnavailable("/dev/fuse does not exist (load the fuse kernel module)")
+        }
+        guard fuseEnv.fuseDeviceAccessible else {
+            throw FuseMountError.fuseDeviceUnavailable("/dev/fuse is not readable/writable (check fuse group permissions)")
         }
 
         let resolvedMountPoint = URL(fileURLWithPath: mountPoint).standardizedFileURL.path
@@ -168,8 +175,12 @@ struct AFPMountCommand: AsyncParsableCommand {
         print("Connecting to \(host)...")
         try await client.connect()
 
+        let effectiveGuest = guest || user == nil
+        var authUsername = ""
+        var authPassword = ""
+
         do {
-            if guest || user == nil {
+            if effectiveGuest {
                 try await client.loginGuest()
             } else if let username = user {
                 let password: String
@@ -190,6 +201,8 @@ struct AFPMountCommand: AsyncParsableCommand {
                     }
                     password = prompted
                 }
+                authUsername = username
+                authPassword = password
                 try await client.login(username: username, password: password)
             }
 
@@ -221,12 +234,19 @@ struct AFPMountCommand: AsyncParsableCommand {
             }
 
             let volID = try await client.openVolume(name: selectedVolumeName, password: volumePassword)
+            let reconnectCreds = AFPFuseReconnectCredentials(
+                username: authUsername,
+                password: authPassword,
+                isGuest: effectiveGuest,
+                volumePassword: volumePassword
+            )
             let config = AFPFuseConfiguration(
                 volumeID: volID,
                 volumeName: selectedVolumeName,
                 readOnly: readOnly,
                 uid: UInt32(Glibc.getuid()),
-                gid: UInt32(Glibc.getgid())
+                gid: UInt32(Glibc.getgid()),
+                credentials: reconnectCreds
             )
             let fs = AFPFuseFileSystem(client: client, config: config)
             let sourceName = "aft://\(host)/\(selectedVolumeName)"
@@ -255,7 +275,8 @@ struct AFPMountCommand: AsyncParsableCommand {
             print("Press Ctrl+C or run `fusermount3 -u \(resolvedMountPoint)` to unmount.")
 
             try await session.mountAndRun()
-            try? await client.closeVolume(volID)
+            let activeVolID = await fs.activeVolumeID
+            try? await client.closeVolume(activeVolID)
             await client.disconnect()
             print("Unmounted \(resolvedMountPoint).")
         } catch {
