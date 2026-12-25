@@ -33,7 +33,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
+                await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
                 await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {
                 await runLivePAPCaptureSequence(appState: appState, outputDir: outputDir)
@@ -1005,13 +1007,30 @@ enum ScreenshotCapture {
             appState.selectedAURPPeerIndex = savedAURPIndex
             appState.enableLToUDP = savedLToUDP
 
+            // 14b. Settings — MacIP Gateway tab (populated with active Classic Mac leases)
+            let savedMacIPName = appState.macIPGatewayService.gatewayName
+            let savedMacIPIface = appState.macIPGatewayService.selectedInterface
+            let savedMacIPSubnet = appState.macIPGatewayService.subnetCIDR
+            let savedMacIPDNS = appState.macIPGatewayService.dnsServer
+            appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.selectedSettingsTab = 4
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("14b-macip-settings.png", in: outputDir, focusedOnly: true)
+            appState.macIPGatewayService.clearDemo()
+            appState.macIPGatewayService.gatewayName = savedMacIPName
+            appState.macIPGatewayService.selectedInterface = savedMacIPIface
+            appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
+            appState.macIPGatewayService.dnsServer = savedMacIPDNS
+
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 4
+            appState.selectedSettingsTab = 5
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false
@@ -1091,6 +1110,41 @@ enum ScreenshotCapture {
 
         // Restore Lavender scheme before exiting
         appState.selectScheme(10)
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    private static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedName = appState.macIPGatewayService.gatewayName
+        let savedIface = appState.macIPGatewayService.selectedInterface
+        let savedSubnet = appState.macIPGatewayService.subnetCIDR
+        let savedDNS = appState.macIPGatewayService.dnsServer
+
+        appState.macIPGatewayService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.selectedSettingsTab = 4
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("macip-settings-active.png", in: outputDir, focusedOnly: true)
+
+        appState.macIPGatewayService.clearDemo()
+        appState.macIPGatewayService.gatewayName = "AfterTalk MacIP"
+        appState.macIPGatewayService.selectedInterface = LToUDPConstants.interfaceString()
+        appState.macIPGatewayService.subnetCIDR = "192.168.199.0/24"
+        appState.macIPGatewayService.dnsServer = "1.1.1.1"
+        await waitFrames(300)
+        await snap("macip-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.macIPGatewayService.gatewayName = savedName
+        appState.macIPGatewayService.selectedInterface = savedIface
+        appState.macIPGatewayService.subnetCIDR = savedSubnet
+        appState.macIPGatewayService.dnsServer = savedDNS
+        appState.showSettings = false
         await waitFrames(150)
         Application.quit()
     }

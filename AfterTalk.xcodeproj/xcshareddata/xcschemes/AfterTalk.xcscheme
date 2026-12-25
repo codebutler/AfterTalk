@@ -44,6 +44,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7D96830118FE72DDD84BA486"
+               BuildableName = "libMacIPGateway.a"
+               BlueprintName = "MacIPGateway"
+               ReferencedContainer = "container:AfterTalk.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "F6A760203530476598371F5A"
                BuildableName = "libPAPProtocol.a"
                BlueprintName = "PAPProtocol"

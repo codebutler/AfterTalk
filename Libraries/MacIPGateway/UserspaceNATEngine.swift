@@ -1,0 +1,1078 @@
+// UserspaceNATEngine.swift
+// MacIPGateway
+//
+// Zero-root, pure-userspace slirp-style NAT engine bridging IPv4 traffic
+// (ICMP Echo, UDP/DNS, and TCP) from Classic Macs directly to normal host
+// userspace sockets via SwiftNIO (NIOPosix) — no utun, pfctl, or iptables.
+
+import Foundation
+import Logging
+#if !os(WASI)
+import NIOCore
+import NIOPosix
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+private let natLogger = Logger(label: "com.codebutler.aftertalk.macip.nat")
+
+// MARK: - System Hostname Resolution (IPNAME)
+
+public enum HostnameResolver {
+    /// Resolve a hostname (or literal IPv4 string) to its first IPv4 address using system DNS (`getaddrinfo`).
+    public static func resolveIPv4(_ hostname: String) async -> IPv4Address? {
+        let trimmed = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let literal = IPv4Address(trimmed) {
+            return literal
+        }
+        #if os(WASI)
+        return nil
+        #else
+        return await Task.detached(priority: .utility) { () -> IPv4Address? in
+            var hints = addrinfo()
+            hints.ai_family = AF_INET
+            #if canImport(Glibc)
+            hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
+            #else
+            hints.ai_socktype = SOCK_STREAM
+            #endif
+            var result: UnsafeMutablePointer<addrinfo>?
+            let rc = getaddrinfo(trimmed, nil, &hints, &result)
+            guard rc == 0, let first = result else { return nil }
+            defer { freeaddrinfo(first) }
+
+            var cursor: UnsafeMutablePointer<addrinfo>? = first
+            while let current = cursor {
+                if current.pointee.ai_family == AF_INET, let sa = current.pointee.ai_addr {
+                    let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                    let hostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
+                    return IPv4Address(rawValue: hostOrder)
+                }
+                cursor = current.pointee.ai_next
+            }
+            return nil
+        }.value
+        #endif
+    }
+}
+
+// MARK: - NAT Flow Keys & Statistics
+
+public struct NATFlowKey: Hashable, Sendable {
+    public let clientIP: IPv4Address
+    public let clientPort: UInt16
+    public let remoteIP: IPv4Address
+    public let remotePort: UInt16
+
+    public init(clientIP: IPv4Address, clientPort: UInt16, remoteIP: IPv4Address, remotePort: UInt16) {
+        self.clientIP = clientIP
+        self.clientPort = clientPort
+        self.remoteIP = remoteIP
+        self.remotePort = remotePort
+    }
+}
+
+public struct NATStatsSnapshot: Sendable, Equatable {
+    public let activeTCPConnections: Int
+    public let activeUDPFlows: Int
+    public let icmpEchoReplies: UInt64
+    public let udpPacketsForwarded: UInt64
+    public let tcpSegmentsForwarded: UInt64
+
+    public init(
+        activeTCPConnections: Int = 0,
+        activeUDPFlows: Int = 0,
+        icmpEchoReplies: UInt64 = 0,
+        udpPacketsForwarded: UInt64 = 0,
+        tcpSegmentsForwarded: UInt64 = 0
+    ) {
+        self.activeTCPConnections = activeTCPConnections
+        self.activeUDPFlows = activeUDPFlows
+        self.icmpEchoReplies = icmpEchoReplies
+        self.udpPacketsForwarded = udpPacketsForwarded
+        self.tcpSegmentsForwarded = tcpSegmentsForwarded
+    }
+}
+
+#if !os(WASI)
+
+// MARK: - NIO Channel Handlers
+
+private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = AddressedEnvelope<ByteBuffer>
+
+    private let key: NATFlowKey
+    private let onDatagram: @Sendable (NATFlowKey, Data) -> Void
+
+    init(key: NATFlowKey, onDatagram: @escaping @Sendable (NATFlowKey, Data) -> Void) {
+        self.key = key
+        self.onDatagram = onDatagram
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var envelope = unwrapInboundIn(data)
+        if let bytes = envelope.data.readBytes(length: envelope.data.readableBytes) {
+            onDatagram(key, Data(bytes))
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        natLogger.debug("NAT UDP channel error for \(key.remoteIP):\(key.remotePort): \(error)")
+        context.close(promise: nil)
+    }
+}
+
+private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let key: NATFlowKey
+    private let onData: @Sendable (NATFlowKey, Data) -> Void
+    private let onEOF: @Sendable (NATFlowKey) -> Void
+    private let onError: @Sendable (NATFlowKey, Error) -> Void
+
+    init(
+        key: NATFlowKey,
+        onData: @escaping @Sendable (NATFlowKey, Data) -> Void,
+        onEOF: @escaping @Sendable (NATFlowKey) -> Void,
+        onError: @escaping @Sendable (NATFlowKey, Error) -> Void
+    ) {
+        self.key = key
+        self.onData = onData
+        self.onEOF = onEOF
+        self.onError = onError
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buf = unwrapInboundIn(data)
+        if let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty {
+            onData(key, Data(bytes))
+        }
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let evt = event as? ChannelEvent, evt == .inputClosed {
+            onEOF(key)
+        } else {
+            context.fireUserInboundEventTriggered(event)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        onEOF(key)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        onError(key, error)
+        context.close(promise: nil)
+    }
+}
+
+// MARK: - Userspace NAT Engine
+
+/// Pure-userspace NAT actor translating IPv4 ICMP/UDP/TCP packets to host sockets.
+public actor UserspaceNATEngine {
+    private struct UDPFlow {
+        let key: NATFlowKey
+        let targetIP: IPv4Address
+        let targetPort: UInt16
+        let channel: Channel
+        var lastActivity: Date
+    }
+
+    private enum TCPState {
+        case connecting
+        case synReceived
+        case established
+        case closeWait      // Host sent EOF -> we sent FIN to Mac, waiting for Mac ACK/FIN
+        case finWait        // Mac sent FIN -> waiting for Host EOF
+        case lastAck        // Both sides sent FIN -> waiting for final ACK
+        case closed
+    }
+
+    private struct UnackedSegment {
+        let sequence: UInt32
+        let flags: TCPFlags
+        let options: Data
+        let payload: Data
+        var sentAt: Date
+        var retries: Int
+
+        var sequenceLength: UInt32 {
+            var len = UInt32(payload.count)
+            if flags.contains(.syn) { len &+= 1 }
+            if flags.contains(.fin) { len &+= 1 }
+            return len
+        }
+
+        var endSequence: UInt32 {
+            sequence &+ sequenceLength
+        }
+    }
+
+    private struct TCPFlow {
+        let key: NATFlowKey
+        var state: TCPState
+        var channel: Channel?
+        var effectiveMSS: UInt16
+        var clientNextSeq: UInt32
+        var serverNextSeq: UInt32
+        var serverUnackedSeq: UInt32
+        var peerWindow: UInt16
+        var sendBuffer: Data
+        var unacked: [UnackedSegment]
+        var outOfOrder: [UInt32: Data]
+        var hostEOF: Bool
+        var finSentToMac: Bool
+        var macFinReceived: Bool
+        var lastActivity: Date
+        var readPaused: Bool
+    }
+
+    private let gatewayIP: IPv4Address
+    private let dnsServer: IPv4Address
+    private let maxTCPMSS: UInt16
+    private let enableICMPProxy: Bool
+    private let emitIPv4: @Sendable (Data) async -> Void
+
+    private let eventLoopGroup: MultiThreadedEventLoopGroup
+    private var udpFlows: [NATFlowKey: UDPFlow] = [:]
+    private var tcpFlows: [NATFlowKey: TCPFlow] = [:]
+    private var nextIPID: UInt16 = 1
+
+    private var icmpEchoReplies: UInt64 = 0
+    private var udpPacketsForwarded: UInt64 = 0
+    private var tcpSegmentsForwarded: UInt64 = 0
+
+    private var maintenanceTask: Task<Void, Never>?
+    private var isStopped = false
+
+    private static let udpIdleTimeout: TimeInterval = 60
+    private static let tcpIdleTimeout: TimeInterval = 300
+    private static let tcpRetransmitBase: TimeInterval = 0.4
+    private static let tcpMaxRetries = 8
+    private static let maxSendBufferBytes = 65_536
+    private static let localReceiveWindow: UInt16 = 32_768
+
+    public init(
+        gatewayIP: IPv4Address,
+        dnsServer: IPv4Address,
+        maxTCPMSS: UInt16 = MacIPMTU.clampedTCPMSS,
+        enableICMPProxy: Bool = true,
+        emitIPv4: @escaping @Sendable (Data) async -> Void
+    ) {
+        self.gatewayIP = gatewayIP
+        self.dnsServer = dnsServer
+        self.maxTCPMSS = min(maxTCPMSS, MacIPMTU.clampedTCPMSS)
+        self.enableICMPProxy = enableICMPProxy
+        self.emitIPv4 = emitIPv4
+        self.eventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+    }
+
+    public func start() {
+        guard maintenanceTask == nil else { return }
+        isStopped = false
+        maintenanceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, let self else { break }
+                await self.runMaintenanceTick()
+            }
+        }
+    }
+
+    public func stop() async {
+        guard !isStopped else { return }
+        isStopped = true
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
+
+        let udpChannels = udpFlows.values.map(\.channel)
+        udpFlows.removeAll()
+        for ch in udpChannels {
+            try? await ch.close().get()
+        }
+
+        let tcpChannels = tcpFlows.values.compactMap(\.channel)
+        tcpFlows.removeAll()
+        for ch in tcpChannels {
+            try? await ch.close().get()
+        }
+
+        try? await eventLoopGroup.shutdownGracefully()
+    }
+
+    public func snapshot() -> NATStatsSnapshot {
+        NATStatsSnapshot(
+            activeTCPConnections: tcpFlows.count,
+            activeUDPFlows: udpFlows.count,
+            icmpEchoReplies: icmpEchoReplies,
+            udpPacketsForwarded: udpPacketsForwarded,
+            tcpSegmentsForwarded: tcpSegmentsForwarded
+        )
+    }
+
+    // MARK: - Inbound IPv4 Packet Dispatch (From Classic Mac)
+
+    public func handleInboundPacket(_ packet: IPv4Packet) async {
+        guard !isStopped else { return }
+        guard let proto = IPProtocol(rawValue: packet.protocolNumber) else { return }
+
+        switch proto {
+        case .icmp:
+            await handleICMP(packet)
+        case .udp:
+            await handleUDP(packet)
+        case .tcp:
+            await handleTCP(packet)
+        }
+    }
+
+    // MARK: - ICMP Echo (Direct Gateway Reply + Unprivileged Proxy)
+
+    private func handleICMP(_ packet: IPv4Packet) async {
+        guard let icmp = ICMPPacket.parse(packet.payload, validateChecksum: true) else { return }
+        guard icmp.type == ICMPPacket.typeEchoRequest, icmp.code == 0 else { return }
+
+        // Direct reply when pinging the gateway IP itself.
+        if packet.destination == gatewayIP {
+            let replyICMP = ICMPPacket(
+                type: ICMPPacket.typeEchoReply,
+                code: 0,
+                identifier: icmp.identifier,
+                sequence: icmp.sequence,
+                payload: icmp.payload
+            )
+            let replyIP = IPv4Packet(
+                identification: allocateIPID(),
+                ttl: 64,
+                protocolNumber: IPProtocol.icmp.rawValue,
+                source: packet.destination,
+                destination: packet.source,
+                payload: replyICMP.serialize()
+            )
+            icmpEchoReplies &+= 1
+            await emitIPv4(replyIP.serialize())
+            return
+        }
+
+        // Unprivileged ICMP Echo proxy (works rootless on macOS via SOCK_DGRAM + IPPROTO_ICMP).
+        guard enableICMPProxy else { return }
+        let srcIP = packet.source
+        let dstIP = packet.destination
+        Task.detached(priority: .utility) { [weak self] in
+            guard let reply = Self.performUnprivilegedPing(
+                target: dstIP,
+                identifier: icmp.identifier,
+                sequence: icmp.sequence,
+                payload: icmp.payload
+            ) else {
+                return
+            }
+            await self?.emitProxiedICMPReply(
+                from: dstIP,
+                to: srcIP,
+                identifier: icmp.identifier,
+                sequence: icmp.sequence,
+                payload: reply
+            )
+        }
+    }
+
+    private func emitProxiedICMPReply(
+        from remoteIP: IPv4Address,
+        to clientIP: IPv4Address,
+        identifier: UInt16,
+        sequence: UInt16,
+        payload: Data
+    ) async {
+        guard !isStopped else { return }
+        let replyICMP = ICMPPacket(
+            type: ICMPPacket.typeEchoReply,
+            code: 0,
+            identifier: identifier,
+            sequence: sequence,
+            payload: payload
+        )
+        let replyIP = IPv4Packet(
+            identification: allocateIPID(),
+            ttl: 64,
+            protocolNumber: IPProtocol.icmp.rawValue,
+            source: remoteIP,
+            destination: clientIP,
+            payload: replyICMP.serialize()
+        )
+        icmpEchoReplies &+= 1
+        await emitIPv4(replyIP.serialize())
+    }
+
+    /// Best-effort rootless ICMP echo using `SOCK_DGRAM` + `IPPROTO_ICMP`.
+    /// Silently returns `nil` on platforms/configs where unprivileged ICMP sockets are disabled.
+    private static func performUnprivilegedPing(
+        target: IPv4Address,
+        identifier: UInt16,
+        sequence: UInt16,
+        payload: Data
+    ) -> Data? {
+        #if canImport(Glibc)
+        let sockType = Int32(SOCK_DGRAM.rawValue)
+        #else
+        let sockType = SOCK_DGRAM
+        #endif
+        let fd = socket(AF_INET, sockType, Int32(IPPROTO_ICMP))
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var tv = timeval()
+        tv.tv_sec = 1
+        tv.tv_usec = 500_000
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        let reqPacket = ICMPPacket(
+            type: ICMPPacket.typeEchoRequest,
+            code: 0,
+            identifier: identifier,
+            sequence: sequence,
+            payload: payload
+        ).serialize()
+
+        var addr = sockaddr_in()
+        #if canImport(Darwin)
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: target.rawValue.bigEndian)
+
+        let sent = reqPacket.withUnsafeBytes { ptr -> Int in
+            withUnsafePointer(to: &addr) { saPtr in
+                saPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    sendto(fd, ptr.baseAddress, ptr.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        guard sent == reqPacket.count else { return nil }
+
+        var recvBuf = [UInt8](repeating: 0, count: 1024)
+        let n = recv(fd, &recvBuf, recvBuf.count, 0)
+        guard n >= 8 else { return nil }
+
+        // On macOS, SOCK_DGRAM IPPROTO_ICMP returns the IPv4 header + ICMP header; on Linux just ICMP.
+        var offset = 0
+        if n >= 28 && (recvBuf[0] >> 4) == 4 {
+            let ihl = Int(recvBuf[0] & 0x0F) * 4
+            if ihl >= 20 && ihl + 8 <= n {
+                offset = ihl
+            }
+        }
+        let icmpData = Data(recvBuf[offset..<n])
+        guard let parsed = ICMPPacket.parse(icmpData, validateChecksum: false),
+              parsed.type == ICMPPacket.typeEchoReply,
+              parsed.code == 0 else {
+            return nil
+        }
+        return parsed.payload
+    }
+
+    // MARK: - UDP NAT
+
+    private func handleUDP(_ packet: IPv4Packet) async {
+        guard let udp = UDPPacket.parse(
+            packet.payload,
+            sourceIP: packet.source,
+            destinationIP: packet.destination,
+            validateChecksum: true
+        ) else {
+            return
+        }
+
+        let key = NATFlowKey(
+            clientIP: packet.source,
+            clientPort: udp.sourcePort,
+            remoteIP: packet.destination,
+            remotePort: udp.destinationPort
+        )
+
+        // If client sent DNS query to gatewayIP:53, transparently forward to configured upstream DNS server.
+        let targetIP = (packet.destination == gatewayIP && udp.destinationPort == 53) ? dnsServer : packet.destination
+        let targetPort = udp.destinationPort
+
+        let flow: UDPFlow
+        if var existing = udpFlows[key] {
+            existing.lastActivity = Date()
+            udpFlows[key] = existing
+            flow = existing
+        } else {
+            guard let created = await createUDPFlow(key: key, targetIP: targetIP, targetPort: targetPort) else {
+                return
+            }
+            flow = created
+        }
+
+        do {
+            let remoteAddr = try SocketAddress(ipAddress: flow.targetIP.description, port: Int(flow.targetPort))
+            var buf = flow.channel.allocator.buffer(capacity: udp.payload.count)
+            buf.writeBytes(udp.payload)
+            let envelope = AddressedEnvelope(remoteAddress: remoteAddr, data: buf)
+            flow.channel.writeAndFlush(envelope, promise: nil)
+            udpPacketsForwarded &+= 1
+        } catch {
+            natLogger.debug("NAT UDP send error to \(flow.targetIP):\(flow.targetPort): \(error)")
+        }
+    }
+
+    private func createUDPFlow(key: NATFlowKey, targetIP: IPv4Address, targetPort: UInt16) async -> UDPFlow? {
+        let handler = NATUDPInboundHandler(key: key) { [weak self] flowKey, payload in
+            Task { await self?.handleUDPHostResponse(key: flowKey, payload: payload) }
+        }
+        do {
+            let channel = try await DatagramBootstrap(group: eventLoopGroup)
+                .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+                .channelInitializer { ch in
+                    ch.pipeline.addHandler(handler)
+                }
+                .bind(host: "0.0.0.0", port: 0)
+                .get()
+
+            let flow = UDPFlow(
+                key: key,
+                targetIP: targetIP,
+                targetPort: targetPort,
+                channel: channel,
+                lastActivity: Date()
+            )
+            udpFlows[key] = flow
+            return flow
+        } catch {
+            natLogger.debug("NAT UDP bind failed: \(error)")
+            return nil
+        }
+    }
+
+    private func handleUDPHostResponse(key: NATFlowKey, payload: Data) async {
+        guard !isStopped, var flow = udpFlows[key] else { return }
+        flow.lastActivity = Date()
+        udpFlows[key] = flow
+
+        let udp = UDPPacket(
+            sourcePort: key.remotePort,
+            destinationPort: key.clientPort,
+            payload: payload
+        )
+        let udpData = udp.serialize(sourceIP: key.remoteIP, destinationIP: key.clientIP)
+        let ipPacket = IPv4Packet(
+            identification: allocateIPID(),
+            ttl: 64,
+            protocolNumber: IPProtocol.udp.rawValue,
+            source: key.remoteIP,
+            destination: key.clientIP,
+            payload: udpData
+        )
+        udpPacketsForwarded &+= 1
+        await emitIPv4(ipPacket.serialize())
+    }
+
+    // MARK: - TCP Userspace Proxy
+
+    private func handleTCP(_ packet: IPv4Packet) async {
+        guard let tcp = TCPPacket.parse(
+            packet.payload,
+            sourceIP: packet.source,
+            destinationIP: packet.destination,
+            validateChecksum: true
+        ) else {
+            return
+        }
+
+        let key = NATFlowKey(
+            clientIP: packet.source,
+            clientPort: tcp.sourcePort,
+            remoteIP: packet.destination,
+            remotePort: tcp.destinationPort
+        )
+
+        // RST tears down immediately.
+        if tcp.flags.contains(.rst) {
+            await teardownTCPFlow(key: key, sendRSTToMac: false)
+            return
+        }
+
+        // New SYN initiates a host TCP socket connection.
+        if tcp.flags.contains(.syn) && !tcp.flags.contains(.ack) {
+            await handleTCPSYN(key: key, tcp: tcp)
+            return
+        }
+
+        guard var flow = tcpFlows[key] else {
+            // Unknown connection: send RST so Classic Mac recovers cleanly.
+            if !tcp.flags.contains(.rst) {
+                let rstSeq = tcp.flags.contains(.ack) ? tcp.acknowledgmentNumber : 0
+                let rstAck = tcp.sequenceNumber &+ UInt32(tcp.payload.count) &+ (tcp.flags.contains(.fin) ? 1 : 0)
+                await emitTCPPacket(
+                    key: key,
+                    sequence: rstSeq,
+                    acknowledgment: rstAck,
+                    flags: [.rst, .ack],
+                    window: 0
+                )
+            }
+            return
+        }
+
+        flow.lastActivity = Date()
+        flow.peerWindow = tcp.windowSize
+
+        // Process ACK number (handles 32-bit modular wraparound).
+        if tcp.flags.contains(.ack) {
+            let ackNum = tcp.acknowledgmentNumber
+            if seqGreater(ackNum, flow.serverUnackedSeq) && seqLessOrEqual(ackNum, flow.serverNextSeq) {
+                flow.serverUnackedSeq = ackNum
+                flow.unacked.removeAll { seg in
+                    seqLessOrEqual(seg.endSequence, ackNum)
+                }
+            }
+
+            if flow.state == .synReceived && flow.unacked.isEmpty {
+                flow.state = .established
+            } else if flow.state == .lastAck && flow.unacked.isEmpty {
+                tcpFlows[key] = flow
+                await teardownTCPFlow(key: key, sendRSTToMac: false)
+                return
+            }
+        }
+
+        // Process inbound payload from Mac -> Host NIO channel.
+        var needAck = false
+        if !tcp.payload.isEmpty {
+            if tcp.sequenceNumber == flow.clientNextSeq {
+                flow.clientNextSeq &+= UInt32(tcp.payload.count)
+                needAck = true
+                writeToHostChannel(flow.channel, data: tcp.payload)
+                tcpSegmentsForwarded &+= 1
+
+                // Drain any contiguous out-of-order segments we buffered.
+                while let nextData = flow.outOfOrder.removeValue(forKey: flow.clientNextSeq) {
+                    flow.clientNextSeq &+= UInt32(nextData.count)
+                    writeToHostChannel(flow.channel, data: nextData)
+                    tcpSegmentsForwarded &+= 1
+                }
+            } else if seqLess(tcp.sequenceNumber, flow.clientNextSeq) {
+                // Retransmission / overlap: handle partial new tail if any, then re-ACK.
+                let overlap = Int(flow.clientNextSeq &- tcp.sequenceNumber)
+                if overlap < tcp.payload.count {
+                    let fresh = Data(tcp.payload.dropFirst(overlap))
+                    flow.clientNextSeq &+= UInt32(fresh.count)
+                    writeToHostChannel(flow.channel, data: fresh)
+                    tcpSegmentsForwarded &+= 1
+                }
+                needAck = true
+            } else {
+                // Future out-of-order segment: buffer up to 16 segments and send dup-ACK.
+                if flow.outOfOrder.count < 16 {
+                    flow.outOfOrder[tcp.sequenceNumber] = tcp.payload
+                }
+                needAck = true
+            }
+        }
+
+        // Process FIN from Mac (only once all preceding bytes have arrived).
+        if tcp.flags.contains(.fin) {
+            let finSeq = tcp.sequenceNumber &+ UInt32(tcp.payload.count)
+            if finSeq == flow.clientNextSeq {
+                flow.clientNextSeq &+= 1
+                flow.macFinReceived = true
+                needAck = true
+                flow.channel?.close(mode: .output, promise: nil)
+
+                switch flow.state {
+                case .established, .synReceived:
+                    flow.state = .finWait
+                case .closeWait:
+                    flow.state = flow.unacked.isEmpty ? .closed : .lastAck
+                default:
+                    break
+                }
+            }
+        }
+
+        tcpFlows[key] = flow
+
+        if flow.state == .closed {
+            await emitTCPPacket(
+                key: key,
+                sequence: flow.serverNextSeq,
+                acknowledgment: flow.clientNextSeq,
+                flags: [.ack],
+                window: Self.localReceiveWindow
+            )
+            await teardownTCPFlow(key: key, sendRSTToMac: false)
+            return
+        }
+
+        // Flush queued host -> Mac data if window opened up; piggyback ACK if data was sent.
+        let sentData = await flushTCPSendQueue(key: key)
+        if needAck && !sentData {
+            if let current = tcpFlows[key] {
+                await emitTCPPacket(
+                    key: key,
+                    sequence: current.serverNextSeq,
+                    acknowledgment: current.clientNextSeq,
+                    flags: [.ack],
+                    window: Self.localReceiveWindow
+                )
+            }
+        }
+
+        // Re-enable NIO autoRead if sendBuffer drained below half capacity.
+        if var updated = tcpFlows[key], updated.readPaused, updated.sendBuffer.count < Self.maxSendBufferBytes / 2 {
+            updated.readPaused = false
+            tcpFlows[key] = updated
+            updated.channel?.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+        }
+    }
+
+    private func handleTCPSYN(key: NATFlowKey, tcp: TCPPacket) async {
+        // Duplicate SYN while connecting or synReceived: re-send SYN-ACK if already connected.
+        if let existing = tcpFlows[key] {
+            if existing.state == .synReceived, let synAckSeg = existing.unacked.first {
+                await emitTCPPacket(
+                    key: key,
+                    sequence: synAckSeg.sequence,
+                    acknowledgment: existing.clientNextSeq,
+                    flags: synAckSeg.flags,
+                    window: Self.localReceiveWindow,
+                    options: synAckSeg.options
+                )
+                return
+            } else if existing.state == .connecting {
+                return
+            } else {
+                await teardownTCPFlow(key: key, sendRSTToMac: false)
+            }
+        }
+
+        let clientMSS = tcp.mssOption ?? maxTCPMSS
+        let clampedMSS = max(128, min(clientMSS, maxTCPMSS))
+        let serverISN = UInt32.random(in: 1...0x7FFF_FFFF)
+
+        let flow = TCPFlow(
+            key: key,
+            state: .connecting,
+            channel: nil,
+            effectiveMSS: clampedMSS,
+            clientNextSeq: tcp.sequenceNumber &+ 1,
+            serverNextSeq: serverISN,
+            serverUnackedSeq: serverISN,
+            peerWindow: max(clampedMSS, tcp.windowSize),
+            sendBuffer: Data(),
+            unacked: [],
+            outOfOrder: [:],
+            hostEOF: false,
+            finSentToMac: false,
+            macFinReceived: false,
+            lastActivity: Date(),
+            readPaused: false
+        )
+        tcpFlows[key] = flow
+
+        let handler = NATTCPInboundHandler(
+            key: key,
+            onData: { [weak self] flowKey, data in
+                Task { await self?.handleTCPHostData(key: flowKey, data: data) }
+            },
+            onEOF: { [weak self] flowKey in
+                Task { await self?.handleTCPHostEOF(key: flowKey) }
+            },
+            onError: { [weak self] flowKey, _ in
+                Task { await self?.teardownTCPFlow(key: flowKey, sendRSTToMac: true) }
+            }
+        )
+
+        let bootstrap = ClientBootstrap(group: eventLoopGroup)
+            .connectTimeout(.seconds(10))
+            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .channelInitializer { ch in
+                ch.pipeline.addHandler(handler)
+            }
+
+        Task { [weak self] in
+            do {
+                let channel = try await bootstrap.connect(host: key.remoteIP.description, port: Int(key.remotePort)).get()
+                await self?.handleTCPHostConnected(key: key, channel: channel)
+            } catch {
+                await self?.handleTCPHostConnectFailed(key: key)
+            }
+        }
+    }
+
+    private func handleTCPHostConnected(key: NATFlowKey, channel: Channel) async {
+        guard !isStopped, var flow = tcpFlows[key], flow.state == .connecting else {
+            channel.close(promise: nil)
+            return
+        }
+
+        flow.channel = channel
+        flow.state = .synReceived
+        let synSeq = flow.serverNextSeq
+        let mssOpt = TCPPacket.mssOptionData(flow.effectiveMSS)
+        let seg = UnackedSegment(
+            sequence: synSeq,
+            flags: [.syn, .ack],
+            options: mssOpt,
+            payload: Data(),
+            sentAt: Date(),
+            retries: 0
+        )
+        flow.serverNextSeq = synSeq &+ 1
+        flow.unacked.append(seg)
+        flow.lastActivity = Date()
+        tcpFlows[key] = flow
+
+        await emitTCPPacket(
+            key: key,
+            sequence: synSeq,
+            acknowledgment: flow.clientNextSeq,
+            flags: [.syn, .ack],
+            window: Self.localReceiveWindow,
+            options: mssOpt
+        )
+    }
+
+    private func handleTCPHostConnectFailed(key: NATFlowKey) async {
+        guard let flow = tcpFlows.removeValue(forKey: key) else { return }
+        await emitTCPPacket(
+            key: key,
+            sequence: 0,
+            acknowledgment: flow.clientNextSeq,
+            flags: [.rst, .ack],
+            window: 0
+        )
+    }
+
+    private func handleTCPHostData(key: NATFlowKey, data: Data) async {
+        guard !isStopped, var flow = tcpFlows[key] else { return }
+        flow.sendBuffer.append(data)
+        flow.lastActivity = Date()
+        if flow.sendBuffer.count >= Self.maxSendBufferBytes && !flow.readPaused {
+            flow.readPaused = true
+            flow.channel?.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+        }
+        tcpFlows[key] = flow
+
+        _ = await flushTCPSendQueue(key: key)
+    }
+
+    private func handleTCPHostEOF(key: NATFlowKey) async {
+        guard !isStopped, var flow = tcpFlows[key] else { return }
+        flow.hostEOF = true
+        flow.lastActivity = Date()
+        tcpFlows[key] = flow
+
+        _ = await flushTCPSendQueue(key: key)
+    }
+
+    @discardableResult
+    private func flushTCPSendQueue(key: NATFlowKey) async -> Bool {
+        guard var flow = tcpFlows[key] else { return false }
+        guard flow.state == .established || flow.state == .finWait || flow.state == .closeWait else {
+            return false
+        }
+
+        var packetsToEmit: [(seq: UInt32, ack: UInt32, flags: TCPFlags, payload: Data)] = []
+        let inFlight = Int(flow.serverNextSeq &- flow.serverUnackedSeq)
+        let effectiveWindow = max(Int(flow.peerWindow), Int(flow.effectiveMSS))
+        var availableWindow = max(0, effectiveWindow - inFlight)
+
+        while !flow.sendBuffer.isEmpty && availableWindow > 0 {
+            let chunkLen = min(flow.sendBuffer.count, min(Int(flow.effectiveMSS), availableWindow))
+            let chunk = Data(flow.sendBuffer.prefix(chunkLen))
+            flow.sendBuffer.removeFirst(chunkLen)
+
+            let seq = flow.serverNextSeq
+            let isLastBuffered = flow.sendBuffer.isEmpty
+            let flags: TCPFlags = isLastBuffered ? [.ack, .psh] : [.ack]
+            flow.serverNextSeq &+= UInt32(chunk.count)
+            availableWindow -= chunk.count
+
+            let seg = UnackedSegment(
+                sequence: seq,
+                flags: flags,
+                options: Data(),
+                payload: chunk,
+                sentAt: Date(),
+                retries: 0
+            )
+            flow.unacked.append(seg)
+            packetsToEmit.append((seq, flow.clientNextSeq, flags, chunk))
+        }
+
+        // Once all host bytes are flushed and host closed, send FIN|ACK to Mac.
+        if flow.hostEOF && flow.sendBuffer.isEmpty && !flow.finSentToMac {
+            flow.finSentToMac = true
+            let finSeq = flow.serverNextSeq
+            flow.serverNextSeq &+= 1
+            let finSeg = UnackedSegment(
+                sequence: finSeq,
+                flags: [.fin, .ack],
+                options: Data(),
+                payload: Data(),
+                sentAt: Date(),
+                retries: 0
+            )
+            flow.unacked.append(finSeg)
+            flow.state = flow.macFinReceived ? .lastAck : .closeWait
+            packetsToEmit.append((finSeq, flow.clientNextSeq, [.fin, .ack], Data()))
+        }
+
+        tcpFlows[key] = flow
+
+        for pkt in packetsToEmit {
+            tcpSegmentsForwarded &+= 1
+            await emitTCPPacket(
+                key: key,
+                sequence: pkt.seq,
+                acknowledgment: pkt.ack,
+                flags: pkt.flags,
+                window: Self.localReceiveWindow,
+                payload: pkt.payload
+            )
+        }
+        return !packetsToEmit.isEmpty
+    }
+
+    private func teardownTCPFlow(key: NATFlowKey, sendRSTToMac: Bool) async {
+        guard let flow = tcpFlows.removeValue(forKey: key) else { return }
+        flow.channel?.close(promise: nil)
+        if sendRSTToMac && !isStopped {
+            await emitTCPPacket(
+                key: key,
+                sequence: flow.serverNextSeq,
+                acknowledgment: flow.clientNextSeq,
+                flags: [.rst, .ack],
+                window: 0
+            )
+        }
+    }
+
+    private func writeToHostChannel(_ channel: Channel?, data: Data) {
+        guard let channel else { return }
+        var buf = channel.allocator.buffer(capacity: data.count)
+        buf.writeBytes(data)
+        channel.writeAndFlush(buf, promise: nil)
+    }
+
+    private func emitTCPPacket(
+        key: NATFlowKey,
+        sequence: UInt32,
+        acknowledgment: UInt32,
+        flags: TCPFlags,
+        window: UInt16,
+        options: Data = Data(),
+        payload: Data = Data()
+    ) async {
+        let tcp = TCPPacket(
+            sourcePort: key.remotePort,
+            destinationPort: key.clientPort,
+            sequenceNumber: sequence,
+            acknowledgmentNumber: acknowledgment,
+            flags: flags,
+            windowSize: window,
+            options: options,
+            payload: payload
+        )
+        let tcpData = tcp.serialize(sourceIP: key.remoteIP, destinationIP: key.clientIP)
+        let ipPacket = IPv4Packet(
+            identification: allocateIPID(),
+            ttl: 64,
+            protocolNumber: IPProtocol.tcp.rawValue,
+            source: key.remoteIP,
+            destination: key.clientIP,
+            payload: tcpData
+        )
+        await emitIPv4(ipPacket.serialize())
+    }
+
+    // MARK: - Maintenance (UDP Idle Expiry + TCP Retransmission)
+
+    private func runMaintenanceTick() async {
+        guard !isStopped else { return }
+        let now = Date()
+
+        // 1. Clean up idle UDP flows.
+        var expiredUDP: [UDPFlow] = []
+        for (key, flow) in udpFlows where now.timeIntervalSince(flow.lastActivity) > Self.udpIdleTimeout {
+            expiredUDP.append(flow)
+            udpFlows.removeValue(forKey: key)
+        }
+        for flow in expiredUDP {
+            flow.channel.close(promise: nil)
+        }
+
+        // 2. TCP retransmission & idle cleanup.
+        var toTeardown: [(NATFlowKey, Bool)] = []
+        var toRetransmit: [(NATFlowKey, UnackedSegment, UInt32)] = []
+
+        for (key, var flow) in tcpFlows {
+            if now.timeIntervalSince(flow.lastActivity) > Self.tcpIdleTimeout {
+                toTeardown.append((key, false))
+                continue
+            }
+            if !flow.unacked.isEmpty {
+                var oldest = flow.unacked[0]
+                let backoff = Self.tcpRetransmitBase * Double(1 << min(oldest.retries, 4))
+                if now.timeIntervalSince(oldest.sentAt) >= backoff {
+                    if oldest.retries >= Self.tcpMaxRetries {
+                        toTeardown.append((key, true))
+                        continue
+                    }
+                    oldest.retries += 1
+                    oldest.sentAt = now
+                    flow.unacked[0] = oldest
+                    tcpFlows[key] = flow
+                    toRetransmit.append((key, oldest, flow.clientNextSeq))
+                }
+            }
+        }
+
+        for (key, sendRST) in toTeardown {
+            await teardownTCPFlow(key: key, sendRSTToMac: sendRST)
+        }
+        for (key, seg, ackNum) in toRetransmit {
+            await emitTCPPacket(
+                key: key,
+                sequence: seg.sequence,
+                acknowledgment: ackNum,
+                flags: seg.flags,
+                window: Self.localReceiveWindow,
+                options: seg.options,
+                payload: seg.payload
+            )
+        }
+    }
+
+    private func allocateIPID() -> UInt16 {
+        let id = nextIPID
+        nextIPID &+= 1
+        if nextIPID == 0 { nextIPID = 1 }
+        return id
+    }
+
+    private func seqLess(_ a: UInt32, _ b: UInt32) -> Bool {
+        Int32(bitPattern: a &- b) < 0
+    }
+
+    private func seqLessOrEqual(_ a: UInt32, _ b: UInt32) -> Bool {
+        Int32(bitPattern: a &- b) <= 0
+    }
+
+    private func seqGreater(_ a: UInt32, _ b: UInt32) -> Bool {
+        Int32(bitPattern: a &- b) > 0
+    }
+}
+
+#endif

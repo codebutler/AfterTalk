@@ -165,16 +165,14 @@ MainActor.assumeIsolated {
         alert.alertStyle = .warning
         let runningFile = appState.fileSharingService.isRunning
         let runningPrint = appState.printSharingService.isRunning
-        if runningFile && runningPrint {
-            alert.messageText = "Stop AppleShare & Virtual LaserWriter and quit AfterTalk?"
-            alert.informativeText = "AppleShare and Virtual LaserWriter are currently running. Quitting AfterTalk will stop sharing and disconnect any active clients."
-        } else if runningPrint {
-            alert.messageText = "Stop Virtual LaserWriter and quit AfterTalk?"
-            alert.informativeText = "Virtual LaserWriter is currently running. Quitting AfterTalk will stop accepting AppleTalk print jobs."
-        } else {
-            alert.messageText = "Stop AppleShare and quit AfterTalk?"
-            alert.informativeText = "AppleShare is currently running. Quitting AfterTalk will stop sharing and disconnect any active clients."
-        }
+        let runningMacIP = appState.macIPGatewayService.isRunning
+        var names: [String] = []
+        if runningFile { names.append("AppleShare") }
+        if runningPrint { names.append("Virtual LaserWriter") }
+        if runningMacIP { names.append("MacIP Gateway") }
+        let joined = names.joined(separator: ", ")
+        alert.messageText = "Stop \(joined) and quit AfterTalk?"
+        alert.informativeText = "\(joined) currently running. Quitting AfterTalk will stop active AppleTalk services and disconnect clients."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
@@ -469,6 +467,9 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
+            }
+            NativeMenuItem("MacIP Gateway Settings...") {
+                appState.openMacIPSettingsWindow()
             }
             NativeMenuSeparator()
             NativeMenuItem("AppleTalk Tools...") {

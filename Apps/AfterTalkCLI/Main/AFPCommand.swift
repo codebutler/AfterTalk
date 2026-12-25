@@ -76,7 +76,7 @@ struct AFTCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aft",
         abstract: "AFP & AppleTalk client for Classic Mac OS servers and printers",
-        subcommands: [TalkCommand.self, AFPCommand.self, PrintCommand.self]
+        subcommands: [TalkCommand.self, AFPCommand.self, PrintCommand.self, MacIPCommand.self]
     )
 
     @OptionGroup var globalOptions: GlobalOptions
