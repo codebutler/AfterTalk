@@ -647,6 +647,10 @@ public final class Application {
             fputs("SDL_Init failed\n", stderr)
             return false
         }
+        if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1",
+           let drv = SDL_GetCurrentVideoDriver() {
+            fputs("SDL3 active video driver: \(String(cString: drv))\n", stderr)
+        }
 
         // OpenGL 3.3 Core
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0)

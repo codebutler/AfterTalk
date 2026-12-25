@@ -244,15 +244,13 @@ final class FSKitMountService {
             }
         }
         #elseif os(Linux)
-        Task.detached { [weak self] in
-            let scanned = Self.scanLinuxFuseMounts()
-            await MainActor.run {
-                guard let self else { return }
-                self.mountedVolumes = scanned
-                if let currentID = self.selectedMountID,
-                   !scanned.contains(where: { $0.id == currentID }) {
-                    self.selectedMountID = nil
-                }
+        Task { @MainActor [weak self] in
+            let scanned = await Task.detached { Self.scanLinuxFuseMounts() }.value
+            guard let self else { return }
+            self.mountedVolumes = scanned
+            if let currentID = self.selectedMountID,
+               !scanned.contains(where: { $0.id == currentID }) {
+                self.selectedMountID = nil
             }
         }
         #endif
@@ -436,21 +434,24 @@ final class FSKitMountService {
                     fsName: "aft://\(hostLabel)/\(volumeName)"
                 )
 
-                let runTask = Task.detached { [weak self] in
-                    do {
-                        try await session.mountAndRun()
-                    } catch {
-                        await MainActor.run {
-                            self?.errorMessage = PlatinumForm.friendlyError(error)
+                let runTask = Task { @MainActor [weak self] in
+                    let mountError: Error? = await Task.detached {
+                        var caughtError: Error?
+                        do {
+                            try await session.mountAndRun()
+                        } catch {
+                            caughtError = error
                         }
+                        try? await client.closeVolume(volID)
+                        await client.disconnect()
+                        Self.removeEmptyManagedMountPoint(mountPath)
+                        return caughtError
+                    }.value
+                    if let mountError {
+                        self?.errorMessage = PlatinumForm.friendlyError(mountError)
                     }
-                    try? await client.closeVolume(volID)
-                    await client.disconnect()
-                    Self.removeEmptyManagedMountPoint(mountPath)
-                    await MainActor.run {
-                        self?.activeFuseSessions.removeValue(forKey: mountPath)
-                        self?.refreshMountedVolumes()
-                    }
+                    self?.activeFuseSessions.removeValue(forKey: mountPath)
+                    self?.refreshMountedVolumes()
                 }
                 self.activeFuseSessions[mountPath] = (session, runTask)
 
@@ -503,24 +504,25 @@ final class FSKitMountService {
         if let active = activeFuseSessions[path] {
             active.session.stop()
         }
-        Task.detached { [weak self] in
-            var errText = ""
-            do {
-                try FuseMountSession.unmount(mountPoint: path)
-            } catch {
-                errText = error.localizedDescription
-            }
-            Self.removeEmptyManagedMountPoint(path)
-            await MainActor.run {
-                guard let self else { return }
-                if errText.isEmpty {
-                    self.statusMessage = "Ejected \"\(entry.name)\"."
-                } else {
-                    self.errorMessage = PlatinumForm.friendlyError(errText)
-                    self.statusMessage = ""
+        Task { @MainActor [weak self] in
+            let errText: String = await Task.detached {
+                var err = ""
+                do {
+                    try FuseMountSession.unmount(mountPoint: path)
+                } catch {
+                    err = error.localizedDescription
                 }
-                self.refreshMountedVolumes()
+                Self.removeEmptyManagedMountPoint(path)
+                return err
+            }.value
+            guard let self else { return }
+            if errText.isEmpty {
+                self.statusMessage = "Ejected \"\(entry.name)\"."
+            } else {
+                self.errorMessage = PlatinumForm.friendlyError(errText)
+                self.statusMessage = ""
             }
+            self.refreshMountedVolumes()
         }
         #endif
     }
