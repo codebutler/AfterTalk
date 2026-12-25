@@ -2,14 +2,16 @@
 // AppleTalkCore
 //
 // Pure, deterministic state machine for an ADSP connection end implementing
-// Inside AppleTalk, Second Edition, Chapter 12:
-// - 3-way open handshake, simultaneous open, duplicate open handling, open denial
-// - Reliable ordered byte stream with EOM consuming 1 sequence number
-// - 32-bit modular sequence wraparound & non-shrinking sliding windows
-// - Out-of-order reassembly, overlap trimming, and Retransmit Advice (0x88)
-// - Out-of-band stop-and-wait Attention messages (0x50 / 0x90)
-// - Forward Reset (0x86) & Forward Reset Ack (0x87)
-// - Probe / keepalive timer (0xC0) & sequenced Close Connection Advice (0x85)
+// *Inside AppleTalk, Second Edition* (1990), Chapter 12 ("AppleTalk Data
+// Stream Protocol", pp. 12-1–12-39):
+// - 3-way open, simultaneous open, alternate-socket handoff, address filters,
+//   duplicate open recovery, and Open Denial (pp. 12-22–12-38, Figs. 12-8–12-19)
+// - Reliable ordered byte stream with EOM consuming 1 sequence unit (pp. 12-6–12-9)
+// - 32-bit modular sequence wraparound & non-shrinking sliding windows (pp. 12-7–12-11)
+// - In-window out-of-order reassembly, overlap trimming, and Retransmit Advice (pp. 12-7, 12-15)
+// - Out-of-band stop-and-wait Attention messages (pp. 12-19–12-22, Fig. 12-7)
+// - Forward Reset & Forward Reset Ack (pp. 12-9–12-10, 12-14–12-15)
+// - Connection probe timer & sequenced Close Connection Advice (pp. 12-5, 12-18–12-19, 12-38–12-39)
 
 #if os(WASI)
 import FoundationEssentials
@@ -17,13 +19,25 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Lifecycle state of an ADSP connection end.
+/// Lifecycle state of an ADSP connection end (*Inside AppleTalk, Second Edition*,
+/// Ch. 12, "Connection states", p. 12-5; "Connection opening", pp. 12-22–12-34;
+/// "Connection closing", pp. 12-38–12-39).
 public enum ADSPConnectionState: Equatable, Sendable, CustomStringConvertible {
+    /// Not established / terminated (initial state before open or final state after close).
     case closed
+    /// Active opener sent `OpenReq (0x81)` and awaits `OpenReqAck (0x83)` or simultaneous
+    /// `OpenReq` (Fig. 12-8 p. 12-25, Fig. 12-9 p. 12-26).
     case openingActive
+    /// Passive listener accepted `OpenReq (0x81)`, sent `OpenReqAck (0x83)`, and awaits
+    /// `OpenAck (0x82)` (Fig. 12-8 p. 12-25).
     case openingPassive
+    /// Simultaneous opener received peer's `OpenReq (0x81)`, replied with `OpenAck (0x82)`,
+    /// and awaits peer's `OpenAck` or `OpenReqAck` (Fig. 12-9 p. 12-26, Fig. 12-13 p. 12-31).
     case openingSimultaneous
+    /// Connection is established and open for full-duplex data and Attention transfer (p. 12-5).
     case open
+    /// Local client requested a graceful close; draining unacknowledged send data before
+    /// transmitting `CloseAdvice (0x85)` ("Connection closing", pp. 12-38–12-39).
     case closing
 
     public var description: String {
@@ -38,49 +52,64 @@ public enum ADSPConnectionState: Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Chunk returned from the ADSP receive stream.
+/// A contiguous chunk delivered from the ordered ADSP receive stream ("ADSP messages",
+/// p. 12-9).
 public struct ADSPReceivedData: Equatable, Sendable {
+    /// In-order client bytes delivered to the caller (may be empty if `eom == true`
+    /// for a standalone zero-byte EOM-only packet, p. 12-9).
     public let data: Data
-    /// `true` if this chunk terminates an ADSP client message (EOM marker).
+
+    /// `true` if this chunk terminates a logical ADSP client message (`EOM` bit `0x20`).
     public let eom: Bool
 
+    /// Initialize a received stream chunk.
     public init(data: Data, eom: Bool) {
         self.data = data
         self.eom = eom
     }
 }
 
-/// Side effects emitted by `ADSPStateMachine` transitions for the transport actor to execute.
+/// Side effects emitted by ``ADSPStateMachine`` transitions for the enclosing transport
+/// actor (``ADSPConnection``) to execute.
 public enum ADSPAction: Equatable, Sendable {
-    /// Transmit an ADSP packet to `destination`.
+    /// Encode and transmit `packet` as a DDP type 7 datagram to `to`.
     case send(packet: ADSPPacket, to: AppleTalkAddress)
-    /// Connection handshake completed and connection is now `.open`.
+    /// Connection handshake completed and state transitioned to ``ADSPConnectionState/open``.
     case opened
-    /// New in-order data (or EOM) is available in the receive queue.
+    /// New contiguous in-order data or an EOM marker is ready for ``ADSPStateMachine/consumeReceived(maxBytes:)``.
     case dataAvailable
-    /// Send buffer space freed (or all queued data acknowledged).
+    /// Outbound send buffer space freed or unacknowledged data advanced (`FirstRtmtSeq` / `SendWdwSeq`).
     case sendSpaceAvailable
-    /// An in-order out-of-band attention message was accepted from the remote peer.
+    /// An in-order out-of-band Attention message was accepted from the peer ("Attention messages", p. 12-21).
     case attentionReceived(ADSPAttentionMessage)
-    /// Our outstanding attention message was acknowledged by the remote peer.
+    /// Our outstanding Attention message was acknowledged by the peer (`PktAttnRecvSeq == AttnSendSeq + 1`, p. 12-21).
     case attentionAcknowledged
-    /// A valid Forward Reset was received from the remote peer (unread receive data discarded).
+    /// A valid Forward Reset (`0x86`) was accepted and unread receive bytes were purged ("Forward resets", p. 12-10).
     case forwardResetReceived
-    /// Our Forward Reset was acknowledged by the remote peer.
+    /// A valid Forward Reset Acknowledgment (`0x87`) completed our pending Forward Reset (p. 12-10).
     case forwardResetAcknowledged
-    /// Connection transitioned to `.closed` (`error == nil` for clean close / peer CloseAdvice).
+    /// Connection transitioned to ``ADSPConnectionState/closed`` (`nil` for clean close / peer `CloseAdvice`).
     case closed(ADSPError?)
 }
 
-/// Pure, value-type ADSP connection state machine.
+/// Pure, value-type state machine for one ADSP connection end (*Inside AppleTalk,
+/// Second Edition*, Ch. 12, "Summary of sequencing variables", pp. 12-10–12-11,
+/// Fig. 12-1 p. 12-11; full connection-state table p. 12-22).
+///
+/// Separating the protocol state machine from async I/O and wall-clock timers keeps all
+/// wire transitions, modular sequence arithmetic, sliding-window invariants, out-of-order
+/// reassembly, Forward Reset, and Attention stop-and-wait behavior 100% deterministic and
+/// directly unit-testable.
 public struct ADSPStateMachine: Sendable {
     // MARK: Nested Buffer Types
 
+    /// An entry in the outbound send queue spanning `[seq, seq + data.count + (eom ? 1 : 0))`.
     private struct SendSegment: Sendable {
         var seq: UInt32
         var data: Data
         var eom: Bool
 
+        /// Total sequence units occupied (EOM consumes 1 virtual byte per "ADSP messages", p. 12-9).
         var seqLength: UInt32 {
             UInt32(data.count) &+ (eom ? 1 : 0)
         }
@@ -90,15 +119,19 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
+    /// A contiguous, in-order chunk waiting in the receive queue for application reads.
     private struct ReceivedSegment: Sendable {
         var data: Data
         var eom: Bool
 
+        /// Sequence units held in the receive buffer (`data.count + 1` when EOM is set, p. 12-9).
         var seqLength: Int {
             data.count + (eom ? 1 : 0)
         }
     }
 
+    /// An early out-of-order data segment buffered within `[recvSeq, recvSeq + recvWindow)`
+    /// ("Sequence numbers" — optional in-window data acceptance, p. 12-7).
     private struct OutOfOrderSegment: Sendable {
         var seq: UInt32
         var data: Data
@@ -115,55 +148,94 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: Identity & Configuration
 
+    /// Local non-zero ADSP connection ID (`LocConnID`, `1...0xFFFF`; "Connection identifiers", p. 12-6).
     public let localConnID: UInt16
+
+    /// Timing and buffer limits for this connection end.
     public let configuration: ADSPConfiguration
 
+    /// Current lifecycle state of this connection end.
     public private(set) var state: ADSPConnectionState = .closed
+
+    /// Peer's AppleTalk internet socket address (`RemAddr`, p. 12-22). May be updated on
+    /// active open if a connection-listening socket hands off to an alternate socket (Fig. 12-17, p. 12-36).
     public private(set) var remoteAddress: AppleTalkAddress?
+
+    /// Peer's ADSP connection ID (`RemConnID`, p. 12-22; `0` until established).
     public private(set) var remoteConnID: UInt16 = ADSPConstants.unknownConnID
+
+    /// Optional address filter checked against the responder's source address on active open
+    /// ("Connection-opening filters", Fig. 12-19 pp. 12-37–12-38).
     public private(set) var addressFilter: AppleTalkAddress?
 
-    // MARK: Data-Stream Sequencing (Ch. 12 pp. 12-10 – 12-11)
+    // MARK: Data-Stream Sequencing ("Summary of sequencing variables", pp. 12-10–12-11, Fig. 12-1)
 
-    /// Sequence number of the next never-yet-transmitted byte/EOM.
+    /// `SendSeq`: sequence number of the next never-yet-transmitted byte/EOM (p. 12-11).
     public private(set) var sendSeq: UInt32
-    /// Sequence number of the oldest unacknowledged byte/EOM in the send queue.
+
+    /// `FirstRtmtSeq`: sequence number of the oldest unacknowledged byte/EOM in the send queue (p. 12-11).
     public private(set) var firstRtmtSeq: UInt32
-    /// Sequence number of the next byte/EOM to be appended to the send queue.
+
+    /// Sequence number at the tail of the local send queue (next byte/EOM to be enqueued).
     public private(set) var nextEnqueueSeq: UInt32
-    /// Exclusive upper bound of the remote peer's receive window (`SendWdwSeq + 1`).
+
+    /// Exclusive upper bound of the remote peer's advertised receive window (`SendWdwSeq + 1`,
+    /// where `SendWdwSeq = PktNextRecvSeq + PktRecvWdw - 1` mod `2^32`; "Flow control and
+    /// windows", p. 12-9). Storing the exclusive end avoids underflow when `PktNextRecvSeq == 0`
+    /// and `PktRecvWdw == 0`.
     public private(set) var sendWindowEnd: UInt32
 
-    /// Sequence number of the next expected in-order byte/EOM from the remote peer.
+    /// `RecvSeq`: sequence number of the next in-order byte/EOM expected from the remote peer (p. 12-11).
     public private(set) var recvSeq: UInt32
 
-    /// Current free receive buffer space advertised in `PktRecvWdw`.
+    /// `RecvWdw`: current free space in the local receive buffer (`0...65535`), advertised
+    /// in every outgoing Data and Control packet ("Flow control and windows", p. 12-9).
     public var recvWindow: UInt16 {
         let free = Int(configuration.receiveBufferSize) - deliveredSeqCount
         return UInt16(max(0, min(Int(UInt16.max), free)))
     }
 
-    /// Last receive-window right edge (`recvSeq + recvWindow`) advertised to peer.
+    /// Right edge (`recvSeq + recvWindow`) last advertised to the peer, used to trigger
+    /// unsolicited window-update ACKs when application reads reopen the receive buffer.
     private var lastAdvertisedWindowEnd: UInt32
 
-    // MARK: Attention Sequencing (Ch. 12 pp. 12-19 – 12-22)
+    // MARK: Attention Sequencing ("Attention messages", pp. 12-19–12-22)
 
+    /// `AttnSendSeq`: 32-bit sequence number of the next/in-flight outbound Attention message (p. 12-21).
     public private(set) var attnSendSeq: UInt32
+
+    /// `AttnRecvSeq`: 32-bit sequence number of the next expected inbound Attention message (p. 12-21).
     public private(set) var attnRecvSeq: UInt32
+
+    /// Currently unacknowledged outbound Attention message, if any (stop-and-wait: at most 1
+    /// outstanding per direction; "Attention messages", p. 12-21).
     public private(set) var inFlightAttention: ADSPAttentionMessage?
 
     // MARK: Forward Reset & Close Tracking
 
+    /// `PktFirstByteSeq` of a pending outbound Forward Reset awaiting `ForwardResetAck (0x87)`
+    /// ("Forward resets", p. 12-10). Outbound data transmission pauses while non-nil.
     public private(set) var pendingForwardResetSeq: UInt32?
-    /// `true` once a sequenced Close Connection Advice has been accepted from peer.
+
+    /// `true` once a properly sequenced Close Connection Advice (`0x85`) has been accepted
+    /// from the remote peer ("Connection closing", p. 12-39).
     public private(set) var isPeerClosed: Bool = false
-    /// Deferred Close Advice sequence number when Close Advice arrives ahead of in-flight data.
+
+    /// Deferred `CloseAdvice` sequence number buffered when `CloseAdvice` arrives ahead of
+    /// delayed in-flight data packets ("Connection closing", p. 12-39).
     private var pendingPeerCloseSeq: UInt32?
 
     // MARK: Timers & Counters
 
+    /// Remaining open-handshake retries before emitting ``ADSPError/openTimedOut`` (p. 12-30).
     public private(set) var openRetriesRemaining: Int = 0
+
+    /// Consecutive probe-timer expirations without receiving any packet from the peer
+    /// ("Half-open connections and the connection timer", p. 12-5; Figs. 12-5 & 12-6).
     public private(set) var probeMissedCount: Int = 0
+
+    /// Consecutive out-of-order Data packets received since the last in-order advance or
+    /// Retransmit Advice emission ("Control packets", p. 12-15).
     private var consecutiveOutOfOrderCount: Int = 0
 
     // MARK: Queues
@@ -173,46 +245,47 @@ public struct ADSPStateMachine: Sendable {
     private var deliveredSeqCount: Int = 0
     private var outOfOrderBuffer: [OutOfOrderSegment] = []
 
-    /// Maximum out-of-order segments held simultaneously to bound memory.
+    /// Cap on buffered out-of-order segments to bound memory under packet-flood attacks.
     private static let maxOutOfOrderSegments = 128
-    /// Maximum packets emitted in a single retransmission tick to avoid burst flooding.
+    /// Cap on packets emitted in one retransmission tick to avoid burst congestion.
     private static let maxRetransmitBurstPackets = 8
 
     // MARK: Computed Inspection Properties
 
-    /// Total sequence units currently buffered in the send queue (unacked + unsent).
+    /// Total sequence units currently buffered in the send queue (unacknowledged + unsent).
     public var queuedSendCount: Int {
         Int(nextEnqueueSeq &- firstRtmtSeq)
     }
 
-    /// `true` if there is unacknowledged sent data waiting for ACK.
+    /// `true` if sent bytes/EOMs in `[FirstRtmtSeq, SendSeq)` are still awaiting acknowledgment.
     public var hasUnackedSendData: Bool {
         firstRtmtSeq != sendSeq
     }
 
-    /// `true` if there is unsent data blocked on the remote receive window (or Forward Reset).
+    /// `true` if queued bytes/EOMs in `[SendSeq, nextEnqueueSeq)` have not yet been sent
+    /// (typically waiting on remote receive window space or Forward Reset completion).
     public var hasUnsentSendData: Bool {
         sendSeq != nextEnqueueSeq
     }
 
-    /// `true` if all enqueued send data has been transmitted and acknowledged.
+    /// `true` if all enqueued send data has been transmitted and acknowledged (`FirstRtmtSeq == nextEnqueueSeq`).
     public var isSendQueueEmpty: Bool {
         firstRtmtSeq == nextEnqueueSeq
     }
 
-    /// `true` if unread data or an EOM marker is ready for `consumeReceived(maxBytes:)`.
+    /// `true` if unread bytes or an EOM marker are available for ``consumeReceived(maxBytes:)``.
     public var hasReadableData: Bool {
         !deliveredQueue.isEmpty
     }
 
-    /// `true` if the retransmit timer should currently be active.
+    /// `true` when the data retransmit / zero-window probe timer should be scheduled.
     public var needsRetransmitTimer: Bool {
         (state == .open || state == .closing)
             && pendingForwardResetSeq == nil
             && (hasUnackedSendData || hasUnsentSendData)
     }
 
-    /// `true` if the open-retry timer should currently be active.
+    /// `true` when the open-handshake retry timer should be scheduled.
     public var needsOpenTimer: Bool {
         switch state {
         case .openingActive, .openingPassive, .openingSimultaneous:
@@ -222,23 +295,27 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
-    /// `true` if the probe keepalive timer should currently be active.
+    /// `true` when the 30 s connection probe timer should be scheduled (p. 12-5).
     public var needsProbeTimer: Bool {
         state == .open || state == .closing
     }
 
-    /// `true` if the attention retransmit timer should currently be active.
+    /// `true` when the Attention retransmit timer should be scheduled (p. 12-21).
     public var needsAttentionTimer: Bool {
         (state == .open || state == .closing) && inFlightAttention != nil
     }
 
-    /// `true` if the forward-reset retransmit timer should currently be active.
+    /// `true` when the Forward Reset retransmit timer should be scheduled (p. 12-10).
     public var needsForwardResetTimer: Bool {
         state == .open && pendingForwardResetSeq != nil
     }
 
     // MARK: Initialization
 
+    /// Initialize a closed ADSP connection end with the given non-zero `localConnID`.
+    ///
+    /// Initial sequence numbers default to `0` per Chapter 12 ("Sequence numbers", p. 12-7;
+    /// "Attention messages", p. 12-21) and may be overridden for wraparound testing.
     public init(
         localConnID: UInt16,
         configuration: ADSPConfiguration = .standard,
@@ -247,6 +324,7 @@ public struct ADSPStateMachine: Sendable {
         initialAttnSendSeq: UInt32 = 0,
         initialAttnRecvSeq: UInt32 = 0
     ) {
+        // ConnID 0 is reserved as "unknown" ("Connection identifiers", p. 12-6).
         precondition(localConnID != ADSPConstants.unknownConnID, "ADSP localConnID must be non-zero (1...65535)")
         self.localConnID = localConnID
         self.configuration = configuration
@@ -262,7 +340,8 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Open Handshake API
 
-    /// Start an active open handshake by sending `OpenReq (0x81)` to `destination`.
+    /// Start an active 3-way open handshake by sending `OpenReq (0x81)` to `destination`
+    /// ("Connection-opening dialog", pp. 12-24–12-25, Fig. 12-8 p. 12-25).
     public mutating func initiateOpen(
         to destination: AppleTalkAddress,
         addressFilter: AppleTalkAddress? = nil
@@ -275,12 +354,14 @@ public struct ADSPStateMachine: Sendable {
         self.openRetriesRemaining = configuration.maxOpenRetries
         self.probeMissedCount = 0
 
+        // Initial OpenReq sets Destination ConnID = 0 because RemConnID is not yet known (table p. 12-28).
         let pkt = makeOpenPacket(code: .openRequest, dstConnID: ADSPConstants.unknownConnID, firstByteSeq: sendSeq)
         return [.send(packet: pkt, to: destination)]
     }
 
-    /// Accept an incoming `OpenReq (0x81)` on a passive listening end, sending
-    /// `OpenReqAck (0x83)` (or `OpenDenial (0x84)` on version mismatch).
+    /// Accept an incoming `OpenReq (0x81)` on a passive connection end, replying with
+    /// `OpenReqAck (0x83)` (Fig. 12-8 p. 12-25) or `OpenDenial (0x84)` on incompatible
+    /// protocol version ("Open-connection Control packet format", p. 12-28).
     public mutating func acceptOpenRequest(
         _ packet: ADSPPacket,
         from source: AppleTalkAddress
@@ -292,6 +373,7 @@ public struct ADSPStateMachine: Sendable {
             return []
         }
 
+        // Only ADSP version 0x0100 is defined; incompatible versions must be denied (p. 12-28).
         guard params.version == ADSPConstants.protocolVersion else {
             let denial = ADSPPacket.openDenial(destinationConnID: packet.header.sourceConnID)
             return [.send(packet: denial, to: source), .closed(.versionMismatch(params.version))]
@@ -306,7 +388,8 @@ public struct ADSPStateMachine: Sendable {
         return [.send(packet: reply, to: source)]
     }
 
-    /// Open a connection end directly (out-of-band parameter exchange per Ch. 12 pp. 12-34 – 12-35).
+    /// Open a connection end directly using parameters exchanged outside ADSP
+    /// ("Connection opening outside of ADSP", pp. 12-34–12-35; note p. 12-23).
     public mutating func openOutOfBand(
         remoteAddress: AppleTalkAddress,
         remoteConnID: UInt16,
@@ -327,22 +410,25 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Data Stream API
 
-    /// Enqueue client bytes (and optional EOM) for reliable ordered transmission,
-    /// returning any packets that can be transmitted immediately within the remote window.
+    /// Enqueue client bytes (and optional EOM) for reliable ordered transmission, emitting
+    /// any Data packets permitted by the peer's current send window ("Data flow", pp. 12-6–12-9).
     public mutating func enqueueSend(_ data: Data, eom: Bool = false) -> [ADSPAction] {
         guard state == .open else { return [] }
         guard !data.isEmpty || eom else { return [] }
 
+        // Per "ADSP messages" (p. 12-9), EOM behaves as a virtual byte occupying 1 sequence unit.
         sendQueue.append(SendSegment(seq: nextEnqueueSeq, data: data, eom: eom))
         nextEnqueueSeq &+= UInt32(data.count) &+ (eom ? 1 : 0)
 
         return flushUnsentData()
     }
 
-    /// Consume up to `maxBytes` of contiguous in-order received data, stopping at an
-    /// EOM boundary. Returns `nil` when no data or EOM is currently queued.
+    /// Consume up to `maxBytes` of contiguous in-order received bytes, stopping at an
+    /// EOM message boundary ("ADSP messages", p. 12-9).
     ///
-    /// Also returns any unsolicited ACK actions needed to advertise newly freed receive window.
+    /// Returns `nil` when no data or EOM marker is currently buffered. Also returns an
+    /// unsolicited `Ack (0x80)` action whenever freeing buffer space significantly reopens
+    /// `RecvWdw` ("Flow control and windows", pp. 12-8–12-9).
     public mutating func consumeReceived(maxBytes: Int) -> (chunk: ADSPReceivedData?, actions: [ADSPAction]) {
         guard maxBytes > 0, !deliveredQueue.isEmpty else {
             return (nil, [])
@@ -355,8 +441,9 @@ public struct ADSPStateMachine: Sendable {
         while !deliveredQueue.isEmpty && !sawEOM {
             var first = deliveredQueue[0]
             if first.data.isEmpty && first.eom {
-                // Standalone EOM marker (e.g., 0-byte EOM packet): consumes 0 bytes
-                // and closes the current message cleanly even if maxBytes is already full.
+                // Standalone zero-byte EOM packet (p. 12-9): consumes 0 payload bytes
+                // (1 sequence unit in `deliveredSeqCount`) and terminates the message cleanly
+                // even when `collected.count == maxBytes`.
                 deliveredQueue.removeFirst()
                 deliveredSeqCount -= 1
                 sawEOM = true
@@ -376,7 +463,7 @@ public struct ADSPStateMachine: Sendable {
                     sawEOM = true
                 }
             } else {
-                // Split this chunk; EOM (if any) remains attached to the unread suffix.
+                // Partial read: split data and keep any EOM marker attached to the unread suffix.
                 let splitIdx = first.data.startIndex + remaining
                 collected.append(first.data[first.data.startIndex..<splitIdx])
                 first.data = Data(first.data[splitIdx..<first.data.endIndex])
@@ -386,6 +473,9 @@ public struct ADSPStateMachine: Sendable {
             }
         }
 
+        // Send an unsolicited Ack (0x80) when freeing buffer space opens a tight/zero window
+        // or advances the advertised right edge by at least one max segment (or half buffer),
+        // preventing sender stalls without generating an ACK on every small read (p. 12-9).
         var actions: [ADSPAction] = []
         if (state == .open || state == .closing), let dest = remoteAddress {
             let newWindow = recvWindow
@@ -405,9 +495,11 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Attention API
 
-    /// Initiate sending an out-of-band Attention message (`0x50`).
+    /// Transmit an out-of-band Attention message (`0x50`) ("Attention messages", pp. 12-19–12-21,
+    /// Fig. 12-7 p. 12-20).
     ///
-    /// Requires `inFlightAttention == nil` (stop-and-wait per Ch. 12 p. 12-20).
+    /// Enforces ADSP's stop-and-wait rule: at most one unacknowledged Attention message may be
+    /// in flight at a time (p. 12-21). Independent of the data stream's receive window (`RecvWdw`).
     public mutating func sendAttention(_ message: ADSPAttentionMessage) throws -> [ADSPAction] {
         guard state == .open else {
             throw ADSPError.connectionClosed
@@ -426,6 +518,7 @@ public struct ADSPStateMachine: Sendable {
         }
 
         inFlightAttention = message
+        // Descriptor 0x50 (AckReq | Attention), PktAttnRecvWdw = 0 (p. 12-12, Fig. 12-7 p. 12-20).
         let pkt = ADSPPacket.attention(
             sourceConnID: localConnID,
             attnSendSeq: attnSendSeq,
@@ -437,12 +530,17 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Forward Reset API
 
-    /// Initiate a Forward Reset (`0x86`), discarding all unsent and unacknowledged
-    /// outbound data per Inside AppleTalk Ch. 12 pp. 12-9 – 12-10.
+    /// Initiate a Forward Reset (`0x86`) ("Forward resets", pp. 12-9–12-10).
+    ///
+    /// Discards all unsent and unacknowledged bytes in the local send queue, advances
+    /// `FirstRtmtSeq = SendSeq`, and transmits `ForwardReset (0x86)` with
+    /// `PktFirstByteSeq = SendSeq`. Outbound data is paused until a valid
+    /// `ForwardResetAck (0x87)` arrives (p. 12-10).
     public mutating func initiateForwardReset() -> [ADSPAction] {
         guard state == .open, let dest = remoteAddress else { return [] }
 
-        // Discard unsent and unacknowledged data; advance FirstRtmtSeq to SendSeq.
+        // Per "Forward resets" (p. 12-10): discard unsent queue, set FirstRtmtSeq = SendSeq,
+        // and send Forward Reset (code 6) carrying PktFirstByteSeq = SendSeq.
         sendQueue.removeAll()
         firstRtmtSeq = sendSeq
         nextEnqueueSeq = sendSeq
@@ -454,12 +552,12 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Close API
 
-    /// Initiate a local close.
+    /// Initiate a local connection close ("Connection closing", pp. 12-38–12-39).
     ///
-    /// - If `abort == false` and unacknowledged send data remains, enters `.closing`
-    ///   until all queued data is acknowledged (or `forceClose()` is called).
-    /// - Otherwise immediately transmits `CloseAdvice (0x85)` (if open/closing) and
-    ///   transitions to `.closed`.
+    /// - When `abort == false` and unacknowledged send data remains, transitions to `.closing`
+    ///   to let outstanding bytes drain before sending `CloseAdvice (0x85)`.
+    /// - Otherwise immediately sends `CloseAdvice (0x85)` (or `OpenDenial` if still
+    ///   `.openingPassive`) and transitions to `.closed`.
     public mutating func initiateClose(abort: Bool = false) -> [ADSPAction] {
         switch state {
         case .closed:
@@ -486,7 +584,8 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
-    /// Force immediate teardown (e.g., when `closeDrainTimeout` expires during `.closing`).
+    /// Force immediate teardown, sending `CloseAdvice (0x85)` if currently `.open` or `.closing`
+    /// ("Connection closing", p. 12-39).
     public mutating func forceClose(error: ADSPError? = nil) -> [ADSPAction] {
         guard state != .closed else { return [] }
         if state == .open || state == .closing {
@@ -498,11 +597,11 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Incoming Packet Handling
 
-    /// Process a decoded incoming ADSP packet from `source`.
+    /// Process a decoded incoming ADSP packet arriving from `source`.
     public mutating func receive(packet: ADSPPacket, from source: AppleTalkAddress) -> [ADSPAction] {
         guard state != .closed else { return [] }
 
-        // Handle open-phase states first (remoteConnID / remoteAddress may still be establishing).
+        // Dispatch open-phase states separately because RemAddr/RemConnID may still be establishing.
         switch state {
         case .openingActive:
             return handleIncomingDuringOpeningActive(packet, from: source)
@@ -519,7 +618,8 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Timer Expirations
 
-    /// Called when the open-handshake retry timer expires.
+    /// Handle open-handshake retry timer expiration ("Error recovery in the
+    /// connection-opening dialog", pp. 12-30–12-32, Figs. 12-12, 12-13, 12-14).
     public mutating func onOpenTimerExpired() -> [ADSPAction] {
         guard needsOpenTimer, let dest = remoteAddress else { return [] }
 
@@ -537,7 +637,8 @@ public struct ADSPStateMachine: Sendable {
             let pkt = makeOpenPacket(code: .openRequestAndAck, dstConnID: remoteConnID, firstByteSeq: sendSeq)
             return [.send(packet: pkt, to: dest)]
         case .openingSimultaneous:
-            // Inside AppleTalk Fig. 12-13: simultaneous open retries with OpenReqAck.
+            // Per Fig. 12-13 (p. 12-31), simultaneous open retransmits OpenReqAck (0x83)
+            // if our initial OpenAck (0x82) was lost before the peer acknowledged.
             let pkt = makeOpenPacket(code: .openRequestAndAck, dstConnID: remoteConnID, firstByteSeq: sendSeq)
             return [.send(packet: pkt, to: dest)]
         default:
@@ -545,38 +646,46 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
-    /// Called when the data retransmit / zero-window probe timer expires.
+    /// Handle data retransmit / zero-window probe timer expiration ("Error recovery and
+    /// acknowledgments", p. 12-8; "Flow control and windows", p. 12-9).
     public mutating func onRetransmitTimerExpired() -> [ADSPAction] {
         guard (state == .open || state == .closing), pendingForwardResetSeq == nil, let dest = remoteAddress else {
             return []
         }
 
         if hasUnackedSendData {
+            // Retransmit unacknowledged bytes starting at FirstRtmtSeq (p. 12-8, Fig. 12-4 p. 12-17).
             return buildRetransmitActions(from: firstRtmtSeq, to: dest, maxPackets: Self.maxRetransmitBurstPackets)
         }
         if hasUnsentSendData {
-            // Unsent data is blocked on a zero remote receive window: send Probe (0xC0)
-            // to solicit an updated PktRecvWdw.
+            // Unsent data is stalled on a zero remote receive window: send Probe (0xC0) so
+            // the peer immediately replies with its current PktRecvWdw (pp. 12-9, 12-14).
             return [.send(packet: makeControlPacket(.probeOrAck, ackRequest: true), to: dest)]
         }
         return []
     }
 
-    /// Called when the connection probe timer expires (Inside AppleTalk p. 12-5, Figs. 12-5 & 12-6).
+    /// Handle connection probe timer expiration ("Half-open connections and the connection
+    /// timer", p. 12-5; Figs. 12-5 & 12-6 pp. 12-18–12-19).
+    ///
+    /// With default `maxProbeRetries == 4` and `probeInterval == 30 s`, expirations 1–3
+    /// emit `Probe (0xC0)` and the 4th expiration (120 s) sends `CloseAdvice (0x85)` and
+    /// tears down the connection with ``ADSPError/connectionTimedOut``.
     public mutating func onProbeTimerExpired() -> [ADSPAction] {
         guard (state == .open || state == .closing), let dest = remoteAddress else { return [] }
 
         probeMissedCount += 1
         if probeMissedCount < configuration.maxProbeRetries {
-            // Expirations 1, 2, 3 (with default maxProbeRetries == 4): send Probe (0xC0).
+            // Expirations 1, 2, 3 (default): send Probe (0xC0) and restart probe timer (p. 12-5, Fig. 12-5).
             return [.send(packet: makeControlPacket(.probeOrAck, ackRequest: true), to: dest)]
         }
 
-        // 4th expiration (120 s): declare half-open, send Close Advice (0x85) per Fig. 12-6, and tear down.
+        // 4th expiration (120 s): declare half-open, transmit Close Advice (0x85) per Fig. 12-6
+        // (p. 12-19), and immediately tear down the connection end.
         return sendCloseAdviceAndClose(error: .connectionTimedOut)
     }
 
-    /// Called when the attention retransmit timer expires.
+    /// Handle Attention retransmit timer expiration ("Attention messages", p. 12-21).
     public mutating func onAttentionTimerExpired() -> [ADSPAction] {
         guard (state == .open || state == .closing),
               let msg = inFlightAttention,
@@ -592,7 +701,7 @@ public struct ADSPStateMachine: Sendable {
         return [.send(packet: pkt, to: dest)]
     }
 
-    /// Called when the Forward Reset retransmit timer expires.
+    /// Handle Forward Reset retransmit timer expiration ("Forward resets", p. 12-10).
     public mutating func onForwardResetTimerExpired() -> [ADSPAction] {
         guard state == .open,
               let resetSeq = pendingForwardResetSeq,
@@ -605,6 +714,7 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Open Handshake Handlers
 
+    /// Process open-phase packets while `.openingActive` (Figs. 12-8, 12-9, 12-10, 12-17, 12-19).
     private mutating func handleIncomingDuringOpeningActive(
         _ packet: ADSPPacket,
         from source: AppleTalkAddress
@@ -616,6 +726,7 @@ public struct ADSPStateMachine: Sendable {
 
         switch code {
         case .openDenial:
+            // OpenDenial carries Source ConnID = 0 and matches by Destination ConnID (Fig. 12-10 p. 12-27).
             guard params.destinationConnID == localConnID else { return [] }
             transitionToClosed()
             return [.closed(.connectionDenied)]
@@ -631,21 +742,25 @@ public struct ADSPStateMachine: Sendable {
                 return [.send(packet: denial, to: source), .closed(.versionMismatch(params.version))]
             }
             if let filter = addressFilter, source != filter {
-                // Address filter rejected responder (Inside AppleTalk Fig. 12-19).
+                // Requester address filter rejected responder (Fig. 12-19, pp. 12-37–12-38):
+                // reply with Open Connection Denial and abort open.
                 let denial = ADSPPacket.openDenial(destinationConnID: packet.header.sourceConnID)
                 transitionToClosed()
                 return [.send(packet: denial, to: source), .closed(.connectionDenied)]
             }
 
-            // Adopt responder's actual source address (supports alternate-socket handoff, Fig. 12-17).
+            // Adopt responder's actual DDP source address to support connection-listening
+            // server handoff to an alternate socket or node (Fig. 12-17, pp. 12-35–12-36).
             establishRemoteParameters(from: packet.header, openParameters: params, source: source)
             state = .open
             probeMissedCount = 0
+            // Complete 3-way handshake with OpenAck (0x82) carrying PktFirstByteSeq = FirstRtmtSeq (p. 12-25).
             let ack = makeOpenPacket(code: .openAck, dstConnID: remoteConnID, firstByteSeq: firstRtmtSeq)
             return [.send(packet: ack, to: source), .opened]
 
         case .openRequest:
-            // Simultaneous open (Inside AppleTalk Fig. 12-9 & Fig. 12-13).
+            // Simultaneous open: peer sent OpenReq to us at the same time (Fig. 12-9 p. 12-26).
+            // Match on target RemAddr so only one connection forms between the two sockets.
             guard source == remoteAddress,
                   packet.header.sourceConnID != ADSPConstants.unknownConnID else {
                 return []
@@ -666,6 +781,7 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
+    /// Process open-phase packets while `.openingPassive` (Figs. 12-8, 12-12, 12-19).
     private mutating func handleIncomingDuringOpeningPassive(
         _ packet: ADSPPacket,
         from source: AppleTalkAddress
@@ -694,7 +810,8 @@ public struct ADSPStateMachine: Sendable {
             return [.opened]
 
         case .openRequest:
-            // Retransmitted OpenReq while still waiting for OpenAck (Fig. 12-12): re-send OpenReqAck.
+            // Retransmitted OpenReq arrived while we still await OpenAck (Fig. 12-12 p. 12-30):
+            // re-send OpenReqAck (0x83).
             guard packet.header.sourceConnID == remoteConnID else { return [] }
             let reply = makeOpenPacket(code: .openRequestAndAck, dstConnID: remoteConnID, firstByteSeq: sendSeq)
             return [.send(packet: reply, to: source)]
@@ -704,6 +821,7 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
+    /// Process open-phase packets while `.openingSimultaneous` (Fig. 12-9 p. 12-26, Fig. 12-13 p. 12-31).
     private mutating func handleIncomingDuringOpeningSimultaneous(
         _ packet: ADSPPacket,
         from source: AppleTalkAddress
@@ -732,6 +850,8 @@ public struct ADSPStateMachine: Sendable {
             return [.opened]
 
         case .openRequestAndAck:
+            // Peer retried with OpenReqAck per Fig. 12-13 (p. 12-31): transition to .open and
+            // re-send OpenAck so the peer also finishes opening.
             guard packet.header.sourceConnID == remoteConnID,
                   params.destinationConnID == localConnID,
                   params.version == ADSPConstants.protocolVersion else {
@@ -755,34 +875,39 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Open/Closing State Packet Handler
 
+    /// Process any packet received while `.open` or `.closing`.
     private mutating func handleIncomingWhileOpen(
         _ packet: ADSPPacket,
         from source: AppleTalkAddress
     ) -> [ADSPAction] {
-        // Strict filtering by (RemAddr, RemConnID) per Ch. 12 p. 12-6.
+        // Reject stale packets from prior connections by requiring both RemAddr and RemConnID
+        // to match ("Connection identifiers", p. 12-6).
         guard source == remoteAddress, packet.header.sourceConnID == remoteConnID else {
             return []
         }
 
-        // Any valid packet on this connection resets the probe timer (p. 12-5).
+        // Any valid packet received on this connection resets the 30 s connection probe timer
+        // ("Half-open connections and the connection timer", p. 12-5).
         probeMissedCount = 0
 
-        // Attention packets use an independent sequence space and MUST NOT update data-stream
-        // FirstRtmtSeq or SendWdwSeq (p. 12-20).
+        // Attention packets carry attention sequence numbers and PktAttnRecvWdw = 0 in the
+        // shared header fields and MUST NOT modify data-stream FirstRtmtSeq or SendWdwSeq
+        // ("Attention messages", pp. 12-20–12-21, Fig. 12-7).
         if packet.header.descriptor.isAttention {
             return handleIncomingAttention(packet, from: source)
         }
 
-        // Handle retransmitted OpenReq / OpenReqAck arriving when already open (Figs. 12-15 & 12-16).
+        // Retransmitted OpenReq / OpenReqAck arriving when already open (Figs. 12-15 & 12-16, pp. 12-32–12-34).
         if case .open = packet.body, let code = packet.header.descriptor.controlCode {
             return handleRetransmittedOpenWhileOpen(code: code, packet: packet, from: source)
         }
 
         var actions: [ADSPAction] = []
 
-        // 1. Every non-attention packet carries implicit ACK and window update, even if its
-        //    payload is out of sequence (Ch. 12 p. 12-8).
-        let (ackAdvanced, windowExpanded) = processAckAndWindow(
+        // 1. Every valid non-attention packet carries implicit ACK (PktNextRecvSeq) and
+        //    receive window (PktRecvWdw) updates, processed even if its data payload is later
+        //    discarded as out of sequence ("Error recovery and acknowledgments", p. 12-8).
+        var (ackAdvanced, windowExpanded) = processAckAndWindow(
             nextRecvSeq: packet.header.nextRecvSeq,
             recvWindow: packet.header.recvWindow
         )
@@ -809,23 +934,26 @@ public struct ADSPStateMachine: Sendable {
             if let code = packet.header.descriptor.controlCode {
                 switch code {
                 case .probeOrAck:
-                    // AckRequest (Probe 0xC0) is answered in step 3 below.
+                    // Probe (AckRequest=1, 0xC0) is answered in step 4 below (p. 12-14).
                     break
 
                 case .closeAdvice:
-                    // Verify Close Connection Advice is sequenced (Ch. 12 p. 12-39).
+                    // Verify Close Connection Advice is properly sequenced ("Connection closing",
+                    // p. 12-39): if PktFirstByteSeq == RecvSeq, close immediately; if within
+                    // the live receive window ahead of RecvSeq, defer until delayed data arrives;
+                    // otherwise discard stale/bogus Close Advice.
                     let closeSeq = packet.header.firstByteSeq
                     if closeSeq == recvSeq {
                         isPeerClosed = true
                         transitionToClosed()
                         actions.append(.closed(nil))
                         return actions
-                    } else if ADSPSequence.greaterThan(closeSeq, recvSeq) {
-                        // Arrived ahead of delayed data packets; defer until recvSeq catches up.
+                    } else if ADSPSequence.inClosedRange(closeSeq, from: recvSeq, to: recvSeq &+ UInt32(recvWindow)) {
                         pendingPeerCloseSeq = closeSeq
                     }
 
                 case .forwardReset:
+                    // Per "Forward resets" (p. 12-10): accept iff RecvSeq <= PktFirstByteSeq <= RecvSeq + RecvWdw.
                     let resetSeq = packet.header.firstByteSeq
                     let windowUpper = recvSeq &+ UInt32(recvWindow)
                     if ADSPSequence.inClosedRange(resetSeq, from: recvSeq, to: windowUpper) {
@@ -837,22 +965,29 @@ public struct ADSPStateMachine: Sendable {
                         recvSeq = resetSeq
                         actions.append(.forwardResetReceived)
                     }
-                    // Always reply with Forward Reset Ack carrying current RecvSeq, even if
-                    // out of range (Ch. 12 p. 12-10).
+                    // Always reply with Forward Reset Ack (0x87) carrying current RecvSeq —
+                    // even when the Forward Reset was disregarded as out of range (p. 12-10).
                     let ack = makeControlPacket(.forwardResetAck, ackRequest: false)
                     actions.append(.send(packet: ack, to: source))
                     sentImmediateReply = true
 
                 case .forwardResetAck:
                     if pendingForwardResetSeq != nil {
-                        // Valid iff SendSeq <= PktNextRecvSeq <= SendWdwSeq + 1 (p. 12-10).
+                        // Valid iff SendSeq <= PktNextRecvSeq <= SendWdwSeq + 1 ("Forward resets", p. 12-10).
                         if ADSPSequence.inClosedRange(packet.header.nextRecvSeq, from: sendSeq, to: sendWindowEnd) {
                             pendingForwardResetSeq = nil
+                            // Apply the peer's newly reclaimed receive window immediately.
+                            if updateSendWindow(nextRecvSeq: packet.header.nextRecvSeq, recvWindow: packet.header.recvWindow) {
+                                windowExpanded = true
+                                actions.append(.sendSpaceAvailable)
+                            }
                             actions.append(.forwardResetAcknowledged)
                         }
                     }
 
                 case .retransmitAdvice:
+                    // Peer advises immediate retransmission starting at PktNextRecvSeq
+                    // ("Control packets", p. 12-15).
                     if pendingForwardResetSeq == nil && hasUnackedSendData {
                         let startSeq = ADSPSequence.inClosedRange(
                             packet.header.nextRecvSeq,
@@ -879,11 +1014,10 @@ public struct ADSPStateMachine: Sendable {
             break
         }
 
-        // Check if deferred peer Close Advice has now been reached by in-order data.
+        // Complete a deferred peer Close Connection Advice once intervening data fills the gap (p. 12-39).
         if let closeSeq = pendingPeerCloseSeq, recvSeq == closeSeq {
             pendingPeerCloseSeq = nil
             isPeerClosed = true
-            // Respond to AckRequest before closing if needed.
             if packet.header.descriptor.isAckRequest && !sentImmediateReply {
                 actions.append(.send(packet: makeControlPacket(.probeOrAck, ackRequest: false), to: source))
             }
@@ -892,13 +1026,13 @@ public struct ADSPStateMachine: Sendable {
             return actions
         }
 
-        // Check if a graceful local close has now drained all unacked send data.
+        // Complete a graceful local close once all queued send data has been acknowledged (p. 12-38).
         if state == .closing && isSendQueueEmpty {
             actions.append(contentsOf: sendCloseAdviceAndClose(error: nil))
             return actions
         }
 
-        // 3. Flush newly unblocked outbound data (which also piggybacks our updated ACK/window).
+        // 3. Flush newly unblocked outbound data (also piggybacks our updated RecvSeq / RecvWdw).
         if windowExpanded || (pendingForwardResetSeq == nil && hasUnsentSendData) {
             let flushActions = flushUnsentData()
             if !flushActions.isEmpty {
@@ -907,7 +1041,8 @@ public struct ADSPStateMachine: Sendable {
             }
         }
 
-        // 4. Honor AckRequest (0x40) immediately even if incoming data was discarded (p. 12-12).
+        // 4. Honor AckRequest (0x40) immediately with current RecvSeq & RecvWdw, even if the
+        //    incoming packet's data was discarded as out of sequence ("Packet format", p. 12-12).
         if packet.header.descriptor.isAckRequest && !sentImmediateReply {
             actions.append(.send(packet: makeControlPacket(.probeOrAck, ackRequest: false), to: source))
         }
@@ -915,15 +1050,21 @@ public struct ADSPStateMachine: Sendable {
         return actions
     }
 
+    /// Handle a retransmitted `OpenReq` or `OpenReqAck` arriving while already `.open`
+    /// ("Error recovery in the connection-opening dialog", pp. 12-32–12-34, Figs. 12-15 & 12-16).
     private mutating func handleRetransmittedOpenWhileOpen(
         code: ADSPControlCode,
         packet: ADSPPacket,
         from source: AppleTalkAddress
     ) -> [ADSPAction] {
         guard code == .openRequest || code == .openRequestAndAck else { return [] }
-        // Inside AppleTalk Figs. 12-15 & 12-16: compare PktFirstByteSeq with RecvSeq.
+        // Compare PktFirstByteSeq against our RecvSeq:
+        // - Equal (Fig. 12-15, p. 12-33): we have not yet received data from the peer, so the
+        //   peer likely missed our OpenAck — re-send OpenAck with PktFirstByteSeq = FirstRtmtSeq
+        //   and retransmit any unacked data.
+        // - Not equal (Fig. 12-16, p. 12-34): data has already flowed from peer, so this is a
+        //   late duplicate — discard.
         guard packet.header.firstByteSeq == recvSeq else {
-            // We have already received data from the peer; late duplicate, discard.
             return []
         }
 
@@ -941,14 +1082,17 @@ public struct ADSPStateMachine: Sendable {
         return actions
     }
 
+    /// Process an inbound Attention Data (`0x50`) or Attention Ack (`0x90`) packet
+    /// ("Attention messages", pp. 12-19–12-22, Fig. 12-7 p. 12-20).
     private mutating func handleIncomingAttention(
         _ packet: ADSPPacket,
         from source: AppleTalkAddress
     ) -> [ADSPAction] {
         var actions: [ADSPAction] = []
 
-        // Both Attention Data (0x50) and Attention Ack (0x90) may acknowledge our in-flight
-        // attention message via PktAttnRecvSeq == AttnSendSeq + 1 (Ch. 12 p. 12-22).
+        // Both Attention Data (0x50) and Attention Ack (0x90) carry PktAttnRecvSeq and can
+        // acknowledge our outstanding Attention message when PktAttnRecvSeq == AttnSendSeq + 1
+        // (mod 2^32) ("Attention messages", pp. 12-21–12-22).
         if inFlightAttention != nil && packet.header.nextRecvSeq == (attnSendSeq &+ 1) {
             attnSendSeq &+= 1
             inFlightAttention = nil
@@ -956,12 +1100,13 @@ public struct ADSPStateMachine: Sendable {
         }
 
         if case .attention(let msg) = packet.body {
+            // Accept iff PktAttnSendSeq == AttnRecvSeq (p. 12-21); duplicates are discarded.
             if packet.header.firstByteSeq == attnRecvSeq {
                 attnRecvSeq &+= 1
                 actions.append(.attentionReceived(msg))
             }
-            // Always send Attention Ack (0x90) in response to Attention Data (0x50) because
-            // AckRequest is set — handles both fresh acceptance and lost-ACK retransmits.
+            // Always reply with Attention Ack (0x90) carrying current AttnRecvSeq because
+            // AckRequest is set on 0x50 (p. 12-12), ensuring recovery if an earlier 0x90 was lost.
             let ack = ADSPPacket.attentionAck(
                 sourceConnID: localConnID,
                 attnSendSeq: attnSendSeq,
@@ -975,12 +1120,15 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Data Stream Receive & Out-of-Order Reassembly
 
+    /// Accept, trim, buffer, or discard an incoming Data packet per Chapter 12
+    /// ("Sequence numbers", p. 12-7; "Flow control and windows", p. 12-9; "Control packets", p. 12-15).
     private mutating func handleIncomingData(
         firstByteSeq pktSeq: UInt32,
         payload: Data,
         eom: Bool,
         from source: AppleTalkAddress
     ) -> (actions: [ADSPAction], sentRetransmitAdvice: Bool) {
+        // Sequence footprint includes 1 virtual byte for EOM when present ("ADSP messages", p. 12-9).
         let pktLen = UInt32(payload.count) &+ (eom ? 1 : 0)
         guard pktLen > 0 else {
             return ([], false)
@@ -989,20 +1137,21 @@ public struct ADSPStateMachine: Sendable {
         let pktEnd = pktSeq &+ pktLen
         let windowEnd = recvSeq &+ UInt32(recvWindow)
 
-        // Entirely before RecvSeq (old duplicate) -> discard.
+        // Entirely before RecvSeq (duplicate already delivered) -> discard (p. 12-7).
         if ADSPSequence.lessThanOrEqual(pktEnd, recvSeq) {
             return ([], false)
         }
-        // Entirely at or past receive window -> discard.
+        // Entirely at or beyond advertised receive window -> discard (p. 12-9).
         if ADSPSequence.greaterThanOrEqual(pktSeq, windowEnd) {
             return ([], false)
         }
-        // Overflows receive window -> discard per Ch. 12 p. 12-9.
+        // Overflows available receive buffer space -> discard ("Flow control and windows", p. 12-9).
         if ADSPSequence.greaterThan(pktEnd, windowEnd) {
             return ([], false)
         }
 
-        // Trim any prefix overlapping already-received sequence numbers.
+        // Trim any prefix overlapping already-received sequence numbers (optional in-window
+        // overlap trimming per "Sequence numbers", p. 12-7).
         var effectiveSeq = pktSeq
         var effectiveData = payload
         if ADSPSequence.lessThan(pktSeq, recvSeq) {
@@ -1023,7 +1172,8 @@ public struct ADSPStateMachine: Sendable {
             return ([.dataAvailable], false)
         }
 
-        // Out-of-order segment within receive window: buffer for reassembly.
+        // In-window out-of-order segment: buffer for reassembly (p. 12-7) and emit
+        // Retransmit Advice (0x88) once consecutive out-of-order threshold is reached (p. 12-15).
         insertOutOfOrder(OutOfOrderSegment(seq: effectiveSeq, data: effectiveData, eom: eom))
         consecutiveOutOfOrderCount += 1
 
@@ -1043,13 +1193,14 @@ public struct ADSPStateMachine: Sendable {
         deliveredSeqCount += seg.seqLength
     }
 
+    /// Insert an out-of-order segment sorted by modular offset `(seq &- recvSeq)`.
+    /// Because every buffered segment lies inside `[recvSeq, recvSeq + recvWindow)`
+    /// (`recvWindow <= 65535`), unsigned offset ordering is completely immune to 32-bit wraparound.
     private mutating func insertOutOfOrder(_ segment: OutOfOrderSegment) {
-        // Avoid storing exact duplicates.
         if outOfOrderBuffer.contains(where: { $0.seq == segment.seq && $0.seqLength >= segment.seqLength }) {
             return
         }
         if outOfOrderBuffer.count >= Self.maxOutOfOrderSegments {
-            // Drop the segment farthest ahead of recvSeq if buffer is saturated.
             if let last = outOfOrderBuffer.last,
                (segment.seq &- recvSeq) >= (last.seq &- recvSeq) {
                 return
@@ -1062,6 +1213,8 @@ public struct ADSPStateMachine: Sendable {
         outOfOrderBuffer.insert(segment, at: insertIdx)
     }
 
+    /// Merge any buffered out-of-order segments that are now contiguous with or overlapping
+    /// `recvSeq` into `deliveredQueue`.
     private mutating func drainOutOfOrderBuffer() {
         while let first = outOfOrderBuffer.first {
             if ADSPSequence.greaterThan(first.seq, recvSeq) {
@@ -1074,6 +1227,7 @@ public struct ADSPStateMachine: Sendable {
                 continue
             }
 
+            // Trim any overlapping prefix if `first.seq < recvSeq`.
             let trim = Int(recvSeq &- first.seq)
             let trimmedData: Data
             if trim == 0 {
@@ -1090,27 +1244,35 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - ACK, Window & Send Packetization
 
+    /// Validate `PktNextRecvSeq` and apply acknowledgment + non-shrinking send-window updates
+    /// ("Error recovery and acknowledgments", p. 12-8; "Flow control and windows", p. 12-9).
     private mutating func processAckAndWindow(
         nextRecvSeq: UInt32,
         recvWindow: UInt16
     ) -> (ackAdvanced: Bool, windowExpanded: Bool) {
+        // Ignore out-of-range PktNextRecvSeq (and its derived SendWdwSeq) unless
+        // FirstRtmtSeq <= PktNextRecvSeq <= SendSeq (p. 12-8).
+        guard ADSPSequence.inClosedRange(nextRecvSeq, from: firstRtmtSeq, to: sendSeq) else {
+            return (false, false)
+        }
         var ackAdvanced = false
-        // Only accept PktNextRecvSeq in [FirstRtmtSeq, SendSeq] (Ch. 12 p. 12-8).
-        if ADSPSequence.inClosedRange(nextRecvSeq, from: firstRtmtSeq, to: sendSeq) {
-            if nextRecvSeq != firstRtmtSeq {
-                trimSendQueue(through: nextRecvSeq)
-                firstRtmtSeq = nextRecvSeq
-                ackAdvanced = true
-            }
+        if nextRecvSeq != firstRtmtSeq {
+            trimSendQueue(through: nextRecvSeq)
+            firstRtmtSeq = nextRecvSeq
+            ackAdvanced = true
         }
         let windowExpanded = updateSendWindow(nextRecvSeq: nextRecvSeq, recvWindow: recvWindow)
         return (ackAdvanced, windowExpanded)
     }
 
+    /// Advance `sendWindowEnd` (`SendWdwSeq + 1`) monotonically.
+    ///
+    /// Per "Flow control and windows" (p. 12-9), ADSP never revokes previously advertised
+    /// buffer space: updates that would shrink `SendWdwSeq` (e.g., from reordered packets)
+    /// are ignored.
     @discardableResult
     private mutating func updateSendWindow(nextRecvSeq: UInt32, recvWindow: UInt16) -> Bool {
         let candidateEnd = nextRecvSeq &+ UInt32(recvWindow)
-        // ADSP never shrinks the send window (Ch. 12 p. 12-9).
         if ADSPSequence.greaterThan(candidateEnd, sendWindowEnd) {
             sendWindowEnd = candidateEnd
             return true
@@ -1118,6 +1280,7 @@ public struct ADSPStateMachine: Sendable {
         return false
     }
 
+    /// Remove acknowledged sequence units strictly preceding `ackSeq` from `sendQueue`.
     private mutating func trimSendQueue(through ackSeq: UInt32) {
         while let first = sendQueue.first {
             let end = first.endSeq
@@ -1140,6 +1303,7 @@ public struct ADSPStateMachine: Sendable {
         }
     }
 
+    /// Segment and emit queued unsent bytes `[SendSeq, nextEnqueueSeq)` up to `sendWindowEnd`.
     private mutating func flushUnsentData() -> [ADSPAction] {
         guard (state == .open || state == .closing),
               pendingForwardResetSeq == nil,
@@ -1159,6 +1323,8 @@ public struct ADSPStateMachine: Sendable {
             }
 
             let nextCursor = cursor &+ built.consumedSeqUnits
+            // Set AckRequest (0x40) when reaching the end of the remote window or the end
+            // of the current send burst so the peer acknowledges promptly (Fig. 12-3, p. 12-16).
             let hitsWindowLimit = nextCursor == sendWindowEnd
             let finishesBurst = nextCursor == nextEnqueueSeq
             let requestAck = hitsWindowLimit || finishesBurst
@@ -1177,12 +1343,15 @@ public struct ADSPStateMachine: Sendable {
         return actions
     }
 
+    /// Build up to `maxPackets` retransmission packets starting at `startSeq` up to `SendSeq`
+    /// ("Error recovery and acknowledgments", p. 12-8; Fig. 12-4 p. 12-17).
     private mutating func buildRetransmitActions(
         from startSeq: UInt32,
         to destination: AppleTalkAddress,
         maxPackets: Int
     ) -> [ADSPAction] {
-        // Retransmit up to sendSeq (or sendWindowEnd if window grew and we can coalesce).
+        // Bound retransmission by min(sendWindowEnd, sendSeq) and allow coalescing small
+        // segments into up to 572-byte packets per "Error recovery and acknowledgments" (p. 12-8).
         let upperBound = ADSPSequence.lessThan(sendWindowEnd, sendSeq) ? sendWindowEnd : sendSeq
         var cursor = startSeq
         var packets: [(seq: UInt32, payload: Data, eom: Bool)] = []
@@ -1198,6 +1367,7 @@ public struct ADSPStateMachine: Sendable {
 
         var actions: [ADSPAction] = []
         for (idx, item) in packets.enumerated() {
+            // Request an immediate ACK on the final packet of the retransmit burst.
             let isLast = idx == packets.count - 1
             let pkt = makeDataPacket(
                 firstByteSeq: item.seq,
@@ -1210,9 +1380,9 @@ public struct ADSPStateMachine: Sendable {
         return actions
     }
 
-    /// Build a single ADSP data packet starting at `cursor`, coalescing adjacent
-    /// segments up to `min(572, maxSeqUnits)` bytes and respecting EOM boundaries
-    /// (where EOM consumes 1 sequence unit and terminates the packet).
+    /// Build one ADSP Data packet starting at `cursor`, coalescing adjacent send-queue
+    /// segments up to `min(572, maxSeqUnits)` bytes while honoring EOM boundaries
+    /// ("ADSP messages", p. 12-9; "Packet format", p. 12-12).
     private func extractPacket(
         startingAt cursor: UInt32,
         maxSeqUnits: Int
@@ -1246,21 +1416,22 @@ public struct ADSPStateMachine: Sendable {
                     remainingBudget -= take
                 }
 
-                // If we did not reach the end of this segment's bytes, packet is full.
+                // Packet hit either 572-byte limit or remote receive window limit.
                 if take < dataBytesLeft {
                     break
                 }
             }
 
-            // Now `pos` is at the EOM position (if this segment carries an EOM).
+            // Reached the end of `seg`'s bytes: attach EOM iff 1 sequence unit remains in
+            // the window budget (p. 12-9). If budget is 0, leave the EOM at `pos` to be sent
+            // as a zero-byte EOM-only packet once the window opens by at least 1.
             if seg.eom {
                 if remainingBudget >= 1 {
                     eom = true
                     pos &+= 1
                     remainingBudget -= 1
                 }
-                // Stop at EOM boundary whether or not we had budget for the EOM itself:
-                // bytes after EOM must never overtake the EOM.
+                // Never coalesce bytes from a subsequent message across an EOM boundary.
                 break
             }
 
@@ -1276,11 +1447,18 @@ public struct ADSPStateMachine: Sendable {
 
     // MARK: - Helpers
 
+    /// Populate remote connection parameters from a peer's `OpenReq` or `OpenReqAck`
+    /// ("Connection opening", p. 12-23).
     private mutating func establishRemoteParameters(
         from header: ADSPHeader,
         openParameters params: ADSPOpenParameters,
         source: AppleTalkAddress
     ) {
+        // Per p. 12-23:
+        // RemAddr = DDP source address, RemConnID = Source ConnID,
+        // SendSeq = FirstRtmtSeq = PktNextRecvSeq,
+        // SendWdwSeq = PktNextRecvSeq + PktRecvWdw - 1 (stored as exclusive sendWindowEnd),
+        // AttnSendSeq = PktAttnRecvSeq.
         self.remoteAddress = source
         self.remoteConnID = header.sourceConnID
         self.sendSeq = header.nextRecvSeq
@@ -1350,6 +1528,8 @@ public struct ADSPStateMachine: Sendable {
     private mutating func sendCloseAdviceAndClose(error: ADSPError?) -> [ADSPAction] {
         var actions: [ADSPAction] = []
         if let dest = remoteAddress {
+            // Close Connection Advice (0x85) carries PktFirstByteSeq = SendSeq so the peer
+            // can verify proper sequencing before closing ("Connection closing", p. 12-39).
             let pkt = makeControlPacket(.closeAdvice, firstByteSeq: sendSeq, ackRequest: false)
             actions.append(.send(packet: pkt, to: dest))
         }
@@ -1367,7 +1547,7 @@ public struct ADSPStateMachine: Sendable {
         sendQueue.removeAll()
         firstRtmtSeq = sendSeq
         nextEnqueueSeq = sendSeq
-        // Note: deliveredQueue is intentionally preserved so the local application
-        // can finish reading any already-received in-order bytes before seeing EOF.
+        // Preserve `deliveredQueue` so the local application can finish reading already-received
+        // in-order bytes before observing EOF.
     }
 }

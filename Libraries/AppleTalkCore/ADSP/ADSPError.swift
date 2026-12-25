@@ -1,7 +1,9 @@
 // ADSPError.swift
 // AppleTalkCore
 //
-// Error types and timing/buffer configuration for ADSP connections and listeners.
+// Error types and timing/buffer configuration for ADSP connections and listeners
+// per *Inside AppleTalk, Second Edition* (1990), Chapter 12 ("AppleTalk Data
+// Stream Protocol", pp. 12-1–12-39).
 
 #if os(WASI)
 import FoundationEssentials
@@ -10,26 +12,45 @@ import Foundation
 #endif
 import Utilities
 
-/// Errors surfaced by ADSP connections and listeners.
+/// Errors surfaced by ``ADSPConnection`` and ``ADSPListener`` across connection
+/// opening, reliable streaming, attention delivery, and teardown (*Inside AppleTalk,
+/// Second Edition*, Ch. 12).
 public enum ADSPError: Error, Sendable, Equatable, CustomStringConvertible {
-    /// The connection has been closed (locally or by the remote peer).
+    /// The connection has been closed (locally, via remote Close Connection Advice `0x85`,
+    /// or because the underlying DDP transport closed; "Connection closing", pp. 12-38–12-39).
     case connectionClosed
-    /// The remote end rejected the connection request with an Open Connection Denial.
+
+    /// The remote end rejected the connection request with an Open Connection Denial (`0x84`)
+    /// or the responder failed the client's address filter ("Connection-opening dialog",
+    /// Fig. 12-10 p. 12-27; "Connection-opening filters", Figs. 12-18 & 12-19 pp. 12-36–12-38).
     case connectionDenied
-    /// The connection was torn down after unanswered probes (half-open timeout).
+
+    /// The connection was declared half-open and torn down after unanswered keepalive probes
+    /// ("Half-open connections and the connection timer", p. 12-5; Fig. 12-6 p. 12-19).
     case connectionTimedOut
-    /// The open handshake failed after exhausting retry attempts.
+
+    /// The open-connection handshake exhausted its retry budget without completing
+    /// ("Error recovery in the connection-opening dialog", p. 12-30, Fig. 12-14 p. 12-32).
     case openTimedOut
-    /// The remote end advertised an incompatible ADSP protocol version.
+
+    /// The remote end advertised an ADSP version other than `0x0100`
+    /// ("Open-connection Control packet format", p. 12-28).
     case versionMismatch(UInt16)
-    /// The requested operation is invalid in the current connection state.
+
+    /// The requested operation is invalid in the connection's current state.
     case invalidState(String)
-    /// Attention code is outside the client range `0x0000...0xEFFF`.
+
+    /// Client Attention code is outside `0x0000...0xEFFF` (`0xF000...0xFFFF` is reserved by
+    /// Apple; "Attention messages", p. 12-19).
     case invalidAttentionCode(UInt16)
-    /// Attention data exceeds `ADSPConstants.maxAttentionDataSize` (570 bytes).
+
+    /// Client Attention data exceeds ``ADSPConstants/maxAttentionDataSize`` (570 bytes;
+    /// "Attention messages", p. 12-19, Fig. 12-7 p. 12-20).
     case attentionDataTooLarge(Int)
-    /// The listener was closed while waiting to accept a connection.
+
+    /// The ``ADSPListener`` was closed while awaiting an incoming connection.
     case listenerClosed
+
     /// A wire-format encoding or decoding error occurred.
     case wireError(ADSPWireError)
 
@@ -65,49 +86,64 @@ extension ADSPError: LocalizedError {
 }
 #endif
 
-/// Timing and buffer configuration for ADSP connections.
+/// Timing and buffer configuration for ADSP connections and listeners.
 ///
-/// Defaults match *Inside AppleTalk, Second Edition* Chapter 12 (30 s probe
-/// timer, 4 probe intervals = 120 s half-open teardown). Tests may inject
-/// shorter durations for fast deterministic verification.
+/// Defaults match *Inside AppleTalk, Second Edition*, Chapter 12:
+/// - Connection probe timer: 30 s interval, 4 expirations (3 probes + teardown at 120 s;
+///   "Half-open connections and the connection timer", p. 12-5; Figs. 12-5 & 12-6 pp. 12-18–12-19).
+/// - Receive buffer window: 16-bit byte count (`1...65535`; "Flow control and windows", p. 12-9).
+/// - Open retry interval and count are client-specified ("Error recovery in the
+///   connection-opening dialog", p. 12-30).
+///
+/// Tests may inject shorter `Duration` values for deterministic, fast verification.
 public struct ADSPConfiguration: Sendable, Equatable {
-    /// Interval between keepalive probes when idle (Inside AppleTalk p. 12-5 default: 30 s).
+    /// Interval between keepalive Probes (`0xC0`) when no packet is received from the peer
+    /// ("Half-open connections and the connection timer", p. 12-5 default: 30 s).
     public var probeInterval: Duration
 
-    /// Number of probe timer expirations before declaring the connection half-open
-    /// and tearing it down (Inside AppleTalk Fig. 12-5/12-6 default: 4, i.e., 3 probes + teardown on 4th).
+    /// Number of consecutive probe-timer expirations before declaring the connection
+    /// half-open, sending Close Connection Advice (`0x85`), and tearing down
+    /// (p. 12-5 & Fig. 12-6 p. 12-19 default: 4, i.e., 3 probes then teardown at 2 minutes).
     public var maxProbeRetries: Int
 
-    /// Interval before retransmitting unacknowledged data (or probing a zero window).
+    /// Interval before retransmitting unacknowledged data (starting at `FirstRtmtSeq`;
+    /// "Error recovery and acknowledgments", p. 12-8) or probing a zero remote receive window.
     public var retransmitInterval: Duration
 
-    /// Interval between Open Connection Request / OpenReqAck retransmissions.
+    /// Interval between Open Connection Request / Open Request+Ack retransmissions
+    /// ("Error recovery in the connection-opening dialog", p. 12-30, Figs. 12-12 & 12-13).
     public var openRetryInterval: Duration
 
-    /// Maximum number of open-handshake retries before giving up with `.openTimedOut`.
+    /// Maximum number of open-handshake retries before failing with ``ADSPError/openTimedOut``
+    /// (p. 12-30, Fig. 12-14 p. 12-32).
     public var maxOpenRetries: Int
 
-    /// Interval before retransmitting an unacknowledged Attention message (`0x50`).
+    /// Interval before retransmitting an unacknowledged Attention message (`0x50`;
+    /// "Attention messages", p. 12-21).
     public var attentionRetransmitInterval: Duration
 
-    /// Interval before retransmitting an unacknowledged Forward Reset (`0x86`).
+    /// Interval before retransmitting an unacknowledged Forward Reset (`0x86`;
+    /// "Forward resets", p. 12-10).
     public var forwardResetRetransmitInterval: Duration
 
-    /// Maximum time `close(abort: false)` waits to drain unacknowledged send data
-    /// before sending Close Connection Advice (`0x85`).
+    /// Maximum time a graceful ``ADSPConnection/close(abort:)`` waits to drain unacknowledged
+    /// send data before transmitting Close Connection Advice (`0x85`; "Connection closing",
+    /// pp. 12-38–12-39).
     public var closeDrainTimeout: Duration
 
-    /// Local receive buffer capacity advertised via `PktRecvWdw` (1...65535 bytes).
+    /// Local receive buffer capacity advertised via 16-bit `PktRecvWdw` (`1...65535` bytes;
+    /// "Flow control and windows", p. 12-9).
     public var receiveBufferSize: UInt16
 
     /// Maximum unsent + unacknowledged sequence units buffered locally before
-    /// `send(_:eom:)` applies async backpressure.
+    /// ``ADSPConnection/send(_:eom:)`` suspends for backpressure.
     public var maxSendBufferSize: Int
 
-    /// Number of consecutive out-of-order data packets received before sending
-    /// Retransmit Advice (`0x88`).
+    /// Number of consecutive out-of-order Data packets received before emitting
+    /// Retransmit Advice (`0x88`; "Control packets", p. 12-15).
     public var retransmitAdviceThreshold: Int
 
+    /// Create an ADSP configuration, clamping invalid bounds safely.
     public init(
         probeInterval: Duration = .seconds(30),
         maxProbeRetries: Int = 4,
@@ -134,5 +170,6 @@ public struct ADSPConfiguration: Sendable, Equatable {
         self.retransmitAdviceThreshold = max(1, retransmitAdviceThreshold)
     }
 
+    /// Standard Inside AppleTalk Chapter 12 defaults (30 s × 4 probe timer, 16 KB receive window).
     public static let standard = ADSPConfiguration()
 }

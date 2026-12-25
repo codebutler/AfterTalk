@@ -2,9 +2,11 @@
 // AppleTalkCore
 //
 // Async/await ADSP connection listener bound to an `AppleTalkNode` socket or
-// `AppleTalkDatagramIO`. Handles Open Connection Requests (`OpenReq` ->
-// `OpenReqAck` -> `OpenAck` 3-way handshake, or `OpenDenial`), multiplexes
-// connections on the listening socket, and yields accepted `ADSPConnection`s.
+// `AppleTalkDatagramIO`, implementing *Inside AppleTalk, Second Edition* (1990),
+// Chapter 12 ("Connections", pp. 12-4–12-6; "Connection-opening dialog",
+// pp. 12-24–12-27; "Error recovery in the connection-opening dialog",
+// pp. 12-30–12-34; "Connection-listening sockets and servers", pp. 12-35–12-36;
+// "Connection-opening filters", pp. 12-36–12-38).
 
 #if os(WASI)
 import FoundationEssentials
@@ -15,31 +17,44 @@ import Logging
 
 private let adspListenerLogger = Logger(label: "com.codebutler.aftertalk.adsp.listener")
 
+/// Lookup key uniquely identifying an established or opening remote connection end on
+/// this listening socket (`(RemAddr, RemConnID)`; "Connection identifiers", p. 12-6).
 private struct ADSPPairKey: Hashable, Sendable {
     let remoteAddress: AppleTalkAddress
     let remoteConnID: UInt16
 }
 
+/// Pending ``ADSPListener/accept()`` waiter.
 private struct ADSPAcceptWaiter {
     let id: UUID
     let continuation: CheckedContinuation<ADSPConnection, Error>
 }
 
-/// Passive ADSP connection listener (Inside AppleTalk Ch. 12 pp. 12-5 – 12-6, 12-22 – 12-38).
+/// Passive ADSP connection-listening socket implementing *Inside AppleTalk, Second Edition*,
+/// Chapter 12 ("Connection states", p. 12-5; "Connection identifiers", p. 12-6;
+/// "Connection-listening sockets and servers", pp. 12-35–12-36; "Connection-opening filters",
+/// pp. 12-36–12-38).
 ///
-/// Binds an AppleTalk socket (on an `AppleTalkNode` or any `AppleTalkDatagramIO`),
-/// completes the 3-way ADSP open handshake for incoming `Open Connection Request`
-/// packets (sending `Open Connection Denial` when rejected or at capacity), and
-/// demultiplexes packets for all accepted connections sharing the socket.
+/// Binds an AppleTalk socket on an ``AppleTalkNode`` (optionally advertising an NBP name)
+/// or any ``AppleTalkDatagramIO``, runs the passive 3-way handshake (`OpenReq 0x81` →
+/// `OpenReqAck 0x83` → `OpenAck 0x82`; Fig. 12-8 p. 12-25), replies with `OpenDenial (0x84)`
+/// on incompatible version, filter rejection, duplicate socket-pair open, or capacity
+/// exhaustion (Figs. 12-10, 12-18), and multiplexes all accepted ``ADSPConnection`` ends
+/// sharing the listening socket (p. 12-5).
 public actor ADSPListener {
-    /// Optional predicate invoked on incoming `OpenReq` packets; returning `false`
-    /// sends an `Open Connection Denial (0x84)` to the requester.
+    /// Optional receiver-side connection-opening filter ("Connection-opening filters",
+    /// p. 12-36, Fig. 12-18 p. 12-37). Returning `false` sends `Open Connection Denial (0x84)`.
     public typealias OpenFilter = @Sendable (AppleTalkAddress, ADSPPacket) -> Bool
 
     // MARK: Public Identity
 
+    /// AppleTalk socket number on which this listener receives DDP type 7 datagrams.
     public nonisolated let localSocket: UInt8
+
+    /// Full local AppleTalk internet socket address, if known (e.g., bound `AppleTalkSocket`).
     public nonisolated let localAddress: AppleTalkAddress?
+
+    /// Default configuration applied to accepted connections.
     public nonisolated let configuration: ADSPConfiguration
 
     // MARK: Internal State
@@ -59,13 +74,13 @@ public actor ADSPListener {
     private var acceptedQueue: [ADSPConnection] = []
     private var acceptWaiters: [ADSPAcceptWaiter] = []
 
-    /// Number of currently active or opening connections hosted by this listener.
+    /// Number of currently opening or open connections multiplexed on this listening socket.
     public var activeConnectionCount: Int { connectionsByLocalID.count }
 
     // MARK: - Factory Constructors
 
     /// Bind an ADSP listener on a socket allocated from `node`, optionally registering
-    /// an NBP name on that socket.
+    /// an NBP entity name on that socket.
     public static func listen(
         on node: AppleTalkNode,
         socket: UInt8? = nil,
@@ -100,7 +115,7 @@ public actor ADSPListener {
         return listener
     }
 
-    /// Bind an ADSP listener on an already-bound `AppleTalkBoundSocketIO`.
+    /// Bind an ADSP listener on an already-bound ``AppleTalkBoundSocketIO``.
     public static func listen(
         on io: any AppleTalkBoundSocketIO,
         configuration: ADSPConfiguration = .standard,
@@ -121,7 +136,7 @@ public actor ADSPListener {
         return listener
     }
 
-    /// Bind an ADSP listener on an arbitrary `AppleTalkDatagramIO`.
+    /// Bind an ADSP listener on an arbitrary ``AppleTalkDatagramIO``.
     public static func listen(
         on io: any AppleTalkDatagramIO,
         localSocket: UInt8,
@@ -167,7 +182,10 @@ public actor ADSPListener {
 
     // MARK: - Accepting Connections
 
-    /// Wait for and return the next accepted, fully open `ADSPConnection`.
+    /// Suspend until the next incoming 3-way ADSP handshake completes, then return the
+    /// open ``ADSPConnection``.
+    ///
+    /// - Throws: ``ADSPError/listenerClosed`` if the listener is closed while waiting.
     public func accept() async throws -> ADSPConnection {
         if !acceptedQueue.isEmpty {
             return acceptedQueue.removeFirst()
@@ -192,7 +210,8 @@ public actor ADSPListener {
         }
     }
 
-    /// Async stream yielding each accepted, open `ADSPConnection` until the listener closes.
+    /// Convenience `AsyncStream` yielding each accepted, open ``ADSPConnection`` until
+    /// ``close()`` is called.
     public nonisolated var connections: AsyncStream<ADSPConnection> {
         AsyncStream { continuation in
             let task = Task {
@@ -207,7 +226,8 @@ public actor ADSPListener {
         }
     }
 
-    /// Stop listening, reject pending `accept()` calls, and tear down multiplexed connections.
+    /// Stop listening, fail pending ``accept()`` waiters with ``ADSPError/listenerClosed``,
+    /// tear down all multiplexed connections, and close the underlying socket if owned.
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
@@ -243,6 +263,7 @@ public actor ADSPListener {
 
     // MARK: - Internal Read Loop & Demultiplexing
 
+    /// Start the background DDP type 7 reader loop feeding `handleIncomingPacket(_:from:)`.
     private func start() {
         guard readerTask == nil else { return }
         let io = self.io
@@ -271,18 +292,21 @@ public actor ADSPListener {
         }
     }
 
+    /// Demultiplex an incoming ADSP packet to an existing connection end or initiate a new
+    /// passive open handshake for a fresh `OpenReq (0x81)`.
     private func handleIncomingPacket(_ packet: ADSPPacket, from source: AppleTalkAddress) async {
         guard !isClosed else { return }
 
         let pairKey = ADSPPairKey(remoteAddress: source, remoteConnID: packet.header.sourceConnID)
 
-        // 1. Route directly to an existing connection matching (sourceAddr, sourceConnID).
+        // 1. Route packets (including retransmitted OpenReq per Fig. 12-12 p. 12-30 & p. 12-36)
+        //    to an existing connection matching (sourceAddress, sourceConnID).
         if let existing = connectionsByPair[pairKey] {
             await existing.deliverIncoming(packet: packet, from: source)
             return
         }
 
-        // 2. OpenDenial has sourceConnID == 0; route by destinationConnID.
+        // 2. OpenDenial (0x84) carries Source ConnID = 0 (table p. 12-28); route by Destination ConnID.
         if case .open(let params) = packet.body,
            packet.header.descriptor.controlCode == .openDenial {
             if let existing = connectionsByLocalID[params.destinationConnID] {
@@ -291,7 +315,7 @@ public actor ADSPListener {
             return
         }
 
-        // 3. New incoming Open Connection Request (0x81).
+        // 3. Only Open Connection Request (0x81) can establish a new passive connection end.
         guard case .open(let params) = packet.body,
               packet.header.descriptor.controlCode == .openRequest else {
             return
@@ -302,26 +326,28 @@ public actor ADSPListener {
             return
         }
 
-        // Version check (Ch. 12 p. 12-28).
+        // Reject incompatible ADSP protocol versions with OpenDenial (p. 12-28).
         guard params.version == ADSPConstants.protocolVersion else {
             await sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
-        // Optional caller filter.
+        // Apply optional receiver-side connection-opening filter (Fig. 12-18, pp. 12-36–12-37).
         if let filter = openFilter, !filter(source, packet) {
             await sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
-        // Only one open connection is permitted between a given pair of sockets (Ch. 12 p. 12-5).
+        // Per "Connection states" (p. 12-5), at most one open connection may exist between
+        // a given pair of sockets at a time (a single listening socket can host multiple
+        // connections only when their remote sockets differ).
         if let existingLocalID = connectionsByRemoteAddress[source],
            connectionsByLocalID[existingLocalID] != nil {
             await sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
-        // Enforce listener capacity & allocate a unique local ConnID.
+        // Enforce listener capacity and allocate a unique non-zero local ConnID (p. 12-6).
         guard connectionsByLocalID.count < maxConnections,
               let localConnID = connIDAllocator.allocate(avoiding: Set(connectionsByLocalID.keys)) else {
             await sendDenial(to: source, destinationConnID: remoteConnID)
@@ -363,8 +389,8 @@ public actor ADSPListener {
             return
         }
 
-        // Complete the 3-way handshake asynchronously so the listener loop never blocks
-        // on one slow/stalled peer.
+        // Await completion of the 3-way handshake asynchronously so a slow/dropped peer
+        // never blocks acceptance of other connections on the listening socket.
         Task { [weak self] in
             do {
                 try await conn.waitUntilOpen()
@@ -401,6 +427,8 @@ public actor ADSPListener {
         }
     }
 
+    /// Transmit an Open Connection Denial (`0x84`) carrying `Source ConnID = 0` and
+    /// `Destination ConnID = destinationConnID` (Fig. 12-10 p. 12-27, table p. 12-28).
     private func sendDenial(to destination: AppleTalkAddress, destinationConnID: UInt16) async {
         let denial = ADSPPacket.openDenial(destinationConnID: destinationConnID)
         guard let encoded = try? ADSPWire.encode(denial) else { return }

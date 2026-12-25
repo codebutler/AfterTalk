@@ -2,7 +2,9 @@
 // AppleTalkCore
 //
 // Async/await full-duplex reliable ADSP connection actor built over
-// `ADSPStateMachine` and `AppleTalkNode` / `AppleTalkDatagramIO`.
+// `ADSPStateMachine` and `AppleTalkNode` / `AppleTalkDatagramIO`, implementing
+// *Inside AppleTalk, Second Edition* (1990), Chapter 12 ("AppleTalk Data
+// Stream Protocol", pp. 12-1–12-39).
 
 #if os(WASI)
 import FoundationEssentials
@@ -13,15 +15,22 @@ import Logging
 
 private let adspLogger = Logger(label: "com.codebutler.aftertalk.adsp")
 
-/// Transport backing an `ADSPConnection`: either a dedicated `AppleTalkDatagramIO`
-/// read directly by the connection, or a multiplexed socket owned by `ADSPListener`.
+/// Underlying datagram transport driving an ``ADSPConnection``.
+///
+/// An active client connection typically owns its own `AppleTalkSocket` / `AppleTalkDatagramIO`
+/// read loop (`.ownedIO`), while server connections accepted by ``ADSPListener`` share a
+/// single listening socket and receive demultiplexed packets via `.multiplexed`
+/// ("Connection states", p. 12-5; "Connection identifiers", p. 12-6).
 enum ADSPConnectionTransport: Sendable {
+    /// Dedicated datagram I/O read directly by this connection's background reader task.
     case ownedIO(
         io: any AppleTalkDatagramIO,
         localSocket: UInt8,
         localAddress: AppleTalkAddress?,
         closeIOOnTeardown: Bool
     )
+    /// Multiplexed socket owned by ``ADSPListener``; incoming packets are pushed via
+    /// ``ADSPConnection/deliverIncoming(packet:from:)``.
     case multiplexed(
         localSocket: UInt8,
         localAddress: AppleTalkAddress?,
@@ -29,6 +38,7 @@ enum ADSPConnectionTransport: Sendable {
         onClosed: @Sendable () async -> Void
     )
 
+    /// Bound AppleTalk socket number for this transport.
     var localSocket: UInt8 {
         switch self {
         case .ownedIO(_, let sock, _, _), .multiplexed(let sock, _, _, _):
@@ -36,6 +46,7 @@ enum ADSPConnectionTransport: Sendable {
         }
     }
 
+    /// Full local AppleTalk internet socket address, if known.
     var localAddress: AppleTalkAddress? {
         switch self {
         case .ownedIO(_, _, let addr, _), .multiplexed(_, let addr, _, _):
@@ -44,18 +55,25 @@ enum ADSPConnectionTransport: Sendable {
     }
 }
 
-/// Helper for picking non-zero ADSP connection IDs (`1...65535`, Ch. 12 p. 12-6).
+/// Allocates non-zero 16-bit ADSP connection identifiers (`1...0xFFFF`) per *Inside AppleTalk,
+/// Second Edition*, Ch. 12 ("Connection identifiers", p. 12-6).
+///
+/// Initializes `LastConnID` randomly and increments modulo `0xFFFF`, wrapping `0xFFFF -> 1`
+/// and skipping `0` (reserved as "unknown") as well as any ConnID currently open on the socket.
 struct ADSPConnIDAllocator: Sendable {
     private var nextID: UInt16
 
+    /// Seed the allocator with a random non-zero starting ID (p. 12-6).
     init(seed: UInt16 = UInt16.random(in: 1...UInt16.max)) {
         self.nextID = seed == 0 ? 1 : seed
     }
 
+    /// Return the next unused non-zero connection ID, or `nil` if all 65,535 IDs are active.
     mutating func allocate(avoiding inUse: Set<UInt16> = []) -> UInt16? {
         var candidate = nextID
         for _ in 0..<Int(UInt16.max) {
             if candidate == 0 { candidate = 1 }
+            // Wrap ConnIDMax ($FFFF) back to 1, never returning 0 ("Connection identifiers", p. 12-6).
             let next = candidate == UInt16.max ? 1 : candidate &+ 1
             if !inUse.contains(candidate) {
                 nextID = next
@@ -67,69 +85,82 @@ struct ADSPConnIDAllocator: Sendable {
     }
 }
 
+/// Pending async reader waiting for in-order data or EOF.
 private struct ADSPReceiveWaiter {
     let id: UUID
     let maxBytes: Int
     let continuation: CheckedContinuation<ADSPReceivedData?, Error>
 }
 
+/// Pending async writer waiting for local send-buffer backpressure to clear.
 private struct ADSPSendSpaceWaiter {
     let id: UUID
     let continuation: CheckedContinuation<Void, Error>
 }
 
+/// Pending ``ADSPConnection/flush()`` waiter tracking acknowledgment of `targetSeq`.
 private struct ADSPFlushWaiter {
     let id: UUID
     let targetSeq: UInt32
     let continuation: CheckedContinuation<Void, Error>
 }
 
+/// Queued Attention message awaiting its turn under ADSP's stop-and-wait rule
+/// ("Attention messages", p. 12-21).
 private struct ADSPPendingAttention {
     let id: UUID
     let message: ADSPAttentionMessage
     let continuation: CheckedContinuation<Void, Error>
 }
 
-/// A full-duplex, reliable, ordered, flow-controlled ADSP connection (DDP type 7).
+/// A full-duplex, reliable, ordered, flow-controlled ADSP connection (DDP type 7) per
+/// *Inside AppleTalk, Second Edition*, Chapter 12 ("ADSP services", p. 12-4; "Connections",
+/// pp. 12-4–12-6; "Data flow", pp. 12-6–12-11; "Attention messages", pp. 12-19–12-22;
+/// "Connection opening", pp. 12-22–12-38; "Connection closing", pp. 12-38–12-39).
 ///
-/// Supports:
+/// Wraps ``ADSPStateMachine`` in a Swift `actor` with deadline-driven `ContinuousClock`
+/// timers (open retry, data retransmit/zero-window probe, 30 s keepalive probe, Attention
+/// retransmit, Forward Reset retransmit, and graceful-close drain) and clean `async`/`await`
+/// APIs:
 /// - Client dialing via ``connect(to:using:localSocket:addressFilter:configuration:)``
-///   and ``connect(to:over:localSocket:addressFilter:configuration:)``
-/// - Server-side connections accepted by ``ADSPListener``
-/// - Segmented reliable byte stream with EOM markers (`send(_:eom:)`, `receive(maxBytes:)`, `incomingData`)
-/// - Out-of-band Attention messages (`sendAttention(code:data:)`, `attentionMessages`)
-/// - Forward Reset (`forwardReset()`, `forwardResets`)
-/// - Keepalive probes, retransmissions, and clean close (`close(abort:)`)
+///   and ``connect(to:over:localSocket:addressFilter:configuration:closeIOOnTeardown:)``
+/// - Server-side connections yielded by ``ADSPListener``
+/// - Segmented reliable byte stream with EOM boundaries (``send(_:eom:)``, ``flush()``,
+///   ``receive(maxBytes:)``, ``incomingData``)
+/// - Out-of-band stop-and-wait Attention messages (``sendAttention(code:data:)``,
+///   ``attentionMessages``)
+/// - Forward Reset (``forwardReset()``, ``forwardResets``)
+/// - Graceful or immediate close (``close(abort:)``)
 public actor ADSPConnection {
     // MARK: Public Identity & Streams
 
-    /// Local ADSP connection identifier (`1...65535`).
+    /// Local non-zero ADSP connection identifier (`LocConnID`, `1...65535`; p. 12-6).
     public nonisolated let localConnID: UInt16
 
-    /// Local AppleTalk socket number.
+    /// Local AppleTalk socket number carrying this connection's DDP type 7 packets.
     public nonisolated let localSocket: UInt8
 
-    /// Local AppleTalk address if known (e.g., bound `AppleTalkSocket`).
+    /// Local AppleTalk internet socket address, when backed by a bound socket.
     public nonisolated let localAddress: AppleTalkAddress?
 
-    /// Configuration used by this connection.
+    /// Timing and buffer configuration applied to this connection.
     public nonisolated let configuration: ADSPConfiguration
 
-    /// Stream of incoming out-of-band Attention messages.
-    /// Finishes when the connection closes.
+    /// Stream of accepted out-of-band Attention messages from the remote peer
+    /// ("Attention messages", pp. 12-19–12-22). Finishes when the connection closes.
     public nonisolated let attentionMessages: AsyncStream<ADSPAttentionMessage>
 
-    /// Stream yielding whenever the remote peer issues a valid Forward Reset
-    /// (indicating unread receive data was discarded).
+    /// Stream yielding each time the remote peer issues a valid Forward Reset (`0x86`)
+    /// that discards unread local receive data ("Forward resets", pp. 12-9–12-10).
     public nonisolated let forwardResets: AsyncStream<Void>
 
-    /// Current connection lifecycle state.
+    /// Current connection lifecycle state ("Connection states", p. 12-5).
     public var state: ADSPConnectionState { stateMachine.state }
 
-    /// Remote peer's AppleTalk address (populated once opening/open).
+    /// Remote peer's AppleTalk internet socket address (`RemAddr`, p. 12-22).
     public var remoteAddress: AppleTalkAddress? { stateMachine.remoteAddress }
 
-    /// Remote peer's ADSP connection ID (populated once established).
+    /// Remote peer's ADSP connection identifier (`RemConnID`, p. 12-22; `0` until established).
     public var remoteConnID: UInt16 { stateMachine.remoteConnID }
 
     // MARK: Internal State
@@ -163,6 +194,7 @@ public actor ADSPConnection {
 
     // MARK: Initialization
 
+    /// Create an unstarted ADSP connection bound to `transport`.
     init(
         localConnID: UInt16,
         transport: ADSPConnectionTransport,
@@ -193,10 +225,12 @@ public actor ADSPConnection {
 
     // MARK: - Client Dialers
 
-    /// Actively open an ADSP connection to `destination` by allocating a socket on `node`.
+    /// Actively open an ADSP connection to `destination` by allocating a socket on `node`
+    /// and running the 3-way open handshake ("Connection-opening dialog", pp. 12-24–12-25,
+    /// Fig. 12-8 p. 12-25).
     ///
     /// The socket opened on `node` is owned by the connection and closed automatically
-    /// when the connection closes or if the handshake fails.
+    /// when the connection closes or if the open handshake fails.
     public static func connect(
         to destination: AppleTalkAddress,
         using node: AppleTalkNode,
@@ -225,11 +259,11 @@ public actor ADSPConnection {
         }
     }
 
-    /// Actively open an ADSP connection to `destination` over an already-bound `AppleTalkBoundSocketIO`
-    /// (such as an `AppleTalkSocket`).
+    /// Actively open an ADSP connection to `destination` over an already-bound
+    /// ``AppleTalkBoundSocketIO`` (such as an ``AppleTalkSocket``).
     ///
-    /// The caller retains ownership of `io` (it is not closed when the connection closes unless
-    /// `closeIOOnTeardown` is `true`).
+    /// Supports both standard 3-way open (Fig. 12-8, p. 12-25) and simultaneous open
+    /// when both peers dial each other's known sockets (Fig. 12-9, p. 12-26).
     public static func connect(
         to destination: AppleTalkAddress,
         over io: any AppleTalkBoundSocketIO,
@@ -257,7 +291,7 @@ public actor ADSPConnection {
         }
     }
 
-    /// Actively open an ADSP connection to `destination` over an arbitrary `AppleTalkDatagramIO`.
+    /// Actively open an ADSP connection to `destination` over an arbitrary ``AppleTalkDatagramIO``.
     public static func connect(
         to destination: AppleTalkAddress,
         over io: any AppleTalkDatagramIO,
@@ -288,6 +322,8 @@ public actor ADSPConnection {
 
     // MARK: - Internal Handshake Entry Points
 
+    /// Launch the reader loop (if `.ownedIO`), send `OpenReq (0x81)`, arm the open retry
+    /// timer, and suspend until the connection reaches `.open` or fails.
     func performActiveOpen(
         to destination: AppleTalkAddress,
         addressFilter: AppleTalkAddress?
@@ -301,6 +337,8 @@ public actor ADSPConnection {
         try await waitUntilOpen()
     }
 
+    /// Accept an incoming `OpenReq (0x81)` on a passive listener-hosted connection,
+    /// sending `OpenReqAck (0x83)` and arming the open retry timer (Fig. 12-8, p. 12-25).
     func startPassiveOpen(
         request: ADSPPacket,
         from source: AppleTalkAddress
@@ -315,6 +353,7 @@ public actor ADSPConnection {
         return stateMachine.state == .openingPassive
     }
 
+    /// Suspend until the connection completes its open handshake or terminates with an error.
     func waitUntilOpen() async throws {
         if stateMachine.state == .open { return }
         if stateMachine.state == .closed {
@@ -331,6 +370,8 @@ public actor ADSPConnection {
         }
     }
 
+    /// Feed a decoded incoming ADSP packet into ``ADSPStateMachine``, update timers
+    /// (including resetting the 30 s probe timer per p. 12-5), and execute emitted actions.
     func deliverIncoming(packet: ADSPPacket, from source: AppleTalkAddress) async {
         let now = ContinuousClock.now
         let wasOpenOrClosing = stateMachine.state == .open || stateMachine.state == .closing
@@ -339,14 +380,15 @@ public actor ADSPConnection {
 
         let actions = stateMachine.receive(packet: packet, from: source)
 
-        // Reset probe timer on any valid packet received for this connection (Ch. 12 p. 12-5).
+        // Any valid packet received from the remote end resets the connection probe timer
+        // ("Half-open connections and the connection timer", p. 12-5).
         if (stateMachine.state == .open || stateMachine.state == .closing),
            source == stateMachine.remoteAddress,
            packet.header.sourceConnID == stateMachine.remoteConnID {
             probeDeadline = now.advanced(by: configuration.probeInterval)
         }
 
-        // Update retransmit timer when ACK advances or queue empties.
+        // Restart the retransmit timer whenever unacked/unsent data begins or ACK progresses.
         if stateMachine.needsRetransmitTimer {
             if !hadUnacked || stateMachine.firstRtmtSeq != prevFirstRtmt || retransmitDeadline == nil {
                 retransmitDeadline = now.advanced(by: configuration.retransmitInterval)
@@ -376,13 +418,15 @@ public actor ADSPConnection {
 
     /// Send bytes on the reliable ordered ADSP stream, optionally marking End-of-Message (`eom`).
     ///
-    /// Automatically segments payloads exceeding 572 bytes and applies backpressure
-    /// if the local send buffer is full.
+    /// Automatically segments payloads into `<= 572`-byte ADSP Data packets ("Packet format",
+    /// p. 12-12), honors the peer's sliding receive window ("Flow control and windows",
+    /// pp. 12-8–12-9), and suspends for backpressure if the local send buffer is saturated.
+    /// A zero-byte write with `eom == true` emits a valid zero-byte EOM-only packet (p. 12-9).
     public func send(_ data: Data, eom: Bool = false) async throws {
         guard !data.isEmpty || eom else { return }
 
-        // Apply backpressure when local send buffer is saturated, chunking very large writes
-        // if needed so a single write larger than `maxSendBufferSize` still succeeds smoothly.
+        // Split writes larger than `maxSendBufferSize` so callers can stream arbitrarily large
+        // payloads without deadlocking on local backpressure.
         let maxChunk = max(ADSPConstants.maxDataPayloadSize, configuration.maxSendBufferSize)
         if data.count > maxChunk {
             var offset = data.startIndex
@@ -423,7 +467,8 @@ public actor ADSPConnection {
         rescheduleTimer(now: now)
     }
 
-    /// Wait until all currently enqueued outbound data has been acknowledged by the remote peer.
+    /// Suspend until all currently enqueued outbound data and EOM markers have been
+    /// acknowledged by the remote peer (`FirstRtmtSeq >= targetSeq`).
     public func flush() async throws {
         guard stateMachine.state == .open || stateMachine.state == .closing else {
             if stateMachine.isSendQueueEmpty && terminalError == nil {
@@ -449,11 +494,13 @@ public actor ADSPConnection {
         }
     }
 
-    /// Receive up to `maxBytes` of contiguous in-order data (stopping at an EOM boundary).
+    /// Receive up to `maxBytes` of contiguous in-order data, stopping at an EOM message
+    /// boundary ("ADSP messages", p. 12-9).
     ///
-    /// - Returns: `ADSPReceivedData` (with `eom == true` at message boundaries, including
-    ///   zero-byte EOM-only packets), or `nil` on clean EOF once all buffered data has been read.
-    /// - Throws: `ADSPError` if the connection failed abnormally (e.g., probe timeout).
+    /// - Returns: An ``ADSPReceivedData`` chunk (with `eom == true` at message boundaries,
+    ///   including zero-byte EOM-only packets), or `nil` on clean EOF once all buffered
+    ///   data has been read.
+    /// - Throws: ``ADSPError`` if the connection terminated abnormally (e.g. probe timeout).
     public func receive(maxBytes: Int = 65535) async throws -> ADSPReceivedData? {
         let clampedMax = max(1, maxBytes)
 
@@ -495,7 +542,8 @@ public actor ADSPConnection {
         }
     }
 
-    /// Async stream view over ``receive(maxBytes:)`` for `for try await` consumption.
+    /// Convenience `AsyncThrowingStream` wrapper over ``receive(maxBytes:)`` for
+    /// `for try await` stream iteration.
     public nonisolated var incomingData: AsyncThrowingStream<ADSPReceivedData, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -517,10 +565,11 @@ public actor ADSPConnection {
     // MARK: - Public Attention API
 
     /// Send an out-of-band Attention message (`code` in `0x0000...0xEFFF`, `data.count <= 570`)
-    /// and wait until the remote peer acknowledges it.
+    /// and suspend until the remote peer acknowledges it via `AttentionAck (0x90)` or a
+    /// reverse `Attention (0x50)` packet ("Attention messages", pp. 12-19–12-22).
     ///
-    /// Concurrent callers are serialized automatically to uphold ADSP's stop-and-wait
-    /// attention sequencing rule (Ch. 12 p. 12-20).
+    /// Concurrent callers are serialized automatically to enforce ADSP's stop-and-wait
+    /// requirement of at most one unacknowledged Attention message per direction (p. 12-21).
     public func sendAttention(code: UInt16, data: Data = Data()) async throws {
         guard code <= ADSPConstants.maxAttentionCode else {
             throw ADSPError.invalidAttentionCode(code)
@@ -553,6 +602,7 @@ public actor ADSPConnection {
                         continuation.resume(throwing: error)
                     }
                 } else {
+                    // Stop-and-wait (p. 12-21): queue until the in-flight Attention is ACKed.
                     queuedAttentionWaiters.append(ADSPPendingAttention(id: waiterID, message: message, continuation: continuation))
                 }
             }
@@ -563,9 +613,10 @@ public actor ADSPConnection {
 
     // MARK: - Public Forward Reset API
 
-    /// Issue a Forward Reset (`0x86`), discarding unsent/unacked outbound data and
-    /// instructing the remote peer to discard undelivered receive data, then wait for
-    /// Forward Reset Acknowledgment (`0x87`).
+    /// Issue a Forward Reset (`0x86`), discarding all unsent and unacknowledged outbound
+    /// bytes and instructing the remote peer to purge undelivered receive data, then
+    /// suspend until a valid Forward Reset Acknowledgment (`0x87`) arrives
+    /// ("Forward resets", pp. 12-9–12-10).
     public func forwardReset() async throws {
         guard stateMachine.state == .open else {
             throw terminalError ?? ADSPError.connectionClosed
@@ -593,11 +644,11 @@ public actor ADSPConnection {
 
     // MARK: - Public Close API
 
-    /// Close the connection.
+    /// Close the ADSP connection ("Connection closing", pp. 12-38–12-39).
     ///
-    /// - Parameter abort: When `false` (default), drains unacknowledged send data up to
-    ///   `configuration.closeDrainTimeout` before sending `Close Connection Advice (0x85)`.
-    ///   When `true`, sends `Close Advice` immediately and tears down.
+    /// - Parameter abort: When `false` (default), waits up to `configuration.closeDrainTimeout`
+    ///   for outstanding outbound bytes to be acknowledged before transmitting `CloseAdvice (0x85)`.
+    ///   When `true`, sends `CloseAdvice (0x85)` immediately and tears down.
     public func close(abort: Bool = false) async {
         let now = ContinuousClock.now
         let actions = stateMachine.initiateClose(abort: abort)
@@ -610,7 +661,7 @@ public actor ADSPConnection {
         await executeActions(actions, now: now)
         rescheduleTimer(now: now)
 
-        // If draining cleanly, wait until the state machine finishes draining or times out.
+        // Wait for graceful drain to finish or hit `closeDrainDeadline`.
         if stateMachine.state == .closing {
             let drainEnd = closeDrainDeadline ?? now.advanced(by: configuration.closeDrainTimeout)
             while stateMachine.state == .closing {
@@ -628,6 +679,7 @@ public actor ADSPConnection {
 
     // MARK: - Reader & Timer Loops
 
+    /// Spawn the background DDP read loop when backed by `.ownedIO`.
     private func startReaderIfNeeded() {
         guard readerTask == nil else { return }
         guard case .ownedIO(let io, _, _, _) = transport else { return }
@@ -644,6 +696,7 @@ public actor ADSPConnection {
                     return
                 }
                 guard let datagram else { continue }
+                // Filter strictly to DDP type 7 (ADSP; "Packet format", p. 12-12).
                 guard datagram.protocolType == ADSPConstants.ddpType else { continue }
                 guard let packet = try? ADSPWire.decode(datagram.payload) else { continue }
                 let source = AppleTalkAddress(
@@ -666,6 +719,8 @@ public actor ADSPConnection {
         await executeActions(actions, now: .now)
     }
 
+    /// Schedule a single deadline-driven `ContinuousClock` wakeup for the earliest active
+    /// protocol timer (no busy polling; WASI-safe).
     private func rescheduleTimer(now: ContinuousClock.Instant) {
         if stateMachine.state == .closed {
             timerTask?.cancel()
@@ -690,6 +745,7 @@ public actor ADSPConnection {
             return
         }
 
+        // Reuse the existing sleeper if it will already wake at or before `earliest`.
         if let current = scheduledWakeup, current <= earliest, timerTask != nil {
             return
         }
@@ -705,6 +761,7 @@ public actor ADSPConnection {
         }
     }
 
+    /// Dispatch any protocol timers whose deadlines have passed, then re-arm the next earliest timer.
     private func handleTimerWakeup() async {
         scheduledWakeup = nil
         timerTask = nil
@@ -753,6 +810,7 @@ public actor ADSPConnection {
 
     // MARK: - Action Execution
 
+    /// Execute the ordered side-effect list emitted by ``ADSPStateMachine``.
     private func executeActions(_ actions: [ADSPAction], now: ContinuousClock.Instant) async {
         for action in actions {
             switch action {
@@ -761,6 +819,7 @@ public actor ADSPConnection {
 
             case .opened:
                 openDeadline = nil
+                // Start the 30 s connection probe timer upon opening (p. 12-5).
                 probeDeadline = now.advanced(by: configuration.probeInterval)
                 let waiters = openWaiters
                 openWaiters.removeAll()
@@ -780,6 +839,7 @@ public actor ADSPConnection {
                 let waiter = inFlightAttentionWaiter
                 inFlightAttentionWaiter = nil
                 waiter?.resume()
+                // Advance to the next queued Attention message under stop-and-wait (p. 12-21).
                 await startNextQueuedAttention(now: now)
 
             case .forwardResetReceived:
@@ -797,6 +857,7 @@ public actor ADSPConnection {
         }
     }
 
+    /// Encode and send a single ADSP packet over DDP type 7.
     private func transmitPacket(_ packet: ADSPPacket, to destination: AppleTalkAddress) async {
         let encoded: Data
         do {
@@ -871,6 +932,8 @@ public actor ADSPConnection {
         }
     }
 
+    /// Tear down timers, fail pending outbound/open waiters, drain buffered inbound data
+    /// before delivering EOF/error to readers, finish AsyncStreams, and release transport resources.
     private func handleClosed(error: ADSPError?) async {
         if terminalError == nil {
             terminalError = error
@@ -912,7 +975,7 @@ public actor ADSPConnection {
         forwardResetWaiters.removeAll()
         for w in rResetWaiters { w.resume(throwing: closeErr) }
 
-        // Deliver any already-buffered data to waiting readers before signaling EOF/error.
+        // Deliver any already-buffered in-order bytes to waiting readers before signaling EOF/error.
         await drainReceiveWaiters(now: .now)
         let rWaiters = receiveWaiters
         receiveWaiters.removeAll()

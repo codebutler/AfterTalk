@@ -1782,9 +1782,12 @@ public enum AppleTalkPacketDecoder {
         )
     }
 
-    /// Dissect an AppleTalk Data Stream Protocol (ADSP) header (DDP protocol type `7`) per
-    /// *Inside AppleTalk, Second Edition*, Ch. 12 (pp. 12-1–12-39; 13-byte fixed ADSP header:
-    /// bytes `0..1` = Source ConnID, byte `12` = ADSP Descriptor with bit `7` (`0x80`) = Control flag).
+    /// Dissect an ADSP packet (DDP type 7) per *Inside AppleTalk, Second Edition*, Chapter 12:
+    /// - 13-byte fixed header & descriptor flags ("Packet format", pp. 12-12–12-13, Fig. 12-2)
+    /// - Control codes 0–8 ("Control packets", pp. 12-14–12-15)
+    /// - 8-byte open-connection parameters ("Open-connection Control packet format",
+    ///   pp. 12-27–12-29, Fig. 12-11)
+    /// - Attention messages & ACKs ("Attention messages", pp. 12-19–12-22, Fig. 12-7)
     private static func decodeADSP(_ payload: Data) -> UpperLayerResult {
         var details: [(field: String, value: String)] = [
             ("ADSP Length", "\(payload.count) bytes"),
@@ -1793,6 +1796,8 @@ public enum AppleTalkPacketDecoder {
         do {
             packet = try ADSPWire.decode(payload)
         } catch {
+            // Even when malformed (e.g., reserved control code 9..15 or bad length), surface
+            // raw Source ConnID and Descriptor bytes if the 13-byte header is present (Fig. 12-2).
             if payload.count >= ADSPConstants.headerSize {
                 let s = payload.startIndex
                 let cid = (UInt16(payload[s]) << 8) | UInt16(payload[s + 1])
@@ -1814,6 +1819,8 @@ public enum AppleTalkPacketDecoder {
         details.append(("Source ConnID", "\(hdr.sourceConnID)"))
         details.append(("Descriptor", "0x\(desc.rawValue.hex(2)) (\(desc.description))"))
 
+        // Decode descriptor flag bits per Fig. 12-2 (p. 12-13):
+        // 0x80 Control, 0x40 AckRequest, 0x20 EOM, 0x10 Attention.
         var flags: [String] = []
         if desc.isControl { flags.append("Control") }
         if desc.isAckRequest { flags.append("AckReq") }
@@ -1825,6 +1832,7 @@ public enum AppleTalkPacketDecoder {
 
         switch packet.body {
         case .data(let data):
+            // Client Data packet (Fig. 12-2, p. 12-13; 0..572 bytes payload).
             details.append(("First Byte Seq", "\(hdr.firstByteSeq)"))
             details.append(("Next Recv Seq", "\(hdr.nextRecvSeq)"))
             details.append(("Recv Window", "\(hdr.recvWindow)"))
@@ -1843,6 +1851,7 @@ public enum AppleTalkPacketDecoder {
             )
 
         case .open(let params):
+            // Open Connection control packet (codes 1..4; Fig. 12-11 p. 12-29, table p. 12-28).
             let code = desc.controlCode ?? .openRequest
             details.append(("Control Code", "\(code.description) (\(code.rawValue))"))
             details.append(("First Byte Seq", "\(hdr.firstByteSeq)"))
@@ -1866,6 +1875,8 @@ public enum AppleTalkPacketDecoder {
             )
 
         case .control:
+            // Header-only Control packet ("Control packets", pp. 12-14–12-15):
+            // code 0 is Probe when AckRequest=1 (0xC0) or Ack when AckRequest=0 (0x80).
             let code = desc.controlCode ?? .probeOrAck
             let kindName: String
             if code == .probeOrAck {
@@ -1887,10 +1898,15 @@ public enum AppleTalkPacketDecoder {
             )
 
         case .attention(let msg):
+            // Attention Data packet (0x50; Fig. 12-7 p. 12-20): header holds attention sequence
+            // numbers and PktAttnRecvWdw = 0; payload is 2-byte AttnCode + 0..570 bytes AttnData.
+            // Codes 0xF000...0xFFFF are reserved by Apple ("Attention messages", p. 12-19).
+            let isReservedCode = msg.code > ADSPConstants.maxAttentionCode
+            let codeStr = isReservedCode ? "0x\(msg.code.hex(4)) (reserved)" : "0x\(msg.code.hex(4))"
             details.append(("Attn Send Seq", "\(hdr.firstByteSeq)"))
             details.append(("Attn Recv Seq", "\(hdr.nextRecvSeq)"))
             details.append(("Attn Recv Window", "\(hdr.recvWindow)"))
-            details.append(("Attention Code", "0x\(msg.code.hex(4))"))
+            details.append(("Attention Code", codeStr))
             details.append(("Attention Data Length", "\(msg.data.count) bytes"))
 
             let summary = "ADSP Attention CID=\(hdr.sourceConnID) code=0x\(msg.code.hex(4)) aseq=\(hdr.firstByteSeq) aack=\(hdr.nextRecvSeq) (\(msg.data.count) \(msg.data.count == 1 ? "byte" : "bytes"))"
@@ -1902,6 +1918,7 @@ public enum AppleTalkPacketDecoder {
             )
 
         case .attentionAck:
+            // Attention Ack control packet (0x90; p. 12-12, p. 12-22): header-only.
             details.append(("Attn Send Seq", "\(hdr.firstByteSeq)"))
             details.append(("Attn Recv Seq", "\(hdr.nextRecvSeq)"))
             details.append(("Attn Recv Window", "\(hdr.recvWindow)"))

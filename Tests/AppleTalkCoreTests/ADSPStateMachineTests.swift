@@ -548,4 +548,35 @@ struct ADSPStateMachineTests {
         #expect(client.inFlightAttention == nil)
         #expect(client.sendWindowEnd == dataWindowBefore)
     }
+
+    @Test func outOfRangeAckAndOutOfWindowCloseAdviceAreIgnored() throws {
+        var serverConfig = ADSPConfiguration.standard
+        serverConfig.receiveBufferSize = 100
+        var (client, server) = try openPair(serverConfig: serverConfig)
+
+        // Out-of-range PktNextRecvSeq (ahead of client.sendSeq) MUST NOT advance sendWindowEnd (p. 12-8).
+        let windowBefore = client.sendWindowEnd
+        let bogusAck = ADSPPacket.control(
+            .probeOrAck,
+            sourceConnID: 200,
+            firstByteSeq: 0,
+            nextRecvSeq: 50_000,
+            recvWindow: 100
+        )
+        _ = client.receive(packet: bogusAck, from: serverAddr)
+        #expect(client.firstRtmtSeq == 0)
+        #expect(client.sendWindowEnd == windowBefore)
+
+        // Wildly out-of-window CloseAdvice MUST NOT pin a deferred close on server (p. 12-39).
+        let bogusClose = ADSPPacket.control(
+            .closeAdvice,
+            sourceConnID: 100,
+            firstByteSeq: 500_000,
+            nextRecvSeq: 0,
+            recvWindow: 100
+        )
+        let closeActions = server.receive(packet: bogusClose, from: clientAddr)
+        #expect(server.state == .open)
+        #expect(closeActions.isEmpty)
+    }
 }
