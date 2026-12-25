@@ -7,6 +7,7 @@ build/
 *.SYM
 imgui.ini
 DerivedData/
+AfterTalk.xcodeproj/
 *.xcuserstate
 *.xcscmblueprint
 *.xccheckout

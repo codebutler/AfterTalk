@@ -16,6 +16,28 @@ trap cleanup EXIT
 echo "=== AfterTalk Daemon Installer ($CONFIG) ==="
 echo
 
+# Generate Xcode project from project.yml (AfterTalk.xcodeproj is gitignored)
+XCODEGEN_BIN="$(command -v xcodegen || true)"
+if [[ -z "$XCODEGEN_BIN" ]]; then
+    for candidate in /opt/homebrew/bin/xcodegen /usr/local/bin/xcodegen; do
+        if [[ -x "$candidate" ]]; then
+            XCODEGEN_BIN="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -n "$XCODEGEN_BIN" ]]; then
+    echo "Generating AfterTalk.xcodeproj from project.yml..."
+    "$XCODEGEN_BIN" generate
+elif [[ ! -d "AfterTalk.xcodeproj" ]]; then
+    echo "ERROR: AfterTalk.xcodeproj not found and 'xcodegen' is not installed." >&2
+    echo "Install XcodeGen (e.g., 'brew install xcodegen') and re-run." >&2
+    exit 1
+else
+    echo "WARNING: 'xcodegen' not found; using existing AfterTalk.xcodeproj (may be stale)." >&2
+fi
+echo
+
 # Build into a deterministic DerivedData directory
 echo "Building AfterTalk ($CONFIG)..."
 XCODEBUILD_ARGS=(
