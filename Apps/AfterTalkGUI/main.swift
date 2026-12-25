@@ -224,7 +224,6 @@ MainActor.assumeIsolated {
             AppFonts.load(dpiScale: dpiScale)
             if appState.showWidgetGallery {
                 platinumSchemes[0].apply()
-                ImGuiBootstrap.setViewportsEnabled(false)
             } else {
                 appState.applyCurrentScheme()
             }
@@ -613,7 +612,6 @@ MainActor.assumeIsolated {
             AppFonts.load(dpiScale: dpiScale)
             if appState.showWidgetGallery {
                 platinumSchemes[0].apply()
-                ImGuiBootstrap.setViewportsEnabled(false)
             } else {
                 appState.applyCurrentScheme()
             }

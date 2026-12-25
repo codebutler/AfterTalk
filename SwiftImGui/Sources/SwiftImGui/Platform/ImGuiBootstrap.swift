@@ -8,24 +8,38 @@ import CImGui
 /// between platforms.
 @MainActor
 public enum ImGuiBootstrap {
-    /// Creates the Dear ImGui context and applies standard SwiftImGui + Platinum defaults.
+    /// Creates a Dear ImGui context (optionally sharing a font atlas) and applies
+    /// standard SwiftImGui + Platinum defaults.
+    @discardableResult
     public static func configureContext(
         dpiScale: Float,
-        showsMainWindow: Bool,
+        showsMainWindow: Bool = true,
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>? = nil,
+        nativeWindowMode: Bool = false,
         iniFilename: UnsafePointer<CChar>? = nil
-    ) {
-        _ = ImGui.CreateContext(nil)
+    ) -> OpaquePointer? {
+        let ctx = CImGui_CreateContextWithAtlas(sharedFontAtlas)
+        if let ctx {
+            ImGui.SetCurrentContext(ctx)
+        }
         let io = ImGui.GetIO()
         io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
         io.pointee.ConfigWindowsMoveFromTitleBarOnly = true
         io.pointee.IniFilename = iniFilename
-
-        if !showsMainWindow {
-            io.pointee.ConfigViewportsNoAutoMerge = true
-        }
+        CImGui_SetNativeWindowMode(nativeWindowMode)
 
         applyPlatinumStyle(dpiScale: dpiScale)
+        if nativeWindowMode {
+            // Each OS window tightly wraps one Platinum window at (0, 0)..(w, h) with no inner safe-area inset.
+            let style = ImGui.GetStyle()
+            style.pointee.DisplayWindowPadding = ImVec2(0, 0)
+            style.pointee.DisplaySafeAreaPadding = ImVec2(0, 0)
+        }
+        if sharedFontAtlas != nil {
+            // Preserve the current runtime Platinum color scheme when creating secondary window contexts.
+            CImGui_ApplyCurrentPlatinumColorScheme()
+        }
+        return ctx
     }
 
     /// Applies Classic Mac OS 9 Platinum geometry, complete base color palette,
@@ -104,24 +118,18 @@ public enum ImGuiBootstrap {
             }
         }
 
-        // Default Platinum color scheme: Lavender
-        PlatinumSetColorScheme(
-            0x99, 0x99, 0xCC,
-            0xBB, 0xBB, 0xEE,
-            0x77, 0x77, 0xAA,
-            0x55, 0x55, 0x88,
-            0x33, 0x33, 0x66
-        )
-    }
-
-    /// Enables or disables ImGui multi-viewport mode safely via C helper.
-    public static func setViewportsEnabled(_ enabled: Bool) {
-        CImGui_SetViewportsEnabled(enabled)
-    }
-
-    /// Returns whether ImGui multi-viewport mode is enabled.
-    public static var isViewportsEnabled: Bool {
-        CImGui_IsViewportsEnabled()
+        // Default Platinum color scheme: Lavender (only set if not yet customized)
+        if CImGui_GetPlatinumSchemeGeneration() <= 1 {
+            PlatinumSetColorScheme(
+                0x99, 0x99, 0xCC,
+                0xBB, 0xBB, 0xEE,
+                0x77, 0x77, 0xAA,
+                0x55, 0x55, 0x88,
+                0x33, 0x33, 0x66
+            )
+        } else {
+            CImGui_ApplyCurrentPlatinumColorScheme()
+        }
     }
 
     /// Safe count of loaded fonts in the active ImGui font atlas.

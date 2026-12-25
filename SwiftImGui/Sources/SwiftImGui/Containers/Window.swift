@@ -19,28 +19,30 @@ public enum WindowCondition {
 
 /// A top-level ImGui window created with `Begin`/`End`.
 ///
-/// Always calls `ImGui.End()` regardless of whether `Begin` returns true,
-/// as required by the ImGui API contract.
+/// In native multi-window mode (`NativeWindowManager.shared.isEnabled`), each top-level
+/// `Window` automatically maps to its own native OS window (`NSWindow` on macOS, `SDL_Window`
+/// on Linux Wayland/X11) and its own `ImGuiContext` sharing the application's `ImFontAtlas`.
 ///
-/// Size, position, size constraints, and content size are attached directly to
-/// `Window` via modifiers (`.size(...)`, `.position(...)`, `.sizeConstraints(...)`,
-/// `.contentSize(...)`) so they are applied immediately before `ImGui.Begin` and
-/// can never leak onto a sibling window.
+/// Size, position, size constraints, content size, and style overrides are attached directly
+/// to `Window` via parameters or modifiers so they execute inside the window's own context
+/// and can never leak onto a sibling window.
 public struct Window: UIComponent {
     /// Bottom grow-box gutter height (15pt) reserved by resizable Platinum WDEF 64 windows.
     public static let resizableBottomGutter: Float = 15
 
     /// Bottom gutter height for the currently rendering window (0 for non-resizable/auto-resized windows).
-    public private(set) static var currentBottomGutter: Float = 0
+    public internal(set) static var currentBottomGutter: Float = 0
 
     let name: String
     var open: Binding<Bool>?
     var flags: ImGuiWindowFlags
     var isPalette: Bool
+    var isModal: Bool
     var nextSize: (size: ImVec2, cond: ImGuiCond)?
     var nextPos: (pos: ImVec2, cond: ImGuiCond, pivot: ImVec2)?
     var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     var nextContentSize: ImVec2?
+    var styleOverrides: [WindowStyleOverride] = []
     let content: () -> Void
 
     @discardableResult
@@ -56,6 +58,7 @@ public struct Window: UIComponent {
         maxSize: ImVec2? = nil,
         contentSize: ImVec2? = nil,
         isPalette: Bool = false,
+        isModal: Bool = false,
         flags: ImGuiWindowFlags = 0,
         @UIBuilder content: @escaping () -> Void
     ) {
@@ -63,6 +66,7 @@ public struct Window: UIComponent {
         self.open = open
         self.flags = flags
         self.isPalette = isPalette
+        self.isModal = isModal
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
         if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
         if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
@@ -71,6 +75,27 @@ public struct Window: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey == nil {
+            NativeWindowManager.shared.renderWindow(NativeWindowSpec(
+                name: name,
+                open: open,
+                flags: flags,
+                isPalette: isPalette,
+                isModal: isModal,
+                nextSize: nextSize,
+                nextPos: nextPos,
+                nextSizeConstraints: nextSizeConstraints,
+                nextContentSize: nextContentSize,
+                styleOverrides: styleOverrides,
+                content: content
+            ))
+            return
+        }
+
+        for ov in styleOverrides {
+            ov.push()
+        }
+
         if let pos = nextPos {
             ImGui.SetNextWindowPos(pos.pos, pos.cond, pos.pivot)
         }
@@ -106,6 +131,10 @@ public struct Window: UIComponent {
         }
 
         ImGui.End()
+
+        for ov in styleOverrides.reversed() {
+            ov.pop()
+        }
     }
 
     // MARK: - Modifiers
@@ -114,6 +143,13 @@ public struct Window: UIComponent {
     public func windowFlags(_ flags: ImGuiWindowFlags) -> Window {
         var copy = self
         copy.flags = flags
+        return copy
+    }
+
+    /// Marks this window as a modal/transient dialog (sets `SDL_SetWindowParent` + `SDL_SetWindowModal` on Linux).
+    public func modal(_ isModal: Bool = true) -> Window {
+        var copy = self
+        copy.isModal = isModal
         return copy
     }
 
@@ -164,6 +200,27 @@ public struct Window: UIComponent {
     public func contentSize(_ size: ImVec2) -> Window {
         var copy = self
         copy.nextContentSize = size
+        return copy
+    }
+
+    /// Applies a float style var inside this window's own `ImGuiContext`.
+    public func styleVar(_ idx: ImGuiStyleVar, _ value: Float) -> Window {
+        var copy = self
+        copy.styleOverrides.append(.floatVar(idx, value))
+        return copy
+    }
+
+    /// Applies an `ImVec2` style var inside this window's own `ImGuiContext`.
+    public func styleVar(_ idx: ImGuiStyleVar, _ value: ImVec2) -> Window {
+        var copy = self
+        copy.styleOverrides.append(.vec2Var(idx, value))
+        return copy
+    }
+
+    /// Applies a style color inside this window's own `ImGuiContext`.
+    public func styleColor(_ idx: ImGuiCol, _ color: ImVec4) -> Window {
+        var copy = self
+        copy.styleOverrides.append(.color(idx, color))
         return copy
     }
 }

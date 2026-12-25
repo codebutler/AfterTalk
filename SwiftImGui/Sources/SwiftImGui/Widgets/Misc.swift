@@ -141,19 +141,29 @@ public struct SetWindowFocus: UIComponent {
     }
 
     public func render() {
-        ImGui.SetWindowFocus(name)
+        Self.now(name)
     }
 
     /// Convenience for use inside action closures (non-builder context).
+    @MainActor
     public static func now(_ name: String) {
-        ImGui.SetWindowFocus(name)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.focusWindow(named: name)
+        } else {
+            ImGui.SetWindowFocus(name)
+        }
     }
 }
 
 /// Repositions a named window to absolute desktop coordinates.
 public struct SetWindowPosition {
+    @MainActor
     public static func now(_ name: String, x: Float, y: Float) {
-        ImGui.SetWindowPos(name, ImVec2(x, y), Int32(ImGuiCond_Always.rawValue))
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.setWindowPosition(named: name, x: x, y: y)
+        } else {
+            ImGui.SetWindowPos(name, ImVec2(x, y), Int32(ImGuiCond_Always.rawValue))
+        }
     }
 }
 
@@ -168,11 +178,16 @@ public struct SetWindowCollapsed: UIComponent {
     }
 
     public func render() {
-        ImGui.SetWindowCollapsed(name, collapsed, 0)
+        Self.now(name, collapsed: collapsed)
     }
 
+    @MainActor
     public static func now(_ name: String, collapsed: Bool) {
-        ImGui.SetWindowCollapsed(name, collapsed, 0)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.setWindowCollapsed(named: name, collapsed: collapsed)
+        } else {
+            ImGui.SetWindowCollapsed(name, collapsed, 0)
+        }
     }
 }
 

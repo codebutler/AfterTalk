@@ -20,7 +20,6 @@ struct VolumeSelectScreen: Screen {
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoDocking.rawValue |
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue |
@@ -32,6 +31,7 @@ struct VolumeSelectScreen: Screen {
         Window("Select Volume\(AfterTalkWindowID.volumeSelect)",
                size: ImVec2(dialogWidth, 0),
                sizeCondition: .always,
+               isModal: true,
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .volumeSelect }
 

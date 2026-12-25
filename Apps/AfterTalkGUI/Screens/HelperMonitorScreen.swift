@@ -20,7 +20,6 @@ struct HelperMonitorScreen: Screen {
     }()
 
     private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoDocking.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )

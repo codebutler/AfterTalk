@@ -15,9 +15,9 @@ struct ConnectingDialog: Screen {
             Window("Connecting###connecting_dlg",
                    size: ImVec2(290, 0),
                    sizeCondition: .always,
+                   isModal: true,
                    flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoCollapse.rawValue |
-                ImGuiWindowFlags_NoDocking.rawValue |
                 ImGuiWindowFlags_NoResize.rawValue |
                 ImGuiWindowFlags_AlwaysAutoResize.rawValue
             )) { [self] in

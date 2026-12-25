@@ -24,6 +24,13 @@ private actor DemoNoOpAFPTransport: AFPTransport {
 @MainActor
 enum ScreenshotCapture {
     static func startIfRequested(appState: AppState) {
+        if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1" {
+            appState.hasAutoStartedDiscovery = true
+            Task { @MainActor in
+                await setupMultiWindowDemo(appState: appState)
+            }
+            return
+        }
         guard let dirPath = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"],
               !dirPath.isEmpty else {
             return
@@ -46,6 +53,79 @@ enum ScreenshotCapture {
             } else {
                 await runCaptureSequence(appState: appState, outputDir: outputDir)
             }
+        }
+    }
+
+    /// Populates a live multi-window demo desktop (Finder resizable + Chooser/Get Info/Toolbar fixed-size
+    /// + overflowing Toolbar dropdown menu) without exiting, for interactive or Sway/Wayland QA.
+    private static func setupMultiWindowDemo(appState: AppState) async {
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.discoveryError = ""
+
+        appState.appleTalkBrowsingMode = 1
+        appState.browseScope = .automatic
+        appState.nbpBrowser.seedDemo(
+            entries: [
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "eth0"),
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "eth0"),
+                DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Engineering", network: 200, node: 142, socket: 254, interface: "eth0"),
+            ],
+            statuses: [InterfaceBrowseStatus(interface: "eth0", state: .browsing)],
+            zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
+            selectedZone: "Engineering"
+        )
+        if let q800Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "Quadra 800" }) {
+            appState.selectedChooserIndex = Int32(q800Idx)
+        }
+        appState.syncChooserSelectionIDFromIndex()
+
+        let baseDate = Date(timeIntervalSince1970: 943_920_000)
+        let demoItems: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Applications", isDir: true, label: 5, loc: (24, 18), offspring: 12, modDate: baseDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Documents", isDir: true, label: 7, loc: (128, 18), offspring: 3, modDate: baseDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "Utilities", isDir: true, label: 2, loc: (232, 18), offspring: 8, modDate: baseDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "Mac OS 9 Extras", isDir: true, label: 0, loc: (336, 18), offspring: 5, modDate: baseDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "Read Me First", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (24, 108), dataLen: 1120, modDate: baseDate),
+            makeDemoItem(nodeID: 15, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (128, 108), dataLen: 4096, rsrcLen: 1837, modDate: baseDate),
+            makeDemoItem(nodeID: 16, parentID: 2, name: "AppleShare Icon.png", isDir: false, type: "PNGf", creator: "ogle", label: 6, loc: (232, 108), dataLen: 2450, modDate: baseDate),
+            makeDemoItem(nodeID: 17, parentID: 2, name: "MacTCP 2.0.6.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (336, 108), dataLen: 18432, modDate: baseDate),
+        ]
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Quadra 800",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 4_294_967_296
+        volInfo.freeBytes = 2_899_102_924
+        session.volumeInfo = volInfo
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 60, left: 60, bottom: 420, right: 640)
+        session.directoryFinderInfo = dirFI
+        session.items = demoItems
+        session.rebuildListRows()
+        session.viewMode = .icon
+        session.selectedNodeIDs = [15]
+
+        appState.browserSessions = [session]
+        appState.showChooser = true
+        appState.showToolbar = true
+        if let simpleText = demoItems.first(where: { $0.nodeID == 15 }) {
+            appState.openGetInfo(item: simpleText, session: session)
+        }
+
+        if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO_POPUP"] == "1" {
+            await waitFrames(800)
+            SetWindowFocus.now(AfterTalkWindowID.toolbar)
+            await waitFrames(300)
+            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_chooser"
         }
     }
 

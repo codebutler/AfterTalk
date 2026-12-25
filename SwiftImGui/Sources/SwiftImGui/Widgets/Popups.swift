@@ -1,6 +1,9 @@
 import CImGui
 
 /// Wraps `BeginPopup`/`EndPopup` to create a popup that can be opened with `OpenPopup`.
+/// In native multi-window mode, popups render in a dedicated child OS popup window
+/// (`NSWindow` on macOS, `SDL_CreatePopupWindow` / `xdg_popup` on Linux) so they can
+/// overflow cleanly beyond their parent window's bounds.
 public struct Popup: UIComponent {
     private let strId: String
     private var flags: Int32
@@ -17,6 +20,12 @@ public struct Popup: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            if NativeWindowManager.shared.isPopupOpen(id: strId) {
+                NativeWindowManager.shared.enqueueMenuPopup(id: strId, content: content)
+            }
+            return
+        }
         if ImGui.BeginPopup(strId, flags) {
             content()
             ImGui.EndPopup()
@@ -32,6 +41,8 @@ public struct Popup: UIComponent {
 }
 
 /// Wraps `BeginPopupModal`/`EndPopupModal` to create a modal popup dialog.
+/// In native multi-window mode, renders as a native transient/modal child OS window
+/// (`SDL_SetWindowParent` + `SDL_SetWindowModal` on Linux, centered dialog `NSWindow` on macOS).
 public struct PopupModal: UIComponent {
     private let name: String
     private var open: Binding<Bool>?
@@ -67,6 +78,21 @@ public struct PopupModal: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            if NativeWindowManager.shared.isModalOpen(name: name) {
+                NativeWindowManager.shared.enqueueModal(
+                    name: name,
+                    open: open,
+                    size: nextSize?.size,
+                    sizeCond: nextSize?.cond ?? Int32(ImGuiCond_Always.rawValue),
+                    constraints: nextSizeConstraints,
+                    flags: flags,
+                    content: content
+                )
+            }
+            return
+        }
+
         if let pos = nextPos {
             ImGui.SetNextWindowPos(pos.pos, pos.cond, pos.pivot)
         }
@@ -151,6 +177,16 @@ public struct PopupContextItem: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            let popupKey = strId ?? "##ctx_item_\(ImGui.GetItemID())"
+            if ImGui.IsItemHovered(0) && ImGui.IsMouseReleased(mouseButton) {
+                NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+            }
+            if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
+                NativeWindowManager.shared.enqueueMenuPopup(id: popupKey, content: content)
+            }
+            return
+        }
         if ImGui.BeginPopupContextItem(strId, mouseButton) {
             content()
             ImGui.EndPopup()
@@ -182,6 +218,16 @@ public struct PopupContextWindow: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            let popupKey = strId ?? "##ctx_window"
+            if ImGui.IsWindowHovered(0) && !ImGui.IsAnyItemHovered() && ImGui.IsMouseReleased(mouseButton) {
+                NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+            }
+            if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
+                NativeWindowManager.shared.enqueueMenuPopup(id: popupKey, content: content)
+            }
+            return
+        }
         if ImGui.BeginPopupContextWindow(strId, mouseButton) {
             content()
             ImGui.EndPopup()
@@ -227,7 +273,7 @@ public struct PopupContextVoid: UIComponent {
     }
 }
 
-/// Calls `ImGui::OpenPopup` to open a popup by string ID or numeric ID.
+/// Calls `ImGui::OpenPopup` (or opens a native child popup in multi-window mode).
 public struct OpenPopup: UIComponent {
     private let strId: String?
     private let id: UInt32?
@@ -248,6 +294,12 @@ public struct OpenPopup: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            if let strId {
+                NativeWindowManager.shared.openPopup(id: strId, anchor: nil)
+            }
+            return
+        }
         if let strId {
             ImGui.OpenPopup(strId, flags)
         } else if let id {
@@ -256,8 +308,13 @@ public struct OpenPopup: UIComponent {
     }
 
     /// Convenience for use inside action closures (non-builder context).
+    @MainActor
     public static func now(_ strId: String, flags: Int32 = 0) {
-        ImGui.OpenPopup(strId, flags)
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            NativeWindowManager.shared.openPopup(id: strId, anchor: ImGui.GetMousePos())
+        } else {
+            ImGui.OpenPopup(strId, flags)
+        }
     }
 
     /// Sets the popup flags.
@@ -279,6 +336,12 @@ public struct OpenPopupOnItemClick: UIComponent {
     }
 
     public func render() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+            if let strId, ImGui.IsItemHovered(0) && ImGui.IsMouseReleased(mouseButton) {
+                NativeWindowManager.shared.openPopup(id: strId, anchor: ImGui.GetMousePos())
+            }
+            return
+        }
         ImGui.OpenPopupOnItemClick(strId, mouseButton)
     }
 
@@ -290,28 +353,26 @@ public struct OpenPopupOnItemClick: UIComponent {
     }
 }
 
-/// Calls `ImGui::CloseCurrentPopup` to close the current open popup.
+/// Calls `ImGui::CloseCurrentPopup` (and dismisses the active native popup/modal overlay in multi-window mode).
 public struct CloseCurrentPopup: UIComponent {
     public init() {}
 
     public func render() {
-        ImGui.CloseCurrentPopup()
+        Self.now()
     }
 
     /// Convenience for use inside action closures (non-builder context).
+    @MainActor
     public static func now() {
+        if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingOverlayKey != nil {
+            NativeWindowManager.shared.closeCurrentOverlay()
+        }
         ImGui.CloseCurrentPopup()
     }
 }
 
-/// Opens a popup when a trigger binding becomes true, then resets the binding.
+/// Opens a modal popup when a trigger binding becomes true, then resets the binding.
 /// Optionally runs a setup closure (e.g. to reset error state) when triggered.
-///
-/// ```swift
-/// OpenPopupTrigger("Delete", trigger: session.$showDeleteDialog) {
-///     session.operationError = ""
-/// }
-/// ```
 public struct OpenPopupTrigger: UIComponent {
     private let strId: String
     private let trigger: Binding<Bool>
@@ -325,9 +386,13 @@ public struct OpenPopupTrigger: UIComponent {
 
     public func render() {
         if trigger.value {
-            ImGui.OpenPopup(strId, 0)
             trigger.value = false
             onTrigger?()
+            if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                NativeWindowManager.shared.openModal(name: strId)
+            } else {
+                ImGui.OpenPopup(strId, 0)
+            }
         }
     }
 }

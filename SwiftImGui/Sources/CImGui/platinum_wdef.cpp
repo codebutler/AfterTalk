@@ -16,6 +16,64 @@ extern "C" uint8_t platinum_scheme_c3[3] = {0x77, 0x77, 0x77};
 extern "C" uint8_t platinum_scheme_c4[3] = {0x55, 0x55, 0x55};
 
 static bool g_platinum_next_button_default = false;
+static uint32_t g_platinum_scheme_generation = 1;
+
+extern "C" void CImGui_UpdateSharedFontAtlasNewFrame(ImFontAtlas* atlas, int frameCount, bool rendererHasTextures)
+{
+    if (!atlas) return;
+    ImFontAtlasUpdateNewFrame(atlas, frameCount, rendererHasTextures);
+}
+
+extern "C" uint32_t CImGui_GetPlatinumSchemeGeneration(void)
+{
+    return g_platinum_scheme_generation;
+}
+
+extern "C" void CImGui_ApplyCurrentPlatinumColorScheme(void)
+{
+    if (!GImGui) return;
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.Colors[ImGuiCol_WindowBg]         = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_TitleBg]          = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+    style.Colors[ImGuiCol_TitleBgActive]    = ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
+    style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
+
+    float s4r = platinum_scheme_c4[0] / 255.0f, s4g = platinum_scheme_c4[1] / 255.0f, s4b = platinum_scheme_c4[2] / 255.0f;
+    float s3r = platinum_scheme_c3[0] / 255.0f, s3g = platinum_scheme_c3[1] / 255.0f, s3b = platinum_scheme_c3[2] / 255.0f;
+    float s1r = platinum_scheme_c1[0] / 255.0f, s1g = platinum_scheme_c1[1] / 255.0f, s1b = platinum_scheme_c1[2] / 255.0f;
+    style.Colors[ImGuiCol_Header]         = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_HeaderHovered]  = ImVec4(s3r, s3g, s3b, 1.0f);
+    style.Colors[ImGuiCol_HeaderActive]   = ImVec4(s4r, s4g, s4b, 1.0f);
+    style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(s1r, s1g, s1b, 0.85f);
+    style.Colors[ImGuiCol_DragDropTarget] = ImVec4(s4r, s4g, s4b, 0.85f);
+}
+
+extern "C" float CImGui_GetCurrentWindowTitleBarHeight(void)
+{
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    return w ? w->TitleBarHeight : PLATINUM_TITLEBAR_HEIGHT;
+}
+
+extern "C" bool CImGui_IsCurrentWindowCollapsed(void)
+{
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    return w ? w->Collapsed : false;
+}
+
+extern "C" ImVec2 CImGui_GetCurrentWindowIdealSize(void)
+{
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    if (!w || !GImGui) return ImVec2(0.0f, 0.0f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 saved_size = vp->Size;
+    const ImVec2 saved_work_size = vp->WorkSize;
+    vp->Size = ImVec2(16384.0f, 16384.0f);
+    vp->WorkSize = ImVec2(16384.0f, 16384.0f);
+    ImVec2 ideal = ImGui::CalcWindowNextAutoFitSize(w);
+    vp->Size = saved_size;
+    vp->WorkSize = saved_work_size;
+    return ImVec2(ceilf(ideal.x), ceilf(ideal.y));
+}
 
 extern "C" void PlatinumSetNextButtonDefault(bool is_default)
 {
@@ -38,11 +96,9 @@ extern "C" bool PlatinumIsWindowActive(void)
     if (force_active) return true;
     ImGuiContext& g = *GImGui;
     if (!g.IO.AppFocused) return false;
+    if (g.IO.NativeWindowMode) return true;
     ImGuiWindow* window = g.CurrentWindow;
     if (!window) return true;
-    ImGuiViewportP* vp = window->Viewport;
-    if (vp && (vp->Flags & ImGuiViewportFlags_IsFocused))
-        return true;
     if (g.NavWindow && window->RootWindowForTitleBarHighlight == g.NavWindow->RootWindowForTitleBarHighlight)
         return true;
     return false;
@@ -60,21 +116,9 @@ extern "C" void PlatinumSetColorScheme(
     platinum_scheme_c2[0] = c2r; platinum_scheme_c2[1] = c2g; platinum_scheme_c2[2] = c2b;
     platinum_scheme_c3[0] = c3r; platinum_scheme_c3[1] = c3g; platinum_scheme_c3[2] = c3b;
     platinum_scheme_c4[0] = c4r; platinum_scheme_c4[1] = c4g; platinum_scheme_c4[2] = c4b;
+    g_platinum_scheme_generation++;
 
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.Colors[ImGuiCol_WindowBg]         = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-    style.Colors[ImGuiCol_TitleBg]          = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-    style.Colors[ImGuiCol_TitleBgActive]    = ImVec4(0.80f, 0.80f, 0.80f, 1.0f);
-    style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.87f, 0.87f, 0.87f, 1.0f);
-
-    float s4r = c4r / 255.0f, s4g = c4g / 255.0f, s4b = c4b / 255.0f;
-    float s3r = c3r / 255.0f, s3g = c3g / 255.0f, s3b = c3b / 255.0f;
-    float s1r = c1r / 255.0f, s1g = c1g / 255.0f, s1b = c1b / 255.0f;
-    style.Colors[ImGuiCol_Header]         = ImVec4(s4r, s4g, s4b, 1.0f);
-    style.Colors[ImGuiCol_HeaderHovered]  = ImVec4(s3r, s3g, s3b, 1.0f);
-    style.Colors[ImGuiCol_HeaderActive]   = ImVec4(s4r, s4g, s4b, 1.0f);
-    style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(s1r, s1g, s1b, 0.85f);
-    style.Colors[ImGuiCol_DragDropTarget] = ImVec4(s4r, s4g, s4b, 0.85f);
+    CImGui_ApplyCurrentPlatinumColorScheme();
 }
 
 extern "C" void PlatinumGetHighlightColor(uint8_t* r, uint8_t* g, uint8_t* b)
@@ -182,13 +226,10 @@ bool PlatinumRenderWindowOuterBorders(ImGuiWindow* window)
         const char* v = getenv("AFTERTALK_FORCE_ACTIVE");
         return v != NULL && v[0] == '1';
     }();
-    bool is_active = force_active || (g.IO.AppFocused && (window->RootWindowForTitleBarHighlight == g.NavWindow));
+    bool is_active = force_active || (g.IO.AppFocused && (g.IO.NativeWindowMode || (window->RootWindowForTitleBarHighlight == g.NavWindow)));
     if (!is_active && g.IO.AppFocused)
     {
         if (g.NavWindow && window->RootWindowForTitleBarHighlight == g.NavWindow->RootWindowForTitleBarHighlight)
-            is_active = true;
-        ImGuiViewportP* vp = window->Viewport;
-        if (vp && (vp->Flags & ImGuiViewportFlags_IsFocused))
             is_active = true;
     }
 

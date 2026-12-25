@@ -8,12 +8,16 @@ import Metal
 import MetalKit
 import UniformTypeIdentifiers
 
-/// The main application class that owns the NSWindow, Metal device, and ImGui context.
-/// Drives the main render loop via MTKViewDelegate.
+/// The main application class that owns the Metal device, ImGui contexts, and native OS windows.
+///
+/// - When `showsMainWindow == false` (default for multi-window Platinum apps like `AfterTalkGUI`),
+///   each top-level `Window(...)` owns its own borderless `NSWindow` + `MTKView` + `ImGuiContext`
+///   sharing one `ImFontAtlas` and one Metal device via `NativeWindowManager` / `MacNativeWindowHost`.
+/// - When `showsMainWindow == true` (e.g. `--widget-gallery`), renders all ImGui windows inside a
+///   single classic OS window and `ImGuiContext`.
 public final class Application {
-    /// When `false`, the main OS window is hidden and only viewport windows
-    /// are shown. Requires `ImGuiConfigFlags_ViewportsEnable`. The render
-    /// loop continues to run via timer even with the main window hidden.
+    /// When `false`, each top-level `Window(...)` is hosted in its own native borderless `NSWindow`.
+    /// When `true`, renders inside a single standard macOS window.
     public var showsMainWindow = true
     public var initialWindowSize = NSSize(width: 1280, height: 720)
     /// Application display name used for the native macOS application menu (About/Hide/Quit).
@@ -33,22 +37,19 @@ public final class Application {
     /// Optional callback to veto or confirm application termination (e.g., when background services are running).
     @MainActor public static var onShouldTerminate: (() -> NSApplication.TerminateReply)?
 
-    /// Pending offscreen Metal snapshot request (captured cleanly after the next rendered frame).
-    @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
-
-    /// Request a crisp Retina PNG snapshot of currently visible ImGui viewport windows.
-    /// Pass `focusedOnly: true` to capture only the active/frontmost viewport window.
+    /// Request a crisp Retina PNG snapshot of currently visible native windows (and open child popups).
+    /// Pass `focusedOnly: true` to capture only the active/frontmost window (plus any child popup).
     @MainActor
     public static func requestSnapshot(to url: URL, focusedOnly: Bool = false, completion: (() -> Void)? = nil) {
-        pendingSnapshot = (url, focusedOnly, completion)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.requestSnapshot(to: url, focusedOnly: focusedOnly, completion: completion)
+        } else {
+            pendingFramebufferCapturePath = url.path
+            completion?()
+        }
     }
 
     /// Runs the main application loop with native macOS menus.
-    /// This method does not return until the application exits.
-    /// - Parameter onConfigure: Called after ImGui context and base font are
-    ///   set up but before the render loop starts. Receives the DPI scale so
-    ///   callers can load additional fonts at the correct pixel size.
-    /// - Parameter onWillTerminate: Called just before the application terminates.
     @MainActor
     public func run<S: Scene>(
         _ scene: S,
@@ -62,7 +63,6 @@ public final class Application {
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
-    /// This method does not return until the application exits.
     @MainActor
     public func run<S: Scene>(
         _ scene: S,
@@ -83,83 +83,13 @@ public final class Application {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        // Create Metal device
         guard let device = MTLCreateSystemDefaultDevice(),
               let commandQueue = device.makeCommandQueue() else {
             return
         }
 
-        // Scale UI for Retina displays. Load fonts at native pixel size for
-        // crisp text, then set FontScaleDpi so ImGui maps back to logical points.
         let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
-        ImGuiBootstrap.configureContext(
-            dpiScale: dpiScale,
-            showsMainWindow: showsMainWindow,
-            iniFilename: Self.iniFilePath()
-        )
-
-        // Create the main window + MTKView (or a bare NSView when windowless)
-        let window: NSWindow?
-        let hostView: NSView
-        let mtkView: MTKView?
-
-        if showsMainWindow {
-            let windowRect = NSRect(x: 0, y: 0, width: initialWindowSize.width, height: initialWindowSize.height)
-            let win = NSWindow(
-                contentRect: windowRect,
-                styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                backing: .buffered,
-                defer: false
-            )
-            win.title = "SwiftImGui"
-            win.center()
-
-            let mtk = MTKView(frame: windowRect, device: device)
-            mtk.clearColor = MTLClearColor(
-                red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
-            win.contentView = mtk
-
-            window = win
-            hostView = mtk
-            mtkView = mtk
-        } else {
-            // No visible main window. The OSX backend requires the view's
-            // window to be non-nil (it queries minimized/focus state), so
-            // create a 1x1 offscreen window. The tiny size ensures all
-            // ImGui windows fall outside the main viewport bounds and get
-            // their own platform (OS-level) windows rendered by
-            // RenderPlatformWindowsDefault().
-            let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 720)
-            let offscreen = NSWindow(
-                contentRect: NSRect(
-                    x: screenFrame.midX,
-                    y: screenFrame.midY,
-                    width: 1,
-                    height: 1
-                ),
-                styleMask: .borderless,
-                backing: .buffered,
-                defer: false
-            )
-            offscreen.isReleasedWhenClosed = false
-            let view = NSView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
-            offscreen.contentView = view
-
-            // Briefly order the window so NSWindow.screen is set (the OSX
-            // backend uses bd->Window.screen for viewport window placement).
-            // orderOut immediately hides it again.
-            offscreen.orderBack(nil)
-            offscreen.orderOut(nil)
-
-            hostView = view
-            window = offscreen
-            mtkView = nil
-        }
-
-        // Initialize backends via C bridge
-        ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(hostView).toOpaque())
         ImGui_ImplOSX_Bridge_SetFileDropCallback { cPath, _ in
             guard let cPath else { return }
             let path = String(cString: cPath)
@@ -169,130 +99,184 @@ public final class Application {
             }
         }
 
-        // Let callers load additional fonts or configure ImGui.
-        // Called after backend init so atlas builds (e.g. threshold) work.
-        onConfigure?(dpiScale)
-
-        // Build a fallback render pass descriptor with the correct pixel format
-        // for windowless mode (Metal backend reads pixel format during NewFrame).
-        guard let fallbackTexture = device.makeTexture(descriptor: {
-            let texDesc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
-            texDesc.usage = .renderTarget
-            return texDesc
-        }()) else {
-            ImGui_ImplMetal_Bridge_Shutdown()
-            ImGui_ImplOSX_Bridge_Shutdown()
-            ImGui.DestroyContext(nil)
-            return
-        }
-        let fallbackRPD: MTLRenderPassDescriptor = {
-            let rpd = MTLRenderPassDescriptor()
-            rpd.colorAttachments[0].texture = fallbackTexture
-            rpd.colorAttachments[0].loadAction = .dontCare
-            rpd.colorAttachments[0].storeAction = .dontCare
-            return rpd
-        }()
-
-        // Set up delegate for MTKView-driven render loop (windowed mode)
-        let delegate: MetalViewDelegate<S>?
-        if let mtkView = mtkView {
-            let d = MetalViewDelegate(
+        if showsMainWindow {
+            runSingleWindowMode(
+                app: app,
                 device: device,
                 commandQueue: commandQueue,
-                view: mtkView,
-                scene: scene
+                dpiScale: dpiScale,
+                scene: scene,
+                menuElements: menuElements,
+                onConfigure: onConfigure,
+                onSettings: onSettings,
+                onWillTerminate: onWillTerminate
             )
-            mtkView.delegate = d
-            delegate = d
-
-            // Disable MTKView's internal display link so we can drive
-            // rendering with our own timer (see below).
-            mtkView.isPaused = true
-            mtkView.enableSetNeedsDisplay = false
         } else {
-            delegate = nil
+            runNativeMultiWindowMode(
+                app: app,
+                device: device,
+                commandQueue: commandQueue,
+                dpiScale: dpiScale,
+                scene: scene,
+                menuElements: menuElements,
+                onConfigure: onConfigure,
+                onSettings: onSettings,
+                onWillTerminate: onWillTerminate
+            )
+        }
+    }
+
+    // MARK: - Native Multi-Window Mode (macOS)
+
+    @MainActor
+    private func runNativeMultiWindowMode<S: Scene>(
+        app: NSApplication,
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        dpiScale: Float,
+        scene: S,
+        menuElements: [NativeMenuElement]?,
+        onConfigure: ((Float) -> Void)?,
+        onSettings: (() -> Void)?,
+        onWillTerminate: (() -> Void)?
+    ) {
+        // Create one shared ImFontAtlas owned for the app lifetime and a root ImGuiContext
+        // holding it so fonts loaded in onConfigure are shared by every per-window ImGuiContext.
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: dpiScale,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true,
+                iniFilename: Self.iniFilePath()
+              ) else {
+            return
         }
 
-        // Timer-driven render loop. Use NSTimer (via Timer) so it is
-        // naturally integrated with NSApplication's run loop.
-        let hasWindow = showsMainWindow
-        nonisolated(unsafe) let fallbackRPDRef = fallbackRPD
-        let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak mtkView] _ in
+        onConfigure?(dpiScale)
+        if ImGuiBootstrap.loadedFontCount == 0 {
+            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+        }
+
+        let macHost = MacNativeWindowHost(device: device, commandQueue: commandQueue, dpiScale: dpiScale)
+        NativeWindowManager.shared.start(
+            host: macHost,
+            rootContext: rootCtx,
+            sharedFontAtlas: sharedAtlas,
+            iniFilename: Self.iniFilePath()
+        )
+
+        let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
             MainActor.assumeIsolated {
-                if hasWindow {
-                    // Windowed: drive through MTKView (which calls the delegate)
-                    guard let mtkView = mtkView else { return }
-                    if mtkView.window?.occlusionState.contains(.visible) != true {
-                        return
-                    }
-                    mtkView.draw()
-                } else {
-                    // Windowless: run ImGui frame directly, only viewport windows render
-                    ImGuiBootstrap.prepareFrame()
-
-                    ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPDRef).toOpaque())
-                    ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
-                    ImGuiBootstrap.applyFrameEnvironmentOverrides()
-                    ImGui.NewFrame()
-
-                    scene.render()
-                    WindowFocusTracker.shared.endFrame()
-
-                    ImGui.Render()
-
-                    ImGui.UpdatePlatformWindows()
-                    ImGui.RenderPlatformWindowsDefault()
-
-                    if let req = Application.pendingSnapshot {
-                        Application.pendingSnapshot = nil
-                        Application.captureViewportsPNG(
-                            device: device,
-                            commandQueue: commandQueue,
-                            dpiScale: dpiScale,
-                            focusedOnly: req.focusedOnly,
-                            to: req.url
-                        )
-                        req.completion?()
-                    }
-                }
+                ImGuiBootstrap.prepareFrame()
+                NativeWindowManager.shared.beginFrame()
+                scene.render()
+                WindowFocusTracker.shared.endFrame()
+                NativeWindowManager.shared.endFrame()
             }
         }
         RunLoop.current.add(renderTimer, forMode: .common)
 
-        // Set up app delegate for quit handling
-        let appDelegate = AppDelegate(showsMainWindow: showsMainWindow, onWillTerminate: onWillTerminate)
+        let appDelegate = AppDelegate(showsMainWindow: false, onWillTerminate: onWillTerminate)
         app.delegate = appDelegate
 
-        // Set native menu bar if provided (materialized after ImGui context exists)
         let menuController = menuElements.map {
             NativeMenuController(appName: appName, menus: $0, onSettings: onSettings)
         }
-        if let menuController = menuController {
+        if let menuController {
             app.mainMenu = menuController.mainMenu
         }
 
-        // Show window and run
-        if showsMainWindow {
-            window?.makeKeyAndOrderFront(nil)
-            app.activate()
-        } else {
-            // In windowless mode, viewport windows don't exist until the
-            // first render tick. Activate after a short delay so that
-            // AppKit brings the newly-created viewport windows to front.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                NSApp.activate()
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            NSApp.activate()
         }
         app.run()
 
-        // Cleanup
+        // Clean shutdown: destroy all native windows, then root context & shared font atlas.
+        renderTimer.invalidate()
+        NativeWindowManager.shared.stop()
+        macHost.shutdown()
+        ImGui.DestroyContext(rootCtx)
+        CImGui_DestroySharedFontAtlas(sharedAtlas)
+        _ = menuController
+    }
+
+    // MARK: - Single-Window Mode (e.g. --widget-gallery)
+
+    @MainActor
+    private func runSingleWindowMode<S: Scene>(
+        app: NSApplication,
+        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
+        dpiScale: Float,
+        scene: S,
+        menuElements: [NativeMenuElement]?,
+        onConfigure: ((Float) -> Void)?,
+        onSettings: (() -> Void)?,
+        onWillTerminate: (() -> Void)?
+    ) {
+        ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: true,
+            nativeWindowMode: false,
+            iniFilename: Self.iniFilePath()
+        )
+
+        let windowRect = NSRect(x: 0, y: 0, width: initialWindowSize.width, height: initialWindowSize.height)
+        let win = NSWindow(
+            contentRect: windowRect,
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = appName ?? "SwiftImGui"
+        win.center()
+
+        let mtk = MTKView(frame: windowRect, device: device)
+        mtk.clearColor = MTLClearColor(
+            red: 102.0 / 255.0, green: 102.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0
+        )
+        win.contentView = mtk
+
+        ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
+        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(mtk).toOpaque())
+
+        onConfigure?(dpiScale)
+        if ImGuiBootstrap.loadedFontCount == 0 {
+            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+        }
+
+        let delegate = MetalViewDelegate(device: device, commandQueue: commandQueue, view: mtk, scene: scene)
+        mtk.delegate = delegate
+        mtk.isPaused = true
+        mtk.enableSetNeedsDisplay = false
+
+        let renderTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak mtk] _ in
+            MainActor.assumeIsolated {
+                guard let mtk, mtk.window?.occlusionState.contains(.visible) == true else { return }
+                mtk.draw()
+            }
+        }
+        RunLoop.current.add(renderTimer, forMode: .common)
+
+        let appDelegate = AppDelegate(showsMainWindow: true, onWillTerminate: onWillTerminate)
+        app.delegate = appDelegate
+
+        let menuController = menuElements.map {
+            NativeMenuController(appName: appName, menus: $0, onSettings: onSettings)
+        }
+        if let menuController {
+            app.mainMenu = menuController.mainMenu
+        }
+
+        win.makeKeyAndOrderFront(nil)
+        app.activate()
+        app.run()
+
         renderTimer.invalidate()
         ImGui_ImplMetal_Bridge_Shutdown()
         ImGui_ImplOSX_Bridge_Shutdown()
         ImGui.DestroyContext(nil)
-
-        // prevent these from being deallocated during app.run()
         _ = delegate
         _ = menuController
     }
@@ -306,170 +290,15 @@ public final class Application {
     /// Brings all visible application windows to the front.
     @MainActor
     public static func bringAllWindowsToFront() {
-        NSApplication.shared.activate()
-        NSApplication.shared.arrangeInFront(nil)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.bringAllToFront()
+        } else {
+            NSApplication.shared.activate()
+            NSApplication.shared.arrangeInFront(nil)
+        }
     }
 
-    /// Renders all visible ImGui viewports offscreen via Metal and saves a composited Retina PNG.
-    @MainActor
-    private static func captureViewportsPNG(
-        device: MTLDevice,
-        commandQueue: MTLCommandQueue,
-        dpiScale: Float,
-        focusedOnly: Bool,
-        to url: URL
-    ) {
-        let scale = max(1.0, dpiScale)
-        let platformIO = ImGui.GetPlatformIO()
-        let vpVector = platformIO.pointee.Viewports
-        guard vpVector.Size > 0, let vpData = vpVector.Data else { return }
-
-        struct CapturedViewport {
-            let image: CGImage
-            let pos: ImVec2
-            let size: ImVec2
-            let isFocused: Bool
-        }
-
-        var captured: [CapturedViewport] = []
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bgraBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-
-        for i in 0..<Int(vpVector.Size) {
-            guard let vp = vpData[i] else { continue }
-            let sz = vp.pointee.Size
-            guard sz.x > 4, sz.y > 4,
-                  let drawData = vp.pointee.DrawData,
-                  drawData.pointee.CmdListsCount > 0 else { continue }
-            let isFocused = (vp.pointee.PlatformHandle != nil)
-                && (Unmanaged<NSWindow>.fromOpaque(vp.pointee.PlatformHandle!).takeUnretainedValue().isKeyWindow)
-
-            let pixelW = max(1, Int(roundf(sz.x * scale)))
-            let pixelH = max(1, Int(roundf(sz.y * scale)))
-
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm,
-                width: pixelW,
-                height: pixelH,
-                mipmapped: false
-            )
-            desc.usage = [.renderTarget, .shaderRead]
-            desc.storageMode = .shared
-            guard let tex = device.makeTexture(descriptor: desc) else { continue }
-
-            let rpd = MTLRenderPassDescriptor()
-            rpd.colorAttachments[0].texture = tex
-            rpd.colorAttachments[0].loadAction = .clear
-            rpd.colorAttachments[0].storeAction = .store
-            rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-
-            let savedScale = drawData.pointee.FramebufferScale
-            drawData.pointee.FramebufferScale = ImVec2(scale, scale)
-
-            guard let cmdBuf = commandQueue.makeCommandBuffer(),
-                  let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
-                drawData.pointee.FramebufferScale = savedScale
-                continue
-            }
-
-            ImGui_ImplMetal_Bridge_RenderDrawData(
-                drawData,
-                Unmanaged.passUnretained(cmdBuf as MTLCommandBuffer).toOpaque(),
-                Unmanaged.passUnretained(encoder as MTLRenderCommandEncoder).toOpaque()
-            )
-            encoder.endEncoding()
-            cmdBuf.commit()
-            cmdBuf.waitUntilCompleted()
-            drawData.pointee.FramebufferScale = savedScale
-
-            let bytesPerRow = pixelW * 4
-            var bytes = Data(count: bytesPerRow * pixelH)
-            bytes.withUnsafeMutableBytes { ptr in
-                guard let base = ptr.baseAddress else { return }
-                tex.getBytes(base, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, pixelW, pixelH), mipmapLevel: 0)
-            }
-
-            guard let provider = CGDataProvider(data: bytes as CFData),
-                  let cgImage = CGImage(
-                      width: pixelW, height: pixelH,
-                      bitsPerComponent: 8, bitsPerPixel: 32,
-                      bytesPerRow: bytesPerRow,
-                      space: colorSpace,
-                      bitmapInfo: bgraBitmapInfo,
-                      provider: provider,
-                      decode: nil,
-                      shouldInterpolate: false,
-                      intent: .defaultIntent
-                  ) else { continue }
-
-            captured.append(CapturedViewport(image: cgImage, pos: vp.pointee.Pos, size: sz, isFocused: isFocused))
-        }
-
-        if focusedOnly {
-            if let focused = captured.last(where: { $0.isFocused }) {
-                captured = [focused]
-            } else if let last = captured.last {
-                captured = [last]
-            }
-        }
-
-        guard !captured.isEmpty else { return }
-
-        var minX: Float = .greatestFiniteMagnitude
-        var minY: Float = .greatestFiniteMagnitude
-        var maxX: Float = -.greatestFiniteMagnitude
-        var maxY: Float = -.greatestFiniteMagnitude
-        for c in captured {
-            minX = min(minX, c.pos.x)
-            minY = min(minY, c.pos.y)
-            maxX = max(maxX, c.pos.x + c.size.x)
-            maxY = max(maxY, c.pos.y + c.size.y)
-        }
-
-        let padPts: Float = 28
-        let canvasW = Int(ceilf((maxX - minX + padPts * 2) * scale))
-        let canvasH = Int(ceilf((maxY - minY + padPts * 2) * scale))
-        guard canvasW > 0, canvasH > 0 else { return }
-
-        let outBitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        guard let ctx = CGContext(
-            data: nil, width: canvasW, height: canvasH,
-            bitsPerComponent: 8, bytesPerRow: canvasW * 4,
-            space: colorSpace, bitmapInfo: outBitmapInfo.rawValue
-        ) else { return }
-
-        // Subtle Classic Mac OS 9 Platinum desktop backdrop (#666699)
-        ctx.setFillColor(CGColor(red: 0.40, green: 0.40, blue: 0.60, alpha: 1.0))
-        ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
-
-        let shadowColor = CGColor(red: 0, green: 0, blue: 0, alpha: 0.42)
-        for c in captured {
-            let x = CGFloat((c.pos.x - minX + padPts) * scale)
-            let w = CGFloat(c.size.x * scale)
-            let h = CGFloat(c.size.y * scale)
-            let yFromTop = CGFloat((c.pos.y - minY + padPts) * scale)
-            let y = CGFloat(canvasH) - yFromTop - h
-
-            ctx.saveGState()
-            ctx.setShadow(
-                offset: CGSize(width: 0, height: CGFloat(-5.0 * scale)),
-                blur: CGFloat(14.0 * scale),
-                color: shadowColor
-            )
-            ctx.draw(c.image, in: CGRect(x: x, y: y, width: w, height: h))
-            ctx.restoreGState()
-        }
-
-        guard let finalImage = ctx.makeImage(),
-              let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-            return
-        }
-        CGImageDestinationAddImage(dest, finalImage, nil)
-        CGImageDestinationFinalize(dest)
-    }
-
-    /// Cached C string pointer for the imgui.ini path, allocated once for the
-    /// lifetime of the process. Uses ~/Library/Application Support/SwiftImGui/.
+    /// Cached C string pointer for the imgui.ini path, allocated once for the lifetime of the process.
     private static let cachedIniFilePath: UnsafePointer<CChar>? = {
         guard let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory,
@@ -537,9 +366,7 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
         self.scene = scene
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        // Nothing needed — ImGui picks up size from io.DisplaySize each frame.
-    }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
         guard let renderPassDescriptor = view.currentRenderPassDescriptor,
@@ -550,20 +377,16 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
 
         ImGuiBootstrap.prepareFrame()
 
-        // Start new ImGui frame
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(renderPassDescriptor).toOpaque())
         ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(self.view).toOpaque())
         ImGuiBootstrap.applyFrameEnvironmentOverrides()
         ImGui.NewFrame()
 
-        // Render user scene
         scene.render()
         WindowFocusTracker.shared.endFrame()
 
-        // Finalize ImGui frame
         ImGui.Render()
 
-        // Encode Metal commands
         guard let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
             return
         }
@@ -587,13 +410,6 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
             commandBuffer.waitUntilCompleted()
             Self.writePNG(shared, to: path)
         }
-
-        // Update and render additional platform windows (multi-viewport support).
-        let io = ImGui.GetIO()
-        if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable.rawValue) != 0 {
-            ImGui.UpdatePlatformWindows()
-            ImGui.RenderPlatformWindowsDefault()
-        }
     }
 
     private static func blitToShared(
@@ -605,7 +421,8 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
             pixelFormat: texture.pixelFormat,
             width: texture.width,
             height: texture.height,
-            mipmapped: false)
+            mipmapped: false
+        )
         desc.storageMode = .shared
         desc.usage = [.shaderRead]
         guard let readable = device.makeTexture(descriptor: desc),
@@ -628,19 +445,22 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
             guard let base = ptr.baseAddress else { return }
             texture.getBytes(
                 base, bytesPerRow: bytesPerRow,
-                from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+                from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0
+            )
         }
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.union(
-            CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
+            CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)
+        )
         guard let provider = CGDataProvider(data: pixels as CFData),
               let image = CGImage(
                 width: width, height: height,
                 bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
                 space: colorSpace, bitmapInfo: bitmapInfo,
                 provider: provider, decode: nil, shouldInterpolate: false,
-                intent: .defaultIntent)
+                intent: .defaultIntent
+              )
         else {
             fputs("Framebuffer capture: could not build CGImage\n", stderr)
             return
@@ -648,9 +468,11 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
 
         let url = URL(fileURLWithPath: path)
         try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
         guard let dest = CGImageDestinationCreateWithURL(
-            url as CFURL, UTType.png.identifier as CFString, 1, nil)
+            url as CFURL, UTType.png.identifier as CFString, 1, nil
+        )
         else {
             fputs("Framebuffer capture: could not create PNG destination\n", stderr)
             return
@@ -669,14 +491,18 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
 import Foundation
 import CSDL3
 
-/// The main application class that owns the SDL3 window, OpenGL context, and ImGui context.
-/// Drives the main render loop each frame.
+/// The main application class for Linux (SDL3 + OpenGL 3.3, native Wayland & X11).
+///
+/// - When `showsMainWindow == false` (default for multi-window Platinum apps like `AfterTalkGUI`),
+///   each top-level `Window(...)` owns its own native `SDL_Window` (`xdg_toplevel` on Wayland) and
+///   dedicated `ImGuiContext` sharing a single `ImFontAtlas` and `SDL_GLContext`.
+/// - When `showsMainWindow == true` (e.g. `--widget-gallery`), renders inside a single `SDL_Window`.
 public final class Application {
     /// Shared singleton instance.
     public static let shared = Application()
     nonisolated(unsafe) private static var activeInstance: Application?
 
-    /// When `false`, the main OS window is hidden and only floating viewport windows are shown.
+    /// When `false`, each top-level `Window(...)` owns its own native `SDL_Window` (Wayland/X11).
     public var showsMainWindow = true
     public var initialWindowSize: (width: Int32, height: Int32) = (1280, 720)
     public var appName: String?
@@ -690,6 +516,9 @@ public final class Application {
 
     private var window: OpaquePointer?
     private var glContext: SDL_GLContext?
+    private var rootContext: OpaquePointer?
+    private var sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>?
+    private var linuxHost: LinuxNativeWindowHost?
     private var running = false
     private var iniFilenamePtr: UnsafeMutablePointer<CChar>?
 
@@ -697,7 +526,18 @@ public final class Application {
 
     @MainActor
     public static func requestSnapshot(to url: URL, focusedOnly: Bool = false, completion: (() -> Void)? = nil) {
-        pendingSnapshot = (url, focusedOnly, completion)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.requestSnapshot(to: url, focusedOnly: focusedOnly, completion: completion)
+        } else {
+            pendingSnapshot = (url, focusedOnly, completion)
+        }
+    }
+
+    @MainActor
+    public static func bringAllWindowsToFront() {
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.bringAllToFront()
+        }
     }
 
     /// Runs the main application loop, rendering the given scene each frame.
@@ -716,20 +556,19 @@ public final class Application {
             let frameStart = SDL_GetTicks()
             pollEvents()
 
-            // Flush deferred actions & reset per-frame focus before starting the new frame
-            ImGuiBootstrap.prepareFrame()
-
-            ImGui_ImplOpenGL3_NewFrame()
-            ImGui_ImplSDL3_NewFrame()
-            ImGuiBootstrap.applyFrameEnvironmentOverrides()
-            ImGui.NewFrame()
-
-            scene.render()
-            WindowFocusTracker.shared.endFrame()
-
-            ImGui.Render()
-
             if showsMainWindow {
+                ImGuiBootstrap.prepareFrame()
+
+                ImGui_ImplOpenGL3_NewFrame()
+                ImGui_ImplSDL3_NewFrame()
+                ImGuiBootstrap.applyFrameEnvironmentOverrides()
+                ImGui.NewFrame()
+
+                scene.render()
+                WindowFocusTracker.shared.endFrame()
+
+                ImGui.Render()
+
                 var displayW: Int32 = 0
                 var displayH: Int32 = 0
                 SDL_GetWindowSizeInPixels(window, &displayW, &displayH)
@@ -740,46 +579,22 @@ public final class Application {
 
                 if let capturePath = Application.pendingFramebufferCapturePath {
                     Application.pendingFramebufferCapturePath = nil
-                    if displayW > 0, displayH > 0 {
-                        var pixels = [UInt8](repeating: 0, count: Int(displayW * displayH * 4))
-                        pixels.withUnsafeMutableBytes { ptr in
-                            glReadPixels(0, 0, displayW, displayH, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), ptr.baseAddress)
-                        }
-                        pixels.withUnsafeBytes { ptr in
-                            _ = CImGui_WritePNG(capturePath, ptr.baseAddress, displayW, displayH, true)
-                        }
-                    }
+                    captureGLFramebuffer(displayW: displayW, displayH: displayH, to: capturePath)
                 }
                 SDL_GL_SwapWindow(window)
-            }
 
-            // Update and render additional platform windows (multi-viewport support).
-            let io = ImGui.GetIO()
-            if io.pointee.ConfigFlags & Int32(ImGuiConfigFlags_ViewportsEnable.rawValue) != 0 {
-                let backupWindow = SDL_GL_GetCurrentWindow()
-                let backupContext = SDL_GL_GetCurrentContext()
-                ImGui.UpdatePlatformWindows()
-                ImGui.RenderPlatformWindowsDefault()
-                SDL_GL_MakeCurrent(backupWindow, backupContext)
-            }
-
-            if let snap = Application.pendingSnapshot {
-                Application.pendingSnapshot = nil
-                if showsMainWindow {
-                    var displayW: Int32 = 0
-                    var displayH: Int32 = 0
-                    SDL_GetWindowSizeInPixels(window, &displayW, &displayH)
-                    if displayW > 0, displayH > 0 {
-                        var pixels = [UInt8](repeating: 0, count: Int(displayW * displayH * 4))
-                        pixels.withUnsafeMutableBytes { ptr in
-                            glReadPixels(0, 0, displayW, displayH, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), ptr.baseAddress)
-                        }
-                        pixels.withUnsafeBytes { ptr in
-                            _ = CImGui_WritePNG(snap.url.path, ptr.baseAddress, displayW, displayH, true)
-                        }
-                    }
+                if let snap = Application.pendingSnapshot {
+                    Application.pendingSnapshot = nil
+                    captureGLFramebuffer(displayW: displayW, displayH: displayH, to: snap.url.path)
+                    snap.completion?()
                 }
-                snap.completion?()
+            } else {
+                // Native Multi-Window Mode (Wayland xdg_toplevel / xdg_popup & X11)
+                ImGuiBootstrap.prepareFrame()
+                NativeWindowManager.shared.beginFrame()
+                scene.render()
+                WindowFocusTracker.shared.endFrame()
+                NativeWindowManager.shared.endFrame()
             }
 
             // Pace to ~60 FPS while draining Foundation RunLoop / libdispatch / Swift MainActor
@@ -803,6 +618,17 @@ public final class Application {
 
     // MARK: - Private
 
+    private func captureGLFramebuffer(displayW: Int32, displayH: Int32, to path: String) {
+        guard displayW > 0, displayH > 0 else { return }
+        var pixels = [UInt8](repeating: 0, count: Int(displayW * displayH * 4))
+        pixels.withUnsafeMutableBytes { ptr in
+            glReadPixels(0, 0, displayW, displayH, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), ptr.baseAddress)
+        }
+        pixels.withUnsafeBytes { ptr in
+            _ = CImGui_WritePNG(path, ptr.baseAddress, displayW, displayH, true)
+        }
+    }
+
     private static func iniFilePath() -> UnsafeMutablePointer<CChar>? {
         let base = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/aftertalk", isDirectory: true)
@@ -813,10 +639,17 @@ public final class Application {
 
     @MainActor
     private func setup(onConfigure: ((Float) -> Void)?) -> Bool {
-        _ = SDL_SetAppMetadata(appName ?? "AfterTalk", nil, nil)
+        // Set consistent Wayland app_id / X11 WM_CLASS ("aftertalk") before SDL_Init.
+        _ = CSDL3_SetAppIDHint("aftertalk")
+        _ = SDL_SetAppMetadata(appName ?? "AfterTalk", nil, "aftertalk")
+
         guard SDL_Init(SDL_INIT_VIDEO) else {
             fputs("SDL_Init failed\n", stderr)
             return false
+        }
+        if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1",
+           let drv = SDL_GetCurrentVideoDriver() {
+            fputs("SDL3 active video driver: \(String(cString: drv))\n", stderr)
         }
 
         // OpenGL 3.3 Core
@@ -828,25 +661,22 @@ public final class Application {
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24)
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8)
 
-        // Raw SDL_WindowFlags values (macros are not directly imported to Swift):
-        // SDL_WINDOW_OPENGL = 0x2, SDL_WINDOW_HIDDEN = 0x8,
-        // SDL_WINDOW_RESIZABLE = 0x20, SDL_WINDOW_HIGH_PIXEL_DENSITY = 0x2000
         let windowFlags: SDL_WindowFlags = showsMainWindow
-            ? (0x0000000000000002 | 0x0000000000000020 | 0x0000000000002000)
-            : (0x0000000000000002 | 0x0000000000000008 | 0x0000000000002000)
+            ? (CSDL3_WINDOW_OPENGL() | CSDL3_WINDOW_RESIZABLE() | CSDL3_WINDOW_HIGH_PIXEL_DENSITY())
+            : (CSDL3_WINDOW_OPENGL() | CSDL3_WINDOW_HIDDEN() | CSDL3_WINDOW_HIGH_PIXEL_DENSITY())
 
         let title = appName ?? "AfterTalk"
         let winW: Int32 = showsMainWindow ? initialWindowSize.width : 1
         let winH: Int32 = showsMainWindow ? initialWindowSize.height : 1
         window = SDL_CreateWindow(title, winW, winH, windowFlags)
-        guard window != nil else {
+        guard let window else {
             fputs("SDL_CreateWindow failed\n", stderr)
             SDL_Quit()
             return false
         }
 
         glContext = SDL_GL_CreateContext(window)
-        guard glContext != nil else {
+        guard let glContext else {
             fputs("SDL_GL_CreateContext failed\n", stderr)
             SDL_DestroyWindow(window)
             SDL_Quit()
@@ -855,26 +685,58 @@ public final class Application {
         SDL_GL_MakeCurrent(window, glContext)
         _ = SDL_GL_SetSwapInterval(1)
 
-        // Query DPI scale for crisp font rasterization
         let rawScale = SDL_GetWindowDisplayScale(window)
         let dpiScale: Float = rawScale > 0.5 ? rawScale : 1.0
         iniFilenamePtr = Self.iniFilePath()
 
-        ImGuiBootstrap.configureContext(
-            dpiScale: dpiScale,
-            showsMainWindow: showsMainWindow,
-            iniFilename: UnsafePointer(iniFilenamePtr)
-        )
+        if showsMainWindow {
+            ImGuiBootstrap.configureContext(
+                dpiScale: dpiScale,
+                showsMainWindow: true,
+                nativeWindowMode: false,
+                iniFilename: UnsafePointer(iniFilenamePtr)
+            )
+            ImGui_ImplSDL3_InitForOpenGL(window, UnsafeMutableRawPointer(glContext))
+            ImGui_ImplOpenGL3_Init("#version 330")
 
-        // Initialize platform/renderer backends
-        ImGui_ImplSDL3_InitForOpenGL(window, UnsafeMutableRawPointer(glContext))
-        ImGui_ImplOpenGL3_Init("#version 330")
+            onConfigure?(dpiScale)
+            if ImGuiBootstrap.loadedFontCount == 0 {
+                CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+            }
+        } else {
+            guard let atlas = CImGui_CreateSharedFontAtlas(),
+                  let rootCtx = ImGuiBootstrap.configureContext(
+                    dpiScale: dpiScale,
+                    showsMainWindow: false,
+                    sharedFontAtlas: atlas,
+                    nativeWindowMode: true,
+                    iniFilename: UnsafePointer(iniFilenamePtr)
+                  ) else {
+                SDL_GL_DestroyContext(glContext)
+                SDL_DestroyWindow(window)
+                SDL_Quit()
+                return false
+            }
+            sharedFontAtlas = atlas
+            rootContext = rootCtx
 
-        onConfigure?(dpiScale)
+            onConfigure?(dpiScale)
+            if ImGuiBootstrap.loadedFontCount == 0 {
+                CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+            }
 
-        // Fall back to default vector font only if onConfigure loaded none (safe C accessor)
-        if ImGuiBootstrap.loadedFontCount == 0 {
-            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+            let host = LinuxNativeWindowHost(
+                bootstrapWindow: window,
+                sharedGLContext: glContext,
+                dpiScale: dpiScale
+            )
+            linuxHost = host
+            NativeWindowManager.shared.start(
+                host: host,
+                rootContext: rootCtx,
+                sharedFontAtlas: atlas,
+                iniFilename: UnsafePointer(iniFilenamePtr)
+            )
         }
 
         return true
@@ -884,27 +746,47 @@ public final class Application {
     private func pollEvents() {
         var event = SDL_Event()
         while SDL_PollEvent(&event) {
-            ImGui_ImplSDL3_ProcessEvent(&event)
+            if let linuxHost {
+                if linuxHost.processEvent(&event) {
+                    running = false
+                }
+            } else {
+                ImGui_ImplSDL3_ProcessEvent(&event)
 
-            if event.type == SDL_EVENT_QUIT.rawValue {
-                running = false
-            }
-            if event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED.rawValue,
-               event.window.windowID == SDL_GetWindowID(window) {
-                running = false
-            }
-            if event.type == SDL_EVENT_DROP_FILE.rawValue,
-               let dataPtr = event.drop.data {
-                let path = String(cString: dataPtr)
-                Application.onDropFile?(URL(fileURLWithPath: path))
+                if event.type == SDL_EVENT_QUIT.rawValue {
+                    running = false
+                }
+                if event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED.rawValue,
+                   event.window.windowID == SDL_GetWindowID(window) {
+                    running = false
+                }
+                if event.type == SDL_EVENT_DROP_FILE.rawValue,
+                   let dataPtr = event.drop.data {
+                    let path = String(cString: dataPtr)
+                    Application.onDropFile?(URL(fileURLWithPath: path))
+                }
             }
         }
     }
 
+    @MainActor
     private func shutdown() {
-        ImGui_ImplOpenGL3_Shutdown()
-        ImGui_ImplSDL3_Shutdown()
-        ImGui.DestroyContext(nil)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.stop()
+            linuxHost = nil
+            if let rootContext {
+                ImGui.DestroyContext(rootContext)
+                self.rootContext = nil
+            }
+            if let sharedFontAtlas {
+                CImGui_DestroySharedFontAtlas(sharedFontAtlas)
+                self.sharedFontAtlas = nil
+            }
+        } else {
+            ImGui_ImplOpenGL3_Shutdown()
+            ImGui_ImplSDL3_Shutdown()
+            ImGui.DestroyContext(nil)
+        }
 
         if let ptr = iniFilenamePtr {
             free(ptr)

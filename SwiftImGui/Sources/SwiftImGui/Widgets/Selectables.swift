@@ -52,6 +52,12 @@ public struct Selectable: UIComponent {
         }
         if clicked {
             action?()
+            // In native multi-window combo popups, selecting an item closes the popup cleanly.
+            if NativeWindowManager.shared.isEnabled,
+               NativeWindowManager.shared.currentRenderingOverlayKey != nil,
+               (flags & Int32(ImGuiSelectableFlags_NoAutoClosePopups.rawValue)) == 0 {
+                NativeWindowManager.shared.closeCurrentOverlay()
+            }
         }
     }
 }
@@ -59,20 +65,54 @@ public struct Selectable: UIComponent {
 // MARK: - Combo
 
 /// A combo box (drop-down) widget.
+/// In native multi-window mode, the dropdown menu renders in a child OS popup window
+/// (`NSWindow` on macOS, `SDL_CreatePopupWindow` / `xdg_popup` on Linux) so Combos near
+/// dialog edges never clip against their parent window.
 public struct Combo: UIComponent {
     private let label: String
     private let renderBlock: () -> Void
 
     /// Creates a combo box from an array of string items.
-    /// - Parameters:
-    ///   - label: The widget label.
-    ///   - currentItem: Binding to the selected index.
-    ///   - items: Array of display strings.
-    ///   - heightInItems: Maximum number of visible items in the popup (default -1 = use default height).
     public init(_ label: String, currentItem: Binding<Int32>, items: [String], heightInItems: Int32 = -1) {
         self.label = label
         self.renderBlock = {
-            // Build a null-separated string list terminated by double null.
+            if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                let idx = Int(currentItem.value)
+                let preview = (idx >= 0 && idx < items.count) ? items[idx] : ""
+                let popupId = "##native_combo_\(label)"
+                let isOpen = NativeWindowManager.shared.isPopupOpen(id: popupId)
+                var bbMin = ImVec2(0, 0)
+                var bbMax = ImVec2(0, 0)
+                let clicked = label.withCString { labelCStr in
+                    preview.withCString { previewCStr in
+                        CImGui_RenderComboButton(labelCStr, previewCStr, 0, isOpen, &bbMin, &bbMax)
+                    }
+                }
+                if clicked {
+                    let maxCount = heightInItems > 0 ? heightInItems : 8
+                    let maxH = Float(maxCount) * max(18.0, ImGui.GetTextLineHeightWithSpacing()) + 12.0
+                    NativeWindowManager.shared.toggleComboPopup(
+                        id: popupId,
+                        anchor: ImVec2(bbMin.x, bbMax.y),
+                        minWidth: max(80.0, bbMax.x - bbMin.x),
+                        maxHeight: maxH
+                    )
+                }
+                if NativeWindowManager.shared.isPopupOpen(id: popupId) {
+                    NativeWindowManager.shared.enqueueComboPopup(id: popupId) {
+                        for (i, item) in items.enumerated() {
+                            let isSelected = (Int(currentItem.value) == i)
+                            if ImGui.Selectable(item, isSelected, 0, ImVec2(0, 0)) {
+                                currentItem.value = Int32(i)
+                                NativeWindowManager.shared.closeCurrentOverlay()
+                            }
+                        }
+                    }
+                }
+                return
+            }
+
+            // Single-window / headless mode: standard Dear ImGui Combo.
             let joined = items.joined(separator: "\0") + "\0"
             currentItem.withUnsafeMutablePointer { ptr in
                 _ = ImGui.Combo(label, ptr, joined, heightInItems)
@@ -81,15 +121,37 @@ public struct Combo: UIComponent {
     }
 
     /// Creates a combo using a callback-based approach with BeginCombo/EndCombo.
-    /// - Parameters:
-    ///   - label: The widget label.
-    ///   - previewValue: The string shown when the combo is closed.
-    ///   - flags: Combo flags.
-    ///   - content: Child components rendered inside the combo popup.
     public init(_ label: String, previewValue: String, flags: ImGuiComboFlags = ImGuiComboFlags(0), @UIBuilder content: @escaping () -> Void) {
         self.label = label
         let children = content
         self.renderBlock = {
+            if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                let popupId = "##native_combo_\(label)"
+                let isOpen = NativeWindowManager.shared.isPopupOpen(id: popupId)
+                var bbMin = ImVec2(0, 0)
+                var bbMax = ImVec2(0, 0)
+                let clicked = label.withCString { labelCStr in
+                    previewValue.withCString { previewCStr in
+                        CImGui_RenderComboButton(labelCStr, previewCStr, flags, isOpen, &bbMin, &bbMax)
+                    }
+                }
+                if clicked {
+                    let maxItems: Float = (flags & Int32(ImGuiComboFlags_HeightSmall.rawValue)) != 0 ? 4
+                        : ((flags & Int32(ImGuiComboFlags_HeightLarge.rawValue)) != 0 ? 20 : 8)
+                    let maxH = maxItems * max(18.0, ImGui.GetTextLineHeightWithSpacing()) + 12.0
+                    NativeWindowManager.shared.toggleComboPopup(
+                        id: popupId,
+                        anchor: ImVec2(bbMin.x, bbMax.y),
+                        minWidth: max(80.0, bbMax.x - bbMin.x),
+                        maxHeight: maxH
+                    )
+                }
+                if NativeWindowManager.shared.isPopupOpen(id: popupId) {
+                    NativeWindowManager.shared.enqueueComboPopup(id: popupId, content: children)
+                }
+                return
+            }
+
             if ImGui.BeginCombo(label, previewValue, flags) {
                 children()
                 ImGui.EndCombo()

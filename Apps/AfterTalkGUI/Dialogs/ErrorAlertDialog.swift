@@ -15,9 +15,9 @@ struct ErrorAlertDialog: Screen {
             Window("Alert###error_alert",
                    size: ImVec2(360, 0),
                    sizeCondition: .always,
+                   isModal: true,
                    flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_NoCollapse.rawValue |
-                ImGuiWindowFlags_NoDocking.rawValue |
                 ImGuiWindowFlags_NoResize.rawValue |
                 ImGuiWindowFlags_NoScrollbar.rawValue |
                 ImGuiWindowFlags_NoScrollWithMouse.rawValue |

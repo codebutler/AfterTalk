@@ -20,7 +20,6 @@ struct ServerAddressDialog: Screen {
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
-        ImGuiWindowFlags_NoDocking.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue |
         ImGuiWindowFlags_AlwaysAutoResize.rawValue
@@ -32,6 +31,7 @@ struct ServerAddressDialog: Screen {
                    open: state.$showServerAddressModal,
                    size: ImVec2(dialogWidth, 0),
                    sizeCondition: .always,
+                   isModal: true,
                    flags: windowFlags) { [self] in
                 OnWindowFocused { [self] in
                     state._focusedWindow = .serverAddress

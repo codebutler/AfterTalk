@@ -67,7 +67,11 @@ public enum UI {
 
     /// Safely returns whether an ImGui text input widget currently wants keyboard input.
     /// Returns `false` if no ImGui context is active yet (e.g. during menu initialization).
+    @MainActor
     public static var isWantTextInput: Bool {
+        if NativeWindowManager.shared.isEnabled {
+            return NativeWindowManager.shared.isFocusedWindowWantTextInput
+        }
         guard ImGui.GetCurrentContext() != nil else { return false }
         return ImGui.GetIO().pointee.WantTextInput
     }
@@ -213,8 +217,13 @@ public enum UI {
     }
 
     /// Forward a native macOS Edit menu command (Cut/Copy/Paste/Select All) into Dear ImGui's active text input.
+    @MainActor
     public static func sendTextEditShortcut(_ key: ImGuiKey) {
-        CImGui_SendTextEditShortcut(key)
+        if NativeWindowManager.shared.isEnabled {
+            NativeWindowManager.shared.sendTextEditShortcutToFocusedWindow(key)
+        } else {
+            CImGui_SendTextEditShortcut(key)
+        }
     }
 }
 
