@@ -357,6 +357,16 @@ public actor PAPConnection {
                 payloads: packets,
                 replyingTo: mac
             )
+        } else if let local = io as? LocalAppleTalkService, let mac {
+            for packet in packets {
+                try await local.sendDDP(
+                    destination: destination,
+                    sourceSocket: localSocket,
+                    protocolType: PAPConstants.ddpProtocolType,
+                    payload: packet,
+                    replyingTo: mac
+                )
+            }
         } else {
             try await io.sendDDPBatch(
                 destination: destination,

@@ -707,6 +707,11 @@ final class AppState {
             allowsMultipleSelection: false
         )
         guard let fileURL = urls.first else { return }
+        printFile(fileURL, to: printer)
+    }
+
+    func printFile(_ fileURL: URL, to printer: DiscoveredServer) {
+        guard !isSendingPrintJob else { return }
 
         let iface = printer.interface.isEmpty ? selectedInterfaceName : printer.interface
         guard !iface.isEmpty else {

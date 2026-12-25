@@ -282,7 +282,7 @@ private final class PAPSocketMux: @unchecked Sendable {
     }
 }
 
-private final class PAPMuxedSocketIO: AppleTalkDatagramIO, @unchecked Sendable {
+private final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReplying, @unchecked Sendable {
     private let parentIO: AppleTalkDatagramIO
     let socketNumber: UInt8
     private var iterator: AsyncStream<AppleTalkDatagram>.AsyncIterator
@@ -325,6 +325,37 @@ private final class PAPMuxedSocketIO: AppleTalkDatagramIO, @unchecked Sendable {
     func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
         if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
         try await parentIO.sendDDPBatch(destination: destination, sourceSocket: socketNumber, protocolType: protocolType, payloads: payloads)
+    }
+
+    func sendDDPReplies(
+        destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
+    ) async throws {
+        if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
+        if let direct = parentIO as? any AppleTalkDirectReplying, hardwareAddress != nil {
+            try await direct.sendDDPReplies(
+                destination: destination,
+                protocolType: protocolType,
+                payloads: payloads,
+                replyingTo: hardwareAddress
+            )
+        } else if let local = parentIO as? LocalAppleTalkService, let mac = hardwareAddress {
+            for payload in payloads {
+                try await local.sendDDP(
+                    destination: destination,
+                    sourceSocket: socketNumber,
+                    protocolType: protocolType,
+                    payload: payload,
+                    replyingTo: mac
+                )
+            }
+        } else {
+            try await parentIO.sendDDPBatch(
+                destination: destination,
+                sourceSocket: socketNumber,
+                protocolType: protocolType,
+                payloads: payloads
+            )
+        }
     }
 
     func readDDP() async throws -> AppleTalkDatagram? {
@@ -564,8 +595,14 @@ public actor PAPServer {
     private func handleIncomingDatagram(_ datagram: AppleTalkDatagram) async {
         guard let slsAddr = slsAddress else { return }
 
-        // In standalone mode, handle NBP LkUp and route per-connection Rs packets
+        // In standalone mode, filter out foreign/echo frames, handle NBP LkUp, and route Rs packets
         if let mux = standaloneMux {
+            let isForUs = datagram.destinationNode == slsAddr.node || datagram.destinationNode == 0xFF
+            guard isForUs else { return }
+            let isOwnEcho = datagram.sourceNode == slsAddr.node
+                && (datagram.sourceNet == slsAddr.network || datagram.sourceNet == 0)
+            if isOwnEcho { return }
+
             if datagram.protocolType == DDPConstants.protocolNBP,
                datagram.destinationSocket == NBPConstants.nisSocket {
                 await handleStandaloneNBP(datagram, slsAddress: slsAddr)
@@ -635,12 +672,26 @@ public actor PAPServer {
         } else {
             requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
         }
-        try? await slsIO?.sendDDP(
-            destination: requester,
-            sourceSocket: NBPConstants.nisSocket,
-            protocolType: DDPConstants.protocolNBP,
-            payload: reply
-        )
+        let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
+            && requester.node == datagram.sourceNode
+        if let local = slsIO as? LocalAppleTalkService,
+           isDirectLocalRequester,
+           let mac = datagram.linkSource {
+            try? await local.sendDDP(
+                destination: requester,
+                sourceSocket: NBPConstants.nisSocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: reply,
+                replyingTo: mac
+            )
+        } else {
+            try? await slsIO?.sendDDP(
+                destination: requester,
+                sourceSocket: NBPConstants.nisSocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: reply
+            )
+        }
     }
 
     // MARK: - Arbitration & Connection Establishment
@@ -760,6 +811,14 @@ public actor PAPServer {
                 destination: destination,
                 protocolType: PAPConstants.ddpProtocolType,
                 payloads: [payload],
+                replyingTo: mac
+            )
+        } else if let local = io as? LocalAppleTalkService, let mac {
+            try? await local.sendDDP(
+                destination: destination,
+                sourceSocket: slsSock,
+                protocolType: PAPConstants.ddpProtocolType,
+                payload: payload,
                 replyingTo: mac
             )
         } else {
