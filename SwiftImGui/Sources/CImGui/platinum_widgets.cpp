@@ -634,32 +634,22 @@ extern "C" bool CImGui_RenderComboButton(
 
 extern "C" bool CImGui_BeginNativeComboPopup(const char* name, float minWidth, float maxHeight)
 {
-    ImGuiContext& g = *GImGui;
+    if (!ImGui::IsPopupOpen(name, ImGuiPopupFlags_None))
+        ImGui::OpenPopup(name, ImGuiPopupFlags_None);
     PlatinumPushComboPopupStyle();
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(minWidth, 0.0f), ImVec2(FLT_MAX, maxHeight));
-    ImGuiWindowFlags window_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
-    bool open = ImGui::Begin(name, NULL, window_flags);
-    PlatinumPopComboPopupStyle();
-    if (open)
-    {
-        ImGui::PushFont(ImGui::GetDefaultFont());
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
-    }
-    else
-    {
-        ImGui::End();
-    }
+    ImGuiWindowFlags window_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
+    bool open = ImGui::BeginPopup(name, window_flags);
+    if (!open)
+        PlatinumPopComboPopupStyle();
     return open;
 }
 
 extern "C" void CImGui_EndNativeComboPopup(void)
 {
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    ImGui::End();
+    ImGui::EndPopup();
+    PlatinumPopComboPopupStyle();
 }
 
 void PlatinumRenderSlider(
