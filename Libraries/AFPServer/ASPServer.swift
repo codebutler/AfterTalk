@@ -252,13 +252,24 @@ public actor ASPServer: AFPServerTransport {
         self.io = io
 
         try await io.open(interface: interface, promiscuous: true)
-        try await io.setLocalAddress(network: network, node: localNode)
+
+        let effectiveNetwork: UInt16
+        let effectiveNode: UInt8
+        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+           let acquired = await selfAddr.acquiredLocalAddress() {
+            effectiveNetwork = acquired.network
+            effectiveNode = acquired.node
+        } else {
+            try await io.setLocalAddress(network: network, node: localNode)
+            effectiveNetwork = network
+            effectiveNode = localNode
+        }
 
         let socket = (io as? any AppleTalkBoundSocketIO)?.boundAddress.socket ?? 250
         self.slsSocket = socket
-        self.localAddress = AppleTalkAddress(network: network, node: localNode, socket: socket)
+        self.localAddress = AppleTalkAddress(network: effectiveNetwork, node: effectiveNode, socket: socket)
 
-        logger.info("ASPServer initialized on \(network).\(localNode):\(socket)")
+        logger.info("ASPServer initialized on \(effectiveNetwork).\(effectiveNode):\(socket)")
     }
 
     public nonisolated var incomingSessions: AsyncStream<any AFPServerSession> {

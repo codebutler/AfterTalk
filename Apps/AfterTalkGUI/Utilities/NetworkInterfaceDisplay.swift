@@ -17,6 +17,10 @@ struct NetworkInterfaceItem: Equatable {
 
     var label: String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        let lower = bsdName.lowercased()
+        if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") {
+            return displayName.isEmpty ? bsdName : displayName
+        }
         if displayName.isEmpty || displayName == bsdName {
             return bsdName
         }
@@ -41,6 +45,10 @@ enum NetworkInterfaceDisplay {
             if bsd.isEmpty || bsd == "(none)" {
                 return NetworkInterfaceItem(bsdName: "", displayName: "No Interface")
             }
+            let lower = bsd.lowercased()
+            if lower.hasPrefix("ltoudp://") || lower.hasPrefix("aurp://") {
+                return NetworkInterfaceItem(bsdName: bsd, displayName: label(for: bsd))
+            }
             if let name = scMap[bsd], !name.isEmpty {
                 return NetworkInterfaceItem(bsdName: bsd, displayName: name)
             }
@@ -50,6 +58,13 @@ enum NetworkInterfaceDisplay {
 
     static func label(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        if bsdName.lowercased().hasPrefix("ltoudp://") {
+            return "LocalTalk (LToUDP)"
+        }
+        if bsdName.lowercased().hasPrefix("aurp://") {
+            let host = String(bsdName.dropFirst("aurp://".count))
+            return "AURP (\(host))"
+        }
         let scMap = systemConfigurationNames()
         let display = scMap[bsdName].flatMap { $0.isEmpty ? nil : $0 } ?? heuristicName(for: bsdName)
         return NetworkInterfaceItem(bsdName: bsdName, displayName: display).label
@@ -57,6 +72,13 @@ enum NetworkInterfaceDisplay {
 
     static func shortLabel(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        if bsdName.lowercased().hasPrefix("ltoudp://") {
+            return "LToUDP"
+        }
+        if bsdName.lowercased().hasPrefix("aurp://") {
+            let host = String(bsdName.dropFirst("aurp://".count))
+            return "AURP (\(host))"
+        }
         let scMap = systemConfigurationNames()
         if let name = scMap[bsdName], !name.isEmpty {
             return name

@@ -743,7 +743,7 @@ public actor PAPClient {
     }
 
     /// Create a PAP client over an already-opened `AppleTalkDatagramIO` (e.g.
-    /// `LocalAppleTalkService`, `XPCDDPDatagramIO`, or `AppleTalkUDPTunnelService`).
+    /// `LocalAppleTalkService`, `XPCDDPDatagramIO`, `LToUDPService`, or `AURPTunnelService`).
     public init(io: AppleTalkDatagramIO, localSocket: UInt8 = 0x22, timing: PAPTiming = .standard) {
         self.source = .datagramIO(io, localSocket: localSocket)
         self.timing = timing

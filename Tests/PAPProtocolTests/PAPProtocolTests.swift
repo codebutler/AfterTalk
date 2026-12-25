@@ -853,4 +853,232 @@ struct PAPProtocolTests {
 
         await server.stop()
     }
+
+    #if !os(WASI)
+    @Test("PAPServer and PAPClient discover, query status, and print end-to-end over LToUDP")
+    func papServerEndToEndOverLToUDP() async throws {
+        let bus = LToUDPPacketBus()
+        let serverIO = LToUDPService(
+            isServerNode: true,
+            preferredNode: 200,
+            senderID: 0x1111_0200,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            bus: bus
+        )
+        let clientIO = LToUDPService(
+            isServerNode: false,
+            preferredNode: 42,
+            senderID: 0x1111_0042,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            bus: bus
+        )
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            io: serverIO,
+            interface: LToUDPConstants.interfaceString(),
+            ownsIO: true,
+            configuration: PAPServerConfiguration(
+                printerName: "LToUDP LaserWriter",
+                idleStatus: "status: idle on LToUDP",
+                slsSocket: 140,
+                timing: Self.fastTiming
+            ),
+            onJobReceived: { job in
+                collector.append(job)
+            }
+        )
+        let serverSLS = try await server.start()
+        #expect(serverSLS.node == 200)
+        #expect(serverSLS.socket == 140)
+
+        try await clientIO.open(interface: LToUDPConstants.interfaceString(), promiscuous: true)
+        defer { Task { await clientIO.close() } }
+
+        let replySocket: UInt8 = 210
+        let (clientAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: LToUDPConstants.interfaceString(),
+            io: clientIO,
+            replySocket: replySocket,
+            fetchZoneList: false,
+            probeTimeout: .milliseconds(60)
+        )
+        #expect(clientAddr.node == 42)
+
+        let printers = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: clientIO,
+            localAddress: clientAddr,
+            replySocket: replySocket,
+            router: discovery.router,
+            object: "=",
+            type: PAPConstants.nbpType,
+            zone: "*",
+            timeout: .milliseconds(600),
+            retryInterval: .milliseconds(150)
+        )
+        #expect(printers.count == 1)
+        #expect(printers.first?.object == "LToUDP LaserWriter")
+        #expect(printers.first?.node == 200)
+        #expect(printers.first?.socket == 140)
+
+        let discoveredSLS = AppleTalkAddress(
+            network: printers[0].network,
+            node: printers[0].node,
+            socket: printers[0].socket
+        )
+        let client = PAPClient(io: clientIO, localSocket: replySocket, timing: Self.fastTiming)
+        let status = try await client.getStatus(at: discoveredSLS)
+        #expect(status == "status: idle on LToUDP")
+
+        let psJob = Data("""
+        %!PS-Adobe-2.0
+        %%Title: (LToUDP Test Page)
+        %%Creator: Mini vMac
+        %%Pages: 1
+        %%EndComments
+        %%Page: 1 1
+        showpage
+        %%EOF
+        """.utf8)
+        try await client.sendJob(psJob, to: discoveredSLS)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && collector.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let jobs = collector.all
+        #expect(jobs.count == 1)
+        #expect(jobs.first?.data == psJob)
+        #expect(jobs.first?.metadata.title == "LToUDP Test Page")
+        #expect(jobs.first?.sourceAddress.node == 42)
+
+        await server.stop()
+        await clientIO.close()
+    }
+
+    @Test("PAPServer and PAPClient discover (NBP BrRq -> FwdReq), query status, and print end-to-end over AURP")
+    func papServerEndToEndOverAURP() async throws {
+        let (linkClient, linkServer) = AURPLoopbackWireLink.makePair()
+
+        // Server side exports virtual net 0xFE01 in zone "AfterTalk"
+        let serverAURP = AURPTunnelService(
+            peerHost: "10.0.0.1",
+            localNetwork: 0xFE01,
+            localNode: 20,
+            exportedRoutes: [
+                AURPRouteTuple(rangeStart: 0xFE01, rangeEnd: 0xFE01, isExtended: true, distance: 1)
+            ],
+            exportedZones: [0xFE01: ["AfterTalk"]],
+            handshakeTimeout: .seconds(2),
+            tickleInterval: .seconds(60),
+            link: linkServer
+        )
+        try await serverAURP.startListenerOnly()
+
+        let collector = JobCollector()
+        let server = PAPServer(
+            io: serverAURP,
+            interface: "aurp://10.0.0.1:387",
+            ownsIO: false,
+            configuration: PAPServerConfiguration(
+                printerName: "AURP LaserWriter",
+                idleStatus: "status: idle over AURP",
+                slsSocket: 145,
+                timing: Self.fastTiming
+            ),
+            onJobReceived: { job in
+                collector.append(job)
+            }
+        )
+        let serverSLS = try await server.start()
+        #expect(serverSLS.network == 0xFE01)
+        #expect(serverSLS.node == 20)
+        #expect(serverSLS.socket == 145)
+
+        // Remote Classic Mac / AURP client opens tunnel and discovers "AfterTalk" zone
+        let clientAURP = AURPTunnelService(
+            peerHost: "10.0.0.2",
+            localNetwork: 0x0200,
+            localNode: 55,
+            exportedRoutes: [
+                AURPRouteTuple(rangeStart: 0x0200, rangeEnd: 0x0200, isExtended: true, distance: 1)
+            ],
+            exportedZones: [0x0200: ["RemoteOffice"]],
+            handshakeTimeout: .seconds(2),
+            tickleInterval: .seconds(60),
+            link: linkClient
+        )
+        try await clientAURP.open(interface: "aurp://10.0.0.2:387", promiscuous: true)
+
+        let replySocket: UInt8 = 215
+        let (clientAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "aurp://10.0.0.2:387",
+            io: clientAURP,
+            replySocket: replySocket,
+            fetchZoneList: true,
+            probeTimeout: .milliseconds(250),
+            queryTimeout: .milliseconds(400)
+        )
+        #expect(clientAddr.network == 0x0200)
+        #expect(discovery.zones.contains("AfterTalk"))
+
+        // Remote client sends NBP BrRq -> AURP FwdReq -> PAPServer answers with LkUp-Reply!
+        let printers = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: clientAURP,
+            localAddress: clientAddr,
+            replySocket: replySocket,
+            router: discovery.router,
+            object: "=",
+            type: PAPConstants.nbpType,
+            zone: "AfterTalk",
+            timeout: .milliseconds(700),
+            retryInterval: .milliseconds(200)
+        )
+        #expect(printers.count == 1)
+        #expect(printers.first?.object == "AURP LaserWriter")
+        #expect(printers.first?.network == 0xFE01)
+        #expect(printers.first?.node == 20)
+        #expect(printers.first?.socket == 145)
+
+        let discoveredSLS = AppleTalkAddress(
+            network: printers[0].network,
+            node: printers[0].node,
+            socket: printers[0].socket
+        )
+        let client = PAPClient(io: clientAURP, localSocket: replySocket, timing: Self.fastTiming)
+        let status = try await client.getStatus(at: discoveredSLS)
+        #expect(status == "status: idle over AURP")
+
+        let psJob = Data("""
+        %!PS-Adobe-2.0
+        %%Title: (GlobalTalk Print Job)
+        %%Creator: Macintosh SE/30
+        %%Pages: 1
+        %%EndComments
+        %%Page: 1 1
+        showpage
+        %%EOF
+        """.utf8)
+        try await client.sendJob(psJob, to: discoveredSLS)
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && collector.all.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let jobs = collector.all
+        #expect(jobs.count == 1)
+        #expect(jobs.first?.data == psJob)
+        #expect(jobs.first?.metadata.title == "GlobalTalk Print Job")
+        #expect(jobs.first?.sourceAddress.network == 0x0200)
+        #expect(jobs.first?.sourceAddress.node == 55)
+
+        await server.stop()
+        await serverAURP.close()
+        await clientAURP.close()
+    }
+    #endif
 }

@@ -29,20 +29,25 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
             throw ServiceFactoryError.discoveryNotSupported
         }
 
-        // For discovery, we use DDP transport via XPC to do NBP lookups
         let interface: String
+        let io: AppleTalkDatagramIO
         switch transport {
         case .tcp:
             throw ServiceFactoryError.discoveryNotSupported
         case .etherTalk(let iface):
             interface = iface
-        case .udp(let bindAddress, let port):
-            interface = "\(bindAddress):\(port)"
+            io = XPCDDPDatagramIO(socket: 0x20)
+        case .ltoUDP(let group, let port):
+            // LToUDP uses standard userspace UDP multicast (no Helper/XPC needed)
+            interface = LToUDPConstants.interfaceString(group: group, port: port)
+            io = LToUDPService(group: group, port: port)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
         }
 
-        logger.debug("Discovering servers via XPC DDP on \(interface)")
+        logger.debug("Discovering servers on \(interface)")
 
-        let io = XPCDDPDatagramIO(socket: 0x20)
         try await io.open(interface: interface, promiscuous: true)
         do {
             let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -112,17 +117,29 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
                 ioFactory: { XPCDDPDatagramIO() }
             )
 
-        case .udp(let bindAddress, let port):
-            // UDP via XPC: same pattern as AppleTalk
+        case .ltoUDP(let group, let port):
             guard let serverAddress = serverAddress else {
-                fatalError("UDP transport requires serverAddress")
+                fatalError("LToUDP transport requires serverAddress")
             }
-            let bindSpec = "\(bindAddress):\(port)"
+            let spec = LToUDPConstants.interfaceString(group: group, port: port)
+            let preferred = localNode
             return AppleTalkTransport(
-                interface: bindSpec,
+                interface: spec,
                 serverSLS: serverAddress,
                 localNode: localNode ?? 1,
-                ioFactory: { XPCDDPDatagramIO() }
+                ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferred) }
+            )
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            guard let serverAddress = serverAddress else {
+                fatalError("AURP transport requires serverAddress")
+            }
+            let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            return AppleTalkTransport(
+                interface: spec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
             )
         }
     }

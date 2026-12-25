@@ -120,6 +120,14 @@ struct SettingsScreen: Screen {
                 }
             }
 
+            let ltoUDPBinding = Binding<Bool>(
+                get: { appState.enableLToUDP },
+                set: { appState.setEnableLToUDP($0) }
+            )
+            Spacing()
+            Checkbox("Enable LocalTalk over UDP (239.192.76.84:1954)", value: ltoUDPBinding)
+            Caption("Discovers Mini vMac, Snow, and TashRouter Macs with no Helper required.", wrapped: true)
+
             let statuses = appState.nbpBrowser.interfaceStatuses
             if !statuses.isEmpty {
                 Spacing()
@@ -178,6 +186,50 @@ struct SettingsScreen: Screen {
                             fskit.openSystemExtensionSettings()
                         }
                     }
+                }
+            }
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("AURP Tunnels (RFC 1504)", width: tabInnerWidth) { [self] in
+            Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers (UDP 387).", wrapped: true)
+            Spacing()
+            Child("##aurp_peers_list", size: ImVec2(boxInnerWidth, 64),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                if appState.aurpPeers.isEmpty {
+                    TextDisabled("No AURP peers configured.")
+                } else {
+                    ListFontScope { [self] in
+                        SelectableList(count: appState.aurpPeers.count, selection: appState.$selectedAURPPeerIndex) { [self] i in
+                            Text(appState.aurpPeers[i])
+                        }
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+
+            Spacing()
+            let addBtnW: Float = 64
+            let remBtnW: Float = 72
+            let inputW = max(120, boxInnerWidth - addBtnW - remBtnW - 16)
+            SetNextItemWidth(inputW)
+            InputTextWithHint("##aurp_peer_draft", hint: "host or IP[:387]", text: appState.$aurpPeerDraft)
+                .onSubmit { [self] in
+                    appState.addAURPPeer(appState.aurpPeerDraft)
+                }
+            SameLine(spacing: 8)
+            let canAdd = !appState.aurpPeerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            BeginDisabled(!canAdd) { [self] in
+                Button("Add", size: ImVec2(addBtnW, 0)) { [self] in
+                    appState.addAURPPeer(appState.aurpPeerDraft)
+                }
+            }
+            SameLine(spacing: 8)
+            let canRemove = appState.selectedAURPPeerIndex >= 0 && Int(appState.selectedAURPPeerIndex) < appState.aurpPeers.count
+            BeginDisabled(!canRemove) { [self] in
+                Button("Remove", size: ImVec2(remBtnW, 0)) { [self] in
+                    appState.removeSelectedAURPPeer()
                 }
             }
         }
@@ -335,7 +387,7 @@ struct SettingsScreen: Screen {
             }
         } else {
             SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
-            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && !appState.availableInterfaces.isEmpty
+            let canStart = !sharing.isStarting && !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
             if sharing.isStarting {
                 Button("Cancel", size: ImVec2(startBtnW, 0)) { [self] in
                     sharing.stop()
@@ -405,6 +457,27 @@ struct SettingsScreen: Screen {
                 SameLine(spacing: 6)
                 SetNextItemWidth(56)
                 InputText("##fs_node", text: nodeBinding)
+
+                Spacing()
+                let tcpBinding = Binding<Bool>(
+                    get: { sharing.enableTCP },
+                    set: { sharing.enableTCP = $0; sharing.persistConfig() }
+                )
+                let tcpPortBinding = Binding<String>(
+                    get: { sharing.tcpPort },
+                    set: { sharing.tcpPort = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
+                )
+                Checkbox("Enable TCP/IP (port 548)", value: tcpBinding)
+                if sharing.enableTCP {
+                    SameLine(spacing: 14)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(64)
+                    InputText("##fs_tcp_port", text: tcpPortBinding)
+                }
+            }
+            if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {
+                Caption("TCP/IP active at afp://\(sharing.boundTCPAddress)")
             }
         }
 
@@ -556,6 +629,18 @@ struct SettingsScreen: Screen {
             }
         }
 
+        let printInterfaces = appState.printSharingInterfaces
+        let printInterfaceItems = appState.printSharingInterfaceItems
+        let effectivePrintInterface: String = {
+            if !printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface) {
+                return printing.selectedInterface
+            }
+            if !appState.selectedInterfaceName.isEmpty && printInterfaces.contains(appState.selectedInterfaceName) {
+                return appState.selectedInterfaceName
+            }
+            return printInterfaces.first ?? ""
+        }()
+
         let startBtnW: Float = 84
         SameLine(offsetFromStartX: tabInnerWidth - startBtnW)
         if printing.isRunning {
@@ -567,13 +652,12 @@ struct SettingsScreen: Screen {
                 printing.stop()
             }
         } else {
-            let canStart = !appState.availableInterfaces.isEmpty && printing.currentOutputMode != nil
+            let canStart = !printInterfaces.isEmpty && printing.currentOutputMode != nil
             BeginDisabled(!canStart) { [self] in
                 Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
-                    let iface = printing.selectedInterface.isEmpty ? appState.selectedInterfaceName : printing.selectedInterface
                     printing.start(
-                        availableInterfaces: appState.availableInterfaces,
-                        useXPC: appState.shouldUseHelper(forInterface: iface)
+                        availableInterfaces: printInterfaces,
+                        useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
                     )
                 }
             }
@@ -582,12 +666,7 @@ struct SettingsScreen: Screen {
         Spacing()
 
         let ifaceBinding = Binding<String>(
-            get: {
-                if !printing.selectedInterface.isEmpty && appState.availableInterfaces.contains(printing.selectedInterface) {
-                    return printing.selectedInterface
-                }
-                return appState.selectedInterfaceName
-            },
+            get: { effectivePrintInterface },
             set: { newBSD in
                 printing.selectedInterface = newBSD
                 printing.persistConfig()
@@ -609,7 +688,7 @@ struct SettingsScreen: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 NetworkInterfacePicker(
                     "##pap_iface",
-                    items: appState.interfaceItems,
+                    items: printInterfaceItems,
                     selectedBSDName: ifaceBinding,
                     width: fieldWidth
                 )

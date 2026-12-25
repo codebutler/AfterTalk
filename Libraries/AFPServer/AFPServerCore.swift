@@ -19,8 +19,10 @@ public struct AFPServerSessionInfo: Sendable, Equatable {
     public var id: UInt32
     /// The ASP session ID (one byte, reused).
     public var aspSessionID: UInt8
-    /// The workstation session socket.
+    /// The workstation session socket (nil for TCP/DSI sessions).
     public var client: AppleTalkAddress?
+    /// Human-readable client endpoint (AppleTalk `net.node.socket` or TCP `ip:port`).
+    public var clientDescription: String
     /// The user logged in, "" before login.
     public var userName: String
     public var isLoggedIn: Bool
@@ -31,12 +33,14 @@ public struct AFPServerSessionInfo: Sendable, Equatable {
     public var connectedSince: Date
 
     public init(
-        id: UInt32, aspSessionID: UInt8, client: AppleTalkAddress?, userName: String = "", isLoggedIn: Bool = false,
+        id: UInt32, aspSessionID: UInt8, client: AppleTalkAddress?, clientDescription: String = "",
+        userName: String = "", isLoggedIn: Bool = false,
         isGuest: Bool = false, openForks: Int = 0, openVolumes: [String] = [], connectedSince: Date
     ) {
         self.id = id
         self.aspSessionID = aspSessionID
         self.client = client
+        self.clientDescription = clientDescription
         self.userName = userName
         self.isLoggedIn = isLoggedIn
         self.isGuest = isGuest
@@ -125,8 +129,15 @@ public actor AFPServerCore {
     private let logger = Logger(label: "com.codebutler.aftertalk.afpserver")
 
     public let config: AFPServerConfig
-    private let transport: ASPServer
+    private let aspTransport: ASPServer?
+    #if !os(WASI)
+    private let dsiTransport: DSIServer?
+    #endif
+    #if os(macOS)
+    private var bonjourAdvertiser: DSIBonjourAdvertiser?
+    #endif
     private var volumes: [AFPServerVolume] = []
+    private let serverSignature: Data
 
     private struct Running {
         let handler: AFPSessionHandler
@@ -143,8 +154,10 @@ public actor AFPServerCore {
     private var graceWaiter: CheckedContinuation<Void, Never>?
     private var graceCut = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var readyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var transportsStarted = false
 
-    /// - Parameter ioFactory: the link the server runs on. Nil opens
+    /// - Parameter ioFactory: the link the AppleTalk server runs on. Nil opens
     ///   `config.interface` with the platform's raw Ethernet device (NIO).
     public init(
         config: AFPServerConfig,
@@ -153,18 +166,60 @@ public actor AFPServerCore {
     ) async throws {
         self.config = config
         self.volumes = volumes
+        self.serverSignature = Self.makeServerSignature(name: config.serverName)
 
-        // Create ASP server transport (also handles NBP)
-        self.transport = try await ASPServer(
-            name: config.serverName,
-            interface: config.interface,
-            localNode: config.localNode,
-            network: config.network,
-            timing: config.sessionTiming,
-            ioFactory: ioFactory
-        )
+        if config.enableAppleTalk {
+            self.aspTransport = try await ASPServer(
+                name: config.serverName,
+                interface: config.interface,
+                localNode: config.localNode,
+                network: config.network,
+                timing: config.sessionTiming,
+                ioFactory: ioFactory
+            )
+        } else {
+            self.aspTransport = nil
+        }
 
-        logger.info("AFPServer '\(config.serverName)' initialized on \(config.network).\(config.localNode)")
+        #if !os(WASI)
+        if config.enableTCP {
+            self.dsiTransport = DSIServer(
+                name: config.serverName,
+                host: config.tcpHost,
+                port: config.tcpPort,
+                timing: config.sessionTiming
+            )
+        } else {
+            self.dsiTransport = nil
+        }
+        #endif
+
+        logger.info("AFPServer '\(config.serverName)' initialized (AppleTalk=\(config.enableAppleTalk), TCP=\(config.enableTCP))")
+    }
+
+    /// The bound TCP/DSI listening port, once `start()` has bound the listener.
+    public var boundTCPPort: UInt16? {
+        get async {
+            #if !os(WASI)
+            guard let dsiTransport else { return nil }
+            let p = await dsiTransport.boundPort
+            return p > 0 ? p : nil
+            #else
+            return nil
+            #endif
+        }
+    }
+
+    /// Wait until all configured transports have bound and begun listening.
+    public func waitUntilListening() async {
+        if transportsStarted || stopped { return }
+        await withCheckedContinuation { cont in
+            if transportsStarted || stopped {
+                cont.resume()
+            } else {
+                readyWaiters.append(cont)
+            }
+        }
     }
 
     /// Add a volume to the server
@@ -201,55 +256,112 @@ public actor AFPServerCore {
     }
 
     private func sendAttentionToAll(_ code: UInt16) async -> Int {
-        let ids = await transport.sessionIDs
-        let transport = self.transport
-        return await withTaskGroup(of: Bool.self) { group in
-            for id in ids { group.addTask { await transport.sendAttention(sessionID: id, code: code) } }
-            var acknowledged = 0
-            for await ok in group where ok { acknowledged += 1 }
-            return acknowledged
+        var acknowledged = 0
+        if let aspTransport {
+            let ids = await aspTransport.sessionIDs
+            acknowledged += await withTaskGroup(of: Bool.self) { group in
+                for id in ids { group.addTask { await aspTransport.sendAttention(sessionID: id, code: code) } }
+                var count = 0
+                for await ok in group where ok { count += 1 }
+                return count
+            }
         }
+        #if !os(WASI)
+        if let dsiTransport {
+            let ids = await dsiTransport.sessionIDs
+            acknowledged += await withTaskGroup(of: Bool.self) { group in
+                for id in ids { group.addTask { await dsiTransport.sendAttention(sessionID: id, code: code) } }
+                var count = 0
+                for await ok in group where ok { count += 1 }
+                return count
+            }
+        }
+        #endif
+        return acknowledged
     }
 
-    /// Start the AFP server
+    /// Start the AFP server on all configured transports (AppleTalk/ASP, TCP/DSI, or both).
     public func start() async throws {
         guard !isRunning, !stopping else { return }
         isRunning = true
 
         logger.info("AFP Server '\(config.serverName)' starting...")
 
-        // Build and set server info
-        let serverInfo = buildServerInfo()
-        await transport.setServerInfo(serverInfo)
+        // Start TCP/DSI listener first so ephemeral port 0 resolves before building FPGetSrvrInfo
+        var resolvedTCPPort: UInt16?
+        #if !os(WASI)
+        if let dsiTransport {
+            try await dsiTransport.startListening()
+            resolvedTCPPort = await dsiTransport.boundPort
+        }
+        #endif
 
-        // Register with NBP for Chooser discovery (handled by ASPServer)
-        await transport.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
+        let aspInfo = buildServerInfo(forTCP: false, tcpPort: resolvedTCPPort)
+        let dsiInfo = buildServerInfo(forTCP: true, tcpPort: resolvedTCPPort)
 
-        // Get session stream (continuation is set up at init time, no race)
-        let sessionStream = transport.incomingSessions
+        if let aspTransport {
+            await aspTransport.setServerInfo(aspInfo)
+            await aspTransport.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
+            try await aspTransport.startListening()
+        }
 
-        // Start transport
-        try await transport.startListening()
+        #if !os(WASI)
+        if let dsiTransport {
+            await dsiTransport.setServerInfo(dsiInfo)
+        }
+        #endif
+
+        #if os(macOS)
+        if config.enableTCP && config.enableBonjour, let port = resolvedTCPPort, port > 0 {
+            let adv = DSIBonjourAdvertiser()
+            adv.start(name: config.serverName, port: port)
+            self.bonjourAdvertiser = adv
+        }
+        #endif
+
+        transportsStarted = true
+        for waiter in readyWaiters { waiter.resume() }
+        readyWaiters.removeAll()
 
         logger.info("AFP Server '\(config.serverName)' ready - listening for connections")
 
-        // Process incoming sessions
-        for await session in sessionStream {
-            nextSessionID = nextSessionID == UInt32.max ? 1 : nextSessionID + 1
-            let id = nextSessionID
-            let handler = AFPSessionHandler(
-                session: session, id: id, config: config, volumes: volumes, shared: shared
-            )
-            let opened = await handler.snapshot()
-            let task = Task {
-                await handler.run()
-                await handler.waitForDrain()
-                let reason = await session.closeReason()
-                await self.sessionEnded(id, reason: reason)
-            }
-            sessionHandlers[id] = Running(handler: handler, task: task)
-            observer?(.opened(opened))
+        // Process incoming sessions concurrently from every active transport
+        var streams: [AsyncStream<any AFPServerSession>] = []
+        if let aspTransport {
+            streams.append(aspTransport.incomingSessions)
         }
+        #if !os(WASI)
+        if let dsiTransport {
+            streams.append(dsiTransport.incomingSessions)
+        }
+        #endif
+
+        await withTaskGroup(of: Void.self) { group in
+            for stream in streams {
+                group.addTask {
+                    for await session in stream {
+                        await self.acceptSession(session)
+                    }
+                }
+            }
+        }
+    }
+
+    private func acceptSession(_ session: any AFPServerSession) async {
+        nextSessionID = nextSessionID == UInt32.max ? 1 : nextSessionID + 1
+        let id = nextSessionID
+        let handler = AFPSessionHandler(
+            session: session, id: id, config: config, volumes: volumes, shared: shared
+        )
+        let opened = await handler.snapshot()
+        let task = Task {
+            await handler.run()
+            await handler.waitForDrain()
+            let reason = await session.closeReason()
+            await self.sessionEnded(id, reason: reason)
+        }
+        sessionHandlers[id] = Running(handler: handler, task: task)
+        observer?(.opened(opened))
     }
 
     /// Stop the server. With a grace period every session is first told the
@@ -305,7 +417,16 @@ public actor AFPServerCore {
             // them). CloseSess follows those replies instead.
         }
 
-        await transport.stopAcceptingSessions()
+        #if os(macOS)
+        bonjourAdvertiser?.stop()
+        bonjourAdvertiser = nil
+        #endif
+
+        await aspTransport?.stopAcceptingSessions()
+        #if !os(WASI)
+        await dsiTransport?.stopAcceptingSessions()
+        #endif
+
         let running = sessionHandlers.sorted(by: { $0.key < $1.key })
         await withTaskGroup(of: Void.self) { group in
             for (_, session) in running {
@@ -318,10 +439,17 @@ public actor AFPServerCore {
             sessionEnded(id, reason: await session.handler.session.closeReason())
         }
         // Sessions that opened while the stop began.
-        await transport.closeAllSessions(reason: .serverStopped)
-        await transport.stopListening()
+        await aspTransport?.closeAllSessions(reason: .serverStopped)
+        await aspTransport?.stopListening()
+        #if !os(WASI)
+        await dsiTransport?.closeAllSessions(reason: .serverStopped)
+        await dsiTransport?.stopListening()
+        #endif
+
         isRunning = false
         stopped = true
+        for waiter in readyWaiters { waiter.resume() }
+        readyWaiters.removeAll()
         for waiter in stopWaiters { waiter.resume() }
         stopWaiters.removeAll()
         logger.info("AFPServer stopped")
@@ -342,7 +470,10 @@ public actor AFPServerCore {
 
     /// Run session maintenance now (tickles, expiry) instead of on the timer.
     func maintainSessionsNow() async {
-        await transport.maintainSessions()
+        await aspTransport?.maintainSessions()
+        #if !os(WASI)
+        await dsiTransport?.maintainSessions()
+        #endif
     }
 
     // MARK: - Server Info Building
@@ -350,22 +481,20 @@ public actor AFPServerCore {
     /// The Flags word: what the configuration asks for, less what this
     /// server cannot do (it never supports FPChangePassword).
     var advertisedFlags: UInt16 {
-        config.serverFlags & ~AFPServerFlags.supportsChangePassword
+        var flags = config.serverFlags & ~AFPServerFlags.supportsChangePassword
+        if config.enableTCP {
+            flags |= AFPServerFlags.supportsServerSignature | AFPServerFlags.supportsTCP
+        }
+        return flags
     }
 
-    /// Build the server info payload for GetStatus response
-    /// Format matches AFPServerInfo parsing in AFPTypes.swift
-    private func buildServerInfo() -> Data {
+    /// Build the server info payload for GetStatus response.
+    /// Format matches `AFPServerInfo` parsing in `AFPTypes.swift` and AFP 2.2 spec:
+    /// when TCP is enabled, advertises `"AFP2.2"` alongside `"AFPVersion 2.1"`,
+    /// sets `supportsServerSignature | supportsTCP`, and includes the 16-byte server
+    /// signature and IPv4 network address tags (`0x01` for port 548, `0x02` otherwise).
+    private func buildServerInfo(forTCP: Bool, tcpPort: UInt16?) -> Data {
         var data = Data()
-
-        // We'll calculate offsets as we build
-        // Header structure:
-        // [0-1]: Machine type offset
-        // [2-3]: AFP versions offset
-        // [4-5]: UAM offset
-        // [6-7]: Volume icon offset (0 = none)
-        // [8-9]: Server flags
-        // [10+]: Server name (Pascal string)
 
         let headerSize = 10
 
@@ -377,9 +506,13 @@ public actor AFPServerCore {
         let machineTypeBytes = MacRomanCodec.encode(config.machineType) ?? Data()
         let machineTypePascal = Data([UInt8(min(machineTypeBytes.count, 31))]) + machineTypeBytes.prefix(31)
 
-        // AFP versions (count + Pascal strings)
-        var versionsData = Data([UInt8(config.supportedVersions.count)])
-        for ver in config.supportedVersions {
+        // AFP versions: include "AFP2.2" when TCP/DSI is enabled
+        var versions = config.supportedVersions
+        if config.enableTCP && !versions.contains("AFP2.2") {
+            versions.insert("AFP2.2", at: 0)
+        }
+        var versionsData = Data([UInt8(versions.count)])
+        for ver in versions {
             let verBytes = MacRomanCodec.encode(ver) ?? Data()
             versionsData.append(UInt8(min(verBytes.count, 31)))
             versionsData.append(verBytes.prefix(31))
@@ -394,13 +527,52 @@ public actor AFPServerCore {
             uamData.append(uamBytes.prefix(31))
         }
 
-        // Calculate offsets
-        let machineTypeOffset = UInt16(headerSize + serverNamePascal.count)
+        let includeTCPMeta = config.enableTCP
+        let nameEnd = headerSize + serverNamePascal.count
+        let padBytes = (includeTCPMeta && nameEnd % 2 != 0) ? 1 : 0
+        let optionalOffsetsSize = includeTCPMeta ? 4 : 0 // 2B signatureOffset + 2B networkAddressesOffset
+
+        let machineTypeOffset = UInt16(nameEnd + padBytes + optionalOffsetsSize)
         let versionsOffset = machineTypeOffset + UInt16(machineTypePascal.count)
         let uamOffset = versionsOffset + UInt16(versionsData.count)
-        let volumeIconOffset: UInt16 = 0  // No icon
+        let volumeIconOffset: UInt16 = 0
 
-        // Build header
+        let signatureOffset: UInt16 = includeTCPMeta ? (uamOffset + UInt16(uamData.count)) : 0
+        let networkAddressesOffset: UInt16 = includeTCPMeta ? (signatureOffset + 16) : 0
+
+        // Build network addresses block when TCP is enabled
+        var netAddrBlock = Data()
+        if includeTCPMeta {
+            let port = tcpPort ?? config.tcpPort
+            var ipStrings = config.advertisedTCPAddresses
+            #if !os(WASI)
+            if ipStrings.isEmpty {
+                ipStrings = DSINetworkAddressHelper.localIPv4Addresses()
+            }
+            let octetsList = ipStrings.compactMap { DSINetworkAddressHelper.parseIPv4Octets($0) }
+            #else
+            let octetsList: [[UInt8]] = []
+            #endif
+
+            let capped = Array(octetsList.prefix(8))
+            netAddrBlock.append(UInt8(capped.count))
+            for octets in capped {
+                if port == 548 {
+                    // AFP 2.2 Tag 0x01: 4-byte IPv4 address (default port 548)
+                    netAddrBlock.append(0x06) // length = 2 + 4
+                    netAddrBlock.append(0x01) // tag = IPv4
+                    netAddrBlock.append(contentsOf: octets)
+                } else {
+                    // AFP 2.2 Tag 0x02: 4-byte IPv4 address + 2-byte port
+                    netAddrBlock.append(0x08) // length = 2 + 6
+                    netAddrBlock.append(0x02) // tag = IPv4 + port
+                    netAddrBlock.append(contentsOf: octets)
+                    netAddrBlock.append(contentsOf: port.bigEndianBytes)
+                }
+            }
+        }
+
+        // Fixed header (10 bytes)
         data.append(contentsOf: machineTypeOffset.bigEndianBytes)
         data.append(contentsOf: versionsOffset.bigEndianBytes)
         data.append(contentsOf: uamOffset.bigEndianBytes)
@@ -409,17 +581,39 @@ public actor AFPServerCore {
 
         // Server name
         data.append(serverNamePascal)
+        if padBytes > 0 {
+            data.append(0x00)
+        }
 
-        // Machine type
+        // Optional offsets (AFP 2.1/2.2)
+        if includeTCPMeta {
+            data.append(contentsOf: signatureOffset.bigEndianBytes)
+            data.append(contentsOf: networkAddressesOffset.bigEndianBytes)
+        }
+
+        // Variable sections
         data.append(machineTypePascal)
-
-        // Versions
         data.append(versionsData)
-
-        // UAMs
         data.append(uamData)
 
+        if includeTCPMeta {
+            data.append(serverSignature)
+            data.append(netAddrBlock)
+        }
+
         return data
+    }
+
+    private static func makeServerSignature(name: String) -> Data {
+        // Deterministic 16-byte signature derived from server name
+        var sig = [UInt8](repeating: 0, count: 16)
+        let prefix = Array("AFT2".utf8)
+        for i in 0..<prefix.count { sig[i] = prefix[i] }
+        let nameBytes = Array(name.utf8)
+        for (idx, b) in nameBytes.enumerated() {
+            sig[4 + (idx % 12)] ^= b &+ UInt8(truncatingIfNeeded: idx &* 31)
+        }
+        return Data(sig)
     }
 }
 

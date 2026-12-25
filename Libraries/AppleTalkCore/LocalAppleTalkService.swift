@@ -20,7 +20,7 @@ private let logger = Logger(label: "com.codebutler.aftertalk.local")
 /// returns nil when it expires, as it always has. On a device that parks
 /// (`QueuedFrameDevice`), `readDDP()` suspends until a datagram arrives or
 /// the task is cancelled.
-public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, AppleTalkHardwareAddressProviding, AppleTalkDeliveryFeedback {
+public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, AppleTalkHardwareAddressProviding, AppleTalkDeliveryFeedback, AppleTalkRouterConfigurable {
     /// Frames are traced up to the end of the ATP header (Ethernet 14 + SNAP
     /// 8 + long DDP 13 + ATP 8): what follows may be an AFP command block
     /// carrying a password.
@@ -43,7 +43,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
 
     /// Configure the local AppleTalk router (`A-ROUTER`) for off-network DDP forwarding
     /// (Inside AppleTalk Ch. 4, p. 4-19).
-    public func setRouter(_ router: AppleTalkRouterInfo?, expiresAfter: Duration? = nil) {
+    public func setRouter(_ router: AppleTalkRouterInfo?) {
+        setRouter(router, expiresAfter: nil)
+    }
+
+    /// Configure the local AppleTalk router (`A-ROUTER`) for off-network DDP forwarding
+    /// (Inside AppleTalk Ch. 4, p. 4-19), optionally expiring after `expiresAfter`.
+    public func setRouter(_ router: AppleTalkRouterInfo?, expiresAfter: Duration?) {
         self.routerInfo = router
         if let router, let expiresAfter {
             self.routerExpiresAt = ContinuousClock.now + expiresAfter

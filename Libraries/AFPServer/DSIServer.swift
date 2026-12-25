@@ -1,0 +1,798 @@
+// DSIServer.swift
+// AFPServer
+//
+// SwiftNIO TCP/DSI (port 548) AFP server transport implementing AFPServerTransport
+// and AFPServerSession. Handles DSIGetStatus, DSIOpenSession, DSICommand, DSIWrite,
+// DSITickle, DSICloseSession, and DSIAttention, plus optional Bonjour (_afpovertcp._tcp)
+// advertisement on macOS and local IPv4 enumeration for FPGetSrvrInfo.
+
+#if !os(WASI)
+
+import Foundation
+import NIOCore
+import NIOPosix
+import AFPProtocol
+import AppleTalkCore
+import Logging
+import Utilities
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+// MARK: - Errors
+
+public enum DSIServerError: Error, LocalizedError, Sendable {
+    case sessionClosed
+    case noPendingCommand
+    case invalidWriteOffset
+    case bindFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sessionClosed: return "DSI session closed"
+        case .noPendingCommand: return "No pending DSI command to reply to"
+        case .invalidWriteOffset: return "Invalid DSIWrite dataOffset"
+        case .bindFailed(let msg): return "Failed to bind DSI TCP listener: \(msg)"
+        }
+    }
+}
+
+// MARK: - Local IPv4 Discovery Helper
+
+/// Discover active, non-loopback IPv4 addresses on the host for `FPGetSrvrInfo`
+/// network address advertisement (AFP 2.2 tag `0x01` / `0x02`).
+public enum DSINetworkAddressHelper {
+    public static func localIPv4Addresses() -> [String] {
+        var addrs: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
+        defer { freeifaddrs(addrs) }
+
+        var results: [String] = []
+        var seen = Set<String>()
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            defer { ptr = current.pointee.ifa_next }
+            let flags = Int(current.pointee.ifa_flags)
+            guard (flags & Int(IFF_UP)) != 0, (flags & Int(IFF_LOOPBACK)) == 0 else { continue }
+            guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
+                continue
+            }
+            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                let ip = String(cString: buf)
+                if !ip.hasPrefix("169.254.") && seen.insert(ip).inserted {
+                    results.append(ip)
+                }
+            }
+        }
+        return results
+    }
+
+    /// Parse a dotted-quad IPv4 string into its 4 raw octets.
+    public static func parseIPv4Octets(_ ip: String) -> [UInt8]? {
+        let parts = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        let bytes = parts.compactMap { UInt8($0) }
+        return bytes.count == 4 ? bytes : nil
+    }
+}
+
+// MARK: - Optional Bonjour Advertiser (macOS)
+
+#if os(macOS)
+/// Publishes `_afpovertcp._tcp` via Bonjour (`NetService`) on macOS when TCP serving is active.
+final class DSIBonjourAdvertiser: NSObject, NetServiceDelegate, @unchecked Sendable {
+    private let logger = Logger(label: "com.codebutler.aftertalk.dsibonjour")
+    private var service: NetService?
+    private let lock = NSLock()
+
+    func start(name: String, port: UInt16) {
+        stop()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let svc = NetService(domain: "local.", type: "_afpovertcp._tcp.", name: name, port: Int32(port))
+            svc.delegate = self
+            svc.schedule(in: .main, forMode: .common)
+            svc.publish()
+            self.lock.withLock {
+                self.service = svc
+            }
+            self.logger.info("Advertising Bonjour _afpovertcp._tcp '\(name)' on port \(port)")
+        }
+    }
+
+    func stop() {
+        let svc = lock.withLock { () -> NetService? in
+            let s = service
+            service = nil
+            return s
+        }
+        if let svc {
+            DispatchQueue.main.async {
+                svc.stop()
+                svc.remove(from: .main, forMode: .common)
+            }
+        }
+    }
+
+    func netServiceDidPublish(_ sender: NetService) {
+        logger.debug("Bonjour published: \(sender.name).\(sender.type)\(sender.domain)")
+    }
+
+    func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
+        logger.warning("Bonjour publish failed for '\(sender.name)': \(errorDict)")
+    }
+}
+#endif
+
+// MARK: - DSI Server Transport
+
+/// SwiftNIO AFP-over-TCP (DSI, port 548) server transport.
+public actor DSIServer: AFPServerTransport {
+    private let logger = Logger(label: "com.codebutler.aftertalk.dsiserver")
+
+    public let serverName: String
+    public let bindHost: String
+    public let requestedPort: UInt16
+    public let serverRequestQuantum: UInt32
+    public let serverAttentionQuantum: UInt32
+    private let timing: ASPServerTiming
+
+    /// The actual bound TCP port (useful when `requestedPort == 0`).
+    public private(set) var boundPort: UInt16 = 0
+
+    private var serverInfoPayload = Data()
+    private var eventLoopGroup: MultiThreadedEventLoopGroup?
+    private var serverChannel: (any Channel)?
+    private var isRunning = false
+    private var acceptingSessions = true
+
+    private var sessions: [UInt8: DSIServerSessionImpl] = [:]
+    private var nextSessionID: UInt8 = 1
+    private var maintenanceTask: Task<Void, Never>?
+
+    private let sessionStream: AsyncStream<any AFPServerSession>
+    private let sessionContinuation: AsyncStream<any AFPServerSession>.Continuation
+
+    public nonisolated var incomingSessions: AsyncStream<any AFPServerSession> {
+        sessionStream
+    }
+
+    public init(
+        name: String,
+        host: String = "0.0.0.0",
+        port: UInt16 = 548,
+        serverRequestQuantum: UInt32 = 131_072,
+        serverAttentionQuantum: UInt32 = 1024,
+        timing: ASPServerTiming = .standard
+    ) {
+        self.serverName = name
+        self.bindHost = host
+        self.requestedPort = port
+        self.serverRequestQuantum = serverRequestQuantum
+        self.serverAttentionQuantum = serverAttentionQuantum
+        self.timing = timing
+
+        let (stream, cont) = AsyncStream.makeStream(of: (any AFPServerSession).self)
+        self.sessionStream = stream
+        self.sessionContinuation = cont
+    }
+
+    public func setServerInfo(_ payload: Data) {
+        self.serverInfoPayload = payload
+    }
+
+    public func handleGetStatus() async throws -> Data {
+        serverInfoPayload
+    }
+
+    public var sessionIDs: [UInt8] {
+        Array(sessions.keys).sorted()
+    }
+
+    public func startListening() async throws {
+        guard !isRunning else { return }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let server = self
+
+        let bootstrap = ServerBootstrap(group: group)
+            .serverChannelOption(ChannelOptions.backlog, value: 64)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(DSIConnectionHandler(server: server, channel: channel))
+                }
+            }
+            .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(ChannelOptions.tcpOption(.tcp_nodelay), value: 1)
+            .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
+
+        do {
+            let channel = try await bootstrap.bind(host: bindHost, port: Int(requestedPort)).get()
+            self.eventLoopGroup = group
+            self.serverChannel = channel
+            self.boundPort = UInt16(channel.localAddress?.port ?? Int(requestedPort))
+            self.isRunning = true
+            self.acceptingSessions = true
+            self.maintenanceTask = Task { await self.runMaintenance() }
+            logger.info("DSIServer listening on \(bindHost):\(boundPort)")
+        } catch {
+            try? await group.shutdownGracefully()
+            throw DSIServerError.bindFailed("\(bindHost):\(requestedPort): \(error)")
+        }
+    }
+
+    public func stopAcceptingSessions() {
+        acceptingSessions = false
+    }
+
+    public func closeAllSessions(reason: AFPServerSessionEndReason = .serverStopped) async {
+        acceptingSessions = false
+        let active = Array(sessions.values)
+        sessions.removeAll()
+        for session in active {
+            await session.terminate(reason: reason, sendCloseSession: true)
+        }
+    }
+
+    public func stopListening() async {
+        guard isRunning || serverChannel != nil else { return }
+        isRunning = false
+        acceptingSessions = false
+        maintenanceTask?.cancel()
+        maintenanceTask = nil
+
+        await closeAllSessions(reason: .serverStopped)
+
+        if let ch = serverChannel {
+            serverChannel = nil
+            try? await ch.close()
+        }
+        if let group = eventLoopGroup {
+            eventLoopGroup = nil
+            try? await group.shutdownGracefully()
+        }
+        sessionContinuation.finish()
+        logger.info("DSIServer stopped")
+    }
+
+    @discardableResult
+    public func sendAttention(sessionID: UInt8, code: UInt16) async -> Bool {
+        guard let session = sessions[sessionID] else { return false }
+        do {
+            try await session.sendAttention(code)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Internal Session Coordination
+
+    func openSession(
+        for channel: any Channel,
+        requestID: UInt16
+    ) -> DSIServerSessionImpl? {
+        guard acceptingSessions else {
+            let errReply = DSIPacketBuilder.replyHeader(
+                command: .openSession,
+                requestID: requestID,
+                errorCode: UInt32(bitPattern: AFPServerResultCode.serverGoingDown.rawValue),
+                payloadLength: 0
+            )
+            Self.writeToChannel(channel, data: errReply)
+            channel.close(promise: nil)
+            return nil
+        }
+
+        guard let sid = allocateSessionID() else {
+            let errReply = DSIPacketBuilder.replyHeader(
+                command: .openSession,
+                requestID: requestID,
+                errorCode: UInt32(bitPattern: AFPServerResultCode.miscErr.rawValue),
+                payloadLength: 0
+            )
+            Self.writeToChannel(channel, data: errReply)
+            channel.close(promise: nil)
+            return nil
+        }
+
+        let peerDesc = Self.describePeer(channel.remoteAddress)
+        let session = DSIServerSessionImpl(
+            sessionID: sid,
+            clientDescription: peerDesc,
+            channel: channel,
+            server: self
+        )
+        sessions[sid] = session
+
+        // Build DSIOpenSession reply options:
+        //   Option 0x00 (len 4): Server Request Quantum
+        //   Option 0x01 (len 4): Server Attention Quantum
+        var options = Data(capacity: 12)
+        options.append(0x00)
+        options.append(0x04)
+        options.append(contentsOf: serverRequestQuantum.bigEndianBytes)
+        options.append(0x01)
+        options.append(0x04)
+        options.append(contentsOf: serverAttentionQuantum.bigEndianBytes)
+
+        var reply = DSIPacketBuilder.replyHeader(
+            command: .openSession,
+            requestID: requestID,
+            errorCode: 0,
+            payloadLength: UInt32(options.count)
+        )
+        reply.append(options)
+        Self.writeToChannel(channel, data: reply)
+
+        sessionContinuation.yield(session)
+        logger.info("DSI session \(sid) opened from \(peerDesc)")
+        return session
+    }
+
+    func removeSession(_ sessionID: UInt8) {
+        sessions.removeValue(forKey: sessionID)
+    }
+
+    private func allocateSessionID() -> UInt8? {
+        for _ in 0..<255 {
+            let candidate = nextSessionID
+            nextSessionID = nextSessionID == 255 ? 1 : nextSessionID + 1
+            if sessions[candidate] == nil {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private func runMaintenance() async {
+        while !Task.isCancelled && isRunning {
+            try? await Task.sleep(for: timing.tickleInterval)
+            guard !Task.isCancelled && isRunning else { break }
+            await maintainSessions()
+        }
+    }
+
+    func maintainSessions() async {
+        let now = ContinuousClock.now
+        let snapshot = Array(sessions.values)
+        for session in snapshot {
+            let idle = await session.idleDuration(now: now)
+            if idle >= timing.maintenanceTimeout {
+                logger.info("DSI session \(session.sessionID) timed out after \(idle)")
+                removeSession(session.sessionID)
+                await session.terminate(reason: .timedOut, sendCloseSession: true)
+            } else {
+                await session.sendTickle()
+            }
+        }
+    }
+
+    static func writeToChannel(_ channel: any Channel, data: Data) {
+        channel.eventLoop.execute {
+            guard channel.isActive else { return }
+            var buf = channel.allocator.buffer(capacity: data.count)
+            buf.writeBytes(data)
+            channel.writeAndFlush(buf, promise: nil)
+        }
+    }
+
+    private static func describePeer(_ address: SocketAddress?) -> String {
+        guard let address else { return "TCP" }
+        if let ip = address.ipAddress, let port = address.port {
+            return "\(ip):\(port)"
+        }
+        return address.description
+    }
+}
+
+// MARK: - Per-Connection NIO Channel Handler
+
+private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+
+    private let logger = Logger(label: "com.codebutler.aftertalk.dsiserver.conn")
+    private let server: DSIServer
+    private let channel: any Channel
+    private var framer = DSIFramer()
+    private var session: DSIServerSessionImpl?
+    /// Queue packets that arrive on the same TCP segment right behind DSIOpenSession
+    private var sessionSetupPending = false
+    private var deferredPackets: [DSIFramer.Packet] = []
+
+    init(server: DSIServer, channel: any Channel) {
+        self.server = server
+        self.channel = channel
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var buf = unwrapInboundIn(data)
+        guard let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty else { return }
+        let chunk = Data(bytes)
+
+        do {
+            let packets = try framer.feed(chunk)
+            for packet in packets {
+                handlePacket(packet)
+            }
+        } catch {
+            logger.warning("DSI framing error from \(channel.remoteAddress?.description ?? "unknown"): \(error)")
+            context.close(promise: nil)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        let activeSession = session
+        session = nil
+        deferredPackets.removeAll()
+        if let activeSession {
+            Task {
+                await server.removeSession(activeSession.sessionID)
+                await activeSession.handleDisconnect()
+            }
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        logger.debug("DSI channel error: \(error)")
+        context.close(promise: nil)
+    }
+
+    private func handlePacket(_ packet: DSIFramer.Packet) {
+        if sessionSetupPending {
+            deferredPackets.append(packet)
+            return
+        }
+
+        // Ignore client replies to server-initiated DSIAttention / DSITickle
+        if packet.header.isReply {
+            if let activeSession = session {
+                Task { await activeSession.noteActivity() }
+            }
+            return
+        }
+
+        switch packet.header.command {
+        case .getStatus:
+            let reqID = packet.header.requestID
+            let ch = self.channel
+            let srv = self.server
+            Task {
+                let info = (try? await srv.handleGetStatus()) ?? Data()
+                var reply = DSIPacketBuilder.replyHeader(
+                    command: .getStatus,
+                    requestID: reqID,
+                    errorCode: 0,
+                    payloadLength: UInt32(info.count)
+                )
+                reply.append(info)
+                DSIServer.writeToChannel(ch, data: reply)
+            }
+
+        case .openSession:
+            guard session == nil else {
+                // Already open on this TCP connection
+                let errReply = DSIPacketBuilder.replyHeader(
+                    command: .openSession,
+                    requestID: packet.header.requestID,
+                    errorCode: UInt32(bitPattern: AFPServerResultCode.miscErr.rawValue),
+                    payloadLength: 0
+                )
+                DSIServer.writeToChannel(channel, data: errReply)
+                return
+            }
+            sessionSetupPending = true
+            let reqID = packet.header.requestID
+            let ch = self.channel
+            let srv = self.server
+            Task {
+                let opened = await srv.openSession(for: ch, requestID: reqID)
+                ch.eventLoop.execute { [weak self] in
+                    guard let self else { return }
+                    self.session = opened
+                    self.sessionSetupPending = false
+                    let pending = self.deferredPackets
+                    self.deferredPackets.removeAll()
+                    for pkt in pending {
+                        self.handlePacket(pkt)
+                    }
+                }
+            }
+
+        case .tickle:
+            if let activeSession = session {
+                Task { await activeSession.noteActivity() }
+            }
+
+        case .closeSession:
+            let reply = DSIPacketBuilder.replyHeader(
+                command: .closeSession,
+                requestID: packet.header.requestID,
+                errorCode: 0,
+                payloadLength: 0
+            )
+            DSIServer.writeToChannel(channel, data: reply)
+            let activeSession = session
+            session = nil
+            if let activeSession {
+                Task {
+                    await server.removeSession(activeSession.sessionID)
+                    await activeSession.terminate(reason: .clientClosed, sendCloseSession: false)
+                }
+            } else {
+                channel.close(promise: nil)
+            }
+
+        case .command:
+            guard let activeSession = session else {
+                channel.close(promise: nil)
+                return
+            }
+            let reqID = packet.header.requestID
+            let payload = packet.payload
+            Task {
+                await activeSession.enqueueCommand(
+                    dsiCommand: .command,
+                    requestID: reqID,
+                    afpPayload: payload,
+                    writeData: nil
+                )
+            }
+
+        case .write:
+            guard let activeSession = session else {
+                channel.close(promise: nil)
+                return
+            }
+            let reqID = packet.header.requestID
+            let dataOffset = Int(packet.header.errorCode)
+            guard dataOffset >= 1, dataOffset <= packet.payload.count else {
+                let errReply = DSIPacketBuilder.replyHeader(
+                    command: .write,
+                    requestID: reqID,
+                    errorCode: UInt32(bitPattern: AFPServerResultCode.paramErr.rawValue),
+                    payloadLength: 0
+                )
+                DSIServer.writeToChannel(channel, data: errReply)
+                return
+            }
+            let base = packet.payload.startIndex
+            let afpPayload = Data(packet.payload[base..<(base + dataOffset)])
+            let writeBody = Data(packet.payload[(base + dataOffset)..<packet.payload.endIndex])
+            Task {
+                await activeSession.enqueueCommand(
+                    dsiCommand: .write,
+                    requestID: reqID,
+                    afpPayload: afpPayload,
+                    writeData: writeBody
+                )
+            }
+
+        case .attention:
+            if let activeSession = session {
+                Task { await activeSession.noteActivity() }
+            }
+        }
+    }
+}
+
+// MARK: - DSI Server Session Implementation
+
+actor DSIServerSessionImpl: AFPServerSession {
+    public nonisolated let sessionID: UInt8
+    public nonisolated let clientDescription: String
+
+    private let channel: any Channel
+    private weak var server: DSIServer?
+
+    private struct QueuedRequest {
+        let dsiCommand: DSICommand
+        let requestID: UInt16
+        let command: AFPIncomingCommand
+    }
+
+    private var pending: [QueuedRequest] = []
+    private var currentRequest: QueuedRequest?
+    private var commandWaiter: CheckedContinuation<AFPIncomingCommand, Error>?
+
+    private var isClosed = false
+    private var endReason: AFPServerSessionEndReason = .clientClosed
+    private var draining = false
+    private var drainReply: Int32 = AFPServerResultCode.serverGoingDown.rawValue
+
+    private var lastActivity: ContinuousClock.Instant = .now
+    private var serverRequestID: UInt16 = 1
+
+    init(
+        sessionID: UInt8,
+        clientDescription: String,
+        channel: any Channel,
+        server: DSIServer
+    ) {
+        self.sessionID = sessionID
+        self.clientDescription = clientDescription
+        self.channel = channel
+        self.server = server
+    }
+
+    public nonisolated var workstationAddress: AppleTalkAddress? { nil }
+
+    func noteActivity() {
+        lastActivity = .now
+    }
+
+    func idleDuration(now: ContinuousClock.Instant) -> Duration {
+        now - lastActivity
+    }
+
+    func enqueueCommand(
+        dsiCommand: DSICommand,
+        requestID: UInt16,
+        afpPayload: Data,
+        writeData: Data?
+    ) {
+        lastActivity = .now
+        guard !isClosed else { return }
+
+        guard let afpCode = afpPayload.first else {
+            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: AFPServerResultCode.paramErr.rawValue, payload: Data())
+            return
+        }
+
+        if draining {
+            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: drainReply, payload: Data())
+            return
+        }
+
+        let cmd = AFPIncomingCommand(commandCode: afpCode, payload: afpPayload, writeData: writeData)
+        let req = QueuedRequest(dsiCommand: dsiCommand, requestID: requestID, command: cmd)
+
+        if let waiter = commandWaiter {
+            commandWaiter = nil
+            currentRequest = req
+            waiter.resume(returning: cmd)
+        } else {
+            pending.append(req)
+        }
+    }
+
+    public func receiveCommand() async throws -> AFPIncomingCommand {
+        if isClosed || draining {
+            throw DSIServerError.sessionClosed
+        }
+        if !pending.isEmpty {
+            let next = pending.removeFirst()
+            currentRequest = next
+            return next.command
+        }
+        return try await withCheckedThrowingContinuation { cont in
+            if self.isClosed || self.draining {
+                cont.resume(throwing: DSIServerError.sessionClosed)
+                return
+            }
+            if !self.pending.isEmpty {
+                let next = self.pending.removeFirst()
+                self.currentRequest = next
+                cont.resume(returning: next.command)
+                return
+            }
+            self.commandWaiter = cont
+        }
+    }
+
+    public func sendResponse(_ response: AFPServerResponse) async throws {
+        guard let req = currentRequest else {
+            throw DSIServerError.noPendingCommand
+        }
+        currentRequest = nil
+        sendWireReply(
+            dsiCommand: req.dsiCommand,
+            requestID: req.requestID,
+            errorCode: response.errorCode,
+            payload: response.payload
+        )
+    }
+
+    public func requestWriteData(bufferSize: Int) async throws -> Data {
+        // DSIWrite delivers the entire write payload inline with the AFP command header.
+        return Data()
+    }
+
+    public func sendAttention(_ flags: UInt16) async throws {
+        guard !isClosed else { throw DSIServerError.sessionClosed }
+        let reqID = nextServerReqID()
+        let payload = Data([UInt8((flags >> 8) & 0xFF), UInt8(flags & 0xFF)])
+        var pkt = DSIPacketBuilder.requestHeader(
+            command: .attention,
+            requestID: reqID,
+            writeOffset: 0,
+            payloadLength: UInt32(payload.count)
+        )
+        pkt.append(payload)
+        DSIServer.writeToChannel(channel, data: pkt)
+    }
+
+    func sendTickle() {
+        guard !isClosed else { return }
+        let reqID = nextServerReqID()
+        let pkt = DSIPacketBuilder.ticklePacket(requestID: reqID)
+        DSIServer.writeToChannel(channel, data: pkt)
+    }
+
+    public func beginDrain(reply: Int32) async {
+        draining = true
+        drainReply = reply
+        let queued = pending
+        pending.removeAll()
+        for req in queued {
+            sendWireReply(dsiCommand: req.dsiCommand, requestID: req.requestID, errorCode: reply, payload: Data())
+        }
+        if let waiter = commandWaiter {
+            commandWaiter = nil
+            waiter.resume(throwing: DSIServerError.sessionClosed)
+        }
+    }
+
+    public func close() async {
+        await server?.removeSession(sessionID)
+        await terminate(reason: .serverStopped, sendCloseSession: true)
+    }
+
+    public func closeReason() async -> AFPServerSessionEndReason {
+        endReason
+    }
+
+    func handleDisconnect() {
+        guard !isClosed else { return }
+        isClosed = true
+        endReason = .clientClosed
+        if let waiter = commandWaiter {
+            commandWaiter = nil
+            waiter.resume(throwing: DSIServerError.sessionClosed)
+        }
+        pending.removeAll()
+    }
+
+    func terminate(reason: AFPServerSessionEndReason, sendCloseSession: Bool) async {
+        let wasClosed = isClosed
+        isClosed = true
+        endReason = reason
+
+        if let waiter = commandWaiter {
+            commandWaiter = nil
+            waiter.resume(throwing: DSIServerError.sessionClosed)
+        }
+        pending.removeAll()
+
+        if !wasClosed && sendCloseSession {
+            let pkt = DSIPacketBuilder.closeSessionPacket(requestID: nextServerReqID())
+            DSIServer.writeToChannel(channel, data: pkt)
+        }
+        channel.close(promise: nil)
+    }
+
+    private func sendWireReply(dsiCommand: DSICommand, requestID: UInt16, errorCode: Int32, payload: Data) {
+        var reply = DSIPacketBuilder.replyHeader(
+            command: dsiCommand,
+            requestID: requestID,
+            errorCode: UInt32(bitPattern: errorCode),
+            payloadLength: UInt32(payload.count)
+        )
+        reply.append(payload)
+        DSIServer.writeToChannel(channel, data: reply)
+    }
+
+    private func nextServerReqID() -> UInt16 {
+        let id = serverRequestID
+        serverRequestID = serverRequestID == UInt16.max ? 1 : serverRequestID + 1
+        return id
+    }
+}
+
+#endif // !os(WASI)

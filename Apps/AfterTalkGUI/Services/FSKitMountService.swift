@@ -2,7 +2,7 @@
 // AfterTalkGUI
 //
 // Manages native macOS Finder mounts via the AfterTalkFS FSKit extension,
-// scans currently mounted aft:// / aft+at:// / aft+udp:// volumes, and checks
+// scans currently mounted aft:// / aft+at:// volumes, and checks
 // FSKit extension + SMAppService LaunchDaemon status automatically via system notifications.
 
 #if os(macOS)
@@ -290,13 +290,16 @@ final class FSKitMountService {
             comps.host = interface
             comps.path = "/\(addrStr)/\(volumeName)"
             keychainKey = addrStr
-        case .udp(let bindAddress, let bindPort, let serverAddress):
-            let addrStr = "\(serverAddress.network).\(serverAddress.node).\(serverAddress.socket)"
-            comps.scheme = "aft+udp"
-            comps.host = bindAddress
-            if bindPort != 1029 { comps.port = Int(bindPort) }
-            comps.path = "/\(addrStr)/\(volumeName)"
-            keychainKey = addrStr
+        case .ltoUDP:
+            isMounting = false
+            errorMessage = "Finder mounting is not supported for LToUDP servers; open this volume in AfterTalk instead."
+            statusMessage = ""
+            return
+        case .aurp:
+            isMounting = false
+            errorMessage = "Finder mounting is not supported for AURP tunnel servers; open this volume in AfterTalk instead."
+            statusMessage = ""
+            return
         }
 
         if readOnly {
@@ -381,14 +384,28 @@ final class FSKitMountService {
                         ioFactory: { @Sendable () in LocalAppleTalkService() }
                     )
                     hostLabel = "\(address.network).\(address.node).\(address.socket)"
-                case .udp(let bindAddress, let bindPort, let serverAddress):
+                case .ltoUDP(let group, let port, let address):
                     transport = AppleTalkTransport(
-                        interface: "\(bindAddress):\(bindPort)",
-                        serverSLS: serverAddress,
-                        localNode: 0xC8,
-                        ioFactory: { @Sendable () in LocalAppleTalkService() }
+                        interface: LToUDPConstants.interfaceString(group: group, port: port),
+                        serverSLS: address,
+                        localNode: 1,
+                        ioFactory: { @Sendable () in LToUDPService(group: group, port: port) }
                     )
-                    hostLabel = "\(serverAddress.network).\(serverAddress.node).\(serverAddress.socket)"
+                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
+                case .aurp(let peerHost, let peerPort, let localPort, let address):
+                    transport = AppleTalkTransport(
+                        interface: AURPConstants.interfaceString(
+                            peerHost: peerHost,
+                            peerPort: peerPort,
+                            localPort: localPort
+                        ),
+                        serverSLS: address,
+                        localNode: 1,
+                        ioFactory: { @Sendable () in
+                            AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                        }
+                    )
+                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
                 }
 
                 let client = AFPClient(transport: transport)
@@ -624,8 +641,7 @@ final class FSKitMountService {
             }
 
             guard mntFrom.hasPrefix("aft://") ||
-                  mntFrom.hasPrefix("aft+at://") ||
-                  mntFrom.hasPrefix("aft+udp://") else {
+                  mntFrom.hasPrefix("aft+at://") else {
                 continue
             }
 
@@ -638,7 +654,7 @@ final class FSKitMountService {
 
             let hostLabel: String
             if let parsed = URL(string: mntFrom) {
-                if parsed.scheme == "aft+at" || parsed.scheme == "aft+udp" {
+                if parsed.scheme == "aft+at" {
                     let parts = parsed.pathComponents.filter { $0 != "/" }
                     hostLabel = parts.first ?? (parsed.host ?? mntFrom)
                 } else {

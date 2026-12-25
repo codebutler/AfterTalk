@@ -16,13 +16,13 @@ import Logging
 
 #if !os(WASI)
 /// Factory for creating AFP sessions and related services
-/// (host transports: NIO DSI, raw Ethernet, UDP tunnel). A wasm embedder
+/// (host transports: NIO DSI, raw Ethernet). A wasm embedder
 /// builds `AppleTalkTransport` over an injected `LocalAppleTalkService`.
 public struct TransportFactory {
     private static let logger = Logger(label: "com.codebutler.aftertalk.transportfactory")
 
     /// Create an AFP transport based on network configuration
-    /// Note: EtherTalk and UDP transports require additional setup (address resolution)
+    /// Note: EtherTalk transports require additional setup (address resolution)
     /// that must be done by the caller. Use createDSITransport for TCP connections.
     public static func createTransport(
         for config: NetworkTransport,
@@ -38,11 +38,22 @@ public struct TransportFactory {
             }
             return try await createAppleTalkTransport(interface: interface, serverAddress: addr)
 
-        case .udp(let bindAddress, let port):
+        case .ltoUDP(let group, let port):
             guard let addr = serverAddress else {
                 throw TransportFactoryError.serverAddressRequired
             }
-            return try await createUDPTransport(bindAddress: bindAddress, port: port, serverAddress: addr)
+            return createLToUDPTransport(group: group, port: port, serverAddress: addr)
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            guard let addr = serverAddress else {
+                throw TransportFactoryError.serverAddressRequired
+            }
+            return createAURPTransport(
+                peerHost: peerHost,
+                peerPort: peerPort,
+                localPort: localPort,
+                serverAddress: addr
+            )
         }
     }
 
@@ -72,23 +83,38 @@ public struct TransportFactory {
         )
     }
 
-    /// Create a UDP tunnel transport
-    public static func createUDPTransport(
-        bindAddress: String,
-        port: UInt16,
+    /// Create a zero-privilege LocalTalk over UDP (LToUDP) transport.
+    public static func createLToUDPTransport(
+        group: String = LToUDPConstants.defaultMulticastGroup,
+        port: UInt16 = LToUDPConstants.defaultPort,
         serverAddress: AppleTalkAddress
-    ) async throws -> AFPTransport {
-        logger.debug("Creating UDP tunnel transport to \(serverAddress.network).\(serverAddress.node)")
-
-        let service = AppleTalkUDPTunnelService(defaultPort: port)
-        try await service.open(interface: bindAddress, promiscuous: true)
-
+    ) -> AFPTransport {
+        logger.debug("Creating LToUDP transport to \(serverAddress.network).\(serverAddress.node) on \(group):\(port)")
+        let spec = LToUDPConstants.interfaceString(group: group, port: port)
         return AppleTalkTransport(
-            interface: "udp",
+            interface: spec,
             serverSLS: serverAddress,
             sourceSocket: 244,
             localNode: 1,
-            ioFactory: { service }
+            ioFactory: { LToUDPService(group: group, port: port) }
+        )
+    }
+
+    /// Create an RFC 1504 AURP over UDP (port 387) transport.
+    public static func createAURPTransport(
+        peerHost: String,
+        peerPort: UInt16 = AURPConstants.defaultPort,
+        localPort: UInt16 = AURPConstants.defaultPort,
+        serverAddress: AppleTalkAddress
+    ) -> AFPTransport {
+        logger.debug("Creating AURP transport to \(serverAddress.network).\(serverAddress.node) via \(peerHost):\(peerPort)")
+        let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        return AppleTalkTransport(
+            interface: spec,
+            serverSLS: serverAddress,
+            sourceSocket: 244,
+            localNode: 1,
+            ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
         )
     }
 
@@ -122,7 +148,7 @@ public enum TransportFactoryError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .serverAddressRequired:
-            return "Server AppleTalk address required for EtherTalk/UDP transports"
+            return "Server AppleTalk address required for AppleTalk transports"
         case .addressAcquisitionFailed:
             return "Failed to acquire local AppleTalk address"
         case .lookupFailed(let name):

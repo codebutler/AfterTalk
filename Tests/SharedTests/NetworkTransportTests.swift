@@ -32,14 +32,26 @@ import Foundation
         }
     }
 
-    @Test func udpTransportInit() {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
+    @Test func ltoUDPTransportInit() {
+        let transport = NetworkTransport.ltoUDP()
 
-        if case .udp(let bindAddress, let port) = transport {
-            #expect(bindAddress == "0.0.0.0")
-            #expect(port == 12345)
+        if case .ltoUDP(let group, let port) = transport {
+            #expect(group == "239.192.76.84")
+            #expect(port == 1954)
         } else {
-            Issue.record("Expected udp transport")
+            Issue.record("Expected ltoUDP transport")
+        }
+    }
+
+    @Test func aurpTransportInit() {
+        let transport = NetworkTransport.aurp(peerHost: "air.example.com")
+
+        if case .aurp(let peerHost, let peerPort, let localPort) = transport {
+            #expect(peerHost == "air.example.com")
+            #expect(peerPort == 387)
+            #expect(localPort == 387)
+        } else {
+            Issue.record("Expected aurp transport")
         }
     }
 
@@ -70,14 +82,14 @@ import Foundation
         #expect(transport.description == "ethertalk://en0")
     }
 
-    @Test func udpDescription() {
-        let transport = NetworkTransport.udp(bindAddress: "127.0.0.1", port: 8080)
-        #expect(transport.description == "udp://127.0.0.1:8080")
+    @Test func ltoUDPDescription() {
+        let transport = NetworkTransport.ltoUDP(group: "239.192.76.84", port: 1954)
+        #expect(transport.description == "ltoudp://239.192.76.84:1954")
     }
 
-    @Test func udpDescriptionAllInterfaces() {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        #expect(transport.description == "udp://0.0.0.0:12345")
+    @Test func aurpDescription() {
+        let transport = NetworkTransport.aurp(peerHost: "192.168.1.9", peerPort: 387, localPort: 387)
+        #expect(transport.description == "aurp://192.168.1.9:387")
     }
 
     // MARK: - supportsDiscovery Tests
@@ -92,8 +104,13 @@ import Foundation
         #expect(transport.supportsDiscovery == true)
     }
 
-    @Test func udpSupportsDiscovery() {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
+    @Test func ltoUDPSupportsDiscovery() {
+        let transport = NetworkTransport.ltoUDP()
+        #expect(transport.supportsDiscovery == true)
+    }
+
+    @Test func aurpSupportsDiscovery() {
+        let transport = NetworkTransport.aurp(peerHost: "192.168.1.9")
         #expect(transport.supportsDiscovery == true)
     }
 
@@ -129,32 +146,11 @@ import Foundation
         #expect(transport1 != transport2)
     }
 
-    @Test func udpEquality() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        #expect(transport1 == transport2)
-    }
-
-    @Test func udpInequalityAddress() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "127.0.0.1", port: 12345)
-        #expect(transport1 != transport2)
-    }
-
-    @Test func udpInequalityPort() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12346)
-        #expect(transport1 != transport2)
-    }
-
     @Test func differentTransportTypesNotEqual() {
         let tcp = NetworkTransport.tcp(host: "example.com", port: 548)
         let etherTalk = NetworkTransport.etherTalk(interface: "en0")
-        let udp = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 548)
 
         #expect(tcp != etherTalk)
-        #expect(tcp != udp)
-        #expect(etherTalk != udp)
     }
 
     // MARK: - Hashable Tests
@@ -181,28 +177,15 @@ import Foundation
         #expect(set.count == 1)
     }
 
-    @Test func udpHashable() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-
-        var set = Set<NetworkTransport>()
-        set.insert(transport1)
-        set.insert(transport2)
-
-        #expect(set.count == 1)
-    }
-
     @Test func differentTransportsHashToDifferentValues() {
         let tcp = NetworkTransport.tcp(host: "example.com", port: 548)
         let etherTalk = NetworkTransport.etherTalk(interface: "en0")
-        let udp = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
 
         var set = Set<NetworkTransport>()
         set.insert(tcp)
         set.insert(etherTalk)
-        set.insert(udp)
 
-        #expect(set.count == 3)
+        #expect(set.count == 2)
     }
 
     @Test func transportAsDictionaryKey() {
@@ -243,8 +226,20 @@ import Foundation
         #expect(original == decoded)
     }
 
-    @Test func udpCodable() throws {
-        let original = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
+    @Test func ltoUDPCodable() throws {
+        let original = NetworkTransport.ltoUDP(group: "239.192.76.84", port: 1954)
+
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(NetworkTransport.self, from: data)
+
+        #expect(original == decoded)
+    }
+
+    @Test func aurpCodable() throws {
+        let original = NetworkTransport.aurp(peerHost: "air.example.com", peerPort: 387, localPort: 1387)
 
         let encoder = JSONEncoder()
         let data = try encoder.encode(original)
@@ -270,17 +265,6 @@ import Foundation
 
     @Test func etherTalkIsSendable() async {
         let transport = NetworkTransport.etherTalk(interface: "en0")
-
-        await withCheckedContinuation { continuation in
-            Task {
-                let _ = transport
-                continuation.resume()
-            }
-        }
-    }
-
-    @Test func udpIsSendable() async {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
 
         await withCheckedContinuation { continuation in
             Task {

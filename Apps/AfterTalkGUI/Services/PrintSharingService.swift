@@ -171,13 +171,35 @@ final class PrintSharingService {
         isStarting = true
         statusMessage = "Starting \"\(effectiveName)\" on \(ifaceLabel)..."
 
-        #if os(macOS)
-        let io: AppleTalkDatagramIO = useXPC
-            ? XPCDDPDatagramIO(socket: config.slsSocket)
-            : LocalAppleTalkService()
-        #else
-        let io: AppleTalkDatagramIO = LocalAppleTalkService()
-        #endif
+        let io: AppleTalkDatagramIO
+        let lowerIface = interfaceName.lowercased()
+        if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
+            let spec = LToUDPConstants.parseSpec(interfaceName)
+            io = LToUDPService(
+                group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,
+                port: spec?.port ?? LToUDPConstants.defaultPort,
+                isServerNode: true
+            )
+        } else if lowerIface.hasPrefix(AURPConstants.interfacePrefix) {
+            guard let spec = AURPConstants.parseSpec(interfaceName) else {
+                isStarting = false
+                errorMessage = "Invalid AURP peer address: \(interfaceName)"
+                return
+            }
+            io = AURPTunnelService(
+                peerHost: spec.peerHost,
+                peerPort: spec.peerPort,
+                localPort: spec.localPort
+            )
+        } else {
+            #if os(macOS)
+            io = useXPC
+                ? XPCDDPDatagramIO(socket: config.slsSocket)
+                : LocalAppleTalkService()
+            #else
+            io = LocalAppleTalkService()
+            #endif
+        }
 
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }

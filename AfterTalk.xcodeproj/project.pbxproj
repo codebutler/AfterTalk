@@ -55,7 +55,6 @@
 		310AB09A938FB6DEE441822B /* IconTextureCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F664D9BBE1F45DCE9752640 /* IconTextureCache.swift */; };
 		312C06FFE12CC0C44B5861EF /* FSKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8D6BEC7DBB1483174F28C4A0 /* FSKit.framework */; };
 		31754294DD1D7D2911693321 /* SwiftImGui in Frameworks */ = {isa = PBXBuildFile; productRef = 3B9F6F455BE905CBC19749B9 /* SwiftImGui */; };
-		3258B2957D2749DC82C0CBE1 /* AppleTalkUDPTunnelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69DBB17D4F6ABE79C4B1A6DA /* AppleTalkUDPTunnelService.swift */; };
 		33C381A93C1ED9B01EBEF7D2 /* ResourceDecompression_System3.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525B406226C841EB9E737E95 /* ResourceDecompression_System3.swift */; };
 		34FE239DC016750FC5923EC3 /* NBPBrowseService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B99851DC981F2C7B61DDF71 /* NBPBrowseService.swift */; };
 		369CB3DE56B926B21A4770DD /* AFPItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11339804A24F0D4674DADDC1 /* AFPItem.swift */; };
@@ -66,6 +65,7 @@
 		3A048C76A523DE4AE0D91201 /* MetadataPreserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E8261B9F7DB1D9D7D5DFAB5 /* MetadataPreserver.swift */; };
 		3DD0FF45868F059253C6DFF5 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = E16F10440F09A2EE891DA75E /* Logging */; };
 		3E17803CC84141A90866288E /* AFPTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 540397DA3D81A856DD4259B5 /* AFPTypes.swift */; };
+		3EB1B934F67664E81A915FF7 /* AURPProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BF801286FC9B2E9F1CF51DE /* AURPProtocol.swift */; };
 		3F1168EDD193D2830CCFD636 /* libAFPProtocol.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 94A6699F48076FC800B3CB7B /* libAFPProtocol.a */; };
 		40EE9C758FDDE43DA0702F5F /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 751138946F3A3C582E6EDAD7 /* SettingsScreen.swift */; };
 		41BD424003007010F5E89418 /* AddressParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18E3D8215DE0B4A6410E79F8 /* AddressParser.swift */; };
@@ -73,6 +73,7 @@
 		44F8BAF6AA86783EFB6C430F /* AppleDoubleHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E60D4AB63D07FD64DC3E0895 /* AppleDoubleHelper.swift */; };
 		46079A6AFCE928D89DEFAFF3 /* DSIFramer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89BF1285AC15793A91D69C91 /* DSIFramer.swift */; };
 		467236585A6D7E24034E3ADD /* AppleTalkNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C6C4D84CB39B9510CD4F53D /* AppleTalkNode.swift */; };
+		4690567BED9B9560B182AB5A /* LToUDPService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEC68C65DE6E65C8059B87AC /* LToUDPService.swift */; };
 		4812E65884ABF05621C50C99 /* Logger+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD86FF58208B3E87E784A08E /* Logger+Extensions.swift */; };
 		48F2447149D8F87DB38EDEBF /* DHXAuthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1647BC155F4B024779F05095 /* DHXAuthTests.swift */; };
 		4972800172B8632F1DB2114C /* com.codebutler.aftertalk.helper.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 6D734D3B688AD3AE87507BAC /* com.codebutler.aftertalk.helper.plist */; };
@@ -145,6 +146,7 @@
 		882DEA534BFD2D0744830B7B /* ATPResponseSequenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD139E0AD33610DD7BAC4FFF /* ATPResponseSequenceTests.swift */; };
 		894037B95559C6D5ECF5D483 /* QueuedFrameDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A84760DB0DA3EF828E9BDDC /* QueuedFrameDevice.swift */; };
 		89A01D5971BEBD904CB9C407 /* OSLogHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E13FD02264DC49E909EC3E3C /* OSLogHandler.swift */; };
+		89E0BCC2563A2D3D18B58993 /* DSIServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C243117033D5CB0BD6A77230 /* DSIServer.swift */; };
 		8ADB12BE8589FB0E6CC48CA1 /* PostScriptDSC.swift in Sources */ = {isa = PBXBuildFile; fileRef = 768D21FF104FC68A3476963F /* PostScriptDSC.swift */; };
 		8ADFDBF77EB64BFB9C61C530 /* SystemIconTextures.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE89053B7208C7BF485C808A /* SystemIconTextures.swift */; };
 		8B515A79D8B1B9CCBCB09478 /* AppleTalkPacketRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05A9C8B885A13E9F1000435D /* AppleTalkPacketRouter.swift */; };
@@ -220,6 +222,7 @@
 		CF5C677A2ADFF2270E2582C2 /* AfterTalkHelper in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = D82DF883BF2F0C5FFEADFB41 /* AfterTalkHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		CF78F445F58FB9DE904733D6 /* DESEncryptorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E31832F37D0EB7782D06E994 /* DESEncryptorTests.swift */; };
 		D13CA4722B437EDD87435A6E /* AFPErrorsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E469173EC64AEE57F8455B8C /* AFPErrorsTests.swift */; };
+		D156A71526415042F1285EDC /* AURPTunnelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59FBF2C6470F97B4D3881A92 /* AURPTunnelService.swift */; };
 		D1A86BDC48AE385463382AB4 /* ASPPacketBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B881438D230329585348BEC /* ASPPacketBuilder.swift */; };
 		D29D65E49C1EEB1D3165F481 /* IconLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B16EFBB39B30857A02F55BB3 /* IconLabel.swift */; };
 		D3D0A1E6A65F679D867F544C /* AFPSessionHandler+Commands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2417E75B38D5C6B38092BAC2 /* AFPSessionHandler+Commands.swift */; };
@@ -616,6 +619,7 @@
 		572DC19D5A4A4785254E711C /* FileSharingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileSharingService.swift; sourceTree = "<group>"; };
 		5739D405A6718E8F757CF679 /* AfterTalkDDPProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AfterTalkDDPProtocol.swift; sourceTree = "<group>"; };
 		57B8E2062A93FF3E98924084 /* AFPErrorMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPErrorMapperTests.swift; sourceTree = "<group>"; };
+		59FBF2C6470F97B4D3881A92 /* AURPTunnelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AURPTunnelService.swift; sourceTree = "<group>"; };
 		5A700F63081547179EEB9261 /* XPCTransportFixesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCTransportFixesTests.swift; sourceTree = "<group>"; };
 		5B8F260363BD6962F70D1316 /* AFPServerTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPServerTransport.swift; sourceTree = "<group>"; };
 		5D247FC803142291CAF63012 /* NIODSIFrameTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NIODSIFrameTransport.swift; sourceTree = "<group>"; };
@@ -628,7 +632,6 @@
 		67DF11E09B7A9C0F82D35E4F /* ErrorAlertDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorAlertDialog.swift; sourceTree = "<group>"; };
 		694874625B569A53DC39EADD /* libAppleTalkCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAppleTalkCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		6972CD6E19B28E0A43A1D5FA /* HFSTypeCreator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HFSTypeCreator.swift; sourceTree = "<group>"; };
-		69DBB17D4F6ABE79C4B1A6DA /* AppleTalkUDPTunnelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkUDPTunnelService.swift; sourceTree = "<group>"; };
 		6D2C6A197238D5F680D91132 /* FileBrowserScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileBrowserScreen.swift; sourceTree = "<group>"; };
 		6D734D3B688AD3AE87507BAC /* com.codebutler.aftertalk.helper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = com.codebutler.aftertalk.helper.plist; sourceTree = "<group>"; };
 		6E8261B9F7DB1D9D7D5DFAB5 /* MetadataPreserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataPreserver.swift; sourceTree = "<group>"; };
@@ -646,6 +649,7 @@
 		785D4990FD9D4145D4D622F2 /* AfterTalkHelper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AfterTalkHelper.entitlements; sourceTree = "<group>"; };
 		7879D77E7A5BA10FAE4E8C81 /* ASPWriteChunkCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ASPWriteChunkCalculator.swift; sourceTree = "<group>"; };
 		7A929FFECFFC9C022FE9AD4A /* AFPWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPWire.swift; sourceTree = "<group>"; };
+		7BF801286FC9B2E9F1CF51DE /* AURPProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AURPProtocol.swift; sourceTree = "<group>"; };
 		7CB2D983692DC5734ACD5BDF /* ATPResponseAssemblerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ATPResponseAssemblerTests.swift; sourceTree = "<group>"; };
 		7E1EE380387F53051799B1A7 /* MetadataWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataWriter.swift; sourceTree = "<group>"; };
 		7E537A803A9A012A6841BE1A /* libShared.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libShared.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -713,6 +717,7 @@
 		C0668535899B22E54ADF31BC /* HelperMonitorScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperMonitorScreen.swift; sourceTree = "<group>"; };
 		C095FD30B6662DE4ADFFB408 /* DarwinNetworking.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DarwinNetworking.swift; sourceTree = "<group>"; };
 		C1BA006C648782F5CDC252CE /* DHXAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DHXAuth.swift; sourceTree = "<group>"; };
+		C243117033D5CB0BD6A77230 /* DSIServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSIServer.swift; sourceTree = "<group>"; };
 		C4B9C74BC0A5CDB2E6DA03C9 /* ConnectingDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectingDialog.swift; sourceTree = "<group>"; };
 		C60BA00EBD18779C404D92EA /* AFPFileSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPFileSystem.swift; sourceTree = "<group>"; };
 		C773B15123C1BB6B49C7EF3C /* Icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Icon.swift; sourceTree = "<group>"; };
@@ -723,6 +728,7 @@
 		CC826D21D6D6659932EA1CEE /* AFPVolume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPVolume.swift; sourceTree = "<group>"; };
 		CD629E63F44A08895367A21D /* BigUInt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BigUInt.swift; sourceTree = "<group>"; };
 		CD8938A33E019A204A061BF0 /* XPCLogMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCLogMessage.swift; sourceTree = "<group>"; };
+		CEC68C65DE6E65C8059B87AC /* LToUDPService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LToUDPService.swift; sourceTree = "<group>"; };
 		D262EB646EFFA0C6A05E93A3 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		D75FCF1D3A909BCB187E34AA /* RawFrameDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RawFrameDevice.swift; sourceTree = "<group>"; };
 		D82DF883BF2F0C5FFEADFB41 /* AfterTalkHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = AfterTalkHelper; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1264,9 +1270,11 @@
 				2C6C4D84CB39B9510CD4F53D /* AppleTalkNode.swift */,
 				51D733D1F380DCEEDA806217 /* AppleTalkRouting.swift */,
 				90B587D82A65A45E237778D5 /* AppleTalkStack.swift */,
-				69DBB17D4F6ABE79C4B1A6DA /* AppleTalkUDPTunnelService.swift */,
+				7BF801286FC9B2E9F1CF51DE /* AURPProtocol.swift */,
+				59FBF2C6470F97B4D3881A92 /* AURPTunnelService.swift */,
 				B18A2C5169526E0E785764DF /* BPFDevice.swift */,
 				27E2F3F7B9CDC69085D10F5E /* LocalAppleTalkService.swift */,
+				CEC68C65DE6E65C8059B87AC /* LToUDPService.swift */,
 				E18B0F764DE617BCBC7A1D42 /* PlatformFactory.swift */,
 				B33998D8643E3EB084592EDF /* PlatformNetworking.swift */,
 				4A84760DB0DA3EF828E9BDDC /* QueuedFrameDevice.swift */,
@@ -1287,6 +1295,7 @@
 				B969931FA13B4D6ADBAE77DC /* AFPSessionHandler.swift */,
 				2417E75B38D5C6B38092BAC2 /* AFPSessionHandler+Commands.swift */,
 				950CD024EADE3D7014582FE8 /* ASPServer.swift */,
+				C243117033D5CB0BD6A77230 /* DSIServer.swift */,
 			);
 			name = AFPServer;
 			path = Libraries/AFPServer;
@@ -1510,11 +1519,15 @@
 				633FD9B493A4CF5F8E924DC6 /* PBXTargetDependency */,
 				C58CE762298849B988FB6500 /* PBXTargetDependency */,
 				399EBDB0F090114EB8163AB2 /* PBXTargetDependency */,
+				B00D584879DE48005856A6E2 /* PBXTargetDependency */,
+				3E743AB5DA1612BC5B83A888 /* PBXTargetDependency */,
 			);
 			name = AFPServer;
 			packageProductDependencies = (
 				29CF7BF5CED5C00F070EF899 /* BinaryParsing */,
 				34F2A826092CDB049B5AA7B5 /* Logging */,
+				9631CFFB369DE87F97A29AC5 /* NIOCore */,
+				04A428DBB1989C3A84BF4A47 /* NIOPosix */,
 			);
 			productName = AFPServer;
 			productReference = 4C58974340C6288242FB0EDE /* libAFPServer.a */;
@@ -2067,6 +2080,7 @@
 				D3D0A1E6A65F679D867F544C /* AFPSessionHandler+Commands.swift in Sources */,
 				64B50D293EE0C2C5EF1559AA /* AFPSessionHandler.swift in Sources */,
 				A8433673CA46FF7BE3176DD5 /* ASPServer.swift in Sources */,
+				89E0BCC2563A2D3D18B58993 /* DSIServer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2088,6 +2102,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				2BF46DB19F07C53270CF75C4 /* AFPacketDevice.swift in Sources */,
+				3EB1B934F67664E81A915FF7 /* AURPProtocol.swift in Sources */,
+				D156A71526415042F1285EDC /* AURPTunnelService.swift in Sources */,
 				41BD424003007010F5E89418 /* AddressParser.swift in Sources */,
 				AA3B4B09020F2EEB6A6869E9 /* AppleTalkAddress.swift in Sources */,
 				67EB1F325D1BADE481A52165 /* AppleTalkAddressAcquirer.swift in Sources */,
@@ -2100,10 +2116,10 @@
 				122851797A6A6DFC5EB8F8DF /* AppleTalkRouting.swift in Sources */,
 				73BC98BF5BC9026A5F475B3A /* AppleTalkServer.swift in Sources */,
 				252EE0E643A61B0964AABBC2 /* AppleTalkStack.swift in Sources */,
-				3258B2957D2749DC82C0CBE1 /* AppleTalkUDPTunnelService.swift in Sources */,
 				65DB45F0F18C6FC769B77083 /* BPFDevice.swift in Sources */,
 				56EF52838D0F0B9667F3C2BE /* DarwinNetworking.swift in Sources */,
 				707B013528D8028381C9AF29 /* DiscoveredServer.swift in Sources */,
+				4690567BED9B9560B182AB5A /* LToUDPService.swift in Sources */,
 				5AEA4761FE5FFCE48DE197C6 /* LinuxNetworking.swift in Sources */,
 				4CFCF0D70ACD1747FB5F2225 /* LocalAppleTalkService.swift in Sources */,
 				1534B21A24C46C1E7DC05661 /* PlatformFactory.swift in Sources */,
@@ -2177,6 +2193,10 @@
 		399EBDB0F090114EB8163AB2 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			productRef = 34F2A826092CDB049B5AA7B5 /* Logging */;
+		};
+		3E743AB5DA1612BC5B83A888 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = 04A428DBB1989C3A84BF4A47 /* NIOPosix */;
 		};
 		4A7DAA7D1824872F0F342DD9 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -2274,6 +2294,10 @@
 		AEED19A43F6CAE4275F76080 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			productRef = 32F1CFDF668236F8B8B02298 /* Logging */;
+		};
+		B00D584879DE48005856A6E2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = 9631CFFB369DE87F97A29AC5 /* NIOCore */;
 		};
 		B3B32AF8021C7AA8FB2E868C /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -3297,6 +3321,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		04A428DBB1989C3A84BF4A47 /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5D25C59DEB35B59A378EE27B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
+		};
 		0A82199D250E37CE5A578AF4 /* BinaryParsing */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4E316815B9BCD87F1E67A5E /* XCRemoteSwiftPackageReference "swift-binary-parsing" */;
@@ -3395,6 +3424,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = D4E316815B9BCD87F1E67A5E /* XCRemoteSwiftPackageReference "swift-binary-parsing" */;
 			productName = BinaryParsing;
+		};
+		9631CFFB369DE87F97A29AC5 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5D25C59DEB35B59A378EE27B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
 		};
 		B39C6DAAEC77D6BDC0DF4138 /* NIOCore */ = {
 			isa = XCSwiftPackageProductDependency;

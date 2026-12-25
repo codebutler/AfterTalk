@@ -38,15 +38,21 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
         case .etherTalk(let iface):
             interface = iface
             io = LocalAppleTalkService()
-        case .udp(let bindAddress, let port):
-            interface = "\(bindAddress):\(port)"
-            io = AppleTalkUDPTunnelService(defaultPort: port)
+        case .ltoUDP(let group, let port):
+            interface = LToUDPConstants.interfaceString(group: group, port: port)
+            io = LToUDPService(group: group, port: port)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
         }
 
-        // Build interface spec with optional receive interface
-        let interfaceSpec = receiveInterface != nil
-            ? "\(interface),\(receiveInterface!)"
-            : interface
+        // Build interface spec with optional receive interface (EtherTalk only)
+        let interfaceSpec: String
+        if case .etherTalk = transport, let rx = receiveInterface {
+            interfaceSpec = "\(interface),\(rx)"
+        } else {
+            interfaceSpec = interface
+        }
 
         try await io.open(interface: interfaceSpec, promiscuous: true)
 
@@ -111,15 +117,21 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                     case .etherTalk(let iface):
                         interface = iface
                         io = LocalAppleTalkService()
-                    case .udp(let bindAddress, let port):
-                        interface = "\(bindAddress):\(port)"
-                        io = AppleTalkUDPTunnelService(defaultPort: port)
+                    case .ltoUDP(let group, let port):
+                        interface = LToUDPConstants.interfaceString(group: group, port: port)
+                        io = LToUDPService(group: group, port: port)
+                    case .aurp(let peerHost, let peerPort, let localPort):
+                        interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                        io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                     }
 
-                    // Build interface spec with optional receive interface
-                    let interfaceSpec = receiveInterface != nil
-                        ? "\(interface),\(receiveInterface!)"
-                        : interface
+                    // Build interface spec with optional receive interface (EtherTalk only)
+                    let interfaceSpec: String
+                    if case .etherTalk = transport, let rx = receiveInterface {
+                        interfaceSpec = "\(interface),\(rx)"
+                    } else {
+                        interfaceSpec = interface
+                    }
 
                     try await io.open(interface: interfaceSpec, promiscuous: true)
                     do {
@@ -228,8 +240,8 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                                         networkRange: rtmp.networkRange,
                                         isExtended: rtmp.isExtended
                                     )
-                                    if let localService = io as? LocalAppleTalkService {
-                                        await localService.setRouter(detected)
+                                    if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+                                        await routerConfigurable.setRouter(detected)
                                     }
                                     let fetched = await AppleTalkZoneDiscovery.fetchZones(
                                         from: detected,
@@ -238,8 +250,8 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                                         timeout: .milliseconds(800)
                                     )
                                     activeRouter = fetched.router ?? detected
-                                    if let activeRouter, let localService = io as? LocalAppleTalkService {
-                                        await localService.setRouter(activeRouter)
+                                    if let activeRouter, let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+                                        await routerConfigurable.setRouter(activeRouter)
                                     }
                                     lastLookup = Date.distantPast
                                 }
@@ -288,16 +300,29 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                 ioFactory: { LocalAppleTalkService() }
             )
 
-        case .udp(let bindAddress, let port):
-            guard let serverAddress = serverAddress, let localNode = localNode else {
-                fatalError("UDP transport requires serverAddress and localNode")
+        case .ltoUDP(let group, let port):
+            guard let serverAddress = serverAddress else {
+                fatalError("LToUDP transport requires serverAddress")
             }
-            let bindSpec = "\(bindAddress):\(port)"
+            let spec = LToUDPConstants.interfaceString(group: group, port: port)
+            let preferred = localNode
             return AppleTalkTransport(
-                interface: bindSpec,
+                interface: spec,
                 serverSLS: serverAddress,
-                localNode: localNode,
-                ioFactory: { AppleTalkUDPTunnelService(defaultPort: port) }
+                localNode: localNode ?? 1,
+                ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferred) }
+            )
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            guard let serverAddress = serverAddress else {
+                fatalError("AURP transport requires serverAddress")
+            }
+            let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            return AppleTalkTransport(
+                interface: spec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
             )
         }
     }

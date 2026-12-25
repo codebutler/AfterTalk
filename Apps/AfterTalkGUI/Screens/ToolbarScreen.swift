@@ -107,7 +107,8 @@ struct ToolbarScreen: Screen {
                 set: { _ in }
             )
             let canToggleAppleShare = sharing.isRunning || (!sharing.isStarting && !sharing.volumes.isEmpty)
-            let canTogglePrinting = printing.isRunning || (!printing.isStarting && !appState.availableInterfaces.isEmpty && printing.currentOutputMode != nil)
+            let printInterfaces = appState.printSharingInterfaces
+            let canTogglePrinting = printing.isRunning || (!printing.isStarting && !printInterfaces.isEmpty && printing.currentOutputMode != nil)
             PlatinumBevelButton(
                 "tb_filesharing",
                 icon: icons.appleShare32,
@@ -137,9 +138,11 @@ struct ToolbarScreen: Screen {
                     if printing.isRunning {
                         printing.stop()
                     } else {
-                        let iface = printing.selectedInterface.isEmpty ? appState.selectedInterfaceName : printing.selectedInterface
+                        let iface = (!printing.selectedInterface.isEmpty && printInterfaces.contains(printing.selectedInterface))
+                            ? printing.selectedInterface
+                            : (appState.selectedInterfaceName.isEmpty ? (printInterfaces.first ?? "") : appState.selectedInterfaceName)
                         printing.start(
-                            availableInterfaces: appState.availableInterfaces,
+                            availableInterfaces: printInterfaces,
                             useXPC: appState.shouldUseHelper(forInterface: iface)
                         )
                     }

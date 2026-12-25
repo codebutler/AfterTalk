@@ -14,9 +14,9 @@ struct SavedServer: Codable, Identifiable, Equatable {
     var id: String { key }
 
     let name: String              // Display name (server name or host)
-    let transportType: String     // "tcp", "ethertalk", "udp"
+    let transportType: String     // "tcp", "ethertalk", "ltoudp", "aurp"
     let host: String              // TCP host or AppleTalk address string
-    let port: UInt16              // TCP port or UDP port
+    let port: UInt16              // TCP port
     let interface: String?        // EtherTalk interface name
     let bonjourName: String?      // Bonjour service instance name (for TCP/IP servers)
 
@@ -81,10 +81,10 @@ struct SavedServer: Codable, Identifiable, Equatable {
         lastConnected = try c.decode(Date.self, forKey: .lastConnected)
     }
 
-    /// Unique key for deduplication (includes interface/bind address for EtherTalk & UDP)
+    /// Unique key for deduplication (includes interface for EtherTalk)
     var key: String {
         switch transportType {
-        case "ethertalk", "udp":
+        case "ethertalk", "ltoudp", "aurp":
             if let iface = interface, !iface.isEmpty {
                 return "\(transportType)://\(iface)@\(host):\(port)"
             }
@@ -109,8 +109,13 @@ struct SavedServer: Codable, Identifiable, Equatable {
                 return "AppleTalk \(host) on \(iface)"
             }
             return "AppleTalk \(host)"
-        case "udp":
-            return "UDP \(host):\(port)"
+        case "ltoudp":
+            return "LToUDP \(host)"
+        case "aurp":
+            if let peer = interface, !peer.isEmpty {
+                return "AURP \(host) via \(peer)"
+            }
+            return "AURP \(host)"
         default:
             return host
         }

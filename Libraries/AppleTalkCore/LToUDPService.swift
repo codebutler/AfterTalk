@@ -1,0 +1,994 @@
+// LToUDPService.swift
+// AppleTalkCore
+//
+// Zero-privilege LocalTalk over UDP (LToUDP) multicast transport.
+// Interoperates with Mini vMac, Snow, TashRouter, Basilisk II / SheepShaver
+// LocalTalk bridges, and other LToUDP peers on 239.192.76.84:1954.
+//
+// Wire format (per LToUDP & Inside AppleTalk 2nd Ed., Ch. 1 & Ch. 4):
+//   [4-byte big-endian Sender ID]
+//   [1-byte LLAP dstNode][1-byte LLAP srcNode][1-byte LLAP type]
+//   [0..600 bytes LLAP payload (no FCS)]
+//
+// LLAP type values:
+//   0x01 = lapDDPShort (5-byte short DDP header + data)
+//   0x02 = lapDDPLong  (13-byte extended DDP header + data)
+//   0x81 = lapENQ      (node ID acquisition probe, dst == src == tentative)
+//   0x82 = lapACK      (node ID collision reply, dst == src == owner)
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+import Dispatch
+#endif
+import Logging
+import Utilities
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+// MARK: - LToUDP Wire Constants & Framing (WASI-safe)
+
+public enum LToUDPConstants {
+    /// Standard LToUDP IPv4 multicast group ("LT" = 76.84).
+    public static let defaultMulticastGroup = "239.192.76.84"
+    /// Standard LToUDP UDP port.
+    public static let defaultPort: UInt16 = 1954
+
+    /// LLAP packet types (Inside AppleTalk Ch. 1, p. 1-5).
+    public static let lapDDPShort: UInt8 = 0x01
+    public static let lapDDPLong: UInt8 = 0x02
+    public static let lapENQ: UInt8 = 0x81
+    public static let lapACK: UInt8 = 0x82
+    public static let lapRTS: UInt8 = 0x84
+    public static let lapCTS: UInt8 = 0x85
+
+    /// 4-byte Sender ID + 3-byte LLAP header (dst, src, type).
+    public static let headerSize = 7
+    /// Maximum LLAP data field length (Inside AppleTalk Ch. 1, Appendix B).
+    public static let maxLLAPPayload = 600
+
+    /// Default dynamic node ID probe count & spacing.
+    public static let defaultProbeCount = 10
+    public static let defaultProbeInterval: Duration = .milliseconds(20)
+
+    /// Interface URI scheme prefix used by Chooser / CLI / GUI.
+    public static let interfacePrefix = "ltoudp://"
+
+    /// Canonical interface string for a group/port pair.
+    public static func interfaceString(
+        group: String = defaultMulticastGroup,
+        port: UInt16 = defaultPort
+    ) -> String {
+        "\(interfacePrefix)\(group):\(port)"
+    }
+
+    /// Parse `"ltoudp://group:port"`, `"ltoudp"`, or `"group:port"` into `(group, port)`.
+    public static func parseSpec(_ spec: String) -> (group: String, port: UInt16)? {
+        let trimmed = AURPConstants.trimWhitespace(spec)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased() == "ltoudp" {
+            return (defaultMulticastGroup, defaultPort)
+        }
+        let body: String
+        if trimmed.lowercased().hasPrefix(interfacePrefix) {
+            body = String(trimmed.dropFirst(interfacePrefix.count))
+        } else {
+            body = trimmed
+        }
+        guard !body.isEmpty else {
+            return (defaultMulticastGroup, defaultPort)
+        }
+        let parts = body.split(separator: ":", maxSplits: 1)
+        let host = String(parts[0])
+        guard isIPv4Literal(host) else { return nil }
+        if parts.count == 2 {
+            guard let p = UInt16(parts[1]), p > 0 else { return nil }
+            return (host, p)
+        }
+        return (host, defaultPort)
+    }
+
+    private static func isIPv4Literal(_ s: String) -> Bool {
+        let octets = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return false }
+        return octets.allSatisfy { UInt8($0) != nil }
+    }
+}
+
+/// Wire representation of a single LToUDP datagram.
+public struct LToUDPPacket: Equatable, Sendable {
+    public let senderID: UInt32
+    public let destinationNode: UInt8
+    public let sourceNode: UInt8
+    public let lapType: UInt8
+    public let payload: Data
+
+    public init(
+        senderID: UInt32,
+        destinationNode: UInt8,
+        sourceNode: UInt8,
+        lapType: UInt8,
+        payload: Data = Data()
+    ) {
+        self.senderID = senderID
+        self.destinationNode = destinationNode
+        self.sourceNode = sourceNode
+        self.lapType = lapType
+        self.payload = payload
+    }
+
+    /// Encode to wire bytes: `[4B BE senderID][dstNode][srcNode][lapType][payload]`.
+    public func encode() -> Data {
+        var data = Data(capacity: LToUDPConstants.headerSize + payload.count)
+        data.append(UInt8((senderID >> 24) & 0xFF))
+        data.append(UInt8((senderID >> 16) & 0xFF))
+        data.append(UInt8((senderID >> 8) & 0xFF))
+        data.append(UInt8(senderID & 0xFF))
+        data.append(destinationNode)
+        data.append(sourceNode)
+        data.append(lapType)
+        data.append(payload)
+        return data
+    }
+
+    /// Decode from wire bytes. Returns `nil` if shorter than the 7-byte header.
+    public static func decode(_ data: Data) -> LToUDPPacket? {
+        guard data.count >= LToUDPConstants.headerSize else { return nil }
+        let b = data.startIndex
+        let senderID = (UInt32(data[b]) << 24)
+            | (UInt32(data[b + 1]) << 16)
+            | (UInt32(data[b + 2]) << 8)
+            | UInt32(data[b + 3])
+        let dstNode = data[b + 4]
+        let srcNode = data[b + 5]
+        let lapType = data[b + 6]
+        let payload = data.count > LToUDPConstants.headerSize
+            ? Data(data[(b + LToUDPConstants.headerSize)..<data.endIndex])
+            : Data()
+        return LToUDPPacket(
+            senderID: senderID,
+            destinationNode: dstNode,
+            sourceNode: srcNode,
+            lapType: lapType,
+            payload: payload
+        )
+    }
+}
+
+// MARK: - Deterministic In-Process Multicast Packet Bus (for tests & loopback)
+
+/// In-memory LToUDP multicast bus for deterministic unit & loopback testing
+/// without touching real UDP multicast sockets. Delivers sent packets to ALL
+/// attached subscribers (including the sender, exercising self-echo filtering).
+public actor LToUDPPacketBus {
+    private var subscribers: [UUID: AsyncStream<Data>.Continuation] = [:]
+
+    public init() {}
+
+    public func subscribe() -> (id: UUID, stream: AsyncStream<Data>) {
+        let id = UUID()
+        var captured: AsyncStream<Data>.Continuation!
+        let stream = AsyncStream<Data> { continuation in
+            captured = continuation
+        }
+        subscribers[id] = captured
+        return (id, stream)
+    }
+
+    public func unsubscribe(_ id: UUID) {
+        if let cont = subscribers.removeValue(forKey: id) {
+            cont.finish()
+        }
+    }
+
+    public func broadcast(_ packet: Data) {
+        for cont in subscribers.values {
+            cont.yield(packet)
+        }
+    }
+}
+
+// MARK: - LToUDPService (macOS & Linux userspace UDP multicast)
+
+#if !os(WASI)
+
+private let ltoUDPLogger = Logger(label: "com.codebutler.aftertalk.ltoudp")
+
+public enum LToUDPError: Error, LocalizedError, Sendable {
+    case socketFailed(operation: String, errno: Int32)
+    case invalidAddress(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .socketFailed(let op, let code):
+            let msg = String(cString: strerror(code))
+            return "LToUDP \(op) failed (errno \(code): \(msg))"
+        case .invalidAddress(let msg):
+            return msg
+        }
+    }
+}
+
+/// Low-level POSIX UDP multicast socket wrapper using `DispatchSourceRead` for
+/// zero-polling, sub-millisecond packet delivery on both macOS and Linux.
+private final class LToUDPMulticastSocket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fd: Int32 = -1
+    private var readSource: DispatchSourceRead?
+    private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.ltoudp.rx", qos: .userInitiated)
+    private var groupAddr = sockaddr_in()
+
+    func open(group: String, port: UInt16, onPacket: @escaping @Sendable (Data) -> Void) throws {
+        #if canImport(Darwin)
+        let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        #elseif canImport(Glibc)
+        let sockFD = Glibc.socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
+        #endif
+        guard sockFD >= 0 else {
+            throw LToUDPError.socketFailed(operation: "socket", errno: errno)
+        }
+
+        do {
+            var reuse: Int32 = 1
+            guard setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                throw LToUDPError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
+            }
+
+            // SO_REUSEPORT lets multiple LToUDP processes (e.g. Mini vMac + AfterTalk) share port 1954.
+            var reusePort: Int32 = 1
+            _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+
+            var bindAddr = sockaddr_in()
+            #if canImport(Darwin)
+            bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            bindAddr.sin_family = sa_family_t(AF_INET)
+            #elseif canImport(Glibc)
+            bindAddr.sin_family = sa_family_t(AF_INET)
+            #endif
+            bindAddr.sin_port = port.bigEndian
+            bindAddr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
+
+            let bindRes = withUnsafePointer(to: &bindAddr) { ptr -> Int32 in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    #if canImport(Darwin)
+                    Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    Glibc.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
+            }
+            guard bindRes == 0 else {
+                throw LToUDPError.socketFailed(operation: "bind", errno: errno)
+            }
+
+            // Parse multicast group address
+            var mcastAddr = in_addr()
+            guard inet_pton(AF_INET, group, &mcastAddr) == 1 else {
+                throw LToUDPError.invalidAddress("Invalid LToUDP multicast group: \(group)")
+            }
+
+            var mreq = ip_mreq()
+            mreq.imr_multiaddr = mcastAddr
+            mreq.imr_interface = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
+            let joinRes = setsockopt(
+                sockFD,
+                Int32(IPPROTO_IP),
+                IP_ADD_MEMBERSHIP,
+                &mreq,
+                socklen_t(MemoryLayout<ip_mreq>.size)
+            )
+            guard joinRes == 0 else {
+                throw LToUDPError.socketFailed(operation: "IP_ADD_MEMBERSHIP", errno: errno)
+            }
+
+            // Enable multicast loopback so local emulators / processes on the same machine can communicate.
+            #if canImport(Darwin)
+            var loop: UInt8 = 1
+            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<UInt8>.size))
+            var ttl: UInt8 = 1
+            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
+            #elseif canImport(Glibc)
+            var loop: Int32 = 1
+            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loop, socklen_t(MemoryLayout<Int32>.size))
+            var ttl: Int32 = 1
+            _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
+            #endif
+
+            // Set non-blocking mode for DispatchSourceRead
+            let currentFlags = fcntl(sockFD, F_GETFL, 0)
+            if currentFlags >= 0 {
+                _ = fcntl(sockFD, F_SETFL, currentFlags | O_NONBLOCK)
+            }
+
+            var dest = sockaddr_in()
+            #if canImport(Darwin)
+            dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
+            dest.sin_family = sa_family_t(AF_INET)
+            dest.sin_port = port.bigEndian
+            dest.sin_addr = mcastAddr
+
+            let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: readQueue)
+            source.setEventHandler {
+                var buf = [UInt8](repeating: 0, count: 2048)
+                while true {
+                    let received = buf.withUnsafeMutableBytes { raw -> Int in
+                        guard let base = raw.baseAddress else { return -1 }
+                        #if canImport(Darwin)
+                        return Darwin.recvfrom(sockFD, base, raw.count, 0, nil, nil)
+                        #elseif canImport(Glibc)
+                        return Glibc.recvfrom(sockFD, base, raw.count, 0, nil, nil)
+                        #endif
+                    }
+                    if received > 0 {
+                        onPacket(Data(buf.prefix(received)))
+                    } else {
+                        break
+                    }
+                }
+            }
+            source.setCancelHandler {
+                #if canImport(Darwin)
+                Darwin.close(sockFD)
+                #elseif canImport(Glibc)
+                Glibc.close(sockFD)
+                #endif
+            }
+
+            lock.withLock {
+                self.fd = sockFD
+                self.groupAddr = dest
+                self.readSource = source
+            }
+            source.resume()
+        } catch {
+            #if canImport(Darwin)
+            Darwin.close(sockFD)
+            #elseif canImport(Glibc)
+            Glibc.close(sockFD)
+            #endif
+            throw error
+        }
+    }
+
+    func send(_ data: Data) throws {
+        let (sockFD, dest) = lock.withLock { (fd, groupAddr) }
+        guard sockFD >= 0 else {
+            throw AppleTalkIOError.deviceNotOpen
+        }
+        var target = dest
+        let sent = data.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return 0 }
+            return withUnsafePointer(to: &target) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    #if canImport(Darwin)
+                    return Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    return Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
+            }
+        }
+        if sent < 0 {
+            throw LToUDPError.socketFailed(operation: "sendto", errno: errno)
+        }
+    }
+
+    func close() {
+        let sourceToCancel = lock.withLock { () -> DispatchSourceRead? in
+            let src = readSource
+            readSource = nil
+            fd = -1
+            return src
+        }
+        sourceToCancel?.cancel()
+    }
+}
+
+/// Zero-privilege LocalTalk over UDP (`239.192.76.84:1954`) AppleTalk datagram service.
+///
+/// Conforms to `AppleTalkDatagramIO`, `AppleTalkSelfAddressingIO`, and
+/// `AppleTalkRouterConfigurable` so `AFPClient`, `AFPServerCore`, `NBPBrowseService`,
+/// and `AppleTalkZoneDiscovery` work out of the box with no root/BPF/Helper privileges.
+public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTalkRouterConfigurable {
+    public private(set) var group: String
+    public private(set) var port: UInt16
+    public let senderID: UInt32
+    public let isServerNode: Bool
+    private let preferredNode: UInt8?
+    private let probeCount: Int
+    private let probeInterval: Duration
+    private let preferShortDDP: Bool
+    private let bus: LToUDPPacketBus?
+
+    private var socket: LToUDPMulticastSocket?
+    private var busSubscriptionID: UUID?
+    private var rxTask: Task<Void, Never>?
+    private var socketStreamContinuation: AsyncStream<Data>.Continuation?
+
+    private var isOpen = false
+    private var probingNode: UInt8?
+    private var collisionDetected = false
+    private var collisionWaiter: CheckedContinuation<Void, Never>?
+    private var collisionWaiterGen: UInt64 = 0
+
+    private var localAddress: AppleTalkAddress?
+    private var routerInfo: AppleTalkRouterInfo?
+    private var routerExpiresAt: ContinuousClock.Instant?
+
+    private var pendingDatagrams: [AppleTalkDatagram] = []
+    private var readWaiter: CheckedContinuation<AppleTalkDatagram?, Never>?
+    private var readWaiterGen: UInt64 = 0
+
+    /// Create an LToUDP transport service.
+    ///
+    /// - Parameters:
+    ///   - group: Multicast group IPv4 address (default `239.192.76.84`).
+    ///   - port: Multicast UDP port (default `1954`).
+    ///   - isServerNode: If true, acquires dynamic node IDs in `128...254`; otherwise `1...127`.
+    ///   - preferredNode: Optional initial node ID hint to probe first (`1...254`).
+    ///   - senderID: Optional 32-bit Sender ID (defaults to random non-zero ID).
+    ///   - probeCount: Number of `lapENQ` probes per candidate node (default 10).
+    ///   - probeInterval: Delay between `lapENQ` probes (default 20ms).
+    ///   - preferShortDDP: When true, uses short DDP (`lapType = 1`) for unrouted same-network packets.
+    ///   - bus: Optional in-process `LToUDPPacketBus` for deterministic tests without real sockets.
+    public init(
+        group: String = LToUDPConstants.defaultMulticastGroup,
+        port: UInt16 = LToUDPConstants.defaultPort,
+        isServerNode: Bool = false,
+        preferredNode: UInt8? = nil,
+        senderID: UInt32? = nil,
+        probeCount: Int = LToUDPConstants.defaultProbeCount,
+        probeInterval: Duration = LToUDPConstants.defaultProbeInterval,
+        preferShortDDP: Bool = true,
+        bus: LToUDPPacketBus? = nil
+    ) {
+        self.group = group
+        self.port = port
+        self.isServerNode = isServerNode
+        self.preferredNode = preferredNode.flatMap { (1...254).contains($0) ? $0 : nil }
+        self.senderID = senderID ?? {
+            var id: UInt32 = 0
+            while id == 0 { id = UInt32.random(in: 1...UInt32.max) }
+            return id
+        }()
+        self.probeCount = max(1, probeCount)
+        self.probeInterval = probeInterval
+        self.preferShortDDP = preferShortDDP
+        self.bus = bus
+    }
+
+    // MARK: - AppleTalkSelfAddressingIO
+
+    public func acquiredLocalAddress() async -> AppleTalkAddress? {
+        localAddress
+    }
+
+    // MARK: - AppleTalkRouterConfigurable
+
+    public func setRouter(_ router: AppleTalkRouterInfo?) async {
+        self.routerInfo = router
+        self.routerExpiresAt = nil
+        if let router, let current = localAddress, current.network == 0, router.networkRange.start != 0 {
+            self.localAddress = AppleTalkAddress(
+                network: router.networkRange.start,
+                node: current.node,
+                socket: current.socket
+            )
+        }
+    }
+
+    public var activeRouter: AppleTalkRouterInfo? {
+        if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
+            routerInfo = nil
+            routerExpiresAt = nil
+        }
+        return routerInfo
+    }
+
+    // MARK: - AppleTalkDatagramIO
+
+    public func open(interface: String, promiscuous: Bool) async throws {
+        guard !isOpen else { return }
+
+        // Allow interface string like "ltoudp://239.192.76.84:1954" to override defaults
+        if bus == nil, let parsed = LToUDPConstants.parseSpec(interface) {
+            self.group = parsed.group
+            self.port = parsed.port
+        }
+
+        let stream: AsyncStream<Data>
+        if let bus {
+            let sub = await bus.subscribe()
+            self.busSubscriptionID = sub.id
+            stream = sub.stream
+        } else {
+            let (s, continuation) = AsyncStream.makeStream(of: Data.self)
+            self.socketStreamContinuation = continuation
+
+            let sock = LToUDPMulticastSocket()
+            do {
+                try sock.open(group: group, port: port) { data in
+                    continuation.yield(data)
+                }
+            } catch {
+                continuation.finish()
+                self.socketStreamContinuation = nil
+                throw error
+            }
+            self.socket = sock
+            stream = s
+        }
+
+        self.isOpen = true
+
+        // Start background receive task so ENQ probes and passive RTMP are handled immediately
+        self.rxTask = Task { [weak self] in
+            for await raw in stream {
+                guard let self else { break }
+                await self.handleIncomingWirePacket(raw)
+            }
+        }
+
+        do {
+            let acquired = try await acquireNodeID()
+            let net = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
+            self.localAddress = AppleTalkAddress(network: net, node: acquired, socket: 0)
+            ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(net).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    public func close() async {
+        isOpen = false
+        probingNode = nil
+
+        if let cw = collisionWaiter {
+            collisionWaiter = nil
+            cw.resume()
+        }
+        if let rw = readWaiter {
+            readWaiter = nil
+            rw.resume(returning: nil)
+        }
+
+        rxTask?.cancel()
+        rxTask = nil
+
+        if let subID = busSubscriptionID, let bus {
+            busSubscriptionID = nil
+            await bus.unsubscribe(subID)
+        }
+
+        socketStreamContinuation?.finish()
+        socketStreamContinuation = nil
+
+        socket?.close()
+        socket = nil
+
+        localAddress = nil
+        routerInfo = nil
+        routerExpiresAt = nil
+        pendingDatagrams.removeAll()
+    }
+
+    public func setLocalAddress(network: UInt16, node: UInt8) async throws {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        localAddress = AppleTalkAddress(network: network, node: node, socket: 0)
+    }
+
+    public func sendDDP(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payload: Data
+    ) async throws {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        let srcAddr = AppleTalkAddress(
+            network: localAddress?.network ?? 0,
+            node: localAddress?.node ?? 0,
+            socket: sourceSocket
+        )
+        let llapDst = nextHopNode(for: destination)
+
+        let useShort = preferShortDDP
+            && srcAddr.network == 0
+            && destination.network == 0
+
+        let lapType: UInt8
+        let ddpBytes: Data
+        if useShort {
+            lapType = LToUDPConstants.lapDDPShort
+            ddpBytes = DDPHelper.buildShortHeader(
+                destination: destination,
+                source: srcAddr,
+                protocolType: protocolType,
+                payload: payload
+            )
+        } else {
+            lapType = LToUDPConstants.lapDDPLong
+            ddpBytes = DDPHelper.buildLongHeader(
+                destination: destination,
+                source: srcAddr,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+
+        let packet = LToUDPPacket(
+            senderID: senderID,
+            destinationNode: llapDst,
+            sourceNode: srcAddr.node,
+            lapType: lapType,
+            payload: ddpBytes
+        )
+        try await transmitRaw(packet.encode())
+    }
+
+    public func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws {
+        for payload in payloads {
+            try await sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+    }
+
+    /// Explicitly transmit a short DDP (`lapType = 1`) datagram (primarily for tests/diagnostics).
+    public func sendShortDDP(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payload: Data
+    ) async throws {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        let srcAddr = AppleTalkAddress(
+            network: localAddress?.network ?? 0,
+            node: localAddress?.node ?? 0,
+            socket: sourceSocket
+        )
+        let ddpBytes = DDPHelper.buildShortHeader(
+            destination: destination,
+            source: srcAddr,
+            protocolType: protocolType,
+            payload: payload
+        )
+        let packet = LToUDPPacket(
+            senderID: senderID,
+            destinationNode: nextHopNode(for: destination),
+            sourceNode: srcAddr.node,
+            lapType: LToUDPConstants.lapDDPShort,
+            payload: ddpBytes
+        )
+        try await transmitRaw(packet.encode())
+    }
+
+    /// Explicitly transmit a long DDP (`lapType = 2`) datagram (primarily for tests/diagnostics).
+    public func sendLongDDP(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payload: Data
+    ) async throws {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        let srcAddr = AppleTalkAddress(
+            network: localAddress?.network ?? 0,
+            node: localAddress?.node ?? 0,
+            socket: sourceSocket
+        )
+        let ddpBytes = DDPHelper.buildLongHeader(
+            destination: destination,
+            source: srcAddr,
+            protocolType: protocolType,
+            payload: payload
+        )
+        let packet = LToUDPPacket(
+            senderID: senderID,
+            destinationNode: nextHopNode(for: destination),
+            sourceNode: srcAddr.node,
+            lapType: LToUDPConstants.lapDDPLong,
+            payload: ddpBytes
+        )
+        try await transmitRaw(packet.encode())
+    }
+
+    /// Read the next incoming DDP datagram, waiting up to ~20ms if none is queued.
+    public func readDDP() async throws -> AppleTalkDatagram? {
+        guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
+        if !pendingDatagrams.isEmpty {
+            return pendingDatagrams.removeFirst()
+        }
+
+        // Wait up to 20ms for an incoming packet (matches BPF timeout pacing without busy-spin)
+        readWaiterGen &+= 1
+        let gen = readWaiterGen
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
+                if !self.isOpen {
+                    cont.resume(returning: nil)
+                    return
+                }
+                if !self.pendingDatagrams.isEmpty {
+                    cont.resume(returning: self.pendingDatagrams.removeFirst())
+                    return
+                }
+                self.readWaiter = cont
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(20))
+                    await self?.expireReadWaiter(generation: gen)
+                }
+            }
+        } onCancel: {
+            Task { await self.expireReadWaiter(generation: gen) }
+        }
+    }
+
+    // MARK: - Next-Hop Routing
+
+    private func isLocalNetwork(_ network: UInt16, router: AppleTalkRouterInfo) -> Bool {
+        network == 0
+            || router.networkRange.contains(network)
+            || (0xFF00...0xFFFE).contains(network)
+    }
+
+    /// Compute LLAP destination node ID: direct for local/broadcast, or `A-ROUTER`'s
+    /// node ID when forwarding off-network DDP through a LocalTalk router (e.g. TashRouter).
+    public func nextHopNode(for destination: AppleTalkAddress) -> UInt8 {
+        if destination.node == 0xFF {
+            if destination.network == 0 { return 0xFF }
+            if let router = activeRouter, !isLocalNetwork(destination.network, router: router) {
+                return router.address.node
+            }
+            return 0xFF
+        }
+        if let router = activeRouter, !isLocalNetwork(destination.network, router: router) {
+            return router.address.node
+        }
+        return destination.node
+    }
+
+    // MARK: - Dynamic LLAP Node Acquisition (ENQ / ACK)
+
+    private func acquireNodeID() async throws -> UInt8 {
+        let range: ClosedRange<UInt8> = isServerNode ? 128...254 : 1...127
+        var tried = Set<UInt8>()
+        var candidate: UInt8 = preferredNode ?? UInt8.random(in: range)
+
+        for _ in 0..<24 {
+            tried.insert(candidate)
+            probingNode = candidate
+            collisionDetected = false
+
+            let enq = LToUDPPacket(
+                senderID: senderID,
+                destinationNode: candidate,
+                sourceNode: candidate,
+                lapType: LToUDPConstants.lapENQ
+            ).encode()
+
+            var collided = false
+            for _ in 0..<probeCount {
+                try Task.checkCancellation()
+                try await transmitRaw(enq)
+                await waitProbeInterval()
+                if collisionDetected {
+                    collided = true
+                    break
+                }
+            }
+
+            if !collided {
+                probingNode = nil
+                return candidate
+            }
+
+            // Pick an untried candidate in our node class range
+            var next = UInt8.random(in: range)
+            var attempts = 0
+            while tried.contains(next) && attempts < 64 {
+                next = UInt8.random(in: range)
+                attempts += 1
+            }
+            candidate = next
+        }
+
+        probingNode = nil
+        throw AppleTalkIOError.addressAcquisitionFailed
+    }
+
+    private func waitProbeInterval() async {
+        if collisionDetected { return }
+        let interval = probeInterval
+        collisionWaiterGen &+= 1
+        let gen = collisionWaiterGen
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if self.collisionDetected || !self.isOpen {
+                cont.resume()
+                return
+            }
+            self.collisionWaiter = cont
+            Task { [weak self] in
+                try? await Task.sleep(for: interval)
+                await self?.wakeCollisionWaiter(generation: gen)
+            }
+        }
+    }
+
+    private func wakeCollisionWaiter(generation: UInt64? = nil) {
+        if let generation, generation != collisionWaiterGen { return }
+        if let cw = collisionWaiter {
+            collisionWaiter = nil
+            cw.resume()
+        }
+    }
+
+    private func expireReadWaiter(generation: UInt64) {
+        guard generation == readWaiterGen else { return }
+        if let rw = readWaiter {
+            readWaiter = nil
+            rw.resume(returning: nil)
+        }
+    }
+
+    // MARK: - Incoming Packet Handling
+
+    private func handleIncomingWirePacket(_ raw: Data) async {
+        guard isOpen, let packet = LToUDPPacket.decode(raw) else { return }
+
+        // Silently drop our own multicast loopbacks
+        if packet.senderID == senderID {
+            return
+        }
+
+        // 1. Dynamic node ID probing & collision handling (Inside AppleTalk Ch. 1)
+        if let candidate = probingNode {
+            if packet.lapType == LToUDPConstants.lapACK
+                && (packet.destinationNode == candidate || packet.sourceNode == candidate) {
+                collisionDetected = true
+                wakeCollisionWaiter()
+                return
+            }
+            if packet.lapType == LToUDPConstants.lapENQ && packet.destinationNode == candidate {
+                collisionDetected = true
+                wakeCollisionWaiter()
+                return
+            }
+            if packet.sourceNode == candidate && packet.destinationNode != 0xFF {
+                collisionDetected = true
+                wakeCollisionWaiter()
+                return
+            }
+        }
+
+        if packet.lapType == LToUDPConstants.lapENQ {
+            if let myNode = localAddress?.node, packet.destinationNode == myNode {
+                // Defend our acquired node ID immediately with lapACK (dst = src = myNode)
+                let ack = LToUDPPacket(
+                    senderID: senderID,
+                    destinationNode: packet.sourceNode,
+                    sourceNode: myNode,
+                    lapType: LToUDPConstants.lapACK
+                ).encode()
+                try? await transmitRaw(ack)
+            }
+            return
+        }
+
+        if packet.lapType == LToUDPConstants.lapACK
+            || packet.lapType == LToUDPConstants.lapRTS
+            || packet.lapType == LToUDPConstants.lapCTS {
+            return
+        }
+
+        // 2. DDP data frames: short (0x01) or long (0x02)
+        guard packet.lapType == LToUDPConstants.lapDDPShort || packet.lapType == LToUDPConstants.lapDDPLong else {
+            return
+        }
+
+        let myNode = localAddress?.node
+        if let myNode {
+            guard packet.destinationNode == myNode || packet.destinationNode == 0xFF else {
+                return
+            }
+        } else {
+            // While still probing, only observe broadcasts (e.g. RTMP Data)
+            guard packet.destinationNode == 0xFF else { return }
+        }
+
+        guard let parsed = DDPHelper.parse(packet.payload, lapType: packet.lapType) else {
+            return
+        }
+
+        let currentNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
+        let datagram: AppleTalkDatagram
+        if packet.lapType == LToUDPConstants.lapDDPShort {
+            // Short DDP carries sockets only; node IDs come from the LLAP header.
+            datagram = AppleTalkDatagram(
+                sourceNet: currentNet,
+                sourceNode: packet.sourceNode,
+                sourceSocket: parsed.source.socket,
+                destinationNet: currentNet,
+                destinationNode: packet.destinationNode,
+                destinationSocket: parsed.destination.socket,
+                protocolType: parsed.protocolType,
+                payload: parsed.payload
+            )
+        } else {
+            if let myNode {
+                let ddpDst = parsed.destination.node
+                guard ddpDst == myNode || ddpDst == 0xFF || ddpDst == 0 else {
+                    return
+                }
+            }
+            datagram = AppleTalkDatagram(
+                sourceNet: parsed.source.network,
+                sourceNode: parsed.source.node,
+                sourceSocket: parsed.source.socket,
+                destinationNet: parsed.destination.network,
+                destinationNode: parsed.destination.node,
+                destinationSocket: parsed.destination.socket,
+                protocolType: parsed.protocolType,
+                payload: parsed.payload
+            )
+        }
+
+        // 3. Passive RTMP router tracking (learns router & local network on LocalTalk)
+        if datagram.protocolType == RTMPConstants.dataProtocolType,
+           let rtmp = RTMPParser.parseData(datagram.payload) {
+            let detected = AppleTalkRouterInfo(
+                address: rtmp.routerAddress,
+                networkRange: rtmp.networkRange,
+                isExtended: rtmp.isExtended,
+                defaultZone: routerInfo?.defaultZone,
+                multicastAddress: routerInfo?.multicastAddress,
+                onlyOneZone: routerInfo?.onlyOneZone ?? false,
+                useBroadcast: routerInfo?.useBroadcast ?? false
+            )
+            self.routerInfo = detected
+            self.routerExpiresAt = ContinuousClock.now + .seconds(Int(RTMPConstants.agingTimeout))
+            if let current = localAddress, current.network == 0, rtmp.routerNet != 0 {
+                self.localAddress = AppleTalkAddress(
+                    network: rtmp.routerNet,
+                    node: current.node,
+                    socket: current.socket
+                )
+            }
+        }
+
+        // Deliver only once node acquisition has completed
+        guard myNode != nil else { return }
+
+        if let rw = readWaiter {
+            readWaiter = nil
+            rw.resume(returning: datagram)
+        } else if pendingDatagrams.count < 1024 {
+            pendingDatagrams.append(datagram)
+        }
+    }
+
+    private func transmitRaw(_ data: Data) async throws {
+        if let bus {
+            await bus.broadcast(data)
+        } else if let socket {
+            try socket.send(data)
+        } else {
+            throw AppleTalkIOError.deviceNotOpen
+        }
+    }
+}
+
+#endif // !os(WASI)

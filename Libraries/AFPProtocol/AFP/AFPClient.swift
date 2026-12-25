@@ -23,7 +23,7 @@ public actor AFPClient {
     private var isLoggedIn = false
     private var negotiatedVersion: AFPVersion = .afp22
     private var negotiatedVersionString: String = "AFP2.2"  // Exact string server advertised
-    private var serverInfo: AFPServerInfo?
+    public private(set) var serverInfo: AFPServerInfo?
 
     /// Read-only mode: when true, write operations throw AFPError.readOnlyMode
     public private(set) var readOnly: Bool = false

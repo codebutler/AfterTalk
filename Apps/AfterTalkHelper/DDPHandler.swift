@@ -21,7 +21,6 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
     private var io: AppleTalkDatagramIO?
     private var boundSocket: UInt8 = 0
     private var localAddress: AppleTalkAddress?
-    private var isUDPTunnel = false
     private var isBound = false
     private var receivedPackets: [XPCDDPPacket] = []
     private var pendingRecv: (@Sendable (XPCDDPPacket?, Error?) -> Void)?
@@ -61,38 +60,24 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     await oldIO.close()
                 }
 
-                let useUDP = AppleTalkUDPTunnelService.isBindSpec(interface)
-                let io: AppleTalkDatagramIO
-                let localAddress: AppleTalkAddress
-
-                if useUDP {
-                    let udpIO = AppleTalkUDPTunnelService()
-                    try await udpIO.open(interface: interface, promiscuous: true)
-                    // Keep network 0 / node 1 for UDP tunnel (matches Classic Mac driver)
-                    localAddress = AppleTalkAddress(network: 0, node: 1, socket: socket)
-                    try await udpIO.setLocalAddress(network: localAddress.network, node: localAddress.node)
-                    io = udpIO
-                } else {
-                    let etherIO = LocalAppleTalkService()
-                    try await etherIO.open(interface: interface, promiscuous: true)
-                    // Phase 2 startup: acquire provisional address, probe for A-ROUTER, and
-                    // re-acquire inside THIS-NET-RANGE so off-network DDP routes transparently.
-                    let routed = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: interface,
-                        io: etherIO,
-                        replySocket: socket,
-                        fetchZoneList: false,
-                        probeTimeout: .milliseconds(250)
-                    )
-                    localAddress = routed.address
-                    io = etherIO
-                }
+                let etherIO = LocalAppleTalkService()
+                try await etherIO.open(interface: interface, promiscuous: true)
+                // Phase 2 startup: acquire provisional address, probe for A-ROUTER, and
+                // re-acquire inside THIS-NET-RANGE so off-network DDP routes transparently.
+                let routed = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: interface,
+                    io: etherIO,
+                    replySocket: socket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(250)
+                )
+                let localAddress = routed.address
+                let io: AppleTalkDatagramIO = etherIO
 
                 self.lock.withLock {
                     self.io = io
                     self.boundSocket = socket
                     self.localAddress = localAddress
-                    self.isUDPTunnel = useUDP
                     self.isBound = true
                 }
 
@@ -104,8 +89,8 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                     node: localAddress.node,
                     socket: socket
                 )
-                self.onBound?(useUDP ? "udp" : "ethertalk", "\(interface) (\(localAddress.network).\(localAddress.node))")
-                self.logger.info("DDP bound (\(useUDP ? "UDP" : "EtherTalk")): \(localAddress.network).\(localAddress.node).\(socket)")
+                self.onBound?("ethertalk", "\(interface) (\(localAddress.network).\(localAddress.node))")
+                self.logger.info("DDP bound (EtherTalk): \(localAddress.network).\(localAddress.node).\(socket)")
                 sendableReply(result, nil)
             } catch {
                 self.logger.error("DDP bind failed: \(error)")
@@ -210,7 +195,6 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                 self.readTask = nil
                 self.io = nil
                 self.isBound = false
-                self.isUDPTunnel = false
                 self.localAddress = nil
                 self.pendingRecv = nil
                 self.receivedPackets.removeAll()
@@ -235,11 +219,11 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
             guard let self else { return }
 
             while !Task.isCancelled {
-                let snapshot = self.lock.withLock { () -> (AppleTalkDatagramIO, UInt8, Bool)? in
+                let snapshot = self.lock.withLock { () -> (AppleTalkDatagramIO, UInt8)? in
                     guard self.isBound, let io = self.io else { return nil }
-                    return (io, self.boundSocket, self.isUDPTunnel)
+                    return (io, self.boundSocket)
                 }
-                guard let (io, boundSocket, isUDP) = snapshot else { break }
+                guard let (io, boundSocket) = snapshot else { break }
 
                 do {
                     if let datagram = try await io.readDDP() {
@@ -258,10 +242,6 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                         )
 
                         self.deliverPacket(packet)
-                    } else if isUDP {
-                        // AppleTalkUDPTunnelService uses a non-blocking UDP socket;
-                        // pace empty reads to avoid a 100% CPU busy-spin.
-                        try await Task.sleep(nanoseconds: 1_000_000)
                     }
                 } catch {
                     if !Task.isCancelled {
