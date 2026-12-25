@@ -137,7 +137,7 @@ struct PeersScreen: Screen {
                 "##p2p_trusted_table",
                 columns: 3,
                 flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(tabInnerWidth, 224)
+                outerSize: ImVec2(tabInnerWidth, 240)
             ) { [self] in
                 TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
                 TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
@@ -146,7 +146,7 @@ struct PeersScreen: Screen {
                 TableHeadersRow()
 
                 if snap.trustedPeers.isEmpty {
-                    TableNextRow(minRowHeight: 22)
+                    TableNextRow()
                     TableNextColumn()
                     TextDisabled("No trusted peers yet. Click Add Peer... or browse Directory.")
                     TableNextColumn()
@@ -156,21 +156,28 @@ struct PeersScreen: Screen {
                         let peer = snap.trustedPeers[i]
                         let connState = snap.connectionStates[peer.peerID] ?? .offline
                         let isSel = (p2p.selectedTrustedIndex == Int32(i))
-                        TableNextRow(minRowHeight: 22)
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        TableNextRow()
+                        if isSel {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
                         TableNextColumn()
                         let dotColor = statusColor(for: connState)
                         let peerIcon = SystemIconTextures.shared.peer16
-                        Canvas(width: 26, height: 16) { dl, rect in
+                        Canvas(width: 26, height: 14) { dl, rect in
                             dl.pointee.AddCircleFilled(
-                                ImVec2(rect.minX + 4, rect.minY + 8),
+                                ImVec2(rect.minX + 4, rect.minY + 7),
                                 3.5,
                                 dotColor,
                                 12
                             )
                             dl.pointee.AddImage(
                                 ImTextureRef(peerIcon),
-                                ImVec2(rect.minX + 12, rect.minY + 1),
-                                ImVec2(rect.minX + 26, rect.minY + 15),
+                                ImVec2(rect.minX + 12, rect.minY),
+                                ImVec2(rect.minX + 26, rect.minY + 14),
                                 ImVec2(0, 0),
                                 ImVec2(1, 1),
                                 0xFFFFFFFF
@@ -182,11 +189,13 @@ struct PeersScreen: Screen {
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) {
                             p2p.selectedTrustedIndex = Int32(i)
                         }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked {
                             p2p.selectedTrustedIndex = Int32(i)
                             p2p.detailTrustedPeerID = peer.peerID
@@ -194,31 +203,19 @@ struct PeersScreen: Screen {
                         }
 
                         TableNextColumn()
-                        if isSel {
-                            Text(peer.zoneName.isEmpty ? "—" : peer.zoneName)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(peer.zoneName.isEmpty ? "—" : peer.zoneName)
-                        }
+                        Text(peer.zoneName.isEmpty ? "—" : peer.zoneName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        if isSel {
-                            Text(connState.displayLabel)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(connState.displayLabel)
-                        }
+                        Text(connState.displayLabel)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
             }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_CellPadding.rawValue), ImVec2(6, 3))
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
         }
-
-        Spacing()
-        Caption("Double-click a peer to view permissions and details.")
     }
 
     // MARK: - Tab 1: Requests (N) (Clean List Only -> Double-Click for Verification Dialog)
@@ -231,7 +228,7 @@ struct PeersScreen: Screen {
                 "##p2p_requests_table",
                 columns: 4,
                 flags: PlatinumForm.tableFlags,
-                outerSize: ImVec2(tabInnerWidth, 224)
+                outerSize: ImVec2(tabInnerWidth, 240)
             ) { [self] in
                 TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
                 TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.22)
@@ -241,7 +238,7 @@ struct PeersScreen: Screen {
                 TableHeadersRow()
 
                 if allRequests.isEmpty {
-                    TableNextRow(minRowHeight: 22)
+                    TableNextRow()
                     TableNextColumn()
                     TextDisabled("No pending trust requests.")
                     TableNextColumn()
@@ -251,31 +248,30 @@ struct PeersScreen: Screen {
                     ForEachIndex(0..<allRequests.count) { i in
                         let req = allRequests[i]
                         let isSel = (p2p.selectedRequestIndex == Int32(i))
-                        TableNextRow(minRowHeight: 22)
-
-                        TableNextColumn()
-                        let peerIcon = SystemIconTextures.shared.peer16
-                        Canvas(width: 14, height: 16) { dl, rect in
-                            dl.pointee.AddImage(
-                                ImTextureRef(peerIcon),
-                                ImVec2(rect.minX, rect.minY + 1),
-                                ImVec2(rect.minX + 14, rect.minY + 15),
-                                ImVec2(0, 0),
-                                ImVec2(1, 1),
-                                0xFFFFFFFF
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        TableNextRow()
+                        if isSel {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
                             )
                         }
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
                             "\(req.displayName)##req_\(i)",
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) {
                             p2p.selectedRequestIndex = Int32(i)
                         }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked {
                             p2p.selectedRequestIndex = Int32(i)
                             p2p.detailRequestPeerID = req.peerID
@@ -284,39 +280,23 @@ struct PeersScreen: Screen {
                         }
 
                         TableNextColumn()
-                        let zoneStr = req.zoneName.isEmpty ? "—" : req.zoneName
-                        if isSel {
-                            Text(zoneStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(zoneStr)
-                        }
+                        Text(req.zoneName.isEmpty ? "—" : req.zoneName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        let typeStr = req.direction == .incoming ? "Incoming" : "Outgoing"
-                        if isSel {
-                            Text(typeStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(typeStr)
-                        }
+                        Text(req.direction == .incoming ? "Incoming" : "Outgoing")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        let noteStr = req.note.isEmpty ? "—" : req.note
-                        if isSel {
-                            Text(noteStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(noteStr)
-                        }
+                        Text(req.note.isEmpty ? "—" : req.note)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
             }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_CellPadding.rawValue), ImVec2(6, 3))
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
         }
-
-        Spacing()
-        Caption("Double-click a request to verify its public key fingerprint and approve or decline.")
     }
 
     // MARK: - Tab 2: Directory (N) (Clean List Only -> Double-Click for Connect/Request Dialog)
@@ -353,7 +333,7 @@ struct PeersScreen: Screen {
                 TableHeadersRow()
 
                 if filtered.isEmpty {
-                    TableNextRow(minRowHeight: 22)
+                    TableNextRow()
                     TableNextColumn()
                     TextDisabled(snap.isRunning ? "No peers found in Directory." : "Turn on Peer-to-Peer to browse Directory.")
                     TableNextColumn()
@@ -365,31 +345,30 @@ struct PeersScreen: Screen {
                         let isTrusted = snap.trustedPeers.contains { $0.peerID == card.peerID }
                         let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
                         let isSel = (p2p.selectedDirectoryIndex == Int32(i))
-                        TableNextRow(minRowHeight: 22)
-
-                        TableNextColumn()
-                        let peerIcon = SystemIconTextures.shared.peer16
-                        Canvas(width: 14, height: 16) { dl, rect in
-                            dl.pointee.AddImage(
-                                ImTextureRef(peerIcon),
-                                ImVec2(rect.minX, rect.minY + 1),
-                                ImVec2(rect.minX + 14, rect.minY + 15),
-                                ImVec2(0, 0),
-                                ImVec2(1, 1),
-                                0xFFFFFFFF
+                        let textCol = UI.platinumRowTextColor(selected: isSel)
+                        TableNextRow()
+                        if isSel {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
                             )
                         }
+
+                        TableNextColumn()
+                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
                             "\(card.displayName)##dir_\(i)",
                             selected: .constant(isSel),
                             flags: ImGuiSelectableFlags(
                                 ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue |
                                 ImGuiSelectableFlags_AllowDoubleClick.rawValue
                             )
                         ) {
                             p2p.selectedDirectoryIndex = Int32(i)
                         }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         .onDoubleClicked {
                             p2p.selectedDirectoryIndex = Int32(i)
                             p2p.detailDirectoryPeerID = card.peerID
@@ -398,25 +377,17 @@ struct PeersScreen: Screen {
                         }
 
                         TableNextColumn()
-                        let zoneStr = card.zoneName.isEmpty ? "—" : card.zoneName
-                        if isSel {
-                            Text(zoneStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(zoneStr)
-                        }
+                        Text(card.zoneName.isEmpty ? "—" : card.zoneName)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        let accessStr = card.isPublicOpen ? "Public" : "Approval"
-                        if isSel {
-                            Text(accessStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                        } else {
-                            Text(accessStr)
-                        }
+                        Text(card.isPublicOpen ? "Public" : "Approval")
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
                         let statusStr = isTrusted ? "Trusted" : (isPending ? "Requested" : "Online")
                         if isSel {
-                            Text(statusStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                            Text(statusStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         } else if isTrusted || isPending {
                             TextDisabled(statusStr)
                         } else {
@@ -425,7 +396,6 @@ struct PeersScreen: Screen {
                     }
                 }
             }
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_CellPadding.rawValue), ImVec2(6, 3))
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
@@ -450,8 +420,6 @@ struct PeersScreen: Screen {
             items: PeerVisibility.allCases.map(\.displayLabel)
         )
         .itemWidth(156)
-        SameLine(spacing: 10)
-        Caption("Double-click a peer to view details and connect.")
     }
 
     // MARK: - Modal 1: Trusted Peer Details

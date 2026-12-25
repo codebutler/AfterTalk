@@ -195,24 +195,6 @@ struct ToolbarScreen: Screen {
                     appState.openPeersWindow(tab: 0)
                     p2p.openCreateInviteModal()
                 }
-                Separator()
-                ForEachIndex(PeerVisibility.allCases.indices) { vi in
-                    let vis = PeerVisibility.allCases[vi]
-                    let isSel = Binding<Bool>(get: { p2pSnap.visibility == vis }, set: { _ in })
-                    MenuItem("Visibility: \(vis.displayLabel)", selected: isSel) {
-                        p2p.setVisibility(vis)
-                    }
-                }
-                let onlineTrusted = p2pSnap.trustedPeers.filter { p2pSnap.connectionStates[$0.peerID]?.isConnected == true }
-                if !onlineTrusted.isEmpty {
-                    Separator()
-                    ForEachIndex(0..<min(6, onlineTrusted.count)) { pi in
-                        let peer = onlineTrusted[pi]
-                        MenuItem("Browse \(peer.displayName)") {
-                            appState.openChooserForP2PPeer(peerID: peer.peerID, displayName: peer.displayName)
-                        }
-                    }
-                }
             }
 
             SameLine(spacing: 0)

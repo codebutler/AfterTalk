@@ -348,7 +348,7 @@ struct AppleTalkRouterScreen: Screen {
                 case .p2p:
                     Text("Peer:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
-                    Caption("Managed automatically by Trusted Peers.")
+                    Text("Managed automatically by Trusted Peers.").alignTextToFramePadding()
                 }
 
                 // Row 3 & 4: Network Range + Zones (only when seeding/soft-seeding EtherTalk or LToUDP)

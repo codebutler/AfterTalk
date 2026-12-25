@@ -644,7 +644,7 @@ struct SettingsScreen: Screen {
                     TableHeadersRow()
 
                     if sharing.volumes.isEmpty {
-                        TableNextRow(minRowHeight: 22)
+                        TableNextRow()
                         TableNextColumn()
                         TextDisabled("No folders added. Click Add... to share a folder.")
                         TableNextColumn()
@@ -653,6 +653,7 @@ struct SettingsScreen: Screen {
                         ForEachIndex(0..<sharing.volumes.count) { i in
                             let v = sharing.volumes[i]
                             let isSel = (sharing.selectedVolumeIndex == Int32(i))
+                            let textCol = UI.platinumRowTextColor(selected: isSel)
                             let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
                             let shortAudience: String = {
                                 switch v.p2pAudience {
@@ -666,52 +667,43 @@ struct SettingsScreen: Screen {
                                 ? "\(shortAudience) · +\(overrideCount)"
                                 : shortAudience
 
-                            TableNextRow(minRowHeight: 22)
-                            TableNextColumn()
-                            let folderIcon = SystemIconTextures.shared.folder16
-                            Canvas(width: 16, height: 16) { dl, rect in
-                                dl.pointee.AddImage(
-                                    ImTextureRef(folderIcon),
-                                    ImVec2(rect.minX, rect.minY),
-                                    ImVec2(rect.minX + 16, rect.minY + 16),
-                                    ImVec2(0, 0),
-                                    ImVec2(1, 1),
-                                    0xFFFFFFFF
+                            TableNextRow()
+                            if isSel {
+                                TableSetBgColor(
+                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                    color: UI.platinumRowHighlightU32()
                                 )
                             }
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.folder16, size: ImVec2(14, 14))
                             SameLine(spacing: 5)
                             Selectable(
                                 "\(v.name)##share_vol_\(i)",
                                 selected: .constant(isSel),
                                 flags: ImGuiSelectableFlags(
                                     ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                    ImGuiSelectableFlags_AllowOverlap.rawValue |
                                     ImGuiSelectableFlags_AllowDoubleClick.rawValue
                                 )
                             ) {
                                 sharing.selectedVolumeIndex = Int32(i)
                             }
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                             .onDoubleClicked {
                                 sharing.selectedVolumeIndex = Int32(i)
                                 appState.p2pService.showFolderEditModal = true
                             }
 
                             TableNextColumn()
-                            if isSel {
-                                Text(v.path).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                            } else {
-                                Text(v.path)
-                            }
+                            Text(v.path)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                             TableNextColumn()
-                            if isSel {
-                                Text(p2pSummary).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                            } else {
-                                Text(p2pSummary)
-                            }
+                            Text(p2pSummary)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         }
                     }
                 }
-                .styleVar(ImGuiStyleVar(ImGuiStyleVar_CellPadding.rawValue), ImVec2(6, 3))
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
                 .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
                 .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
@@ -745,8 +737,6 @@ struct SettingsScreen: Screen {
                     appState.p2pService.showFolderEditModal = true
                 }
             }
-            SameLine(spacing: 10)
-            Caption("Double-click a folder to edit.").alignTextToFramePadding()
 
             renderFolderEditModal()
         }
@@ -1346,11 +1336,10 @@ struct SettingsScreen: Screen {
                     InputText("##fs_modal_vol_name", text: volNameBinding)
                 }
 
-                Text("Path:")
+                Text("Path:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
-                Caption(vol.path, wrapped: true)
+                Text(vol.path).alignTextToFramePadding()
 
-                Spacing()
                 Text("P2P Access:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
                 Combo(
