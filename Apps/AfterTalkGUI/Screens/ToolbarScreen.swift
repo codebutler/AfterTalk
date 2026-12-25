@@ -158,15 +158,19 @@ struct ToolbarScreen: Screen {
             SameLine(spacing: 0)
 
             // 4. Network Utilities & Settings
+            let router = appState.routerService
             PlatinumBevelButton(
                 "tb_utilities",
                 icon: icons.appleTalk32,
                 size: btnSize,
-                toggled: appState.showAppleTalkTools || appState.showHelperMonitor,
-                tooltip: "Network Utilities"
+                toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showHelperMonitor || router.isRunning,
+                tooltip: router.isRunning ? "Network Utilities (Router Running)" : "Network Utilities"
             ) { [self] in
                 MenuItem("AppleTalk Tools...") {
                     appState.openAppleTalkToolsWindow()
+                }
+                MenuItem("AppleTalk Router...") {
+                    appState.openAppleTalkRouterWindow()
                 }
                 MenuItem("Helper Monitor...") {
                     appState.openHelperMonitorWindow()

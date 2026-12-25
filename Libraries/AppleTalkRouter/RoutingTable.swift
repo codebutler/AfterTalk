@@ -1,0 +1,324 @@
+// RoutingTable.swift
+// AppleTalkRouter
+//
+// RTMP Routing Table & aging state machine per Inside AppleTalk, 2nd Ed., Chapter 5.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import AppleTalkCore
+
+/// RTMP route validity state (Inside AppleTalk Ch. 5, pp. 5-13, 5-23..5-24).
+public enum RouteState: String, Equatable, Sendable {
+    case good = "Good"
+    case suspect = "Suspect"
+    case bad0 = "Bad"
+    case bad1 = "Expiring"
+
+    public var isBad: Bool {
+        self == .bad0 || self == .bad1
+    }
+}
+
+/// One entry in the RTMP routing table.
+public struct RouteEntry: Equatable, Sendable {
+    public var networkRange: AppleTalkNetworkRange
+    public var distance: UInt8
+    public var portID: String
+    /// Next-hop internet router (`nil` when `distance == 0`, directly connected).
+    public var nextIR: AppleTalkAddress?
+    public var state: RouteState
+    public var isExtended: Bool
+
+    public init(
+        networkRange: AppleTalkNetworkRange,
+        distance: UInt8,
+        portID: String,
+        nextIR: AppleTalkAddress?,
+        state: RouteState = .good,
+        isExtended: Bool = true
+    ) {
+        self.networkRange = networkRange
+        self.distance = distance
+        self.portID = portID
+        self.nextIR = nextIR
+        self.state = state
+        self.isExtended = isExtended
+    }
+}
+
+/// Result of ingesting RTMP Data tuples or aging the routing table.
+public struct RoutingTableDelta: Equatable, Sendable {
+    public var added: [AppleTalkNetworkRange] = []
+    public var removed: [AppleTalkNetworkRange] = []
+
+    public init(added: [AppleTalkNetworkRange] = [], removed: [AppleTalkNetworkRange] = []) {
+        self.added = added
+        self.removed = removed
+    }
+}
+
+/// Pure-value Phase 2 RTMP routing table implementing:
+/// - Exact-match vs overlapping-range conflict rejection (Ch. 5 p. 5-25)
+/// - Distance updates, Notify-Neighbor poison (`distance == 31`), and hop limit (`15`)
+/// - Split-horizon RTMP Data tuple generation (Ch. 5 pp. 5-11..5-13, 5-24)
+/// - Validity-timer aging: `Good -> Suspect -> Bad0 -> Bad1 -> Deleted` (never aging `distance == 0`)
+public struct RoutingTable: Sendable {
+    public private(set) var entries: [RouteEntry] = []
+
+    public init() {}
+
+    /// Look up the forwarding entry containing `network` (matches any range `start...end`).
+    /// Bad entries are not returned for forwarding unless `includeBad` is true.
+    public func lookup(network: UInt16, includeBad: Bool = false) -> RouteEntry? {
+        guard network != 0 else { return nil }
+        return entries.first { entry in
+            entry.networkRange.contains(network) && (includeBad || !entry.state.isBad)
+        }
+    }
+
+    /// Look up an entry by its exact range.
+    public func entry(forExactRange range: AppleTalkNetworkRange) -> RouteEntry? {
+        entries.first { $0.networkRange == range }
+    }
+
+    /// Install or replace a directly connected (`distance == 0`) route for a local port.
+    @discardableResult
+    public mutating func addDirectlyConnected(
+        range: AppleTalkNetworkRange,
+        portID: String,
+        isExtended: Bool
+    ) -> RoutingTableDelta {
+        var delta = RoutingTableDelta()
+        let overlapping = entries.filter { Self.rangesOverlap($0.networkRange, range) }
+        for old in overlapping {
+            delta.removed.append(old.networkRange)
+        }
+        entries.removeAll { Self.rangesOverlap($0.networkRange, range) }
+        entries.append(RouteEntry(
+            networkRange: range,
+            distance: 0,
+            portID: portID,
+            nextIR: nil,
+            state: .good,
+            isExtended: isExtended
+        ))
+        sortEntries()
+        delta.added.append(range)
+        return delta
+    }
+
+    /// Remove all routes learned through or directly attached to `portID`.
+    @discardableResult
+    public mutating func removeRoutes(forPort portID: String) -> [AppleTalkNetworkRange] {
+        let removed = entries.filter { $0.portID == portID }.map(\.networkRange)
+        entries.removeAll { $0.portID == portID }
+        return removed
+    }
+
+    /// Install or update an exterior route learned via AURP (RFC 1504).
+    /// Distance is stored directly (clamped to `1...15`, never 0).
+    @discardableResult
+    public mutating func upsertExteriorRoute(
+        range: AppleTalkNetworkRange,
+        distance: UInt8,
+        portID: String,
+        isExtended: Bool
+    ) -> RoutingTableDelta {
+        var delta = RoutingTableDelta()
+        let clampedDist = max(1, distance)
+        if clampedDist > RTMPConstants.maxDistance {
+            return removeExteriorRoute(range: range, portID: portID)
+        }
+        if let idx = entries.firstIndex(where: { $0.networkRange == range }) {
+            let existing = entries[idx]
+            // Never override a directly connected local route with an exterior route
+            if existing.distance == 0 {
+                return delta
+            }
+            if existing.portID == portID || existing.state.isBad || existing.distance >= clampedDist {
+                entries[idx] = RouteEntry(
+                    networkRange: range,
+                    distance: clampedDist,
+                    portID: portID,
+                    nextIR: nil,
+                    state: .good,
+                    isExtended: isExtended
+                )
+            }
+            return delta
+        }
+        if entries.contains(where: { Self.rangesOverlap($0.networkRange, range) }) {
+            return delta
+        }
+        entries.append(RouteEntry(
+            networkRange: range,
+            distance: clampedDist,
+            portID: portID,
+            nextIR: nil,
+            state: .good,
+            isExtended: isExtended
+        ))
+        sortEntries()
+        delta.added.append(range)
+        return delta
+    }
+
+    /// Remove an exterior route learned via AURP when the peer sends `ND` or disconnects.
+    @discardableResult
+    public mutating func removeExteriorRoute(range: AppleTalkNetworkRange, portID: String) -> RoutingTableDelta {
+        var delta = RoutingTableDelta()
+        if let idx = entries.firstIndex(where: { $0.networkRange == range && $0.portID == portID }) {
+            entries.remove(at: idx)
+            delta.removed.append(range)
+        }
+        return delta
+    }
+
+    /// Process tuples received in an RTMP Data packet on `portID` from `sender`
+    /// per Inside AppleTalk Ch. 5, pp. 5-22..5-25.
+    @discardableResult
+    public mutating func processRTMPData(
+        tuples: [RTMPRouteTuple],
+        fromPort portID: String,
+        sender: AppleTalkAddress
+    ) -> RoutingTableDelta {
+        let senderAddr = AppleTalkAddress(network: sender.network, node: sender.node, socket: 0)
+        var delta = RoutingTableDelta()
+
+        for tuple in tuples {
+            let range = tuple.networkRange
+            let d = tuple.distance & 0x7F
+
+            if let idx = entries.firstIndex(where: { $0.networkRange == range }) {
+                var existing = entries[idx]
+                // Never overwrite a directly connected route with a remote advertisement
+                if existing.distance == 0 {
+                    continue
+                }
+                if existing.state.isBad && d < RTMPConstants.maxDistance {
+                    entries[idx] = RouteEntry(
+                        networkRange: range,
+                        distance: d + 1,
+                        portID: portID,
+                        nextIR: senderAddr,
+                        state: .good,
+                        isExtended: tuple.isExtended
+                    )
+                } else if d < RTMPConstants.maxDistance && UInt16(existing.distance) >= UInt16(d) + 1 {
+                    entries[idx] = RouteEntry(
+                        networkRange: range,
+                        distance: d + 1,
+                        portID: portID,
+                        nextIR: senderAddr,
+                        state: .good,
+                        isExtended: tuple.isExtended
+                    )
+                } else if existing.nextIR == senderAddr && existing.portID == portID {
+                    if d == RTMPConstants.badDistance {
+                        existing.state = .bad0
+                        entries[idx] = existing
+                    } else {
+                        let newDist = UInt16(d) + 1
+                        if newDist <= UInt16(RTMPConstants.maxDistance) {
+                            existing.distance = UInt8(newDist)
+                            existing.state = .good
+                            entries[idx] = existing
+                        } else {
+                            entries.remove(at: idx)
+                            delta.removed.append(range)
+                        }
+                    }
+                }
+            } else if entries.contains(where: { Self.rangesOverlap($0.networkRange, range) }) {
+                // Inside AppleTalk Ch. 5 p. 5-25: ignore overlapping tuples
+                continue
+            } else if d < RTMPConstants.maxDistance {
+                entries.append(RouteEntry(
+                    networkRange: range,
+                    distance: d + 1,
+                    portID: portID,
+                    nextIR: senderAddr,
+                    state: .good,
+                    isExtended: tuple.isExtended
+                ))
+                delta.added.append(range)
+            }
+        }
+
+        if !delta.added.isEmpty {
+            sortEntries()
+        }
+        return delta
+    }
+
+    /// Build RTMP routing tuples to advertise out `outPort`.
+    /// Implements Split Horizon (omitting entries whose `portID == outPort`) and
+    /// Notify Neighbor (advertising `.bad0`/`.bad1` entries with distance `31`).
+    public func tuplesForBroadcast(outPort: String, splitHorizon: Bool = true) -> [RTMPRouteTuple] {
+        var result: [RTMPRouteTuple] = []
+        result.reserveCapacity(entries.count)
+        for entry in entries {
+            if splitHorizon && entry.portID == outPort {
+                continue
+            }
+            if entry.state.isBad {
+                result.append(RTMPRouteTuple(
+                    networkRange: entry.networkRange,
+                    distance: RTMPConstants.badDistance,
+                    isExtended: entry.isExtended
+                ))
+            } else if entry.distance < RTMPConstants.maxDistance {
+                result.append(RTMPRouteTuple(
+                    networkRange: entry.networkRange,
+                    distance: entry.distance,
+                    isExtended: entry.isExtended
+                ))
+            }
+        }
+        return result
+    }
+
+    /// Advance the 20-second validity timer across all non-local routes:
+    /// `Good -> Suspect -> Bad0 -> Bad1 -> Deleted`.
+    /// Directly connected (`distance == 0`) routes never age.
+    @discardableResult
+    public mutating func ageRoutes(excludingPorts: Set<String> = []) -> [AppleTalkNetworkRange] {
+        var deleted: [AppleTalkNetworkRange] = []
+        var kept: [RouteEntry] = []
+        kept.reserveCapacity(entries.count)
+
+        for var entry in entries {
+            // Directly connected routes and update-based AURP routes do not RTMP-age
+            if entry.distance == 0 || excludingPorts.contains(entry.portID) {
+                kept.append(entry)
+                continue
+            }
+            switch entry.state {
+            case .good:
+                entry.state = .suspect
+                kept.append(entry)
+            case .suspect:
+                entry.state = .bad0
+                kept.append(entry)
+            case .bad0:
+                entry.state = .bad1
+                kept.append(entry)
+            case .bad1:
+                deleted.append(entry.networkRange)
+            }
+        }
+        entries = kept
+        return deleted
+    }
+
+    private static func rangesOverlap(_ a: AppleTalkNetworkRange, _ b: AppleTalkNetworkRange) -> Bool {
+        a.start <= b.end && b.start <= a.end
+    }
+
+    private mutating func sortEntries() {
+        entries.sort { $0.networkRange.start < $1.networkRange.start }
+    }
+}

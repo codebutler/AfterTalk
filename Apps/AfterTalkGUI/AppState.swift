@@ -207,6 +207,7 @@ enum FocusedWindowKind {
     case appleShareActivity
     case mountedVolumes
     case appleTalkTools
+    case appleTalkRouter
     case helperMonitor
 }
 
@@ -221,6 +222,7 @@ enum AfterTalkWindowID {
     static let appleShareActivity = "###appleshare_activity"
     static let mountedVolumes = "###mounted_volumes"
     static let appleTalkTools = "###appletalk_tools"
+    static let appleTalkRouter = "###appletalk_router"
     static let helperMonitor = "###helper_monitor"
 }
 
@@ -249,6 +251,7 @@ final class AppState {
     @State var showAppleShareActivity: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
+    @State var showAppleTalkRouter: Bool = false
     @State var showHelperMonitor: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
@@ -283,6 +286,7 @@ final class AppState {
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
     let packetMonitor = AppleTalkPacketMonitorService()
+    let routerService = AppleTalkRouterService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
 
@@ -492,7 +496,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || routerService.isRunning
     }
 
     // MARK: - Unified Chooser Server List
@@ -936,6 +940,9 @@ final class AppState {
             showAppleTalkTools = false
             packetMonitor.stop()
             _focusedWindow = nil
+        case .appleTalkRouter:
+            showAppleTalkRouter = false
+            _focusedWindow = nil
         case .helperMonitor:
             showHelperMonitor = false
             helperMonitor.disconnect()
@@ -957,7 +964,7 @@ final class AppState {
 
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSettings || showAppleShareActivity
-            || showMountedVolumes || showAppleTalkTools || showHelperMonitor
+            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter || showHelperMonitor
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.
@@ -1031,6 +1038,13 @@ final class AppState {
         if availableInterfaces.isEmpty { refreshInterfaces() }
         showAppleTalkTools = true
         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+    }
+
+    func openAppleTalkRouterWindow() {
+        if availableInterfaces.isEmpty { refreshInterfaces() }
+        routerService.ensureDefaultPorts(defaultInterface: selectedInterfaceName)
+        showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
     }
 
     func openHelperMonitorWindow() {
@@ -1838,6 +1852,7 @@ final class AppState {
         fileSharingService.stop()
         printSharingService.stop()
         macIPGatewayService.stop()
+        routerService.stop()
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()

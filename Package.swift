@@ -53,6 +53,17 @@ var packageTargets: [Target] = [
         path: "Libraries/AppleTalkCore"
     ),
 
+    // Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP)
+    .target(
+        name: "AppleTalkRouter",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Libraries/AppleTalkRouter"
+    ),
+
     // PAP (Printer Access Protocol) + PostScript DSC 2.0 client/server
     .target(
         name: "PAPProtocol",
@@ -182,6 +193,7 @@ var packageTargets: [Target] = [
             "AFPSession",
             "AFPFuse",
             "AppleTalkCore",
+            "AppleTalkRouter",
             "MacIPGateway",
             "PAPProtocol",
             "Utilities",
@@ -255,6 +267,14 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/MacIPGatewayTests"
     ),
+    .testTarget(
+        name: "AppleTalkRouterTests",
+        dependencies: [
+            "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
+            .product(name: "Logging", package: "swift-log"),
+        ],
+        path: "Tests/AppleTalkRouterTests"
+    ),
 ]
 
 #if os(macOS)
@@ -285,6 +305,7 @@ if enableGUI {
                 "AFPFuse",
                 "AfterTalkClient",
                 "AppleTalkCore",
+                "AppleTalkRouter",
                 "MacIPGateway",
                 "PAPProtocol",
                 "Utilities",
@@ -358,6 +379,11 @@ let package = Package(
         .library(
             name: "AppleTalkCore",
             targets: ["AppleTalkCore"]
+        ),
+        // AppleTalk Internet Router
+        .library(
+            name: "AppleTalkRouter",
+            targets: ["AppleTalkRouter"]
         ),
         // PAP (Printer Access Protocol) + PostScript DSC 2.0
         .library(

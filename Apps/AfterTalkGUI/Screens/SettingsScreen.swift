@@ -244,6 +244,45 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
+        let routerSvc = appState.routerService
+        PlatinumGroupBox("AppleTalk Router", width: tabInnerWidth) { [self] in
+            if routerSvc.isRunning {
+                let snap = routerSvc.snapshot
+                Text("Status: Running")
+                Caption("\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded)")
+            } else if routerSvc.isStarting {
+                Text("Status: Starting...")
+                Caption("Opening configured router ports...")
+            } else {
+                Text("Status: Off")
+                Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP ports into one AppleTalk internet.", wrapped: true)
+            }
+
+            Spacing()
+            let toggleW: Float = 84
+            let cfgW: Float = 148
+            if routerSvc.isRunning {
+                Button("Stop", size: ImVec2(toggleW, 0)) { [self] in
+                    routerSvc.stop()
+                }
+            } else if routerSvc.isStarting {
+                Button("Cancel", size: ImVec2(toggleW, 0)) { [self] in
+                    routerSvc.stop()
+                }
+            } else {
+                Button("Start", size: ImVec2(toggleW, 0)) { [self] in
+                    routerSvc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                    routerSvc.start()
+                }
+            }
+            SameLine(spacing: 8)
+            Button("Configure Router...", size: ImVec2(cfgW, 0)) { [self] in
+                appState.openAppleTalkRouterWindow()
+            }
+        }
+
+        Spacing()
+
         PlatinumGroupBox("Advanced", width: tabInnerWidth) { [self] in
             let accessBinding = Binding<Int32>(
                 get: { appState.networkAccessMode },

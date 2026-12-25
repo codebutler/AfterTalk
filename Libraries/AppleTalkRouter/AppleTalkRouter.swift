@@ -1,0 +1,1200 @@
+// AppleTalkRouter.swift
+// AppleTalkRouter
+//
+// Built-in Phase 2 AppleTalk Internet Router actor implementing:
+// - DDP Forwarder (Inside AppleTalk 2nd Ed., Ch. 4 & Ch. 5 Fig. 5-7)
+// - RTMP Engine (Ch. 5): routing table, 10s split-horizon broadcasts, requests, 20s aging, seed/non-seed/soft-seed
+// - ZIP Engine (Ch. 8): ZIT, GetNetInfo, ZIP Query/Reply/ExtendedReply, ATP GetMyZone/GetZoneList/GetLocalZones
+// - NBP Router (Ch. 7 & Ch. 8): BrRq -> FwdReq / zone-multicast LkUp preserving requestor address
+// - AEP Echoer (Ch. 4): socket 4 echo replies
+// - Live actor-safe snapshots for CLI and Platinum GUI
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import Logging
+import AppleTalkCore
+
+private let routerLogger = Logger(label: "com.codebutler.aftertalk.router")
+
+/// Built-in Phase 2 AppleTalk Internet Router bridging EtherTalk, LToUDP, and AURP ports.
+public actor AppleTalkRouter {
+    private struct ActivePort {
+        let port: any RouterPort
+        var address: AppleTalkAddress
+        var networkRange: AppleTalkNetworkRange?
+        var isSeeded: Bool
+        var rxPackets: UInt64 = 0
+        var txPackets: UInt64 = 0
+        var forwardedPackets: UInt64 = 0
+        var droppedPackets: UInt64 = 0
+        var localDeliveredPackets: UInt64 = 0
+    }
+
+    public let config: AppleTalkRouterConfig
+    private let injectedPorts: [any RouterPort]?
+
+    private var activePorts: [String: ActivePort] = [:]
+    private var portOrder: [String] = []
+    private var routingTable = RoutingTable()
+    private var zit = ZoneInformationTable()
+
+    private var isRunning = false
+    private var startedAt: Date?
+
+    private var totalForwarded: UInt64 = 0
+    private var totalDropped: UInt64 = 0
+    private var totalLocalDelivered: UInt64 = 0
+    private var hopLimitDrops: UInt64 = 0
+    private var noRouteDrops: UInt64 = 0
+    private var checksumDrops: UInt64 = 0
+
+    private var rtmpBroadcastTask: Task<Void, Never>?
+    private var rtmpValidityTask: Task<Void, Never>?
+    private var zipQueryTask: Task<Void, Never>?
+    private var softSeedTasks: [String: Task<Void, Never>] = [:]
+
+    /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/LToUDP/AURP ports on `start()`),
+    /// or inject custom `RouterPort` instances for deterministic in-memory multi-port testing.
+    public init(config: AppleTalkRouterConfig, ports: [any RouterPort]? = nil) {
+        self.config = config
+        self.injectedPorts = ports
+    }
+
+    // MARK: - Lifecycle
+
+    public func start() async throws {
+        guard !isRunning else { return }
+        try config.validate()
+
+        let portsToOpen: [any RouterPort]
+        if let injectedPorts {
+            portsToOpen = injectedPorts
+        } else {
+            portsToOpen = try makeDefaultPorts(from: config.ports)
+        }
+
+        isRunning = true
+        startedAt = Date()
+        activePorts.removeAll()
+        portOrder.removeAll()
+        routingTable = RoutingTable()
+        zit = ZoneInformationTable()
+
+        do {
+            for port in portsToOpen {
+                let addr = try await port.open(
+                    onPacket: { [weak self] packet in
+                        Task { await self?.handleIncomingPacket(packet) }
+                    },
+                    onExteriorEvent: { [weak self] event in
+                        await self?.handleExteriorEvent(event)
+                    },
+                    exportRoutesAndZones: { [weak self] in
+                        guard let self else { return ([], [:]) }
+                        return await self.exportRoutesAndZones(excludingPort: port.id)
+                    }
+                )
+
+                let alreadyLearnedExterior = (port.config.kind == .aurp)
+                    && routingTable.entries.contains { $0.portID == port.id }
+                var active = ActivePort(
+                    port: port,
+                    address: addr,
+                    networkRange: nil,
+                    isSeeded: alreadyLearnedExterior
+                )
+
+                if port.config.kind != .aurp && port.config.seedMode == .seed,
+                   let range = port.config.networkRange {
+                    active.networkRange = range
+                    active.isSeeded = true
+                    routingTable.addDirectlyConnected(
+                        range: range,
+                        portID: port.id,
+                        isExtended: port.isExtended
+                    )
+                    zit.setCompleteZones(
+                        for: range,
+                        zones: port.config.zones,
+                        defaultZone: port.config.effectiveDefaultZone
+                    )
+                }
+
+                activePorts[port.id] = active
+                portOrder.append(port.id)
+            }
+        } catch {
+            await stop()
+            throw error
+        }
+
+        // Kick off non-seed and soft-seed discovery probes
+        for portID in portOrder {
+            guard let active = activePorts[portID], active.port.config.kind != .aurp else { continue }
+            switch active.port.config.seedMode {
+            case .seed:
+                break
+            case .nonSeed:
+                await sendInitialDiscoveryProbes(on: portID)
+            case .softSeed:
+                await sendInitialDiscoveryProbes(on: portID)
+                let timeout = config.softSeedProbeTimeout
+                softSeedTasks[portID] = Task { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    guard !Task.isCancelled else { return }
+                    await self?.completeSoftSeedFallbackIfNeeded(portID: portID)
+                }
+            }
+        }
+
+        // Broadcast initial RTMP Data immediately on seeded ports so stations learn routes right away
+        await broadcastRTMPDataAllPorts()
+        startPeriodicTimers()
+
+        routerLogger.info("AppleTalkRouter started with \(portOrder.count) port(s)")
+    }
+
+    public func stop() async {
+        isRunning = false
+        startedAt = nil
+
+        rtmpBroadcastTask?.cancel()
+        rtmpBroadcastTask = nil
+        rtmpValidityTask?.cancel()
+        rtmpValidityTask = nil
+        zipQueryTask?.cancel()
+        zipQueryTask = nil
+
+        for task in softSeedTasks.values {
+            task.cancel()
+        }
+        softSeedTasks.removeAll()
+
+        let portsToClose = portOrder.compactMap { activePorts[$0]?.port }
+        activePorts.removeAll()
+        portOrder.removeAll()
+
+        for port in portsToClose {
+            await port.close()
+        }
+        routerLogger.info("AppleTalkRouter stopped")
+    }
+
+    // MARK: - Snapshots & Inspection
+
+    public func snapshot() -> RouterSnapshot {
+        let portSnapshots: [RouterPortSnapshot] = portOrder.compactMap { id in
+            guard let active = activePorts[id] else { return nil }
+            let zones: [String]
+            let defaultZone: String?
+            if let range = active.networkRange, let entry = zit.entry(for: range) {
+                zones = entry.zones
+                defaultZone = entry.effectiveDefaultZone
+            } else {
+                zones = active.port.config.zones
+                defaultZone = active.port.config.effectiveDefaultZone
+            }
+            return RouterPortSnapshot(
+                id: id,
+                kind: active.port.config.kind,
+                interface: active.port.config.interface,
+                seedMode: active.port.config.seedMode,
+                isExtended: active.port.isExtended,
+                isActive: isRunning,
+                isSeeded: active.isSeeded,
+                address: active.address.node != 0 ? active.address : nil,
+                networkRange: active.networkRange,
+                zones: zones,
+                defaultZone: defaultZone,
+                rxPackets: active.rxPackets,
+                txPackets: active.txPackets,
+                forwardedPackets: active.forwardedPackets,
+                droppedPackets: active.droppedPackets,
+                localDeliveredPackets: active.localDeliveredPackets
+            )
+        }
+
+        let routeSnapshots: [RouteTableEntrySnapshot] = routingTable.entries.map { entry in
+            let zones = zit.localZones(for: entry.networkRange)
+            return RouteTableEntrySnapshot(
+                networkRange: entry.networkRange,
+                portID: entry.portID,
+                nextHop: entry.nextIR,
+                hops: entry.distance,
+                state: entry.state,
+                isExtended: entry.isExtended,
+                zones: zones
+            )
+        }
+
+        var zoneToNets: [String: (display: String, nets: [AppleTalkNetworkRange], ports: Set<String>)] = [:]
+        for route in routingTable.entries {
+            for zone in zit.localZones(for: route.networkRange) {
+                let key = zone.lowercased()
+                var bucket = zoneToNets[key] ?? (zone, [], [])
+                if !bucket.nets.contains(route.networkRange) {
+                    bucket.nets.append(route.networkRange)
+                }
+                bucket.ports.insert(route.portID)
+                zoneToNets[key] = bucket
+            }
+        }
+        let zoneSnapshots: [ZoneTableEntrySnapshot] = zoneToNets.values
+            .sorted { $0.display.lowercased() < $1.display.lowercased() }
+            .map { bucket in
+                ZoneTableEntrySnapshot(
+                    zoneName: bucket.display,
+                    networks: bucket.nets.sorted { $0.start < $1.start },
+                    portIDs: bucket.ports.sorted()
+                )
+            }
+
+        return RouterSnapshot(
+            isRunning: isRunning,
+            startedAt: startedAt,
+            ports: portSnapshots,
+            routes: routeSnapshots,
+            zones: zoneSnapshots,
+            stats: RouterStatsSnapshot(
+                totalForwarded: totalForwarded,
+                totalDropped: totalDropped,
+                totalLocalDelivered: totalLocalDelivered,
+                hopLimitDrops: hopLimitDrops,
+                noRouteDrops: noRouteDrops,
+                checksumDrops: checksumDrops
+            )
+        )
+    }
+
+    /// Manually trigger one RTMP validity aging tick (helpful for deterministic tests).
+    public func runAgingTickNow() async {
+        await performValidityAging()
+    }
+
+    /// Manually trigger one RTMP broadcast round across all seeded ports.
+    public func broadcastRTMPNow() async {
+        await broadcastRTMPDataAllPorts()
+    }
+
+    // MARK: - Default Port Construction
+
+    private func makeDefaultPorts(from configs: [RouterPortConfig]) throws -> [any RouterPort] {
+        var ports: [any RouterPort] = []
+        for cfg in configs {
+            switch cfg.kind {
+            case .etherTalk:
+                ports.append(EtherTalkRouterPort(config: cfg))
+            case .ltoUDP:
+                #if os(WASI)
+                throw AppleTalkIOError.rawDevicesUnavailable
+                #else
+                ports.append(LToUDPRouterPort(config: cfg))
+                #endif
+            case .aurp:
+                #if os(WASI)
+                throw AppleTalkIOError.rawDevicesUnavailable
+                #else
+                ports.append(AURPRouterPort(config: cfg))
+                #endif
+            }
+        }
+        return ports
+    }
+
+    // MARK: - Periodic Timers (RTMP 10s, Validity 20s, ZIP Query 10s)
+
+    private func startPeriodicTimers() {
+        let broadcastInterval = config.rtmpBroadcastInterval
+        rtmpBroadcastTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: broadcastInterval)
+                guard !Task.isCancelled, let self else { break }
+                await self.broadcastRTMPDataAllPorts()
+            }
+        }
+
+        let validityInterval = config.rtmpValidityInterval
+        rtmpValidityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: validityInterval)
+                guard !Task.isCancelled, let self else { break }
+                await self.performValidityAging()
+            }
+        }
+
+        let zipInterval = config.zipQueryInterval
+        zipQueryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: zipInterval)
+                guard !Task.isCancelled, let self else { break }
+                await self.sendPendingZIPQueries()
+            }
+        }
+    }
+
+    private func performValidityAging() async {
+        let aurpPorts = Set(activePorts.values.filter { $0.port.config.kind == .aurp }.map(\.port.id))
+        let deletedRanges = routingTable.ageRoutes(excludingPorts: aurpPorts)
+        for range in deletedRanges {
+            zit.removeNetwork(range)
+        }
+        if !deletedRanges.isEmpty {
+            await pushAURPDeletion(deletedRanges)
+        }
+    }
+
+    private func completeSoftSeedFallbackIfNeeded(portID: String) async {
+        softSeedTasks.removeValue(forKey: portID)
+        guard isRunning, var active = activePorts[portID], !active.isSeeded,
+              active.port.config.seedMode == .softSeed,
+              let range = active.port.config.networkRange else {
+            return
+        }
+        active.networkRange = range
+        active.isSeeded = true
+        activePorts[portID] = active
+        routingTable.addDirectlyConnected(range: range, portID: portID, isExtended: active.port.isExtended)
+        zit.setCompleteZones(
+            for: range,
+            zones: active.port.config.zones,
+            defaultZone: active.port.config.effectiveDefaultZone
+        )
+        routerLogger.info("Soft-seed port '\(portID)' heard no existing router; seeding \(range.start)-\(range.end) (\(active.port.config.zones.joined(separator: ", ")))")
+        await broadcastRTMPData(outPort: portID)
+    }
+
+    private func sendInitialDiscoveryProbes(on portID: String) async {
+        guard let active = activePorts[portID] else { return }
+        let rtmpReq = DDPDatagram(
+            source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket),
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+            protocolType: RTMPConstants.requestProtocolType,
+            payload: RTMPBuilder.requestPacket()
+        )
+        await transmit(rtmpReq, outPort: portID, target: .broadcast)
+
+        if active.port.isExtended {
+            let gni = DDPDatagram(
+                source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket),
+                protocolType: ZIPConstants.ddpProtocolType,
+                payload: ZIPBuilder.getNetInfoRequest(zoneName: "")
+            )
+            await transmit(gni, outPort: portID, target: .broadcast)
+        }
+    }
+
+    // MARK: - DDP Forwarder (Inside AppleTalk Ch. 4 & Ch. 5 Fig. 5-7)
+
+    private func handleIncomingPacket(_ packet: IncomingRouterPacket) async {
+        guard isRunning, var ingress = activePorts[packet.portID] else { return }
+        ingress.rxPackets += 1
+        activePorts[packet.portID] = ingress
+
+        let ddp = packet.datagram
+        let dest = ddp.destination
+
+        // 1. Non-extended port + short DDP header -> deliver to local router socket
+        if !ingress.port.isExtended && ddp.isShortHeader {
+            await deliverLocally(packet, effectivePortID: packet.portID)
+            return
+        }
+
+        // 2. Addressed to this ingress port's router address or network-wide broadcast
+        let netMatchesIngress = (dest.network == 0) || (ingress.address.network != 0 && dest.network == ingress.address.network)
+        if netMatchesIngress && (dest.node == 0xFF || dest.node == ingress.address.node) {
+            await deliverLocally(packet, effectivePortID: packet.portID)
+            return
+        }
+
+        // 3. Network-specific broadcast inside ingress port's cable range -> discard (never re-broadcast)
+        if let ingressRange = ingress.networkRange,
+           ingressRange.contains(dest.network),
+           dest.node == 0xFF {
+            recordDrop(on: packet.portID)
+            return
+        }
+
+        // Startup range (0xFF00..0xFFFE) is strictly link-local and never routed across ports
+        if (0xFF00...0xFFFE).contains(dest.network) {
+            recordDrop(on: packet.portID)
+            return
+        }
+
+        // 4. Routing table lookup
+        guard let route = routingTable.lookup(network: dest.network) else {
+            noRouteDrops += 1
+            recordDrop(on: packet.portID)
+            return
+        }
+
+        // 5. Directly connected destination (distance == 0)
+        if route.distance == 0 {
+            guard let egress = activePorts[route.portID] else {
+                recordDrop(on: packet.portID)
+                return
+            }
+
+            // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq)
+            if dest.node == 0x00 {
+                await deliverLocally(packet, effectivePortID: route.portID)
+                return
+            }
+
+            // Addressed directly to router's own address on the egress port
+            if dest.network == egress.address.network && dest.node == egress.address.node {
+                await deliverLocally(packet, effectivePortID: route.portID)
+                return
+            }
+
+            // Check hop limit when crossing from one port to another network (Ch. 4 p. 4-12)
+            let crossingPorts = (route.portID != packet.portID)
+            if crossingPorts && ddp.hopCount >= RTMPConstants.maxDistance {
+                hopLimitDrops += 1
+                recordDrop(on: packet.portID)
+                return
+            }
+
+            // Directed broadcast to egress port's own net -> deliver locally AND forward out egress
+            if dest.network == egress.address.network && dest.node == 0xFF {
+                await deliverLocally(packet, effectivePortID: route.portID)
+            }
+
+            let forwarded = DDPDatagram(
+                source: ddp.source,
+                destination: ddp.destination,
+                protocolType: ddp.protocolType,
+                payload: ddp.payload,
+                hopCount: crossingPorts ? (ddp.hopCount + 1) : ddp.hopCount,
+                checksum: ddp.checksum,
+                isShortHeader: false
+            )
+            let target: RouterPortDeliveryTarget = (dest.node == 0xFF) ? .broadcast : .unicast(dest)
+            await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
+            return
+        }
+
+        // 6. Remote network (distance > 0) -> check hopCount < 15, increment, forward to nextIR or AURP tunnel
+        guard ddp.hopCount < RTMPConstants.maxDistance else {
+            hopLimitDrops += 1
+            recordDrop(on: packet.portID)
+            return
+        }
+
+        let forwarded = DDPDatagram(
+            source: ddp.source,
+            destination: ddp.destination,
+            protocolType: ddp.protocolType,
+            payload: ddp.payload,
+            hopCount: ddp.hopCount + 1,
+            checksum: ddp.checksum,
+            isShortHeader: false
+        )
+        let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(dest)
+        await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
+    }
+
+    private func forwardPacket(
+        _ datagram: DDPDatagram,
+        ingressPortID: String,
+        egressPortID: String,
+        target: RouterPortDeliveryTarget
+    ) async {
+        guard var egress = activePorts[egressPortID] else {
+            recordDrop(on: ingressPortID)
+            return
+        }
+        do {
+            try await egress.port.sendDDP(datagram, target: target)
+            egress.txPackets += 1
+            egress.forwardedPackets += 1
+            activePorts[egressPortID] = egress
+            totalForwarded += 1
+        } catch {
+            recordDrop(on: ingressPortID)
+        }
+    }
+
+    private func transmit(_ datagram: DDPDatagram, outPort portID: String, target: RouterPortDeliveryTarget) async {
+        guard var active = activePorts[portID] else { return }
+        do {
+            try await active.port.sendDDP(datagram, target: target)
+            active.txPackets += 1
+            activePorts[portID] = active
+        } catch {
+            routerLogger.debug("TX failed on port '\(portID)': \(error.localizedDescription)")
+        }
+    }
+
+    private func recordDrop(on portID: String) {
+        totalDropped += 1
+        if var active = activePorts[portID] {
+            active.droppedPackets += 1
+            activePorts[portID] = active
+        }
+    }
+
+    // MARK: - Local Router Socket Dispatch (1 RTMP, 2 NBP, 4 AEP, 6 ZIP)
+
+    private func deliverLocally(_ packet: IncomingRouterPacket, effectivePortID: String) async {
+        let ddp = packet.datagram
+
+        // Verify DDP checksum on locally delivered long packets (Inside AppleTalk Ch. 4 p. 4-17)
+        if !DDPHelper.verifyChecksum(ddp) {
+            checksumDrops += 1
+            recordDrop(on: packet.portID)
+            return
+        }
+
+        totalLocalDelivered += 1
+        if var active = activePorts[packet.portID] {
+            active.localDeliveredPackets += 1
+            activePorts[packet.portID] = active
+        }
+
+        switch ddp.destination.socket {
+        case DDPConstants.rtmpSocket:
+            await handleRTMPSocket(packet)
+        case DDPConstants.nisSocket:
+            await handleNBPSocket(packet, effectivePortID: effectivePortID)
+        case DDPConstants.aepSocket:
+            await handleAEPSocket(packet)
+        case DDPConstants.zisSocket:
+            await handleZIPSocket(packet)
+        default:
+            break
+        }
+    }
+
+    // MARK: - RTMP Engine (Socket 1, Inside AppleTalk Ch. 5)
+
+    private func handleRTMPSocket(_ packet: IncomingRouterPacket) async {
+        let ddp = packet.datagram
+        guard let ingress = activePorts[packet.portID] else { return }
+
+        // RTMP Request / Route Data Request (DDP Type 5)
+        if ddp.protocolType == RTMPConstants.requestProtocolType, let fn = ddp.payload.first {
+            guard ingress.isSeeded, let range = ingress.networkRange else { return }
+            let routerSrc = AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: RTMPConstants.socket)
+            let replyTarget: RouterPortDeliveryTarget = packet.sourceLinkAddress.map { .directLink($0) } ?? .unicast(ddp.source)
+
+            switch fn {
+            case RTMPConstants.requestFunction:
+                let payload = ingress.port.isExtended
+                    ? RTMPBuilder.extendedResponsePacket(
+                        routerNet: ingress.address.network,
+                        routerNode: ingress.address.node,
+                        rangeStart: range.start,
+                        rangeEnd: range.end
+                    )
+                    : RTMPBuilder.nonExtendedResponsePacket(
+                        routerNet: ingress.address.network,
+                        routerNode: ingress.address.node
+                    )
+                let reply = DDPDatagram(
+                    source: routerSrc,
+                    destination: ddp.source,
+                    protocolType: RTMPConstants.dataProtocolType,
+                    payload: payload
+                )
+                await transmit(reply, outPort: packet.portID, target: replyTarget)
+
+            case RTMPConstants.routeDataRequestSplitHorizon, RTMPConstants.routeDataRequestNoSplitHorizon:
+                let splitHorizon = (fn == RTMPConstants.routeDataRequestSplitHorizon)
+                let tuples = routingTable.tuplesForBroadcast(outPort: packet.portID, splitHorizon: splitHorizon)
+                let payloads = RTMPBuilder.dataPackets(
+                    routerNet: ingress.address.network,
+                    routerNode: ingress.address.node,
+                    portRange: range,
+                    isExtended: ingress.port.isExtended,
+                    tuples: tuples
+                )
+                for payload in payloads {
+                    let reply = DDPDatagram(
+                        source: routerSrc,
+                        destination: ddp.source,
+                        protocolType: RTMPConstants.dataProtocolType,
+                        payload: payload
+                    )
+                    await transmit(reply, outPort: packet.portID, target: replyTarget)
+                }
+
+            default:
+                break
+            }
+            return
+        }
+
+        // RTMP Data / Response (DDP Type 1)
+        if ddp.protocolType == RTMPConstants.dataProtocolType,
+           let rtmp = RTMPParser.parseDataPacket(ddp.payload) {
+            // Ignore packets from ourselves
+            if rtmp.header.routerAddress.network == ingress.address.network &&
+               rtmp.header.routerAddress.node == ingress.address.node {
+                return
+            }
+
+            // Non-seed or soft-seed range acquisition from existing seed router
+            if !ingress.isSeeded && ingress.port.config.kind != .aurp {
+                softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
+                let learnedRange = rtmp.header.networkRange
+                var updated = ingress
+                updated.networkRange = learnedRange
+                updated.isSeeded = true
+                if !learnedRange.contains(updated.address.network) {
+                    let newNet = learnedRange.start
+                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    try? await updated.port.updateAddress(network: newNet, node: prefNode)
+                    updated.address = await updated.port.currentAddress()
+                }
+                activePorts[packet.portID] = updated
+                routingTable.addDirectlyConnected(
+                    range: learnedRange,
+                    portID: packet.portID,
+                    isExtended: updated.port.isExtended
+                )
+                zit.ensureNetwork(learnedRange)
+                routerLogger.info("Port '\(packet.portID)' learned cable range \(learnedRange.start)-\(learnedRange.end) from router \(rtmp.header.routerNet).\(rtmp.header.routerNode)")
+                await sendZIPQuery(for: [learnedRange.start], outPort: packet.portID, target: .broadcast)
+                if updated.port.isExtended {
+                    let gni = DDPDatagram(
+                        source: AppleTalkAddress(network: updated.address.network, node: updated.address.node, socket: ZIPConstants.socket),
+                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket),
+                        protocolType: ZIPConstants.ddpProtocolType,
+                        payload: ZIPBuilder.getNetInfoRequest(zoneName: "")
+                    )
+                    await transmit(gni, outPort: packet.portID, target: .broadcast)
+                }
+            }
+
+            let delta = routingTable.processRTMPData(
+                tuples: rtmp.tuples,
+                fromPort: packet.portID,
+                sender: rtmp.header.routerAddress
+            )
+            for removed in delta.removed {
+                zit.removeNetwork(removed)
+            }
+            for added in delta.added {
+                zit.ensureNetwork(added)
+            }
+            if !delta.added.isEmpty {
+                let targetAddr = AppleTalkAddress(network: rtmp.header.routerNet, node: rtmp.header.routerNode, socket: ZIPConstants.socket)
+                await sendZIPQuery(for: delta.added.map(\.start), outPort: packet.portID, target: .unicast(targetAddr))
+            }
+        }
+    }
+
+    private func broadcastRTMPDataAllPorts() async {
+        for portID in portOrder {
+            await broadcastRTMPData(outPort: portID)
+        }
+    }
+
+    private func broadcastRTMPData(outPort portID: String) async {
+        guard let active = activePorts[portID],
+              active.port.config.kind != .aurp,
+              active.isSeeded,
+              let range = active.networkRange else {
+            return
+        }
+
+        let tuples = routingTable.tuplesForBroadcast(outPort: portID, splitHorizon: true)
+        let payloads = RTMPBuilder.dataPackets(
+            routerNet: active.address.network,
+            routerNode: active.address.node,
+            portRange: range,
+            isExtended: active.port.isExtended,
+            tuples: tuples
+        )
+
+        let src = AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket)
+        let dst = AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket)
+        for payload in payloads {
+            let pkt = DDPDatagram(
+                source: src,
+                destination: dst,
+                protocolType: RTMPConstants.dataProtocolType,
+                payload: payload
+            )
+            await transmit(pkt, outPort: portID, target: .broadcast)
+        }
+    }
+
+    // MARK: - ZIP Engine (Socket 6, Inside AppleTalk Ch. 8)
+
+    private func handleZIPSocket(_ packet: IncomingRouterPacket) async {
+        let ddp = packet.datagram
+        guard let ingress = activePorts[packet.portID] else { return }
+
+        // ATP-based ZIP queries: GetMyZone (7), GetZoneList (8), GetLocalZones (9)
+        if ddp.protocolType == DDPConstants.protocolATP {
+            guard let req = ZIPParser.parseATPQueryRequest(ddp.payload),
+                  let replyPayload = zit.buildATPZoneReply(
+                    function: req.function,
+                    transactionID: req.transactionID,
+                    startIndex: req.startIndex,
+                    portRange: ingress.networkRange,
+                    isExtendedPort: ingress.port.isExtended
+                  ) else {
+                return
+            }
+            let reply = DDPDatagram(
+                source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: ZIPConstants.socket),
+                destination: ddp.source,
+                protocolType: DDPConstants.protocolATP,
+                payload: replyPayload
+            )
+            await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)
+            return
+        }
+
+        guard ddp.protocolType == ZIPConstants.ddpProtocolType,
+              let fn = ddp.payload.first else {
+            return
+        }
+
+        switch fn {
+        case ZIPConstants.getNetInfoRequest:
+            guard let requestedZone = ZIPParser.parseGetNetInfoRequest(ddp.payload),
+                  ingress.isSeeded,
+                  let range = ingress.networkRange,
+                  let replyPayload = zit.buildGetNetInfoReply(
+                    for: range,
+                    requestedZone: requestedZone,
+                    supportsMulticast: ingress.port.supportsMulticast
+                  ) else {
+                return
+            }
+
+            // Inside AppleTalk Ch. 8 p. 8-9, 8-16:
+            // If requestor's source network is neither in port range nor in startup range (0xFF00..0xFFFE)
+            // and request was broadcast, reply must be broadcast; otherwise unicast (or direct MAC for startup range).
+            let srcNet = ddp.source.network
+            let inRange = range.contains(srcNet)
+            let inStartup = (0xFF00...0xFFFE).contains(srcNet)
+            let mustBroadcast = (!inRange && !inStartup && packet.wasBroadcastOrMulticast)
+
+            let destAddr = mustBroadcast
+                ? AppleTalkAddress(network: 0, node: 0xFF, socket: ddp.source.socket)
+                : ddp.source
+            let target: RouterPortDeliveryTarget = mustBroadcast
+                ? .broadcast
+                : (packet.sourceLinkAddress.map { .directLink($0) } ?? .unicast(ddp.source))
+
+            let reply = DDPDatagram(
+                source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: ZIPConstants.socket),
+                destination: destAddr,
+                protocolType: ZIPConstants.ddpProtocolType,
+                payload: replyPayload
+            )
+            await transmit(reply, outPort: packet.portID, target: target)
+
+        case ZIPConstants.getNetInfoReply:
+            guard let reply = ZIPParser.parseGetNetInfoReply(ddp.payload) else { return }
+            if !ingress.isSeeded && ingress.port.config.kind != .aurp {
+                softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
+                var updated = ingress
+                updated.networkRange = reply.networkRange
+                updated.isSeeded = true
+                if !reply.networkRange.contains(updated.address.network) {
+                    let prefNode = updated.port.config.preferredNode ?? (updated.address.node != 0 ? updated.address.node : 2)
+                    try? await updated.port.updateAddress(network: reply.networkRange.start, node: prefNode)
+                    updated.address = await updated.port.currentAddress()
+                }
+                activePorts[packet.portID] = updated
+                routingTable.addDirectlyConnected(
+                    range: reply.networkRange,
+                    portID: packet.portID,
+                    isExtended: updated.port.isExtended
+                )
+                zit.ensureNetwork(reply.networkRange)
+            }
+            if let defZone = reply.effectiveZone {
+                zit.setDefaultZone(defZone, for: reply.networkRange)
+                if reply.onlyOneZone {
+                    zit.setCompleteZones(for: reply.networkRange, zones: [defZone], defaultZone: defZone)
+                } else {
+                    await sendZIPQuery(for: [reply.networkRange.start], outPort: packet.portID, target: .broadcast)
+                }
+            }
+
+        case ZIPConstants.query:
+            guard let queriedNets = ZIPParser.parseQuery(ddp.payload) else { return }
+            let pairs = zit.answerZIPQuery(for: queriedNets)
+            guard !pairs.isEmpty else { return }
+            let packets = ZIPBuilder.replyPackets(networkZones: pairs)
+            for payload in packets {
+                let reply = DDPDatagram(
+                    source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: ZIPConstants.socket),
+                    destination: ddp.source,
+                    protocolType: ZIPConstants.ddpProtocolType,
+                    payload: payload
+                )
+                await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)
+            }
+
+        case ZIPConstants.reply, ZIPConstants.extendedReply:
+            guard let parsed = ZIPParser.parseReply(ddp.payload) else { return }
+            zit.ingestZIPReply(
+                isExtended: parsed.isExtended,
+                countField: parsed.countField,
+                entries: parsed.entries
+            )
+
+        default:
+            break
+        }
+    }
+
+    private func sendPendingZIPQueries() async {
+        let incomplete = zit.incompleteNetworks()
+        guard !incomplete.isEmpty else { return }
+
+        // Group incomplete networks by (portID, nextIR)
+        var byTarget: [String: (portID: String, nextIR: AppleTalkAddress?, nets: [UInt16])] = [:]
+        for net in incomplete {
+            guard let route = routingTable.lookup(network: net) else { continue }
+            guard let active = activePorts[route.portID], active.port.config.kind != .aurp else { continue }
+            let key = "\(route.portID):\(route.nextIR?.network ?? 0).\(route.nextIR?.node ?? 0)"
+            var group = byTarget[key] ?? (route.portID, route.nextIR, [])
+            group.nets.append(net)
+            byTarget[key] = group
+        }
+
+        for group in byTarget.values {
+            if let nextIR = group.nextIR {
+                let dst = AppleTalkAddress(network: nextIR.network, node: nextIR.node, socket: ZIPConstants.socket)
+                await sendZIPQuery(for: group.nets, outPort: group.portID, target: .unicast(dst))
+            } else {
+                await sendZIPQuery(for: group.nets, outPort: group.portID, target: .broadcast)
+            }
+        }
+    }
+
+    private func sendZIPQuery(
+        for networks: [UInt16],
+        outPort portID: String,
+        target: RouterPortDeliveryTarget
+    ) async {
+        guard !networks.isEmpty, let active = activePorts[portID] else { return }
+        let destAddr: AppleTalkAddress
+        switch target {
+        case .unicast(let addr):
+            destAddr = AppleTalkAddress(network: addr.network, node: addr.node, socket: ZIPConstants.socket)
+        default:
+            destAddr = AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket)
+        }
+        let query = DDPDatagram(
+            source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
+            destination: destAddr,
+            protocolType: ZIPConstants.ddpProtocolType,
+            payload: ZIPBuilder.queryPacket(networks: networks)
+        )
+        await transmit(query, outPort: portID, target: target)
+    }
+
+    // MARK: - NBP Router (Socket 2, Inside AppleTalk Ch. 7 & Ch. 8)
+
+    private func handleNBPSocket(_ packet: IncomingRouterPacket, effectivePortID: String) async {
+        let ddp = packet.datagram
+        guard ddp.protocolType == DDPConstants.protocolNBP,
+              let parsed = NBPParser.parseSingleTupleRequest(ddp.payload) else {
+            return
+        }
+
+        switch parsed.function {
+        case NBPConstants.brRq:
+            await handleNBPBroadcastRequest(
+                id: parsed.id,
+                tuple: parsed.tuple,
+                rawPayload: ddp.payload,
+                ingressPortID: packet.portID
+            )
+        case NBPConstants.fwdReq:
+            await handleNBPForwardRequest(
+                id: parsed.id,
+                tuple: parsed.tuple,
+                rawPayload: ddp.payload,
+                egressPortID: effectivePortID
+            )
+        default:
+            break
+        }
+    }
+
+    private func handleNBPBroadcastRequest(
+        id nbpID: UInt8,
+        tuple: NBPTuple,
+        rawPayload: Data,
+        ingressPortID: String
+    ) async {
+        guard let ingress = activePorts[ingressPortID] else { return }
+
+        // Resolve target zone: "*" or "" maps to ingress port's zone (Inside AppleTalk Ch. 8 p. 8-19)
+        var targetZone = tuple.zone
+        var zoneWasSubstituted = false
+        if targetZone.isEmpty || targetZone == "*" {
+            if let range = ingress.networkRange,
+               let entry = zit.entry(for: range),
+               entry.isComplete,
+               let defaultZone = entry.effectiveDefaultZone {
+                targetZone = defaultZone
+                zoneWasSubstituted = true
+            } else {
+                // Zone unknown for non-extended port -> broadcast LkUp locally on ingress port only
+                guard let lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) else { return }
+                let dest = AppleTalkAddress(
+                    network: ingress.port.isExtended ? 0 : ingress.address.network,
+                    node: 0xFF,
+                    socket: NBPConstants.nisSocket
+                )
+                let pkt = DDPDatagram(
+                    source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: NBPConstants.nisSocket),
+                    destination: dest,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: lkUpPayload,
+                    hopCount: 1
+                )
+                await transmit(pkt, outPort: ingressPortID, target: .broadcast)
+                return
+            }
+        }
+
+        let requestorAddr = AppleTalkAddress(network: tuple.network, node: tuple.node, socket: tuple.socket)
+        let matchingNetworks = zit.networks(inZone: targetZone)
+
+        for range in matchingNetworks {
+            guard let route = routingTable.lookup(network: range.start),
+                  let egress = activePorts[route.portID] else {
+                continue
+            }
+
+            if route.distance == 0 {
+                // Directly connected target network -> convert BrRq directly to LkUp on egress port
+                let lkUpPayload: Data
+                if zoneWasSubstituted {
+                    lkUpPayload = NBPBuilder.lookupPacket(
+                        object: tuple.object,
+                        type: tuple.type,
+                        zone: targetZone,
+                        id: nbpID,
+                        address: requestorAddr
+                    )
+                } else {
+                    lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) ?? rawPayload
+                }
+                await sendNBPLookup(payload: lkUpPayload, zone: targetZone, outPort: route.portID)
+            } else {
+                // Remote network -> send NBP FwdReq (function 4) to (range.start, node 0x00, socket 2)
+                let fwdPayload: Data
+                if zoneWasSubstituted {
+                    fwdPayload = NBPBuilder.forwardRequestPacket(
+                        object: tuple.object,
+                        type: tuple.type,
+                        zone: targetZone,
+                        id: nbpID,
+                        address: requestorAddr
+                    )
+                } else {
+                    fwdPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.fwdReq) ?? rawPayload
+                }
+                let src = AppleTalkAddress(
+                    network: egress.address.network != 0 ? egress.address.network : ingress.address.network,
+                    node: egress.address.node != 0 ? egress.address.node : ingress.address.node,
+                    socket: NBPConstants.nisSocket
+                )
+                let dst = AppleTalkAddress(network: range.start, node: 0x00, socket: NBPConstants.nisSocket)
+                let fwdDDP = DDPDatagram(
+                    source: src,
+                    destination: dst,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: fwdPayload,
+                    hopCount: 1
+                )
+                let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(dst)
+                await transmit(fwdDDP, outPort: route.portID, target: target)
+            }
+        }
+    }
+
+    private func handleNBPForwardRequest(
+        id nbpID: UInt8,
+        tuple: NBPTuple,
+        rawPayload: Data,
+        egressPortID: String
+    ) async {
+        guard let lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) else { return }
+        await sendNBPLookup(payload: lkUpPayload, zone: tuple.zone, outPort: egressPortID)
+    }
+
+    private func sendNBPLookup(payload: Data, zone: String, outPort portID: String) async {
+        guard let egress = activePorts[portID] else { return }
+        let destNet: UInt16 = egress.port.isExtended ? 0 : egress.address.network
+        let target: RouterPortDeliveryTarget = (egress.port.isExtended && egress.port.supportsMulticast && !zone.isEmpty && zone != "*")
+            ? .zoneMulticast(zone)
+            : .broadcast
+
+        let lkUpDDP = DDPDatagram(
+            source: AppleTalkAddress(network: egress.address.network, node: egress.address.node, socket: NBPConstants.nisSocket),
+            destination: AppleTalkAddress(network: destNet, node: 0xFF, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: payload,
+            hopCount: 1
+        )
+        await transmit(lkUpDDP, outPort: portID, target: target)
+    }
+
+    // MARK: - AEP Echoer (Socket 4, Inside AppleTalk Ch. 4)
+
+    private func handleAEPSocket(_ packet: IncomingRouterPacket) async {
+        let ddp = packet.datagram
+        guard ddp.protocolType == DDPConstants.protocolAEP,
+              ddp.payload.first == 0x01,
+              let ingress = activePorts[packet.portID] else {
+            return
+        }
+        var replyPayload = Data(ddp.payload)
+        replyPayload[replyPayload.startIndex] = 0x02 // AEP Echo Reply
+        let reply = DDPDatagram(
+            source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: DDPConstants.aepSocket),
+            destination: ddp.source,
+            protocolType: DDPConstants.protocolAEP,
+            payload: replyPayload
+        )
+        await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)
+    }
+
+    private func sendReply(
+        _ reply: DDPDatagram,
+        to destination: AppleTalkAddress,
+        preferredPort: String,
+        sourceLink: [UInt8]?
+    ) async {
+        if let ingress = activePorts[preferredPort],
+           let range = ingress.networkRange,
+           (range.contains(destination.network) || destination.network == 0 || (0xFF00...0xFFFE).contains(destination.network)) {
+            let target: RouterPortDeliveryTarget = sourceLink.map { .directLink($0) } ?? .unicast(destination)
+            await transmit(reply, outPort: preferredPort, target: target)
+            return
+        }
+        if let route = routingTable.lookup(network: destination.network) {
+            let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(destination)
+            await transmit(reply, outPort: route.portID, target: target)
+        } else {
+            let target: RouterPortDeliveryTarget = sourceLink.map { .directLink($0) } ?? .unicast(destination)
+            await transmit(reply, outPort: preferredPort, target: target)
+        }
+    }
+
+    // MARK: - AURP Exterior Routing Integration
+
+    private func exportRoutesAndZones(excludingPort excludedPortID: String) -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+        var routes: [AURPRouteTuple] = []
+        var zones: [UInt16: [String]] = [:]
+        for entry in routingTable.entries where entry.portID != excludedPortID && !entry.state.isBad && entry.distance < RTMPConstants.maxDistance {
+            let dist = max(1, entry.distance)
+            routes.append(AURPRouteTuple(
+                rangeStart: entry.networkRange.start,
+                rangeEnd: entry.networkRange.end,
+                isExtended: entry.isExtended,
+                distance: dist
+            ))
+            let z = zit.localZones(for: entry.networkRange)
+            if !z.isEmpty {
+                zones[entry.networkRange.start] = z
+            }
+        }
+        return (routes, zones)
+    }
+
+    private func handleExteriorEvent(_ event: ExteriorPortRoutingEvent) async {
+        switch event {
+        case .routesSynced(let portID, let routes, let zonesByNet):
+            let oldRanges = Set(routingTable.entries.filter { $0.portID == portID }.map(\.networkRange))
+            var newRanges = Set<AppleTalkNetworkRange>()
+            for route in routes {
+                let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
+                newRanges.insert(range)
+                routingTable.upsertExteriorRoute(
+                    range: range,
+                    distance: route.distance,
+                    portID: portID,
+                    isExtended: route.isExtended
+                )
+                if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
+                    zit.setCompleteZones(for: range, zones: zones)
+                } else {
+                    zit.ensureNetwork(range)
+                }
+            }
+            for stale in oldRanges.subtracting(newRanges) {
+                routingTable.removeExteriorRoute(range: stale, portID: portID)
+                zit.removeNetwork(stale)
+            }
+            if var active = activePorts[portID] {
+                active.isSeeded = !routes.isEmpty
+                activePorts[portID] = active
+            }
+
+        case .routeEvents(let portID, let events, let zonesByNet):
+            for ev in events {
+                guard let route = ev.route else { continue }
+                let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
+                switch ev.eventCode {
+                case .netAdded, .netDistChange, .netRouteChange:
+                    routingTable.upsertExteriorRoute(
+                        range: range,
+                        distance: route.distance,
+                        portID: portID,
+                        isExtended: route.isExtended
+                    )
+                    if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
+                        zit.setCompleteZones(for: range, zones: zones)
+                    } else {
+                        zit.ensureNetwork(range)
+                    }
+                case .netDeleted:
+                    routingTable.removeExteriorRoute(range: range, portID: portID)
+                    zit.removeNetwork(range)
+                case .netZoneChange:
+                    if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
+                        zit.setCompleteZones(for: range, zones: zones)
+                    }
+                case .null:
+                    break
+                }
+            }
+
+        case .peerDisconnected(let portID):
+            let removed = routingTable.removeRoutes(forPort: portID)
+            for range in removed {
+                zit.removeNetwork(range)
+            }
+            if var active = activePorts[portID] {
+                active.isSeeded = false
+                activePorts[portID] = active
+            }
+        }
+    }
+
+    private func pushAURPDeletion(_ deletedRanges: [AppleTalkNetworkRange]) async {
+        let events = deletedRanges.map { range in
+            AURPEventTuple(
+                eventCode: .netDeleted,
+                route: AURPRouteTuple(
+                    rangeStart: range.start,
+                    rangeEnd: range.end,
+                    isExtended: range.start != range.end,
+                    distance: 0
+                )
+            )
+        }
+        for active in activePorts.values where active.port.config.kind == .aurp {
+            await active.port.pushExteriorUpdate(events)
+        }
+    }
+}

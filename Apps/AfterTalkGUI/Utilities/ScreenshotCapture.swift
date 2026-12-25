@@ -40,7 +40,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
+                await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
                 await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
@@ -1159,6 +1161,23 @@ enum ScreenshotCapture {
             appState.resolverService.selectedTabIndex = 0
             appState.showAppleTalkTools = false
 
+            // 17c. AppleTalk Router (Ports, Routing Table, Zones)
+            let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+            appState.routerService.seedDemo(primaryInterface: routerIface)
+            appState.routerService.selectedTabIndex = 0
+            appState.showAppleTalkRouter = true
+            SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+            await waitFrames(300)
+            await snap("17c-router-ports.png", in: outputDir, focusedOnly: true)
+            appState.routerService.selectedTabIndex = 1
+            await waitFrames(250)
+            await snap("17d-router-routes.png", in: outputDir, focusedOnly: true)
+            appState.routerService.selectedTabIndex = 2
+            await waitFrames(250)
+            await snap("17e-router-zones.png", in: outputDir, focusedOnly: true)
+            appState.routerService.clearDemo()
+            appState.showAppleTalkRouter = false
+
             // 18. Helper Monitor (with sample active AFP TCP / AppleTalk sessions)
             appState.helperMonitor.isConnected = true
             appState.helperMonitor.connectionCount = 2
@@ -1229,6 +1248,45 @@ enum ScreenshotCapture {
         Application.quit()
     }
 
+    private static func runRouterCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
+        appState.routerService.seedDemo(primaryInterface: iface)
+
+        // 1. Router — Ports tab
+        appState.routerService.selectedTabIndex = 0
+        appState.showAppleTalkRouter = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+        await waitFrames(450)
+        await snap("router-ports.png", in: outputDir, focusedOnly: true)
+
+        // 2. Router — Routing Table tab
+        appState.routerService.selectedTabIndex = 1
+        await waitFrames(300)
+        await snap("router-routes.png", in: outputDir, focusedOnly: true)
+
+        // 3. Router — Zones tab
+        appState.routerService.selectedTabIndex = 2
+        await waitFrames(300)
+        await snap("router-zones.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkRouter = false
+
+        // 4. Settings — AppleTalk tab showing live Router status card
+        appState.selectedSettingsTab = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("settings-appletalk-router.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+
+        appState.routerService.clearDemo()
+        await waitFrames(150)
+        Application.quit()
+    }
     private static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false

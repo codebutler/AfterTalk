@@ -1,0 +1,254 @@
+// AppleTalkRouterUnitTests.swift
+// AppleTalkRouterTests
+//
+// Unit tests for CLI port spec parsing, DDP checksum/hop count, RTMP routing table
+// (split horizon, aging, notify neighbor, overlap rejection), and ZIP ZIT
+// (GetNetInfo flags, ZIP Reply / ExtendedReply reassembly, ATP pagination).
+
+import Foundation
+import Testing
+import AppleTalkCore
+import AppleTalkRouter
+
+@Suite("AppleTalk Router Unit Tests")
+struct AppleTalkRouterUnitTests {
+
+    // MARK: - CLI Spec Parsing & Validation
+
+    @Test("Parse EtherTalk, LToUDP, non-seed, soft-seed, and AURP CLI specs")
+    func parseCLISpecs() throws {
+        let eth = try RouterPortConfig.parseCLISpec("vmenet0:100-105:Engineering,QA")
+        #expect(eth.kind == .etherTalk)
+        #expect(eth.interface == "vmenet0")
+        #expect(eth.seedMode == .seed)
+        #expect(eth.networkRange == AppleTalkNetworkRange(start: 100, end: 105))
+        #expect(eth.zones == ["Engineering", "QA"])
+        #expect(eth.effectiveDefaultZone == "Engineering")
+
+        let lto = try RouterPortConfig.parseCLISpec("ltoudp:200-200:LocalTalk")
+        #expect(lto.kind == .ltoUDP)
+        #expect(lto.isExtended == false)
+        #expect(lto.networkRange == AppleTalkNetworkRange(start: 200, end: 200))
+        #expect(lto.zones == ["LocalTalk"])
+
+        let nonSeed = try RouterPortConfig.parseCLISpec("en0:nonseed")
+        #expect(nonSeed.seedMode == .nonSeed)
+        #expect(nonSeed.networkRange == nil)
+
+        let softSeed = try RouterPortConfig.parseCLISpec("en1:softseed:300-305:Lab")
+        #expect(softSeed.seedMode == .softSeed)
+        #expect(softSeed.networkRange == AppleTalkNetworkRange(start: 300, end: 305))
+        #expect(softSeed.zones == ["Lab"])
+
+        let aurp = try RouterPortConfig.parseAURPPeerSpec("air.example.com:387", localPort: 1387)
+        #expect(aurp.kind == .aurp)
+        #expect(aurp.interface == "air.example.com:387")
+        #expect(aurp.localPort == 1387)
+    }
+
+    @Test("Reject invalid LToUDP multi-net range and overlapping port ranges")
+    func validateInvalidConfigs() throws {
+        #expect(throws: RouterConfigError.self) {
+            _ = try RouterPortConfig.parseCLISpec("ltoudp:200-205:LocalTalk")
+        }
+
+        let p1 = try RouterPortConfig.parseCLISpec("en0:100-110:ZoneA")
+        let p2 = try RouterPortConfig.parseCLISpec("en1:105-115:ZoneB")
+        let cfg = AppleTalkRouterConfig(ports: [p1, p2])
+        #expect(throws: RouterConfigError.overlappingRanges("en0", "en1")) {
+            try cfg.validate()
+        }
+    }
+
+    // MARK: - DDP Checksum & Hop Count
+
+    @Test("DDP checksum is invariant under hop-count increment and rejects corruption")
+    func ddpChecksumAndHopCount() throws {
+        let src = AppleTalkAddress(network: 100, node: 42, socket: 128)
+        let dst = AppleTalkAddress(network: 200, node: 10, socket: 250)
+        let payload = Data("AppleTalk DDP Checksum Test".utf8)
+
+        let raw0 = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 3, payload: payload, hopCount: 0)
+        let cksum = DDPHelper.computeChecksum(forLongPacket: raw0)
+        #expect(cksum != 0)
+
+        let withCksum = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 3, payload: payload, hopCount: 0, checksum: cksum)
+        let parsed0 = try #require(DDPHelper.parse(withCksum, lapType: 2))
+        #expect(parsed0.hopCount == 0)
+        #expect(parsed0.checksum == cksum)
+        #expect(DDPHelper.verifyChecksum(parsed0))
+
+        // Incrementing hop count to 7 keeps checksum identical (checksum begins at byte 4)
+        let forwarded = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 3, payload: payload, hopCount: 7, checksum: cksum)
+        let parsed7 = try #require(DDPHelper.parse(forwarded, lapType: 2))
+        #expect(parsed7.hopCount == 7)
+        #expect(DDPHelper.verifyChecksum(parsed7))
+
+        // Corrupting a payload byte causes verification to fail
+        var corrupted = forwarded
+        corrupted[corrupted.count - 1] ^= 0xFF
+        let parsedBad = try #require(DDPHelper.parse(corrupted, lapType: 2))
+        #expect(!DDPHelper.verifyChecksum(parsedBad))
+    }
+
+    // MARK: - RTMP Multi-Tuple Codec & Routing Table
+
+    @Test("RTMP multi-tuple packet encoding/decoding splits cleanly at 586-byte DDP limit")
+    func rtmpMultiPacketEncoding() throws {
+        var tuples: [RTMPRouteTuple] = []
+        for i in 0..<120 {
+            let base = UInt16(1000 + i * 2)
+            tuples.append(RTMPRouteTuple(
+                networkRange: AppleTalkNetworkRange(start: base, end: base + 1),
+                distance: UInt8(i % 14),
+                isExtended: true
+            ))
+        }
+        let packets = RTMPBuilder.dataPackets(
+            routerNet: 100,
+            routerNode: 1,
+            portRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            tuples: tuples
+        )
+        #expect(packets.count == 2)
+        for pkt in packets {
+            #expect(pkt.count <= RTMPConstants.maxDDPPayload)
+        }
+
+        var decoded: [RTMPRouteTuple] = []
+        for pkt in packets {
+            let parsed = try #require(RTMPParser.parseDataPacket(pkt))
+            #expect(parsed.header.routerNet == 100)
+            #expect(parsed.header.networkRange == AppleTalkNetworkRange(start: 100, end: 105))
+            decoded.append(contentsOf: parsed.tuples)
+        }
+        #expect(decoded == tuples)
+    }
+
+    @Test("RTMP split horizon, Notify Neighbor (distance 31), overlap rejection, and route aging")
+    func rtmpSplitHorizonAndAging() {
+        var table = RoutingTable()
+        table.addDirectlyConnected(range: AppleTalkNetworkRange(start: 100, end: 105), portID: "portA", isExtended: true)
+        table.addDirectlyConnected(range: AppleTalkNetworkRange(start: 200, end: 200), portID: "portB", isExtended: false)
+
+        let peer = AppleTalkAddress(network: 100, node: 254, socket: 0)
+        let incoming = [
+            RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 300, end: 305), distance: 1, isExtended: true),
+            // Overlapping with 100-105 -> must be ignored
+            RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 102, end: 108), distance: 0, isExtended: true),
+            // Distance 15 -> unreachable (15+1 = 16), must not be added
+            RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 400, end: 405), distance: 15, isExtended: true),
+        ]
+        let delta = table.processRTMPData(tuples: incoming, fromPort: "portA", sender: peer)
+        #expect(delta.added == [AppleTalkNetworkRange(start: 300, end: 305)])
+        #expect(table.lookup(network: 302)?.distance == 2)
+        #expect(table.lookup(network: 400) == nil)
+
+        // Split horizon on portA: omits portA's direct route (100-105) AND 300-305 (learned on portA)
+        let outA = table.tuplesForBroadcast(outPort: "portA", splitHorizon: true)
+        #expect(outA.map(\.networkRange) == [AppleTalkNetworkRange(start: 200, end: 200)])
+
+        // Split horizon on portB: includes 100-105 (hops 0) and 300-305 (hops 2), omits 200-200
+        let outB = table.tuplesForBroadcast(outPort: "portB", splitHorizon: true)
+        #expect(outB.map(\.networkRange) == [
+            AppleTalkNetworkRange(start: 100, end: 105),
+            AppleTalkNetworkRange(start: 300, end: 305),
+        ])
+
+        // Route aging: Good -> Suspect -> Bad0 -> Bad1 -> Deleted (direct routes never age!)
+        #expect(table.ageRoutes().isEmpty)
+        #expect(table.entry(forExactRange: AppleTalkNetworkRange(start: 300, end: 305))?.state == .suspect)
+        #expect(table.entry(forExactRange: AppleTalkNetworkRange(start: 100, end: 105))?.state == .good)
+
+        #expect(table.ageRoutes().isEmpty)
+        #expect(table.entry(forExactRange: AppleTalkNetworkRange(start: 300, end: 305))?.state == .bad0)
+
+        // Notify Neighbor: Bad routes advertised with distance 31 on other ports
+        let outBWithBad = table.tuplesForBroadcast(outPort: "portB", splitHorizon: true)
+        let badTuple = outBWithBad.first { $0.networkRange.start == 300 }
+        #expect(badTuple?.distance == RTMPConstants.badDistance)
+
+        #expect(table.ageRoutes().isEmpty)
+        #expect(table.entry(forExactRange: AppleTalkNetworkRange(start: 300, end: 305))?.state == .bad1)
+
+        let deleted = table.ageRoutes()
+        #expect(deleted == [AppleTalkNetworkRange(start: 300, end: 305)])
+        #expect(table.lookup(network: 300, includeBad: true) == nil)
+        // Direct routes still intact
+        #expect(table.lookup(network: 100)?.distance == 0)
+        #expect(table.lookup(network: 200)?.distance == 0)
+    }
+
+    // MARK: - ZIP ZIT, GetNetInfo, ExtendedReply & ATP Pagination
+
+    @Test("ZIP GetNetInfo flags, zone multicast hash, and ExtendedReply reassembly")
+    func zipGetNetInfoAndExtendedReply() throws {
+        var zit = ZoneInformationTable()
+        let rangeA = AppleTalkNetworkRange(start: 100, end: 105)
+        zit.setCompleteZones(for: rangeA, zones: ["Engineering", "QA"], defaultZone: "Engineering")
+
+        // Valid zone request (case-insensitive)
+        let validRaw = try #require(zit.buildGetNetInfoReply(for: rangeA, requestedZone: "qa", supportsMulticast: true))
+        let validReply = try #require(ZIPParser.parseGetNetInfoReply(validRaw))
+        #expect(!validReply.zoneInvalid)
+        #expect(!validReply.onlyOneZone)
+        #expect(!validReply.useBroadcast)
+        #expect(validReply.multicastAddress == ZIPZoneMulticast.ethernetAddress(for: "QA"))
+        #expect(validReply.defaultZoneName == nil)
+
+        // Invalid zone request -> ZoneInvalid + default zone + default zone multicast MAC
+        let invalidRaw = try #require(zit.buildGetNetInfoReply(for: rangeA, requestedZone: "Unknown", supportsMulticast: true))
+        let invalidReply = try #require(ZIPParser.parseGetNetInfoReply(invalidRaw))
+        #expect(invalidReply.zoneInvalid)
+        #expect(invalidReply.defaultZoneName == "Engineering")
+        #expect(invalidReply.multicastAddress == ZIPZoneMulticast.ethernetAddress(for: "Engineering"))
+
+        // Multi-packet ZIP ExtendedReply reassembly for remote network 500
+        let range500 = AppleTalkNetworkRange(start: 500, end: 510)
+        zit.ensureNetwork(range500)
+        #expect(zit.incompleteNetworks() == [500])
+
+        let manyZones = (1...35).map { String(format: "ExtendedZoneNameNumber%02d", $0) }
+        let extPackets = ZIPBuilder.replyPackets(networkZones: [(network: 500, zones: manyZones)])
+        #expect(extPackets.count >= 2)
+
+        // First packet alone must NOT mark the entry complete
+        let firstParsed = try #require(ZIPParser.parseReply(extPackets[0]))
+        #expect(firstParsed.isExtended)
+        #expect(Int(firstParsed.countField) == manyZones.count)
+        zit.ingestZIPReply(isExtended: firstParsed.isExtended, countField: firstParsed.countField, entries: firstParsed.entries)
+        #expect(zit.entry(for: range500)?.isComplete == false)
+        #expect(zit.networks(inZone: manyZones[0]).isEmpty)
+
+        // Feed remaining packets -> becomes complete!
+        for pkt in extPackets.dropFirst() {
+            let p = try #require(ZIPParser.parseReply(pkt))
+            zit.ingestZIPReply(isExtended: p.isExtended, countField: p.countField, entries: p.entries)
+        }
+        #expect(zit.entry(for: range500)?.isComplete == true)
+        #expect(zit.networks(inZone: manyZones[0]) == [range500])
+
+        // Paginated ATP GetZoneList must paginate cleanly within 578-byte ATP packets
+        var collected: [String] = []
+        var startIdx: UInt16 = 1
+        var pages = 0
+        while pages < 10 {
+            pages += 1
+            let respRaw = try #require(zit.buildATPZoneReply(
+                function: ZIPConstants.atpGetZoneList,
+                transactionID: UInt16(pages),
+                startIndex: startIdx,
+                portRange: rangeA,
+                isExtendedPort: true
+            ))
+            #expect(respRaw.count <= 8 + ZIPConstants.maxATPDataPayload)
+            let parsed = try #require(ZIPParser.parseATPQueryReply(respRaw))
+            collected.append(contentsOf: parsed.zones)
+            if parsed.isLastPacket { break }
+            startIdx += parsed.count
+        }
+        #expect(pages >= 2)
+        #expect(collected.count == manyZones.count + 2)
+    }
+}

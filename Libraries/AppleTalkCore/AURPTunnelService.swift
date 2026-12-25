@@ -131,7 +131,7 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
 }
 
 /// Real POSIX UDP IPv4 socket for RFC 1504 AURP over port 387 (macOS & Linux).
-final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
+public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private let peerHost: String
     private let peerPort: UInt16
     private let localPort: UInt16
@@ -142,13 +142,13 @@ final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private var readSource: DispatchSourceRead?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.aurp.rx", qos: .userInitiated)
 
-    init(peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort, localPort: UInt16 = AURPConstants.defaultPort) {
+    public init(peerHost: String, peerPort: UInt16 = AURPConstants.defaultPort, localPort: UInt16 = AURPConstants.defaultPort) {
         self.peerHost = peerHost
         self.peerPort = peerPort
         self.localPort = localPort
     }
 
-    func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (
+    public func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (
         localDI: AURPDomainIdentifier,
         peerDI: AURPDomainIdentifier
     ) {
@@ -254,7 +254,7 @@ final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         }
     }
 
-    func send(_ data: Data) async throws {
+    public func send(_ data: Data) async throws {
         let (sockFD, dest) = lock.withLock { (fd, peerAddr) }
         guard sockFD >= 0 else { throw AURPError.notOpen }
         var target = dest
@@ -275,7 +275,7 @@ final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         }
     }
 
-    func close() async {
+    public func close() async {
         let src = lock.withLock { () -> DispatchSourceRead? in
             let s = readSource
             readSource = nil
