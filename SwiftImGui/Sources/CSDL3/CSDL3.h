@@ -23,4 +23,31 @@ static inline bool CSDL3_IsWindowEvent(Uint32 type) {
     return type >= SDL_EVENT_WINDOW_FIRST && type <= SDL_EVENT_WINDOW_LAST;
 }
 
+// Inline accessors for SDL3 tray entry flags and RGBA32 surface creation.
+static inline SDL_TrayEntryFlags CSDL3_TRAYENTRY_BUTTON(void) { return SDL_TRAYENTRY_BUTTON; }
+static inline SDL_TrayEntryFlags CSDL3_TRAYENTRY_CHECKBOX(void) { return SDL_TRAYENTRY_CHECKBOX; }
+static inline SDL_TrayEntryFlags CSDL3_TRAYENTRY_SUBMENU(void) { return SDL_TRAYENTRY_SUBMENU; }
+static inline SDL_TrayEntryFlags CSDL3_TRAYENTRY_DISABLED(void) { return SDL_TRAYENTRY_DISABLED; }
+static inline SDL_TrayEntryFlags CSDL3_TRAYENTRY_CHECKED(void) { return SDL_TRAYENTRY_CHECKED; }
+
+static inline SDL_Surface* CSDL3_CreateSurfaceFromRGBA32(const void* rgba, int width, int height) {
+    if (!rgba || width <= 0 || height <= 0) {
+        return NULL;
+    }
+    SDL_Surface* surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+    if (!surface) {
+        return NULL;
+    }
+    if (SDL_LockSurface(surface)) {
+        const unsigned char* src = (const unsigned char*)rgba;
+        unsigned char* dst = (unsigned char*)surface->pixels;
+        int rowBytes = width * 4;
+        for (int y = 0; y < height; y++) {
+            SDL_memcpy(dst + y * surface->pitch, src + y * rowBytes, (size_t)rowBytes);
+        }
+        SDL_UnlockSurface(surface);
+    }
+    return surface;
+}
+
 #endif /* CSDL3_H */
