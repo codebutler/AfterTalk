@@ -426,7 +426,7 @@ public actor AFPSessionHandler {
 
         // Volume count (one byte: at most 255 volumes are listed, filtered by per-peer/per-user visibility)
         let visibleVolumes = volumes.filter { volume in
-            if case .localLAN = session.sessionOrigin {
+            if case .localLAN = resolvedSessionOrigin {
                 // Local LAN preserves classic AFP behavior: all volumes listed in FPGetSrvrParms
                 // unless explicitly hidden via userOverrides.
                 if !isGuest, let name = username?.lowercased(),
@@ -485,7 +485,7 @@ public actor AFPSessionHandler {
                 return .error(AFPServerResultCode.accessDenied.rawValue)
             }
             if isGuest && !access.guestAllowed {
-                if case .localLAN = session.sessionOrigin {
+                if case .localLAN = resolvedSessionOrigin {
                     return .error(AFPServerResultCode.accessDenied.rawValue)
                 }
             }

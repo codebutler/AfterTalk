@@ -182,6 +182,11 @@ public struct NodeIdentity: Sendable, Equatable {
         Self.defaultVirtualNetwork(for: signingPublicKey)
     }
 
+    /// Deterministic virtual AppleTalk node ID (1...253) derived from `SHA-256(signingPublicKey)`.
+    public var defaultVirtualNode: UInt8 {
+        Self.defaultVirtualNode(for: signingPublicKey)
+    }
+
     public init(seed: Data? = nil) throws {
         let rawSeed: Data
         if let seed {
@@ -367,6 +372,12 @@ public struct NodeIdentity: Sendable, Equatable {
         let hash = Array(SHA256.hash(data: Data("aftertalk.net.v1:".utf8) + signingPublicKey))
         let raw = (UInt16(hash[0]) << 8) | UInt16(hash[1])
         return 10000 + (raw % 55000)
+    }
+
+    /// Deterministic virtual AppleTalk node ID (1...253) for a peer's Ed25519 pubkey.
+    public static func defaultVirtualNode(for signingPublicKey: Data) -> UInt8 {
+        let hash = Array(SHA256.hash(data: Data("aftertalk.node.v1:".utf8) + signingPublicKey))
+        return 1 + (hash[0] % 253)
     }
 
     // MARK: - Passphrase-Protected Export / Import (PBKDF2-HMAC-SHA256 + AES-256-GCM)

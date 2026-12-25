@@ -170,7 +170,7 @@ public actor AppleTalkTransport: AFPTransport {
                 // Keep network 0 for UDP tunnel - matches Classic Mac on network 0
                 try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
             }
-            await dispatcher.setLocalNode(localAddress.node)
+            await dispatcher.setLocalAddress(network: localAddress.network, node: localAddress.node)
         }
         self.io = io
         await dispatcher.setServer(serverSLS)

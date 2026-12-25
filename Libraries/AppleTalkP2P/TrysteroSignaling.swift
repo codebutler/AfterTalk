@@ -460,9 +460,17 @@ public enum NostrEventBuilder {
         guard let pubKey = Secp256k1Schnorr.xOnlyPublicKey(fromSecret: secretKey32) else { return nil }
         let pubHex = pubKey.p2pHexString
 
-        // NIP-01 canonical commitment: [0, pubkey, created_at, kind, [["t", topicTag]], content]
+        // NIP-01 canonical commitment: [0, pubkey, created_at, kind, tags, content]
+        // Include a unique "d" tag for NIP-33 parameterized replaceable events (kind 30078)
         let escapedContent = jsonEscape(content)
-        let canonical = "[0,\"\(pubHex)\",\(createdAt),\(kind),[[\"t\",\"\(topicTag)\"]],\(escapedContent)]"
+        let tagsJSON: String
+        if kind >= 30000 && kind < 40000 {
+            let dTag = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16)
+            tagsJSON = "[[\"t\",\"\(topicTag)\"],[\"d\",\"\(dTag)\"]]"
+        } else {
+            tagsJSON = "[[\"t\",\"\(topicTag)\"]]"
+        }
+        let canonical = "[0,\"\(pubHex)\",\(createdAt),\(kind),\(tagsJSON),\(escapedContent)]"
         let idBytes = Data(SHA256.hash(data: Data(canonical.utf8)))
         let idHex = idBytes.p2pHexString
 
@@ -474,7 +482,7 @@ public enum NostrEventBuilder {
         let sigHex = sig.p2pHexString
 
         let frame = """
-        ["EVENT",{"id":"\(idHex)","pubkey":"\(pubHex)","created_at":\(createdAt),"kind":\(kind),"tags":[["t","\(topicTag)"]],"content":\(escapedContent),"sig":"\(sigHex)"}]
+        ["EVENT",{"id":"\(idHex)","pubkey":"\(pubHex)","created_at":\(createdAt),"kind":\(kind),"tags":\(tagsJSON),"content":\(escapedContent),"sig":"\(sigHex)"}]
         """
         return (idHex, frame)
     }
@@ -508,7 +516,9 @@ public enum NostrEventBuilder {
     }
 
     private static func jsonEscape(_ string: String) -> String {
-        if let encoded = try? JSONEncoder().encode(string),
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        if let encoded = try? encoder.encode(string),
            let str = String(data: encoded, encoding: .utf8) {
             return str
         }
@@ -589,7 +599,7 @@ private final class NostrHTTPUpgradeHandler: ChannelInboundHandler, RemovableCha
     func channelActive(context: ChannelHandlerContext) {
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: host)
-        headers.add(name: "Content-Length", value: "0")
+        headers.add(name: "User-Agent", value: "AfterTalk/1.0")
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path, headers: headers)
         context.write(wrapOutboundOut(.head(head)), promise: nil)
         context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
@@ -632,8 +642,12 @@ public actor NostrRelayPool: SignalingTransport {
     public func start() async {
         guard !isRunning else { return }
         isRunning = true
-        for url in relayURLs {
-            await connectRelay(url)
+        await withTaskGroup(of: Void.self) { group in
+            for url in relayURLs {
+                group.addTask {
+                    await self.connectRelay(url)
+                }
+            }
         }
         maintainTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -710,12 +724,17 @@ public actor NostrRelayPool: SignalingTransport {
         let port = url.port ?? (useTLS ? 443 : 80)
         let path = url.path.isEmpty ? "/" : url.path
 
+        let wsPromise = group.next().makePromise(of: Channel.self)
         do {
-            let sslContext: NIOSSLContext? = useTLS
-                ? try NIOSSLContext(configuration: TLSConfiguration.makeClientConfiguration())
-                : nil
+            let sslContext: NIOSSLContext?
+            if useTLS {
+                var tlsCfg = TLSConfiguration.makeClientConfiguration()
+                tlsCfg.applicationProtocols = ["http/1.1"]
+                sslContext = try NIOSSLContext(configuration: tlsCfg)
+            } else {
+                sslContext = nil
+            }
 
-            let wsPromise = group.next().makePromise(of: Channel.self)
             let bootstrap = ClientBootstrap(group: group)
                 .connectTimeout(.seconds(6))
                 .channelInitializer { [weak self] channel in
@@ -766,6 +785,9 @@ public actor NostrRelayPool: SignalingTransport {
                 }
 
             let rawChannel = try await bootstrap.connect(host: host, port: port).get()
+            rawChannel.closeFuture.whenComplete { _ in
+                wsPromise.fail(ChannelError.eof)
+            }
             let upgraded = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Channel, Error>) in
                 let timer = rawChannel.eventLoop.scheduleTask(in: .seconds(6)) {
                     wsPromise.fail(ChannelError.connectTimeout(.seconds(6)))
@@ -776,14 +798,15 @@ public actor NostrRelayPool: SignalingTransport {
                 }
             }
             channels[urlString] = upgraded
-            sigLogger.debug("Connected to Nostr relay \(urlString)")
+            sigLogger.info("Connected to Nostr relay \(urlString)")
 
             for (topic, since) in subscriptions {
                 let frame = NostrEventBuilder.makeSubscribeFrame(subID: subID(for: topic), topicTag: topic, since: since)
                 sendText(frame, on: upgraded)
             }
         } catch {
-            sigLogger.debug("Nostr relay \(urlString) connect failed: \(error.localizedDescription)")
+            wsPromise.fail(error)
+            sigLogger.warning("Nostr relay \(urlString) connect failed: \(error.localizedDescription)")
         }
     }
 
@@ -792,6 +815,11 @@ public actor NostrRelayPool: SignalingTransport {
     }
 
     private func handleRelayText(_ text: String) {
+        if text.hasPrefix("[\"NOTICE\"") || text.contains(",false,") {
+            sigLogger.warning("Nostr relay response: \(text.prefix(240))")
+        } else if text.hasPrefix("[\"OK\"") {
+            sigLogger.debug("Nostr relay OK: \(text.prefix(180))")
+        }
         guard let ev = NostrEventBuilder.parseEventFrame(text) else { return }
         guard recordSeen(ev.id) else { return }
         continuation.yield(ev)

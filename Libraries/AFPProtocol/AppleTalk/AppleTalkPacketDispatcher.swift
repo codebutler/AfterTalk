@@ -38,6 +38,7 @@ public actor AppleTalkPacketDispatcher {
     private let logger = Logger(label: "com.codebutler.aftertalk.dispatch")
     private let io: AppleTalkDatagramIO
     public let sourceSocket: UInt8
+    public private(set) var localNetwork: UInt16 = 0
     public private(set) var localNode: UInt8 = 0
     public private(set) var serverNode: UInt8 = 0
     public private(set) var sessionID: UInt8 = 0
@@ -95,6 +96,11 @@ public actor AppleTalkPacketDispatcher {
     }
 
     public func setLocalNode(_ node: UInt8) {
+        localNode = node
+    }
+
+    public func setLocalAddress(network: UInt16, node: UInt8) {
+        localNetwork = network
         localNode = node
     }
 
@@ -472,8 +478,9 @@ public actor AppleTalkPacketDispatcher {
     }
 
     private func dispatch(_ datagram: AppleTalkDatagram) async {
-        // Filter out self-echoed packets (common in broadcast UDP tunnel mode)
-        if AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: localNode) {
+        // Filter out self-echoed packets (same network & node; never drop a remote network sharing our node ID)
+        if AppleTalkPacketFilter.isSelfEcho(datagram: datagram, localNode: localNode)
+            && (localNetwork == 0 || datagram.sourceNet == 0 || datagram.sourceNet == localNetwork) {
             return
         }
 

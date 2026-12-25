@@ -194,7 +194,10 @@ public actor P2PManager {
         self.config = config
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
-        self.datagramService = P2PAppleTalkService(virtualNetwork: identity.defaultVirtualNetwork, localNode: 1)
+        self.datagramService = P2PAppleTalkService(
+            virtualNetwork: identity.defaultVirtualNetwork,
+            localNode: identity.defaultVirtualNode
+        )
 
         let (stream, cont) = AsyncStream.makeStream(of: P2PNotificationEvent.self)
         self.notifications = stream
@@ -836,10 +839,46 @@ public actor P2PManager {
                 return
             }
 
-            // Real encrypted UDP transport
+            // Real encrypted UDP transport with deterministic polite/impolite glare resolution
             let transport: EncryptedUDPPeerTransport
+            var replaceExistingSession = false
             if let existing = pendingUDPTransports[peerID], existing.nonce == signal.sessionNonce {
                 transport = existing.transport
+            } else if signal.kind == .offer, let existing = pendingUDPTransports[peerID] {
+                // Glare: both sides sent an offer with different nonces simultaneously.
+                // Higher peerID (initiator) wins; polite peer yields and adopts the initiator's nonce!
+                let iAmInitiator = TrysteroTopics.isInitiator(localPeerID: identity.peerID, remotePeerID: peerID)
+                if iAmInitiator {
+                    // Ignore polite peer's competing offer; re-send our own offer so they adopt ours
+                    let myCandidates = (try? await existing.transport.openAndGatherCandidates(performSTUN: false)) ?? []
+                    let reOffer = PairwiseSignalMessage(
+                        kind: .offer,
+                        fromPeerID: identity.peerID,
+                        sessionNonce: existing.nonce,
+                        ephemeralPublicKeyHex: await existing.transport.ephemeralPublicKeyHex(),
+                        candidates: myCandidates
+                    )
+                    if let enc = try? reOffer.encrypt(with: pairKey) {
+                        try? await signaling.publish(
+                            topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID),
+                            content: enc,
+                            ephemeral: true
+                        )
+                    }
+                    return
+                } else {
+                    // Polite peer yields: close stale transport and adopt the initiator's sessionNonce!
+                    await existing.transport.close()
+                    let fresh = EncryptedUDPPeerTransport(
+                        localPeerID: identity.peerID,
+                        remotePeerID: peerID,
+                        sessionNonce: signal.sessionNonce,
+                        turnConfig: config.turnServer.isConfigured ? config.turnServer : nil
+                    )
+                    pendingUDPTransports[peerID] = (signal.sessionNonce, fresh)
+                    transport = fresh
+                    replaceExistingSession = true
+                }
             } else {
                 let fresh = EncryptedUDPPeerTransport(
                     localPeerID: identity.peerID,
@@ -849,6 +888,7 @@ public actor P2PManager {
                 )
                 pendingUDPTransports[peerID] = (signal.sessionNonce, fresh)
                 transport = fresh
+                replaceExistingSession = (activeSessions[peerID]?.sessionNonce != signal.sessionNonce)
             }
 
             let localCandidates = (try? await transport.openAndGatherCandidates(performSTUN: true)) ?? []
@@ -874,7 +914,13 @@ public actor P2PManager {
                 }
             }
 
-            if activeSessions[peerID] == nil {
+            if activeSessions[peerID] == nil || replaceExistingSession {
+                if let old = activeSessions.removeValue(forKey: peerID), old.sessionNonce != signal.sessionNonce {
+                    await datagramService.detachPeer(peerID: old.peerID)
+                    if let oldPort = old.routerPort, let router = attachedRouter {
+                        await router.detachPort(id: oldPort.id)
+                    }
+                }
                 await activateSession(
                     peerID: peerID,
                     encryptionPublicKeyHex: encryptionPublicKeyHex,
