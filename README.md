@@ -10,7 +10,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, Packet Monitor, Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder, AppleShare, Printing, MacIP, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder, AppleShare, Printing, MacIP, Time Server, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
 - **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
@@ -82,15 +82,20 @@ aft talk zones --ltoudp                      # Zero-privilege LToUDP (239.192.76
 aft talk zones --aurp router.example.com     # Remote AIR / jrouter / GlobalTalk peer (UDP 387)
 ```
 
-**Discover servers** (like the Chooser):
+**Discover servers & NBP entities** (Chooser / InterPoll-style):
 ```bash
 aft talk discover --interface vmenet0
 aft talk discover --interface vmenet0 --zone "Engineering"
-aft talk discover --interface vmenet0 --watch  # Live monitoring
-aft talk discover --ltoudp
-aft talk discover --aurp router.example.com --zone "GlobalTalk"
-aft talk discover --slp                       # Discover AFP-over-TCP servers via SLP (UDP 427)
+aft talk discover --interface vmenet0 --type =               # All NBP entity types across all zones
+aft talk discover --interface vmenet0 --all                  # Same: Workstation, PPCToolBox, TimeLord, Timbuktu, LAN games, etc.
+aft talk discover --interface vmenet0 --type LaserWriter --all
+aft talk discover --interface vmenet0 --watch --timeout 5    # Live monitoring
+aft talk discover --ltoudp --all
+aft talk discover --aurp router.example.com --zone "GlobalTalk" --all
+aft talk discover --slp                                      # Discover AFP-over-TCP servers via SLP (UDP 427)
 ```
+
+In `AfterTalkGUI`, open **Network → Network Inspector...** (or the Toolbar Utilities menu) for the Classic Mac OS 9 InterPoll-style browser with per-zone NBP entity filtering/sorting, live AEP Echo latency tests, active `AppleTalkRouter` RTMP/ZIP tables, and active `MacIPGateway` leases.
 
 **Resolve address or NBP name** (AARP / NBP lookup):
 ```bash

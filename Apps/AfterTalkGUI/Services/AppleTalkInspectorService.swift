@@ -32,6 +32,9 @@ struct InspectorZoneOption: Identifiable, Equatable {
 final class AppleTalkInspectorService {
     /// Sentinel value meaning "All Types (=)" in the entity type filter picker.
     static let allTypesLabel = "All Types (=)"
+    /// Maximum number of recent AEP ping replies retained in memory for GUI display.
+    /// Aggregate statistics remain accurate across the entire continuous ping run in O(1) space.
+    static let maxRetainedPingReplies = 200
 
     // MARK: - NBP & Zone Inspection State
 
@@ -49,6 +52,7 @@ final class AppleTalkInspectorService {
     @State var lastScannedInterface: String = ""
 
     private var scanTask: Task<Void, Never>?
+    private var scanGeneration: UInt64 = 0
 
     // MARK: - Live AEP Ping / Echo Test State
 
@@ -61,6 +65,12 @@ final class AppleTalkInspectorService {
     @State var pingError: String = ""
 
     private var pingTask: Task<Void, Never>?
+    private var pingGeneration: UInt64 = 0
+    private var pingTransmittedCount: Int = 0
+    private var pingReceivedCount: Int = 0
+    private var pingMinRTT: Duration?
+    private var pingMaxRTT: Duration?
+    private var pingTotalRTTSeconds: Double = 0
 
     // MARK: - Derived View Models
 
@@ -177,6 +187,8 @@ final class AppleTalkInspectorService {
 
         let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: iface)
         scanTask?.cancel()
+        scanGeneration &+= 1
+        let gen = scanGeneration
         isScanning = true
         errorMessage = ""
         lastScannedInterface = iface
@@ -186,6 +198,7 @@ final class AppleTalkInspectorService {
             guard let self else { return }
             let replySocket: UInt8 = 0x26
             guard let io = Self.makeDatagramIO(forInterface: iface, replySocket: replySocket, useXPC: useXPC) else {
+                guard self.scanGeneration == gen else { return }
                 self.errorMessage = "Invalid network interface: \(iface)"
                 self.statusMessage = "Scan failed."
                 self.isScanning = false
@@ -196,6 +209,10 @@ final class AppleTalkInspectorService {
             do {
                 try await io.open(interface: iface, promiscuous: true)
                 isOpen = true
+                guard !Task.isCancelled && self.scanGeneration == gen else {
+                    await io.close()
+                    return
+                }
 
                 // Initial Phase 2 router/zone discovery + full NBP sweep across all zones
                 let (localAddress, initialResult) = try await AppleTalkZoneDiscovery.inspectNetwork(
@@ -212,6 +229,11 @@ final class AppleTalkInspectorService {
                     retryInterval: .milliseconds(900)
                 )
 
+                guard !Task.isCancelled && self.scanGeneration == gen else {
+                    await io.close()
+                    return
+                }
+
                 self.applyInspectionResult(initialResult)
                 self.updateScanStatus(for: initialResult, watching: self.watchMode, ifaceLabel: ifaceLabel)
 
@@ -219,9 +241,9 @@ final class AppleTalkInspectorService {
                 var activeZones = initialResult.zones
 
                 // Keep refreshing periodically while Watch is checked
-                while !Task.isCancelled && self.watchMode {
+                while !Task.isCancelled && self.scanGeneration == gen && self.watchMode {
                     try await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled && self.watchMode else { break }
+                    guard !Task.isCancelled && self.scanGeneration == gen && self.watchMode else { break }
 
                     if let router = activeRouter {
                         let refreshed = await AppleTalkZoneDiscovery.fetchZones(
@@ -233,6 +255,8 @@ final class AppleTalkInspectorService {
                         if let updated = refreshed.router { activeRouter = updated }
                         if !refreshed.zones.isEmpty { activeZones = refreshed.zones }
                     }
+
+                    guard !Task.isCancelled && self.scanGeneration == gen && self.watchMode else { break }
 
                     let entities = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
                         io: io,
@@ -248,6 +272,8 @@ final class AppleTalkInspectorService {
                         retryInterval: .milliseconds(800)
                     )
 
+                    guard !Task.isCancelled && self.scanGeneration == gen else { break }
+
                     let updated = NBPZoneInspectionResult(
                         router: activeRouter,
                         myZone: activeRouter?.defaultZone ?? self.inspection.myZone,
@@ -258,26 +284,36 @@ final class AppleTalkInspectorService {
                     self.updateScanStatus(for: updated, watching: self.watchMode, ifaceLabel: ifaceLabel)
                 }
 
-                if !self.watchMode {
+                if self.scanGeneration == gen && !self.watchMode {
                     self.updateScanStatus(for: self.inspection, watching: false, ifaceLabel: ifaceLabel)
                 }
             } catch is CancellationError {
-                self.statusMessage = "Scan stopped."
+                if self.scanGeneration == gen {
+                    self.statusMessage = "Scan stopped."
+                }
             } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
-                self.statusMessage = "Scan failed."
+                if self.scanGeneration == gen {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.statusMessage = "Scan failed."
+                }
             }
 
             if isOpen {
                 await io.close()
             }
-            self.isScanning = false
+            if self.scanGeneration == gen {
+                self.isScanning = false
+            }
         }
     }
 
     func stopScan() {
+        scanGeneration &+= 1
         scanTask?.cancel()
         scanTask = nil
+        if isScanning {
+            statusMessage = "Scan stopped."
+        }
         isScanning = false
     }
 
@@ -324,10 +360,17 @@ final class AppleTalkInspectorService {
         }
 
         pingTask?.cancel()
+        pingGeneration &+= 1
+        let gen = pingGeneration
         isPinging = true
         pingError = ""
         pingReplies = []
         pingStatistics = nil
+        pingTransmittedCount = 0
+        pingReceivedCount = 0
+        pingMinRTT = nil
+        pingMaxRTT = nil
+        pingTotalRTTSeconds = 0
         pingTargetAddress = entity.echoAddress
         pingTargetLabel = "\(entity.object) (\(entity.echoAddress))"
         pingStatus = "Pinging \(entity.echoAddress)..."
@@ -348,6 +391,7 @@ final class AppleTalkInspectorService {
                 replySocket: config.sourceSocket,
                 useXPC: useXPC
             ) else {
+                guard self.pingGeneration == gen else { return }
                 self.pingError = "Invalid network interface: \(iface)"
                 self.pingStatus = "Ping failed."
                 self.isPinging = false
@@ -358,6 +402,10 @@ final class AppleTalkInspectorService {
             do {
                 try await io.open(interface: iface, promiscuous: true)
                 isOpen = true
+                guard !Task.isCancelled && self.pingGeneration == gen else {
+                    await io.close()
+                    return
+                }
 
                 _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: iface,
@@ -367,11 +415,15 @@ final class AppleTalkInspectorService {
                     probeTimeout: .milliseconds(350)
                 )
 
+                guard !Task.isCancelled && self.pingGeneration == gen else {
+                    await io.close()
+                    return
+                }
+
                 let client = AEPPingClient(io: io)
                 for try await reply in client.pingStream(target: targetAddress, configuration: config) {
-                    self.pingReplies.append(reply)
-                    let stats = AEPPingStatistics(target: targetAddress, replies: self.pingReplies)
-                    self.pingStatistics = stats
+                    guard !Task.isCancelled && self.pingGeneration == gen else { break }
+                    self.recordPingReply(reply, target: targetAddress)
                     if reply.succeeded {
                         self.pingStatus = "Echo reply from \(targetAddress) (seq \(reply.sequence))."
                     } else {
@@ -379,28 +431,76 @@ final class AppleTalkInspectorService {
                     }
                 }
 
-                if let stats = self.pingStatistics {
+                if self.pingGeneration == gen, let stats = self.pingStatistics {
                     self.pingStatus = stats.received > 0
                         ? "Completed: \(stats.received)/\(stats.transmitted) replies received."
                         : "No echo replies received from \(targetAddress)."
                 }
             } catch is CancellationError {
-                self.pingStatus = "Ping stopped."
+                if self.pingGeneration == gen {
+                    self.pingStatus = "Ping stopped."
+                }
             } catch {
-                self.pingError = PlatinumForm.friendlyError(error)
-                self.pingStatus = "Ping failed."
+                if self.pingGeneration == gen {
+                    self.pingError = PlatinumForm.friendlyError(error)
+                    self.pingStatus = "Ping failed."
+                }
             }
 
             if isOpen {
                 await io.close()
             }
-            self.isPinging = false
+            if self.pingGeneration == gen {
+                self.isPinging = false
+            }
         }
     }
 
+    /// Record a single AEP echo reply into the bounded display ring buffer and update
+    /// O(1) incremental aggregate statistics across the entire ping run.
+    private func recordPingReply(_ reply: AEPPingReply, target: AppleTalkAddress) {
+        pingReplies.append(reply)
+        if pingReplies.count > Self.maxRetainedPingReplies {
+            pingReplies.removeFirst(pingReplies.count - Self.maxRetainedPingReplies)
+        }
+
+        pingTransmittedCount += 1
+        if let rtt = reply.roundTripTime {
+            pingReceivedCount += 1
+            if let existingMin = pingMinRTT {
+                if rtt < existingMin { pingMinRTT = rtt }
+            } else {
+                pingMinRTT = rtt
+            }
+            if let existingMax = pingMaxRTT {
+                if rtt > existingMax { pingMaxRTT = rtt }
+            } else {
+                pingMaxRTT = rtt
+            }
+            pingTotalRTTSeconds += AEPPingStatistics.milliseconds(from: rtt) / 1_000.0
+        }
+
+        let avgRTT: Duration? = pingReceivedCount > 0
+            ? .nanoseconds(Int64(((pingTotalRTTSeconds / Double(pingReceivedCount)) * 1_000_000_000.0).rounded()))
+            : nil
+
+        pingStatistics = AEPPingStatistics(
+            target: target,
+            transmitted: pingTransmittedCount,
+            received: pingReceivedCount,
+            minRTT: pingMinRTT,
+            avgRTT: avgRTT,
+            maxRTT: pingMaxRTT
+        )
+    }
+
     func stopPing() {
+        pingGeneration &+= 1
         pingTask?.cancel()
         pingTask = nil
+        if isPinging {
+            pingStatus = "Ping stopped."
+        }
         isPinging = false
     }
 
@@ -410,6 +510,11 @@ final class AppleTalkInspectorService {
         pingTargetAddress = nil
         pingReplies = []
         pingStatistics = nil
+        pingTransmittedCount = 0
+        pingReceivedCount = 0
+        pingMinRTT = nil
+        pingMaxRTT = nil
+        pingTotalRTTSeconds = 0
         pingStatus = ""
         pingError = ""
     }

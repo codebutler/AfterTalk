@@ -146,7 +146,9 @@ public final class AppleTalkNode: @unchecked Sendable {
     private let servicesQueue: DatagramQueue
 
     private var sockets: [UInt8: AppleTalkSocket] = [:]
-    private var names: [(object: String, type: String, zone: String, socket: UInt8)] = []
+    /// Registered NBP entity names on this node, each carrying a per-socket
+    /// 8-bit enumerator (`0...255`) per *Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-9 & Fig. 7-2 (p. 7-15).
+    private var names: [(object: String, type: String, zone: String, socket: UInt8, enumerator: UInt8)] = []
     private var lookups: [UInt8: LookupCollector] = [:]
     private var nextDynamic = dynamicSockets.lowerBound
     private var acquisition: Task<AppleTalkAddress, any Error>?
@@ -330,7 +332,13 @@ public final class AppleTalkNode: @unchecked Sendable {
                 return
             }
             guard names.count < limits.names else { throw AppleTalkNodeError.limitReached }
-            names.append((object, type, zone, socket.address.socket))
+            let usedEnumerators = Set(names.filter { $0.socket == socket.address.socket }.map(\.enumerator))
+            // Per Inside AppleTalk Ch. 7 p. 7-9 & Fig. 7-2 (p. 7-15), each alias registered
+            // on the same socket carries a distinct 8-bit enumerator (0...255).
+            guard let nextEnum = (UInt8(0)...UInt8.max).first(where: { !usedEnumerators.contains($0) }) else {
+                throw AppleTalkNodeError.limitReached
+            }
+            names.append((object, type, zone, socket.address.socket, nextEnum))
         }
     }
 
@@ -572,8 +580,9 @@ public final class AppleTalkNode: @unchecked Sendable {
                     && AppleTalkNameCodec.matchesNBPField(pattern: type, value: $0.type)
                     && AppleTalkNameCodec.matchesNBPZone(pattern: zone, entityZone: $0.zone, localZone: localZone)
             }.map {
-                // Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply carries "*" in the zone field.
-                NBPTuple(network: local.network, node: local.node, socket: $0.socket, object: $0.object, type: $0.type, zone: "*")
+                // Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply carries "*" in the zone field
+                // and preserves each alias's per-socket enumerator (Fig. 7-2 p. 7-15).
+                NBPTuple(network: local.network, node: local.node, socket: $0.socket, enumerator: $0.enumerator, object: $0.object, type: $0.type, zone: "*")
             }
         }
     }

@@ -84,6 +84,8 @@ public struct MacIPGatewaySnapshot: Sendable, Equatable {
     public let totalBytesTx: UInt64
     public let startedAt: Date?
 
+    /// Inactive placeholder snapshot representing a stopped MacIP/KIP gateway
+    /// (DDP protocol type 22 / NBP `IPGATEWAY`, IETF MacIP-1) with no bound address or active leases.
     public static let stopped = MacIPGatewaySnapshot(
         isRunning: false,
         gatewayName: "",

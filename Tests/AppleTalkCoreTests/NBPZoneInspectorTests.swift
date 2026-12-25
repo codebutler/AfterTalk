@@ -76,17 +76,20 @@ struct NBPZoneInspectorTests {
 
     // MARK: - NBPTuple Enumerator Round-Trip
 
-    @Test("NBPBuilder and NBPParser preserve tuple enumerators")
+    @Test("NBPBuilder and NBPParser preserve tuple enumerators verbatim, including explicit zero")
     func testNBPTupleEnumeratorRoundTrip() {
         let tuples = [
             NBPTuple(network: 100, node: 42, socket: 250, enumerator: 3, object: "Quadra 800", type: "AFPServer", zone: "Engineering"),
-            NBPTuple(network: 100, node: 42, socket: 252, enumerator: 7, object: "Quadra 800", type: "PPCToolBox", zone: "Engineering"),
+            NBPTuple(network: 100, node: 42, socket: 252, enumerator: 0, object: "Quadra 800", type: "PPCToolBox", zone: "Engineering"),
+            NBPTuple(network: 100, node: 42, socket: 252, enumerator: 7, object: "Quadra 800", type: "Workstation", zone: "Engineering"),
         ]
         let packet = NBPBuilder.lookupReplyPacket(id: 19, tuples: tuples)
         let parsed = NBPParser.parseLookupReply(packet)
-        #expect(parsed.count == 2)
+        #expect(parsed.count == 3)
         #expect(parsed[0].enumerator == 3)
-        #expect(parsed[1].enumerator == 7)
+        // Explicit 0 on a non-first tuple must NOT be rewritten to index (1).
+        #expect(parsed[1].enumerator == 0)
+        #expect(parsed[2].enumerator == 7)
         #expect(parsed == tuples)
     }
 
@@ -504,5 +507,216 @@ struct NBPZoneInspectorTests {
         let grouped = NBPDiscoverFormatter.formatGroupedByZone(entities: entities)
         #expect(grouped.contains("Zone: Engineering (1)"))
         #expect(grouped.contains("Zone: LocalTalk (1)"))
+    }
+
+    // MARK: - Copilot Review Regression Tests (>255 Zones, Promiscuous Filtering, Blocking XPC IO)
+
+    @Test("More than 255 zones are queried in bounded batches with zero NBP ID collision")
+    func testMoreThan255ZonesBatchedWithoutIDCollision() async throws {
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Zone-001"
+        )
+        let zones = (1...260).map { String(format: "Zone-%03d", $0) }
+
+        let io = ScriptedInspectorIO { sent in
+            guard sent.protocolType == DDPConstants.protocolNBP,
+                  let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
+                  parsed.function == NBPConstants.brRq else {
+                return []
+            }
+            // Extract numeric index from "Zone-NNN" to construct unique node/net address
+            let suffix = parsed.tuple.zone.split(separator: "-").last.flatMap { Int($0) } ?? 1
+            let net = UInt16(1000 + suffix)
+            let obj = "Host-\(parsed.tuple.zone)"
+            // Echo "*" in LkUp-Reply so correct attribution proves no NBP ID collision occurred.
+            let tuple = NBPTuple(network: net, node: 10, socket: 250, object: obj, type: "AFPServer", zone: "*")
+            let replyPayload = NBPBuilder.lookupReplyPacket(id: parsed.id, tuples: [tuple])
+            return [
+                AppleTalkDatagram(
+                    sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+                    destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node, destinationSocket: parsed.tuple.socket,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: replyPayload
+                )
+            ]
+        }
+
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: AppleTalkAddress(network: 100, node: 5, socket: 0),
+            replySocket: 0x26,
+            router: router,
+            zones: zones,
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            interface: "en0",
+            timeout: .milliseconds(320),
+            retryInterval: .milliseconds(250)
+        )
+
+        #expect(results.count == 260)
+        // Verify Zone-001 and Zone-256 (which would collide if IDs wrapped in one batch) both kept their exact zones!
+        let host1 = results.first { $0.object == "Host-Zone-001" }
+        let host256 = results.first { $0.object == "Host-Zone-256" }
+        let host260 = results.first { $0.object == "Host-Zone-260" }
+        #expect(host1?.zone == "Zone-001")
+        #expect(host256?.zone == "Zone-256")
+        #expect(host260?.zone == "Zone-260")
+    }
+
+    @Test("Promiscuous reply filtering ignores unrelated nodes, networks, and destination sockets")
+    func testPromiscuousReplyFiltering() async throws {
+        let localAddr = AppleTalkAddress(network: 100, node: 5, socket: 0)
+        let replySocket: UInt8 = 0x26
+
+        let io = ScriptedInspectorIO { sent in
+            guard sent.protocolType == DDPConstants.protocolNBP,
+                  let (id, _) = NBPParser.parseLookupRequest(sent.payload) else {
+                return []
+            }
+            let bogusOtherNode = AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 80, sourceSocket: NBPConstants.nisSocket,
+                destinationNet: 100, destinationNode: 99, destinationSocket: replySocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: NBPBuilder.lookupReplyPacket(id: id, tuples: [
+                    NBPTuple(network: 100, node: 80, socket: 250, object: "OtherNodeServer", type: "AFPServer", zone: "*")
+                ])
+            )
+            let bogusOtherNet = AppleTalkDatagram(
+                sourceNet: 200, sourceNode: 81, sourceSocket: NBPConstants.nisSocket,
+                destinationNet: 200, destinationNode: 5, destinationSocket: replySocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: NBPBuilder.lookupReplyPacket(id: id, tuples: [
+                    NBPTuple(network: 200, node: 81, socket: 250, object: "OtherNetServer", type: "AFPServer", zone: "*")
+                ])
+            )
+            let bogusOtherSocket = AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 82, sourceSocket: NBPConstants.nisSocket,
+                destinationNet: 100, destinationNode: 5, destinationSocket: 0x21,
+                protocolType: DDPConstants.protocolNBP,
+                payload: NBPBuilder.lookupReplyPacket(id: id, tuples: [
+                    NBPTuple(network: 100, node: 82, socket: 250, object: "OtherSocketServer", type: "AFPServer", zone: "*")
+                ])
+            )
+            let validOurs = AppleTalkDatagram(
+                sourceNet: 100, sourceNode: 42, sourceSocket: NBPConstants.nisSocket,
+                destinationNet: 100, destinationNode: 5, destinationSocket: replySocket,
+                protocolType: DDPConstants.protocolNBP,
+                payload: NBPBuilder.lookupReplyPacket(id: id, tuples: [
+                    NBPTuple(network: 100, node: 42, socket: 250, object: "ValidServer", type: "AFPServer", zone: "*")
+                ])
+            )
+            return [bogusOtherNode, bogusOtherNet, bogusOtherSocket, validOurs]
+        }
+
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: localAddr,
+            replySocket: replySocket,
+            router: nil,
+            zones: [],
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            timeout: .milliseconds(120),
+            retryInterval: .milliseconds(80)
+        )
+
+        #expect(results.map(\.object) == ["ValidServer"])
+    }
+
+    @Test("Blocking readDDP transport (XPCDDPDatagramIO-style) honors deadline without overlapping reads")
+    func testBlockingTransportHonorsDeadlineWithoutOverlappingReads() async throws {
+        /// Simulates `XPCDDPDatagramIO`: delivers initial reply then parks indefinitely on `readDDP()`
+        /// until closed/cancelled, while tracking maximum concurrent `readDDP()` invocations.
+        actor BlockingXPCStyleIO: AppleTalkDatagramIO {
+            var maxConcurrentReads = 0
+            private var currentReads = 0
+            private var incoming: [AppleTalkDatagram] = []
+            private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
+
+            func open(interface: String, promiscuous: Bool) async throws {}
+            func close() async {
+                if let w = waiter {
+                    waiter = nil
+                    w.resume(returning: nil)
+                }
+            }
+            func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+
+            func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
+                guard protocolType == DDPConstants.protocolNBP,
+                      let (id, req) = NBPParser.parseLookupRequest(payload) else {
+                    return
+                }
+                let reply = AppleTalkDatagram(
+                    sourceNet: 65280, sourceNode: 42, sourceSocket: NBPConstants.nisSocket,
+                    destinationNet: req.network, destinationNode: req.node, destinationSocket: req.socket,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: NBPBuilder.lookupReplyPacket(id: id, tuples: [
+                        NBPTuple(network: 65280, node: 42, socket: 250, object: "XPCMac", type: "AFPServer", zone: "*")
+                    ])
+                )
+                if let w = waiter {
+                    waiter = nil
+                    w.resume(returning: reply)
+                } else {
+                    incoming.append(reply)
+                }
+            }
+
+            func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
+                for p in payloads {
+                    try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: p)
+                }
+            }
+
+            func readDDP() async throws -> AppleTalkDatagram? {
+                currentReads += 1
+                if currentReads > maxConcurrentReads {
+                    maxConcurrentReads = currentReads
+                }
+                defer { currentReads -= 1 }
+
+                if !incoming.isEmpty {
+                    return incoming.removeFirst()
+                }
+                // Park indefinitely (simulating XPCDDPDatagramIO waiting on recvPacket without timeout)
+                return await withTaskCancellationHandler {
+                    await withCheckedContinuation { cont in
+                        self.waiter = cont
+                    }
+                } onCancel: {
+                    Task { await self.close() }
+                }
+            }
+        }
+
+        let io = BlockingXPCStyleIO()
+        let start = ContinuousClock.now
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: AppleTalkAddress(network: 65280, node: 1, socket: 0),
+            replySocket: 0x26,
+            router: nil,
+            zones: [],
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            timeout: .milliseconds(160),
+            retryInterval: .milliseconds(100)
+        )
+        let elapsed = ContinuousClock.now - start
+        await io.close()
+
+        #expect(results.map(\.object) == ["XPCMac"])
+        // Must complete promptly near the 160ms deadline, never hanging indefinitely!
+        #expect(elapsed < .seconds(2))
+        let maxConcurrent = await io.maxConcurrentReads
+        #expect(maxConcurrent <= 1)
     }
 }

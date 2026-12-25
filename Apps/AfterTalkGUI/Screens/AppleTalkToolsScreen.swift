@@ -456,7 +456,8 @@ struct AppleTalkToolsScreen: Screen {
                 .isDefault(canConnect)
             }
 
-            // Row 2: Live AEP statistics line — explicitly labeled with the actually pinged target
+            // Row 2: Live AEP statistics line — always explicitly labeled with the actually pinged target
+            // so selecting another entity in the table never misattributes retained ping results.
             let targetPrefix = inspector.pingTargetLabel.isEmpty ? "" : "Target: \(inspector.pingTargetLabel)  ·  "
             if !inspector.pingError.isEmpty {
                 GenevaScope {
