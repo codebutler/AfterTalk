@@ -13,7 +13,13 @@ import AFPProtocol
 import AppleTalkCore
 import SwiftImGui
 
-/// An AFP-over-TCP server discovered via SLP (SLPv1 `224.0.1.22:427` or SLPv2 `239.255.255.253:427`).
+/// An AFP-over-TCP server discovered via Service Location Protocol (SLPv1 `224.0.1.22:427`
+/// per RFC 2165 or SLPv2 `239.255.255.253:427` per RFC 2608).
+///
+/// Enriched asynchronously via a login-free DSI `GetStatus` (`FPGetSrvrInfo`, AFP 2.2) probe
+/// so the Chooser can display the authoritative server name, check UAM compatibility, and
+/// deduplicate dual-advertised hosts against Bonjour (`_afpovertcp._tcp`) and AppleTalk NBP
+/// using the 16-byte `ServerSignature`.
 struct SLPAFPServer: Identifiable, Equatable, Sendable {
     let id: String
     let serviceName: String
@@ -86,6 +92,12 @@ private struct SLPProbeOutcome: Sendable {
     var didParseServerInfo: Bool
 }
 
+/// Cross-platform (macOS + Linux) live SLPv1/SLPv2 browser for the Chooser window.
+///
+/// Periodically queries both `service:afpovertcp` (RFC 2609) and `afp` (Mac OS 8.5–9 Network Browser /
+/// Netatalk 2.x) over UDP port 427 via `SLPUserAgent`, expires unseen endpoints after `staleExpirySeconds`,
+/// and probes each newly discovered `(host, port)` with DSI `GetStatus` to fetch UAM compatibility
+/// and `ServerSignature` metadata.
 @MainActor
 final class SLPAFPBrowser {
     private let logger = Logger(label: "com.codebutler.aftertalk.gui.slp")
@@ -109,6 +121,7 @@ final class SLPAFPBrowser {
 
     // MARK: - Lifecycle
 
+    /// Begin periodic SLPv1/SLPv2 multicast discovery on UDP port 427 (independent of AppleTalk Active state).
     func start() {
         guard browseTask == nil else { return }
 
@@ -150,6 +163,7 @@ final class SLPAFPBrowser {
         }
     }
 
+    /// Stop periodic SLP queries and cancel any in-flight DSI `GetStatus` probe tasks.
     func stop() {
         generation &+= 1
         browseTask?.cancel()
@@ -158,6 +172,7 @@ final class SLPAFPBrowser {
         isBrowsing = false
     }
 
+    /// Clear all cached SLP results and notify observers.
     func clearResults() {
         cancelAllProbeTasks()
         serversByID = [:]
@@ -280,6 +295,8 @@ final class SLPAFPBrowser {
 
     // MARK: - Cross-Platform DSI GetStatus Probe
 
+    /// Open a short-lived DSI/TCP connection to `host:port`, request `FPGetSrvrInfo` via `DSIGetStatus`
+    /// without logging in, and extract server name, AFP versions, UAM list, and 16-byte `ServerSignature`.
     private nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
         var outcome = SLPProbeOutcome(
             serverName: nil,

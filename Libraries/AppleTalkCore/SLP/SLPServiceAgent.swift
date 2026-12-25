@@ -20,11 +20,13 @@ import Darwin
 import Glibc
 #endif
 
-// MARK: - Deterministic In-Process Bus (for Unit & Round-Trip Tests)
+// MARK: - Deterministic In-Process Bus (WASI-Safe Test Harness)
 
-/// Represents a peer endpoint on the in-memory `SLPPacketBus`.
+/// IPv4/port endpoint identifier for packets routed across `SLPPacketBus`.
 public struct SLPBusEndpoint: Sendable, Equatable, Hashable {
+    /// IPv4 address string (or `"0.0.0.0"` wildcard for SA listeners).
     public let host: String
+    /// UDP port number (e.g. `427` for an SA or an ephemeral port for a UA).
     public let port: UInt16
 
     public init(host: String, port: UInt16) {
@@ -33,11 +35,15 @@ public struct SLPBusEndpoint: Sendable, Equatable, Hashable {
     }
 }
 
-/// A datagram transmitted over `SLPPacketBus`.
+/// Single SLP datagram delivered over the in-memory `SLPPacketBus`.
 public struct SLPBusDatagram: Sendable, Equatable {
+    /// Raw encoded SLPv1 or SLPv2 wire bytes.
     public let data: Data
+    /// Sender endpoint (used by SAs to unicast replies back to the requesting UA).
     public let source: SLPBusEndpoint
+    /// Destination unicast or multicast group endpoint.
     public let destination: SLPBusEndpoint
+    /// True if sent to an SLP multicast group (`224.0.1.22` or `239.255.255.253`), enabling RFC 2165/2608 silence rules.
     public let isMulticast: Bool
 
     public init(data: Data, source: SLPBusEndpoint, destination: SLPBusEndpoint, isMulticast: Bool) {
@@ -48,8 +54,8 @@ public struct SLPBusDatagram: Sendable, Equatable {
     }
 }
 
-/// In-memory UDP multicast/unicast bus for deterministic SLP SA <-> UA testing
-/// without requiring root privileges or binding UDP port 427.
+/// In-memory UDP multicast/unicast packet bus for deterministic SLPv1 & SLPv2 SA ↔ UA tests
+/// without requiring root privileges or binding system UDP port 427.
 public actor SLPPacketBus {
     private struct Subscriber {
         let endpoint: SLPBusEndpoint
@@ -61,6 +67,7 @@ public actor SLPPacketBus {
 
     public init() {}
 
+    /// Attach a simulated SA or UA endpoint, optionally subscribing to IPv4 multicast groups.
     public func subscribe(
         endpoint: SLPBusEndpoint,
         multicastGroups: Set<String> = []
@@ -78,12 +85,14 @@ public actor SLPPacketBus {
         return (id, stream)
     }
 
+    /// Detach a subscriber and finish its datagram stream.
     public func unsubscribe(_ id: UUID) {
         if let sub = subscribers.removeValue(forKey: id) {
             sub.continuation.finish()
         }
     }
 
+    /// Deliver `datagram` to all matching multicast group members or the matching unicast subscriber.
     public func send(_ datagram: SLPBusDatagram) {
         for sub in subscribers.values {
             if datagram.isMulticast {
@@ -107,8 +116,11 @@ public actor SLPPacketBus {
 
 private let slpSALogger = Logger(label: "com.codebutler.aftertalk.slp.sa")
 
+/// Socket and address errors raised by `SLPServiceAgent` and `SLPUserAgent`.
 public enum SLPAgentError: Error, LocalizedError, Sendable {
+    /// A POSIX socket syscall failed with the reported `errno`.
     case socketFailed(operation: String, errno: Int32)
+    /// An IPv4 unicast or multicast address string could not be parsed via `inet_pton`.
     case invalidAddress(String)
 
     public var errorDescription: String? {
@@ -122,8 +134,10 @@ public enum SLPAgentError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Active non-loopback IPv4 interface enumeration helper for multicast membership & PRList matching.
+/// Active non-loopback IPv4 interface enumeration and address formatting helpers for
+/// SLP multicast group membership (RFC 2165 §3.6.2, RFC 2608 §6.1) and PRList matching (RFC 2608 §6.3).
 public enum SLPNetworkInterfaceHelper {
+    /// Return all active, non-loopback, non-link-local (`169.254.x.x`) IPv4 addresses on this host.
     public static func localIPv4Addresses() -> [String] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
@@ -151,6 +165,7 @@ public enum SLPNetworkInterfaceHelper {
         return results
     }
 
+    /// Return `in_addr` values for every active, non-loopback, multicast-capable IPv4 interface.
     static func activeMulticastInterfaceAddresses() -> [in_addr] {
         var addrs: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&addrs) == 0, let first = addrs else { return [] }
@@ -176,6 +191,7 @@ public enum SLPNetworkInterfaceHelper {
         return results
     }
 
+    /// Convert a raw IPv4 `in_addr` to dotted-quad text without using deprecated `String(cString:)` on `[CChar]`.
     static func formatIPv4(_ addr: in_addr) -> String {
         var copy = addr
         var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
@@ -190,16 +206,22 @@ public enum SLPNetworkInterfaceHelper {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// True if `addr` lies in the IPv4 multicast range `224.0.0.0/4` or is limited broadcast `255.255.255.255`.
     static func isMulticastIPv4(_ addr: in_addr) -> Bool {
         let hostOrder = UInt32(bigEndian: addr.s_addr)
-        // 224.0.0.0/4 -> top 4 bits == 0xE; 255.255.255.255 -> broadcast
+        // Class D multicast has top 4 bits == 0b1110 (`0xE000_0000`); broadcast is all-ones.
         return (hostOrder & 0xF000_0000) == 0xE000_0000 || hostOrder == 0xFFFF_FFFF
     }
 }
 
-/// Low-level UDP socket for SLPServiceAgent supporting simultaneous SLPv1 & SLPv2 multicast
-/// group membership, unicast replies, and destination multicast detection.
+/// Low-level non-blocking POSIX UDP socket for `SLPServiceAgent` driven by `DispatchSourceRead`.
+///
+/// Joins both SLPv1 (`224.0.1.22`) and SLPv2 (`239.255.255.253`) multicast groups on UDP port 427
+/// across all active IPv4 interfaces, enables `SO_BROADCAST` (RFC 2165 §3.6.1.1, RFC 2608 §6.1),
+/// and requests ancillary destination IP metadata (`IP_RECVDSTADDR` on macOS, `IP_PKTINFO` on Linux)
+/// so SLPv1 multicast requests are accurately identified despite RFC 2165 having no header multicast flag.
 final class SLPServiceAgentSocket: @unchecked Sendable {
+    /// A received UDP datagram along with its peer socket address and multicast-delivery flag.
     struct ReceivedPacket: Sendable {
         let data: Data
         let peerHost: String
@@ -213,8 +235,10 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     private var readSource: DispatchSourceRead?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.slp.sa.rx", qos: .userInitiated)
     private var joinedMemberships: [ip_mreq] = []
+    /// Actual bound UDP port (non-zero once `open` succeeds; resolves ephemeral port `0`).
     private(set) var boundPort: UInt16 = 0
 
+    /// Bind UDP `port`, join `multicastGroups`, and begin event-driven delivery to `onPacket`.
     func open(
         port: UInt16,
         multicastGroups: [String],
@@ -230,6 +254,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
 
         do {
+            // SO_REUSEADDR + SO_REUSEPORT allow coexisting with other SLP listeners; SO_BROADCAST
+            // satisfies RFC 2165 §3.6.1.1 / RFC 2608 §6.1 broadcast reception.
             var one: Int32 = 1
             guard setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
                 throw SLPAgentError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
@@ -237,7 +263,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             _ = setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
             _ = setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &one, socklen_t(MemoryLayout<Int32>.size))
 
-            // Request destination IPv4 address via ancillary control data so we know if SLPv1 came via multicast
+            // Request packet destination IPv4 via recvmsg() cmsg so SLPv1 (which has no header
+            // REQUEST_MCAST flag unlike SLPv2) can still distinguish multicast vs unicast requests.
             #if canImport(Darwin)
             _ = setsockopt(sockFD, IPPROTO_IP, IP_RECVDSTADDR, &one, socklen_t(MemoryLayout<Int32>.size))
             #elseif canImport(Glibc)
@@ -261,7 +288,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
                 throw SLPAgentError.socketFailed(operation: "bind(:\(port))", errno: errno)
             }
 
-            // Read back actual bound port (supports port == 0 ephemeral binding in tests)
+            // Query kernel-assigned port when `port == 0` (ephemeral test binding).
             var actualAddr = sockaddr_in()
             var actualLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let nameRes = withUnsafeMutablePointer(to: &actualAddr) { ptr in
@@ -271,7 +298,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             }
             let resolvedPort = (nameRes == 0) ? UInt16(bigEndian: actualAddr.sin_port) : port
 
-            // Join multicast groups on every active IPv4 multicast interface (with INADDR_ANY fallback)
+            // Join SLPv1 (224.0.1.22) and SLPv2 (239.255.255.253) on every active multicast-capable
+            // IPv4 interface so multi-homed hosts receive queries on all LANs (with INADDR_ANY fallback).
             let ifaceAddrs = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
             var memberships: [ip_mreq] = []
             for groupStr in multicastGroups where !groupStr.isEmpty {
@@ -297,7 +325,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
                 }
             }
 
-            // Set non-blocking for DispatchSourceRead
+            // Configure non-blocking mode so `drainReadable` can drain all queued packets per kqueue/epoll wakeup.
             let flags = fcntl(sockFD, F_GETFL, 0)
             if flags >= 0 {
                 _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
@@ -307,6 +335,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             source.setEventHandler { [weak self] in
                 self?.drainReadable(sockFD: sockFD, onPacket: onPacket)
             }
+            // Close the FD strictly inside the cancel handler after DispatchSource unregisters it.
             source.setCancelHandler {
                 _ = close(sockFD)
             }
@@ -324,6 +353,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
     }
 
+    /// Unicast an encoded SLP reply back to the requesting UA's source address and port (RFC 2165 §3.6, RFC 2608 §6.1).
     func send(_ data: Data, to address: sockaddr_in) {
         let sockFD = lock.withLock { fd }
         guard sockFD >= 0 else { return }
@@ -338,6 +368,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
     }
 
+    /// Leave all joined multicast groups, cancel the read source, and close the socket.
     func closeSocket() {
         let (sockFD, source, memberships) = lock.withLock { () -> (Int32, DispatchSourceRead?, [ip_mreq]) in
             let f = fd
@@ -361,6 +392,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
     }
 
+    /// Drain all currently readable datagrams using `recvmsg` to extract both peer address and destination IP.
     private func drainReadable(sockFD: Int32, onPacket: @Sendable (ReceivedPacket) -> Void) {
         var payloadBuf = [UInt8](repeating: 0, count: 4096)
         var controlBuf = [UInt8](repeating: 0, count: 128)
@@ -410,6 +442,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
     }
 
+    /// Walk `msghdr.msg_control` ancillary headers to determine whether the packet's IPv4 destination
+    /// was a multicast (`224.0.0.0/4`) or broadcast (`255.255.255.255`) address.
     private static func detectMulticastDestination(in msg: inout msghdr) -> Bool {
         guard msg.msg_control != nil, msg.msg_controllen >= MemoryLayout<cmsghdr>.size else {
             return false
@@ -451,15 +485,23 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     }
 }
 
-/// Server-side SLPv1 & SLPv2 Service Agent (SA).
-/// Listens on UDP port 427 (joining `224.0.1.22` for SLPv1 and `239.255.255.253` for SLPv2)
-/// and responds to `SrvRqst`, `SrvTypeRqst`, `AttrRqst`, and SLPv2 `SAAdvert` queries.
+/// Server-side SLPv1 (RFC 2165) and SLPv2 (RFC 2608) Service Agent (SA).
 ///
-/// Designed for graceful startup: call `startGracefully()` when embedded inside `DSIServer` /
-/// `AFPServerCore` so privileged-port or port-in-use errors log a warning without crashing.
+/// Binds UDP port 427 (configurable for testing), joins both the SLPv1 (`224.0.1.22`) and
+/// SLPv2 (`239.255.255.253`) multicast groups, maintains an extensible `SLPServiceRegistration`
+/// registry (supporting `service:afpovertcp`, `service:lpr`, and custom service types), and
+/// dispatches incoming `SrvRqst`, `SrvTypeRqst`, `AttrRqst`, and `SAAdvert` queries through
+/// `SLPServiceResponder`.
+///
+/// Call `startGracefully()` when embedding inside `AFPServerCore` / `DSIServer` so privileged-port
+/// (`EACCES`) or port-conflict (`EADDRINUSE`) errors log a warning and degrade gracefully without
+/// disrupting TCP/DSI file serving.
 public actor SLPServiceAgent {
+    /// Requested UDP listening port (defaults to `427`; `0` selects an ephemeral port).
     public let requestedPort: UInt16
+    /// SLPv1 multicast group joined on startup (defaults to `224.0.1.22`, RFC 2165 §23).
     public let v1MulticastGroup: String
+    /// SLPv2 multicast group joined on startup (defaults to `239.255.255.253`, RFC 2608 §6.1).
     public let v2MulticastGroup: String
     private let explicitLocalAddresses: [String]
     private let bus: SLPPacketBus?
@@ -472,10 +514,10 @@ public actor SLPServiceAgent {
     /// True while the SA is actively listening on UDP or the injected test bus.
     public private(set) var isRunning: Bool = false
 
-    /// Bound UDP port once listening (equals `requestedPort` unless `0` was requested).
+    /// Actual bound UDP port once listening (equals `requestedPort` unless `0` was requested).
     public private(set) var boundPort: UInt16 = 0
 
-    /// Non-nil if `startGracefully()` failed to bind (e.g. EACCES / EADDRINUSE on port 427).
+    /// Error message captured if `startGracefully()` failed to bind (e.g. `EACCES` or `EADDRINUSE` on port 427).
     public private(set) var lastStartError: String?
 
     public init(
@@ -494,29 +536,29 @@ public actor SLPServiceAgent {
 
     // MARK: - Extensible Service Registry
 
-    /// Register (or update) a service in this Service Agent's registry.
+    /// Register or replace a service advertisement in this Service Agent's registry.
     public func register(_ service: SLPServiceRegistration) {
         registrations[service.id] = service
     }
 
-    /// Unregister a service by its `id`.
+    /// Remove a previously registered service by its `id`.
     public func unregister(id: String) {
         registrations.removeValue(forKey: id)
     }
 
-    /// Remove all registered services.
+    /// Remove all registered services from this Service Agent.
     public func unregisterAll() {
         registrations.removeAll()
     }
 
-    /// Snapshot of all currently registered services.
+    /// Return a snapshot of all currently registered services.
     public func registeredServices() -> [SLPServiceRegistration] {
         Array(registrations.values)
     }
 
     // MARK: - Lifecycle
 
-    /// Start the Service Agent, throwing on socket bind failure.
+    /// Start the Service Agent, throwing `SLPAgentError` if socket creation, bind, or multicast join fails.
     public func start() async throws {
         guard !isRunning else { return }
         lastStartError = nil
@@ -557,8 +599,8 @@ public actor SLPServiceAgent {
     }
 
     /// Start the Service Agent with graceful fallback: if UDP port 427 is unavailable
-    /// (e.g. EACCES on Linux without privileges or EADDRINUSE), logs a warning and returns `false`
-    /// without throwing or disrupting `DSIServer`.
+    /// (e.g. `EACCES` on unprivileged Linux or `EADDRINUSE` when `slpd` is already running),
+    /// logs a warning, records `lastStartError`, and returns `false` without throwing.
     @discardableResult
     public func startGracefully() async -> Bool {
         do {
@@ -572,7 +614,7 @@ public actor SLPServiceAgent {
         }
     }
 
-    /// Stop the Service Agent and release sockets/multicast memberships.
+    /// Stop the Service Agent, dropping multicast memberships and closing the underlying socket.
     public func stop() async {
         guard isRunning || socket != nil || busSubscriptionID != nil else { return }
         isRunning = false
@@ -602,6 +644,7 @@ public actor SLPServiceAgent {
         return Set(SLPNetworkInterfaceHelper.localIPv4Addresses())
     }
 
+    /// Decode an incoming UDP datagram, evaluate it via `SLPServiceResponder`, and unicast any reply.
     private func handleSocketPacket(_ received: SLPServiceAgentSocket.ReceivedPacket, socket: SLPServiceAgentSocket) {
         guard isRunning else { return }
         guard let packet = try? SLPCodec.decode(received.data) else {
@@ -621,6 +664,7 @@ public actor SLPServiceAgent {
         socket.send(encoded, to: received.peerAddress)
     }
 
+    /// Decode an incoming `SLPPacketBus` datagram and unicast any reply back to the sender endpoint.
     private func handleBusDatagram(
         _ datagram: SLPBusDatagram,
         bus: SLPPacketBus,

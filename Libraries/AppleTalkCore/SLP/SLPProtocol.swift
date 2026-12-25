@@ -2,12 +2,13 @@
 // AppleTalkCore
 //
 // Service Location Protocol (SLPv1 — RFC 2165, SLPv2 — RFC 2608) wire format
-// encoder/decoder, URL parser/formatter, scope & attribute matching, and pure
+// encoder/decoder, RFC 2609 / Apple URL parser & formatter, recursive-descent
+// LDAPv3/SLPv1 predicate parser, scope & attribute matcher, and pure WASI-safe
 // Service Agent responder engine.
 //
 // Interoperates with Mac OS 8.5–9 Network Browser, Mac OS X 10.0–10.1 NSL/SLP,
-// AppleShare IP, Netatalk 2.x, and OpenSLP (UDP port 427, multicast 224.0.1.22
-// for SLPv1 and 239.255.255.253 for SLPv2).
+// AppleShare IP 5/6, Netatalk 2.x, and OpenSLP on UDP port 427
+// (multicast 224.0.1.22 for SLPv1 and 239.255.255.253 for SLPv2).
 
 #if os(WASI)
 import FoundationEssentials
@@ -16,134 +17,210 @@ import Foundation
 #endif
 import Utilities
 
-// MARK: - Constants
+// MARK: - Protocol Constants
 
+/// Well-known constants for Service Location Protocol v1 (RFC 2165) and v2 (RFC 2608).
+///
+/// Covers IANA-assigned port and multicast group addresses, header byte widths,
+/// IANA character-set MIBEnum identifiers used in SLPv1 headers, and standard
+/// Apple Filing Protocol / LPR service type strings.
 public enum SLPConstants {
-    /// Standard IANA UDP/TCP port for SLPv1 and SLPv2 (`svrloc`).
+    /// Standard IANA UDP and TCP port for both SLPv1 and SLPv2 (`svrloc`, RFC 2165 §23, RFC 2608 §6.1).
     public static let port: UInt16 = 427
 
-    /// SLPv1 general multicast group (RFC 2165 §23, `SVRLOC`).
+    /// SLPv1 general multicast group (`SVRLOC`, RFC 2165 §3.6.2 & §23).
+    /// Service Agents MUST join this group to receive general `SrvReq`, `SrvTypeRqst`, and `DAAdvert` packets.
     public static let v1MulticastAddress = "224.0.1.22"
 
-    /// SLPv1 Directory Agent discovery multicast group (RFC 2165 §23, `SVRLOC-DA`).
+    /// SLPv1 Directory Agent discovery multicast group (`SVRLOC-DA`, RFC 2165 §5.2 & §23).
     public static let v1DADiscoveryMulticastAddress = "224.0.1.35"
 
-    /// SLPv2 administratively scoped multicast group (RFC 2608 §6.1).
+    /// SLPv2 administratively scoped multicast group (RFC 2608 §6.1 & §17).
+    /// Used by both User Agents and Service Agents for multicast discovery on port 427.
     public static let v2MulticastAddress = "239.255.255.253"
 
-    /// Default SLPv2 scope name (RFC 2608 §6, §11).
+    /// Mandatory default scope name in SLPv2 when unconfigured (RFC 2608 §6 & §11).
+    /// Also used as the SLPv1 unscoped interop mapping per RFC 2608 Appendix A.
     public static let defaultScope = "DEFAULT"
 
-    /// Default RFC 1766 / ISO 639 language tag.
+    /// Default RFC 1766 / ISO 639:1988 language tag (`"en"`, RFC 2165 §4 & §17, RFC 2608 §8).
     public static let defaultLanguage = "en"
 
-    /// Default service lifetime in seconds (3 hours).
+    /// Default service advertisement lifetime in seconds (3 hours; RFC 2608 §4.3 max is `0xFFFF`).
     public static let defaultLifetime: UInt16 = 10_800
 
-    /// Default SLP UDP MTU (RFC 2165 §18.1, RFC 2608 §6.1).
+    /// Default SLP UDP Path MTU in bytes excluding IP/UDP headers (RFC 2165 §18.1, RFC 2608 §6.1).
     public static let defaultMTU = 1400
 
-    /// SLPv1 common header size (RFC 2165 §4).
+    /// Fixed size in bytes of the SLPv1 common header (RFC 2165 §4, offsets `0...11`).
     public static let v1HeaderSize = 12
 
-    /// SLPv2 fixed common header size before variable Language Tag (RFC 2608 §8).
+    /// Fixed prefix size in bytes of the SLPv2 common header before the variable-length Language Tag
+    /// (RFC 2608 §8, offsets `0...13`).
     public static let v2FixedHeaderSize = 14
 
-    /// IANA Character Set MIBEnum values used in SLPv1 headers (RFC 2165 §17.1).
+    /// IANA Character Set MIBEnum for US-ASCII (`3`, mandatory baseline in RFC 2165 §17.1 & §21.2).
     public static let charsetUSASCII: UInt16 = 3
+    /// IANA Character Set MIBEnum for ISO-8859-1 / Latin-1 (`4`, RFC 2165 §17.1).
     public static let charsetISOLatin1: UInt16 = 4
+    /// IANA Character Set MIBEnum for UTF-8 (`106`, recommended by RFC 2165 §17.1; mandatory in SLPv2).
     public static let charsetUTF8: UInt16 = 106
+    /// IANA Character Set MIBEnum for Classic Mac Roman (`2027`, emitted by Mac OS 8.5–9 SLPv1 stacks).
     public static let charsetMacRoman: UInt16 = 2027
 
-    /// Standard AFP-over-TCP service types.
+    /// RFC 2609 `service:` scheme type for AFP over TCP/DSI.
     public static let afpOverTCPServiceType = "service:afpovertcp"
+    /// Legacy scheme queried by Mac OS 8.5–9 Network Browser, Mac OS X 10.0–10.1 NSL (`DSNSLPlugins`),
+    /// and registered by Netatalk 2.x (`etc/afpd/afp_config.c`).
     public static let afpLegacyServiceType = "afp"
+    /// RFC 2609 `service:` scheme type for RFC 1179 LPR virtual printing.
     public static let lprServiceType = "service:lpr"
+    /// SLPv2 Service Agent discovery type (RFC 2608 §8.6, triggers `SAAdvert`).
     public static let serviceAgentServiceType = "service:service-agent"
+    /// SLPv2 Directory Agent discovery type (RFC 2608 §8.5, triggers `DAAdvert`).
     public static let directoryAgentServiceType = "service:directory-agent"
 
-    /// Default TCP port for AFP over TCP (DSI).
+    /// Default IANA TCP port for AFP over TCP/DSI (`afpovertcp`).
     public static let defaultAFPPort: UInt16 = 548
 
-    /// Default TCP port for LPR printing.
+    /// Default IANA TCP port for LPR line printer daemon (`printer`).
     public static let defaultLPRPort: UInt16 = 515
 }
 
 // MARK: - Protocol Enums & Flags
 
+/// SLP protocol version encoded in header byte offset `0` (RFC 2165 §4, RFC 2608 §8).
 public enum SLPVersion: UInt8, Sendable, Equatable, Hashable, CaseIterable {
+    /// Service Location Protocol Version 1 (RFC 2165; 12-byte header, multicast `224.0.1.22:427`).
     case v1 = 1
+    /// Service Location Protocol Version 2 (RFC 2608; 14-byte + LangTag header, multicast `239.255.255.253:427`).
     case v2 = 2
 }
 
+/// SLP message Function-ID encoded in header byte offset `1` (RFC 2165 §4, RFC 2608 §8).
 public enum SLPFunction: UInt8, Sendable, Equatable, Hashable {
+    /// Service Request (`SrvReq` in RFC 2165 §5; `SrvRqst` in RFC 2608 §8.1).
     case srvRqst = 1
+    /// Service Reply (`SrvRply`, RFC 2165 §6, RFC 2608 §8.2).
     case srvRply = 2
+    /// Service Registration (`SrvReg`, RFC 2165 §9, RFC 2608 §8.3).
     case srvReg = 3
+    /// Service Deregistration (`SrvDereg`, RFC 2165 §10; `SrvDeReg`, RFC 2608 §10.6).
     case srvDereg = 4
+    /// Service Acknowledge (`SrvAck`, RFC 2165 §11, RFC 2608 §8.4).
     case srvAck = 5
+    /// Attribute Request (`AttrRqst`, RFC 2165 §12, RFC 2608 §10.3).
     case attrRqst = 6
+    /// Attribute Reply (`AttrRply`, RFC 2165 §13, RFC 2608 §10.4).
     case attrRply = 7
+    /// Directory Agent Advertisement (`DAAdvert`, RFC 2165 §14, RFC 2608 §8.5).
     case daAdvert = 8
+    /// Service Type Request (`SrvTypeRqst`, RFC 2165 §7, RFC 2608 §10.1).
     case srvTypeRqst = 9
+    /// Service Type Reply (`SrvTypeRply`, RFC 2165 §8, RFC 2608 §10.2).
     case srvTypeRply = 10
+    /// Service Agent Advertisement (`SAAdvert`, SLPv2 only, RFC 2608 §8.6).
     case saAdvert = 11
 }
 
-/// SLP error codes (RFC 2165 §23 & RFC 2608 §7).
+/// 16-bit SLP error codes carried in reply bodies (RFC 2165 §23 & RFC 2608 §7).
+///
+/// Note that code `8` is intentionally unassigned in RFC 2608 §7, and code `5` means
+/// `CHARSET_NOT_UNDERSTOOD` in SLPv1 vs `AUTHENTICATION_UNKNOWN` in SLPv2.
 public enum SLPErrorCode: UInt16, Sendable, Equatable, Hashable {
+    /// Success / no error (`0`).
     case ok = 0
+    /// Requested language is not supported (`1`, RFC 2165 §23, RFC 2608 §7).
     case languageNotSupported = 1
+    /// Message failed to parse (`2`, `PROTOCOL_PARSE_ERROR` / `PARSE_ERROR`).
     case parseError = 2
+    /// Service registration was invalid (`3`).
     case invalidRegistration = 3
+    /// Request targeted an unsupported or (in SLPv2) empty scope (`4`).
     case scopeNotSupported = 4
-    /// RFC 2165: `CHARSET_NOT_UNDERSTOOD`; RFC 2608: `AUTHENTICATION_UNKNOWN`.
+    /// RFC 2165: `CHARSET_NOT_UNDERSTOOD`; RFC 2608: `AUTHENTICATION_UNKNOWN` (`5`).
     case authenticationUnknown = 5
+    /// Required authentication block was absent (`6`).
     case authenticationAbsent = 6
+    /// Authentication verification failed (`7`).
     case authenticationFailed = 7
+    /// SLP version not supported by responder (`9`, RFC 2608 §7).
     case versionNotSupported = 9
+    /// Internal responder error (`10`, RFC 2608 §7).
     case internalError = 10
+    /// Directory Agent temporarily busy (`11`, RFC 2608 §7).
     case daBusyNow = 11
+    /// Mandatory SLP extension option not understood (`12`, RFC 2608 §7).
     case optionNotUnderstood = 12
+    /// Incremental update registration invalid (`13`, RFC 2608 §7).
     case invalidUpdate = 13
+    /// Message function not supported (`14`, RFC 2608 §7).
     case msgNotSupported = 14
+    /// Registration refresh rejected (`15`, RFC 2608 §7).
     case refreshRejected = 15
 }
 
-/// SLPv1 header flags byte (RFC 2165 §4).
+/// 8-bit header flags byte for SLPv1 messages at wire offset `4` (RFC 2165 §4).
+///
+/// Wire bit layout (MSB to LSB): `|O|M|U|A|F|rsvd(3)|`.
+/// Note: Unlike SLPv2, SLPv1 has NO multicast-request flag bit in the header.
 public struct SLPv1Flags: OptionSet, Sendable, Equatable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
 
+    /// Overflow (`O`, bit 7 = `0x80`): message exceeded UDP datagram MTU (RFC 2165 §4, §18.1).
     public static let overflow = SLPv1Flags(rawValue: 0x80)
+    /// Monolingual (`M`, bit 6 = `0x40`): responder only supports a single language (RFC 2165 §4).
     public static let monolingual = SLPv1Flags(rawValue: 0x40)
+    /// URL Authentication Present (`U`, bit 5 = `0x20`): URL auth blocks follow URL entries (RFC 2165 §4.2).
     public static let urlAuth = SLPv1Flags(rawValue: 0x20)
+    /// Attribute Authentication Present (`A`, bit 4 = `0x10`): attribute auth block present (RFC 2165 §4, §13).
     public static let attrAuth = SLPv1Flags(rawValue: 0x10)
+    /// Fresh (`F`, bit 3 = `0x08`): fresh registration indicator in `SrvReg` / `SrvAck` (RFC 2165 §4).
     public static let fresh = SLPv1Flags(rawValue: 0x08)
 }
 
-/// SLPv2 16-bit header flags (RFC 2608 §8).
+/// 16-bit header flags field for SLPv2 messages at wire offsets `5...6` (RFC 2608 §8).
+///
+/// Wire bit layout (big-endian 16-bit, MSB to LSB): `|O|F|R|reserved(13 bits = 0)|`.
 public struct SLPv2Flags: OptionSet, Sendable, Equatable {
     public let rawValue: UInt16
     public init(rawValue: UInt16) { self.rawValue = rawValue }
 
+    /// Overflow (`O`, bit 15 = `0x8000`, byte 5 `0x80`): UDP reply truncated at MTU (RFC 2608 §6.1, §8).
     public static let overflow = SLPv2Flags(rawValue: 0x8000)
+    /// Fresh (`F`, bit 14 = `0x4000`, byte 5 `0x40`): new `SrvReg` registration (RFC 2608 §8, §8.3).
     public static let fresh = SLPv2Flags(rawValue: 0x4000)
+    /// Request Multicast (`R`, bit 13 = `0x2000`, byte 5 `0x20`): MUST be set on multicast/broadcast requests
+    /// so SAs enforce multicast error/empty-reply silence (RFC 2608 §6.1, §8, §11.1).
     public static let requestMulticast = SLPv2Flags(rawValue: 0x2000)
 }
 
+/// Errors thrown when encoding or decoding SLPv1 / SLPv2 wire frames.
 public enum SLPCodecError: Error, Equatable, Sendable {
+    /// Input buffer ended before a required header or body field completed.
     case truncated(String)
+    /// Header byte `0` contained a protocol version other than `1` or `2`.
     case unsupportedVersion(UInt8)
+    /// Header byte `1` contained an unknown or version-unsupported Function-ID.
     case unsupportedFunction(UInt8)
+    /// Declared header length was smaller than header size or exceeded the datagram size.
     case invalidLength(declared: Int, actual: Int)
+    /// A structural field (e.g. Next Extension Offset, auth block length, or length overflow) was invalid.
     case invalidField(String)
 }
 
 // MARK: - Message Models
 
+/// Single service URL entry inside `SrvRply` (RFC 2165 §4.2, RFC 2608 §4.3).
+///
+/// Wire layout differs between versions:
+/// - **SLPv1 (RFC 2165 §4.2):** `Lifetime(2B)` + `URLLen(2B)` + `URL` (+ optional URL Auth Block if `U` flag set).
+/// - **SLPv2 (RFC 2608 §4.3):** `Reserved(1B = 0x00)` + `Lifetime(2B)` + `URLLen(2B)` + `URL` + `NumAuths(1B)` (+ auth blocks).
 public struct SLPURLEntry: Sendable, Equatable, Hashable {
+    /// Lifetime in seconds during which a UA may cache this URL (`0` = do not cache, RFC 2165 §4.4, RFC 2608 §4.3).
     public var lifetime: UInt16
+    /// Service URL string (e.g. `service:afpovertcp://192.168.1.42/?NAME=AfterTalk`).
     public var url: String
 
     public init(lifetime: UInt16 = SLPConstants.defaultLifetime, url: String) {
@@ -152,44 +229,59 @@ public struct SLPURLEntry: Sendable, Equatable, Hashable {
     }
 }
 
+/// Single SLP service attribute `(tag=val1,val2)` or bare keyword `tag` (RFC 2165 §20.3, RFC 2608 §5).
 public struct SLPAttribute: Sendable, Equatable, Hashable {
+    /// Attribute tag name (compared case-insensitively per RFC 2608 §6.4 / RFC 2165 §5.5).
     public var tag: String
+    /// Attribute values; an empty array represents a valueless keyword attribute.
     public var values: [String]
 
+    /// Create a multi-valued attribute `(tag=v1,v2,...)`.
     public init(tag: String, values: [String]) {
         self.tag = tag
         self.values = values
     }
 
+    /// Create a single-valued attribute `(tag=value)`.
     public init(tag: String, value: String) {
         self.tag = tag
         self.values = [value]
     }
 
-    /// Keyword attribute (no value).
+    /// Create a valueless keyword attribute (`keyword`).
     public init(keyword: String) {
         self.tag = keyword
         self.values = []
     }
 
+    /// True if this attribute carries no values (keyword form).
     public var isKeyword: Bool { values.isEmpty }
+    /// Convenience accessor for the first attribute value, if any.
     public var firstValue: String? { values.first }
 }
 
+/// Naming Authority selector carried in `SrvTypeRqst` (RFC 2165 §7, RFC 2608 §10.1).
 public enum SLPNamingAuthority: Sendable, Equatable, Hashable {
-    /// Default IANA naming authority (wire length `0x0000`).
+    /// Default IANA naming authority only (wire length sentinel `0x0000`, 0 string bytes follow).
     case iana
-    /// Wildcard matching all naming authorities (wire length `0xFFFF`).
+    /// Wildcard matching all naming authorities (wire length sentinel `0xFFFF`, 0 string bytes follow).
     case all
-    /// Explicit naming authority string (e.g. `"apple"`).
+    /// Explicit naming authority string (wire length `1...0xFFFE` followed by string bytes, e.g. `"apple"`).
     case named(String)
 }
 
+/// Service Request message body (`SrvReq` RFC 2165 §5 / `SrvRqst` RFC 2608 §8.1, Function-ID `1`).
 public struct SLPSrvRqst: Sendable, Equatable {
+    /// Previous Responder List: IPv4 addresses of SAs/DAs that have already answered this multicast
+    /// convergence cycle and MUST silently drop duplicates (RFC 2165 §21.2, RFC 2608 §6.3).
     public var prList: [String]
+    /// Requested service type (e.g. `"service:afpovertcp"`, `"afp"`, `"service:lpr"`, `"service:service-agent"`).
     public var serviceType: String
+    /// Requested scope list (e.g. `["DEFAULT"]`; may be empty in SLPv1 unscoped queries or SLPv2 SA/DA discovery).
     public var scopes: [String]
+    /// Optional attribute filter predicate (LDAPv3 filter RFC 2254 in SLPv2; SLPv1 `<where>` clause in RFC 2165 §5.4).
     public var predicate: String
+    /// SLPv2 Security Parameter Index string (RFC 2608 §8.1; empty when unauthenticated; omitted in SLPv1).
     public var spi: String
 
     public init(
@@ -207,8 +299,11 @@ public struct SLPSrvRqst: Sendable, Equatable {
     }
 }
 
+/// Service Reply message body (`SrvRply`, RFC 2165 §6, RFC 2608 §8.2, Function-ID `2`).
 public struct SLPSrvRply: Sendable, Equatable {
+    /// 16-bit SLP error code (`0` = success).
     public var errorCode: UInt16
+    /// Matching service URL entries (MUST NOT be empty in reply to a multicast request, RFC 2608 §8.2).
     public var entries: [SLPURLEntry]
 
     public init(errorCode: UInt16 = SLPErrorCode.ok.rawValue, entries: [SLPURLEntry] = []) {
@@ -217,11 +312,17 @@ public struct SLPSrvRply: Sendable, Equatable {
     }
 }
 
+/// Attribute Request message body (`AttrRqst`, RFC 2165 §12, RFC 2608 §10.3, Function-ID `6`).
 public struct SLPAttrRqst: Sendable, Equatable {
+    /// Previous Responder List (RFC 2608 §6.3).
     public var prList: [String]
+    /// Target full service URL or service type string whose attributes are requested.
     public var urlOrServiceType: String
+    /// Requested scopes (ignored in SLPv1 when `urlOrServiceType` is a full URL, RFC 2165 §12).
     public var scopes: [String]
+    /// Optional attribute tag filter patterns (supports `*` wildcards, RFC 2608 §9.4; empty = all attributes).
     public var tags: [String]
+    /// SLPv2 Security Parameter Index (empty when unauthenticated).
     public var spi: String
 
     public init(
@@ -239,8 +340,11 @@ public struct SLPAttrRqst: Sendable, Equatable {
     }
 }
 
+/// Attribute Reply message body (`AttrRply`, RFC 2165 §13, RFC 2608 §10.4, Function-ID `7`).
 public struct SLPAttrRply: Sendable, Equatable {
+    /// 16-bit SLP error code (`0` = success).
     public var errorCode: UInt16
+    /// Matched service attributes formatted on the wire as `(tag=val1,val2),keyword`.
     public var attributes: [SLPAttribute]
 
     public init(errorCode: UInt16 = SLPErrorCode.ok.rawValue, attributes: [SLPAttribute] = []) {
@@ -249,9 +353,13 @@ public struct SLPAttrRply: Sendable, Equatable {
     }
 }
 
+/// Service Type Request message body (`SrvTypeRqst`, RFC 2165 §7, RFC 2608 §10.1, Function-ID `9`).
 public struct SLPSrvTypeRqst: Sendable, Equatable {
+    /// Previous Responder List (RFC 2608 §6.3).
     public var prList: [String]
+    /// Naming authority selector (`0x0000` = IANA, `0xFFFF` = all, or explicit string).
     public var namingAuthority: SLPNamingAuthority
+    /// Target scopes to enumerate service types within.
     public var scopes: [String]
 
     public init(
@@ -265,8 +373,15 @@ public struct SLPSrvTypeRqst: Sendable, Equatable {
     }
 }
 
+/// Service Type Reply message body (`SrvTypeRply`, RFC 2165 §8, RFC 2608 §10.2, Function-ID `10`).
+///
+/// Note the critical wire difference between versions:
+/// - **SLPv1 (RFC 2165 §8):** `ErrorCode(2B)` + `ItemCount(2B)` + repeated `(StrLen(2B) + Str)`.
+/// - **SLPv2 (RFC 2608 §10.2):** `ErrorCode(2B)` + `ListByteLen(2B)` + comma-delimited UTF-8 string list.
 public struct SLPSrvTypeRply: Sendable, Equatable {
+    /// 16-bit SLP error code (`0` = success).
     public var errorCode: UInt16
+    /// Discovered service type strings (e.g. `["service:afpovertcp", "service:lpr"]`).
     public var serviceTypes: [String]
 
     public init(errorCode: UInt16 = SLPErrorCode.ok.rawValue, serviceTypes: [String] = []) {
@@ -275,10 +390,17 @@ public struct SLPSrvTypeRply: Sendable, Equatable {
     }
 }
 
-/// SLPv2 Service Agent Advertisement (RFC 2608 §8.6, Function ID 11).
+/// SLPv2 Service Agent Advertisement body (`SAAdvert`, RFC 2608 §8.6, Function-ID `11`).
+///
+/// Sent in reply to a `SrvRqst` for `"service:service-agent"` (commonly sent by Mac OS 9 /
+/// Mac OS X Network Browser to discover SAs and available scopes). Unlike `SrvRply`/`AttrRply`,
+/// `SAAdvert` carries **no** leading 16-bit `ErrorCode` field on the wire (RFC 2608 §8.6).
 public struct SLPSAAdvert: Sendable, Equatable {
+    /// Service Agent URL (`"service:service-agent://<ipv4>"`).
     public var url: String
+    /// Non-empty list of scopes supported by this Service Agent.
     public var scopes: [String]
+    /// Attributes describing the SA (RFC 2608 §8.6 recommends `(service-type=...)`).
     public var attributes: [SLPAttribute]
 
     public init(url: String, scopes: [String], attributes: [SLPAttribute] = []) {
@@ -288,6 +410,7 @@ public struct SLPSAAdvert: Sendable, Equatable {
     }
 }
 
+/// Tagged union of all SLPv1 and SLPv2 message bodies supported by `SLPCodec`.
 public enum SLPMessageBody: Sendable, Equatable {
     case srvRqst(SLPSrvRqst)
     case srvRply(SLPSrvRply)
@@ -297,6 +420,7 @@ public enum SLPMessageBody: Sendable, Equatable {
     case srvTypeRply(SLPSrvTypeRply)
     case saAdvert(SLPSAAdvert)
 
+    /// Wire Function-ID byte corresponding to this message body (RFC 2165 §4, RFC 2608 §8).
     public var function: SLPFunction {
         switch self {
         case .srvRqst: return .srvRqst
@@ -310,16 +434,51 @@ public enum SLPMessageBody: Sendable, Equatable {
     }
 }
 
-/// A complete SLPv1 or SLPv2 message (header + body).
+/// Complete decoded or encodable SLPv1 (RFC 2165) or SLPv2 (RFC 2608) datagram.
+///
+/// ### SLPv1 Common Header (RFC 2165 §4 — Fixed 12 bytes)
+/// ```text
+///  0                   1                   2                   3
+///  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// | Version (1)   | Function      |            Length             |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// |O|M|U|A|F|rsvd | Dialect (0)   |        Language Code          |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// |         Char Encoding         |             XID               |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// ```
+///
+/// ### SLPv2 Common Header (RFC 2608 §8 — 14 bytes + variable Language Tag)
+/// ```text
+///  0                   1                   2                   3
+///  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// | Version (2)   | Function-ID   |          Length (24b)         |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// | Length, cont. |O|F|R|rsvd(13b)                | Next Ext Off  |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// |      Next Ext Off, cont.      |             XID               |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// |      Language Tag Length      |        Language Tag ...       |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// ```
 public struct SLPPacket: Sendable, Equatable {
+    /// Protocol version (`1` = RFC 2165, `2` = RFC 2608).
     public var version: SLPVersion
+    /// 16-bit Transaction ID echoed verbatim from request to reply (RFC 2165 §4.1, RFC 2608 §8).
     public var xid: UInt16
+    /// Language tag (`"en"` default; truncated/normalized to 2 ASCII bytes in SLPv1 per RFC 2165 §4).
     public var languageTag: String
+    /// SLPv2 `REQUEST_MCAST` flag (`0x2000`, RFC 2608 §8). Not encoded on the wire in SLPv1.
     public var isMulticast: Bool
+    /// `OVERFLOW` flag (`0x80` in SLPv1, `0x8000` in SLPv2) indicating UDP MTU truncation.
     public var isOverflow: Bool
+    /// `FRESH` flag (`0x08` in SLPv1, `0x4000` in SLPv2) for fresh registrations.
     public var isFresh: Bool
-    /// SLPv1 IANA MIBEnum character encoding (defaults to UTF-8 `106`). Ignored in SLPv2.
+    /// SLPv1 IANA MIBEnum character encoding (defaults to UTF-8 `106`; ignored in SLPv2 which mandates UTF-8).
     public var charEncoding: UInt16
+    /// Function-specific message payload.
     public var body: SLPMessageBody
 
     public init(
@@ -342,16 +501,21 @@ public struct SLPPacket: Sendable, Equatable {
         self.body = body
     }
 
+    /// Wire Function-ID derived from `body`.
     public var function: SLPFunction { body.function }
 }
 
 // MARK: - Wire Codec (SLPv1 RFC 2165 & SLPv2 RFC 2608)
 
+/// Stateless wire serializer and deserializer for SLPv1 (RFC 2165) and SLPv2 (RFC 2608) datagrams.
+///
+/// All multi-byte integers are encoded in network byte order (big-endian), and strings are
+/// length-prefixed without null terminators (RFC 2165 §2.2, RFC 2608 §2.1).
 public enum SLPCodec {
 
     // MARK: Encode
 
-    /// Encode an `SLPPacket` into its exact wire bytes (SLPv1 RFC 2165 or SLPv2 RFC 2608).
+    /// Encode an `SLPPacket` into exact RFC 2165 (SLPv1) or RFC 2608 (SLPv2) wire bytes.
     public static func encode(_ packet: SLPPacket) throws -> Data {
         switch packet.version {
         case .v1:
@@ -361,39 +525,45 @@ public enum SLPCodec {
         }
     }
 
+    /// Encode an SLPv1 message with its 12-byte header (RFC 2165 §4) and version-1 body layout.
     private static func encodeV1(_ packet: SLPPacket) throws -> Data {
         let charset = packet.charEncoding
         var bodyData = Data()
 
         switch packet.body {
         case .srvRqst(let req):
+            // RFC 2165 §5: PRList followed by a SINGLE combined predicate string
+            // `<srvtype>[.<na>]/[<scope>]/[<where>]/` (all three `/` delimiters required).
             appendLengthPrefixedString(&bodyData, req.prList.joined(separator: ","), charset: charset)
-            // RFC 2165 §5: single predicate `<srvtype>[.<na>]/[<scope>]/[<where>]/`
             let scope = req.scopes.first ?? ""
             let combined = "\(req.serviceType)/\(scope)/\(req.predicate)/"
             appendLengthPrefixedString(&bodyData, combined, charset: charset)
 
         case .srvRply(let rply):
+            // RFC 2165 §6 & §4.2: ErrorCode(2B) + URLCount(2B) + entries of [Lifetime(2B) + URLLen(2B) + URL].
+            // Unlike SLPv2, SLPv1 URL entries have NO leading reserved byte and NO trailing auth-count byte.
             appendUInt16(&bodyData, rply.errorCode)
             appendUInt16(&bodyData, UInt16(clamping: rply.entries.count))
-            // RFC 2165 §4.2: Lifetime(2) + URLLen(2) + URL (NO reserved byte, NO auth-count byte)
             for entry in rply.entries {
                 appendUInt16(&bodyData, entry.lifetime)
                 appendLengthPrefixedString(&bodyData, entry.url, charset: charset)
             }
 
         case .attrRqst(let req):
+            // RFC 2165 §12: PRList + URL/ServiceType + Scope + SelectList.
             appendLengthPrefixedString(&bodyData, req.prList.joined(separator: ","), charset: charset)
             appendLengthPrefixedString(&bodyData, req.urlOrServiceType, charset: charset)
             appendLengthPrefixedString(&bodyData, req.scopes.first ?? "", charset: charset)
             appendLengthPrefixedString(&bodyData, req.tags.joined(separator: ","), charset: charset)
 
         case .attrRply(let rply):
+            // RFC 2165 §13: ErrorCode(2B) + AttrListLen(2B) + AttrList (no auth-count byte when `A` flag = 0).
             appendUInt16(&bodyData, rply.errorCode)
             let formatted = SLPAttributeCodec.format(rply.attributes, version: .v1)
             appendLengthPrefixedString(&bodyData, formatted, charset: charset)
 
         case .srvTypeRqst(let req):
+            // RFC 2165 §7: PRList + NamingAuthority (`0x0000` = IANA, `0xFFFF` = all, else len + str) + Scope.
             appendLengthPrefixedString(&bodyData, req.prList.joined(separator: ","), charset: charset)
             switch req.namingAuthority {
             case .iana:
@@ -406,7 +576,8 @@ public enum SLPCodec {
             appendLengthPrefixedString(&bodyData, req.scopes.first ?? "", charset: charset)
 
         case .srvTypeRply(let rply):
-            // RFC 2165 §8: ErrorCode(2) + NumServiceTypes(2) + repeated (StrLen(2) + Str)
+            // RFC 2165 §8: ErrorCode(2B) + NumServiceTypes(2B ITEM COUNT, not byte length)
+            // followed by repeated (StrLen(2B) + ServiceTypeString).
             appendUInt16(&bodyData, rply.errorCode)
             appendUInt16(&bodyData, UInt16(clamping: rply.serviceTypes.count))
             for st in rply.serviceTypes {
@@ -414,9 +585,11 @@ public enum SLPCodec {
             }
 
         case .saAdvert:
+            // SAAdvert (Function-ID 11) was introduced in SLPv2 (RFC 2608 §8.6) and does not exist in RFC 2165.
             throw SLPCodecError.unsupportedFunction(SLPFunction.saAdvert.rawValue)
         }
 
+        // RFC 2165 §4: Length is 16-bit total message length including the 12-byte header.
         let totalLength = SLPConstants.v1HeaderSize + bodyData.count
         guard totalLength <= Int(UInt16.max) else {
             throw SLPCodecError.invalidField("SLPv1 message length \(totalLength) exceeds 65535")
@@ -426,28 +599,30 @@ public enum SLPCodec {
         if packet.isOverflow { flags.insert(.overflow) }
         if packet.isFresh { flags.insert(.fresh) }
 
-        // Language code: exactly 2 ASCII lowercase bytes (RFC 2165 §4)
+        // RFC 2165 §4: Language Code is strictly 2 lowercase ASCII ISO 639:1988 bytes (offsets 6..7).
         let langBytes = twoByteV1LanguageCode(packet.languageTag)
 
         var out = Data(capacity: totalLength)
-        out.append(SLPVersion.v1.rawValue)
-        out.append(packet.function.rawValue)
-        appendUInt16(&out, UInt16(totalLength))
-        out.append(flags.rawValue)
-        out.append(0x00) // Dialect = 0
-        out.append(langBytes[0])
-        out.append(langBytes[1])
-        appendUInt16(&out, charset)
-        appendUInt16(&out, packet.xid)
+        out.append(SLPVersion.v1.rawValue)     // Offset 0: Version = 0x01
+        out.append(packet.function.rawValue)   // Offset 1: Function
+        appendUInt16(&out, UInt16(totalLength)) // Offsets 2..3: 16-bit total length
+        out.append(flags.rawValue)             // Offset 4: O|M|U|A|F|rsvd(3)
+        out.append(0x00)                       // Offset 5: Dialect (MUST be 0 per RFC 2165 §4)
+        out.append(langBytes[0])               // Offset 6: ISO 639 byte 0
+        out.append(langBytes[1])               // Offset 7: ISO 639 byte 1
+        appendUInt16(&out, charset)            // Offsets 8..9: IANA MIBEnum charset
+        appendUInt16(&out, packet.xid)         // Offsets 10..11: Transaction ID
         out.append(bodyData)
         return out
     }
 
+    /// Encode an SLPv2 message with its 14-byte + Language Tag header (RFC 2608 §8) and version-2 body layout.
     private static func encodeV2(_ packet: SLPPacket) throws -> Data {
         var bodyData = Data()
 
         switch packet.body {
         case .srvRqst(let req):
+            // RFC 2608 §8.1: PRList + ServiceType + ScopeList + Predicate + SLP SPI (all UTF-8).
             appendLengthPrefixedUTF8(&bodyData, req.prList.joined(separator: ","))
             appendLengthPrefixedUTF8(&bodyData, req.serviceType)
             appendLengthPrefixedUTF8(&bodyData, req.scopes.joined(separator: ","))
@@ -455,17 +630,19 @@ public enum SLPCodec {
             appendLengthPrefixedUTF8(&bodyData, req.spi)
 
         case .srvRply(let rply):
+            // RFC 2608 §8.2 & §4.3: ErrorCode(2B) + URLCount(2B) + entries of
+            // [Reserved(1B = 0x00) + Lifetime(2B) + URLLen(2B) + URL + NumURLAuths(1B = 0x00)].
             appendUInt16(&bodyData, rply.errorCode)
             appendUInt16(&bodyData, UInt16(clamping: rply.entries.count))
-            // RFC 2608 §4.3: Reserved(1)=0x00 + Lifetime(2) + URLLen(2) + URL + NumAuths(1)=0x00
             for entry in rply.entries {
-                bodyData.append(0x00)
+                bodyData.append(0x00) // Mandatory 1-byte reserved field before lifetime (RFC 2608 §4.3)
                 appendUInt16(&bodyData, entry.lifetime)
                 appendLengthPrefixedUTF8(&bodyData, entry.url)
-                bodyData.append(0x00)
+                bodyData.append(0x00) // # of URL auth blocks = 0
             }
 
         case .attrRqst(let req):
+            // RFC 2608 §10.3: PRList + URL + ScopeList + TagList + SLP SPI.
             appendLengthPrefixedUTF8(&bodyData, req.prList.joined(separator: ","))
             appendLengthPrefixedUTF8(&bodyData, req.urlOrServiceType)
             appendLengthPrefixedUTF8(&bodyData, req.scopes.joined(separator: ","))
@@ -473,12 +650,14 @@ public enum SLPCodec {
             appendLengthPrefixedUTF8(&bodyData, req.spi)
 
         case .attrRply(let rply):
+            // RFC 2608 §10.4: ErrorCode(2B) + AttrListLen(2B) + AttrList + NumAttrAuths(1B = 0x00).
             appendUInt16(&bodyData, rply.errorCode)
             let formatted = SLPAttributeCodec.format(rply.attributes, version: .v2)
             appendLengthPrefixedUTF8(&bodyData, formatted)
-            bodyData.append(0x00) // NumAttrAuths = 0
+            bodyData.append(0x00) // # of Attr auth blocks = 0
 
         case .srvTypeRqst(let req):
+            // RFC 2608 §10.1: PRList + NamingAuthority (`0x0000` = IANA, `0xFFFF` = all, else len + str) + ScopeList.
             appendLengthPrefixedUTF8(&bodyData, req.prList.joined(separator: ","))
             switch req.namingAuthority {
             case .iana:
@@ -491,19 +670,20 @@ public enum SLPCodec {
             appendLengthPrefixedUTF8(&bodyData, req.scopes.joined(separator: ","))
 
         case .srvTypeRply(let rply):
-            // RFC 2608 §10.2: ErrorCode(2) + ByteLen(2) + comma-delimited string list
+            // RFC 2608 §10.2: ErrorCode(2B) + ByteLen(2B) + comma-delimited service-type string list.
             appendUInt16(&bodyData, rply.errorCode)
             appendLengthPrefixedUTF8(&bodyData, rply.serviceTypes.joined(separator: ","))
 
         case .saAdvert(let advert):
-            // RFC 2608 §8.6: NO ErrorCode field!
+            // RFC 2608 §8.6: URL + ScopeList + AttrList + NumAuths(1B = 0x00). No ErrorCode field!
             appendLengthPrefixedUTF8(&bodyData, advert.url)
             appendLengthPrefixedUTF8(&bodyData, advert.scopes.joined(separator: ","))
             let formatted = SLPAttributeCodec.format(advert.attributes, version: .v2)
             appendLengthPrefixedUTF8(&bodyData, formatted)
-            bodyData.append(0x00) // NumAuthBlocks = 0
+            bodyData.append(0x00) // # of Auth blocks = 0
         }
 
+        // RFC 2608 §8: Total message length is a 24-bit big-endian integer including the full header.
         let langBytes = Data(packet.languageTag.utf8)
         let headerSize = SLPConstants.v2FixedHeaderSize + langBytes.count
         let totalLength = headerSize + bodyData.count
@@ -517,21 +697,22 @@ public enum SLPCodec {
         if packet.isMulticast { flags.insert(.requestMulticast) }
 
         var out = Data(capacity: totalLength)
-        out.append(SLPVersion.v2.rawValue)
-        out.append(packet.function.rawValue)
-        appendUInt24(&out, UInt32(totalLength))
-        appendUInt16(&out, flags.rawValue)
-        appendUInt24(&out, 0) // Next Extension Offset = 0
-        appendUInt16(&out, packet.xid)
-        appendUInt16(&out, UInt16(langBytes.count))
-        out.append(langBytes)
+        out.append(SLPVersion.v2.rawValue)        // Offset 0: Version = 0x02
+        out.append(packet.function.rawValue)      // Offset 1: Function-ID
+        appendUInt24(&out, UInt32(totalLength))   // Offsets 2..4: 24-bit total length
+        appendUInt16(&out, flags.rawValue)        // Offsets 5..6: 16-bit flags (O|F|R|rsvd)
+        appendUInt24(&out, 0)                     // Offsets 7..9: 24-bit Next Extension Offset (0 = none)
+        appendUInt16(&out, packet.xid)            // Offsets 10..11: 16-bit XID
+        appendUInt16(&out, UInt16(langBytes.count)) // Offsets 12..13: Language Tag Length
+        out.append(langBytes)                     // Offsets 14..<(14+L): RFC 1766 Language Tag
         out.append(bodyData)
         return out
     }
 
     // MARK: Decode
 
-    /// Decode wire bytes into an `SLPPacket` (automatically dispatches SLPv1 vs SLPv2).
+    /// Decode wire bytes into an `SLPPacket`, automatically dispatching SLPv1 (RFC 2165) vs SLPv2 (RFC 2608)
+    /// based on header byte `0`.
     public static func decode(_ data: Data) throws -> SLPPacket {
         guard data.count >= 2 else {
             throw SLPCodecError.truncated("Packet shorter than 2 bytes")
@@ -548,33 +729,35 @@ public enum SLPCodec {
         }
     }
 
+    /// Decode an SLPv1 packet according to RFC 2165 §4–§13.
     private static func decodeV1(_ data: Data) throws -> SLPPacket {
         guard data.count >= SLPConstants.v1HeaderSize else {
             throw SLPCodecError.truncated("SLPv1 header requires 12 bytes, got \(data.count)")
         }
         var cursor = Cursor(data: data)
-        _ = try cursor.readUInt8() // version == 1
-        let fnByte = try cursor.readUInt8()
+        _ = try cursor.readUInt8() // Offset 0: Version == 1
+        let fnByte = try cursor.readUInt8() // Offset 1: Function
         guard let function = SLPFunction(rawValue: fnByte) else {
             throw SLPCodecError.unsupportedFunction(fnByte)
         }
+        // Offsets 2..3: 16-bit total message length; clamp cursor to declared length so trailing UDP pad is ignored.
         let declaredLen = Int(try cursor.readUInt16())
         guard declaredLen >= SLPConstants.v1HeaderSize && declaredLen <= data.count else {
             throw SLPCodecError.invalidLength(declared: declaredLen, actual: data.count)
         }
-        // Restrict body parsing strictly to declared message length
         cursor.limit = data.startIndex + declaredLen
 
-        let flags = SLPv1Flags(rawValue: try cursor.readUInt8())
-        _ = try cursor.readUInt8() // dialect
-        let langData = try cursor.readBytes(2)
+        let flags = SLPv1Flags(rawValue: try cursor.readUInt8()) // Offset 4: Flags
+        _ = try cursor.readUInt8()                               // Offset 5: Dialect
+        let langData = try cursor.readBytes(2)                   // Offsets 6..7: 2-byte ISO 639 lang code
         let lang = String(decoding: langData, as: UTF8.self)
-        let charEncoding = try cursor.readUInt16()
-        let xid = try cursor.readUInt16()
+        let charEncoding = try cursor.readUInt16()               // Offsets 8..9: IANA MIBEnum charset
+        let xid = try cursor.readUInt16()                        // Offsets 10..11: Transaction ID
 
         let body: SLPMessageBody
         switch function {
         case .srvRqst:
+            // RFC 2165 §5: PRList + combined `<srvtype>[.<na>]/[<scope>]/[<where>]/` predicate.
             let prStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let predStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let parsed = parseV1Predicate(predStr)
@@ -587,6 +770,7 @@ public enum SLPCodec {
             ))
 
         case .srvRply:
+            // RFC 2165 §6 & §4.2: ErrorCode + Count + repeated [Lifetime(2B) + URL (+ AuthBlock if U flag set)].
             let errCode = try cursor.readUInt16()
             let count = cursor.remaining >= 2 ? Int(try cursor.readUInt16()) : 0
             var entries: [SLPURLEntry] = []
@@ -602,6 +786,7 @@ public enum SLPCodec {
             body = .srvRply(SLPSrvRply(errorCode: errCode, entries: entries))
 
         case .attrRqst:
+            // RFC 2165 §12: PRList + URL/ServiceType + Scope + SelectList.
             let prStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let url = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let scopeStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
@@ -615,6 +800,7 @@ public enum SLPCodec {
             ))
 
         case .attrRply:
+            // RFC 2165 §13: ErrorCode + AttrList (+ optional AuthBlock when A flag is set).
             let errCode = try cursor.readUInt16()
             let attrStr = cursor.remaining >= 2
                 ? try readLengthPrefixedString(&cursor, charset: charEncoding)
@@ -626,6 +812,7 @@ public enum SLPCodec {
             body = .attrRply(SLPAttrRply(errorCode: errCode, attributes: attrs))
 
         case .srvTypeRqst:
+            // RFC 2165 §7: PRList + NamingAuthority (`0x0000` IANA / `0xFFFF` all / explicit) + Scope.
             let prStr = try readLengthPrefixedString(&cursor, charset: charEncoding)
             let naLen = try cursor.readUInt16()
             let namingAuthority: SLPNamingAuthority
@@ -645,6 +832,7 @@ public enum SLPCodec {
             ))
 
         case .srvTypeRply:
+            // RFC 2165 §8: ErrorCode + NumServiceTypes (item count) + repeated length-prefixed strings.
             let errCode = try cursor.readUInt16()
             let count = cursor.remaining >= 2 ? Int(try cursor.readUInt16()) : 0
             var types: [String] = []
@@ -670,28 +858,30 @@ public enum SLPCodec {
         )
     }
 
+    /// Decode an SLPv2 packet according to RFC 2608 §8–§10.
     private static func decodeV2(_ data: Data) throws -> SLPPacket {
         guard data.count >= SLPConstants.v2FixedHeaderSize else {
             throw SLPCodecError.truncated("SLPv2 header requires at least 14 bytes, got \(data.count)")
         }
         var cursor = Cursor(data: data)
-        _ = try cursor.readUInt8() // version == 2
-        let fnByte = try cursor.readUInt8()
+        _ = try cursor.readUInt8() // Offset 0: Version == 2
+        let fnByte = try cursor.readUInt8() // Offset 1: Function-ID
         guard let function = SLPFunction(rawValue: fnByte) else {
             throw SLPCodecError.unsupportedFunction(fnByte)
         }
+        // Offsets 2..4: 24-bit big-endian total message length (RFC 2608 §8).
         let declaredLen = Int(try cursor.readUInt24())
         guard declaredLen >= SLPConstants.v2FixedHeaderSize && declaredLen <= data.count else {
             throw SLPCodecError.invalidLength(declared: declaredLen, actual: data.count)
         }
         cursor.limit = data.startIndex + declaredLen
 
-        let flags = SLPv2Flags(rawValue: try cursor.readUInt16())
-        let nextExtOffset = Int(try cursor.readUInt24())
-        let xid = try cursor.readUInt16()
-        let langTag = try readLengthPrefixedUTF8(&cursor)
+        let flags = SLPv2Flags(rawValue: try cursor.readUInt16()) // Offsets 5..6: 16-bit flags
+        let nextExtOffset = Int(try cursor.readUInt24())          // Offsets 7..9: 24-bit Next Extension Offset
+        let xid = try cursor.readUInt16()                         // Offsets 10..11: XID
+        let langTag = try readLengthPrefixedUTF8(&cursor)         // Offsets 12..<(14+L): LangTag
 
-        // If extensions exist, stop body parsing before the first extension offset.
+        // RFC 2608 §9.1: If SLP extensions are appended after the body, cap body parsing at Next Extension Offset.
         if nextExtOffset > 0 {
             guard nextExtOffset >= cursor.offset - data.startIndex && nextExtOffset <= declaredLen else {
                 throw SLPCodecError.invalidField("Invalid Next Extension Offset \(nextExtOffset)")
@@ -702,6 +892,7 @@ public enum SLPCodec {
         let body: SLPMessageBody
         switch function {
         case .srvRqst:
+            // RFC 2608 §8.1: PRList + ServiceType + ScopeList + Predicate + SPI.
             let prStr = try readLengthPrefixedUTF8(&cursor)
             let srvType = try readLengthPrefixedUTF8(&cursor)
             let scopeStr = try readLengthPrefixedUTF8(&cursor)
@@ -716,12 +907,15 @@ public enum SLPCodec {
             ))
 
         case .srvRply:
+            // RFC 2608 §8.2 & §4.3: ErrorCode + Count + entries of
+            // [Reserved(1B) + Lifetime(2B) + URL + NumAuths(1B) + AuthBlocks].
+            // Non-zero error replies may omit remaining fields (RFC 2608 §7).
             let errCode = try cursor.readUInt16()
             let count = cursor.remaining >= 2 ? Int(try cursor.readUInt16()) : 0
             var entries: [SLPURLEntry] = []
             entries.reserveCapacity(count)
             for _ in 0..<count {
-                _ = try cursor.readUInt8() // reserved (RFC 2608 §4.3)
+                _ = try cursor.readUInt8() // 1-byte reserved field (RFC 2608 §4.3)
                 let lifetime = try cursor.readUInt16()
                 let url = try readLengthPrefixedUTF8(&cursor)
                 let numAuths = Int(try cursor.readUInt8())
@@ -733,6 +927,7 @@ public enum SLPCodec {
             body = .srvRply(SLPSrvRply(errorCode: errCode, entries: entries))
 
         case .attrRqst:
+            // RFC 2608 §10.3: PRList + URL/ServiceType + ScopeList + TagList + SPI.
             let prStr = try readLengthPrefixedUTF8(&cursor)
             let url = try readLengthPrefixedUTF8(&cursor)
             let scopeStr = try readLengthPrefixedUTF8(&cursor)
@@ -747,6 +942,7 @@ public enum SLPCodec {
             ))
 
         case .attrRply:
+            // RFC 2608 §10.4: ErrorCode + AttrList + NumAttrAuths + AuthBlocks.
             let errCode = try cursor.readUInt16()
             let attrStr = cursor.remaining >= 2 ? try readLengthPrefixedUTF8(&cursor) : ""
             if cursor.remaining >= 1 {
@@ -759,6 +955,7 @@ public enum SLPCodec {
             body = .attrRply(SLPAttrRply(errorCode: errCode, attributes: attrs))
 
         case .srvTypeRqst:
+            // RFC 2608 §10.1: PRList + NamingAuthority (`0x0000` IANA / `0xFFFF` all / explicit) + ScopeList.
             let prStr = try readLengthPrefixedUTF8(&cursor)
             let naLen = try cursor.readUInt16()
             let namingAuthority: SLPNamingAuthority
@@ -778,11 +975,13 @@ public enum SLPCodec {
             ))
 
         case .srvTypeRply:
+            // RFC 2608 §10.2: ErrorCode + 16-bit byte length + comma-delimited string list.
             let errCode = try cursor.readUInt16()
             let listStr = cursor.remaining >= 2 ? try readLengthPrefixedUTF8(&cursor) : ""
             body = .srvTypeRply(SLPSrvTypeRply(errorCode: errCode, serviceTypes: splitCommaList(listStr)))
 
         case .saAdvert:
+            // RFC 2608 §8.6: URL + ScopeList + AttrList + NumAuths + AuthBlocks (no ErrorCode).
             let url = try readLengthPrefixedUTF8(&cursor)
             let scopeStr = try readLengthPrefixedUTF8(&cursor)
             let attrStr = try readLengthPrefixedUTF8(&cursor)
@@ -814,20 +1013,24 @@ public enum SLPCodec {
         )
     }
 
-    // MARK: SLPv1 Predicate Parsing
+    // MARK: SLPv1 Predicate & Service Hash Helpers
 
-    /// Parse SLPv1 `SrvReq` predicate `<srvtype>[.<na>]/[<scope>]/[<where>]/` (RFC 2165 §5.4).
-    /// Also tolerates bare `<srvtype>` or `<srvtype>/<scope>` from non-strict clients.
+    /// Parse an SLPv1 `SrvReq` combined predicate `<srvtype>[.<na>]/[<scope>]/[<where>]/` (RFC 2165 §5.4).
+    ///
+    /// Uses explicit `/` boundary scanning rather than regex. Also tolerates non-strict clients that
+    /// omit trailing `/` delimiters (e.g. `afpovertcp` or `afpovertcp/DEFAULT`) as well as `/` characters
+    /// inside `<where>` attribute values.
     public static func parseV1Predicate(_ raw: String) -> (serviceType: String, scope: String, whereClause: String) {
         let parts = raw.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
         let serviceType = parts.count > 0 ? slpTrimWhitespace(parts[0]) : ""
         let scope = parts.count > 1 ? slpTrimWhitespace(parts[1]) : ""
         let whereClause: String
         if parts.count > 2 {
-            // If trailing "/" was omitted or extra "/" appeared inside predicate, preserve interior content
+            // Standard form has 4 slices with an empty 4th slice after the terminating `/`.
             if parts.count == 4 && parts[3].isEmpty {
                 whereClause = slpTrimWhitespace(parts[2])
             } else if parts.count == 4 {
+                // Preserve any interior `/` within the `<where>` clause, stripping only the single terminator.
                 var joined = String(parts[2]) + "/" + String(parts[3])
                 if joined.hasSuffix("/") { joined.removeLast() }
                 whereClause = slpTrimWhitespace(joined)
@@ -840,7 +1043,9 @@ public enum SLPCodec {
         return (serviceType, scope, whereClause)
     }
 
-    /// RFC 2165 §3.6.2 hash for SLPv1 service-specific multicast offset (`0...1023`).
+    /// Compute the RFC 2165 §3.6.2 service-specific multicast group offset (`0...1023`) for an SLPv1 service type.
+    ///
+    /// Implements the exact polynomial rolling hash (`h = h * 33 + byte; return h & 0x3FF`) specified in RFC 2165 §3.6.2.
     public static func v1ServiceHash(_ serviceType: String) -> UInt16 {
         var h: UInt32 = 0
         for byte in serviceType.utf8 {
@@ -849,8 +1054,9 @@ public enum SLPCodec {
         return UInt16(h & 0x03FF)
     }
 
-    // MARK: Binary Helpers
+    // MARK: Binary Cursor Helpers
 
+    /// Bounds-checked big-endian binary reader restricted to `[data.startIndex, limit)`.
     private struct Cursor {
         let data: Data
         var offset: Int
@@ -897,15 +1103,15 @@ public enum SLPCodec {
         }
     }
 
+    /// Skip an SLPv1 Authentication Block (RFC 2165 §4.3: 8B NTP timestamp + 2B BSD + 2B authLen + auth bytes).
     private static func skipV1AuthBlock(_ cursor: inout Cursor) throws {
-        // RFC 2165 §4.3: 8-byte NTP timestamp + 2-byte BSD + 2-byte length + auth bytes
         _ = try cursor.readBytes(10)
         let authLen = Int(try cursor.readUInt16())
         _ = try cursor.readBytes(authLen)
     }
 
+    /// Skip an SLPv2 Authentication Block (RFC 2608 §9.2: 2B BSD + 2B total blockLen including BSD & length).
     private static func skipV2AuthBlock(_ cursor: inout Cursor) throws {
-        // RFC 2608 §9.2: 2-byte BSD + 2-byte total block length (including BSD & length)
         _ = try cursor.readUInt16()
         let blockLen = Int(try cursor.readUInt16())
         guard blockLen >= 4 else {
@@ -949,6 +1155,8 @@ public enum SLPCodec {
         return decodeString(bytes, charset: charset)
     }
 
+    /// Encode a Swift `String` into the requested SLPv1 IANA MIBEnum character set (RFC 2165 §17.1).
+    /// Supports MacRoman (`2027` for Classic Mac OS 8.5–9), ISO-8859-1 (`4`), and UTF-8/US-ASCII (`106`/`3`).
     private static func encodeString(_ string: String, charset: UInt16) -> Data {
         switch charset {
         case SLPConstants.charsetMacRoman:
@@ -960,6 +1168,7 @@ public enum SLPCodec {
         }
     }
 
+    /// Decode wire bytes using the SLPv1 header's IANA MIBEnum character set (RFC 2165 §17.1).
     private static func decodeString(_ data: Data, charset: UInt16) -> String {
         switch charset {
         case SLPConstants.charsetMacRoman:
@@ -971,6 +1180,7 @@ public enum SLPCodec {
         }
     }
 
+    /// Normalize a language tag to the 2-byte lowercase ISO 639:1988 code mandated by RFC 2165 §4.
     private static func twoByteV1LanguageCode(_ tag: String) -> [UInt8] {
         let ascii = tag.lowercased().utf8.filter { $0 >= 0x61 && $0 <= 0x7A }
         if ascii.count >= 2 {
@@ -987,11 +1197,17 @@ public enum SLPCodec {
     }
 }
 
-// MARK: - Attribute List Formatting & Parsing
+// MARK: - Attribute List Codec (RFC 2608 §5, §6.4 & RFC 2165 §20.3)
 
+/// Structured formatter, character-cursor parser, escaper, and wildcard tag filter for SLP attribute lists.
+///
+/// Implements the exact `<attr-list>` grammar from RFC 2608 §5 / RFC 2165 §20.3:
+/// `attr-list = attribute / attribute "," attr-list`, where each `attribute` is either
+/// `(` tag `=` val *(`,` val) `)` or a bare keyword `tag`.
 public enum SLPAttributeCodec {
 
-    /// Format attributes per RFC 2608 §5 / RFC 2165 §20.3: `(tag=val1,val2),keyword`.
+    /// Format attributes into a wire `<attr-list>` string using version-appropriate character escaping
+    /// (`\XX` hex UTF-8 per RFC 2608 §6.4 for SLPv2; `&#NNN;` decimal per RFC 2165 §17.1.1 for SLPv1).
     public static func format(_ attributes: [SLPAttribute], version: SLPVersion = .v2) -> String {
         attributes.map { attr in
             if attr.values.isEmpty {
@@ -1002,7 +1218,7 @@ public enum SLPAttributeCodec {
         }.joined(separator: ",")
     }
 
-    /// Parse an SLP attribute list string into `[SLPAttribute]`.
+    /// Parse a wire `<attr-list>` string into `[SLPAttribute]` using an explicit character-cursor state machine.
     public static func parse(_ raw: String, version: SLPVersion = .v2) -> [SLPAttribute] {
         let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty else { return [] }
@@ -1011,13 +1227,14 @@ public enum SLPAttributeCodec {
         var idx = trimmed.startIndex
 
         while idx < trimmed.endIndex {
-            // Skip leading whitespace and commas
+            // State: skip inter-attribute commas and whitespace.
             while idx < trimmed.endIndex && (trimmed[idx] == "," || trimmed[idx].isWhitespace) {
                 idx = trimmed.index(after: idx)
             }
             guard idx < trimmed.endIndex else { break }
 
             if trimmed[idx] == "(" {
+                // State: parenthesized `(tag=val1,val2)` or `(keyword)` attribute.
                 idx = trimmed.index(after: idx) // consume '('
                 let contentStart = idx
                 while idx < trimmed.endIndex && trimmed[idx] != ")" {
@@ -1025,11 +1242,12 @@ public enum SLPAttributeCodec {
                 }
                 let inner = String(trimmed[contentStart..<idx])
                 if idx < trimmed.endIndex && trimmed[idx] == ")" {
-                    idx = trimmed.index(after: idx)
+                    idx = trimmed.index(after: idx) // consume ')'
                 }
                 if let eqIdx = inner.firstIndex(of: "=") {
                     let tag = slpTrimWhitespace(inner[..<eqIdx])
                     let valPart = String(inner[inner.index(after: eqIdx)...])
+                    // Commas inside literal values are escaped (`\2C` / `&#44;`), so unescaped `,` separates values.
                     let vals = valPart.split(separator: ",", omittingEmptySubsequences: false)
                         .map { unescapeValue(slpTrimWhitespace($0), version: version) }
                     if !tag.isEmpty {
@@ -1042,6 +1260,7 @@ public enum SLPAttributeCodec {
                     }
                 }
             } else {
+                // State: bare keyword token terminated by `,` or end-of-string (RFC 2608 §5).
                 let start = idx
                 while idx < trimmed.endIndex && trimmed[idx] != "," {
                     idx = trimmed.index(after: idx)
@@ -1055,7 +1274,8 @@ public enum SLPAttributeCodec {
         return result
     }
 
-    /// Escape reserved SLP attribute characters (`(`, `)`, `,`, `\`, `!`, `<`, `=`, `>`, `~`).
+    /// Escape reserved SLP attribute value characters `(`, `)`, `,`, `\`, `!`, `<`, `=`, `>`, `~`
+    /// and ASCII control bytes per RFC 2608 §6.4 (`\XX`) and RFC 2165 §17.1.1 (`&#NNN;`).
     public static func escapeValue(_ value: String, version: SLPVersion = .v2) -> String {
         let reserved: Set<UInt8> = [
             UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: ","),
@@ -1067,10 +1287,12 @@ public enum SLPAttributeCodec {
         for byte in value.utf8 {
             if reserved.contains(byte) || byte < 0x20 {
                 if version == .v2 {
+                    // RFC 2608 §6.4: backslash followed by 2 uppercase hex digits.
                     out.append("\\")
                     out.append(hex[Int(byte >> 4)])
                     out.append(hex[Int(byte & 0x0F)])
                 } else {
+                    // RFC 2165 §17.1.1: decimal character entity `&#NNN;`.
                     out += "&#\(byte);"
                 }
             } else {
@@ -1080,7 +1302,8 @@ public enum SLPAttributeCodec {
         return out
     }
 
-    /// Unescape `\XX` (SLPv2) and `&#NNN;` (SLPv1) attribute escapes.
+    /// Unescape `\XX` (SLPv2, RFC 2608 §6.4) or `&#NNN;` (SLPv1, RFC 2165 §17.1.1) sequences
+    /// into raw UTF-8 bytes and decode to `String`.
     public static func unescapeValue(_ raw: String, version: SLPVersion = .v2) -> String {
         var bytes: [UInt8] = []
         let utf8 = Array(raw.utf8)
@@ -1113,7 +1336,8 @@ public enum SLPAttributeCodec {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    /// Filter an attribute list against requested tag patterns (supports `*` wildcards, case-insensitive).
+    /// Filter an attribute list against requested `<tag-list>` patterns (RFC 2608 §9.4 / RFC 2165 §12).
+    /// An empty `tags` list returns all attributes; non-empty entries support case-insensitive `*` wildcards.
     public static func filter(_ attributes: [SLPAttribute], matchingTags tags: [String]) -> [SLPAttribute] {
         guard !tags.isEmpty else { return attributes }
         return attributes.filter { attr in
@@ -1133,29 +1357,37 @@ public enum SLPAttributeCodec {
     }
 }
 
-// MARK: - Service URL Parser & Formatter
+// MARK: - Service URL Parser & Formatter (RFC 2609, RFC 2165 §4.2, Netatalk / Apple NSL)
 
 /// Parsed SLP service URL supporting RFC 2609 `service:<type>://...`,
-/// legacy Apple `afp://<host>[:<port>]/?NAME=<name>&ZONE=<zone>`,
-/// AppleTalk `service:afpovertcp:/at/<server>:<zone>` / `afp:/at/<server>:<zone>`,
+/// legacy Apple / Netatalk `afp://<host>[:<port>]/?NAME=<name>&ZONE=<zone>`,
+/// AppleTalk-transport `service:afpovertcp:/at/<server>:<zone>` / `afp:/at/<server>:<zone>`,
 /// and LPR `service:lpr://<host>[:<port>]/<queue>`.
+///
+/// ### Apple & Netatalk Interop Conventions
+/// - Mac OS 8.5–9 Network Browser and Mac OS X 10.0–10.1 NSL (`DSNSLPlugins/SLP/CSLPServiceLookupThread.cpp`)
+///   strip an optional leading `"service:"`, locate `":/"` (supporting both `"://"` TCP and `":/at/"` AppleTalk),
+///   and extract the human-readable server name from `/?NAME=<percent-encoded>` while stripping any trailing `&ZONE=...`.
+/// - Netatalk 2.x (`etc/afpd/afp_config.c`) encodes non-ASCII server names in MacRoman before percent-encoding;
+///   `percentDecode(_:)` therefore tries strict UTF-8 first and falls back to `MacRomanCodec`.
 public struct SLPServiceURL: Sendable, Equatable, Hashable {
+    /// Original unparsed URL string as received on the wire.
     public let rawURL: String
-    /// Full service type string as advertised (e.g. `"service:afpovertcp"`, `"afp"`, `"service:lpr"`).
+    /// Full service type prefix before `":/"` (e.g. `"service:afpovertcp"`, `"afp"`, `"service:lpr"`).
     public let serviceType: String
-    /// Concrete scheme without `"service:"` prefix (e.g. `"afpovertcp"`, `"afp"`, `"lpr"`).
+    /// Concrete scheme with any leading `"service:"` prefix removed (e.g. `"afpovertcp"`, `"afp"`, `"lpr"`).
     public let concreteType: String
-    /// Hostname or IP address (nil for non-TCP AppleTalk `:/at/` URLs).
+    /// Target hostname or IPv4/IPv6 literal (`nil` for non-TCP AppleTalk `:/at/` URLs).
     public let host: String?
-    /// TCP port (default 548 for AFP, 515 for LPR).
+    /// Target TCP port (defaults to `548` for AFP/afpovertcp and `515` for LPR when omitted from URL).
     public let port: UInt16
-    /// Optional human-readable server/service name (percent-decoded from `?NAME=` or `/at/`).
+    /// Optional human-readable server/service name decoded from `?NAME=` or `/at/<server>:<zone>`.
     public let name: String?
-    /// Optional AppleTalk zone from `&ZONE=` or `/at/<server>:<zone>`.
+    /// Optional AppleTalk zone decoded from `&ZONE=` or `/at/<server>:<zone>`.
     public let zone: String?
-    /// Optional path component (e.g. LPR printer queue name).
+    /// Optional URL path component (e.g. LPR printer queue name).
     public let path: String?
-    /// True if this is an AppleTalk-transport URL (`:/at/...`) rather than TCP (`://...`).
+    /// True if this URL uses the AppleTalk `:/at/` transport syntax rather than TCP `://`.
     public let isAppleTalk: Bool
 
     public init(
@@ -1180,15 +1412,18 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         self.isAppleTalk = isAppleTalk
     }
 
-    /// True if this URL advertises an AFP-over-TCP endpoint (`afpovertcp` or `afp` with TCP host).
+    /// True if this URL advertises a reachable AFP-over-TCP endpoint (`afpovertcp` or `afp` with a TCP host).
     public var isAFPOverTCP: Bool {
         let lower = concreteType.lowercased()
         let isAFP = (lower == "afpovertcp" || lower == "afp" || lower.hasPrefix("afpovertcp.") || lower.hasPrefix("afp."))
         return isAFP && !isAppleTalk && host != nil
     }
 
-    /// Build a canonical AFP-over-TCP SLP URL:
-    /// `service:afpovertcp://<host>[:<port>]/?NAME=<encoded>` (or `afp://...` when `legacyScheme` is true).
+    /// Format a canonical AFP-over-TCP SLP URL:
+    /// `service:afpovertcp://<host>[:<port>]/?NAME=<encoded>` (or `afp://...` when `legacyScheme` is true
+    /// for Mac OS 8.5–9 Network Browser & Netatalk `afp` queries).
+    ///
+    /// Omits `:548` when `port == 548` to match Netatalk (`afp_config.c`) and AppleShare IP conventions.
     public static func afpOverTCPURL(
         host: String,
         port: UInt16 = SLPConstants.defaultAFPPort,
@@ -1209,7 +1444,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         return url
     }
 
-    /// Build an LPR SLP URL: `service:lpr://<host>[:<port>]/<queue>`.
+    /// Format an RFC 2609 LPR printer URL: `service:lpr://<host>[:<port>]/<queue>`.
     public static func lprURL(
         host: String,
         port: UInt16 = SLPConstants.defaultLPRPort,
@@ -1220,7 +1455,10 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         return "\(SLPConstants.lprServiceType)://\(authority)/\(percentEncodeQueryValue(queue))"
     }
 
-    /// Parse any SLP service URL. Returns `nil` if the string does not contain `:/`.
+    /// Parse any SLP service URL using explicit delimiter scanning (no regex).
+    ///
+    /// Returns `nil` if the input does not contain `":/"` (matching Apple `slpd/URLUtilities.cpp:IsURL`)
+    /// or has an invalid host/port authority.
     public static func parse(_ raw: String) -> SLPServiceURL? {
         let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty, let sepRange = slpFindSubstring(in: trimmed, of: ":/") else {
@@ -1230,6 +1468,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         let serviceType = String(trimmed[..<sepRange.lowerBound])
         guard !serviceType.isEmpty else { return nil }
 
+        // Strip RFC 2609 `"service:"` abstract prefix to obtain the concrete transport scheme.
         let concreteType: String
         if serviceType.lowercased().hasPrefix("service:") {
             concreteType = String(serviceType.dropFirst("service:".count))
@@ -1241,7 +1480,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         let afterColonSlash = String(trimmed[sepRange.upperBound...])
         let defaultPort = defaultPortForType(concreteType)
 
-        // AppleTalk URL form: `service:afpovertcp:/at/<server>:<zone>` or `afp:/at/<server>:<zone>`
+        // Classic AppleTalk-over-SLP URL form: `service:afpovertcp:/at/<server>:<zone>` or `afp:/at/<server>:<zone>`.
         if afterColonSlash.lowercased().hasPrefix("at/") {
             let atRest = String(afterColonSlash.dropFirst(3))
             let (base, queryName, queryZone) = splitQueryParameters(atRest)
@@ -1261,14 +1500,14 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
             )
         }
 
-        // Standard TCP/IP URL form: `://<host>[:<port>][/<path>][?NAME=...&ZONE=...]`
+        // Standard IP URL form: `://<host>[:<port>][/<path>][;url-attrs][?NAME=...&ZONE=...]` (RFC 2609 §2.1).
         guard afterColonSlash.hasPrefix("/") else {
             return nil
         }
         let authorityAndRest = String(afterColonSlash.dropFirst())
         let (beforeQuery, queryName, queryZone) = splitQueryParameters(authorityAndRest)
 
-        // Strip optional trailing `;attr=val` SLP URL attribute suffixes if present
+        // Strip optional RFC 2609 / Apple NSL `;attr=val` URL-embedded attribute suffixes.
         let cleanBeforeQuery: String
         if let semi = beforeQuery.firstIndex(of: ";") {
             cleanBeforeQuery = String(beforeQuery[..<semi])
@@ -1287,7 +1526,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
             path = nil
         }
 
-        // Strip optional `user:pass@` prefix if present (RFC 2165 §20.2)
+        // Strip optional `user[:password]@` prefix per RFC 2165 §20.2 / RFC 2609 §2.1.
         let hostPortPart: String
         if let atIdx = authority.lastIndex(of: "@") {
             hostPortPart = String(authority[authority.index(after: atIdx)...])
@@ -1323,11 +1562,12 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         return 0
     }
 
+    /// Parse `<host>[:<port>]` or `[<ipv6>][:<port>]`, applying `defaultPort` when omitted.
     private static func parseHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16)? {
         let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty else { return nil }
 
-        // IPv6 bracketed literal: `[fe80::1]:548`
+        // Bracketed IPv6 literal: `[fe80::1]:548`
         if trimmed.hasPrefix("[") {
             guard let closeIdx = trimmed.firstIndex(of: "]") else { return nil }
             let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx])
@@ -1342,7 +1582,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
             return (host, port)
         }
 
-        // Hostname or IPv4 with optional `:port`
+        // Hostname or IPv4 literal with optional `:port`
         if let colonIdx = trimmed.lastIndex(of: ":") {
             let host = String(trimmed[..<colonIdx])
             let portStr = String(trimmed[trimmed.index(after: colonIdx)...])
@@ -1355,6 +1595,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         return (trimmed, defaultPort)
     }
 
+    /// Split optional `?NAME=...&ZONE=...` query parameters used by Apple NSL and Netatalk.
     private static func splitQueryParameters(_ raw: String) -> (base: String, name: String?, zone: String?) {
         guard let qIdx = raw.firstIndex(of: "?") else {
             return (raw, nil, nil)
@@ -1376,7 +1617,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         return (base, name, zone)
     }
 
-    /// Percent-encode a server name / query value compatible with Netatalk & Mac OS 8.5–9 Network Browser.
+    /// Percent-encode a query parameter value (`NAME=` / `ZONE=`) leaving RFC 3986 unreserved bytes literal.
     public static func percentEncodeQueryValue(_ value: String) -> String {
         let hex: [Character] = Array("0123456789ABCDEF")
         var out = ""
@@ -1396,7 +1637,8 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         return out
     }
 
-    /// Percent-decode `%XX` sequences (UTF-8 first, falling back to MacRoman for Classic Mac OS 9 / Netatalk).
+    /// Percent-decode `%XX` sequences, trying strict UTF-8 first and falling back to MacRoman
+    /// for Classic Mac OS 8.5–9 and Netatalk 2.x (`srvloc_encode`) compatibility.
     public static func percentDecode(_ value: String) -> String {
         let utf8 = Array(value.utf8)
         var out: [UInt8] = []
@@ -1428,12 +1670,206 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
     }
 }
 
+// MARK: - Recursive-Descent Predicate Parser (RFC 2254 §4 / RFC 2608 §8.1 / RFC 2165 §5.4)
+
+/// Comparison operators supported by SLPv2 LDAPv3 search filters (RFC 2254 §4, RFC 2608 §8.1)
+/// and SLPv1 `<where>` predicates (RFC 2165 §5.4).
+public enum SLPPredicateOperator: Sendable, Equatable, Hashable {
+    /// Equality / wildcard match (`=` in RFC 2254, `==` in RFC 2165 §5.4).
+    case equal
+    /// Inequality (`!=`, RFC 2165 §5.4).
+    case notEqual
+    /// Less than or equal (`<=`, RFC 2254 §4, RFC 2165 §5.4).
+    case lessOrEqual
+    /// Greater than or equal (`>=`, RFC 2254 §4, RFC 2165 §5.4).
+    case greaterOrEqual
+    /// Strictly less than (`<`, RFC 2165 §5.4).
+    case lessThan
+    /// Strictly greater than (`>`, RFC 2165 §5.4).
+    case greaterThan
+    /// Approximate match (`~=`, RFC 2254 §4).
+    case approx
+}
+
+/// Abstract syntax tree node for a parsed SLPv1 / SLPv2 search predicate.
+public indirect enum SLPPredicateNode: Sendable, Equatable {
+    /// Logical conjunction `(& (f1) (f2) ...)` or RFC 2165 §5.4 comma-joined clauses.
+    case and([SLPPredicateNode])
+    /// Logical disjunction `(| (f1) (f2) ...)`.
+    case or([SLPPredicateNode])
+    /// Logical negation `(! (f))`.
+    case not(SLPPredicateNode)
+    /// Attribute or keyword presence test `(tag=*)` or `(keyword)` (RFC 2254 §4, RFC 2165 §5.4).
+    case present(tag: String)
+    /// Attribute comparison `(tag <op> value)`.
+    case comparison(tag: String, op: SLPPredicateOperator, value: String)
+}
+
+/// Recursive-descent parser for SLPv2 LDAPv3 search filters (RFC 2254 §4, RFC 2608 §8.1)
+/// and SLPv1 `<where>` predicates (RFC 2165 §5.4).
+///
+/// Uses an explicit character cursor with zero regexes, respecting `\XX` / `&#NNN;` escapes
+/// and supporting nested boolean combinators (`&`, `|`, `!`), presence `(tag=*)`, all
+/// comparison operators (`=`, `==`, `!=`, `<=`, `>=`, `<`, `>`, `~=`), and RFC 2165 top-level
+/// comma-separated `query-join` lists.
+public struct SLPPredicateParser: Sendable {
+    private let chars: [Character]
+    private var pos: Int = 0
+
+    /// Parse `raw` into a structured `SLPPredicateNode` AST. Returns `nil` for empty or malformed filters.
+    public static func parse(_ raw: String) -> SLPPredicateNode? {
+        let trimmed = slpTrimWhitespace(raw)
+        guard !trimmed.isEmpty else { return nil }
+        var parser = SLPPredicateParser(chars: Array(trimmed))
+        return parser.parseTopLevel()
+    }
+
+    private mutating func skipWhitespace() {
+        while pos < chars.count && chars[pos].isWhitespace {
+            pos += 1
+        }
+    }
+
+    private func peek() -> Character? {
+        pos < chars.count ? chars[pos] : nil
+    }
+
+    /// Parse either a single filter or an RFC 2165 §5.4 comma-separated `query-join` conjunction.
+    private mutating func parseTopLevel() -> SLPPredicateNode? {
+        skipWhitespace()
+        guard let first = parseFilter() else { return nil }
+        skipWhitespace()
+
+        var items = [first]
+        while peek() == "," {
+            pos += 1 // consume ','
+            skipWhitespace()
+            guard let next = parseFilter() else { return nil }
+            items.append(next)
+            skipWhitespace()
+        }
+        guard pos == chars.count else { return nil }
+        return items.count == 1 ? items[0] : .and(items)
+    }
+
+    /// Parse a single filter expression, either parenthesized `(...)` or a bare top-level item.
+    private mutating func parseFilter() -> SLPPredicateNode? {
+        skipWhitespace()
+        guard let ch = peek() else { return nil }
+        if ch == "(" {
+            pos += 1 // consume '('
+            skipWhitespace()
+            guard let inner = parseFilterComp() else { return nil }
+            skipWhitespace()
+            guard peek() == ")" else { return nil }
+            pos += 1 // consume ')'
+            return inner
+        }
+        return parseItem(stopAtCloseParen: false)
+    }
+
+    /// Parse the interior of `(...)`: `&` / `|` / `!` boolean combinator or comparison/presence item.
+    private mutating func parseFilterComp() -> SLPPredicateNode? {
+        guard let ch = peek() else { return nil }
+        switch ch {
+        case "&":
+            pos += 1
+            let children = parseFilterList()
+            return children.isEmpty ? nil : .and(children)
+        case "|":
+            pos += 1
+            let children = parseFilterList()
+            return children.isEmpty ? nil : .or(children)
+        case "!":
+            pos += 1
+            guard let child = parseFilter() else { return nil }
+            return .not(child)
+        default:
+            return parseItem(stopAtCloseParen: true)
+        }
+    }
+
+    /// Parse one or more consecutive `(...)` child filters inside `(& ...)` or `(| ...)`.
+    private mutating func parseFilterList() -> [SLPPredicateNode] {
+        var list: [SLPPredicateNode] = []
+        while true {
+            skipWhitespace()
+            guard peek() == "(" else { break }
+            guard let child = parseFilter() else { return [] }
+            list.append(child)
+        }
+        return list
+    }
+
+    /// Parse an atomic `<tag> <op> <value>` comparison or keyword presence item.
+    private mutating func parseItem(stopAtCloseParen: Bool) -> SLPPredicateNode? {
+        let start = pos
+        var opStart: Int?
+        var opEnd: Int?
+        var parsedOp: SLPPredicateOperator?
+
+        // Scan forward until matching ')' (or top-level ','), recording the first operator encountered.
+        while pos < chars.count {
+            let c = chars[pos]
+            if stopAtCloseParen && c == ")" { break }
+            if !stopAtCloseParen && c == "," { break }
+
+            // Skip backslash-escaped `\XX` sequence so escaped characters never split an operator.
+            if c == "\\" && pos + 2 < chars.count {
+                pos += 3
+                continue
+            }
+
+            if parsedOp == nil {
+                let next: Character? = (pos + 1 < chars.count) ? chars[pos + 1] : nil
+                if c == "!" && next == "=" {
+                    opStart = pos; opEnd = pos + 2; parsedOp = .notEqual; pos += 2; continue
+                } else if c == "=" && next == "=" {
+                    opStart = pos; opEnd = pos + 2; parsedOp = .equal; pos += 2; continue
+                } else if c == "<" && next == "=" {
+                    opStart = pos; opEnd = pos + 2; parsedOp = .lessOrEqual; pos += 2; continue
+                } else if c == ">" && next == "=" {
+                    opStart = pos; opEnd = pos + 2; parsedOp = .greaterOrEqual; pos += 2; continue
+                } else if c == "~" && next == "=" {
+                    opStart = pos; opEnd = pos + 2; parsedOp = .approx; pos += 2; continue
+                } else if c == "=" {
+                    opStart = pos; opEnd = pos + 1; parsedOp = .equal; pos += 1; continue
+                } else if c == "<" {
+                    opStart = pos; opEnd = pos + 1; parsedOp = .lessThan; pos += 1; continue
+                } else if c == ">" {
+                    opStart = pos; opEnd = pos + 1; parsedOp = .greaterThan; pos += 1; continue
+                }
+            }
+            pos += 1
+        }
+
+        guard pos > start else { return nil }
+        guard let op = parsedOp, let oStart = opStart, let oEnd = opEnd else {
+            // No operator found: keyword presence test `(keyword)` (RFC 2165 §5.4).
+            let kw = slpTrimWhitespace(String(chars[start..<pos]))
+            return kw.isEmpty ? nil : .present(tag: kw)
+        }
+
+        let tag = slpTrimWhitespace(String(chars[start..<oStart]))
+        guard !tag.isEmpty else { return nil }
+        let rawVal = slpTrimWhitespace(String(chars[oEnd..<pos]))
+        if op == .equal && rawVal == "*" {
+            return .present(tag: tag)
+        }
+        let unescaped = SLPAttributeCodec.unescapeValue(rawVal, version: .v2)
+        return .comparison(tag: tag, op: op, value: unescaped)
+    }
+}
+
 // MARK: - Scope, Service Type & Predicate Matching
 
+/// String normalization, scope matching, wildcard matching, and predicate evaluation per
+/// RFC 2165 §5.3–§5.5 and RFC 2608 §6.4 & §8.1.
 public enum SLPMatcher {
 
     /// Normalize an SLP string for comparison per RFC 2608 §6.4 / RFC 2165 §5.5:
-    /// trim leading/trailing whitespace, collapse internal whitespace, ASCII lowercase.
+    /// trims leading/trailing whitespace, folds internal whitespace runs to a single space,
+    /// and lowercases ASCII characters.
     public static func normalize(_ string: String) -> String {
         let trimmed = slpTrimWhitespace(string)
         var out = ""
@@ -1452,10 +1888,13 @@ public enum SLPMatcher {
         return out
     }
 
-    /// Check whether a request scope list matches a registered service's scopes.
-    /// - SLPv1: unscoped (`requested.isEmpty`) matches unscoped services OR `"DEFAULT"` (RFC 2608 App. A interop);
-    ///   scoped requests match if the scope matches OR the service is unscoped (RFC 2165 §5.3).
-    /// - SLPv2: `requested` must be non-empty (except for SA/DA discovery) and share at least one scope case-insensitively.
+    /// Evaluate whether a request's scope list matches a registered service's scopes.
+    ///
+    /// - **SLPv1 (RFC 2165 §5.3 + RFC 2608 App. A interop):** An unscoped request (`requested.isEmpty`)
+    ///   matches unscoped registrations or `"DEFAULT"`; a scoped request matches services registered in
+    ///   that scope or unscoped services.
+    /// - **SLPv2 (RFC 2608 §6, §8.1, §11.1):** `requested` MUST be non-empty (for non-SA/DA queries)
+    ///   and share at least one scope case-insensitively with `registered`.
     public static func scopeMatches(
         requested: [String],
         registered: [String],
@@ -1481,7 +1920,8 @@ public enum SLPMatcher {
         }
     }
 
-    /// Normalize a service type string for matching (strips optional leading `"service:"` and trailing `"://"` / `":"`).
+    /// Normalize a service type string for case-insensitive matching by stripping any optional
+    /// `"service:"` prefix and trailing `"://"` or `":"` delimiters.
     public static func canonicalServiceTypeKey(_ raw: String) -> String {
         var s = normalize(raw)
         if s.hasPrefix("service:") {
@@ -1493,7 +1933,8 @@ public enum SLPMatcher {
         return s
     }
 
-    /// Case-insensitive wildcard matcher supporting `*` (used for SLP attribute tags & predicates).
+    /// Linear-time case-insensitive wildcard matcher supporting `*` (used for RFC 2608 §8.1/§9.4
+    /// substring filters and attribute tag selection lists).
     public static func wildcardMatch(_ value: String, pattern: String) -> Bool {
         let v = Array(normalize(value))
         let p = Array(normalize(pattern))
@@ -1524,118 +1965,98 @@ public enum SLPMatcher {
         return pi == p.count
     }
 
-    /// Evaluate an SLPv2 LDAPv3 / SLPv1 predicate against a service's attributes.
-    /// Empty predicates always match. Supports `(tag=value)`, `(tag==value)`, `!(...)`, `(&...)`, `(|...)`.
+    /// Evaluate an SLPv2 LDAPv3 search filter (RFC 2254 / RFC 2608 §8.1) or SLPv1 `<where>` predicate
+    /// (RFC 2165 §5.4) against a service's attributes.
+    ///
+    /// An empty predicate matches every service. Non-empty predicates are parsed by `SLPPredicateParser`
+    /// into an AST and evaluated recursively; malformed predicates evaluate to `false`.
     public static func predicateMatches(_ predicate: String, attributes: [SLPAttribute]) -> Bool {
         let trimmed = slpTrimWhitespace(predicate)
         guard !trimmed.isEmpty else { return true }
-        return evalFilter(trimmed, attributes: attributes)
+        guard let ast = SLPPredicateParser.parse(trimmed) else { return false }
+        return evaluate(ast, attributes: attributes)
     }
 
-    private static func evalFilter(_ expr: String, attributes: [SLPAttribute]) -> Bool {
-        var s = slpTrimWhitespace(expr)
-        guard !s.isEmpty else { return true }
-        if s.hasPrefix("(") && s.hasSuffix(")") && matchingCloseParen(s) == s.index(before: s.endIndex) {
-            s = slpTrimWhitespace(s.dropFirst().dropLast())
-        }
-        if s.hasPrefix("&") {
-            let children = splitSubfilters(String(s.dropFirst()))
-            return children.allSatisfy { evalFilter($0, attributes: attributes) }
-        }
-        if s.hasPrefix("|") {
-            let children = splitSubfilters(String(s.dropFirst()))
-            return children.contains { evalFilter($0, attributes: attributes) }
-        }
-        if s.hasPrefix("!") {
-            let rest = slpTrimWhitespace(s.dropFirst())
-            return !evalFilter(rest, attributes: attributes)
-        }
-        // Simple comparison: tag==val, tag!=val, tag=val
-        if let range = slpFindSubstring(in: s, of: "!=") {
-            let tag = String(s[..<range.lowerBound])
-            let val = String(s[range.upperBound...])
-            return !attributeEquals(tag: tag, pattern: val, in: attributes)
-        }
-        if let range = slpFindSubstring(in: s, of: "==") {
-            let tag = String(s[..<range.lowerBound])
-            let val = String(s[range.upperBound...])
-            return attributeEquals(tag: tag, pattern: val, in: attributes)
-        }
-        if let range = slpFindSubstring(in: s, of: "=") {
-            let tag = String(s[..<range.lowerBound])
-            let val = String(s[range.upperBound...])
-            return attributeEquals(tag: tag, pattern: val, in: attributes)
-        }
-        // Keyword presence
-        let normTag = normalize(s)
-        return attributes.contains { normalize($0.tag) == normTag }
-    }
-
-    private static func attributeEquals(tag: String, pattern: String, in attributes: [SLPAttribute]) -> Bool {
-        let normTag = normalize(tag)
-        let normPattern = normalize(pattern)
-        for attr in attributes where normalize(attr.tag) == normTag {
-            if normPattern == "*" { return true }
-            if attr.values.contains(where: { wildcardMatch($0, pattern: pattern) }) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private static func matchingCloseParen(_ s: String) -> String.Index? {
-        var depth = 0
-        for idx in s.indices {
-            if s[idx] == "(" { depth += 1 }
-            else if s[idx] == ")" {
-                depth -= 1
-                if depth == 0 { return idx }
-            }
-        }
-        return nil
-    }
-
-    private static func splitSubfilters(_ s: String) -> [String] {
-        var result: [String] = []
-        var depth = 0
-        var start: String.Index?
-        for idx in s.indices {
-            if s[idx] == "(" {
-                if depth == 0 { start = idx }
-                depth += 1
-            } else if s[idx] == ")" {
-                depth -= 1
-                if depth == 0, let st = start {
-                    result.append(String(s[st...idx]))
-                    start = nil
+    private static func evaluate(_ node: SLPPredicateNode, attributes: [SLPAttribute]) -> Bool {
+        switch node {
+        case .and(let children):
+            return children.allSatisfy { evaluate($0, attributes: attributes) }
+        case .or(let children):
+            return children.contains { evaluate($0, attributes: attributes) }
+        case .not(let child):
+            return !evaluate(child, attributes: attributes)
+        case .present(let tag):
+            let normTag = normalize(tag)
+            return attributes.contains { normalize($0.tag) == normTag }
+        case .comparison(let tag, let op, let targetValue):
+            let normTag = normalize(tag)
+            let matchingAttrs = attributes.filter { normalize($0.tag) == normTag }
+            guard !matchingAttrs.isEmpty else { return false }
+            switch op {
+            case .equal, .approx:
+                return matchingAttrs.contains { attr in
+                    attr.values.contains { wildcardMatch($0, pattern: targetValue) }
+                }
+            case .notEqual:
+                return !matchingAttrs.contains { attr in
+                    attr.values.contains { wildcardMatch($0, pattern: targetValue) }
+                }
+            case .lessOrEqual, .greaterOrEqual, .lessThan, .greaterThan:
+                return matchingAttrs.contains { attr in
+                    attr.values.contains { compareValues($0, targetValue, op: op) }
                 }
             }
         }
-        return result
+    }
+
+    /// Compare two attribute values numerically if both are 64-bit signed integers (RFC 2608 §5 / RFC 2165 §20.3),
+    /// otherwise lexically after SLP string normalization (RFC 2608 §6.4).
+    private static func compareValues(_ lhs: String, _ rhs: String, op: SLPPredicateOperator) -> Bool {
+        if let li = Int64(slpTrimWhitespace(lhs)), let ri = Int64(slpTrimWhitespace(rhs)) {
+            switch op {
+            case .lessOrEqual: return li <= ri
+            case .greaterOrEqual: return li >= ri
+            case .lessThan: return li < ri
+            case .greaterThan: return li > ri
+            default: return false
+            }
+        }
+        let nl = normalize(lhs)
+        let nr = normalize(rhs)
+        switch op {
+        case .lessOrEqual: return nl <= nr
+        case .greaterOrEqual: return nl >= nr
+        case .lessThan: return nl < nr
+        case .greaterThan: return nl > nr
+        default: return false
+        }
     }
 }
 
 // MARK: - Extensible Service Registration & Pure SA Responder Engine
 
-/// A service advertised by an `SLPServiceAgent`.
-/// Extensible across AFP (`service:afpovertcp`), LPR (`service:lpr`), and any other SLP service type.
+/// Extensible service entry advertised by an `SLPServiceAgent`.
+///
+/// Supports AFP over TCP (`service:afpovertcp` + legacy `afp` alias for Mac OS 8.5–9 Network Browser),
+/// LPR virtual printing (`service:lpr`), and arbitrary future SLP service types.
 public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiable {
+    /// Unique registry identifier used for updates and unregistration.
     public var id: String
-    /// Canonical advertised service type (e.g. `"service:afpovertcp"` or `"service:lpr"`).
+    /// Canonical advertised service type returned in `SrvTypeRply` (e.g. `"service:afpovertcp"`, `"service:lpr"`).
     public var serviceType: String
     /// Additional service type aliases that match incoming `SrvRqst` queries (e.g. `["afpovertcp", "service:afp", "afp"]`).
     public var serviceTypeAliases: [String]
-    /// Primary service URL (e.g. `"service:afpovertcp://192.168.1.42/?NAME=AfterTalk"`).
+    /// Primary service URL advertised for `serviceType` (e.g. `"service:afpovertcp://192.168.1.42/?NAME=AfterTalk"`).
     public var url: String
-    /// Optional per-alias URL overrides keyed by canonical service type (e.g. `"afp"` -> `"afp://192.168.1.42/?NAME=AfterTalk"`).
+    /// Optional per-alias URL overrides keyed by canonical service type (e.g. `"afp"` → `"afp://192.168.1.42/?NAME=AfterTalk"`).
     public var aliasURLs: [String: String]
-    /// Scopes this service belongs to (defaults to `["DEFAULT"]`).
+    /// Scopes in which this service is advertised (defaults to `["DEFAULT"]`, RFC 2608 §6).
     public var scopes: [String]
-    /// Attributes returned in `AttrRply` and matched against `SrvRqst` predicates.
+    /// Service attributes returned in `AttrRply` and evaluated against `SrvRqst` predicates.
     public var attributes: [SLPAttribute]
-    /// Lifetime in seconds (default 10800).
+    /// Advertisement lifetime in seconds (RFC 2165 §4.4, RFC 2608 §4.3).
     public var lifetime: UInt16
-    /// Naming authority (`""` for default IANA).
+    /// Naming authority (`""` for default IANA, RFC 2608 §10.1).
     public var namingAuthority: String
 
     public init(
@@ -1661,7 +2082,10 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
     }
 
     /// Build a standard AFP-over-TCP registration compatible with Mac OS 8.5–9 Network Browser,
-    /// Mac OS X 10.0–10.1 NSL/SLP, Netatalk, and RFC 2608 `service:afpovertcp` clients.
+    /// Mac OS X 10.0–10.1 NSL/SLP, Netatalk 2.x, and RFC 2608 `service:afpovertcp` UAs.
+    ///
+    /// Queries for `service:afpovertcp` / `afpovertcp` receive `service:afpovertcp://<host>[:<port>]/?NAME=<name>`,
+    /// while legacy Mac OS 8.5–9 / NSL queries for `afp` / `service:afp` receive `afp://<host>[:<port>]/?NAME=<name>`.
     public static func afpOverTCP(
         name: String,
         host: String,
@@ -1688,7 +2112,7 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
         )
     }
 
-    /// Build a standard LPR printer registration (`service:lpr://host[:port]/queue`).
+    /// Build a standard RFC 2609 LPR printer registration (`service:lpr://<host>[:<port>]/<queue>`).
     public static func lpr(
         name: String,
         host: String,
@@ -1714,7 +2138,7 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
         )
     }
 
-    /// Return the URL to advertise for a queried service type, if this registration matches it.
+    /// Return the URL to advertise for a queried service type, or `nil` if this registration does not match.
     public func matchingURL(forQueriedServiceType queried: String) -> String? {
         let key = SLPMatcher.canonicalServiceTypeKey(queried)
         guard !key.isEmpty else { return nil }
@@ -1729,8 +2153,8 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
         return nil
     }
 
-    /// True if `urlOrType` matches this registration's primary URL, an alias URL,
-    /// the same parsed endpoint `(concreteType, host, port)`, or its service type.
+    /// Return true if an `AttrRqst` target matches this registration's primary URL, an alias URL,
+    /// the same parsed `(concreteType, host, port)` endpoint (for UAs that omit `?NAME=`), or its service type.
     public func matchesAttrTarget(_ urlOrType: String) -> Bool {
         let normTarget = SLPMatcher.normalize(urlOrType)
         if SLPMatcher.normalize(url) == normTarget {
@@ -1752,7 +2176,7 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
         return matchingURL(forQueriedServiceType: urlOrType) != nil
     }
 
-    /// All distinct URLs associated with this registration (primary + alias overrides).
+    /// All distinct URLs associated with this registration (primary URL plus any alias overrides).
     public var allURLs: [String] {
         var result = [url]
         for candidate in aliasURLs.values where !result.contains(candidate) {
@@ -1762,20 +2186,29 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
     }
 }
 
-/// Pure, deterministic SLP Service Agent request-to-reply engine (WASI-safe).
-/// Evaluates RFC 2165 (SLPv1) & RFC 2608 (SLPv2) `SrvRqst`, `SrvTypeRqst`, and `AttrRqst`
-/// including PRList suppression, multicast silence rules, scope matching, and `SAAdvert`.
+/// Pure, deterministic SLPv1 & SLPv2 Service Agent request-to-reply state machine (WASI-safe).
+///
+/// Enforces RFC 2165 and RFC 2608 responder rules:
+/// - **PRList suppression (RFC 2165 §21.2, RFC 2608 §6.3):** silently drops requests listing any local IPv4 address.
+/// - **Multicast silence (RFC 2165 §5.1, RFC 2608 §6.1, §7, §8.2, §11.1):** never emits empty replies or error
+///   packets in response to multicast/broadcast queries.
+/// - **Unicast error reporting (RFC 2608 §7):** returns `PARSE_ERROR` or `SCOPE_NOT_SUPPORTED` for invalid unicast requests.
+/// - **SLPv2 SA discovery (RFC 2608 §8.6):** replies to `SrvRqst("service:service-agent")` with `SAAdvert`.
 public enum SLPServiceResponder {
 
+    /// Evaluate an incoming decoded SLP request and return the reply `SLPPacket` to unicast back,
+    /// or `nil` if the request must be silently ignored.
     public static func handleRequest(
         _ packet: SLPPacket,
         registrations: [SLPServiceRegistration],
         localAddresses: Set<String> = [],
         receivedViaMulticast: Bool = false
     ) -> SLPPacket? {
+        // SLPv2 carries REQUEST_MCAST in header flags; SLPv1 relies on socket destination detection.
         let isMulticast = receivedViaMulticast || packet.isMulticast
         let normalizedLocal = Set(localAddresses.map { slpTrimWhitespace($0).lowercased() })
 
+        // RFC 2608 §6.3 / RFC 2165 §21.2: SA MUST NOT reply if any of its addresses is already in PRList.
         func suppressedByPRList(_ prList: [String]) -> Bool {
             guard !normalizedLocal.isEmpty else { return false }
             return prList.contains { normalizedLocal.contains(slpTrimWhitespace($0).lowercased()) }
@@ -1788,14 +2221,15 @@ public enum SLPServiceResponder {
             }
             let queriedKey = SLPMatcher.canonicalServiceTypeKey(req.serviceType)
             if queriedKey.isEmpty {
+                // RFC 2608 §8.1: Empty service type is a PARSE_ERROR (unicast only).
                 return isMulticast ? nil : errorReply(for: packet, code: .parseError)
             }
 
-            // RFC 2608 §8.6: SA Discovery (`SrvRqst` for `service:service-agent` -> `SAAdvert`)
+            // RFC 2608 §8.6: Service Agent Discovery (`SrvRqst` for `"service:service-agent"` → `SAAdvert`).
             if packet.version == .v2 && queriedKey == "service-agent" {
                 guard !registrations.isEmpty else { return nil }
                 let saScopes = uniqueScopes(from: registrations)
-                // Empty scope list is explicitly allowed for SA discovery (RFC 2608 §8.6)
+                // RFC 2608 §8.6 & §11.2 explicitly permit an empty scope list for SA discovery.
                 if !req.scopes.isEmpty && !SLPMatcher.scopeMatches(requested: req.scopes, registered: saScopes, version: .v2) {
                     return nil
                 }
@@ -1814,7 +2248,7 @@ public enum SLPServiceResponder {
                 )
             }
 
-            // RFC 2608 §8.1: empty scope list is illegal for non-SA/DA SLPv2 requests
+            // RFC 2608 §8.1 & §11.1: Empty scope list is forbidden on regular SLPv2 requests.
             if packet.version == .v2 && req.scopes.isEmpty {
                 return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
             }
@@ -1839,7 +2273,7 @@ public enum SLPServiceResponder {
                 return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
             }
             if matchedEntries.isEmpty && isMulticast {
-                // RFC 2608 §8.2 & RFC 2165 §5.1: MUST NOT send empty SrvRply to multicast
+                // RFC 2608 §8.2 & RFC 2165 §5.1: MUST NOT send an empty SrvRply to a multicast request.
                 return nil
             }
             return SLPPacket(
@@ -1869,6 +2303,7 @@ public enum SLPServiceResponder {
                 guard namingAuthorityMatches(req.namingAuthority, serviceNA: reg.namingAuthority) else {
                     continue
                 }
+                // RFC 2608 §10.2 & RFC 2165 §8: append `.na` suffix only for non-IANA naming authorities.
                 let formattedType: String
                 if reg.namingAuthority.isEmpty {
                     formattedType = reg.serviceType
@@ -1909,7 +2344,7 @@ public enum SLPServiceResponder {
             var anyTargetMatched = false
 
             for reg in registrations {
-                // RFC 2165 §12: scope is ignored in SLPv1 AttrRqst if a full URL is supplied
+                // RFC 2165 §12: Scope in SLPv1 AttrRqst is ignored if a full service URL is provided.
                 let scopeOK = (packet.version == .v1 && isFullURL)
                     || SLPMatcher.scopeMatches(requested: req.scopes, registered: reg.scopes, version: packet.version)
                 guard scopeOK else { continue }
@@ -1925,10 +2360,7 @@ public enum SLPServiceResponder {
             if !anyScopeMatched && !registrations.isEmpty {
                 return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
             }
-            if !anyTargetMatched && isMulticast {
-                return nil
-            }
-            if collected.isEmpty && isMulticast {
+            if (!anyTargetMatched || collected.isEmpty) && isMulticast {
                 return nil
             }
             return SLPPacket(
@@ -1944,6 +2376,7 @@ public enum SLPServiceResponder {
         }
     }
 
+    /// Construct a matching unicast error reply preserving version, XID, language tag, and charset (RFC 2608 §7).
     private static func errorReply(for request: SLPPacket, code: SLPErrorCode) -> SLPPacket? {
         let replyBody: SLPMessageBody
         switch request.body {

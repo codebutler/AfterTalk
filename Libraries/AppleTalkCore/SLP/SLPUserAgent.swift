@@ -3,7 +3,7 @@
 //
 // Client-side SLPv1 (RFC 2165, 224.0.1.22:427) + SLPv2 (RFC 2608, 239.255.255.253:427)
 // User Agent (UA) for discovering AFP-over-TCP servers (Mac OS 8.5–9 Personal File Sharing,
-// AppleShare IP, Netatalk, AfterTalk) and other SLP services over pure TCP/IP.
+// AppleShare IP, Netatalk 2.x, AfterTalk) and other SLP services over pure TCP/IP.
 
 #if os(WASI)
 import FoundationEssentials
@@ -19,30 +19,31 @@ import Darwin
 import Glibc
 #endif
 
-// MARK: - Discovered Server Model (WASI-safe)
+// MARK: - Discovered Server Model (WASI-Safe)
 
-/// A service endpoint discovered via SLPv1 or SLPv2.
+/// A TCP/IP service endpoint discovered via SLPv1 (RFC 2165) or SLPv2 (RFC 2608).
 public struct SLPDiscoveredServer: Identifiable, Equatable, Hashable, Sendable {
+    /// Stable deduplication key formatted as `"\(host.lowercased()):\(port)"`.
     public let id: String
-    /// Human-readable server name (from URL `?NAME=`, `AttrRply`, or host fallback).
+    /// Human-readable server name (extracted from URL `?NAME=`, unicast `AttrRply`, or host fallback).
     public var name: String
-    /// Target hostname or IPv4/IPv6 address.
+    /// Target hostname or IPv4/IPv6 address parsed from the SLP service URL.
     public let host: String
-    /// Target TCP port (e.g. 548 for AFP, 515 for LPR).
+    /// Target TCP port (e.g. `548` for AFP over TCP, `515` for LPR).
     public let port: UInt16
-    /// Raw SLP service URL returned in `SrvRply`.
+    /// Raw SLP service URL string returned in `SrvRply`.
     public let url: String
-    /// Advertised service type (e.g. `"service:afpovertcp"`, `"afp"`, `"service:lpr"`).
+    /// Advertised service type prefix (e.g. `"service:afpovertcp"`, `"afp"`, `"service:lpr"`).
     public let serviceType: String
     /// Scope queried when discovering this service (e.g. `"DEFAULT"`).
     public let scope: String
-    /// SLP version used by the responding Service Agent.
+    /// Protocol version used by the responding Service Agent (`.v1` or `.v2`).
     public let slpVersion: SLPVersion
-    /// Advertised URL lifetime in seconds.
+    /// Advertised URL cache lifetime in seconds (RFC 2165 §4.4, RFC 2608 §4.3).
     public let lifetime: UInt16
-    /// Responder IP address (from UDP source address).
+    /// IPv4 address of the SA that sent the `SrvRply` (used for follow-up unicast `AttrRqst` queries).
     public let responderAddress: String
-    /// Optional attributes retrieved via `AttrRqst`.
+    /// Optional attributes retrieved via follow-up `AttrRqst` (`AttrRply`).
     public var attributes: [SLPAttribute]
 
     public init(
@@ -78,15 +79,24 @@ public struct SLPDiscoveredServer: Identifiable, Equatable, Hashable, Sendable {
 
 private let slpUALogger = Logger(label: "com.codebutler.aftertalk.slp.ua")
 
-/// Client-side SLPv1 + SLPv2 User Agent for multicast and unicast service discovery.
+/// Client-side SLPv1 (RFC 2165) and SLPv2 (RFC 2608) User Agent (UA) for multicast and unicast discovery.
+///
+/// Opens an ephemeral UDP socket (requiring zero root privileges), transmits multicast `SrvRqst`
+/// packets out every active IPv4 multicast interface to both `224.0.1.22:427` (SLPv1) and
+/// `239.255.255.253:427` (SLPv2) with `PRList` convergence across retries (RFC 2608 §6.3, RFC 2165 §21.2),
+/// collects unicast `SrvRply` datagrams matching the transmitted XIDs, and optionally sends a unicast
+/// `AttrRqst` to enrich servers whose service URL omitted `?NAME=`.
 public struct SLPUserAgent: Sendable {
+    /// Destination UDP port for SLP requests (defaults to `427`, RFC 2165 §23, RFC 2608 §6.1).
     public let targetPort: UInt16
+    /// SLPv1 multicast group address (defaults to `224.0.1.22`, RFC 2165 §23).
     public let v1MulticastGroup: String
+    /// SLPv2 multicast group address (defaults to `239.255.255.253`, RFC 2608 §6.1).
     public let v2MulticastGroup: String
-    /// Optional unicast target host (e.g. `"127.0.0.1"` for tests or direct SA queries).
-    /// When nil, queries are sent to the SLPv1 and SLPv2 multicast addresses.
+    /// Optional unicast target host (e.g. `"127.0.0.1"` for loopback tests or direct SA queries).
+    /// When `nil`, requests are sent to the SLPv1 and SLPv2 multicast groups with `REQUEST_MCAST` set.
     public let unicastHost: String?
-    /// Optional deterministic in-process packet bus for tests.
+    /// Optional deterministic in-process packet bus for unit tests.
     private let bus: SLPPacketBus?
 
     public init(
@@ -103,8 +113,11 @@ public struct SLPUserAgent: Sendable {
         self.bus = bus
     }
 
-    /// Discover AFP-over-TCP servers via both SLPv2 (`service:afpovertcp`, `afp`)
-    /// and SLPv1 (`service:afpovertcp`, `afp`), deduplicating by `(host, port)`.
+    /// Discover AFP-over-TCP servers by querying both `"service:afpovertcp"` (RFC 2609) and `"afp"`
+    /// (Mac OS 8.5–9 Network Browser, Mac OS X 10.0–10.1 NSL, Netatalk 2.x) across SLPv2 and SLPv1.
+    ///
+    /// Non-TCP AppleTalk `:/at/` URLs are filtered out (`afpOnly: true`), and duplicate replies for
+    /// the same `(host, port)` are coalesced preferring explicit `?NAME=` labels and SLPv2 over SLPv1.
     public func discoverAFPServers(
         scopes: [String] = [SLPConstants.defaultScope],
         versions: [SLPVersion] = [.v2, .v1],
@@ -123,7 +136,7 @@ public struct SLPUserAgent: Sendable {
         )
     }
 
-    /// Discover services matching the given `serviceTypes` across the requested SLP versions.
+    /// Discover services matching `serviceTypes` across the requested SLP versions, deduplicating by `(host, port)`.
     public func discover(
         serviceTypes: [String],
         scopes: [String] = [SLPConstants.defaultScope],
@@ -158,8 +171,8 @@ public struct SLPUserAgent: Sendable {
             )
         }
 
-        // Parse & deduplicate replies by (host, port), preferring entries with explicit display names
-        // and preferring SLPv2 over SLPv1 when both answer for the same endpoint.
+        // Parse & deduplicate replies by normalized `(host, port)`, preferring entries that carry
+        // an explicit `?NAME=` display name and preferring SLPv2 over SLPv1 on ties.
         var byKey: [String: SLPDiscoveredServer] = [:]
         var hasExplicitName = Set<String>()
 
@@ -206,7 +219,8 @@ public struct SLPUserAgent: Sendable {
             }
         }
 
-        // Optionally query `AttrRqst` for any discovered server whose URL lacked `?NAME=...`
+        // Follow-up unicast `AttrRqst` (RFC 2608 §10.3 / RFC 2165 §12) for any server whose URL
+        // omitted `?NAME=`, checking `NAME` and `server-name` attributes.
         if fetchMissingNames {
             for (key, var server) in byKey where !hasExplicitName.contains(key) && !server.responderAddress.isEmpty {
                 if let attrs = try? await queryAttributes(
@@ -236,7 +250,8 @@ public struct SLPUserAgent: Sendable {
         }
     }
 
-    /// Send a `SrvTypeRqst` and return all discovered service type strings.
+    /// Send `SrvTypeRqst` (RFC 2165 §7, RFC 2608 §10.1) across `versions` and return all unique
+    /// discovered service type strings.
     public func discoverServiceTypes(
         namingAuthority: SLPNamingAuthority = .all,
         scopes: [String] = [SLPConstants.defaultScope],
@@ -249,6 +264,7 @@ public struct SLPUserAgent: Sendable {
         for version in versions {
             let isMcast = (unicastHost == nil)
             let dest = unicastHost ?? (version == .v1 ? v1MulticastGroup : v2MulticastGroup)
+            // RFC 2165 §7: empty scope in SLPv1 SrvTypeRqst returns all types for the requested NA.
             let reqScopes = (version == .v1 && scopes == [SLPConstants.defaultScope]) ? [] : scopes
             let pkt = SLPPacket(
                 version: version,
@@ -276,7 +292,7 @@ public struct SLPUserAgent: Sendable {
         return results
     }
 
-    /// Send a unicast `AttrRqst` to a specific Service Agent and return its parsed attributes.
+    /// Send a unicast `AttrRqst` (RFC 2165 §12, RFC 2608 §10.3) to `host:port` and return its parsed attributes.
     public func queryAttributes(
         urlOrServiceType: String,
         from host: String,
@@ -312,8 +328,9 @@ public struct SLPUserAgent: Sendable {
         return []
     }
 
-    // MARK: - Transport Execution (UDP & Bus)
+    // MARK: - Transport Execution (Multicast Convergence over UDP & Bus)
 
+    /// Build one `SrvRqst` per `(version, serviceType)` pair with distinct XIDs and the current `PRList`.
     private func buildSrvRqstBatch(
         serviceTypes: [String],
         scopes: [String],
@@ -347,6 +364,7 @@ public struct SLPUserAgent: Sendable {
         return batch
     }
 
+    /// Execute multicast convergence retries over the deterministic in-memory `SLPPacketBus`.
     private func executeBusDiscovery(
         bus: SLPPacketBus,
         serviceTypes: [String],
@@ -376,6 +394,7 @@ public struct SLPUserAgent: Sendable {
 
         for attempt in 0..<retries {
             if Task.isCancelled { break }
+            // RFC 2608 §6.3 / RFC 2165 §21.2: include all previously seen responder IPs in PRList on retries.
             let prList = attempt == 0 ? [] : state.responderHosts()
             let batch = buildSrvRqstBatch(
                 serviceTypes: serviceTypes,
@@ -402,6 +421,7 @@ public struct SLPUserAgent: Sendable {
         return state.matchingReplies()
     }
 
+    /// Execute multicast convergence retries over a real ephemeral POSIX UDP socket.
     private func executeUDPDiscovery(
         serviceTypes: [String],
         scopes: [String],
@@ -417,6 +437,7 @@ public struct SLPUserAgent: Sendable {
         source.setEventHandler {
             Self.drainUDPReplySocket(sock, into: state)
         }
+        // Close socket strictly in cancel handler to prevent FD-reuse races with libdispatch.
         source.setCancelHandler {
             _ = close(sock)
         }
@@ -430,6 +451,7 @@ public struct SLPUserAgent: Sendable {
 
         for attempt in 0..<retries {
             if Task.isCancelled { break }
+            // RFC 2608 §6.3 / RFC 2165 §21.2: accumulate previous responders in PRList across retries.
             let prList = attempt == 0 ? [] : state.responderHosts()
             let batch = buildSrvRqstBatch(
                 serviceTypes: serviceTypes,
@@ -451,6 +473,7 @@ public struct SLPUserAgent: Sendable {
         return state.matchingReplies()
     }
 
+    /// Send a one-shot batch of SLP requests (`SrvTypeRqst` or unicast `AttrRqst`) and collect matching replies.
     private func sendAndCollect(
         requests: [(packet: SLPPacket, destHost: String, isMulticast: Bool)],
         overridePort: UInt16? = nil,
@@ -527,6 +550,7 @@ public struct SLPUserAgent: Sendable {
 
     // MARK: - Low-Level UDP Helpers
 
+    /// Open a non-blocking IPv4 UDP socket bound to an ephemeral local port with multicast loopback enabled.
     private func openEphemeralUDPSocket() throws -> Int32 {
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -537,6 +561,7 @@ public struct SLPUserAgent: Sendable {
             throw SLPAgentError.socketFailed(operation: "socket", errno: errno)
         }
 
+        // Multicast TTL=16 reaches local routed subnets; IP_MULTICAST_LOOP=1 lets local SA respond too.
         var ttl: UInt8 = 16
         _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
         var loop: UInt8 = 1
@@ -547,7 +572,7 @@ public struct SLPUserAgent: Sendable {
         bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
         bindAddr.sin_family = sa_family_t(AF_INET)
-        bindAddr.sin_port = 0 // ephemeral port
+        bindAddr.sin_port = 0 // Kernel-assigned ephemeral source port (RFC 2165 §3.6, RFC 2608 §6.1)
         bindAddr.sin_addr = in_addr(s_addr: INADDR_ANY)
 
         let bindRes = withUnsafePointer(to: &bindAddr) { ptr in
@@ -568,6 +593,7 @@ public struct SLPUserAgent: Sendable {
         return sockFD
     }
 
+    /// Transmit an encoded SLP datagram, fanning out across all active multicast interfaces when `isMulticast` is true.
     private func sendUDP(
         _ data: Data,
         on sockFD: Int32,
@@ -599,7 +625,8 @@ public struct SLPUserAgent: Sendable {
         }
 
         if isMulticast && !multicastIfaces.isEmpty {
-            // Send multicast query out each active IPv4 interface so multi-homed hosts reach all LANs
+            // Fan out multicast queries across every active IPv4 interface so multi-homed hosts
+            // (e.g. Wi-Fi + Ethernet + VM bridge) discover servers on all attached LANs.
             for var ifAddr in multicastIfaces {
                 _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_IF, &ifAddr, socklen_t(MemoryLayout<in_addr>.size))
                 transmit()
@@ -609,6 +636,7 @@ public struct SLPUserAgent: Sendable {
         }
     }
 
+    /// Drain all pending unicast replies from the UA's ephemeral UDP socket and filter by expected XID.
     private static func drainUDPReplySocket(_ sockFD: Int32, into collector: ReplyCollector) {
         var buf = [UInt8](repeating: 0, count: 4096)
         while true {
@@ -632,6 +660,7 @@ public struct SLPUserAgent: Sendable {
     }
 }
 
+/// Thread-safe collector tracking outstanding request XIDs, matching replies, and responder IPs for `PRList`.
 private final class ReplyCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var expectedXIDs = Set<UInt16>()
@@ -644,6 +673,7 @@ private final class ReplyCollector: @unchecked Sendable {
 
     func record(packet: SLPPacket, host: String, port: UInt16) {
         lock.withLock {
+            // RFC 2165 §4.1 & RFC 2608 §8: correlate replies strictly by matching request XID.
             guard expectedXIDs.contains(packet.xid) else { return }
             replies.append((packet, host, port))
             if !host.isEmpty {

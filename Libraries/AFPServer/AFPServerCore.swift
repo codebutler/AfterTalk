@@ -359,6 +359,9 @@ public actor AFPServerCore {
         #endif
 
         #if !os(WASI)
+        // Start SLPv1 (RFC 2165, 224.0.1.22:427) + SLPv2 (RFC 2608, 239.255.255.253:427) Service Agent
+        // alongside Bonjour so Mac OS 8.5–9 Network Browser & Mac OS X 10.0–10.1 discover this DSI server.
+        // Uses `startGracefully()` so an unprivileged or busy UDP port 427 never aborts TCP/DSI serving.
         if config.enableTCP && config.enableSLP, let port = resolvedTCPPort, port > 0 {
             let advertisedHosts: [String] = {
                 if !config.advertisedTCPAddresses.isEmpty {
@@ -369,6 +372,7 @@ public actor AFPServerCore {
             }()
             let agent = SLPServiceAgent(port: config.slpPort, localAddresses: advertisedHosts)
             for host in advertisedHosts {
+                // Registers `service:afpovertcp://` plus legacy `afp://` alias for Mac OS 8.5–9 / Netatalk UAs.
                 await agent.register(SLPServiceRegistration.afpOverTCP(
                     name: config.serverName,
                     host: host,

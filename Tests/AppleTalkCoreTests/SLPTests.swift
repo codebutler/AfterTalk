@@ -352,17 +352,37 @@ struct SLPTests {
         #expect(SLPMatcher.scopeMatches(requested: ["DEFAULT"], registered: ["DEFAULT"], version: .v1))
         #expect(!SLPMatcher.scopeMatches(requested: ["OTHER"], registered: ["DEFAULT"], version: .v1))
 
-        // Predicates
+        // Predicates (RFC 2254 §4 / RFC 2608 §8.1 LDAPv3 filters & RFC 2165 §5.4 SLPv1 where clauses)
         let attrs = [
             SLPAttribute(tag: "NAME", value: "AfterTalk Server"),
             SLPAttribute(tag: "port", value: "548"),
+            SLPAttribute(keyword: "afp22"),
         ]
         #expect(SLPMatcher.predicateMatches("", attributes: attrs))
         #expect(SLPMatcher.predicateMatches("(NAME=AfterTalk*)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(NAME=*)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(afp22)", attributes: attrs))
+        #expect(!SLPMatcher.predicateMatches("(missing=*)", attributes: attrs))
         #expect(SLPMatcher.predicateMatches("(&(NAME=*Server)(port=548))", attributes: attrs))
         #expect(!SLPMatcher.predicateMatches("(&(NAME=*Server)(port=999))", attributes: attrs))
         #expect(SLPMatcher.predicateMatches("(|(port=999)(port=548))", attributes: attrs))
         #expect(SLPMatcher.predicateMatches("(!(port=999))", attributes: attrs))
+        // Numeric comparison operators (<=, >=, <, >, !=, ~=)
+        #expect(SLPMatcher.predicateMatches("(port<=548)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(port>=548)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(port<600)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(port>500)", attributes: attrs))
+        #expect(!SLPMatcher.predicateMatches("(port<548)", attributes: attrs))
+        #expect(!SLPMatcher.predicateMatches("(port>548)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(port!=999)", attributes: attrs))
+        #expect(!SLPMatcher.predicateMatches("(port!=548)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(NAME~=aftertalk*)", attributes: attrs))
+        // RFC 2165 §5.4 top-level comma-separated query-join & nested boolean AST
+        #expect(SLPMatcher.predicateMatches("(NAME==AfterTalk*),(port==548)", attributes: attrs))
+        #expect(!SLPMatcher.predicateMatches("(NAME==AfterTalk*),(port==999)", attributes: attrs))
+        #expect(SLPMatcher.predicateMatches("(&(|(port<=548)(port>=1000))(!(NAME=Other)))", attributes: attrs))
+        // Malformed predicates safely evaluate to false instead of crashing
+        #expect(!SLPMatcher.predicateMatches("(&(NAME=AfterTalk)", attributes: attrs))
     }
 
     // MARK: - Service Agent Responder Protocol Rules
