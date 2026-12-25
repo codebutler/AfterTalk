@@ -71,6 +71,11 @@ xcodegen generate
 grep -i "error\|fail\|timeout" /tmp/test.log
 ```
 
+### CLI & GUI Feature Parity - Expose New User-Facing Features in `AfterTalkGUI`
+**IMPORTANT**: When implementing a new user-facing protocol feature, service, or `aft` CLI subcommand:
+1. **ALWAYS** check whether it belongs in `AfterTalkGUI` (for example, `aft talk` diagnostics in `AppleTalkToolsScreen`, services in `SettingsScreen` / `ToolbarScreen`, AFP operations in `FileBrowserScreen` / dialogs) and expose it in the GUI in the same PR unless the user or issue explicitly scopes it to CLI-only.
+2. When adding a GUI feature, also add a demo seed / capture step in `Apps/AfterTalkGUI/Utilities/ScreenshotCapture.swift` so it is covered by screenshot QA.
+
 ### Pull Requests - ALWAYS Include Screenshots for UI Changes
 **IMPORTANT**: Every PR that touches GUI or visual code (`Apps/AfterTalkGUI/`, `SwiftImGui/`, `Apps/AfterTalk/`, icons, themes, layout, dialogs):
 1. **MUST** capture and visually inspect screenshots of every affected window/state (using `./scripts/capture-readme-screenshots.sh qa` or `AFTERTALK_CAPTURE_DIR=/tmp/shots .build/debug/AfterTalkGUI`) before opening or merging the PR.

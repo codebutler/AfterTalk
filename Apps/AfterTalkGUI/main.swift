@@ -50,6 +50,7 @@ struct AfterTalkScene: Scene {
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
             if !state.showAppleTalkTools {
+                state.pingService.stop()
                 state.packetMonitor.stop()
             }
         }

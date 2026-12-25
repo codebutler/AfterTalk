@@ -89,42 +89,48 @@ final class AppleTalkPacketMonitorService {
 
     // MARK: - Capture Lifecycle
 
-    func start(interface: String, availableInterfaces: [String], useXPC: Bool) {
-        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        let iface: String
-        if !interface.isEmpty && validInterfaces.contains(interface) {
-            iface = interface
-        } else if let first = validInterfaces.first {
-            iface = first
-        } else {
-            errorMessage = "No active network interface is available."
-            return
-        }
-
+    func start(transport: AppleTalkToolTransportSpec, localNode: UInt8 = 1) {
         captureTask?.cancel()
         isCapturing = true
         errorMessage = ""
-        activeInterface = iface
-        let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: iface)
+        activeInterface = transport.interfaceSpec
+        let ifaceLabel = transport.displayLabel
 
-        #if os(macOS)
-        let shouldUseXPC = useXPC
-        #else
-        let shouldUseXPC = false
-        #endif
-
-        captureModeLabel = shouldUseXPC ? "Helper DDP" : "Raw EtherTalk"
-        statusMessage = "Capturing on \(ifaceLabel)..."
-
-        captureTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+        switch transport {
+        case .etherTalk(let iface, let useXPC):
             #if os(macOS)
-            if shouldUseXPC {
-                await self.runXPCCapture(interface: iface, ifaceLabel: ifaceLabel)
-                return
-            }
+            let shouldUseXPC = useXPC
+            #else
+            let shouldUseXPC = false
             #endif
-            await self.runFrameCapture(interface: iface, ifaceLabel: ifaceLabel)
+            captureModeLabel = shouldUseXPC ? "Helper DDP" : "Raw EtherTalk"
+            statusMessage = "Capturing on \(ifaceLabel)..."
+            captureTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                #if os(macOS)
+                if shouldUseXPC {
+                    await self.runXPCCapture(interface: iface, ifaceLabel: ifaceLabel)
+                    return
+                }
+                #endif
+                await self.runFrameCapture(interface: iface, ifaceLabel: ifaceLabel)
+            }
+
+        case .ltoUDP:
+            captureModeLabel = "LToUDP"
+            statusMessage = "Capturing on \(ifaceLabel)..."
+            captureTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.runDatagramCapture(transport: transport, localNode: localNode)
+            }
+
+        case .aurp:
+            captureModeLabel = "AURP"
+            statusMessage = "Capturing on \(ifaceLabel)..."
+            captureTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.runDatagramCapture(transport: transport, localNode: localNode)
+            }
         }
     }
 
@@ -218,6 +224,40 @@ final class AppleTalkPacketMonitorService {
         self.isCapturing = false
     }
     #endif
+
+    private func runDatagramCapture(transport: AppleTalkToolTransportSpec, localNode: UInt8) async {
+        let ifaceSpec = transport.interfaceSpec
+        let ifaceLabel = transport.displayLabel
+        let io = transport.makeDatagramIO(socket: 0x23, preferredNode: localNode)
+        var isOpen = false
+        do {
+            try await io.open(interface: ifaceSpec, promiscuous: true)
+            isOpen = true
+
+            while !Task.isCancelled {
+                if let datagram = try await io.readDDP() {
+                    let decoded = AppleTalkPacketDecoder.decodeDatagram(
+                        datagram,
+                        timestamp: Date(),
+                        interface: ifaceSpec,
+                        id: self.nextID
+                    )
+                    self.appendPacket(decoded)
+                } else {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+        } catch is CancellationError {
+            self.statusMessage = "Stopped."
+        } catch {
+            self.errorMessage = PlatinumForm.friendlyError(error)
+            self.statusMessage = "Capture failed on \(ifaceLabel)."
+        }
+        if isOpen {
+            await io.close()
+        }
+        self.isCapturing = false
+    }
 
     private func appendPacket(_ packet: DecodedAppleTalkPacket) {
         nextID = max(nextID + 1, packet.id + 1)
