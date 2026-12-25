@@ -1,0 +1,508 @@
+// NBPZoneInspectorTests.swift
+// AppleTalkCoreTests
+//
+// Unit tests for InterPoll-style multi-zone NBP discovery (`=:=@*` and `=:=@<zone>`),
+// zone grouping, entity filtering/sorting, service categorization, CLI `--type`/`--all`
+// query resolution, and tabular output formatting.
+
+import Testing
+import Foundation
+@testable import AppleTalkCore
+
+// MARK: - Deterministic Scripted Datagram IO
+
+private actor ScriptedInspectorIO: AppleTalkDatagramIO {
+    struct SentDatagram: Sendable {
+        let destination: AppleTalkAddress
+        let sourceSocket: UInt8
+        let protocolType: UInt8
+        let payload: Data
+    }
+
+    private var sent: [SentDatagram] = []
+    private var incoming: [AppleTalkDatagram] = []
+    private let responder: @Sendable (SentDatagram) -> [AppleTalkDatagram]
+
+    init(responder: @escaping @Sendable (SentDatagram) -> [AppleTalkDatagram]) {
+        self.responder = responder
+    }
+
+    func open(interface: String, promiscuous: Bool) async throws {}
+    func close() async {}
+    func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+
+    func sendDDP(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payload: Data
+    ) async throws {
+        let record = SentDatagram(
+            destination: destination,
+            sourceSocket: sourceSocket,
+            protocolType: protocolType,
+            payload: payload
+        )
+        sent.append(record)
+        incoming.append(contentsOf: responder(record))
+    }
+
+    func sendDDPBatch(
+        destination: AppleTalkAddress,
+        sourceSocket: UInt8,
+        protocolType: UInt8,
+        payloads: [Data]
+    ) async throws {
+        for payload in payloads {
+            try await sendDDP(
+                destination: destination,
+                sourceSocket: sourceSocket,
+                protocolType: protocolType,
+                payload: payload
+            )
+        }
+    }
+
+    func readDDP() async throws -> AppleTalkDatagram? {
+        guard !incoming.isEmpty else { return nil }
+        return incoming.removeFirst()
+    }
+
+    func sentDatagrams() -> [SentDatagram] { sent }
+}
+
+@Suite("NBP & Zone Inspector Tests")
+struct NBPZoneInspectorTests {
+
+    // MARK: - NBPTuple Enumerator Round-Trip
+
+    @Test("NBPBuilder and NBPParser preserve tuple enumerators")
+    func testNBPTupleEnumeratorRoundTrip() {
+        let tuples = [
+            NBPTuple(network: 100, node: 42, socket: 250, enumerator: 3, object: "Quadra 800", type: "AFPServer", zone: "Engineering"),
+            NBPTuple(network: 100, node: 42, socket: 252, enumerator: 7, object: "Quadra 800", type: "PPCToolBox", zone: "Engineering"),
+        ]
+        let packet = NBPBuilder.lookupReplyPacket(id: 19, tuples: tuples)
+        let parsed = NBPParser.parseLookupReply(packet)
+        #expect(parsed.count == 2)
+        #expect(parsed[0].enumerator == 3)
+        #expect(parsed[1].enumerator == 7)
+        #expect(parsed == tuples)
+    }
+
+    // MARK: - Zoneless NBP `=:=@*` Wildcard Discovery
+
+    @Test("Zoneless =:=@* lookup discovers diverse Classic Mac NBP entity types")
+    func testZonelessWildcardAllTypes() async throws {
+        let allEntities: [NBPTuple] = [
+            NBPTuple(network: 65280, node: 42, socket: 250, object: "Quadra 800", type: "AFPServer", zone: "*"),
+            NBPTuple(network: 65280, node: 42, socket: 4, object: "Quadra 800", type: "Workstation", zone: "*"),
+            NBPTuple(network: 65280, node: 42, socket: 252, object: "Quadra 800", type: "PPCToolBox", zone: "*"),
+            NBPTuple(network: 65280, node: 88, socket: 248, object: "Macintosh SE/30", type: "Timbuktu", zone: "*"),
+            NBPTuple(network: 65280, node: 10, socket: 128, object: "AfterTalk", type: "TimeLord", zone: "*"),
+            NBPTuple(network: 65280, node: 120, socket: 251, object: "LaserWriter 16/600", type: "LaserWriter", zone: "*"),
+            NBPTuple(network: 65280, node: 130, socket: 250, object: "ImageWriter II", type: "ImageWriter", zone: "*"),
+            NBPTuple(network: 65280, node: 150, socket: 245, object: "Lab Admin", type: "Network Assistant", zone: "*"),
+            NBPTuple(network: 65280, node: 199, socket: 249, object: "Marathon Arena", type: "Marathon Infinity", zone: "*"),
+        ]
+
+        let io = ScriptedInspectorIO { sent in
+            guard sent.protocolType == DDPConstants.protocolNBP,
+                  let (id, req) = NBPParser.parseLookupRequest(sent.payload),
+                  req.object == "=",
+                  req.type == "=",
+                  req.zone == "*" else {
+                return []
+            }
+            let replyPayload = NBPBuilder.lookupReplyPacket(id: id, tuples: allEntities)
+            return [
+                AppleTalkDatagram(
+                    sourceNet: 65280, sourceNode: 42, sourceSocket: NBPConstants.nisSocket,
+                    destinationNet: req.network, destinationNode: req.node, destinationSocket: req.socket,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: replyPayload
+                )
+            ]
+        }
+
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: AppleTalkAddress(network: 65280, node: 1, socket: 0),
+            replySocket: 0x26,
+            router: nil,
+            zones: [],
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            interface: "vmenet0",
+            timeout: .milliseconds(120),
+            retryInterval: .milliseconds(80)
+        )
+
+        #expect(results.count == allEntities.count)
+        let types = Set(results.map(\.type))
+        #expect(types.contains("AFPServer"))
+        #expect(types.contains("Workstation"))
+        #expect(types.contains("PPCToolBox"))
+        #expect(types.contains("Timbuktu"))
+        #expect(types.contains("TimeLord"))
+        #expect(types.contains("LaserWriter"))
+        #expect(types.contains("ImageWriter"))
+        #expect(types.contains("Network Assistant"))
+        #expect(types.contains("Marathon Infinity"))
+
+        // Verify LkUp function (0x21) was broadcast rather than BrRq
+        let sent = await io.sentDatagrams()
+        #expect(!sent.isEmpty)
+        #expect(sent.allSatisfy { ($0.payload.first ?? 0) >> 4 == NBPConstants.lookup })
+    }
+
+    @Test("Zoneless lookup rejects concrete non-wildcard zone without sending packets")
+    func testZonelessRejectsConcreteZone() async throws {
+        let io = ScriptedInspectorIO { _ in [] }
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: AppleTalkAddress(network: 65280, node: 1, socket: 0),
+            replySocket: 0x26,
+            router: nil,
+            zones: [],
+            object: "=",
+            type: "=",
+            targetZone: "Engineering",
+            timeout: .milliseconds(80),
+            retryInterval: .milliseconds(50)
+        )
+        #expect(results.isEmpty)
+        let sent = await io.sentDatagrams()
+        #expect(sent.isEmpty)
+    }
+
+    // MARK: - Routed Multi-Zone NBP Discovery & Zone Attribution
+
+    @Test("Routed multi-zone lookup sends BrRq per zone and maps '*' reply zones back via NBP ID")
+    func testRoutedMultiZoneAttribution() async throws {
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Engineering"
+        )
+
+        let io = ScriptedInspectorIO { sent in
+            guard sent.protocolType == DDPConstants.protocolNBP,
+                  let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
+                  parsed.function == NBPConstants.brRq else {
+                return []
+            }
+
+            // Simulate classic responders that echo "*" in LkUp-Reply even for named zones
+            let tuples: [NBPTuple]
+            switch parsed.tuple.zone {
+            case "Accounting":
+                tuples = [
+                    NBPTuple(network: 400, node: 10, socket: 250, object: "Payroll", type: "AFPServer", zone: "*"),
+                ]
+            case "Engineering":
+                tuples = [
+                    NBPTuple(network: 100, node: 42, socket: 250, object: "Quadra 800", type: "AFPServer", zone: "*"),
+                    NBPTuple(network: 100, node: 42, socket: 4, object: "Quadra 800", type: "Workstation", zone: "Engineering"),
+                ]
+            case "Media Lab":
+                tuples = [
+                    NBPTuple(network: 310, node: 142, socket: 254, object: "PowerMac G4", type: "AFPServer", zone: "*"),
+                    NBPTuple(network: 310, node: 199, socket: 249, object: "Marathon Arena", type: "Marathon Infinity", zone: "*"),
+                ]
+            default:
+                tuples = []
+            }
+
+            guard !tuples.isEmpty else { return [] }
+            let replyPayload = NBPBuilder.lookupReplyPacket(id: parsed.id, tuples: tuples)
+            return [
+                AppleTalkDatagram(
+                    sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+                    destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node, destinationSocket: parsed.tuple.socket,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: replyPayload
+                )
+            ]
+        }
+
+        let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+            io: io,
+            localAddress: AppleTalkAddress(network: 100, node: 5, socket: 0),
+            replySocket: 0x26,
+            router: router,
+            zones: ["Accounting", "Engineering", "Media Lab"],
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            interface: "en0",
+            timeout: .milliseconds(150),
+            retryInterval: .milliseconds(100)
+        )
+
+        #expect(results.count == 5)
+        let payroll = results.first { $0.object == "Payroll" }
+        #expect(payroll?.zone == "Accounting")
+        let q800AFP = results.first { $0.object == "Quadra 800" && $0.type == "AFPServer" }
+        #expect(q800AFP?.zone == "Engineering")
+        let marathon = results.first { $0.object == "Marathon Arena" }
+        #expect(marathon?.zone == "Media Lab")
+
+        // Verify BrRq packets were sent to router NIS for all 3 zones with distinct NBP IDs
+        let sent = await io.sentDatagrams()
+        let queriedZones = Set(sent.compactMap { NBPParser.parseSingleTupleRequest($0.payload)?.tuple.zone })
+        #expect(queriedZones == Set(["Accounting", "Engineering", "Media Lab"]))
+    }
+
+    @Test("End-to-end inspectNetwork fetches ZIP GetZoneList and queries every zone")
+    func testInspectNetworkEndToEnd() async throws {
+        let io = ScriptedInspectorIO { sent in
+            // 1. ZIP GetNetInfo Request -> reply with router & defaultZone
+            if sent.protocolType == ZIPConstants.ddpProtocolType,
+               ZIPParser.parseGetNetInfoRequest(sent.payload) != nil {
+                let gniReply = ZIPBuilder.getNetInfoReply(
+                    flags: ZIPConstants.flagZoneInvalid,
+                    networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+                    requestedZoneName: "",
+                    multicastAddress: [0x09, 0x00, 0x07, 0x00, 0x00, 0x11],
+                    defaultZoneName: "Engineering"
+                )
+                return [
+                    AppleTalkDatagram(
+                        sourceNet: 100, sourceNode: 1, sourceSocket: ZIPConstants.socket,
+                        destinationNet: 100, destinationNode: 5, destinationSocket: sent.sourceSocket,
+                        protocolType: ZIPConstants.ddpProtocolType,
+                        payload: gniReply
+                    )
+                ]
+            }
+
+            // 2. ZIP ATP GetZoneList -> return two zones
+            if sent.protocolType == DDPConstants.protocolATP,
+               let req = ZIPParser.parseATPQueryRequest(sent.payload),
+               req.function == ZIPConstants.atpGetZoneList {
+                let resp = ZIPBuilder.atpQueryReplyPacket(
+                    transactionID: req.transactionID,
+                    isLastPacket: true,
+                    zones: ["Engineering", "LocalTalk"]
+                )
+                return [
+                    AppleTalkDatagram(
+                        sourceNet: 100, sourceNode: 1, sourceSocket: ZIPConstants.socket,
+                        destinationNet: 100, destinationNode: 5, destinationSocket: sent.sourceSocket,
+                        protocolType: DDPConstants.protocolATP,
+                        payload: resp
+                    )
+                ]
+            }
+
+            // 3. NBP BrRq per zone
+            if sent.protocolType == DDPConstants.protocolNBP,
+               let parsed = NBPParser.parseSingleTupleRequest(sent.payload),
+               parsed.function == NBPConstants.brRq {
+                let tuples: [NBPTuple] = parsed.tuple.zone == "LocalTalk"
+                    ? [NBPTuple(network: 200, node: 12, socket: 250, object: "ImageWriter II", type: "ImageWriter", zone: "*")]
+                    : [NBPTuple(network: 100, node: 42, socket: 250, object: "Quadra 800", type: "AFPServer", zone: "Engineering")]
+                let replyPayload = NBPBuilder.lookupReplyPacket(id: parsed.id, tuples: tuples)
+                return [
+                    AppleTalkDatagram(
+                        sourceNet: 100, sourceNode: 1, sourceSocket: NBPConstants.nisSocket,
+                        destinationNet: parsed.tuple.network, destinationNode: parsed.tuple.node, destinationSocket: parsed.tuple.socket,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: replyPayload
+                    )
+                ]
+            }
+
+            return []
+        }
+
+        let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
+            interface: "en0",
+            io: io,
+            replySocket: 0x26,
+            object: "=",
+            type: "=",
+            targetZone: nil,
+            queryAllZones: true,
+            probeTimeout: .milliseconds(80),
+            queryTimeout: .milliseconds(120),
+            lookupTimeout: .milliseconds(150),
+            retryInterval: .milliseconds(100)
+        )
+
+        #expect(inspection.router?.address == AppleTalkAddress(network: 100, node: 1, socket: 0))
+        #expect(inspection.myZone == "Engineering")
+        #expect(inspection.zones == ["Engineering", "LocalTalk"])
+        #expect(inspection.entities.count == 2)
+        #expect(inspection.entities(inZone: "LocalTalk").map(\.object) == ["ImageWriter II"])
+        #expect(inspection.entities(inZone: "Engineering").map(\.object) == ["Quadra 800"])
+    }
+
+    // MARK: - Zone Grouping, Filtering, Sorting & Categories
+
+    @Test("NBPZoneInspectionResult groups by zone, filters by type/search, and sorts by all columns")
+    func testGroupingFilteringAndSorting() {
+        let entities = [
+            NBPZoneEntity(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 250),
+            NBPZoneEntity(object: "Quadra 800", type: "Workstation", zone: "Engineering", network: 100, node: 42, socket: 4),
+            NBPZoneEntity(object: "AfterTalk", type: "TimeLord", zone: "Engineering", network: 100, node: 1, socket: 128),
+            NBPZoneEntity(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 12, socket: 250),
+            NBPZoneEntity(object: "Marathon Arena", type: "Marathon Infinity", zone: "Media Lab", network: 310, node: 199, socket: 249),
+            NBPZoneEntity(object: "Local Mac", type: "Timbuktu", zone: "*", network: 65280, node: 5, socket: 248),
+        ]
+
+        let result = NBPZoneInspectionResult(
+            router: nil,
+            myZone: "Engineering",
+            zones: ["Media Lab", "Engineering"],
+            entities: entities
+        )
+
+        // Zones list includes inferred named zones sorted alphabetically (excluding "*")
+        #expect(result.zones == ["Engineering", "LocalTalk", "Media Lab"])
+        #expect(result.entityCount(inZone: "*") == 6)
+        #expect(result.entityCount(inZone: "engineering") == 3)
+        #expect(result.entityCount(inZone: "LocalTalk") == 1)
+
+        // Grouped by zone places "*" last
+        let grouped = result.entitiesByZone()
+        #expect(grouped.map(\.zone) == ["Engineering", "LocalTalk", "Media Lab", "*"])
+
+        // Distinct types per zone
+        #expect(result.distinctTypes(inZone: "Engineering") == ["AFPServer", "TimeLord", "Workstation"])
+
+        // Filter by type wildcard ("=" vs exact vs partial "≈")
+        let writers = result.filterAndSort(zone: "*", typeFilter: "≈Writer")
+        #expect(writers.map(\.object) == ["ImageWriter II"])
+
+        // Filter by search text matching address or friendly type name
+        let byAddr = result.filterAndSort(zone: "*", searchText: "310.199")
+        #expect(byAddr.map(\.object) == ["Marathon Arena"])
+
+        let byFriendly = result.filterAndSort(zone: "*", searchText: "Time Server")
+        #expect(byFriendly.map(\.object) == ["AfterTalk"])
+
+        // Sort by address ascending & descending
+        let byAddrAsc = result.filterAndSort(sortBy: .address, ascending: true)
+        #expect(byAddrAsc.first?.addressString == "100.1.128")
+        #expect(byAddrAsc.last?.addressString == "65280.5.248")
+
+        let byAddrDesc = result.filterAndSort(sortBy: .address, ascending: false)
+        #expect(byAddrDesc.first?.addressString == "65280.5.248")
+
+        // Sort by type ascending
+        let byType = result.filterAndSort(zone: "Engineering", sortBy: .type, ascending: true)
+        #expect(byType.map(\.type) == ["AFPServer", "TimeLord", "Workstation"])
+    }
+
+    @Test("NBPZoneEntity classifies service categories and normalizes AEP echo socket 4")
+    func testEntityCategoriesAndEchoAddress() {
+        let samples: [(String, NBPServiceCategory, String)] = [
+            ("AFPServer", .fileServer, "File Server"),
+            ("Workstation", .workstation, "Workstation"),
+            ("PPCToolBox", .workstation, "Program Linking"),
+            ("LaserWriter", .printer, "LaserWriter"),
+            ("ImageWriter", .printer, "ImageWriter"),
+            ("TimeLord", .timeService, "Time Server"),
+            ("Timbuktu", .remoteAdmin, "Timbuktu"),
+            ("Network Assistant", .remoteAdmin, "Network Assistant"),
+            ("IPGATEWAY", .gateway, "MacIP Gateway"),
+            ("Marathon Infinity", .game, "Marathon Infinity"),
+            ("CustomService", .other, "CustomService"),
+        ]
+
+        for (typeName, expectedCategory, expectedFriendly) in samples {
+            let entity = NBPZoneEntity(
+                object: "Node",
+                type: typeName,
+                zone: "Engineering",
+                network: 100,
+                node: 42,
+                socket: 250
+            )
+            #expect(entity.category == expectedCategory)
+            #expect(entity.friendlyTypeName == expectedFriendly)
+            #expect(entity.echoAddress == AppleTalkAddress(network: 100, node: 42, socket: 4))
+            #expect(entity.addressString == "100.42.250")
+            #expect(entity.nbpName == "Node:\(typeName)@Engineering")
+        }
+    }
+
+    // MARK: - CLI `--type` / `--all` / `--zone` Handling & Formatting
+
+    @Test("NBPDiscoverQuery preserves default AFPServer behavior and handles --type / --all / --zone")
+    func testDiscoverQueryOptions() {
+        // Default: AFPServer on local zone "*"
+        let def = NBPDiscoverQuery()
+        #expect(def.object == "=")
+        #expect(def.type == "AFPServer")
+        #expect(def.zone == "*")
+        #expect(def.queryAllZones == false)
+        #expect(def.isDefaultAFPServerMode == true)
+
+        // --all without --zone or --type: all types across all discovered zones
+        let allFlag = NBPDiscoverQuery(all: true)
+        #expect(allFlag.type == "=")
+        #expect(allFlag.zone == nil)
+        #expect(allFlag.queryAllZones == true)
+        #expect(allFlag.isWildcardType == true)
+        #expect(allFlag.isDefaultAFPServerMode == false)
+
+        // --type = without --zone: all types across all discovered zones
+        let wildcardType = NBPDiscoverQuery(type: "=")
+        #expect(wildcardType.type == "=")
+        #expect(wildcardType.zone == nil)
+        #expect(wildcardType.queryAllZones == true)
+
+        // --type = --zone Engineering: all types in Engineering only
+        let wildcardSingleZone = NBPDiscoverQuery(type: "=", zone: "Engineering")
+        #expect(wildcardSingleZone.type == "=")
+        #expect(wildcardSingleZone.zone == "Engineering")
+        #expect(wildcardSingleZone.queryAllZones == false)
+
+        // --type LaserWriter --all: LaserWriter across all discovered zones
+        let printersAllZones = NBPDiscoverQuery(type: "LaserWriter", all: true)
+        #expect(printersAllZones.type == "LaserWriter")
+        #expect(printersAllZones.zone == nil)
+        #expect(printersAllZones.queryAllZones == true)
+
+        // --type TimeLord: TimeLord in local zone "*"
+        let singleType = NBPDiscoverQuery(type: "TimeLord")
+        #expect(singleType.type == "TimeLord")
+        #expect(singleType.zone == "*")
+        #expect(singleType.queryAllZones == false)
+
+        // Explicit --zone "*" with --all stays scoped to local zone "*"
+        let localOnlyAll = NBPDiscoverQuery(zone: "*", all: true)
+        #expect(localOnlyAll.type == "=")
+        #expect(localOnlyAll.zone == "*")
+        #expect(localOnlyAll.queryAllZones == false)
+    }
+
+    @Test("NBPDiscoverFormatter produces aligned tabular and grouped CLI output")
+    func testDiscoverFormatter() {
+        let entities = [
+            NBPZoneEntity(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 250),
+            NBPZoneEntity(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 12, socket: 250),
+        ]
+
+        let table = NBPDiscoverFormatter.formatTable(entities: entities)
+        let lines = table.split(separator: "\n").map(String.init)
+        #expect(lines.count == 4)
+        #expect(lines[0].contains("NAME"))
+        #expect(lines[0].contains("TYPE"))
+        #expect(lines[0].contains("ZONE"))
+        #expect(lines[0].contains("ADDRESS"))
+        #expect(lines[2].contains("Quadra 800"))
+        #expect(lines[2].contains("100.42.250"))
+        #expect(lines[3].contains("ImageWriter II"))
+        #expect(lines[3].contains("200.12.250"))
+
+        let grouped = NBPDiscoverFormatter.formatGroupedByZone(entities: entities)
+        #expect(grouped.contains("Zone: Engineering (1)"))
+        #expect(grouped.contains("Zone: LocalTalk (1)"))
+    }
+}

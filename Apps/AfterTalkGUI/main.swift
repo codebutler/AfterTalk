@@ -52,6 +52,7 @@ struct AfterTalkScene: Scene {
             AppleTalkToolsScreen(appState: state).render()
             if !state.showAppleTalkTools {
                 state.pingService.stop()
+                state.networkInspector.stopAll()
                 state.packetMonitor.stop()
             }
         }
@@ -598,8 +599,11 @@ MainActor.assumeIsolated {
                 appState.openRetroProxyLogWindow()
             }
             NativeMenuSeparator()
-            NativeMenuItem("AppleTalk Tools...") {
-                appState.openAppleTalkToolsWindow()
+            NativeMenuItem("Network Inspector...") {
+                appState.openNetworkInspectorWindow()
+            }
+            NativeMenuItem("Packet Monitor...") {
+                appState.openPacketMonitorWindow()
             }
             NativeMenuItem("AppleTalk Router...") {
                 appState.openAppleTalkRouterWindow()

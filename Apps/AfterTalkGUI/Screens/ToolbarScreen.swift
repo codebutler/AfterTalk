@@ -217,8 +217,11 @@ struct ToolbarScreen: Screen {
                 toggled: appState.showAppleTalkTools || appState.showAppleTalkRouter || appState.showHelperMonitor || router.isRunning,
                 tooltip: router.isRunning ? "Network Utilities (Router Running)" : "Network Utilities"
             ) { [self] in
-                MenuItem("AppleTalk Tools...") {
-                    appState.openAppleTalkToolsWindow()
+                MenuItem("Network Inspector...") {
+                    appState.openNetworkInspectorWindow()
+                }
+                MenuItem("Packet Monitor...") {
+                    appState.openPacketMonitorWindow()
                 }
                 MenuItem("AppleTalk Router...") {
                     appState.openAppleTalkRouterWindow()

@@ -71,16 +71,22 @@ struct TalkCommand: AsyncParsableCommand {
     struct Discover: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "discover",
-            abstract: "Discover AppleTalk servers via NBP"
+            abstract: "Discover AppleTalk entities via NBP (AFPServer by default, or --type / --all) and optional SLP"
         )
 
         @OptionGroup var parent: TalkCommand
 
-        @Option(name: .long, help: "NBP zone for server discovery (default: '*')")
-        var zone: String = "*"
+        @Option(name: .long, help: "NBP zone filter (default: '*' for local zone; omit with --all or --type = to query all zones)")
+        var zone: String?
 
         @Option(name: .long, help: "NBP object name filter (default: '=')")
         var name: String = "="
+
+        @Option(name: .long, help: "NBP entity type filter (default: 'AFPServer'; use '=' for all entity types)")
+        var type: String?
+
+        @Flag(name: .long, help: "Discover all NBP entity types (=:=) across all discovered zones")
+        var all: Bool = false
 
         @Flag(name: .long, help: "Discover AFP-over-TCP servers via SLP (UDP 427) instead of AppleTalk NBP")
         var slp: Bool = false
@@ -94,7 +100,7 @@ struct TalkCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Discovery timeout in seconds (default: 3.0)")
         var timeout: Double = 3.0
 
-        @Flag(name: .long, help: "Continuously watch for servers appearing/disappearing")
+        @Flag(name: .long, help: "Continuously watch for entities appearing/disappearing")
         var watch: Bool = false
 
         func validate() throws {
@@ -121,39 +127,95 @@ struct TalkCommand: AsyncParsableCommand {
                 return
             }
 
+            let query = NBPDiscoverQuery(
+                name: name,
+                type: type,
+                zone: zone,
+                all: all,
+                timeout: timeout
+            )
             let transport = parent.resolveTransport()
-            let factory = try parent.root.globalOptions.makeServiceFactory()
+            let (interfaceLabel, interfaceSpec, io) = try makeDiscoveryIO(for: transport)
 
-            if watch {
-                try await runWatch(transport: transport, factory: factory, includeSLP: includeSLP)
-            } else {
-                let nbpServers = try await factory.discoverServers(
-                    transport: transport,
-                    objectName: name == "=" ? nil : name,
-                    zone: zone == "*" ? nil : zone,
-                    timeout: timeout
-                )
-                let slpServers: [SLPDiscoveredServer]
-                if includeSLP {
-                    let ua = SLPUserAgent()
-                    slpServers = (try? await ua.discoverAFPServers(
-                        scopes: [slpScope],
-                        timeout: timeoutDuration
-                    )) ?? []
+            try await io.open(interface: interfaceSpec, promiscuous: true)
+            do {
+                if watch {
+                    try await runWatch(io: io, interface: interfaceLabel, query: query, includeSLP: includeSLP)
                 } else {
-                    slpServers = []
-                }
+                    let lookupMs = max(250, Int((query.timeoutSeconds * 1000.0).rounded()))
+                    let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
+                        interface: interfaceLabel,
+                        io: io,
+                        replySocket: 0x20,
+                        object: query.object,
+                        type: query.type,
+                        targetZone: query.zone,
+                        queryAllZones: query.queryAllZones,
+                        probeTimeout: .milliseconds(350),
+                        queryTimeout: .milliseconds(900),
+                        lookupTimeout: .milliseconds(lookupMs),
+                        retryInterval: .seconds(1)
+                    )
 
-                if nbpServers.isEmpty && slpServers.isEmpty {
-                    print("No AppleTalk servers found.")
-                } else {
-                    for server in nbpServers {
-                        print(server.displayName.sanitizedForDisplay())
+                    let slpServers: [SLPDiscoveredServer]
+                    if includeSLP {
+                        let ua = SLPUserAgent()
+                        let found = (try? await ua.discoverAFPServers(
+                            scopes: [slpScope],
+                            timeout: timeoutDuration
+                        )) ?? []
+                        slpServers = name == "="
+                            ? found
+                            : found.filter { $0.name.localizedCaseInsensitiveContains(name) }
+                    } else {
+                        slpServers = []
                     }
-                    for server in slpServers {
-                        print(formatSLPServer(server))
+
+                    if inspection.entities.isEmpty && slpServers.isEmpty {
+                        if query.isDefaultAFPServerMode {
+                            print("No AppleTalk servers found.")
+                        } else {
+                            let targetZoneDesc = query.queryAllZones ? "all zones" : query.effectiveSingleZone
+                            print("No AppleTalk entities matching \(query.object):\(query.type)@\(targetZoneDesc) found.")
+                        }
+                    } else {
+                        if !inspection.entities.isEmpty {
+                            print(NBPDiscoverFormatter.formatTable(entities: inspection.entities) {
+                                $0.sanitizedForDisplay()
+                            })
+                        }
+                        for server in slpServers {
+                            print(formatSLPServer(server))
+                        }
                     }
                 }
+                await io.close()
+            } catch {
+                await io.close()
+                throw error
+            }
+        }
+
+        private func makeDiscoveryIO(for transport: NetworkTransport) throws -> (label: String, spec: String, io: AppleTalkDatagramIO) {
+            switch transport {
+            case .tcp:
+                throw ServiceFactoryError.discoveryNotSupported
+            case .etherTalk(let iface):
+                let spec = parent.root.globalOptions.receiveInterface.map { "\(iface),\($0)" } ?? iface
+                #if os(macOS)
+                if parent.root.globalOptions.mode == .xpc {
+                    return (iface, spec, XPCDDPDatagramIO(socket: 0x20))
+                }
+                return (iface, spec, LocalAppleTalkService())
+                #else
+                return (iface, spec, LocalAppleTalkService())
+                #endif
+            case .ltoUDP(let group, let port):
+                let label = LToUDPConstants.interfaceString(group: group, port: port)
+                return (label, label, LToUDPService(group: group, port: port))
+            case .aurp(let peerHost, let peerPort, let localPort):
+                let label = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                return (label, label, AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort))
             }
         }
 
@@ -216,16 +278,18 @@ struct TalkCommand: AsyncParsableCommand {
         }
 
         private actor WatchRenderState {
-            var nbpServers: [AppleTalkServer] = []
+            var entities: [NBPZoneEntity] = []
             var slpServers: [SLPDiscoveredServer] = []
+            let scopeDesc: String
             let includeSLP: Bool
 
-            init(includeSLP: Bool) {
+            init(scopeDesc: String, includeSLP: Bool) {
+                self.scopeDesc = scopeDesc
                 self.includeSLP = includeSLP
             }
 
-            func updateNBP(_ servers: [AppleTalkServer]) {
-                nbpServers = servers.sorted { $0.displayName < $1.displayName }
+            func updateNBP(_ current: [NBPZoneEntity]) {
+                entities = current
                 render()
             }
 
@@ -236,32 +300,49 @@ struct TalkCommand: AsyncParsableCommand {
 
             private func render() {
                 let header = includeSLP
-                    ? "Watching for AppleTalk & SLP servers... (Ctrl+C to stop)\n"
-                    : "Watching for AppleTalk servers... (Ctrl+C to stop)\n"
+                    ? "Watching for AppleTalk & SLP entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
+                    : "Watching for AppleTalk entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
                 print("\u{1B}[2J\u{1B}[H", terminator: "")
                 print(header)
-                for server in nbpServers {
-                    print(server.displayName.sanitizedForDisplay())
-                }
-                for server in slpServers {
-                    let addr = server.port == SLPConstants.defaultAFPPort
-                        ? "afp://\(server.host)"
-                        : "afp://\(server.host):\(server.port)"
-                    let ver = server.slpVersion == .v1 ? "SLPv1" : "SLPv2"
-                    print("\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]")
+                if entities.isEmpty && slpServers.isEmpty {
+                    print("No matching entities seen yet.")
+                } else {
+                    if !entities.isEmpty {
+                        print(NBPDiscoverFormatter.formatTable(entities: entities) {
+                            $0.sanitizedForDisplay()
+                        })
+                    }
+                    for server in slpServers {
+                        let addr = server.port == SLPConstants.defaultAFPPort
+                            ? "afp://\(server.host)"
+                            : "afp://\(server.host):\(server.port)"
+                        let ver = server.slpVersion == .v1 ? "SLPv1" : "SLPv2"
+                        print("\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]")
+                    }
                 }
                 try? FileHandle.standardOutput.synchronize()
             }
         }
 
-        private func runWatch(transport: NetworkTransport, factory: ServiceFactory, includeSLP: Bool) async throws {
-            let stream = factory.watchServers(transport: transport)
-            let renderState = WatchRenderState(includeSLP: includeSLP)
+        private func runWatch(io: AppleTalkDatagramIO, interface: String, query: NBPDiscoverQuery, includeSLP: Bool) async throws {
+            let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: interface,
+                io: io,
+                replySocket: 0x20,
+                fetchZoneList: query.queryAllZones,
+                probeTimeout: .milliseconds(350),
+                queryTimeout: .milliseconds(900)
+            )
 
+            let scopeDesc = query.queryAllZones
+                ? "\(query.object):\(query.type) (all zones)"
+                : "\(query.object):\(query.type)@\(query.effectiveSingleZone)"
+            let renderState = WatchRenderState(scopeDesc: scopeDesc, includeSLP: includeSLP)
             let header = includeSLP
-                ? "Watching for AppleTalk & SLP servers... (Ctrl+C to stop)\n"
-                : "Watching for AppleTalk servers... (Ctrl+C to stop)\n"
+                ? "Watching for AppleTalk & SLP entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
+                : "Watching for AppleTalk entities [\(scopeDesc)]... (Ctrl+C to stop)\n"
             print(header)
+            try? FileHandle.standardOutput.synchronize()
 
             let slpTask: Task<Void, Never>?
             if includeSLP {
@@ -287,8 +368,52 @@ struct TalkCommand: AsyncParsableCommand {
             }
             defer { slpTask?.cancel() }
 
-            for try await servers in stream {
-                await renderState.updateNBP(servers)
+            var activeRouter = discovery.router
+            var activeZones = discovery.zones
+            var lastSeen: [String: (entity: NBPZoneEntity, seenAt: Date)] = [:]
+            let lookupMs = max(250, Int((query.timeoutSeconds * 1000.0).rounded()))
+            let retryMs = max(250, min(1000, lookupMs / 2))
+            let expiryWindow = max(12.0, query.timeoutSeconds * 3.0)
+
+            while !Task.isCancelled {
+                let batch = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+                    io: io,
+                    localAddress: localAddress,
+                    replySocket: 0x20,
+                    router: activeRouter,
+                    zones: activeZones,
+                    object: query.object,
+                    type: query.type,
+                    targetZone: query.queryAllZones ? nil : query.zone,
+                    interface: interface,
+                    timeout: .milliseconds(lookupMs),
+                    retryInterval: .milliseconds(retryMs)
+                )
+
+                let now = Date()
+                for entity in batch {
+                    lastSeen[entity.id] = (entity, now)
+                }
+                lastSeen = lastSeen.filter { now.timeIntervalSince($0.value.seenAt) <= expiryWindow }
+
+                // Periodically refresh zone list if routed and sweeping all zones
+                if query.queryAllZones, let router = activeRouter {
+                    let refreshed = await AppleTalkZoneDiscovery.fetchZones(
+                        from: router,
+                        io: io,
+                        replySocket: 0x20,
+                        timeout: .milliseconds(600)
+                    )
+                    if let updatedRouter = refreshed.router {
+                        activeRouter = updatedRouter
+                    }
+                    if !refreshed.zones.isEmpty {
+                        activeZones = refreshed.zones
+                    }
+                }
+
+                await renderState.updateNBP(lastSeen.values.map(\.entity))
+                try await Task.sleep(for: .milliseconds(500))
             }
         }
     }

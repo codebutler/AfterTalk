@@ -243,18 +243,28 @@ public enum NBPConstants {
     public static let maxNameLength = 32
 }
 
-public struct NBPTuple: Sendable {
+public struct NBPTuple: Equatable, Hashable, Sendable {
     public let network: UInt16
     public let node: UInt8
     public let socket: UInt8
+    public let enumerator: UInt8
     public let object: String
     public let type: String
     public let zone: String
 
-    public init(network: UInt16, node: UInt8, socket: UInt8, object: String, type: String, zone: String) {
+    public init(
+        network: UInt16,
+        node: UInt8,
+        socket: UInt8,
+        enumerator: UInt8 = 0,
+        object: String,
+        type: String,
+        zone: String
+    ) {
         self.network = network
         self.node = node
         self.socket = socket
+        self.enumerator = enumerator
         self.object = object
         self.type = type
         self.zone = zone
@@ -375,7 +385,7 @@ public enum NBPBuilder {
             data.append(UInt8(tuple.network & 0xFF))
             data.append(tuple.node)
             data.append(tuple.socket)
-            data.append(UInt8(index)) // enumerator
+            data.append(tuple.enumerator == 0 ? UInt8(index) : tuple.enumerator) // enumerator
 
             // Name strings (Pascal-style: length byte followed by MacRoman bytes)
             let objectBytes = AppleTalkNameCodec.encode(tuple.object)
@@ -414,7 +424,8 @@ public enum NBPParser {
         let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
         let node = data[offset + 2]
         let socket = data[offset + 3]
-        offset += 5 // Skip enumerator too
+        let enumerator = data[offset + 4]
+        offset += 5
 
         guard offset < data.endIndex else { return nil }
         let objectLen = Int(data[offset])
@@ -436,7 +447,7 @@ public enum NBPParser {
         guard offset + zoneLen <= data.endIndex else { return nil }
         let zone = AppleTalkNameCodec.decode(data[offset..<(offset + zoneLen)])
 
-        let tuple = NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone)
+        let tuple = NBPTuple(network: network, node: node, socket: socket, enumerator: enumerator, object: object, type: type, zone: zone)
         return (function: function, id: id, tuple: tuple)
     }
 
@@ -465,7 +476,8 @@ public enum NBPParser {
             let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
             let node = data[offset + 2]
             let socket = data[offset + 3]
-            offset += 5 // Skip enumerator too
+            let enumerator = data[offset + 4]
+            offset += 5
 
             // Parse name strings (MacRoman)
             guard offset < data.count else { break }
@@ -489,7 +501,7 @@ public enum NBPParser {
             let zone = AppleTalkNameCodec.decode(data[offset..<(offset + zoneLen)])
             offset += zoneLen
 
-            tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
+            tuples.append(NBPTuple(network: network, node: node, socket: socket, enumerator: enumerator, object: object, type: type, zone: zone))
         }
 
         return tuples

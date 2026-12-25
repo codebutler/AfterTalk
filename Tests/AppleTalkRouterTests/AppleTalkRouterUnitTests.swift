@@ -319,4 +319,54 @@ struct AppleTalkRouterUnitTests {
         await port.close()
     }
     #endif
+
+    @Test("RouterSnapshot stopped state and RouteTableEntrySnapshot display formatting")
+    func testRouterSnapshotModels() {
+        #expect(RouterSnapshot.stopped.isRunning == false)
+        #expect(RouterSnapshot.stopped.ports.isEmpty)
+        #expect(RouterSnapshot.stopped.routes.isEmpty)
+        #expect(RouterSnapshot.stopped.zones.isEmpty)
+
+        let directRange = RouteTableEntrySnapshot(
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            portID: "en0",
+            nextHop: nil,
+            hops: 0,
+            state: .good,
+            isExtended: true,
+            zones: ["Engineering", "QA"]
+        )
+        #expect(directRange.networkDisplay == "100-105")
+        #expect(directRange.nextHopDisplay == "Direct")
+
+        let remoteSingle = RouteTableEntrySnapshot(
+            networkRange: AppleTalkNetworkRange(start: 200, end: 200),
+            portID: "en0",
+            nextHop: AppleTalkAddress(network: 100, node: 254, socket: 0),
+            hops: 1,
+            state: .suspect,
+            isExtended: false,
+            zones: ["LocalTalk"]
+        )
+        #expect(remoteSingle.networkDisplay == "200")
+        #expect(remoteSingle.nextHopDisplay == "100.254")
+
+        let zipEntry = ZoneTableEntrySnapshot(
+            zoneName: "Engineering",
+            networks: [AppleTalkNetworkRange(start: 100, end: 105)],
+            portIDs: ["en0"]
+        )
+        let active = RouterSnapshot(
+            isRunning: true,
+            startedAt: Date(),
+            ports: [],
+            routes: [directRange, remoteSingle],
+            zones: [zipEntry],
+            stats: RouterStatsSnapshot(totalForwarded: 42, totalDropped: 1, totalLocalDelivered: 10)
+        )
+        #expect(active.isRunning)
+        #expect(active.routes.count == 2)
+        #expect(active.zones == [zipEntry])
+        #expect(active.stats.totalForwarded == 42)
+    }
 }

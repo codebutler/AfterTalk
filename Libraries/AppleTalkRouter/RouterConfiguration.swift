@@ -506,6 +506,18 @@ public struct RouteTableEntrySnapshot: Equatable, Sendable {
     public let isExtended: Bool
     public let zones: [String]
 
+    /// Formatted network or range string (`"200"` or `"100-105"`).
+    public var networkDisplay: String {
+        networkRange.start == networkRange.end
+            ? "\(networkRange.start)"
+            : "\(networkRange.start)-\(networkRange.end)"
+    }
+
+    /// Formatted next-hop router address or `"Direct"`.
+    public var nextHopDisplay: String {
+        nextHop.map { "\($0.network).\($0.node)" } ?? "Direct"
+    }
+
     public init(
         networkRange: AppleTalkNetworkRange,
         portID: String,

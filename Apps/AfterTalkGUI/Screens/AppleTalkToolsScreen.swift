@@ -1,39 +1,52 @@
 // AppleTalkToolsScreen.swift
 // AfterTalkGUI
 //
-// Resizable AppleTalk diagnostics utility with authentic Mac OS 9 Platinum
-// CDEF 8 tabs and multi-column Geneva tables:
-// - NBP Lookup: NBP service lookup (`aft talk discover`)
-// - Zones: RTMP/ZIP router & zone inspector (`aft talk zones`)
-// - Resolve Address: NBP name & AARP MAC lookup (`aft talk resolve`)
-// - Ping: AppleTalk Echo Protocol ping (`aft talk ping`)
+// Resizable Classic Mac OS 9 Platinum InterPoll-style AppleTalk diagnostics &
+// network inspection utility with CDEF 8 tabs, shared EtherTalk/LToUDP/AURP
+// transport selector, and multi-column Geneva tables:
+// - Zones & NBP: Multi-zone NBP entity browser (`=:=`), type/text filters,
+//   sortable entity table, and live AEP Echo / Ping test per node
+// - Routing Table: Read-only snapshot of active AppleTalkRouter RTMP & ZIP tables
+// - MacIP Leases: Read-only snapshot of active MacIPGateway IPv4-to-AppleTalk leases
+// - Resolve: NBP name & AARP MAC lookup (`aft talk resolve`)
+// - Ping: Standalone AppleTalk Echo Protocol ping (`aft talk ping`)
 // - Packet Monitor: Live AppleTalk protocol dissector (`aft talk sniff`)
 
 import Foundation
 import CImGui
 import SwiftImGui
 import AppleTalkCore
+import AppleTalkRouter
+import MacIPGateway
 
 @MainActor
 struct AppleTalkToolsScreen: Screen {
     let appState: AppState
 
+    private var inspector: AppleTalkInspectorService { appState.networkInspector }
     private var resolver: AppleTalkResolverService { appState.resolverService }
     private var pingService: AppleTalkPingService { appState.pingService }
     private var monitor: AppleTalkPacketMonitorService { appState.packetMonitor }
+    private var routerService: AppleTalkRouterService { appState.routerService }
+    private var macipService: MacIPGatewayService { appState.macIPGatewayService }
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
 
+    private let sortableTableFlags: Int32 = Int32(
+        PlatinumForm.tableFlags |
+        Int32(ImGuiTableFlags_Sortable.rawValue)
+    )
+
     @UIBuilder var body: Void {
         Window("AppleTalk Tools\(AfterTalkWindowID.appleTalkTools)",
                open: appState.$showAppleTalkTools,
-               size: ImVec2(800, 560),
+               size: ImVec2(900, 620),
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(620, 440),
-               maxSize: ImVec2(1400, 1000),
+               minSize: ImVec2(760, 500),
+               maxSize: ImVec2(1440, 1080),
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleTalkTools }
 
@@ -51,367 +64,700 @@ struct AppleTalkToolsScreen: Screen {
             let activeIface = ifaceBinding.value
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
-                if resolver.selectedTabIndex == 0 {
-                    if let entry = selectedLookupEntry, entry.type == "AFPServer" {
-                        connectToLookupEntry(entry, ifaceName: activeIface)
-                    } else if !resolver.isLookingUp {
-                        startLookup(ifaceName: activeIface)
-                    }
-                } else if resolver.selectedTabIndex == 1 {
-                    if let zone = selectedZoneEntry {
-                        browseZoneInNBP(zone.name, ifaceName: activeIface)
-                    } else if !resolver.isQueryingZones {
-                        startZoneQuery(ifaceName: activeIface)
-                    }
-                } else if resolver.selectedTabIndex == 2 && !resolver.isResolving {
-                    startResolve(ifaceName: activeIface)
-                } else if resolver.selectedTabIndex == 3 && !pingService.isPinging {
-                    startPing(ifaceName: activeIface)
-                }
+                handleEnterShortcut(ifaceName: activeIface)
             }
             KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
-                if resolver.selectedTabIndex == 0 {
-                    if let entry = selectedLookupEntry, entry.type == "AFPServer" {
-                        connectToLookupEntry(entry, ifaceName: activeIface)
-                    } else if !resolver.isLookingUp {
-                        startLookup(ifaceName: activeIface)
-                    }
-                } else if resolver.selectedTabIndex == 1 {
-                    if let zone = selectedZoneEntry {
-                        browseZoneInNBP(zone.name, ifaceName: activeIface)
-                    } else if !resolver.isQueryingZones {
-                        startZoneQuery(ifaceName: activeIface)
-                    }
-                } else if resolver.selectedTabIndex == 2 && !resolver.isResolving {
-                    startResolve(ifaceName: activeIface)
-                } else if resolver.selectedTabIndex == 3 && !pingService.isPinging {
-                    startPing(ifaceName: activeIface)
-                }
+                handleEnterShortcut(ifaceName: activeIface)
             }
 
+            // Shared top bar: Transport (EtherTalk / LToUDP / AURP) + router summary
             renderTransportBar(ifaceBinding: ifaceBinding)
 
             Spacing()
 
             PlatinumTabView(
                 "##at_tools_tabs",
-                tabs: ["NBP Lookup", "Zones", "Resolve Address", "Ping", "Packet Monitor"],
+                tabs: ["Zones & NBP", "Routing Table", "MacIP Leases", "Resolve", "Ping", "Packet Monitor"],
                 selection: resolver.$selectedTabIndex,
                 width: 0,
                 height: -2
             ) { [self] in
-                if resolver.selectedTabIndex == 0 {
-                    renderFindServersTab(ifaceName: activeIface)
-                } else if resolver.selectedTabIndex == 1 {
-                    renderZonesTab(ifaceName: activeIface)
-                } else if resolver.selectedTabIndex == 2 {
+                switch resolver.selectedTabIndex {
+                case 0:
+                    renderZonesAndNBPTab(ifaceName: activeIface)
+                case 1:
+                    renderRoutingTableTab()
+                case 2:
+                    renderMacIPLeasesTab()
+                case 3:
                     renderResolveTab(ifaceName: activeIface)
-                } else if resolver.selectedTabIndex == 3 {
+                case 4:
                     renderPingTab(ifaceName: activeIface)
-                } else {
+                default:
                     renderPacketMonitorTab(ifaceName: activeIface)
                 }
             }
         }
     }
 
-    @UIBuilder private func renderTransportBar(ifaceBinding: Binding<String>) -> Void {
-        let transportItems = AppleTalkToolTransportMode.allCases.map(\.label)
-        Text("Transport:").alignTextToFramePadding()
-        SameLine(spacing: 6)
-        SetNextItemWidth(104)
-        Combo("##at_tool_transport", currentItem: resolver.$transportMode, items: transportItems)
-        SameLine(spacing: 12)
+    // MARK: - Shared Transport Bar (EtherTalk / LToUDP / AURP)
 
-        switch resolver.activeTransportMode {
-        case .etherTalk:
-            Text("Interface:").alignTextToFramePadding()
+    @UIBuilder private func renderTransportBar(ifaceBinding: Binding<String>) -> Void {
+        ContentRegion { [self] avail in
+            let originX = UI.cursorPos.x
+            let transportItems = AppleTalkToolTransportMode.allCases.map(\.label)
+            Text("Transport:").alignTextToFramePadding()
             SameLine(spacing: 6)
-            NetworkInterfacePicker(
-                "##at_tool_iface",
-                items: appState.interfaceItems,
-                selectedBSDName: ifaceBinding,
-                width: 240
-            )
-        case .ltoUDP:
-            Text("Group:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(136)
-            InputText("##at_ltoudp_group", text: resolver.$ltoUDPGroup)
-            SameLine(spacing: 10)
-            Text("Port:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(58)
-            InputText("##at_ltoudp_port", text: resolver.$ltoUDPPort)
-        case .aurp:
-            let _ = {
-                if resolver.aurpPeerHost.isEmpty, let firstPeer = appState.aurpPeers.first {
-                    resolver.aurpPeerHost = firstPeer
+            SetNextItemWidth(104)
+            Combo("##at_tool_transport", currentItem: resolver.$transportMode, items: transportItems)
+            SameLine(spacing: 12)
+
+            switch resolver.activeTransportMode {
+            case .etherTalk:
+                Text("Interface:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                NetworkInterfacePicker(
+                    "##at_tool_iface",
+                    items: appState.interfaceItems,
+                    selectedBSDName: ifaceBinding,
+                    width: 240
+                )
+            case .ltoUDP:
+                Text("Group:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(136)
+                InputText("##at_ltoudp_group", text: resolver.$ltoUDPGroup)
+                SameLine(spacing: 10)
+                Text("Port:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(58)
+                InputText("##at_ltoudp_port", text: resolver.$ltoUDPPort)
+            case .aurp:
+                let _ = {
+                    if resolver.aurpPeerHost.isEmpty, let firstPeer = appState.aurpPeers.first {
+                        resolver.aurpPeerHost = firstPeer
+                    }
+                }()
+                Text("Peer:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(180)
+                InputTextWithHint("##at_aurp_peer", hint: "host or host:387", text: resolver.$aurpPeerHost)
+                SameLine(spacing: 10)
+                Text("Local Port:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(58)
+                InputText("##at_aurp_local_port", text: resolver.$aurpLocalPort)
+            }
+
+            let routerText = inspector.routerSummaryText
+            if !routerText.isEmpty && avail.x >= 720 {
+                GenevaScope {
+                    let summaryW = UI.calcTextSize(routerText).x
+                    let targetX = originX + avail.x - summaryW
+                    if targetX >= UI.cursorPos.x + 12 {
+                        SameLine(spacing: 0)
+                        SetCursorPosX(targetX)
+                        Caption(routerText).alignTextToFramePadding()
+                    }
                 }
-            }()
-            Text("Peer:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(180)
-            InputTextWithHint("##at_aurp_peer", hint: "host or host:387", text: resolver.$aurpPeerHost)
-            SameLine(spacing: 10)
-            Text("Local Port:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(58)
-            InputText("##at_aurp_local_port", text: resolver.$aurpLocalPort)
+            }
         }
     }
 
-    @UIBuilder private func renderFindServersTab(ifaceName: String) -> Void {
-        Text("Object:").alignTextToFramePadding()
-        SameLine(spacing: 6)
-        SetNextItemWidth(72)
-        InputText("##nbp_obj", text: resolver.$lookupObject)
-            .onSubmit { [self] in if !resolver.isLookingUp { startLookup(ifaceName: ifaceName) } }
-        SameLine(spacing: 10)
-        Text("Type:").alignTextToFramePadding()
-        SameLine(spacing: 6)
-        SetNextItemWidth(96)
-        InputText("##nbp_type", text: resolver.$lookupType)
-            .onSubmit { [self] in if !resolver.isLookingUp { startLookup(ifaceName: ifaceName) } }
-        SameLine(spacing: 4)
-        Button("All##nbp_all_types", size: ImVec2(34, 0)) { [self] in
-            resolver.lookupObject = "="
-            resolver.lookupType = "="
-            if !resolver.isLookingUp { startLookup(ifaceName: ifaceName) }
-        }
-        SameLine(spacing: 10)
-        Text("Zone:").alignTextToFramePadding()
-        SameLine(spacing: 6)
-        SetNextItemWidth(54)
-        InputText("##nbp_zone", text: resolver.$lookupZone)
-            .onSubmit { [self] in if !resolver.isLookingUp { startLookup(ifaceName: ifaceName) } }
-        SameLine(spacing: 10)
-        Checkbox("Watch", value: resolver.$lookupWatch)
+    // MARK: - Tab 0: InterPoll Zones & NBP Inspector + Live AEP Echo Test
 
-        Spacing()
+    @UIBuilder private func renderZonesAndNBPTab(ifaceName: String) -> Void {
+        let filtered = inspector.filteredEntities
+        let totalCount = inspector.inspection.entities.count
+        let typeChoices = inspector.typeFilterChoices
 
-        if resolver.isLookingUp {
-            Button("Stop", size: ImVec2(80, 0)) { [self] in
-                resolver.stopLookup()
+        // Top control row: Refresh/Stop, Watch, Type filter combo, Search filter
+        ContentRegion { [self] avail in
+            let originX = UI.cursorPos.x
+            if inspector.isScanning {
+                Button("Stop", size: ImVec2(76, 0)) { [self] in
+                    inspector.stopScan()
+                }
+            } else {
+                Button("Refresh", size: ImVec2(76, 0)) { [self] in
+                    startInspectorScan(ifaceName: ifaceName)
+                }
             }
-        } else {
-            Button("Search", size: ImVec2(80, 0)) { [self] in
-                startLookup(ifaceName: ifaceName)
-            }
-        }
-        if !resolver.lookupError.isEmpty {
+
             SameLine(spacing: 10)
-            Text(resolver.lookupError)
+            Checkbox("Watch", value: inspector.$watchMode)
+
+            SameLine(spacing: 14)
+            Text("Type:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            let typeIndexBinding = Binding<Int32>(
+                get: { inspector.selectedTypeFilterIndex },
+                set: { newIdx in inspector.selectTypeFilter(at: newIdx) }
+            )
+            Combo(
+                "##nbp_type_filter",
+                currentItem: typeIndexBinding,
+                items: typeChoices
+            )
+            .itemWidth(148)
+
+            let searchW: Float = max(130, min(220, avail.x - 420))
+            if avail.x >= 540 {
+                SameLine(spacing: 0)
+                SetCursorPosX(max(UI.cursorPos.x + 10, originX + avail.x - searchW))
+            }
+            SetNextItemWidth(searchW)
+            InputTextWithHint("##nbp_search", hint: "Filter name, type, address...", text: inspector.$searchText)
+        }
+
+        // Status / Error line
+        if !inspector.errorMessage.isEmpty {
+            Text(inspector.errorMessage)
+                .wrapped()
                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
-                .alignTextToFramePadding()
-        } else if !resolver.lookupStatus.isEmpty {
-            SameLine(spacing: 10)
-            Caption(resolver.lookupStatus).alignTextToFramePadding()
+        } else {
+            let summaryText: String = {
+                if !inspector.statusMessage.isEmpty {
+                    if filtered.count != totalCount && totalCount > 0 {
+                        return "\(inspector.statusMessage) Showing \(filtered.count) of \(totalCount)."
+                    }
+                    return inspector.statusMessage
+                }
+                return "Click Refresh to discover AppleTalk zones and all NBP entities (=:=)."
+            }()
+            Caption(summaryText)
         }
 
         Spacing()
 
-        if resolver.lookupResults.isEmpty {
-            Child("##nbp_results_empty", size: ImVec2(-1, -34),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
-                TextDisabled("Click Search to query AppleTalk NBP services on the selected interface.")
-            }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-        } else {
-            ListFontScope { [self] in
-                Table(
-                    "##nbp_results_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -34)
-                ) { [self] in
-                    TableSetupColumn("Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
-                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
-                    TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+        // Main split area: top InterPoll Zones + NBP Entities table, bottom AEP Echo Test box
+        ContentRegion { [self] avail in
+            let aepPanelH: Float = 168
+            let splitH = max(150, avail.y - aepPanelH - 8)
+            let zonePaneW: Float = min(204, max(156, floor(avail.x * 0.24)))
+            let entityPaneW = max(240, avail.x - zonePaneW - 8)
 
-                    ForEachIndex(0..<resolver.lookupResults.count) { [self] i in
-                        let entry = resolver.lookupResults[i]
-                        let isSelected = resolver.selectedLookupIndex == Int32(i)
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-
-                        TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
+            // Left pane: AppleTalk Zones list (including All Zones (*))
+            Group { [self] in
+                Text("AppleTalk Zones")
+                let zones = inspector.zoneOptions
+                let zoneSelection = Binding<Int32>(
+                    get: { inspector.selectedZoneIndex },
+                    set: { newIdx in inspector.selectZone(at: newIdx) }
+                )
+                Child(
+                    "##inspector_zones_list",
+                    size: ImVec2(zonePaneW, max(90, splitH - 20)),
+                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                ) {
+                    ListFontScope {
+                        SelectableList(count: zones.count, selection: zoneSelection) { i in
+                            let opt = zones[i]
+                            Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            Text(opt.rowLabel)
                         }
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            }
 
-                        TableNextColumn()
-                        let icon = entry.type == "AFPServer"
-                            ? SystemIconTextures.shared.appleShare16
-                            : SystemIconTextures.shared.appleTalk16
-                        Image(textureID: icon, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { if $0 { resolver.selectedLookupIndex = Int32(i) } }
-                        )
-                        Selectable("\(entry.object)##nbp_\(i)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .onDoubleClicked { [self] in
-                                if entry.type == "AFPServer" {
-                                    connectToLookupEntry(entry, ifaceName: ifaceName)
+            SameLine(spacing: 8)
+
+            // Right pane: Sortable per-zone NBP Entity Table
+            Group { [self] in
+                let zoneHeading: String = {
+                    if inspector.selectedZone == NBPZoneInspectionResult.allZonesSentinel {
+                        return "NBP Entities — All Zones (\(filtered.count))"
+                    }
+                    return "NBP Entities — \(inspector.selectedZone) (\(filtered.count))"
+                }()
+                Text(zoneHeading)
+
+                let tableH = max(90, splitH - 20)
+                if filtered.isEmpty {
+                    Child(
+                        "##inspector_entities_empty",
+                        size: ImVec2(entityPaneW, tableH),
+                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    ) { [self] in
+                        if inspector.isScanning {
+                            TextDisabled("Querying zones and NBP entities on \(NetworkInterfaceDisplay.shortLabel(for: ifaceName))...")
+                        } else if totalCount == 0 {
+                            TextDisabled("No NBP entities discovered yet. Click Refresh to query =:= across all zones.")
+                        } else {
+                            TextDisabled("No NBP entities match the selected zone, type, or text filter.")
+                        }
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                } else {
+                    ListFontScope { [self] in
+                        Table(
+                            "##inspector_entities_table",
+                            columns: 4,
+                            flags: sortableTableFlags,
+                            outerSize: ImVec2(entityPaneW, tableH)
+                        ) { [self] in
+                            TableSetupColumn(
+                                "Name",
+                                flags: ImGuiTableColumnFlags(
+                                    ImGuiTableColumnFlags_WidthStretch.rawValue |
+                                    ImGuiTableColumnFlags_DefaultSort.rawValue |
+                                    ImGuiTableColumnFlags_PreferSortAscending.rawValue
+                                ),
+                                initWidthOrWeight: 0.34,
+                                userId: UInt32(NBPEntitySortField.name.rawValue)
+                            )
+                            TableSetupColumn(
+                                "Type",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                                initWidthOrWeight: 0.25,
+                                userId: UInt32(NBPEntitySortField.type.rawValue)
+                            )
+                            TableSetupColumn(
+                                "Zone",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                                initWidthOrWeight: 0.21,
+                                userId: UInt32(NBPEntitySortField.zone.rawValue)
+                            )
+                            TableSetupColumn(
+                                "Address",
+                                flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                initWidthOrWeight: 98,
+                                userId: UInt32(NBPEntitySortField.address.rawValue)
+                            )
+                            TableSetupScrollFreeze(cols: 0, rows: 1)
+                            TableHeadersRow()
+
+                            OnTableSortSpecs { [self] colID, ascending in
+                                let newField = NBPEntitySortField(rawValue: Int(colID)) ?? .name
+                                if newField != inspector.sortField || ascending != inspector.sortAscending {
+                                    inspector.sortField = newField
+                                    inspector.sortAscending = ascending
                                 }
                             }
 
-                        TableNextColumn()
-                        Text(entry.type).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            ForEachIndex(0..<filtered.count) { [self] i in
+                                let entity = filtered[i]
+                                let isSelected = inspector.selectedEntityID == entity.id
+                                let textCol = UI.platinumRowTextColor(selected: isSelected)
 
-                        TableNextColumn()
-                        Text(entry.zone).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                TableNextRow()
+                                if isSelected {
+                                    TableSetBgColor(
+                                        target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                        color: UI.platinumRowHighlightU32()
+                                    )
+                                }
 
-                        TableNextColumn()
-                        Text(entry.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                TableNextColumn()
+                                Image(textureID: iconTexture(for: entity), size: ImVec2(14, 14))
+                                SameLine(spacing: 5)
+                                let selFlags = ImGuiSelectableFlags(
+                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                    ImGuiSelectableFlags_AllowOverlap.rawValue
+                                )
+                                let selBinding = Binding<Bool>(
+                                    get: { isSelected },
+                                    set: { if $0 { inspector.selectedEntityID = entity.id } }
+                                )
+                                Selectable("\(entity.object)##insp_\(i)", selected: selBinding, flags: selFlags)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                    .onDoubleClicked { [self] in
+                                        if AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
+                                            connectToEntity(entity, fallbackInterface: ifaceName)
+                                        }
+                                    }
+
+                                TableNextColumn()
+                                Text(entity.type).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                                TableNextColumn()
+                                Text(entity.zone).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                                TableNextColumn()
+                                Text(entity.addressString).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            }
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                        .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+            }
+
+            Spacing()
+
+            // Bottom panel: Live AEP Echo / Ping Test for selected node
+            renderAEPEchoPanel(width: avail.x, ifaceName: ifaceName)
+        }
+    }
+
+    @UIBuilder private func renderAEPEchoPanel(width: Float, ifaceName: String) -> Void {
+        let selected = inspector.selectedEntity
+        let canConnect = selected.map { AppleTalkNameCodec.equalsCaseInsensitive($0.type, "AFPServer") } ?? false
+        let innerW = max(260, width - 20)
+
+        PlatinumGroupBox("AEP Echo Test (Socket 4)", width: width) { [self] in
+            // Row 1: Selected node action header + Ping / Continuous / Stop + Copy Addr + Connect
+            let originX = UI.cursorPos.x
+            if let entity = selected {
+                Text("Selected: \(entity.object) · \(entity.addressString) (\(entity.type))")
+                    .alignTextToFramePadding()
+            } else {
+                TextDisabled("No node selected").alignTextToFramePadding()
+            }
+
+            let pingW: Float = 72
+            let contW: Float = 86
+            let copyW: Float = 98
+            let connW: Float = 84
+            let controlsW = pingW + 6 + contW + 10 + copyW + 6 + connW + 3
+
+            SameLine(spacing: 0)
+            SetCursorPosX(max(UI.cursorPos.x + 12, originX + innerW - controlsW))
+
+            if inspector.isPinging {
+                Button("Stop", size: ImVec2(pingW, 0)) { [self] in
+                    inspector.stopPing()
+                }
+                SameLine(spacing: 6)
+                BeginDisabled(true) {
+                    Button("Continuous", size: ImVec2(contW, 0)) {}
+                }
+            } else {
+                BeginDisabled(selected == nil) { [self] in
+                    Button("Ping (4)", size: ImVec2(pingW, 0)) { [self] in
+                        if let e = selected {
+                            startInspectorPing(entity: e, fallbackInterface: ifaceName, count: 4)
+                        }
+                    }
+                    SameLine(spacing: 6)
+                    Button("Continuous", size: ImVec2(contW, 0)) { [self] in
+                        if let e = selected {
+                            startInspectorPing(entity: e, fallbackInterface: ifaceName, count: nil)
+                        }
+                    }
+                }
+            }
+
+            SameLine(spacing: 10)
+            BeginDisabled(selected == nil) { [self] in
+                Button("Copy Addr", size: ImVec2(copyW, 0)) { [self] in
+                    if let e = selected { resolver.copyToClipboard(e.addressString) }
+                }
+            }
+
+            SameLine(spacing: 6)
+            BeginDisabled(!canConnect) { [self] in
+                Button("Connect...", size: ImVec2(connW, 0)) { [self] in
+                    if let e = selected { connectToEntity(e, fallbackInterface: ifaceName) }
+                }
+                .isDefault(canConnect)
+            }
+
+            // Row 2: Live AEP statistics line — explicitly labeled with the actually pinged target
+            let targetPrefix = inspector.pingTargetLabel.isEmpty ? "" : "Target: \(inspector.pingTargetLabel)  ·  "
+            if !inspector.pingError.isEmpty {
+                GenevaScope {
+                    Text("\(targetPrefix)\(inspector.pingError)")
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                }
+            } else if let stats = inspector.pingStatistics {
+                Caption("\(targetPrefix)\(inspector.formatPingStatsSummary(stats))")
+            } else if !inspector.pingStatus.isEmpty {
+                Caption("\(targetPrefix)\(inspector.pingStatus)")
+            } else {
+                Caption("Sent: 0  ·  Received: 0  ·  Loss: 0.0%  ·  Select a node and click Ping to test AEP latency.")
+            }
+
+            // Row 3: Compact live reply log
+            Child(
+                "##aep_ping_replies",
+                size: ImVec2(innerW, 76),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) { [self] in
+                if inspector.pingReplies.isEmpty {
+                    TextDisabled("AEP Echo replies (sequence number, responder address, and RTT ms) appear here.")
+                } else {
+                    MonospaceScope { [self] in
+                        ForEachIndex(inspector.pingReplies.indices) { i in
+                            let reply = inspector.pingReplies[i]
+                            let line = inspector.formatPingReplyLine(reply)
+                            if reply.succeeded {
+                                Text(line)
+                            } else {
+                                Text(line)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+                            }
+                        }
+                        if inspector.isPinging {
+                            ScrollHereY(1.0)
+                        }
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        }
+    }
+
+    // MARK: - Tab 1: Active AppleTalkRouter RTMP & ZIP Tables
+
+    @UIBuilder private func renderRoutingTableTab() -> Void {
+        let snap = routerService.snapshot
+
+        ContentRegion { [self] avail in
+            let originX = UI.cursorPos.x
+            let btnW: Float = 114
+            Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
+            SameLine(spacing: 10)
+            Group {
+                if snap.isRunning {
+                    Text("AppleTalk Router is active.")
+                    let summary = "\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded) · Dropped: \(snap.stats.totalDropped)"
+                    Caption(summary)
+                } else {
+                    Text("AppleTalk Router is off.")
+                    Caption("Start the built-in Phase 2 router to inspect live RTMP routes and ZIP zone mappings.")
+                }
+            }
+            SameLine(spacing: 0)
+            SetCursorPosX(max(UI.cursorPos.x + 12, originX + avail.x - btnW))
+            Button("Open Router...", size: ImVec2(btnW, 0)) { [self] in
+                appState.openAppleTalkRouterWindow()
             }
         }
 
         Spacing()
 
-        let selected = selectedLookupEntry
-        let canConnectEntry = selected != nil && selected?.type == "AFPServer"
         ContentRegion { avail in
-            let originX = UI.cursorPos.x
-            let copyW: Float = 112
-            let pingW: Float = 72
-            let connectW: Float = 92
-            BeginDisabled(selected == nil) { [self] in
-                Button("Copy Address", size: ImVec2(copyW, 0)) {
-                    if let e = selected { resolver.copyToClipboard(e.addressString) }
+            let rtmpH = max(120, floor((avail.y - 46) * 0.56))
+            let zipH = max(96, avail.y - rtmpH - 46)
+
+            Text("RTMP Routing Table (\(snap.routes.count))")
+            if snap.routes.isEmpty {
+                Child(
+                    "##insp_rtmp_empty",
+                    size: ImVec2(-1, rtmpH),
+                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                ) {
+                    TextDisabled(
+                        snap.isRunning
+                            ? "No RTMP routes learned yet."
+                            : "AppleTalk Router is off. Open Network > AppleTalk Router to view active RTMP routing entries."
+                    )
                 }
-                SameLine(spacing: 8)
-                Button("Ping", size: ImVec2(pingW, 0)) {
-                    if let e = selected {
-                        pingTargetFromOtherTab("\(e.network).\(e.node)", ifaceName: ifaceName)
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            } else {
+                ListFontScope {
+                    Table(
+                        "##insp_rtmp_table",
+                        columns: 6,
+                        flags: PlatinumForm.tableFlags,
+                        outerSize: ImVec2(-1, rtmpH)
+                    ) {
+                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 92)
+                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                        TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                        TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
+                        TableSetupColumn("State", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        ForEachIndex(0..<snap.routes.count) { i in
+                            let r = snap.routes[i]
+                            TableNextRow()
+                            TableNextColumn()
+                            Text(r.networkDisplay)
+
+                            TableNextColumn()
+                            Text(r.portID)
+
+                            TableNextColumn()
+                            Text(r.nextHopDisplay)
+
+                            TableNextColumn()
+                            Text("\(r.hops)")
+
+                            TableNextColumn()
+                            if r.state == .good {
+                                Text(r.state.rawValue)
+                            } else {
+                                Text(r.state.rawValue)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.65, 0.30, 0.05, 1.0))
+                            }
+
+                            TableNextColumn()
+                            Text(r.zones.isEmpty ? "Querying..." : r.zones.joined(separator: ", "))
+                        }
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
                 }
             }
-            SameLine(spacing: 0)
-            SetCursorPosX(max(originX + copyW + 8 + pingW + 12, originX + avail.x - connectW - 3))
-            BeginDisabled(!canConnectEntry) { [self] in
-                Button("Connect...", size: ImVec2(connectW, 0)) {
-                    if let e = selected { connectToLookupEntry(e, ifaceName: ifaceName) }
+
+            Spacing()
+
+            Text("ZIP Zone Information Table (\(snap.zones.count))")
+            if snap.zones.isEmpty {
+                Child(
+                    "##insp_zip_empty",
+                    size: ImVec2(-1, zipH),
+                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                ) {
+                    TextDisabled(
+                        snap.isRunning
+                            ? "No ZIP zone mappings learned yet."
+                            : "ZIP zone-to-network mappings appear here when AppleTalk Router is running."
+                    )
                 }
-                .isDefault(canConnectEntry)
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            } else {
+                ListFontScope {
+                    Table(
+                        "##insp_zip_table",
+                        columns: 3,
+                        flags: PlatinumForm.tableFlags,
+                        outerSize: ImVec2(-1, zipH)
+                    ) {
+                        TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
+                        TableSetupColumn("Networks", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                        TableSetupColumn("Ports", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        ForEachIndex(0..<snap.zones.count) { i in
+                            let z = snap.zones[i]
+                            TableNextRow()
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            Text(z.zoneName)
+
+                            TableNextColumn()
+                            let netsText = z.networks.map {
+                                $0.start == $0.end ? "\($0.start)" : "\($0.start)–\($0.end)"
+                            }.joined(separator: ", ")
+                            Text(netsText)
+
+                            TableNextColumn()
+                            Text(z.portIDs.joined(separator: ", "))
+                        }
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                }
             }
         }
     }
 
-    @UIBuilder private func renderZonesTab(ifaceName: String) -> Void {
-        let selectedZone = selectedZoneEntry
-        if resolver.isQueryingZones {
-            Button("Stop##zones_stop", size: ImVec2(118, 0)) { [self] in
-                resolver.stopZoneQuery()
-            }
-        } else {
-            Button("Discover Zones", size: ImVec2(118, 0)) { [self] in
-                startZoneQuery(ifaceName: ifaceName)
-            }
-            .isDefault(selectedZone == nil)
-        }
-        SameLine(spacing: 10)
-        Checkbox("Local cable only", value: resolver.$zonesLocalOnly)
+    // MARK: - Tab 2: Active MacIP Gateway Leases
 
-        if !resolver.zonesError.isEmpty {
-            SameLine(spacing: 10)
-            Text(resolver.zonesError)
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
-                .alignTextToFramePadding()
-        } else if !resolver.zonesStatus.isEmpty {
-            SameLine(spacing: 10)
-            Caption(resolver.zonesStatus).alignTextToFramePadding()
-        }
+    @UIBuilder private func renderMacIPLeasesTab() -> Void {
+        let snap = macipService.snapshot
 
-        if !resolver.zonesRouterSummary.isEmpty || !resolver.zonesNetworkSummary.isEmpty {
-            Spacing()
-            GenevaScope { [self] in
-                if !resolver.zonesRouterSummary.isEmpty {
-                    PlatinumKeyValueRow(label: "Router:", value: resolver.zonesRouterSummary, labelRightX: 78)
+        ContentRegion { [self] avail in
+            let originX = UI.cursorPos.x
+            let btnW: Float = 136
+            Image(textureID: SystemIconTextures.shared.appleTalk32, size: ImVec2(32, 32))
+            SameLine(spacing: 10)
+            Group {
+                if snap.isRunning {
+                    let addrText = snap.boundAddress.map { "\($0.network).\($0.node).\($0.socket)" } ?? "—"
+                    Text("MacIP Gateway \"\(snap.gatewayName)\" is active (\(addrText)).")
+                    let totalFlows = snap.activeTCPConnections + snap.activeUDPFlows
+                    Caption(
+                        "Gateway \(snap.gatewayIP) · Subnet \(snap.subnet) · DNS \(snap.dnsServer) · \(PlatinumForm.plural(snap.leases.count, "lease")) · \(PlatinumForm.plural(totalFlows, "flow"))"
+                    )
+                } else {
+                    Text("MacIP Gateway is off.")
+                    Caption("Enable MacIP Gateway in Settings > MacIP to assign IPv4 addresses to Classic Macs.")
                 }
-                if !resolver.zonesNetworkSummary.isEmpty {
-                    PlatinumKeyValueRow(label: "Network:", value: resolver.zonesNetworkSummary, labelRightX: 78)
-                }
-                if !resolver.zonesMyZone.isEmpty {
-                    PlatinumKeyValueRow(label: "My Zone:", value: resolver.zonesMyZone, labelRightX: 78)
-                }
+            }
+            SameLine(spacing: 0)
+            SetCursorPosX(max(UI.cursorPos.x + 12, originX + avail.x - btnW))
+            Button("MacIP Settings...", size: ImVec2(btnW, 0)) { [self] in
+                appState.openMacIPSettingsWindow()
             }
         }
 
         Spacing()
 
-        if resolver.zonesList.isEmpty {
-            Child("##zones_empty", size: ImVec2(-1, -34),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                if resolver.isQueryingZones {
-                    TextDisabled("Querying RTMP and ZIP on the selected transport...")
+        if !snap.isRunning || snap.leases.isEmpty {
+            Child(
+                "##insp_macip_empty",
+                size: ImVec2(-1, -4),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) {
+                if snap.isRunning {
+                    TextDisabled("No Classic Mac clients have acquired a MacIP IPv4 lease yet.")
+                    TextDisabled("Configure MacTCP or Open Transport TCP/IP on a Classic Mac to use AppleTalk (MacIP) and select \"\(snap.gatewayName)\".")
                 } else {
-                    TextDisabled("Click Discover Zones to query AppleTalk routers and ZIP zone lists.")
+                    TextDisabled("MacIP Gateway is not running.")
+                    TextDisabled("Click MacIP Settings... above to start the gateway and inspect active IPv4-to-AppleTalk leases here.")
                 }
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
         } else {
-            ListFontScope { [self] in
+            let now = Date()
+            GenevaScope {
+                let rxBytes = Formatters.formatSize(Int64(min(snap.totalBytesRx, UInt64(Int64.max))))
+                let txBytes = Formatters.formatSize(Int64(min(snap.totalBytesTx, UInt64(Int64.max))))
+                Text("NAT Flows: \(snap.activeTCPConnections) TCP / \(snap.activeUDPFlows) UDP   ·   Total RX: \(snap.totalPacketsRx) pkts (\(rxBytes))   ·   Total TX: \(snap.totalPacketsTx) pkts (\(txBytes))")
+            }
+            Spacing()
+
+            ListFontScope {
                 Table(
-                    "##zones_table",
-                    columns: 2,
+                    "##insp_macip_leases_table",
+                    columns: 6,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(-1, -34)
-                ) { [self] in
-                    TableSetupColumn("Zone Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.72)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                    outerSize: ImVec2(-1, -4)
+                ) {
+                    TableSetupColumn("Client IP", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
+                    TableSetupColumn("AppleTalk", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
+                    TableSetupColumn("Kind", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
+                    TableSetupColumn("Packets (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
+                    TableSetupColumn("Traffic (Rx / Tx)", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Lease Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 
-                    ForEachIndex(0..<resolver.zonesList.count) { [self] i in
-                        let entry = resolver.zonesList[i]
-                        let isSelected = resolver.selectedZoneIndex == Int32(i)
-                        let textCol = UI.platinumRowTextColor(selected: isSelected)
-
+                    ForEachIndex(0..<snap.leases.count) { i in
+                        let lease = snap.leases[i]
                         TableNextRow()
-                        if isSelected {
-                            TableSetBgColor(
-                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                color: UI.platinumRowHighlightU32()
-                            )
-                        }
 
                         TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.appleTalk16, size: ImVec2(14, 14))
+                        Image(textureID: SystemIconTextures.shared.finder16, size: ImVec2(14, 14))
                         SameLine(spacing: 5)
-                        let selFlags = ImGuiSelectableFlags(
-                            ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                            ImGuiSelectableFlags_AllowOverlap.rawValue
-                        )
-                        let selBinding = Binding<Bool>(
-                            get: { isSelected },
-                            set: { if $0 { resolver.selectedZoneIndex = Int32(i) } }
-                        )
-                        Selectable("\(entry.name)##zone_\(i)", selected: selBinding, flags: selFlags)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            .onDoubleClicked { [self] in
-                                browseZoneInNBP(entry.name, ifaceName: ifaceName)
-                            }
+                        Text(lease.ipAddress.description)
 
                         TableNextColumn()
-                        Text(entry.isMyZone ? "Default Zone" : "Zone")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        Text(lease.appleTalkAddressString)
+
+                        TableNextColumn()
+                        Text(lease.kind.displayLabel)
+
+                        TableNextColumn()
+                        Text("\(lease.packetsRx) / \(lease.packetsTx)")
+
+                        TableNextColumn()
+                        let rx = Formatters.formatSize(Int64(min(lease.bytesRx, UInt64(Int64.max))))
+                        let tx = Formatters.formatSize(Int64(min(lease.bytesTx, UInt64(Int64.max))))
+                        Text("\(rx) / \(tx)")
+
+                        TableNextColumn()
+                        let statusText: String = {
+                            if let expires = lease.expiresAt {
+                                let remaining = max(0, expires.timeIntervalSince(now))
+                                return "Expires in \(PlatinumForm.formatDuration(remaining))"
+                            }
+                            return "Static (no expiry)"
+                        }()
+                        Text(statusText)
                     }
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
@@ -419,28 +765,9 @@ struct AppleTalkToolsScreen: Screen {
                 .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
             }
         }
-
-        Spacing()
-
-        ContentRegion { avail in
-            let originX = UI.cursorPos.x
-            let copyW: Float = 96
-            let browseW: Float = 132
-            BeginDisabled(selectedZone == nil) { [self] in
-                Button("Copy Zone", size: ImVec2(copyW, 0)) {
-                    if let z = selectedZone { resolver.copyToClipboard(z.name) }
-                }
-            }
-            SameLine(spacing: 0)
-            SetCursorPosX(max(originX + copyW + 12, originX + avail.x - browseW - 3))
-            BeginDisabled(selectedZone == nil) { [self] in
-                Button("Browse Entities", size: ImVec2(browseW, 0)) {
-                    if let z = selectedZone { browseZoneInNBP(z.name, ifaceName: ifaceName) }
-                }
-                .isDefault(selectedZone != nil)
-            }
-        }
     }
+
+    // MARK: - Tab 3: Resolve Address (NBP + AARP)
 
     @UIBuilder private func renderResolveTab(ifaceName: String) -> Void {
         ContentRegion { avail in
@@ -516,6 +843,8 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
+    // MARK: - Tab 4: Standalone AEP Ping (`aft talk ping`)
+
     @UIBuilder private func renderPingTab(ifaceName: String) -> Void {
         ContentRegion { avail in
             let pingW: Float = 84
@@ -527,7 +856,7 @@ struct AppleTalkToolsScreen: Screen {
             SetNextItemWidth(fieldW)
             InputTextWithHint("##aep_target", hint: "Server name (Mac7) or address (65280.128)", text: pingService.$target)
                 .onSubmit { [self] in
-                    if !pingService.isPinging { startPing(ifaceName: ifaceName) }
+                    if !pingService.isPinging { startPingTab(ifaceName: ifaceName) }
                 }
             SameLine(spacing: 10)
             if pingService.isPinging {
@@ -536,7 +865,7 @@ struct AppleTalkToolsScreen: Screen {
                 }
             } else {
                 Button("Ping", size: ImVec2(pingW, 0)) { [self] in
-                    startPing(ifaceName: ifaceName)
+                    startPingTab(ifaceName: ifaceName)
                 }
                 .isDefault(true)
             }
@@ -651,7 +980,6 @@ struct AppleTalkToolsScreen: Screen {
             }
         }
 
-        // Live statistics bar
         let statsLine = pingService.formattedStatsLine()
         if !statsLine.isEmpty {
             GenevaScope {
@@ -675,6 +1003,8 @@ struct AppleTalkToolsScreen: Screen {
             pingService.clear()
         }
     }
+
+    // MARK: - Tab 5: Live Packet Monitor
 
     @UIBuilder private func renderPacketMonitorTab(ifaceName: String) -> Void {
         let filtered = monitor.filteredPackets
@@ -757,7 +1087,7 @@ struct AppleTalkToolsScreen: Screen {
                     if monitor.isCapturing {
                         TextDisabled("Listening for AppleTalk packets on \(NetworkInterfaceDisplay.shortLabel(for: ifaceName))...")
                     } else if monitor.packets.isEmpty {
-                        TextDisabled("Click Start to capture live AppleTalk traffic on the selected interface.")
+                        TextDisabled("Click Start to capture live AppleTalk traffic on the selected transport.")
                     } else {
                         TextDisabled("No packets match the active protocol and text filters.")
                     }
@@ -869,7 +1199,7 @@ struct AppleTalkToolsScreen: Screen {
 
             Child("##pkt_hex", size: ImVec2(hexW, inspectorH),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) {
+                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) { [self] in
                 if let pkt = selected {
                     let bytesPerLine = hexW >= 500 ? 16 : 8
                     let lines = pkt.formattedHexDump(bytesPerLine: bytesPerLine)
@@ -916,6 +1246,8 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
+    // MARK: - Transport & Action Helpers
+
     private func resolvedTransport(ifaceName: String) -> Result<AppleTalkToolTransportSpec, AppleTalkToolTransportError> {
         resolver.buildTransportSpec(
             interface: ifaceName,
@@ -924,22 +1256,74 @@ struct AppleTalkToolsScreen: Screen {
         )
     }
 
-    private func startLookup(ifaceName: String) {
-        switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(let transport):
-            resolver.startLookup(transport: transport, localNode: appState.parsedGlobalLocalNode)
-        case .failure(let error):
-            resolver.lookupError = error.message
+    private func handleEnterShortcut(ifaceName: String) {
+        switch resolver.selectedTabIndex {
+        case 0:
+            if let entity = inspector.selectedEntity,
+               AppleTalkNameCodec.equalsCaseInsensitive(entity.type, "AFPServer") {
+                connectToEntity(entity, fallbackInterface: ifaceName)
+            } else if !inspector.isScanning {
+                startInspectorScan(ifaceName: ifaceName)
+            }
+        case 3:
+            if !resolver.isResolving {
+                startResolve(ifaceName: ifaceName)
+            }
+        case 4:
+            if !pingService.isPinging {
+                startPingTab(ifaceName: ifaceName)
+            }
+        default:
+            break
         }
     }
 
-    private func startZoneQuery(ifaceName: String) {
+    private func startInspectorScan(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
         case .success(let transport):
-            resolver.startZoneQuery(transport: transport, localNode: appState.parsedGlobalLocalNode)
+            let spec = transport.interfaceSpec
+            let useXPC: Bool
+            if case .etherTalk(_, let xpc) = transport {
+                useXPC = xpc
+            } else {
+                useXPC = false
+            }
+            inspector.startScan(
+                interface: spec,
+                availableInterfaces: [spec],
+                useXPC: useXPC
+            )
         case .failure(let error):
-            resolver.zonesError = error.message
+            inspector.errorMessage = error.message
         }
+    }
+
+    private func startInspectorPing(entity: NBPZoneEntity, fallbackInterface: String, count: Int?) {
+        let targetIface: String
+        let useXPC: Bool
+        if !entity.interface.isEmpty {
+            targetIface = entity.interface
+            useXPC = appState.shouldUseHelper(forInterface: entity.interface)
+        } else {
+            switch resolvedTransport(ifaceName: fallbackInterface) {
+            case .success(let transport):
+                targetIface = transport.interfaceSpec
+                if case .etherTalk(_, let xpc) = transport {
+                    useXPC = xpc
+                } else {
+                    useXPC = false
+                }
+            case .failure(let error):
+                inspector.pingError = error.message
+                return
+            }
+        }
+        inspector.startPing(
+            entity: entity,
+            interface: targetIface,
+            useXPC: useXPC,
+            count: count
+        )
     }
 
     private func startResolve(ifaceName: String) {
@@ -951,7 +1335,7 @@ struct AppleTalkToolsScreen: Screen {
         }
     }
 
-    private func startPing(ifaceName: String) {
+    private func startPingTab(ifaceName: String) {
         switch resolvedTransport(ifaceName: ifaceName) {
         case .success(let transport):
             pingService.start(transport: transport, localNode: appState.parsedGlobalLocalNode)
@@ -971,45 +1355,62 @@ struct AppleTalkToolsScreen: Screen {
 
     private func pingTargetFromOtherTab(_ target: String, ifaceName: String) {
         pingService.target = target
-        resolver.selectedTabIndex = 3
-        startPing(ifaceName: ifaceName)
+        resolver.selectedTabIndex = 4
+        startPingTab(ifaceName: ifaceName)
     }
 
-    private func browseZoneInNBP(_ zone: String, ifaceName: String) {
-        resolver.lookupObject = "="
-        resolver.lookupType = "="
-        resolver.lookupZone = zone
-        resolver.selectedTabIndex = 0
-        startLookup(ifaceName: ifaceName)
-    }
-
-    private var selectedZoneEntry: AppleTalkZoneEntry? {
-        let idx = Int(resolver.selectedZoneIndex)
-        guard idx >= 0 && idx < resolver.zonesList.count else { return nil }
-        return resolver.zonesList[idx]
-    }
-
-    private var selectedLookupEntry: NBPLookupEntry? {
-        let idx = Int(resolver.selectedLookupIndex)
-        guard idx >= 0 && idx < resolver.lookupResults.count else { return nil }
-        return resolver.lookupResults[idx]
-    }
-
-    private func connectToLookupEntry(_ entry: NBPLookupEntry, ifaceName: String) {
-        let addr = AppleTalkAddress(network: entry.network, node: entry.node, socket: entry.socket)
-        let selectionTransport: ServerSelection.Transport
-        switch resolvedTransport(ifaceName: ifaceName) {
-        case .success(.ltoUDP(let group, let port)):
-            selectionTransport = .ltoUDP(group: group, port: port, address: addr)
-        case .success(.aurp(let peerHost, let peerPort, let localPort)):
-            selectionTransport = .aurp(peerHost: peerHost, peerPort: peerPort, localPort: localPort, address: addr)
-        default:
-            selectionTransport = .etherTalk(interface: ifaceName, address: addr)
+    private func iconTexture(for entity: NBPZoneEntity) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        switch entity.category {
+        case .fileServer:
+            return icons.appleShare16
+        case .printer:
+            return icons.laserWriter16
+        case .workstation:
+            return icons.finder16
+        case .remoteAdmin:
+            return icons.monitor16
+        case .timeService, .gateway:
+            return icons.tools16
+        case .game:
+            return icons.application16
+        case .other:
+            return icons.appleTalk16
         }
-        let selection = ServerSelection(
-            name: entry.object,
-            transport: selectionTransport
-        )
+    }
+
+    private func connectToEntity(_ entity: NBPZoneEntity, fallbackInterface: String) {
+        let iface = entity.interface.isEmpty ? fallbackInterface : entity.interface
+        let addr = entity.address
+        let lower = iface.lowercased()
+        let selection: ServerSelection
+        if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
+            let parsed = LToUDPConstants.parseSpec(iface)
+            selection = ServerSelection(
+                name: entity.object,
+                transport: .ltoUDP(
+                    group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
+                    port: parsed?.port ?? LToUDPConstants.defaultPort,
+                    address: addr
+                )
+            )
+        } else if lower.hasPrefix(AURPConstants.interfacePrefix),
+                  let parsed = AURPConstants.parseSpec(iface) {
+            selection = ServerSelection(
+                name: entity.object,
+                transport: .aurp(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort,
+                    address: addr
+                )
+            )
+        } else {
+            selection = ServerSelection(
+                name: entity.object,
+                transport: .etherTalk(interface: iface, address: addr)
+            )
+        }
         appState.beginLogin(for: selection)
     }
 }
