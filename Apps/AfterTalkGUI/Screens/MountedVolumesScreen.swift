@@ -145,29 +145,22 @@ struct MountedVolumesScreen: Screen {
             Spacing()
 
             let selected = fskit.selectedMountEntry
-            ContentRegion { avail in
-                let originX = UI.cursorPos.x
-                let mountW: Float = 88
-                let openW: Float = 76
-                let ejectW: Float = 76
-                let rightGroupW = openW + 8 + ejectW
-                let rightStartX = max(originX + mountW + 16, originX + avail.x - rightGroupW)
-
-                Button("Mount...", size: ImVec2(mountW, 0)) { [self] in
-                    appState.openChooserWindow(preferFinderDestination: true)
-                }
-                SameLine(spacing: 0)
-                SetCursorPosX(rightStartX)
-                BeginDisabled(selected == nil) { [self] in
-                    Button("Open", size: ImVec2(openW, 0)) {
-                        if let entry = selected { fskit.revealInFinder(entry) }
+            DialogButtonBar(
+                leading: [
+                    DialogButton("Mount...", minWidth: 88) { [self] in
+                        appState.openChooserWindow(preferFinderDestination: true)
                     }
-                    SameLine(spacing: 8)
-                    Button("Eject", size: ImVec2(ejectW, 0)) {
+                ],
+                trailing: [
+                    DialogButton("Open", minWidth: 76, enabled: selected != nil) {
+                        if let entry = selected { fskit.revealInFinder(entry) }
+                    },
+                    DialogButton("Eject", minWidth: 76, enabled: selected != nil) {
                         if let entry = selected { fskit.unmountVolume(entry) }
                     }
-                }
-            }
+                ],
+                spacing: 8
+            )
         }
     }
 

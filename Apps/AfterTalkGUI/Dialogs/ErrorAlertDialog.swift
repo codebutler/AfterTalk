@@ -57,11 +57,11 @@ struct ErrorAlertDialog: Screen {
                 Spacing()
 
                 // Right-aligned default OK button (Mac OS 9 alert convention)
-                SetCursorPosX(max(8, UI.windowSize.x - 102))
-                Button("OK", size: ImVec2(80, 0)) { [self] in
-                    dismiss()
-                }
-                .isDefault(true)
+                DialogButtonBar(trailing: [
+                    DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
+                        dismiss()
+                    }
+                ])
                 Spacing()
             }
         }

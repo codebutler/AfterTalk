@@ -69,6 +69,21 @@ public enum UI {
         ImGui.GetContentRegionAvail()
     }
 
+    /// Bottom grow-box gutter height for the current window (15pt if resizable, 0 otherwise).
+    @MainActor
+    public static var windowBottomGutter: Float {
+        Window.currentBottomGutter
+    }
+
+    /// Available content region size minus the current window's resizable bottom gutter.
+    /// Use this for scrollable lists and bottom-anchored panes in resizable windows so
+    /// content never collides with the Platinum WDEF 64 grow box.
+    @MainActor
+    public static var usableContentRegionAvail: ImVec2 {
+        let avail = ImGui.GetContentRegionAvail()
+        return ImVec2(avail.x, max(0, avail.y - Window.currentBottomGutter))
+    }
+
     /// Current cursor position (window-local).
     public static var cursorPos: ImVec2 {
         ImGui.GetCursorPos()

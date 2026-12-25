@@ -27,6 +27,12 @@ public enum WindowCondition {
 /// `.contentSize(...)`) so they are applied immediately before `ImGui.Begin` and
 /// can never leak onto a sibling window.
 public struct Window: UIComponent {
+    /// Bottom grow-box gutter height (15pt) reserved by resizable Platinum WDEF 64 windows.
+    public static let resizableBottomGutter: Float = 15
+
+    /// Bottom gutter height for the currently rendering window (0 for non-resizable/auto-resized windows).
+    public private(set) static var currentBottomGutter: Float = 0
+
     let name: String
     var open: Binding<Bool>?
     var flags: ImGuiWindowFlags
@@ -85,6 +91,11 @@ public struct Window: UIComponent {
         }
 
         if visible {
+            let isResizable = (flags & Int32(ImGuiWindowFlags_NoResize.rawValue)) == 0
+                && (flags & Int32(ImGuiWindowFlags_AlwaysAutoResize.rawValue)) == 0
+            let prevGutter = Window.currentBottomGutter
+            Window.currentBottomGutter = isResizable ? Window.resizableBottomGutter : 0
+            defer { Window.currentBottomGutter = prevGutter }
             content()
         }
 
