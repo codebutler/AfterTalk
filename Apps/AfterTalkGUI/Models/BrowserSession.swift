@@ -50,6 +50,15 @@ enum BrowserTransferError: LocalizedError {
     }
 }
 
+/// Active rich preview mode in the ResEdit-style Resource Viewer
+enum ResourcePreviewKind: Equatable {
+    case none
+    case icon
+    case pict
+    case sound
+    case styledText
+}
+
 /// Manages state for one open volume/folder browser window
 @MainActor
 final class BrowserSession: Identifiable {
@@ -203,6 +212,7 @@ final class BrowserSession: Identifiable {
 
         destroyContentViewerTexture()
         destroyResourcePreviewTexture()
+        resourceSoundPlayer.stop()
 
         await iconCache.close()
         if closeVolume {
@@ -649,7 +659,7 @@ final class BrowserSession: Identifiable {
     @State var isOperationRunning: Bool = false
     @State var shouldCloseActiveModal: Bool = false
 
-    /// Content viewer (Text + Image preview)
+    /// Content viewer (Text + SimpleText styl + Image/PICT preview)
     @State var showTextViewer: Bool = false
     @State var textViewerFileName: String = ""
     @State var textViewerContent: String = ""
@@ -657,10 +667,15 @@ final class BrowserSession: Identifiable {
     @State var textViewerTotalSize: Int64 = 0
     @State var textViewerIsTruncated: Bool = false
     @State var textViewerIsLoading: Bool = false
+    @State var textViewerImageFitToWindow: Bool = true
+    @State var textViewerShowStyled: Bool = true
     var textViewerItem: AFPFileInfo?
     var textViewerRawData: Data = Data()
     var textViewerImageTextureID: ImTextureID = ImTextureID_Invalid
     var textViewerImageSize: ImVec2 = ImVec2(0, 0)
+    var textViewerImageRGBA: [UInt8] = []
+    var textViewerImageFormatLabel: String = ""
+    var textViewerStyledDocument: DecodedMacStyledText?
 
     /// ResEdit-style Resource Viewer
     @State var showResourceViewer: Bool = false
@@ -670,11 +685,21 @@ final class BrowserSession: Identifiable {
     @State var resourceViewerSelectedTypeIndex: Int32 = 0
     @State var resourceViewerSelectedResIndex: Int32 = 0
     @State var resourceViewerShowHex: Bool = false
+    @State var resourceViewerPICTFitToWindow: Bool = true
+    @State var resourceViewerStylShowTable: Bool = false
     private(set) var resourceViewerParsed: [ResourceFork.Resource] = []
     private(set) var resourceViewerTypes: [(type: String, count: Int)] = []
     private(set) var resourceViewerHexDump: String = ""
     private(set) var resourceViewerSelectedHex: String = ""
     private(set) var resourceViewerSelectedDecoded: String = ""
+    private(set) var resourceViewerPreviewKind: ResourcePreviewKind = .none
+    private(set) var resourceViewerDecodedSound: DecodedMacSound?
+    private(set) var resourceViewerSoundPeaks: [(min: Float, max: Float)] = []
+    private(set) var resourceViewerDecodedPICT: DecodedPICT?
+    private(set) var resourceViewerPreviewRGBA: [UInt8] = []
+    private(set) var resourceViewerStyledDocument: DecodedMacStyledText?
+    private(set) var resourceViewerStyleRecords: [MacStyleRecord] = []
+    let resourceSoundPlayer = MacSoundPlayer()
     var resourceViewerPreviewTextureID: ImTextureID = ImTextureID_Invalid
     var resourceViewerPreviewImageSize: ImVec2 = ImVec2(0, 0)
     private var lastSelectedResKey: String = ""
@@ -1667,14 +1692,19 @@ final class BrowserSession: Identifiable {
         textViewerTotalSize = item.dataForkLength
         textViewerContent = ""
         textViewerRawData = Data()
+        textViewerStyledDocument = nil
+        textViewerShowStyled = true
+        textViewerImageFitToWindow = true
+        textViewerImageFormatLabel = ""
         textViewerIsTruncated = false
         textViewerIsLoading = true
         showTextViewer = true
 
         let isLikelyImage = Self.isLikelyImageItem(item)
+        let isLikelyPICT = Self.isLikelyPICTItem(item)
         let capBytes = fullFile
             ? 16 * 1024 * 1024
-            : (isLikelyImage ? 8 * 1024 * 1024 : 256 * 1024)
+            : ((isLikelyImage || isLikelyPICT) ? 8 * 1024 * 1024 : 256 * 1024)
 
         viewerTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1687,16 +1717,93 @@ final class BrowserSession: Identifiable {
             self.textViewerRawData = data
             self.textViewerIsTruncated = Int64(data.count) < item.dataForkLength
 
-            // Try decoding as an image (PNG, JPEG, GIF, BMP, TIFF)
-            if Self.looksLikeImageData(data) || isLikelyImage,
-               let (texID, w, h) = Self.createMetalTextureFromImageData(data) {
+            // 1. Classic Mac QuickDraw PICT file (512-byte header or raw PICT)
+            if (isLikelyPICT || MacPICTDecoder.looksLikePICT(data)),
+               let decoded = Self.decodeAndUploadPICT(data, hasFileHeader: nil) {
+                self.textViewerImageTextureID = decoded.texID
+                self.textViewerImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
+                self.textViewerImageRGBA = decoded.rgba
+                self.textViewerImageFormatLabel = decoded.formatLabel
+                self.textViewerIsLoading = false
+                return
+            }
+
+            // 2. Standard raster images (PNG, JPEG, GIF, BMP, TIFF)
+            if (Self.looksLikeImageData(data) || isLikelyImage),
+               let (rgba, w, h) = PlatformBridge.decodeImage(data),
+               let texID = Self.uploadRGBATexture(rgba, width: w, height: h) {
                 self.textViewerImageTextureID = texID
                 self.textViewerImageSize = ImVec2(Float(w), Float(h))
-            } else {
-                self.decodeTextViewerContent()
+                self.textViewerImageRGBA = rgba
+                self.textViewerImageFormatLabel = Self.detectStandardImageFormat(data)
+                self.textViewerIsLoading = false
+                return
+            }
+
+            // 3. Text file — also inspect resource fork for SimpleText/TeachText 'styl' resource
+            self.decodeTextViewerContent()
+            if item.resourceForkLength > 0,
+               let rsrcData = await self.readFork(item, resourceFork: true, maxLength: 1024 * 1024),
+               !Task.isCancelled,
+               let parsed = ResourceFork.parse(rsrcData) {
+                let stylResources = parsed.filter { $0.type.stringValue == "styl" }
+                if let stylRes = stylResources.first(where: { $0.id == 128 }) ?? stylResources.first,
+                   let styled = MacStyledTextDecoder.decode(textData: data, stylData: stylRes.data),
+                   !styled.runs.isEmpty {
+                    self.textViewerStyledDocument = styled
+                    self.textViewerShowStyled = true
+                }
             }
             self.textViewerIsLoading = false
         }
+    }
+
+    /// Directly load a QuickDraw PICT image into the Content Viewer (used for previews & screenshot QA).
+    func setContentViewerPICT(_ data: Data, fileName: String) {
+        viewerTask?.cancel()
+        destroyContentViewerTexture()
+        textViewerItem = nil
+        textViewerFileName = fileName
+        textViewerRawData = data
+        textViewerTotalSize = Int64(data.count)
+        textViewerContent = ""
+        textViewerStyledDocument = nil
+        textViewerIsTruncated = false
+        textViewerIsLoading = false
+        textViewerImageFitToWindow = true
+        if let decoded = Self.decodeAndUploadPICT(data, hasFileHeader: nil) {
+            textViewerImageTextureID = decoded.texID
+            textViewerImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
+            textViewerImageRGBA = decoded.rgba
+            textViewerImageFormatLabel = decoded.formatLabel
+        }
+        showTextViewer = true
+    }
+
+    /// Directly load a SimpleText / TeachText TEXT + styl pair into the Content Viewer.
+    func setContentViewerStyledText(textData: Data, stylData: Data, fileName: String) {
+        viewerTask?.cancel()
+        destroyContentViewerTexture()
+        textViewerItem = nil
+        textViewerFileName = fileName
+        textViewerRawData = textData
+        textViewerTotalSize = Int64(textData.count)
+        textViewerEncoding = 1 // MacRoman
+        textViewerIsTruncated = false
+        textViewerIsLoading = false
+        decodeTextViewerContent()
+        textViewerStyledDocument = MacStyledTextDecoder.decode(textData: textData, stylData: stylData)
+        textViewerShowStyled = (textViewerStyledDocument != nil)
+        showTextViewer = true
+    }
+
+    /// Export the currently displayed image (PICT/PNG/etc.) to a PNG file on disk.
+    @discardableResult
+    func exportContentViewerImagePNG(to url: URL) -> Bool {
+        let w = Int(textViewerImageSize.x)
+        let h = Int(textViewerImageSize.y)
+        guard !textViewerImageRGBA.isEmpty, w > 0, h > 0 else { return false }
+        return PlatformBridge.writePNG(rgba: textViewerImageRGBA, width: w, height: h, to: url)
     }
 
     func decodeTextViewerContent() {
@@ -1724,10 +1831,13 @@ final class BrowserSession: Identifiable {
         showTextViewer = false
         textViewerRawData = Data()
         textViewerContent = ""
+        textViewerStyledDocument = nil
+        textViewerImageFormatLabel = ""
         destroyContentViewerTexture()
     }
 
     private func destroyContentViewerTexture() {
+        textViewerImageRGBA = []
         if textViewerImageTextureID != ImTextureID_Invalid {
             let tex = textViewerImageTextureID
             textViewerImageTextureID = ImTextureID_Invalid
@@ -1738,12 +1848,21 @@ final class BrowserSession: Identifiable {
         }
     }
 
+    private static func isLikelyPICTItem(_ item: AFPFileInfo) -> Bool {
+        if let type = item.finderInfo?.fileType.stringValue, type == "PICT" {
+            return true
+        }
+        let ext = (item.name as NSString).pathExtension.lowercased()
+        return ext == "pict" || ext == "pct"
+    }
+
     private static func isLikelyImageItem(_ item: AFPFileInfo) -> Bool {
+        if isLikelyPICTItem(item) { return true }
         if let type = item.finderInfo?.fileType.stringValue {
             if ["PNGf", "JPEG", "GIFf", "BMPf", "TIFF"].contains(type) { return true }
         }
         let ext = (item.name as NSString).pathExtension.lowercased()
-        return ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff"].contains(ext)
+        return ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "pict", "pct"].contains(ext)
     }
 
     private static func looksLikeImageData(_ data: Data) -> Bool {
@@ -1754,20 +1873,55 @@ final class BrowserSession: Identifiable {
         if data[0] == 0x42 && data[1] == 0x4D { return true } // BMP
         if (data[0] == 0x49 && data[1] == 0x49 && data[2] == 0x2A && data[3] == 0x00)
             || (data[0] == 0x4D && data[1] == 0x4D && data[2] == 0x00 && data[3] == 0x2A) { return true } // TIFF
-        return false
+        return MacPICTDecoder.looksLikePICT(data)
     }
 
-    private static func createMetalTextureFromImageData(_ data: Data) -> (ImTextureID, Int, Int)? {
-        guard let (rgba, w, h) = PlatformBridge.decodeImage(data),
-              w > 0, h > 0, w <= 4096, h <= 4096 else {
+    private static func detectStandardImageFormat(_ data: Data) -> String {
+        guard data.count >= 4 else { return "Image" }
+        if data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 { return "PNG" }
+        if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF { return "JPEG" }
+        if data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 { return "GIF" }
+        if data[0] == 0x42 && data[1] == 0x4D { return "BMP" }
+        if (data[0] == 0x49 && data[1] == 0x49) || (data[0] == 0x4D && data[1] == 0x4D) { return "TIFF" }
+        return "Image"
+    }
+
+    private static func uploadRGBATexture(_ rgba: [UInt8], width: Int, height: Int) -> ImTextureID? {
+        guard width > 0, height > 0, width <= 4096, height <= 4096,
+              rgba.count >= width * height * 4 else {
             return nil
         }
-
         let texID = rgba.withUnsafeBufferPointer { ptr in
-            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(width), Int32(height))
         }
-        guard texID != ImTextureID_Invalid else { return nil }
-        return (texID, w, h)
+        return texID != ImTextureID_Invalid ? texID : nil
+    }
+
+    private static func decodeAndUploadPICT(
+        _ data: Data,
+        hasFileHeader: Bool?
+    ) -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
+        guard let pict = MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) else { return nil }
+        var finalRGBA = pict.rgba
+        var finalW = pict.width
+        var finalH = pict.height
+        var formatLabel = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
+
+        if let embedded = pict.embeddedImageData,
+           let decoded = PlatformBridge.decodeImage(embedded),
+           decoded.width > 0, decoded.height > 0 {
+            finalRGBA = decoded.rgba
+            finalW = decoded.width
+            finalH = decoded.height
+            if let fmt = pict.embeddedImageFormat {
+                formatLabel = "PICT v\(pict.version) (QuickTime \(fmt))"
+            }
+        } else if let fmt = pict.embeddedImageFormat {
+            formatLabel = "PICT v\(pict.version) (\(fmt))"
+        }
+
+        guard let texID = uploadRGBATexture(finalRGBA, width: finalW, height: finalH) else { return nil }
+        return (texID, finalW, finalH, finalRGBA, pict, formatLabel)
     }
 
     // MARK: - ResEdit-Style Resource Viewer
@@ -1853,12 +2007,72 @@ final class BrowserSession: Identifiable {
         guard key != lastSelectedResKey else { return }
         lastSelectedResKey = key
 
+        resourceSoundPlayer.stop()
         destroyResourcePreviewTexture()
+        resourceViewerPreviewKind = .none
+        resourceViewerDecodedSound = nil
+        resourceViewerSoundPeaks = []
+        resourceViewerDecodedPICT = nil
+        resourceViewerPreviewRGBA = []
+        resourceViewerStyledDocument = nil
+        resourceViewerStyleRecords = []
         resourceViewerSelectedHex = Self.buildHexDump(res.data, limit: 8192)
         resourceViewerSelectedDecoded = Self.decodeResourcePreview(res)
 
-        // Render Classic Mac icon previews (ICN#, icl8, icl4, ics#, ics8, ics4)
         let typeStr = res.type.stringValue
+
+        // 1. Classic Mac 'snd ' sound resource
+        if typeStr == "snd " {
+            if let decoded = MacSoundDecoder.decode(res.data) {
+                resourceViewerDecodedSound = decoded
+                resourceViewerSoundPeaks = decoded.waveformPeaks(bucketCount: 160)
+                resourceViewerPreviewKind = .sound
+            }
+            return
+        }
+
+        // 2. Classic Mac 'PICT' resource (SimpleText, Scrapbook, PICT resources)
+        if typeStr == "PICT" {
+            if let decoded = Self.decodeAndUploadPICT(res.data, hasFileHeader: false) {
+                resourceViewerDecodedPICT = decoded.pict
+                resourceViewerPreviewRGBA = decoded.rgba
+                resourceViewerPreviewTextureID = decoded.texID
+                resourceViewerPreviewImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
+                resourceViewerPreviewKind = .pict
+            }
+            return
+        }
+
+        // 3. SimpleText / TeachText 'styl' resource (paired with sibling 'TEXT' resource if present)
+        if typeStr == "styl" {
+            if let records = MacStyledTextDecoder.parseStyleRecords(res.data) {
+                resourceViewerStyleRecords = records
+                let textCandidates = resourceViewerParsed.filter { $0.type.stringValue == "TEXT" }
+                let pairedText = textCandidates.first { $0.id == res.id } ?? (textCandidates.count == 1 ? textCandidates.first : nil)
+                if let textRes = pairedText {
+                    resourceViewerStyledDocument = MacStyledTextDecoder.decode(textData: textRes.data, stylData: res.data)
+                    resourceViewerStylShowTable = false
+                } else {
+                    resourceViewerStylShowTable = true
+                }
+                resourceViewerPreviewKind = .styledText
+            }
+            return
+        }
+
+        // 4. 'TEXT' resource paired with matching 'styl' resource in the same fork
+        if typeStr == "TEXT" {
+            if let stylRes = resourceViewerParsed.first(where: { $0.type.stringValue == "styl" && $0.id == res.id }),
+               let styled = MacStyledTextDecoder.decode(textData: res.data, stylData: stylRes.data) {
+                resourceViewerStyleRecords = styled.styleRecords
+                resourceViewerStyledDocument = styled
+                resourceViewerStylShowTable = false
+                resourceViewerPreviewKind = .styledText
+            }
+            return
+        }
+
+        // 5. Classic Mac icon previews (ICN#, icl8, icl4, ics#, ics8, ics4)
         let iconTypes = ["ICN#", "icl8", "icl4", "ics#", "ics8", "ics4"]
         if iconTypes.contains(typeStr) {
             let maskType = typeStr.hasPrefix("ics") ? "ics#" : "ICN#"
@@ -1867,21 +2081,36 @@ final class BrowserSession: Identifiable {
                 : resourceViewerParsed.first { $0.type.stringValue == maskType && $0.id == res.id }?.data
             if let icon = MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) {
                 let bytes = [UInt8](icon.rgba)
-                let texID = bytes.withUnsafeBufferPointer { ptr in
-                    CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
-                }
-                if texID != ImTextureID_Invalid {
+                if let texID = Self.uploadRGBATexture(bytes, width: icon.width, height: icon.height) {
                     resourceViewerPreviewTextureID = texID
                     resourceViewerPreviewImageSize = ImVec2(Float(icon.width), Float(icon.height))
+                    resourceViewerPreviewRGBA = bytes
+                    resourceViewerPreviewKind = .icon
                 }
             }
         }
+    }
+
+    @discardableResult
+    func exportResourcePreviewPNG(to url: URL) -> Bool {
+        let w = Int(resourceViewerPreviewImageSize.x)
+        let h = Int(resourceViewerPreviewImageSize.y)
+        guard !resourceViewerPreviewRGBA.isEmpty, w > 0, h > 0 else { return false }
+        return PlatformBridge.writePNG(rgba: resourceViewerPreviewRGBA, width: w, height: h, to: url)
     }
 
     func closeResourceViewer() {
         resourceTask?.cancel()
         resourceTask = nil
         showResourceViewer = false
+        resourceSoundPlayer.stop()
+        resourceViewerDecodedSound = nil
+        resourceViewerSoundPeaks = []
+        resourceViewerDecodedPICT = nil
+        resourceViewerPreviewRGBA = []
+        resourceViewerStyledDocument = nil
+        resourceViewerStyleRecords = []
+        resourceViewerPreviewKind = .none
         destroyResourcePreviewTexture()
     }
 

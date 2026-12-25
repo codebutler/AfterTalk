@@ -5,6 +5,11 @@
 // Only active when the AFTERTALK_CAPTURE_DIR environment variable is set.
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -45,6 +50,8 @@ enum ScreenshotCapture {
                 await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
                 await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_VIEWERS_CAPTURE"] == "1" {
+                await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
@@ -322,11 +329,19 @@ enum ScreenshotCapture {
             vers.append(contentsOf: bytes)
         }
 
+        let demoSnd = buildDemoSoundResource()
+        let demoPICT = buildDemoPICTResource()
+        let (demoStylText, demoStyl) = buildDemoSimpleTextPair()
+
         struct Entry { let type: String; let id: Int16; let name: String; let data: Data }
         let entries: [Entry] = [
             Entry(type: "ICN#", id: 128, name: "Application Icon", data: icnSharp),
             Entry(type: "icl8", id: 128, name: "Color Icon", data: icl8),
+            Entry(type: "PICT", id: 128, name: "Platinum Banner", data: demoPICT),
+            Entry(type: "snd ", id: 128, name: "Sosumi Chime", data: demoSnd),
             Entry(type: "STR#", id: 128, name: "Dialog Strings", data: strList),
+            Entry(type: "styl", id: 128, name: "Read Me Styles", data: demoStyl),
+            Entry(type: "TEXT", id: 128, name: "Read Me", data: demoStylText),
             Entry(type: "vers", id: 1, name: "Version", data: vers),
         ]
 
@@ -1869,6 +1884,298 @@ enum ScreenshotCapture {
 
         appState.packetMonitor.clear()
         appState.showAppleTalkTools = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    // MARK: - Rich Classic Mac Viewers Fixtures & Capture (Issue #58)
+
+    /// Builds a Format 1 stdSH 22,255 Hz 8-bit unsigned PCM 'snd ' resource with a damped major chord chime.
+    private static func buildDemoSoundResource() -> Data {
+        let sampleRate = 22254.545454545456
+        let sampleRateFixed: UInt32 = 0x56EE8BA3
+        let count = Int(sampleRate * 0.85) // 0.85s chime
+        var samples = [UInt8](repeating: 0x80, count: count)
+        let freqs = [523.25, 659.25, 783.99, 1046.50] // C5 major chord
+        for i in 0..<count {
+            let t = Double(i) / sampleRate
+            let attack = min(1.0, t / 0.015)
+            let decay = exp(-t * 3.8)
+            var v = 0.0
+            for (idx, f) in freqs.enumerated() {
+                let weight = idx == 0 ? 0.35 : (idx == 3 ? 0.15 : 0.25)
+                v += sin(2.0 * .pi * f * t) * weight
+            }
+            // Add a gentle second chime pulse at 0.35s for a richer waveform silhouette
+            if t >= 0.35 {
+                let t2 = t - 0.35
+                let env2 = min(1.0, t2 / 0.012) * exp(-t2 * 5.0) * 0.72
+                v += (sin(2.0 * .pi * 783.99 * t2) * 0.55 + sin(2.0 * .pi * 1174.66 * t2) * 0.45) * env2
+            }
+            let scaled = max(-1.0, min(1.0, v * attack * decay))
+            let u = Int((scaled * 120.0).rounded()) + 128
+            samples[i] = UInt8(max(0, min(255, u)))
+        }
+
+        var d = Data()
+        d.appendUInt16BE(1)       // Format 1
+        d.appendUInt16BE(1)       // 1 synth
+        d.appendUInt16BE(5)       // sampledSynth
+        d.appendUInt32BE(0x0080)  // mono
+        d.appendUInt16BE(1)       // 1 command
+        d.appendUInt16BE(0x8051)  // dataOffsetFlag | bufferCmd
+        d.appendUInt16BE(0)
+        d.appendUInt32BE(20)      // SoundHeader offset
+        // stdSH (22 bytes)
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(UInt32(samples.count))
+        d.appendUInt32BE(sampleRateFixed)
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(0)
+        d.append(0x00)            // stdSH
+        d.append(60)
+        d.append(contentsOf: samples)
+        return d
+    }
+
+    /// Builds a rich QuickDraw PICT v2 resource (DirectBitsRect 32-bit gradient + rainbow stripes + vector shapes + LongText).
+    private static func buildDemoPICTResource() -> Data {
+        let w = 320
+        let h = 200
+        func appendRect(_ d: inout Data, top: Int16, left: Int16, bottom: Int16, right: Int16) {
+            d.appendUInt16BE(UInt16(bitPattern: top))
+            d.appendUInt16BE(UInt16(bitPattern: left))
+            d.appendUInt16BE(UInt16(bitPattern: bottom))
+            d.appendUInt16BE(UInt16(bitPattern: right))
+        }
+
+        var d = Data()
+        d.appendUInt16BE(0)
+        appendRect(&d, top: 0, left: 0, bottom: Int16(h), right: Int16(w))
+        d.appendUInt16BE(0x0011)
+        d.appendUInt16BE(0x02FF)
+        d.appendUInt16BE(0x0C00)
+        d.appendUInt16BE(0xFFFE)
+        d.append(Data(count: 22))
+
+        // DirectBitsRect (0x009A): 32-bit RGB uncompressed background gradient + classic six-color Apple stripes
+        d.appendUInt16BE(0x009A)
+        d.appendUInt32BE(0x000000FF)
+        d.appendUInt16BE(UInt16(0x8000 | (w * 4)))
+        appendRect(&d, top: 0, left: 0, bottom: Int16(h), right: Int16(w))
+        d.appendUInt16BE(0)          // pmVersion
+        d.appendUInt16BE(1)          // packType = 1 (uncompressed)
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(0x00480000)
+        d.appendUInt32BE(0x00480000)
+        d.appendUInt16BE(16)         // RGBDirect
+        d.appendUInt16BE(32)         // 32-bit
+        d.appendUInt16BE(3)
+        d.appendUInt16BE(8)
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(0)
+        d.appendUInt32BE(0)
+        appendRect(&d, top: 0, left: 0, bottom: Int16(h), right: Int16(w))
+        appendRect(&d, top: 0, left: 0, bottom: Int16(h), right: Int16(w))
+        d.appendUInt16BE(0)
+
+        let rainbow: [(UInt8, UInt8, UInt8)] = [
+            (97, 187, 70),   // Green
+            (253, 184, 39),  // Yellow
+            (245, 130, 31),  // Orange
+            (224, 58, 62),   // Red
+            (150, 61, 151),  // Purple
+            (0, 157, 220),   // Blue
+        ]
+        var pixels = Data(capacity: w * h * 4)
+        for y in 0..<h {
+            let fy = Double(y) / Double(h - 1)
+            for x in 0..<w {
+                let fx = Double(x) / Double(w - 1)
+                var r = UInt8(max(0, min(255, Int(228 - fy * 62 + fx * 18))))
+                var g = UInt8(max(0, min(255, Int(232 - fy * 52))))
+                var b = UInt8(max(0, min(255, Int(248 - fy * 18))))
+                // Six-color classic Macintosh stripe band across the center
+                if y >= 54 && y < 126 && x >= 24 && x < w - 24 {
+                    let stripeIdx = min(5, (y - 54) / 12)
+                    (r, g, b) = rainbow[stripeIdx]
+                }
+                pixels.append(0xFF) // pad/A
+                pixels.append(r)
+                pixels.append(g)
+                pixels.append(b)
+            }
+        }
+        d.append(pixels)
+
+        // QuickDraw vector frame border + inner Platinum bevel + label
+        d.appendUInt16BE(0x001A) // RGBFgCol = dark navy
+        d.appendUInt16BE(0x2200); d.appendUInt16BE(0x2200); d.appendUInt16BE(0x4400)
+        d.appendUInt16BE(0x0007) // PnSize 2x2
+        d.appendUInt16BE(2); d.appendUInt16BE(2)
+        d.appendUInt16BE(0x0030) // FrameRect outer
+        appendRect(&d, top: 6, left: 6, bottom: Int16(h - 6), right: Int16(w - 6))
+        d.appendUInt16BE(0x0030) // FrameRect stripe box
+        appendRect(&d, top: 52, left: 22, bottom: 128, right: Int16(w - 22))
+
+        // White title banner + QuickDraw LongText
+        d.appendUInt16BE(0x001A)
+        d.appendUInt16BE(0xFFFF); d.appendUInt16BE(0xFFFF); d.appendUInt16BE(0xFFFF)
+        d.appendUInt16BE(0x0031) // PaintRect
+        appendRect(&d, top: 142, left: 24, bottom: 178, right: Int16(w - 24))
+        d.appendUInt16BE(0x001A)
+        d.appendUInt16BE(0x1100); d.appendUInt16BE(0x1100); d.appendUInt16BE(0x3300)
+        d.appendUInt16BE(0x0007)
+        d.appendUInt16BE(1); d.appendUInt16BE(1)
+        d.appendUInt16BE(0x0030)
+        appendRect(&d, top: 142, left: 24, bottom: 178, right: Int16(w - 24))
+        d.appendUInt16BE(0x000D) // TxSize = 18
+        d.appendUInt16BE(18)
+        d.appendUInt16BE(0x0028) // LongText
+        d.appendUInt16BE(167)    // y
+        d.appendUInt16BE(46)     // x
+        let label = "QUICKDRAW PICT V2"
+        d.append(UInt8(label.count))
+        d.append(contentsOf: Array(label.utf8))
+        if d.count % 2 != 0 { d.append(0) }
+
+        d.appendUInt16BE(0x00FF) // OpEndPic
+        return d
+    }
+
+    /// Builds a SimpleText / TeachText MacRoman TEXT + StScrpRec 'styl' pair demonstrating
+    /// classic fonts, point sizes, RGB colors, bold, italic, underline, outline, and shadow.
+    private static func buildDemoSimpleTextPair() -> (text: Data, styl: Data) {
+        struct Span {
+            let text: String
+            let fontID: Int16
+            let face: UInt8
+            let size: Int16
+            let r: UInt16
+            let g: UInt16
+            let b: UInt16
+        }
+        let spans: [Span] = [
+            Span(text: "Welcome to Mac OS 9\r", fontID: 0, face: 0x11, size: 22, r: 0x2222, g: 0x2222, b: 0x6666), // Chicago 22pt Bold+Shadow Navy
+            Span(text: "SimpleText Styled Document Preview\r\r", fontID: 21, face: 0x06, size: 13, r: 0x9999, g: 0x1111, b: 0x2222), // Helvetica Italic+Underline Crimson
+            Span(text: "Classic Macintosh ", fontID: 3, face: 0x00, size: 12, r: 0, g: 0, b: 0), // Geneva Plain
+            Span(text: "SimpleText", fontID: 3, face: 0x01, size: 12, r: 0x0000, g: 0x4444, b: 0xAAAA), // Geneva Bold Blue
+            Span(text: " and ", fontID: 3, face: 0x00, size: 12, r: 0, g: 0, b: 0),
+            Span(text: "TeachText", fontID: 20, face: 0x02, size: 14, r: 0x0000, g: 0x6666, b: 0x2222), // Times Italic Green
+            Span(text: " store rich typography inside the resource fork's ", fontID: 3, face: 0x00, size: 12, r: 0, g: 0, b: 0),
+            Span(text: "'styl'", fontID: 4, face: 0x01, size: 12, r: 0x7777, g: 0x2222, b: 0x8888), // Monaco Bold Purple
+            Span(text: " resource (StScrpRec).\r\r", fontID: 3, face: 0x00, size: 12, r: 0, g: 0, b: 0),
+            Span(text: "Supported Text Styles:\r", fontID: 0, face: 0x04, size: 14, r: 0, g: 0, b: 0), // Chicago Underline
+            Span(text: "  • Bold, ", fontID: 3, face: 0x01, size: 12, r: 0x1111, g: 0x1111, b: 0x1111),
+            Span(text: "Italic, ", fontID: 20, face: 0x02, size: 13, r: 0x1111, g: 0x1111, b: 0x1111),
+            Span(text: "Underline, ", fontID: 3, face: 0x04, size: 12, r: 0x0000, g: 0x3333, b: 0xBBBB),
+            Span(text: "Outline", fontID: 0, face: 0x08, size: 15, r: 0xCC00, g: 0x3300, b: 0x0000),
+            Span(text: ", and ", fontID: 3, face: 0x00, size: 12, r: 0, g: 0, b: 0),
+            Span(text: "Shadow\r\r", fontID: 0, face: 0x10, size: 15, r: 0x2222, g: 0x4444, b: 0x8888),
+            Span(text: "Code sample in Monaco 11pt:\r", fontID: 2, face: 0x02, size: 12, r: 0x4444, g: 0x4444, b: 0x4444),
+            Span(text: "  aft afp connect --host 65280.42.250 --user eric\r", fontID: 4, face: 0x00, size: 11, r: 0x0000, g: 0x5555, b: 0x2222),
+        ]
+
+        var textData = Data()
+        var stylData = Data()
+        stylData.appendUInt16BE(UInt16(spans.count))
+
+        for span in spans {
+            let startOffset = Int32(textData.count)
+            let encoded = MacRomanCodec.encodeWithReplacement(span.text)
+            textData.append(encoded)
+
+            stylData.appendUInt32BE(UInt32(bitPattern: startOffset))
+            stylData.appendUInt16BE(UInt16(bitPattern: span.size + 4))
+            stylData.appendUInt16BE(UInt16(bitPattern: span.size))
+            stylData.appendUInt16BE(UInt16(bitPattern: span.fontID))
+            stylData.append(span.face)
+            stylData.append(0) // filler
+            stylData.appendUInt16BE(UInt16(bitPattern: span.size))
+            stylData.appendUInt16BE(span.r)
+            stylData.appendUInt16BE(span.g)
+            stylData.appendUInt16BE(span.b)
+        }
+        return (textData, stylData)
+    }
+
+    /// Captures focused Retina screenshots of all new Issue #58 rich Classic Mac viewers:
+    /// 1) Resource Viewer 'snd ' waveform + audio controls
+    /// 2) Resource Viewer 'PICT' v2 preview
+    /// 3) Standalone PICT File Viewer (512-byte header)
+    /// 4) SimpleText 'styl' Styled Text Viewer
+    /// 5) Resource Viewer 'styl' Style Table inspector
+    private static func runRichViewersCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.showToolbar = false
+        appState.showChooser = false
+
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Quadra 800",
+            ownsVolume: false
+        )
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 80, left: 80, bottom: 400, right: 600)
+        session.directoryFinderInfo = dirFI
+        appState.browserSessions = [session]
+
+        let rsrcData = buildDemoResourceFork()
+        session.setResourceViewer(data: rsrcData, fileName: "Scrapbook File")
+
+        // 1. Resource Viewer — 'snd ' waveform & Play / Export WAV controls
+        if let sndIdx = session.resourceViewerTypes.firstIndex(where: { $0.type == "snd " }) {
+            session.resourceViewerSelectedTypeIndex = Int32(sndIdx)
+            session.resourceViewerSelectedResIndex = 0
+            session.updateSelectedResourcePreview()
+        }
+        SetWindowFocus.now("###rsrcviewer_\(session.id)")
+        await waitFrames(450)
+        await snap("viewer-01-resource-snd.png", in: outputDir, focusedOnly: true)
+
+        // 2. Resource Viewer — 'PICT' v2 resource preview
+        if let pictIdx = session.resourceViewerTypes.firstIndex(where: { $0.type == "PICT" }) {
+            session.resourceViewerSelectedTypeIndex = Int32(pictIdx)
+            session.resourceViewerSelectedResIndex = 0
+            session.updateSelectedResourcePreview()
+        }
+        SetWindowFocus.now("###rsrcviewer_\(session.id)")
+        await waitFrames(400)
+        await snap("viewer-02-resource-pict.png", in: outputDir, focusedOnly: true)
+
+        // 3. Resource Viewer — 'styl' resource Style Table inspector
+        if let stylIdx = session.resourceViewerTypes.firstIndex(where: { $0.type == "styl" }) {
+            session.resourceViewerSelectedTypeIndex = Int32(stylIdx)
+            session.resourceViewerSelectedResIndex = 0
+            session.updateSelectedResourcePreview()
+            session.resourceViewerStylShowTable = true
+        }
+        SetWindowFocus.now("###rsrcviewer_\(session.id)")
+        await waitFrames(400)
+        await snap("viewer-03-resource-styl-table.png", in: outputDir, focusedOnly: true)
+        session.closeResourceViewer()
+
+        // 4. Standalone PICT File Viewer (512-byte header stripped automatically)
+        var pictFile = Data(count: 512)
+        pictFile.append(buildDemoPICTResource())
+        session.setContentViewerPICT(pictFile, fileName: "Platinum Banner.pict")
+        SetWindowFocus.now("###textviewer_\(session.id)")
+        await waitFrames(400)
+        await snap("viewer-04-pict-file-viewer.png", in: outputDir, focusedOnly: true)
+
+        // 5. SimpleText Styled Text Viewer ('TEXT' + 'styl')
+        let (stylText, stylData) = buildDemoSimpleTextPair()
+        session.setContentViewerStyledText(textData: stylText, stylData: stylData, fileName: "Read Me First")
+        SetWindowFocus.now("###textviewer_\(session.id)")
+        await waitFrames(400)
+        await snap("viewer-05-simpletext-styl.png", in: outputDir, focusedOnly: true)
+        session.closeContentViewer()
+
         await waitFrames(150)
         Application.quit()
     }

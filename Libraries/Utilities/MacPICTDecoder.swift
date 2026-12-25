@@ -1,0 +1,1523 @@
+// MacPICTDecoder.swift
+// Utilities
+//
+// Pure-Swift, cross-platform (macOS / Linux / WASI) decoder for Classic Macintosh
+// QuickDraw PICT v1 and PICT v2 / Extended v2 files (with optional 512-byte file header)
+// and PICT resources (SimpleText, Scrapbook, resource forks).
+//
+// Authoritative specifications:
+// - Inside Macintosh: Imaging with QuickDraw (Apple Computer, 1994):
+//   - Appendix A "Picture Opcodes": Version 1 opcodes, Version 2 opcodes,
+//     "The Picture Header", "Version 2 Picture Format", "Extended Version 2 Picture Format"
+//   - Chapter 3 "QuickDraw Drawing": PackBits compression, QuickDraw patterns & shapes
+//   - Chapter 4 "Color QuickDraw": PixMap (50-byte record), ColorTable / ColorSpec, RGBColor
+// - Apple Technical Note QD 14 "QuickDraw's Internal Picture Definition" (512-byte PICT file header)
+// - Inside Macintosh: QuickTime, Chapter 3 "Image Compression Manager"
+//   (CompressedQuickTime 0x8200 / UncompressedQuickTime 0x8201 opcodes)
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+/// Decoded Classic Macintosh QuickDraw `PICT` image containing an RGBA8888 bitmap and
+/// stream metadata.
+///
+/// Reference: *Inside Macintosh: Imaging with QuickDraw*, Appendix A ("Picture Opcodes").
+public struct DecodedPICT: Sendable, Equatable {
+    /// QuickDraw picture format version (`1` for 1-byte opcodes, `2` for 2-byte word-aligned opcodes).
+    public let version: Int
+    /// Whether an Extended Version 2 `HeaderOp` (`0x0C00` with version marker `0xFFFE`) was present.
+    public let isExtendedV2: Bool
+    /// Whether a 512-byte standalone PICT file header preceded the `Picture` record.
+    public let hadFileHeader: Bool
+    /// Decoded picture width in pixels (`picFrame.right - picFrame.left`).
+    public let width: Int
+    /// Decoded picture height in pixels (`picFrame.bottom - picFrame.top`).
+    public let height: Int
+    /// Decoded straight-alpha RGBA8888 pixel buffer (`width * height * 4` bytes).
+    public let rgba: [UInt8]
+    /// Embedded JPEG or PNG bytes extracted from a `CompressedQuickTime` (`0x8200`) opcode, if any.
+    public let embeddedImageData: Data?
+    /// Format label for any `CompressedQuickTime` payload (`"JPEG"`, `"PNG"`, or `"QuickTime"`).
+    public let embeddedImageFormat: String?
+    /// MacRoman text strings drawn via QuickDraw text opcodes (`LongText`, `DHText`, `DVText`, `DHDVText`).
+    public let extractedText: [String]
+    /// Total number of QuickDraw picture opcodes executed before `OpEndPic` (`0x00FF`).
+    public let opcodeCount: Int
+
+    /// Creates a decoded QuickDraw PICT result.
+    public init(
+        version: Int,
+        isExtendedV2: Bool,
+        hadFileHeader: Bool,
+        width: Int,
+        height: Int,
+        rgba: [UInt8],
+        embeddedImageData: Data? = nil,
+        embeddedImageFormat: String? = nil,
+        extractedText: [String] = [],
+        opcodeCount: Int = 0
+    ) {
+        self.version = version
+        self.isExtendedV2 = isExtendedV2
+        self.hadFileHeader = hadFileHeader
+        self.width = width
+        self.height = height
+        self.rgba = rgba
+        self.embeddedImageData = embeddedImageData
+        self.embeddedImageFormat = embeddedImageFormat
+        self.extractedText = extractedText
+        self.opcodeCount = opcodeCount
+    }
+}
+
+/// Pure-Swift binary opcode interpreter and software rasterizer for Classic Macintosh
+/// QuickDraw `PICT` v1 and v2 / Extended v2 pictures.
+///
+/// Picture stream layout (*Inside Macintosh: Imaging with QuickDraw*, Appendix A):
+/// - Standalone PICT files begin with 512 application-specific header bytes (Technical Note QD 14);
+///   `PICT` resources begin directly at the 10-byte `Picture` record:
+///   - `+0..+1`: `picSize` (`UInt16`, legacy v1 size; ignored for v2 streams > 32 KB)
+///   - `+2..+9`: `picFrame` QuickDraw `Rect` (`top`, `left`, `bottom`, `right` as big-endian `Int16`)
+/// - Immediately following `picFrame`:
+///   - **Version 1**: `0x11` (`VersionOp`) followed by `0x01` (1-byte opcodes, unaligned)
+///   - **Version 2 / Extended v2**: `0x0011` (`VersionOp`) followed by `0x02FF` (2-byte opcodes,
+///     always word-aligned relative to the start of the `Picture` record)
+/// - Terminated by `OpEndPic` (`0xFF` in v1 / `0x00FF` in v2).
+public enum MacPICTDecoder {
+    /// Maximum width or height permitted (pixels) to protect against malformed picture headers.
+    public static let maxDimension: Int = 4096
+    /// Maximum total pixel count permitted (16 megapixels).
+    public static let maxPixels: Int = 4096 * 4096
+
+    /// QuickDraw coordinate rectangle (`top`, `left`, `bottom`, `right` in big-endian `Int16` order).
+    private struct QDRect {
+        var top: Int
+        var left: Int
+        var bottom: Int
+        var right: Int
+        var width: Int { right - left }
+        var height: Int { bottom - top }
+    }
+
+    /// 8-bit sRGB pixel color used by the internal software rasterizer.
+    private struct RGB {
+        var r: UInt8
+        var g: UInt8
+        var b: UInt8
+    }
+
+    /// Probes whether `data` starts with a valid QuickDraw `PICT` resource header (at offset `0`)
+    /// or a standalone PICT file header (512-byte prefix followed by `Picture` at offset `512`).
+    public static func looksLikePICT(_ data: Data) -> Bool {
+        if probeHeader(in: data, at: 0) != nil { return true }
+        if data.count > 512 + 12, probeHeader(in: data, at: 512) != nil { return true }
+        return false
+    }
+
+    /// Decodes a QuickDraw `PICT` v1 or v2 / Extended v2 resource or standalone file into an
+    /// RGBA8888 bitmap.
+    ///
+    /// - Parameters:
+    ///   - data: Raw `PICT` bytes (resource fork payload or standalone `.pict`/`.pct` file).
+    ///   - hasFileHeader: Pass `true` to skip the 512-byte standalone file header, `false` for
+    ///     raw `PICT` resources, or `nil` (default) to auto-detect offset `0` vs `512`.
+    /// - Returns: A `DecodedPICT` bitmap and metadata, or `nil` if the header is invalid.
+    public static func decode(_ data: Data, hasFileHeader: Bool? = nil) -> DecodedPICT? {
+        let pictStart: Int
+        let hadHeader: Bool
+        let header: ProbedHeader
+
+        if let explicit = hasFileHeader {
+            let start = explicit ? 512 : 0
+            guard let probed = probeHeader(in: data, at: start) else { return nil }
+            pictStart = start
+            hadHeader = explicit
+            header = probed
+        } else if let probed = probeHeader(in: data, at: 0) {
+            pictStart = 0
+            hadHeader = false
+            header = probed
+        } else if data.count > 512 + 12, let probed = probeHeader(in: data, at: 512) {
+            pictStart = 512
+            hadHeader = true
+            header = probed
+        } else {
+            return nil
+        }
+
+        let width = header.frame.width
+        let height = header.frame.height
+        guard width > 0, height > 0,
+              width <= maxDimension, height <= maxDimension,
+              width * height <= maxPixels else {
+            return nil
+        }
+
+        // Initialize QuickDraw GrafPort state with white background and black foreground
+        // (Inside Macintosh: Imaging with QuickDraw, Chapter 2 "Basic QuickDraw").
+        var canvas = CanvasBuffer(width: width, height: height, originX: header.frame.left, originY: header.frame.top)
+        var reader = ByteReader(data: data, pictStart: pictStart, cursor: header.opcodesStart)
+        let isV2 = header.version == 2
+
+        var fgColor = RGB(r: 0, g: 0, b: 0)
+        var bgColor = RGB(r: 255, g: 255, b: 255)
+        var penPos = (x: header.frame.left, y: header.frame.top)
+        var penSize = (w: 1, h: 1)
+        var penPattern: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+        var fillPattern: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+        var lastRect = QDRect(top: 0, left: 0, bottom: 0, right: 0)
+        var textPos = (x: header.frame.left, y: header.frame.top)
+        var textSize = 12
+        var isExtendedV2 = false
+        var embeddedImageData: Data?
+        var embeddedImageFormat: String?
+        var extractedText: [String] = []
+        var opcodeCount = 0
+
+        let maxOpcodes = 200_000
+        while reader.remaining > 0 && opcodeCount < maxOpcodes {
+            if isV2 {
+                // Inside Macintosh: Imaging with QuickDraw, Appendix A: all Version 2 opcodes
+                // must begin on an even byte offset relative to the start of the Picture record.
+                reader.alignToWord()
+                guard reader.remaining >= 2 else { break }
+            }
+            let opcode: UInt16 = isV2 ? reader.readUInt16() : UInt16(reader.readUInt8())
+            opcodeCount += 1
+
+            // OpEndPic (0xFF in v1, 0x00FF in v2): end of picture stream.
+            if opcode == 0x00FF {
+                break
+            }
+
+            switch opcode {
+            case 0x0000: // NOP (Appendix A)
+                break
+
+            case 0x0001: // Clip: Region record (rgnSize: UInt16, rgnBBox: Rect, optional scan data)
+                guard let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 else { break }
+                let bodyLen = Int(rgnSize) - 2
+                if bodyLen >= 8, let r = reader.readRectChecked() {
+                    canvas.clipRect = r
+                    reader.skip(bodyLen - 8)
+                } else {
+                    reader.skip(bodyLen)
+                }
+
+            case 0x0002: // BkPat (8-byte 8x8 1-bit background pattern)
+                reader.skip(8)
+
+            case 0x0003: // TxFont (2-byte font family ID)
+                reader.skip(2)
+
+            case 0x0004: // TxFace (1-byte QuickDraw Style bitmask)
+                reader.skip(1)
+
+            case 0x0005: // TxMode (2-byte text transfer mode)
+                reader.skip(2)
+
+            case 0x0006: // SpExtra (4-byte Fixed extra space width)
+                reader.skip(4)
+
+            case 0x0007: // PnSize (Point: v Int16, h Int16 — QuickDraw Point is vertical first)
+                let v = max(1, Int(reader.readInt16()))
+                let h = max(1, Int(reader.readInt16()))
+                penSize = (w: h, h: v)
+
+            case 0x0008: // PnMode (2-byte pen transfer mode)
+                reader.skip(2)
+
+            case 0x0009: // PnPat (8-byte 8x8 pen pattern)
+                if let pat = reader.readBytes(8) { penPattern = pat }
+
+            case 0x000A: // FillPat (8-byte 8x8 fill pattern)
+                if let pat = reader.readBytes(8) { fillPattern = pat }
+
+            case 0x000B: // OvSize (Point: oval corner diameter v, h)
+                reader.skip(4)
+
+            case 0x000C: // Origin (dh: Int16, dv: Int16 — shifts coordinate origin)
+                let dh = Int(reader.readInt16())
+                let dv = Int(reader.readInt16())
+                canvas.originX += dh
+                canvas.originY += dv
+
+            case 0x000D: // TxSize (UInt16 font size in points)
+                textSize = max(6, min(72, Int(reader.readUInt16())))
+
+            case 0x000E: // FgColor (4-byte classic QuickDraw 8-color constant)
+                fgColor = classicQDColor(reader.readUInt32())
+
+            case 0x000F: // BkColor (4-byte classic QuickDraw 8-color constant)
+                bgColor = classicQDColor(reader.readUInt32())
+
+            case 0x0010: // TxRatio (numer Point + denom Point = 8 bytes)
+                reader.skip(8)
+
+            case 0x0011: // VersionOp (ignore duplicate inside stream)
+                if !isV2 { reader.skip(1) }
+
+            case 0x0012, 0x0013, 0x0014: // BkPixPat, PnPixPat, FillPixPat (Color QuickDraw PixPat)
+                skipPixPat(&reader)
+
+            case 0x0015, 0x0016: // PnLocHFrac, ChExtra (2 bytes each)
+                reader.skip(2)
+
+            case 0x001A: // RGBFgCol (48-bit Color QuickDraw RGBColor: UInt16 r, g, b -> top 8 bits)
+                let r = UInt8(reader.readUInt16() >> 8)
+                let g = UInt8(reader.readUInt16() >> 8)
+                let b = UInt8(reader.readUInt16() >> 8)
+                fgColor = RGB(r: r, g: g, b: b)
+
+            case 0x001B: // RGBBkCol (48-bit Color QuickDraw RGBColor)
+                let r = UInt8(reader.readUInt16() >> 8)
+                let g = UInt8(reader.readUInt16() >> 8)
+                let b = UInt8(reader.readUInt16() >> 8)
+                bgColor = RGB(r: r, g: g, b: b)
+
+            case 0x001C, 0x001E: // HiliteMode, DefHilite (0 bytes)
+                break
+
+            case 0x001D, 0x001F: // HiliteColor, OpColor (6-byte RGBColor)
+                reader.skip(6)
+
+            case 0x0020: // Line (pnLoc Point + newPt Point; each Point is v then h)
+                let y0 = Int(reader.readInt16())
+                let x0 = Int(reader.readInt16())
+                let y1 = Int(reader.readInt16())
+                let x1 = Int(reader.readInt16())
+                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                penPos = (x: x1, y: y1)
+
+            case 0x0021: // LineFrom (newPt Point relative to current penPos)
+                let y1 = Int(reader.readInt16())
+                let x1 = Int(reader.readInt16())
+                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                penPos = (x: x1, y: y1)
+
+            case 0x0022: // ShortLine (pnLoc Point + signed 8-bit dh, dv)
+                let y0 = Int(reader.readInt16())
+                let x0 = Int(reader.readInt16())
+                let dh = Int(Int8(bitPattern: reader.readUInt8()))
+                let dv = Int(Int8(bitPattern: reader.readUInt8()))
+                let x1 = x0 + dh
+                let y1 = y0 + dv
+                canvas.drawLine(x0: x0, y0: y0, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                penPos = (x: x1, y: y1)
+
+            case 0x0023: // ShortLineFrom (signed 8-bit dh, dv from current penPos)
+                let dh = Int(Int8(bitPattern: reader.readUInt8()))
+                let dv = Int(Int8(bitPattern: reader.readUInt8()))
+                let x1 = penPos.x + dh
+                let y1 = penPos.y + dv
+                canvas.drawLine(x0: penPos.x, y0: penPos.y, x1: x1, y1: y1, penW: penSize.w, penH: penSize.h, color: fgColor)
+                penPos = (x: x1, y: y1)
+
+            case 0x0028: // LongText (txLoc Point + 1-byte count + MacRoman text bytes)
+                let y = Int(reader.readInt16())
+                let x = Int(reader.readInt16())
+                let count = Int(reader.readUInt8())
+                textPos = (x: x, y: y)
+                if let textBytes = reader.readBytes(count) {
+                    let str = MacRomanCodec.decode(textBytes) ?? ""
+                    if !str.isEmpty {
+                        extractedText.append(str)
+                        canvas.drawText(str, x: x, baselineY: y, size: textSize, color: fgColor)
+                    }
+                }
+
+            case 0x0029: // DHText (unsigned 8-bit dh + 1-byte count + MacRoman text bytes)
+                let dh = Int(reader.readUInt8())
+                let count = Int(reader.readUInt8())
+                textPos.x += dh
+                if let textBytes = reader.readBytes(count) {
+                    let str = MacRomanCodec.decode(textBytes) ?? ""
+                    if !str.isEmpty {
+                        extractedText.append(str)
+                        canvas.drawText(str, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
+                    }
+                }
+
+            case 0x002A: // DVText (unsigned 8-bit dv + 1-byte count + MacRoman text bytes)
+                let dv = Int(reader.readUInt8())
+                let count = Int(reader.readUInt8())
+                textPos.y += dv
+                if let textBytes = reader.readBytes(count) {
+                    let str = MacRomanCodec.decode(textBytes) ?? ""
+                    if !str.isEmpty {
+                        extractedText.append(str)
+                        canvas.drawText(str, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
+                    }
+                }
+
+            case 0x002B: // DHDVText (unsigned 8-bit dh, dv + 1-byte count + MacRoman text bytes)
+                let dh = Int(reader.readUInt8())
+                let dv = Int(reader.readUInt8())
+                let count = Int(reader.readUInt8())
+                textPos.x += dh
+                textPos.y += dv
+                if let textBytes = reader.readBytes(count) {
+                    let str = MacRomanCodec.decode(textBytes) ?? ""
+                    if !str.isEmpty {
+                        extractedText.append(str)
+                        canvas.drawText(str, x: textPos.x, baselineY: textPos.y, size: textSize, color: fgColor)
+                    }
+                }
+
+            case 0x002C, 0x002D, 0x002E: // fontName (2+len), lineJustify (10), glyphState (2+len)
+                if opcode == 0x002D {
+                    reader.skip(10)
+                } else if let len = reader.readUInt16Checked() {
+                    reader.skip(Int(len))
+                }
+
+            case 0x0030: // FrameRect (8-byte Rect)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    canvas.frameRect(r, penW: penSize.w, penH: penSize.h, color: fgColor)
+                }
+            case 0x0031: // PaintRect (8-byte Rect filled with PnPat)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    canvas.fillRect(r, pattern: penPattern, fg: fgColor, bg: bgColor)
+                }
+            case 0x0032: // EraseRect (8-byte Rect filled with BkColor)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    canvas.fillRectSolid(r, color: bgColor)
+                }
+            case 0x0033: // InvertRect (8-byte Rect bitwise RGB inversion)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    canvas.invertRect(r)
+                }
+            case 0x0034: // FillRect (8-byte Rect filled with FillPat)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    canvas.fillRect(r, pattern: fillPattern, fg: fgColor, bg: bgColor)
+                }
+
+            case 0x0038: // FrameSameRect (reuses lastRect)
+                canvas.frameRect(lastRect, penW: penSize.w, penH: penSize.h, color: fgColor)
+            case 0x0039: // PaintSameRect
+                canvas.fillRect(lastRect, pattern: penPattern, fg: fgColor, bg: bgColor)
+            case 0x003A: // EraseSameRect
+                canvas.fillRectSolid(lastRect, color: bgColor)
+            case 0x003B: // InvertSameRect
+                canvas.invertRect(lastRect)
+            case 0x003C: // FillSameRect
+                canvas.fillRect(lastRect, pattern: fillPattern, fg: fgColor, bg: bgColor)
+
+            case 0x0040...0x0044: // RRect (Frame/Paint/Erase/Invert/Fill rounded rectangle)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    applyRectOp(opcode - 0x0040, rect: r, canvas: &canvas, penSize: penSize, penPattern: penPattern, fillPattern: fillPattern, fg: fgColor, bg: bgColor)
+                }
+            case 0x0048...0x004C: // SameRRect
+                applyRectOp(opcode - 0x0048, rect: lastRect, canvas: &canvas, penSize: penSize, penPattern: penPattern, fillPattern: fillPattern, fg: fgColor, bg: bgColor)
+
+            case 0x0050...0x0054: // Oval (Frame/Paint/Erase/Invert/Fill ellipse)
+                if let r = reader.readRectChecked() {
+                    lastRect = r
+                    applyOvalOp(opcode - 0x0050, rect: r, canvas: &canvas, penSize: penSize, fg: fgColor, bg: bgColor)
+                }
+            case 0x0058...0x005C: // SameOval
+                applyOvalOp(opcode - 0x0058, rect: lastRect, canvas: &canvas, penSize: penSize, fg: fgColor, bg: bgColor)
+
+            case 0x0060...0x0064: // Arc (8-byte Rect + startAngle Int16 + arcAngle Int16)
+                reader.skip(12)
+            case 0x0068...0x006C: // SameArc (startAngle + arcAngle)
+                reader.skip(4)
+
+            case 0x0070...0x0074: // Poly (polySize UInt16 + polyBBox Rect + N Points)
+                if let polySize = reader.readUInt16Checked(), polySize >= 10 {
+                    let bodyLen = Int(polySize) - 2
+                    let startCur = reader.cursor
+                    if let _ = reader.readRectChecked() {
+                        let numPts = (bodyLen - 8) / 4
+                        var pts: [(x: Int, y: Int)] = []
+                        pts.reserveCapacity(max(0, numPts))
+                        for _ in 0..<numPts {
+                            let y = Int(reader.readInt16())
+                            let x = Int(reader.readInt16())
+                            pts.append((x: x, y: y))
+                        }
+                        if opcode == 0x0070 && pts.count >= 2 {
+                            for i in 0..<(pts.count - 1) {
+                                canvas.drawLine(x0: pts[i].x, y0: pts[i].y, x1: pts[i + 1].x, y1: pts[i + 1].y, penW: penSize.w, penH: penSize.h, color: fgColor)
+                            }
+                        } else if (opcode == 0x0071 || opcode == 0x0074) && pts.count >= 3 {
+                            canvas.fillPolygon(pts, color: fgColor)
+                        }
+                    }
+                    reader.cursor = min(data.count, startCur + bodyLen)
+                }
+            case 0x0078...0x007C: // SamePoly (0 bytes)
+                break
+
+            case 0x0080...0x0084: // Rgn (rgnSize UInt16 + body)
+                if let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 {
+                    reader.skip(Int(rgnSize) - 2)
+                }
+            case 0x0088...0x008C: // SameRgn (0 bytes)
+                break
+
+            case 0x0090, 0x0091: // BitsRect, BitsRgn (unpacked BitMap or indexed PixMap)
+                decodeIndexedBits(
+                    reader: &reader,
+                    packed: false,
+                    hasRegion: opcode == 0x0091,
+                    fg: fgColor,
+                    bg: bgColor,
+                    canvas: &canvas
+                )
+
+            case 0x0098, 0x0099: // PackBitsRect, PackBitsRgn (PackBits BitMap or indexed PixMap)
+                decodeIndexedBits(
+                    reader: &reader,
+                    packed: true,
+                    hasRegion: opcode == 0x0099,
+                    fg: fgColor,
+                    bg: bgColor,
+                    canvas: &canvas
+                )
+
+            case 0x009A, 0x009B: // DirectBitsRect, DirectBitsRgn (16-bit RGB555 or 32-bit ARGB PixMap)
+                decodeDirectBits(
+                    reader: &reader,
+                    hasRegion: opcode == 0x009B,
+                    canvas: &canvas
+                )
+
+            case 0x00A0: // ShortComment (2-byte kind)
+                reader.skip(2)
+
+            case 0x00A1: // LongComment (2-byte kind + 2-byte byteCount + payload)
+                reader.skip(2)
+                if let commentSize = reader.readUInt16Checked() {
+                    reader.skip(Int(commentSize))
+                }
+
+            case 0x0C00: // HeaderOp (24-byte v2 / Extended v2 header block; Appendix A)
+                if reader.remaining >= 24 {
+                    // 0xFFFE (-2) marks Extended Version 2; 0xFFFF (-1) marks standard Version 2.
+                    let headerVer = reader.readUInt16()
+                    if headerVer == 0xFFFE {
+                        isExtendedV2 = true
+                    }
+                    reader.skip(22)
+                } else {
+                    reader.skip(reader.remaining)
+                }
+
+            case 0x8200, 0x8201: // CompressedQuickTime / UncompressedQuickTime (4-byte size + payload)
+                guard let payloadLen = reader.readUInt32Checked() else { break }
+                let len = Int(min(payloadLen, UInt32(reader.remaining)))
+                let start = reader.cursor
+                if opcode == 0x8200, let sub = data.safeSubdata(offset: start, length: len) {
+                    if let extracted = extractEmbeddedQuickTimeImage(from: sub) {
+                        embeddedImageData = extracted.data
+                        embeddedImageFormat = extracted.format
+                    } else if embeddedImageFormat == nil {
+                        embeddedImageFormat = "QuickTime"
+                    }
+                }
+                reader.skip(len)
+
+            default:
+                // Skip unrecognized Version 2 opcodes using Appendix A length rules.
+                if !skipUnknownOpcode(opcode, isV2: isV2, reader: &reader) {
+                    break
+                }
+            }
+        }
+
+        return DecodedPICT(
+            version: header.version,
+            isExtendedV2: isExtendedV2,
+            hadFileHeader: hadHeader,
+            width: width,
+            height: height,
+            rgba: canvas.rgba,
+            embeddedImageData: embeddedImageData,
+            embeddedImageFormat: embeddedImageFormat,
+            extractedText: extractedText,
+            opcodeCount: opcodeCount
+        )
+    }
+
+    // MARK: - Header Probing
+
+    /// Parsed header metadata returned by `probeHeader(in:at:)`.
+    private struct ProbedHeader {
+        let version: Int
+        let frame: QDRect
+        let opcodesStart: Int
+    }
+
+    /// Validates a QuickDraw `Picture` header (`picSize` + `picFrame` + `VersionOp`) starting at
+    /// byte offset `start` (`0` for resources, `512` for standalone PICT files).
+    ///
+    /// Reference: *Inside Macintosh: Imaging with QuickDraw*, Appendix A, "The Picture Header".
+    private static func probeHeader(in data: Data, at start: Int) -> ProbedHeader? {
+        guard start >= 0, start + 12 <= data.count else { return nil }
+        // Bytes +0..+1: picSize (legacy v1 16-bit size); bytes +2..+9: picFrame Rect.
+        let top = Int(Int16(bitPattern: data.readUInt16(at: start + 2)))
+        let left = Int(Int16(bitPattern: data.readUInt16(at: start + 4)))
+        let bottom = Int(Int16(bitPattern: data.readUInt16(at: start + 6)))
+        let right = Int(Int16(bitPattern: data.readUInt16(at: start + 8)))
+        let frame = QDRect(top: top, left: left, bottom: bottom, right: right)
+        guard frame.width > 0, frame.height > 0,
+              frame.width <= maxDimension, frame.height <= maxDimension else {
+            return nil
+        }
+
+        // PICT Version 1 signature at +10: VersionOp (0x11) + Version (0x01).
+        if data.byte(at: start + 10) == 0x11, data.byte(at: start + 11) == 0x01 {
+            return ProbedHeader(version: 1, frame: frame, opcodesStart: start + 12)
+        }
+        // PICT Version 2 / Extended v2 signature at +10: VersionOp (0x0011) + Version (0x02FF).
+        if start + 14 <= data.count,
+           data.byte(at: start + 10) == 0x00,
+           data.byte(at: start + 11) == 0x11,
+           data.byte(at: start + 12) == 0x02,
+           data.byte(at: start + 13) == 0xFF {
+            return ProbedHeader(version: 2, frame: frame, opcodesStart: start + 14)
+        }
+        return nil
+    }
+
+    // MARK: - Raster Decoders (BitsRect / PackBitsRect / DirectBitsRect)
+
+    /// Decodes `BitsRect` (`0x0090`), `BitsRgn` (`0x0091`), `PackBitsRect` (`0x0098`), and
+    /// `PackBitsRgn` (`0x0099`) opcodes into the RGBA canvas.
+    ///
+    /// Binary layout (*Inside Macintosh: Imaging with QuickDraw*, Appendix A & Chapter 4):
+    /// - `rowBytes` (`UInt16`): **bit 15 (`0x8000`) distinguishes a Color QuickDraw `PixMap` (46 bytes
+    ///   without `baseAddr` + `ColorTable`) from a classic 1-bit `BitMap` (`bounds` only, no CLUT)**.
+    ///   Bits `0..13` (`rowBytes & 0x3FFF`) hold the scanline stride in bytes.
+    /// - Followed by `srcRect` (8), `dstRect` (8), `mode` (`UInt16`), optional `maskRgn`, and scanlines.
+    /// - Classic QuickDraw PackBits quirk: even for `PackBitsRect`/`PackBitsRgn`, scanlines with
+    ///   `rowBytes < 8` are stored **unpacked** with no per-line byte count prefix; for `rowBytes >= 8`,
+    ///   each scanline is preceded by a 1-byte length (if `rowBytes <= 250`) or 2-byte big-endian
+    ///   length (if `rowBytes > 250`).
+    private static func decodeIndexedBits(
+        reader: inout ByteReader,
+        packed: Bool,
+        hasRegion: Bool,
+        fg: RGB,
+        bg: RGB,
+        canvas: inout CanvasBuffer
+    ) {
+        guard let rawRowBytes = reader.readUInt16Checked() else { return }
+        // Bit 15 indicates PixMap vs legacy 1-bit BitMap; lower 14 bits hold actual row stride.
+        let isPixMap = (rawRowBytes & 0x8000) != 0
+        let rowBytes = Int(rawRowBytes & 0x3FFF)
+        guard rowBytes > 0, rowBytes <= 65_536 else { return }
+        guard let bounds = reader.readRectChecked() else { return }
+        let srcH = bounds.height
+        let srcW = bounds.width
+        guard srcW > 0, srcH > 0, srcW <= maxDimension, srcH <= maxDimension else { return }
+
+        var pixelSize = 1
+        var palette: [RGB] = []
+
+        if isPixMap {
+            // Remaining 36 bytes of PixMap after rowBytes (2) and bounds (8);
+            // baseAddr (4 bytes) is omitted in 0x0090/0x0091/0x0098/0x0099 streams.
+            guard reader.remaining >= 36 else { return }
+            _ = reader.readUInt16() // pmVersion
+            _ = reader.readUInt16() // packType
+            _ = reader.readUInt32() // packSize
+            _ = reader.readUInt32() // hRes (Fixed)
+            _ = reader.readUInt32() // vRes (Fixed)
+            _ = reader.readUInt16() // pixelType
+            pixelSize = max(1, Int(reader.readUInt16()))
+            _ = reader.readUInt16() // cmpCount
+            _ = reader.readUInt16() // cmpSize
+            _ = reader.readUInt32() // planeBytes
+            _ = reader.readUInt32() // pmTable
+            _ = reader.readUInt32() // pmReserved
+
+            // Indexed PixMaps embed their ColorTable immediately following the PixMap record.
+            guard let parsedPalette = readColorTable(&reader) else { return }
+            palette = parsedPalette
+        }
+
+        guard let srcRect = reader.readRectChecked(),
+              let dstRect = reader.readRectChecked(),
+              let mode = reader.readUInt16Checked() else {
+            return
+        }
+
+        if hasRegion {
+            if let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 {
+                reader.skip(Int(rgnSize) - 2)
+            }
+        }
+
+        // QuickDraw stores PackBits rows uncompressed whenever rowBytes < 8.
+        let usePackBits = packed && rowBytes >= 8
+        var pixels = [UInt8](repeating: 0, count: srcH * rowBytes)
+
+        for y in 0..<srcH {
+            if usePackBits {
+                // Per-scanline packed byte count is UInt16 when rowBytes > 250, else UInt8.
+                let packedLen: Int
+                if rowBytes > 250 {
+                    guard let len16 = reader.readUInt16Checked() else { return }
+                    packedLen = Int(len16)
+                } else {
+                    guard let len8 = reader.readUInt8Checked() else { return }
+                    packedLen = Int(len8)
+                }
+                guard let packedRow = reader.readBytes(packedLen) else { return }
+                let unpacked = unpackBitsBytes(packedRow, expectedCount: rowBytes)
+                let dstBase = y * rowBytes
+                for i in 0..<min(unpacked.count, rowBytes) {
+                    pixels[dstBase + i] = unpacked[i]
+                }
+            } else {
+                guard let rawRow = reader.readBytes(rowBytes) else { return }
+                let dstBase = y * rowBytes
+                for i in 0..<rowBytes {
+                    pixels[dstBase + i] = rawRow[i]
+                }
+            }
+        }
+
+        // Nearest-neighbor blit from srcRect into dstRect respecting transfer mode transparency.
+        let copySrcW = max(1, srcRect.width)
+        let copySrcH = max(1, srcRect.height)
+        let copyDstW = dstRect.width
+        let copyDstH = dstRect.height
+        guard copyDstW > 0, copyDstH > 0 else { return }
+
+        // QuickDraw srcOr (1) and transparent (36) modes leave background pixels untouched.
+        let transparentWhite = (mode & 0x07) == 1 || (mode & 0x3F) == 36
+
+        for dy in 0..<copyDstH {
+            let sy = (srcRect.top - bounds.top) + (dy * copySrcH) / copyDstH
+            guard sy >= 0, sy < srcH else { continue }
+            let rowBase = sy * rowBytes
+
+            for dx in 0..<copyDstW {
+                let sx = (srcRect.left - bounds.left) + (dx * copySrcW) / copyDstW
+                guard sx >= 0, sx < srcW else { continue }
+
+                let color: RGB
+                let isBg: Bool
+                if !isPixMap {
+                    // 1-bit BitMap: MSB-first bit order; bit 1 = fgColor, bit 0 = bgColor.
+                    let byte = pixels[rowBase + (sx >> 3)]
+                    let bit = (byte >> (7 - (sx & 7))) & 1
+                    isBg = (bit == 0)
+                    color = bit == 1 ? fg : bg
+                } else {
+                    let idx: Int
+                    switch pixelSize {
+                    case 1:
+                        let byte = pixels[rowBase + (sx >> 3)]
+                        idx = Int((byte >> (7 - (sx & 7))) & 1)
+                    case 2:
+                        let byte = pixels[rowBase + (sx >> 2)]
+                        idx = Int((byte >> (6 - (sx & 3) * 2)) & 0x03)
+                    case 4:
+                        let byte = pixels[rowBase + (sx >> 1)]
+                        idx = Int((sx & 1) == 0 ? (byte >> 4) : (byte & 0x0F))
+                    default:
+                        idx = sx < rowBytes ? Int(pixels[rowBase + sx]) : 0
+                    }
+                    color = idx < palette.count ? palette[idx] : RGB(r: 0, g: 0, b: 0)
+                    isBg = (color.r == bg.r && color.g == bg.g && color.b == bg.b)
+                }
+
+                if transparentWhite && isBg { continue }
+                canvas.setPixel(qdX: dstRect.left + dx, qdY: dstRect.top + dy, color: color)
+            }
+        }
+    }
+
+    /// Decodes `DirectBitsRect` (`0x009A`) and `DirectBitsRgn` (`0x009B`) direct-RGB opcodes.
+    ///
+    /// Binary layout (*Inside Macintosh: Imaging with QuickDraw*, Appendix A & Chapter 4):
+    /// - Unlike `PackBitsRect`, direct-bits opcodes **include** the 4-byte `baseAddr` field
+    ///   (hardcoded to `0x000000FF` as a legacy safety sentinel) for a full 50-byte `PixMap`,
+    ///   and **omit** the `ColorTable`.
+    /// - Supported `packType` modes:
+    ///   - `0` / `1` (or `rowBytes < 8`): uncompressed 16-bit RGB555, 24-bit RGB, or 32-bit xRGB
+    ///   - `2`: uncompressed 24-bit RGB (3 bytes/pixel)
+    ///   - `3`: 16-bit word-based PackBits (RGB555)
+    ///   - `4`: 32-bit component-planar byte PackBits (`[R...][G...][B...]` or `[A...][R...][G...][B...]`)
+    private static func decodeDirectBits(
+        reader: inout ByteReader,
+        hasRegion: Bool,
+        canvas: inout CanvasBuffer
+    ) {
+        // Full 50-byte PixMap starts with 4-byte baseAddr sentinel (0x000000FF).
+        guard reader.remaining >= 50 else { return }
+        _ = reader.readUInt32() // baseAddr
+        let rawRowBytes = reader.readUInt16()
+        let rowBytes = Int(rawRowBytes & 0x3FFF)
+        guard let bounds = reader.readRectChecked() else { return }
+        let srcW = bounds.width
+        let srcH = bounds.height
+        guard srcW > 0, srcH > 0, srcW <= maxDimension, srcH <= maxDimension else { return }
+
+        _ = reader.readUInt16() // pmVersion
+        let packType = Int(reader.readUInt16())
+        _ = reader.readUInt32() // packSize
+        _ = reader.readUInt32() // hRes
+        _ = reader.readUInt32() // vRes
+        _ = reader.readUInt16() // pixelType (16 = RGBDirect)
+        let pixelSize = Int(reader.readUInt16())
+        let cmpCount = max(1, Int(reader.readUInt16()))
+        _ = reader.readUInt16() // cmpSize
+        _ = reader.readUInt32() // planeBytes
+        _ = reader.readUInt32() // pmTable
+        _ = reader.readUInt32() // pmReserved
+
+        guard let srcRect = reader.readRectChecked(),
+              let dstRect = reader.readRectChecked(),
+              let _ = reader.readUInt16Checked() else {
+            return
+        }
+
+        if hasRegion {
+            if let rgnSize = reader.readUInt16Checked(), rgnSize >= 2 {
+                reader.skip(Int(rgnSize) - 2)
+            }
+        }
+
+        var rowRGBA = [UInt8](repeating: 255, count: srcW * srcH * 4)
+
+        for y in 0..<srcH {
+            let outRowBase = y * srcW * 4
+            if packType == 0 || packType == 1 || rowBytes < 8 {
+                let expectedBytes = max(rowBytes, srcW * max(1, pixelSize / 8))
+                guard let raw = reader.readBytes(expectedBytes) else { return }
+                if pixelSize == 16 {
+                    for x in 0..<srcW where x * 2 + 1 < raw.count {
+                        let w = UInt16(raw[x * 2]) << 8 | UInt16(raw[x * 2 + 1])
+                        let (r, g, b) = rgb555To888(w)
+                        rowRGBA[outRowBase + x * 4] = r
+                        rowRGBA[outRowBase + x * 4 + 1] = g
+                        rowRGBA[outRowBase + x * 4 + 2] = b
+                        rowRGBA[outRowBase + x * 4 + 3] = 255
+                    }
+                } else if pixelSize == 32 {
+                    // QuickDraw 32-bit direct pixels are big-endian [pad/A, R, G, B].
+                    for x in 0..<srcW where x * 4 + 3 < raw.count {
+                        rowRGBA[outRowBase + x * 4] = raw[x * 4 + 1]
+                        rowRGBA[outRowBase + x * 4 + 1] = raw[x * 4 + 2]
+                        rowRGBA[outRowBase + x * 4 + 2] = raw[x * 4 + 3]
+                        rowRGBA[outRowBase + x * 4 + 3] = 255
+                    }
+                } else if pixelSize == 24 {
+                    for x in 0..<srcW where x * 3 + 2 < raw.count {
+                        rowRGBA[outRowBase + x * 4] = raw[x * 3]
+                        rowRGBA[outRowBase + x * 4 + 1] = raw[x * 3 + 1]
+                        rowRGBA[outRowBase + x * 4 + 2] = raw[x * 3 + 2]
+                        rowRGBA[outRowBase + x * 4 + 3] = 255
+                    }
+                }
+            } else if packType == 2 {
+                // packType 2: pad byte stripped, 24-bit packed RGB (3 bytes per pixel).
+                guard let raw = reader.readBytes(srcW * 3) else { return }
+                for x in 0..<srcW {
+                    rowRGBA[outRowBase + x * 4] = raw[x * 3]
+                    rowRGBA[outRowBase + x * 4 + 1] = raw[x * 3 + 1]
+                    rowRGBA[outRowBase + x * 4 + 2] = raw[x * 3 + 2]
+                    rowRGBA[outRowBase + x * 4 + 3] = 255
+                }
+            } else if packType == 3 {
+                // packType 3: 16-bit word-granularity PackBits for RGB555 direct pixels.
+                let packedLen: Int
+                if rowBytes > 250 {
+                    guard let l = reader.readUInt16Checked() else { return }
+                    packedLen = Int(l)
+                } else {
+                    guard let l = reader.readUInt8Checked() else { return }
+                    packedLen = Int(l)
+                }
+                guard let packedRow = reader.readBytes(packedLen) else { return }
+                let words = unpackBitsWords16(packedRow, expectedWords: srcW)
+                for x in 0..<min(srcW, words.count) {
+                    let (r, g, b) = rgb555To888(words[x])
+                    rowRGBA[outRowBase + x * 4] = r
+                    rowRGBA[outRowBase + x * 4 + 1] = g
+                    rowRGBA[outRowBase + x * 4 + 2] = b
+                    rowRGBA[outRowBase + x * 4 + 3] = 255
+                }
+            } else if packType == 4 {
+                // packType 4: byte-granularity PackBits over component-separated planar strips
+                // ([R_0..R_{w-1}, G_0..G_{w-1}, B_0..B_{w-1}] for cmpCount == 3, or A+R+G+B for 4).
+                let packedLen: Int
+                if rowBytes > 250 {
+                    guard let l = reader.readUInt16Checked() else { return }
+                    packedLen = Int(l)
+                } else {
+                    guard let l = reader.readUInt8Checked() else { return }
+                    packedLen = Int(l)
+                }
+                guard let packedRow = reader.readBytes(packedLen) else { return }
+                let planes = cmpCount == 4 ? 4 : 3
+                let expectedBytes = planes * srcW
+                let unpacked = unpackBitsBytes(packedRow, expectedCount: expectedBytes)
+                guard unpacked.count >= expectedBytes else { continue }
+
+                if planes == 4 {
+                    for x in 0..<srcW {
+                        rowRGBA[outRowBase + x * 4] = unpacked[srcW + x]
+                        rowRGBA[outRowBase + x * 4 + 1] = unpacked[srcW * 2 + x]
+                        rowRGBA[outRowBase + x * 4 + 2] = unpacked[srcW * 3 + x]
+                        rowRGBA[outRowBase + x * 4 + 3] = 255
+                    }
+                } else {
+                    for x in 0..<srcW {
+                        rowRGBA[outRowBase + x * 4] = unpacked[x]
+                        rowRGBA[outRowBase + x * 4 + 1] = unpacked[srcW + x]
+                        rowRGBA[outRowBase + x * 4 + 2] = unpacked[srcW * 2 + x]
+                        rowRGBA[outRowBase + x * 4 + 3] = 255
+                    }
+                }
+            } else {
+                return
+            }
+        }
+
+        // Blit srcRect -> dstRect.
+        let copySrcW = max(1, srcRect.width)
+        let copySrcH = max(1, srcRect.height)
+        let copyDstW = dstRect.width
+        let copyDstH = dstRect.height
+        guard copyDstW > 0, copyDstH > 0 else { return }
+
+        for dy in 0..<copyDstH {
+            let sy = (srcRect.top - bounds.top) + (dy * copySrcH) / copyDstH
+            guard sy >= 0, sy < srcH else { continue }
+            for dx in 0..<copyDstW {
+                let sx = (srcRect.left - bounds.left) + (dx * copySrcW) / copyDstW
+                guard sx >= 0, sx < srcW else { continue }
+                let idx = (sy * srcW + sx) * 4
+                let color = RGB(r: rowRGBA[idx], g: rowRGBA[idx + 1], b: rowRGBA[idx + 2])
+                canvas.setPixel(qdX: dstRect.left + dx, qdY: dstRect.top + dy, color: color)
+            }
+        }
+    }
+
+    /// Parses a Color QuickDraw `ColorTable` (`ctSeed`, `ctFlags`, `ctSize`, and `ctSize + 1`
+    /// 8-byte `ColorSpec` records).
+    ///
+    /// Reference: *Inside Macintosh: Imaging with QuickDraw*, Chapter 4 ("Color QuickDraw"),
+    /// "Color Tables": when bit 15 of `ctFlags` (`0x8000`) is set, entries are indexed
+    /// sequentially (device CLUT); otherwise each `ColorSpec.value` specifies its explicit index.
+    private static func readColorTable(_ reader: inout ByteReader) -> [RGB]? {
+        guard reader.remaining >= 8 else { return nil }
+        _ = reader.readUInt32() // ctSeed
+        let ctFlags = reader.readUInt16()
+        // ctSize stores (entryCount - 1).
+        let ctSize = Int(reader.readUInt16()) + 1
+        guard ctSize > 0, ctSize <= 256, reader.remaining >= ctSize * 8 else { return nil }
+
+        let isDeviceTable = (ctFlags & 0x8000) != 0
+        var palette = [RGB](repeating: RGB(r: 0, g: 0, b: 0), count: max(256, ctSize))
+        for i in 0..<ctSize {
+            let val = Int(reader.readUInt16())
+            // Convert 16-bit RGBColor channels (0...65535) to 8-bit sRGB via top byte (>> 8).
+            let r = UInt8(reader.readUInt16() >> 8)
+            let g = UInt8(reader.readUInt16() >> 8)
+            let b = UInt8(reader.readUInt16() >> 8)
+            let slot = isDeviceTable ? i : (val < palette.count ? val : i)
+            palette[slot] = RGB(r: r, g: g, b: b)
+        }
+        return palette
+    }
+
+    // MARK: - PackBits Unpackers
+
+    /// Decompresses Apple byte-oriented `PackBits` data (*Inside Macintosh: Imaging with QuickDraw*,
+    /// Chapter 3, "UnpackBits"):
+    /// - Control byte `n` (`Int8`):
+    ///   - `0...127`: copy `n + 1` literal bytes
+    ///   - `-127...-1`: repeat the next single byte `1 - n` times
+    ///   - `-128` (`0x80`): no-op
+    private static func unpackBitsBytes(_ packed: [UInt8], expectedCount: Int) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(expectedCount)
+        var i = 0
+        while i < packed.count && out.count < expectedCount {
+            let n = Int8(bitPattern: packed[i])
+            i += 1
+            if n >= 0 {
+                let count = Int(n) + 1
+                let avail = min(count, packed.count - i)
+                for j in 0..<avail where out.count < expectedCount {
+                    out.append(packed[i + j])
+                }
+                i += avail
+            } else if n != -128 {
+                let count = 1 - Int(n)
+                guard i < packed.count else { break }
+                let val = packed[i]
+                i += 1
+                for _ in 0..<count where out.count < expectedCount {
+                    out.append(val)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Decompresses 16-bit word-oriented `PackBits` used by `DirectBitsRect` `packType == 3`
+    /// (same signed control-byte rules as `UnpackBits`, operating on 2-byte big-endian pixel words).
+    private static func unpackBitsWords16(_ packed: [UInt8], expectedWords: Int) -> [UInt16] {
+        var out: [UInt16] = []
+        out.reserveCapacity(expectedWords)
+        var i = 0
+        while i < packed.count && out.count < expectedWords {
+            let n = Int8(bitPattern: packed[i])
+            i += 1
+            if n >= 0 {
+                let count = Int(n) + 1
+                for _ in 0..<count where i + 1 < packed.count && out.count < expectedWords {
+                    let w = UInt16(packed[i]) << 8 | UInt16(packed[i + 1])
+                    out.append(w)
+                    i += 2
+                }
+            } else if n != -128 {
+                let count = 1 - Int(n)
+                guard i + 1 < packed.count else { break }
+                let w = UInt16(packed[i]) << 8 | UInt16(packed[i + 1])
+                i += 2
+                for _ in 0..<count where out.count < expectedWords {
+                    out.append(w)
+                }
+            }
+        }
+        return out
+    }
+
+    /// Expands a big-endian 16-bit QuickDraw RGB555 pixel (`0RRRRRGGGGGBBBBB`) into 8-bit RGB
+    /// by replicating the top 3 bits of each 5-bit channel into the low 3 bits (`(c << 3) | (c >> 2)`).
+    private static func rgb555To888(_ word: UInt16) -> (UInt8, UInt8, UInt8) {
+        let r5 = UInt8((word >> 10) & 0x1F)
+        let g5 = UInt8((word >> 5) & 0x1F)
+        let b5 = UInt8(word & 0x1F)
+        return ((r5 << 3) | (r5 >> 2), (g5 << 3) | (g5 >> 2), (b5 << 3) | (b5 >> 2))
+    }
+
+    // MARK: - Embedded QuickTime Payload Scanner (0x8200)
+
+    /// Scans a `CompressedQuickTime` (`0x8200`) payload for an embedded JPEG (`FF D8 FF`) or
+    /// PNG (`89 50 4E 47 0D 0A 1A 0A`) image stream following the QuickTime `ImageDescription`.
+    private static func extractEmbeddedQuickTimeImage(from payload: Data) -> (data: Data, format: String)? {
+        let count = payload.count
+        let base = payload.startIndex
+        for i in 0..<count {
+            if i + 8 <= count,
+               payload[base + i] == 0x89, payload[base + i + 1] == 0x50,
+               payload[base + i + 2] == 0x4E, payload[base + i + 3] == 0x47,
+               payload[base + i + 4] == 0x0D, payload[base + i + 5] == 0x0A,
+               payload[base + i + 6] == 0x1A, payload[base + i + 7] == 0x0A {
+                if let sub = payload.safeSubdata(offset: i, length: count - i) {
+                    return (sub, "PNG")
+                }
+            }
+            if i + 4 <= count,
+               payload[base + i] == 0xFF, payload[base + i + 1] == 0xD8, payload[base + i + 2] == 0xFF {
+                if let sub = payload.safeSubdata(offset: i, length: count - i) {
+                    return (sub, "JPEG")
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Helpers & Opcode Skipper
+
+    /// Maps Classic Basic QuickDraw 8-color constants (`FgColor` `0x000E` / `BkColor` `0x000F`)
+    /// to sRGB (*Inside Macintosh: Imaging with QuickDraw*, Chapter 2, "Basic QuickDraw Colors").
+    private static func classicQDColor(_ code: UInt32) -> RGB {
+        switch code {
+        case 30: return RGB(r: 255, g: 255, b: 255)  // whiteColor
+        case 33: return RGB(r: 0, g: 0, b: 0)        // blackColor
+        case 69: return RGB(r: 255, g: 255, b: 0)    // yellowColor
+        case 137: return RGB(r: 255, g: 0, b: 255)   // magentaColor
+        case 205: return RGB(r: 221, g: 9, b: 7)     // redColor
+        case 273: return RGB(r: 2, g: 171, b: 234)   // cyanColor
+        case 341: return RGB(r: 0, g: 135, b: 0)     // greenColor
+        case 409: return RGB(r: 0, g: 0, b: 212)     // blueColor
+        default: return RGB(r: 0, g: 0, b: 0)
+        }
+    }
+
+    /// Skips a Color QuickDraw `PixPat` payload (`BkPixPat` `0x0012`, `PnPixPat` `0x0013`,
+    /// `FillPixPat` `0x0014`) per *Inside Macintosh: Imaging with QuickDraw*, Appendix A.
+    private static func skipPixPat(_ reader: inout ByteReader) {
+        guard let patType = reader.readUInt16Checked() else { return }
+        reader.skip(8) // pat1Data (8-byte 1-bit fallback pattern)
+        if patType == 1 {
+            // Type 1 (full color PixPat): PixMap (without baseAddr) + ColorTable + pixel rows.
+            guard let rawRowBytes = reader.readUInt16Checked() else { return }
+            let rowBytes = Int(rawRowBytes & 0x3FFF)
+            guard let bounds = reader.readRectChecked() else { return }
+            reader.skip(36)
+            _ = readColorTable(&reader)
+            let h = max(0, bounds.height)
+            if rowBytes < 8 {
+                reader.skip(rowBytes * h)
+            } else {
+                for _ in 0..<h {
+                    let len = rowBytes > 250 ? Int(reader.readUInt16()) : Int(reader.readUInt8())
+                    reader.skip(len)
+                }
+            }
+        } else if patType == 2 {
+            // Type 2 (RGB dither pattern): 6-byte RGBColor.
+            reader.skip(6)
+        }
+    }
+
+    /// Applies Frame/Paint/Erase/Invert/Fill rectangle operations (`0...4`).
+    private static func applyRectOp(
+        _ op: UInt16,
+        rect: QDRect,
+        canvas: inout CanvasBuffer,
+        penSize: (w: Int, h: Int),
+        penPattern: [UInt8],
+        fillPattern: [UInt8],
+        fg: RGB,
+        bg: RGB
+    ) {
+        switch op {
+        case 0: canvas.frameRect(rect, penW: penSize.w, penH: penSize.h, color: fg)
+        case 1: canvas.fillRect(rect, pattern: penPattern, fg: fg, bg: bg)
+        case 2: canvas.fillRectSolid(rect, color: bg)
+        case 3: canvas.invertRect(rect)
+        case 4: canvas.fillRect(rect, pattern: fillPattern, fg: fg, bg: bg)
+        default: break
+        }
+    }
+
+    /// Applies Frame/Paint/Erase/Fill oval operations (`0...4`).
+    private static func applyOvalOp(
+        _ op: UInt16,
+        rect: QDRect,
+        canvas: inout CanvasBuffer,
+        penSize: (w: Int, h: Int),
+        fg: RGB,
+        bg: RGB
+    ) {
+        switch op {
+        case 0: canvas.frameOval(rect, penW: penSize.w, penH: penSize.h, color: fg)
+        case 1, 4: canvas.fillOval(rect, color: fg)
+        case 2: canvas.fillOval(rect, color: bg)
+        default: break
+        }
+    }
+
+    /// Skips unrecognized PICT Version 2 opcodes using the reserved length ranges defined in
+    /// *Inside Macintosh: Imaging with QuickDraw*, Appendix A ("Version 2 Picture Opcodes"):
+    /// - `0x00B0...0x00CF`, `0x8000...0x80FF`: 0-byte payload
+    /// - `0x00D0...0x00FE`, `0x8100...0xFFFF`: 4-byte `UInt32` payload size prefix
+    /// - `0x0100...0x7FFF`: fixed `(opcode >> 8) * 2` bytes
+    private static func skipUnknownOpcode(_ opcode: UInt16, isV2: Bool, reader: inout ByteReader) -> Bool {
+        if !isV2 {
+            // Version 1 opcodes have no uniform self-describing length rule.
+            return false
+        }
+        switch opcode {
+        case 0x0017...0x0019, 0x0024...0x0027, 0x002F, 0x0035...0x0037, 0x003D...0x003F,
+             0x0045...0x0047, 0x004D...0x004F, 0x0055...0x0057, 0x005D...0x005F,
+             0x0065...0x0067, 0x006D...0x006F, 0x0075...0x0077, 0x007D...0x007F,
+             0x0085...0x0087, 0x008D...0x008F, 0x0092...0x0097, 0x009C...0x009F,
+             0x00A2...0x00AF:
+            guard let len = reader.readUInt16Checked() else { return false }
+            reader.skip(Int(len))
+            return true
+        case 0x00B0...0x00CF:
+            return true
+        case 0x00D0...0x00FE:
+            guard let len = reader.readUInt32Checked() else { return false }
+            reader.skip(Int(min(len, UInt32(reader.remaining))))
+            return true
+        case 0x0100...0x7FFF:
+            let byteCount = Int(opcode >> 8) * 2
+            reader.skip(byteCount)
+            return true
+        case 0x8000...0x80FF:
+            return true
+        case 0x8100...0xFFFF:
+            guard let len = reader.readUInt32Checked() else { return false }
+            reader.skip(Int(min(len, UInt32(reader.remaining))))
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - ByteReader
+
+    /// Bounds-checked big-endian sequential cursor for QuickDraw `PICT` binary streams.
+    private struct ByteReader {
+        let data: Data
+        /// Offset of the `Picture` record (`0` or `512`), used as the reference for v2 word alignment.
+        let pictStart: Int
+        var cursor: Int
+
+        var remaining: Int { max(0, data.count - cursor) }
+
+        /// Advances by 1 padding byte if `(cursor - pictStart)` is odd (PICT v2 word alignment).
+        mutating func alignToWord() {
+            if ((cursor - pictStart) & 1) != 0 && cursor < data.count {
+                cursor += 1
+            }
+        }
+
+        mutating func skip(_ count: Int) {
+            guard count > 0 else { return }
+            cursor = min(data.count, cursor + count)
+        }
+
+        mutating func readUInt8() -> UInt8 {
+            guard let b = data.byte(at: cursor) else { return 0 }
+            cursor += 1
+            return b
+        }
+
+        mutating func readUInt8Checked() -> UInt8? {
+            guard let b = data.byte(at: cursor) else { return nil }
+            cursor += 1
+            return b
+        }
+
+        mutating func readUInt16() -> UInt16 {
+            guard remaining >= 2 else { cursor = data.count; return 0 }
+            let v = data.readUInt16(at: cursor)
+            cursor += 2
+            return v
+        }
+
+        mutating func readUInt16Checked() -> UInt16? {
+            guard remaining >= 2 else { return nil }
+            let v = data.readUInt16(at: cursor)
+            cursor += 2
+            return v
+        }
+
+        mutating func readInt16() -> Int16 {
+            Int16(bitPattern: readUInt16())
+        }
+
+        mutating func readUInt32() -> UInt32 {
+            guard remaining >= 4 else { cursor = data.count; return 0 }
+            let v = data.readUInt32(at: cursor)
+            cursor += 4
+            return v
+        }
+
+        mutating func readUInt32Checked() -> UInt32? {
+            guard remaining >= 4 else { return nil }
+            let v = data.readUInt32(at: cursor)
+            cursor += 4
+            return v
+        }
+
+        /// Reads an 8-byte QuickDraw `Rect` (`top`, `left`, `bottom`, `right` as big-endian `Int16`).
+        mutating func readRectChecked() -> QDRect? {
+            guard remaining >= 8 else { return nil }
+            let top = Int(Int16(bitPattern: data.readUInt16(at: cursor)))
+            let left = Int(Int16(bitPattern: data.readUInt16(at: cursor + 2)))
+            let bottom = Int(Int16(bitPattern: data.readUInt16(at: cursor + 4)))
+            let right = Int(Int16(bitPattern: data.readUInt16(at: cursor + 6)))
+            cursor += 8
+            return QDRect(top: top, left: left, bottom: bottom, right: right)
+        }
+
+        mutating func readBytes(_ count: Int) -> [UInt8]? {
+            guard count >= 0, remaining >= count else { return nil }
+            var out = [UInt8](repeating: 0, count: count)
+            for i in 0..<count {
+                out[i] = data.byte(at: cursor + i) ?? 0
+            }
+            cursor += count
+            return out
+        }
+    }
+
+    // MARK: - Software Rasterizer (RGBA8888)
+
+    /// Clipped RGBA8888 software framebuffer for rasterizing QuickDraw bitmaps, shapes, and text.
+    private struct CanvasBuffer {
+        let width: Int
+        let height: Int
+        var originX: Int
+        var originY: Int
+        var clipRect: QDRect?
+        var rgba: [UInt8]
+
+        init(width: Int, height: Int, originX: Int, originY: Int) {
+            self.width = width
+            self.height = height
+            self.originX = originX
+            self.originY = originY
+            // QuickDraw GrafPorts default to an opaque white canvas.
+            self.rgba = [UInt8](repeating: 255, count: width * height * 4)
+        }
+
+        mutating func setPixel(qdX: Int, qdY: Int, color: RGB) {
+            if let clip = clipRect {
+                guard qdX >= clip.left, qdX < clip.right, qdY >= clip.top, qdY < clip.bottom else {
+                    return
+                }
+            }
+            let x = qdX - originX
+            let y = qdY - originY
+            guard x >= 0, x < width, y >= 0, y < height else { return }
+            let idx = (y * width + x) * 4
+            rgba[idx] = color.r
+            rgba[idx + 1] = color.g
+            rgba[idx + 2] = color.b
+            rgba[idx + 3] = 255
+        }
+
+        mutating func fillRectSolid(_ rect: QDRect, color: RGB) {
+            let x0 = max(originX, rect.left)
+            let x1 = min(originX + width, rect.right)
+            let y0 = max(originY, rect.top)
+            let y1 = min(originY + height, rect.bottom)
+            guard x0 < x1, y0 < y1 else { return }
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    setPixel(qdX: x, qdY: y, color: color)
+                }
+            }
+        }
+
+        /// Fills a rectangle tiled with an 8x8 QuickDraw 1-bit pattern (`PnPat` / `FillPat`).
+        mutating func fillRect(_ rect: QDRect, pattern: [UInt8], fg: RGB, bg: RGB) {
+            let x0 = max(originX, rect.left)
+            let x1 = min(originX + width, rect.right)
+            let y0 = max(originY, rect.top)
+            let y1 = min(originY + height, rect.bottom)
+            guard x0 < x1, y0 < y1 else { return }
+            for y in y0..<y1 {
+                let patRow = pattern[(y & 7)]
+                for x in x0..<x1 {
+                    let bit = (patRow >> (7 - (x & 7))) & 1
+                    setPixel(qdX: x, qdY: y, color: bit == 1 ? fg : bg)
+                }
+            }
+        }
+
+        mutating func invertRect(_ rect: QDRect) {
+            let x0 = max(originX, rect.left)
+            let x1 = min(originX + width, rect.right)
+            let y0 = max(originY, rect.top)
+            let y1 = min(originY + height, rect.bottom)
+            guard x0 < x1, y0 < y1 else { return }
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    let cx = x - originX
+                    let cy = y - originY
+                    let idx = (cy * width + cx) * 4
+                    rgba[idx] = 255 &- rgba[idx]
+                    rgba[idx + 1] = 255 &- rgba[idx + 1]
+                    rgba[idx + 2] = 255 &- rgba[idx + 2]
+                }
+            }
+        }
+
+        mutating func frameRect(_ rect: QDRect, penW: Int, penH: Int, color: RGB) {
+            guard rect.width > 0, rect.height > 0 else { return }
+            let pw = max(1, min(penW, rect.width))
+            let ph = max(1, min(penH, rect.height))
+            fillRectSolid(QDRect(top: rect.top, left: rect.left, bottom: rect.top + ph, right: rect.right), color: color)
+            fillRectSolid(QDRect(top: rect.bottom - ph, left: rect.left, bottom: rect.bottom, right: rect.right), color: color)
+            fillRectSolid(QDRect(top: rect.top, left: rect.left, bottom: rect.bottom, right: rect.left + pw), color: color)
+            fillRectSolid(QDRect(top: rect.top, left: rect.right - pw, bottom: rect.bottom, right: rect.right), color: color)
+        }
+
+        /// Draws a Bresenham line stamped with the active QuickDraw rectangular pen (`penW x penH`).
+        mutating func drawLine(x0: Int, y0: Int, x1: Int, y1: Int, penW: Int, penH: Int, color: RGB) {
+            var cx = x0
+            var cy = y0
+            let dx = abs(x1 - x0)
+            let dy = abs(y1 - y0)
+            let sx = x0 < x1 ? 1 : -1
+            let sy = y0 < y1 ? 1 : -1
+            var err = dx - dy
+            let pw = max(1, min(penW, 32))
+            let ph = max(1, min(penH, 32))
+
+            while true {
+                for py in 0..<ph {
+                    for px in 0..<pw {
+                        setPixel(qdX: cx + px, qdY: cy + py, color: color)
+                    }
+                }
+                if cx == x1 && cy == y1 { break }
+                let e2 = err * 2
+                if e2 > -dy { err -= dy; cx += sx }
+                if e2 < dx { err += dx; cy += sy }
+            }
+        }
+
+        mutating func fillOval(_ rect: QDRect, color: RGB) {
+            guard rect.width > 0, rect.height > 0 else { return }
+            let cx = Double(rect.left + rect.right) / 2.0
+            let cy = Double(rect.top + rect.bottom) / 2.0
+            let rx = Double(rect.width) / 2.0
+            let ry = Double(rect.height) / 2.0
+            for y in max(originY, rect.top)..<min(originY + height, rect.bottom) {
+                let ny = (Double(y) + 0.5 - cy) / ry
+                let ny2 = ny * ny
+                if ny2 > 1.0 { continue }
+                for x in max(originX, rect.left)..<min(originX + width, rect.right) {
+                    let nx = (Double(x) + 0.5 - cx) / rx
+                    if nx * nx + ny2 <= 1.0 {
+                        setPixel(qdX: x, qdY: y, color: color)
+                    }
+                }
+            }
+        }
+
+        mutating func frameOval(_ rect: QDRect, penW: Int, penH: Int, color: RGB) {
+            guard rect.width > 0, rect.height > 0 else { return }
+            let cx = Double(rect.left + rect.right) / 2.0
+            let cy = Double(rect.top + rect.bottom) / 2.0
+            let rx = Double(rect.width) / 2.0
+            let ry = Double(rect.height) / 2.0
+            let irx = max(0.0, rx - Double(max(1, penW)))
+            let iry = max(0.0, ry - Double(max(1, penH)))
+            for y in max(originY, rect.top)..<min(originY + height, rect.bottom) {
+                let dy = Double(y) + 0.5 - cy
+                for x in max(originX, rect.left)..<min(originX + width, rect.right) {
+                    let dx = Double(x) + 0.5 - cx
+                    let outer = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+                    if outer <= 1.0 {
+                        if irx <= 0 || iry <= 0 {
+                            setPixel(qdX: x, qdY: y, color: color)
+                        } else {
+                            let inner = (dx * dx) / (irx * irx) + (dy * dy) / (iry * iry)
+                            if inner >= 1.0 {
+                                setPixel(qdX: x, qdY: y, color: color)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Scanline even-odd polygon fill for QuickDraw `PaintPoly` / `FillPoly`.
+        mutating func fillPolygon(_ pts: [(x: Int, y: Int)], color: RGB) {
+            guard pts.count >= 3 else { return }
+            let minY = max(originY, pts.map(\.y).min() ?? originY)
+            let maxY = min(originY + height - 1, pts.map(\.y).max() ?? originY)
+            guard minY <= maxY else { return }
+
+            for y in minY...maxY {
+                var nodes: [Int] = []
+                var j = pts.count - 1
+                for i in 0..<pts.count {
+                    let yi = pts[i].y
+                    let yj = pts[j].y
+                    if (yi < y && yj >= y) || (yj < y && yi >= y) {
+                        let x = pts[i].x + (y - yi) * (pts[j].x - pts[i].x) / (yj - yi)
+                        nodes.append(x)
+                    }
+                    j = i
+                }
+                nodes.sort()
+                var k = 0
+                while k + 1 < nodes.count {
+                    let x0 = max(originX, nodes[k])
+                    let x1 = min(originX + width - 1, nodes[k + 1])
+                    if x0 <= x1 {
+                        for x in x0...x1 {
+                            setPixel(qdX: x, qdY: y, color: color)
+                        }
+                    }
+                    k += 2
+                }
+            }
+        }
+
+        /// Rasterizes QuickDraw text opcodes (`LongText` / `DHText` / `DVText` / `DHDVText`)
+        /// using an embedded 5x7 pixel font so vector-text PICTs render cleanly without OS font deps.
+        mutating func drawText(_ text: String, x: Int, baselineY: Int, size: Int, color: RGB) {
+            let scale = max(1, min(4, (size + 5) / 10))
+            var penX = x
+            let topY = baselineY - 7 * scale
+            for scalar in text.unicodeScalars {
+                let code = scalar.value
+                let glyph = Self.glyph5x7(code)
+                for row in 0..<7 {
+                    let bits = glyph[row]
+                    for col in 0..<5 {
+                        if (bits & (1 << (4 - col))) != 0 {
+                            for sy in 0..<scale {
+                                for sx in 0..<scale {
+                                    setPixel(qdX: penX + col * scale + sx, qdY: topY + row * scale + sy, color: color)
+                                }
+                            }
+                        }
+                    }
+                }
+                penX += 6 * scale
+            }
+        }
+
+        private static func glyph5x7(_ code: UInt32) -> [UInt8] {
+            switch code {
+            case 0x20: return [0, 0, 0, 0, 0, 0, 0]
+            case 0x21: return [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04] // !
+            case 0x2D: return [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00] // -
+            case 0x2E: return [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C] // .
+            case 0x2F: return [0x01, 0x02, 0x04, 0x04, 0x08, 0x10, 0x00] // /
+            case 0x30: return [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E] // 0
+            case 0x31: return [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E] // 1
+            case 0x32: return [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F] // 2
+            case 0x33: return [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E] // 3
+            case 0x34: return [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02] // 4
+            case 0x35: return [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E] // 5
+            case 0x36: return [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E] // 6
+            case 0x37: return [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08] // 7
+            case 0x38: return [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E] // 8
+            case 0x39: return [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C] // 9
+            case 0x3A: return [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00] // :
+            case 0x41, 0x61: return [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11] // A
+            case 0x42, 0x62: return [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E] // B
+            case 0x43, 0x63: return [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E] // C
+            case 0x44, 0x64: return [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C] // D
+            case 0x45, 0x65: return [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F] // E
+            case 0x46, 0x66: return [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10] // F
+            case 0x47, 0x67: return [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F] // G
+            case 0x48, 0x68: return [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11] // H
+            case 0x49, 0x69: return [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E] // I
+            case 0x4A, 0x6A: return [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C] // J
+            case 0x4B, 0x6B: return [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11] // K
+            case 0x4C, 0x6C: return [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F] // L
+            case 0x4D, 0x6D: return [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11] // M
+            case 0x4E, 0x6E: return [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11] // N
+            case 0x4F, 0x6F: return [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E] // O
+            case 0x50, 0x70: return [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10] // P
+            case 0x51, 0x71: return [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D] // Q
+            case 0x52, 0x72: return [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11] // R
+            case 0x53, 0x73: return [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E] // S
+            case 0x54, 0x74: return [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04] // T
+            case 0x55, 0x75: return [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E] // U
+            case 0x56, 0x76: return [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04] // V
+            case 0x57, 0x77: return [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11] // W
+            case 0x58, 0x78: return [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11] // X
+            case 0x59, 0x79: return [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04] // Y
+            case 0x5A, 0x7A: return [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F] // Z
+            default: return [0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04] // ?
+            }
+        }
+    }
+}

@@ -26,6 +26,15 @@ enum AppFonts {
     /// Fixed-width monospace font (Monaco / Menlo) for hex dumps, logs, and text viewers.
     private(set) static var monospace: UnsafeMutablePointer<ImFont>?
 
+    /// Classic serif font (New York / Times / Georgia / DejaVu Serif) for SimpleText styled documents.
+    private(set) static var serif: UnsafeMutablePointer<ImFont>?
+
+    /// Italic sans-serif font for SimpleText italic runs.
+    private(set) static var italic: UnsafeMutablePointer<ImFont>?
+
+    /// Italic serif font for SimpleText Times/New York italic runs.
+    private(set) static var serifItalic: UnsafeMutablePointer<ImFont>?
+
     /// Load fonts from the app's resource bundle. Call from Application's
     /// onConfigure closure so the ImGui context is ready.
     static func load(dpiScale: Float) {
@@ -53,6 +62,49 @@ enum AppFonts {
         for path in monoCandidates where FileManager.default.fileExists(atPath: path) {
             if let loaded = CImGui_LoadFontFromFile(path, 12.0 * dpiScale) {
                 monospace = loaded
+                break
+            }
+        }
+        // Serif font for SimpleText Times / New York / Palatino runs
+        let serifCandidates = [
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            "/System/Library/Fonts/NewYork.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+        ]
+        for path in serifCandidates where FileManager.default.fileExists(atPath: path) {
+            if let loaded = CImGui_LoadFontFromFile(path, 16.0 * dpiScale) {
+                serif = loaded
+                break
+            }
+        }
+        // Sans-serif italic for SimpleText italic runs
+        let italicCandidates = [
+            "/System/Library/Fonts/Supplemental/Arial Italic.ttf",
+            "/System/Library/Fonts/Supplemental/Verdana Italic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
+        ]
+        for path in italicCandidates where FileManager.default.fileExists(atPath: path) {
+            if let loaded = CImGui_LoadFontFromFile(path, 16.0 * dpiScale) {
+                italic = loaded
+                break
+            }
+        }
+        // Serif italic for SimpleText Times / New York italic runs
+        let serifItalicCandidates = [
+            "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
+            "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf",
+        ]
+        for path in serifItalicCandidates where FileManager.default.fileExists(atPath: path) {
+            if let loaded = CImGui_LoadFontFromFile(path, 16.0 * dpiScale) {
+                serifItalic = loaded
                 break
             }
         }
