@@ -32,17 +32,6 @@ import Foundation
         }
     }
 
-    @Test func udpTransportInit() {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-
-        if case .udp(let bindAddress, let port) = transport {
-            #expect(bindAddress == "0.0.0.0")
-            #expect(port == 12345)
-        } else {
-            Issue.record("Expected udp transport")
-        }
-    }
-
     // MARK: - Description Tests
 
     @Test func tcpDescription() {
@@ -70,16 +59,6 @@ import Foundation
         #expect(transport.description == "ethertalk://en0")
     }
 
-    @Test func udpDescription() {
-        let transport = NetworkTransport.udp(bindAddress: "127.0.0.1", port: 8080)
-        #expect(transport.description == "udp://127.0.0.1:8080")
-    }
-
-    @Test func udpDescriptionAllInterfaces() {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        #expect(transport.description == "udp://0.0.0.0:12345")
-    }
-
     // MARK: - supportsDiscovery Tests
 
     @Test func tcpDoesNotSupportDiscovery() {
@@ -89,11 +68,6 @@ import Foundation
 
     @Test func etherTalkSupportsDiscovery() {
         let transport = NetworkTransport.etherTalk(interface: "en0")
-        #expect(transport.supportsDiscovery == true)
-    }
-
-    @Test func udpSupportsDiscovery() {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
         #expect(transport.supportsDiscovery == true)
     }
 
@@ -129,32 +103,11 @@ import Foundation
         #expect(transport1 != transport2)
     }
 
-    @Test func udpEquality() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        #expect(transport1 == transport2)
-    }
-
-    @Test func udpInequalityAddress() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "127.0.0.1", port: 12345)
-        #expect(transport1 != transport2)
-    }
-
-    @Test func udpInequalityPort() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12346)
-        #expect(transport1 != transport2)
-    }
-
     @Test func differentTransportTypesNotEqual() {
         let tcp = NetworkTransport.tcp(host: "example.com", port: 548)
         let etherTalk = NetworkTransport.etherTalk(interface: "en0")
-        let udp = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 548)
 
         #expect(tcp != etherTalk)
-        #expect(tcp != udp)
-        #expect(etherTalk != udp)
     }
 
     // MARK: - Hashable Tests
@@ -181,28 +134,15 @@ import Foundation
         #expect(set.count == 1)
     }
 
-    @Test func udpHashable() {
-        let transport1 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-        let transport2 = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-
-        var set = Set<NetworkTransport>()
-        set.insert(transport1)
-        set.insert(transport2)
-
-        #expect(set.count == 1)
-    }
-
     @Test func differentTransportsHashToDifferentValues() {
         let tcp = NetworkTransport.tcp(host: "example.com", port: 548)
         let etherTalk = NetworkTransport.etherTalk(interface: "en0")
-        let udp = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
 
         var set = Set<NetworkTransport>()
         set.insert(tcp)
         set.insert(etherTalk)
-        set.insert(udp)
 
-        #expect(set.count == 3)
+        #expect(set.count == 2)
     }
 
     @Test func transportAsDictionaryKey() {
@@ -243,18 +183,6 @@ import Foundation
         #expect(original == decoded)
     }
 
-    @Test func udpCodable() throws {
-        let original = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
-
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(original)
-
-        let decoder = JSONDecoder()
-        let decoded = try decoder.decode(NetworkTransport.self, from: data)
-
-        #expect(original == decoded)
-    }
-
     // MARK: - Sendable Tests
 
     @Test func transportIsSendable() async {
@@ -270,17 +198,6 @@ import Foundation
 
     @Test func etherTalkIsSendable() async {
         let transport = NetworkTransport.etherTalk(interface: "en0")
-
-        await withCheckedContinuation { continuation in
-            Task {
-                let _ = transport
-                continuation.resume()
-            }
-        }
-    }
-
-    @Test func udpIsSendable() async {
-        let transport = NetworkTransport.udp(bindAddress: "0.0.0.0", port: 12345)
 
         await withCheckedContinuation { continuation in
             Task {

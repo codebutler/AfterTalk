@@ -69,7 +69,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         let url = urlResource.url
         logger.info("probeResource: URL = \(Self.sanitizedURLDescription(url))")
 
-        guard url.scheme == "aft" || url.scheme == "aft+at" || url.scheme == "aft+udp" else {
+        guard url.scheme == "aft" || url.scheme == "aft+at" else {
             reply(FSProbeResult.notRecognized, nil)
             return
         }
@@ -81,12 +81,6 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             let pathComponents = url.pathComponents.filter { $0 != "/" }
             let addressPart = pathComponents.first ?? ""
             name = "\(interface)/\(addressPart)"
-        } else if url.scheme == "aft+udp" {
-            let bindAddr = url.host ?? "0.0.0.0"
-            let bindPort = url.port ?? 1029
-            let pathComponents = url.pathComponents.filter { $0 != "/" }
-            let addressPart = pathComponents.first ?? ""
-            name = "\(bindAddr):\(bindPort)/\(addressPart)"
         } else {
             name = url.host ?? "AFP Volume"
         }
@@ -120,7 +114,7 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
         }
 
         let url = urlResource.url
-        guard url.scheme == "aft" || url.scheme == "aft+at" || url.scheme == "aft+udp" else {
+        guard url.scheme == "aft" || url.scheme == "aft+at" else {
             throw AFPFSError.invalidResource
         }
 
@@ -191,54 +185,6 @@ final class AFPFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations, @unch
             )
             connectionInfo = AFPConnectionInfo(
                 interface: interface,
-                serverNet: serverNet,
-                serverNode: serverNode,
-                serverSocket: serverSocket,
-                username: username,
-                password: password,
-                volumeName: volumeName,
-                isGuest: isGuest
-            )
-        } else if url.scheme == "aft+udp" {
-            // UDP tunnel URL: aft+udp://user:pass@bindAddr:port/net.node.socket/volumeName
-            let bindAddress = url.host ?? "0.0.0.0"
-            let rawPort = url.port ?? 1029
-            guard let bindPort = UInt16(exactly: rawPort), bindPort > 0 else {
-                throw AFPFSError.invalidURL("Invalid UDP port: \(rawPort)")
-            }
-
-            let pathComponents = url.pathComponents.filter { $0 != "/" }
-            guard !pathComponents.isEmpty else {
-                throw AFPFSError.invalidURL("Missing AppleTalk address")
-            }
-
-            let addressString = pathComponents[0]
-            let addressParts = addressString.split(separator: ".")
-            guard addressParts.count == 3,
-                  let serverNet = UInt16(addressParts[0]),
-                  let serverNode = UInt8(addressParts[1]),
-                  let serverSocket = UInt8(addressParts[2]) else {
-                throw AFPFSError.invalidURL("Invalid AppleTalk address: \(addressString)")
-            }
-
-            volumeName = pathComponents.dropFirst().joined(separator: "/")
-            keychainServerKey = "\(serverNet).\(serverNode).\(serverSocket)"
-            if !isGuest && password.isEmpty {
-                password = FSKeychainLookup.lookupPassword(serverKey: keychainServerKey, username: username) ?? ""
-            }
-
-            logger.info("Connecting via UDP tunnel: bind=\(bindAddress):\(bindPort) server=\(keychainServerKey) volume='\(volumeName)'")
-
-            let bindSpec = "\(bindAddress):\(bindPort)"
-            let serverAddress = AppleTalkAddress(network: serverNet, node: serverNode, socket: serverSocket)
-            transport = AppleTalkTransport(
-                interface: bindSpec,
-                serverSLS: serverAddress,
-                localNode: 1,
-                ioFactory: { XPCDDPDatagramIO() }
-            )
-            connectionInfo = AFPConnectionInfo(
-                interface: bindSpec,
                 serverNet: serverNet,
                 serverNode: serverNode,
                 serverSocket: serverSocket,

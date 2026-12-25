@@ -24,9 +24,6 @@ struct TalkCommand: AsyncParsableCommand {
     @Option(name: [.short, .long], help: "Ethernet interface (default: system default route)")
     var interface: String?
 
-    @Option(name: .long, help: "UDP tunnel address:port (e.g., 0.0.0.0:1029)")
-    var udp: String?
-
     /// Resolve the interface to use, preferring explicit option, then default route.
     func resolveInterface() -> String {
         if let explicit = interface {
@@ -37,17 +34,7 @@ struct TalkCommand: AsyncParsableCommand {
 
     /// Create NetworkTransport from options
     func resolveTransport() -> NetworkTransport {
-        if let udpSpec = udp {
-            let parts = udpSpec.split(separator: ":")
-            if parts.count == 2, let port = UInt16(parts[1]) {
-                return .udp(bindAddress: String(parts[0]), port: port)
-            } else {
-                // Default port if not specified
-                return .udp(bindAddress: udpSpec, port: 1029)
-            }
-        } else {
-            return .etherTalk(interface: resolveInterface())
-        }
+        .etherTalk(interface: resolveInterface())
     }
 
     // MARK: - Discover Subcommand
@@ -153,9 +140,6 @@ struct TalkCommand: AsyncParsableCommand {
                 #else
                 io = LocalAppleTalkService()
                 #endif
-            case .udp(let bindAddress, let port):
-                interface = "\(bindAddress):\(port)"
-                io = AppleTalkUDPTunnelService(defaultPort: port)
             }
 
             let interfaceSpec = parent.root.globalOptions.receiveInterface != nil

@@ -15,9 +15,9 @@ public struct SavedServer: Codable, Identifiable, Equatable, Sendable {
     public var id: String { key }
 
     public let name: String              // Display name (server name or host)
-    public let transportType: String     // "tcp", "ethertalk", "udp"
+    public let transportType: String     // "tcp", "ethertalk"
     public let host: String              // TCP host or AppleTalk address string
-    public let port: UInt16              // TCP port or UDP port
+    public let port: UInt16              // TCP port
     public let interface: String?        // EtherTalk interface name
 
     public var isGuest: Bool

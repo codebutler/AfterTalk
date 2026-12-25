@@ -48,23 +48,6 @@ struct AFPSessionConfigTests {
         #expect(config.password == nil)
         #expect(config.initialVolume == nil)
     }
-
-    @Test("AFPSessionConfig UDP initialization")
-    func testUDPConfig() {
-        let config = AFPSessionConfig(
-            transport: .udp(bindAddress: "0.0.0.0", port: 1234),
-            readOnly: true
-        )
-
-        if case .udp(let addr, let port) = config.transport {
-            #expect(addr == "0.0.0.0")
-            #expect(port == 1234)
-        } else {
-            Issue.record("Expected UDP transport")
-        }
-
-        #expect(config.readOnly == true)
-    }
 }
 
 @Suite("Volume List Entry Tests")

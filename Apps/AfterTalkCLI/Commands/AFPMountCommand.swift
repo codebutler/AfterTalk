@@ -29,26 +29,20 @@ struct AFPMountCommand: AsyncParsableCommand {
 
     @Option(
         name: [.customShort("H"), .long],
-        help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/udp)"
+        help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk)"
     )
     var host: String
 
     @Option(name: .shortAndLong, help: "Port number (default: 548)")
     var port: UInt16 = 548
 
-    @Option(name: .long, help: "Transport: tcp, ethertalk, or udp (auto-detected from host format)")
+    @Option(name: .long, help: "Transport: tcp or ethertalk (auto-detected from host format)")
     var transport: String?
 
     @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
     var interface: String?
 
-    @Option(name: .long, help: "UDP bind address for AppleTalk tunnel (default: 0.0.0.0)")
-    var udpBind: String = "0.0.0.0"
-
-    @Option(name: .long, help: "UDP port for AppleTalk tunnel (default: 1029)")
-    var udpPort: UInt16 = 1029
-
-    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/udp (default: 1)")
+    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk (default: 1)")
     var localNode: UInt8?
 
     @Option(name: .shortAndLong, help: "Username for authentication")
@@ -76,8 +70,8 @@ struct AFPMountCommand: AsyncParsableCommand {
     var allowOther: Bool = false
 
     func validate() throws {
-        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "udp" {
-            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'udp'.")
+        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" {
+            throw ValidationError("Invalid transport. Use 'tcp' or 'ethertalk'.")
         }
         if transport?.lowercased() == "ethertalk" && interface == nil {
             throw ValidationError("--interface is required when using --transport ethertalk.")
@@ -117,11 +111,6 @@ struct AFPMountCommand: AsyncParsableCommand {
             networkTransport = .etherTalk(interface: interfaceName)
             serverAddress = address
             node = localNode ?? 1
-        case "udp":
-            let address = try AddressParser.parseAddress(host)
-            networkTransport = .udp(bindAddress: udpBind, port: udpPort)
-            serverAddress = address
-            node = localNode ?? 0xC8
         default:
             networkTransport = .tcp(host: host, port: port)
             serverAddress = nil

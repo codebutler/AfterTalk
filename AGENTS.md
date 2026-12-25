@@ -135,7 +135,7 @@ aft [--log-level debug] <command> [subcommand] [options]
 
 ## Transport Protocols and Testing
 
-The `aft` CLI supports three transport protocols:
+The `aft` CLI supports the following transport protocols:
 
 ### 1. TCP/DSI (Default)
 AFP over TCP/IP using DSI (Data Stream Interface) on port 548.
@@ -162,15 +162,6 @@ Raw AppleTalk frames over Ethernet using BPF. Communicates directly with Classic
 **Status**: Fully working
 
 **Note**: vmenet virtual interfaces don't require elevated privileges. Physical interfaces may need sudo.
-
-### 3. UDP Tunnel (Custom Driver)
-AppleTalk tunneled over UDP, used with the AfterTalkDriver on Classic Mac.
-
-```bash
-.build/debug/aft afp connect --transport udp --host 0.226.251 --user <username> --password-stdin
-```
-
-**Status**: Experimental, not verified since I/O refactoring.
 
 ### Test Servers
 
@@ -450,20 +441,6 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 **Critical**: CHALLENGE_MESSAGE must include 8-byte Version field when NTLMSSP_NEGOTIATE_VERSION flag is set.
 
 **Named Pipe RPC (srvsvc)**: Finder enumerates shares via DCE/RPC over `srvsvc` pipe on IPC$.
-
----
-
-## AfterTalkDriver (System 7 AppleTalk/UDP)
-
-The UDP tunnel driver uses a hybrid architecture:
-
-**CFM Application** (`AfterTalkDriver/app/`): Open Transport UDP, polls SharedQueues via Gestalt `'ATUP'`
-
-**ATLK/DRVR Driver** (`AfterTalkDriver/driver/`): LAP Manager callbacks, packet dispatch via deferred tasks
-
-**Build**: CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS disk image for file transfer.
-
-**VLog** (vlog.h): Header-only, MMIO writes to QEMU virtio console, interrupt-safe.
 
 ---
 

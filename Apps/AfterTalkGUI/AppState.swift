@@ -37,7 +37,6 @@ enum NetworkAccessMode: Int32, CaseIterable {
 enum ServerAddressTransport: Int32, CaseIterable {
     case tcp = 0
     case appleTalk = 1
-    case udp = 2
 }
 
 /// A unified row inside the Chooser's server list.
@@ -83,7 +82,6 @@ struct ServerSelection {
     enum Transport {
         case etherTalk(interface: String, address: AppleTalkAddress)
         case tcp(host: String, port: UInt16)
-        case udp(bindAddress: String, bindPort: UInt16, serverAddress: AppleTalkAddress)
     }
 
     let name: String
@@ -103,8 +101,6 @@ struct ServerSelection {
             return "\(hostStr) · TCP/IP"
         case .etherTalk(let iface, let addr):
             return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
-        case .udp(let bindAddr, let bindPort, let serverAddr):
-            return "\(serverAddr.network).\(serverAddr.node).\(serverAddr.socket) · UDP (\(bindAddr):\(bindPort))"
         }
     }
 }
@@ -252,9 +248,6 @@ final class AppState {
     @State var addressDraftPort: String = "548"
     @State var addressDraftInterface: String = ""
     @State var addressDraftAppleTalk: String = ""
-    @State var addressDraftUDPBind: String = "0.0.0.0"
-    @State var addressDraftUDPPort: String = "1029"
-    @State var addressDraftUDPTarget: String = ""
     @State var addressDraftError: String = ""
 
     /// When set, the widget gallery captures itself to this path after a few frames.
@@ -1297,7 +1290,6 @@ final class AppState {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
             case .tcp: return shouldUseHelper(forInterface: nil)
-            case .udp: return shouldUseHelper(forInterface: nil)
             }
         }()
 
@@ -1327,18 +1319,6 @@ final class AppState {
                     #else
                     transport = DSITransport(host: host, port: port)
                     #endif
-                case .udp(let bindAddress, let bindPort, let serverAddress):
-                    transport = AppleTalkTransport(
-                        interface: "\(bindAddress):\(bindPort)",
-                        serverSLS: serverAddress,
-                        localNode: localNode,
-                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
-                            #if os(macOS)
-                            if useXPC { return XPCDDPDatagramIO() }
-                            #endif
-                            return AppleTalkUDPTunnelService(defaultPort: bindPort)
-                        }
-                    )
                 }
 
                 let client = AFPClient(transport: transport)
@@ -1754,11 +1734,6 @@ final class AppState {
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = 0
             iface = i
-        case .udp(let bindAddr, let p, let serverAddr):
-            transportType = "udp"
-            host = "\(serverAddr.network).\(serverAddr.node).\(serverAddr.socket)"
-            port = p
-            iface = bindAddr
         }
 
         let existingSaved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) })
@@ -1802,12 +1777,6 @@ final class AppState {
                 && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
             if !addrMatches { return false }
             return saved.interface == nil || saved.interface == iface
-        case .udp(let bindAddr, let p, let serverAddr):
-            let baseMatches = saved.transportType == "udp"
-                && saved.host == "\(serverAddr.network).\(serverAddr.node).\(serverAddr.socket)"
-                && saved.port == p
-            if !baseMatches { return false }
-            return saved.interface == nil || saved.interface == bindAddr
         }
     }
 
@@ -1851,16 +1820,6 @@ final class AppState {
             selection = ServerSelection(
                 name: saved.name,
                 transport: .etherTalk(interface: iface, address: addr)
-            )
-        case "udp":
-            guard let serverAddr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {
-                showError(title: "Invalid Server Address", message: "Invalid saved UDP AppleTalk address: \(saved.host)")
-                return
-            }
-            let bindAddr = (saved.interface?.isEmpty == false) ? saved.interface! : "0.0.0.0"
-            selection = ServerSelection(
-                name: saved.name,
-                transport: .udp(bindAddress: bindAddr, bindPort: saved.port, serverAddress: serverAddr)
             )
         default:
             return

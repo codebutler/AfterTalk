@@ -2,7 +2,7 @@
 // AfterTalkGUI
 //
 // Manages native macOS Finder mounts via the AfterTalkFS FSKit extension,
-// scans currently mounted aft:// / aft+at:// / aft+udp:// volumes, and checks
+// scans currently mounted aft:// / aft+at:// volumes, and checks
 // FSKit extension + SMAppService LaunchDaemon status automatically via system notifications.
 
 #if os(macOS)
@@ -290,13 +290,6 @@ final class FSKitMountService {
             comps.host = interface
             comps.path = "/\(addrStr)/\(volumeName)"
             keychainKey = addrStr
-        case .udp(let bindAddress, let bindPort, let serverAddress):
-            let addrStr = "\(serverAddress.network).\(serverAddress.node).\(serverAddress.socket)"
-            comps.scheme = "aft+udp"
-            comps.host = bindAddress
-            if bindPort != 1029 { comps.port = Int(bindPort) }
-            comps.path = "/\(addrStr)/\(volumeName)"
-            keychainKey = addrStr
         }
 
         if readOnly {
@@ -381,14 +374,6 @@ final class FSKitMountService {
                         ioFactory: { @Sendable () in LocalAppleTalkService() }
                     )
                     hostLabel = "\(address.network).\(address.node).\(address.socket)"
-                case .udp(let bindAddress, let bindPort, let serverAddress):
-                    transport = AppleTalkTransport(
-                        interface: "\(bindAddress):\(bindPort)",
-                        serverSLS: serverAddress,
-                        localNode: 0xC8,
-                        ioFactory: { @Sendable () in LocalAppleTalkService() }
-                    )
-                    hostLabel = "\(serverAddress.network).\(serverAddress.node).\(serverAddress.socket)"
                 }
 
                 let client = AFPClient(transport: transport)
@@ -624,8 +609,7 @@ final class FSKitMountService {
             }
 
             guard mntFrom.hasPrefix("aft://") ||
-                  mntFrom.hasPrefix("aft+at://") ||
-                  mntFrom.hasPrefix("aft+udp://") else {
+                  mntFrom.hasPrefix("aft+at://") else {
                 continue
             }
 
@@ -638,7 +622,7 @@ final class FSKitMountService {
 
             let hostLabel: String
             if let parsed = URL(string: mntFrom) {
-                if parsed.scheme == "aft+at" || parsed.scheme == "aft+udp" {
+                if parsed.scheme == "aft+at" {
                     let parts = parsed.pathComponents.filter { $0 != "/" }
                     hostLabel = parts.first ?? (parsed.host ?? mntFrom)
                 } else {

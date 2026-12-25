@@ -16,7 +16,6 @@ AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure
 - **WebAssembly / WASI Embed (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module for browser/WASM runtimes
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency)
-- **Classic Mac Driver** - UDP tunnel driver for System 7-9
 
 ## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
 
@@ -165,7 +164,6 @@ When connected to an AFP server, the following commands are available:
 ### Transport Protocols
 - **TCP/DSI** - AFP over TCP port 548 (default)
 - **EtherTalk** - Native AppleTalk over Ethernet via BPF
-- **UDP Tunnel** - AppleTalk-over-UDP for Classic Mac driver
 
 ### File Operations
 - Browse directories
@@ -216,19 +214,9 @@ AfterTalk/
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork & icon parsers
 ├── Embed/                   # WebAssembly (WASI) embeddable AppleTalk/AFP station
 ├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF wrapper
-├── AfterTalkDriver/         # Classic Mac OS driver (68K/PPC)
 ├── Tests/                   # Unit & loopback protocol tests
 └── Documentation/           # Protocol specs & Platinum widget comparisons
 ```
-
-## AfterTalkDriver (Classic Mac OS)
-
-A System 7-9 driver enabling AppleTalk-over-UDP communication:
-
-- **CFM Application** - Open Transport UDP networking
-- **ATLK/DRVR Driver** - LAP Manager integration
-
-Build with CodeWarrior on Classic Mac. Use `make-transfer-disk.sh` to create HFS disk images for file transfer.
 
 ## Testing
 

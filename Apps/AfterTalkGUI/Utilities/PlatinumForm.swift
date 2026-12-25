@@ -203,8 +203,6 @@ enum PlatinumForm {
                 return "\(saved.name) — AppleTalk (\(ifaceName))"
             }
             return "\(saved.name) — AppleTalk \(saved.host)"
-        case "udp":
-            return "\(saved.name) — UDP \(saved.host)"
         default:
             return saved.name
         }

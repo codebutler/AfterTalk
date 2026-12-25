@@ -1,8 +1,8 @@
 // ServerAddressDialog.swift
 // AfterTalkGUI
 //
-// Dedicated fixed Platinum modal for connecting directly by TCP/IP,
-// AppleTalk address (net.node.socket), or AfterTalk UDP Tunnel.
+// Dedicated fixed Platinum modal for connecting directly by TCP/IP
+// or AppleTalk address (net.node.socket).
 
 import Foundation
 import SwiftImGui
@@ -57,9 +57,7 @@ struct ServerAddressDialog: Screen {
                     "Server:",
                     "Port:",
                     "Interface:",
-                    "Address:",
-                    "AppleTalk Address:",
-                    "Local Bind IP:"
+                    "Address:"
                 ])
                 let rightEdgeX = PlatinumForm.windowPadX + contentWidth
                 let fieldWidth = max(120, rightEdgeX - labelColX)
@@ -68,7 +66,7 @@ struct ServerAddressDialog: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 Combo("##addr_transport",
                       currentItem: transportBinding,
-                      items: ["TCP/IP", "AppleTalk", "UDP Tunnel (Experimental)"])
+                      items: ["TCP/IP", "AppleTalk"])
                     .itemWidth(fieldWidth)
 
                 Spacing()
@@ -114,32 +112,6 @@ struct ServerAddressDialog: Screen {
 
                     Spacing()
                     Caption("Enter a network.node.socket AppleTalk address.", wrapped: true)
-
-                case .udp:
-                    Text("AppleTalk Address:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    if UI.isWindowAppearing {
-                        SetKeyboardFocusHere()
-                    }
-                    SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##addr_udp_target", hint: "0.226.251", text: state.$addressDraftUDPTarget)
-                        .onSubmit { [self] in submitIfValid() }
-
-                    Text("Local Bind IP:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(120)
-                    InputText("##addr_udp_bind", text: state.$addressDraftUDPBind)
-                        .onSubmit { [self] in submitIfValid() }
-                    SameLine(spacing: 10)
-                    Text("Port:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    let portW = max(56, rightEdgeX - (labelColX + 120 + 10 + UI.calcTextSize("Port:").x + 6))
-                    SetNextItemWidth(portW)
-                    InputTextWithHint("##addr_udp_port", hint: "1029", text: state.$addressDraftUDPPort)
-                        .onSubmit { [self] in submitIfValid() }
-
-                    Spacing()
-                    Caption("For Classic Macs running AfterTalkDriver over UDP.", wrapped: true)
                 }
 
                 if !state.addressDraftError.isEmpty {
@@ -203,27 +175,6 @@ struct ServerAddressDialog: Screen {
             }
             let label = "\(addr.network).\(addr.node).\(addr.socket)"
             return ServerSelection(name: label, transport: .etherTalk(interface: iface, address: addr))
-
-        case .udp:
-            let bindIP = state.addressDraftUDPBind.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bindIP.isEmpty else { return nil }
-            let portText = state.addressDraftUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
-            let port: UInt16
-            if portText.isEmpty {
-                port = 1029
-            } else if let parsed = UInt16(portText), parsed > 0 {
-                port = parsed
-            } else {
-                return nil
-            }
-            guard let targetAddr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftUDPTarget) else {
-                return nil
-            }
-            let label = "\(targetAddr.network).\(targetAddr.node).\(targetAddr.socket)"
-            return ServerSelection(
-                name: label,
-                transport: .udp(bindAddress: bindIP, bindPort: port, serverAddress: targetAddr)
-            )
         }
     }
 
@@ -237,15 +188,6 @@ struct ServerAddressDialog: Screen {
         case .appleTalk:
             if state.addressDraftInterface.isEmpty || state.addressDraftInterface == "(none)" {
                 return "No Ethernet interface is available."
-            }
-            return "Enter a valid AppleTalk address (net.node.socket)."
-        case .udp:
-            if state.addressDraftUDPBind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return "Enter a local bind IP address (e.g. 0.0.0.0)."
-            }
-            let portText = state.addressDraftUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !portText.isEmpty && (UInt16(portText) ?? 0) == 0 {
-                return "Enter a valid UDP port (1-65535)."
             }
             return "Enter a valid AppleTalk address (net.node.socket)."
         }

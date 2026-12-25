@@ -38,9 +38,6 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
         case .etherTalk(let iface):
             interface = iface
             io = LocalAppleTalkService()
-        case .udp(let bindAddress, let port):
-            interface = "\(bindAddress):\(port)"
-            io = AppleTalkUDPTunnelService(defaultPort: port)
         }
 
         // Build interface spec with optional receive interface
@@ -111,9 +108,6 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                     case .etherTalk(let iface):
                         interface = iface
                         io = LocalAppleTalkService()
-                    case .udp(let bindAddress, let port):
-                        interface = "\(bindAddress):\(port)"
-                        io = AppleTalkUDPTunnelService(defaultPort: port)
                     }
 
                     // Build interface spec with optional receive interface
@@ -286,18 +280,6 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                 serverSLS: serverAddress,
                 localNode: localNode,
                 ioFactory: { LocalAppleTalkService() }
-            )
-
-        case .udp(let bindAddress, let port):
-            guard let serverAddress = serverAddress, let localNode = localNode else {
-                fatalError("UDP transport requires serverAddress and localNode")
-            }
-            let bindSpec = "\(bindAddress):\(port)"
-            return AppleTalkTransport(
-                interface: bindSpec,
-                serverSLS: serverAddress,
-                localNode: localNode,
-                ioFactory: { AppleTalkUDPTunnelService(defaultPort: port) }
             )
         }
     }

@@ -1,7 +1,7 @@
 // NetworkTransport.swift
 // Shared
 //
-// Unified transport enum for all network transports (TCP, EtherTalk, UDP tunnel)
+// Unified transport enum for all network transports (TCP, EtherTalk)
 // Used by CLI, helper daemon, and XPC protocol
 
 #if os(WASI)
@@ -18,9 +18,6 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
     /// AFP over AppleTalk/ASP via EtherTalk (raw Ethernet frames)
     case etherTalk(interface: String)
 
-    /// AFP over AppleTalk/ASP via UDP tunnel (for AfterTalkUDP-Hybrid driver)
-    case udp(bindAddress: String, port: UInt16)
-
     /// Human-readable description
     public var description: String {
         switch self {
@@ -28,8 +25,6 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
             return "tcp://\(host):\(port)"
         case .etherTalk(let interface):
             return "ethertalk://\(interface)"
-        case .udp(let bindAddress, let port):
-            return "udp://\(bindAddress):\(port)"
         }
     }
 
@@ -38,7 +33,7 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
         switch self {
         case .tcp:
             return false  // TCP has no NBP
-        case .etherTalk, .udp:
+        case .etherTalk:
             return true
         }
     }

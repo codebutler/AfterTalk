@@ -36,8 +36,6 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
             throw ServiceFactoryError.discoveryNotSupported
         case .etherTalk(let iface):
             interface = iface
-        case .udp(let bindAddress, let port):
-            interface = "\(bindAddress):\(port)"
         }
 
         logger.debug("Discovering servers via XPC DDP on \(interface)")
@@ -107,19 +105,6 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
             }
             return AppleTalkTransport(
                 interface: interface,
-                serverSLS: serverAddress,
-                localNode: localNode ?? 1,
-                ioFactory: { XPCDDPDatagramIO() }
-            )
-
-        case .udp(let bindAddress, let port):
-            // UDP via XPC: same pattern as AppleTalk
-            guard let serverAddress = serverAddress else {
-                fatalError("UDP transport requires serverAddress")
-            }
-            let bindSpec = "\(bindAddress):\(port)"
-            return AppleTalkTransport(
-                interface: bindSpec,
                 serverSLS: serverAddress,
                 localNode: localNode ?? 1,
                 ioFactory: { XPCDDPDatagramIO() }

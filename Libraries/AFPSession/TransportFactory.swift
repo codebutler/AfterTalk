@@ -16,13 +16,13 @@ import Logging
 
 #if !os(WASI)
 /// Factory for creating AFP sessions and related services
-/// (host transports: NIO DSI, raw Ethernet, UDP tunnel). A wasm embedder
+/// (host transports: NIO DSI, raw Ethernet). A wasm embedder
 /// builds `AppleTalkTransport` over an injected `LocalAppleTalkService`.
 public struct TransportFactory {
     private static let logger = Logger(label: "com.codebutler.aftertalk.transportfactory")
 
     /// Create an AFP transport based on network configuration
-    /// Note: EtherTalk and UDP transports require additional setup (address resolution)
+    /// Note: EtherTalk transports require additional setup (address resolution)
     /// that must be done by the caller. Use createDSITransport for TCP connections.
     public static func createTransport(
         for config: NetworkTransport,
@@ -37,12 +37,6 @@ public struct TransportFactory {
                 throw TransportFactoryError.serverAddressRequired
             }
             return try await createAppleTalkTransport(interface: interface, serverAddress: addr)
-
-        case .udp(let bindAddress, let port):
-            guard let addr = serverAddress else {
-                throw TransportFactoryError.serverAddressRequired
-            }
-            return try await createUDPTransport(bindAddress: bindAddress, port: port, serverAddress: addr)
         }
     }
 
@@ -69,26 +63,6 @@ public struct TransportFactory {
             sourceSocket: 244,
             localNode: 1,
             ioFactory: { AppleTalkIOAdapter() }
-        )
-    }
-
-    /// Create a UDP tunnel transport
-    public static func createUDPTransport(
-        bindAddress: String,
-        port: UInt16,
-        serverAddress: AppleTalkAddress
-    ) async throws -> AFPTransport {
-        logger.debug("Creating UDP tunnel transport to \(serverAddress.network).\(serverAddress.node)")
-
-        let service = AppleTalkUDPTunnelService(defaultPort: port)
-        try await service.open(interface: bindAddress, promiscuous: true)
-
-        return AppleTalkTransport(
-            interface: "udp",
-            serverSLS: serverAddress,
-            sourceSocket: 244,
-            localNode: 1,
-            ioFactory: { service }
         )
     }
 
@@ -122,7 +96,7 @@ public enum TransportFactoryError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .serverAddressRequired:
-            return "Server AppleTalk address required for EtherTalk/UDP transports"
+            return "Server AppleTalk address required for AppleTalk transports"
         case .addressAcquisitionFailed:
             return "Failed to acquire local AppleTalk address"
         case .lookupFailed(let name):
