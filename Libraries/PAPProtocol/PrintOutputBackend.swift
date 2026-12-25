@@ -62,20 +62,47 @@ public enum PrintBackendError: Error, Sendable, Equatable, CustomStringConvertib
 
 // MARK: - Print Output Backend
 
+public protocol PrintJobOutputBackend: Sendable {
+    func process(data: Data, title: String?, receivedAt: Date, mode: PrintOutputMode) throws -> PrintOutputResult
+}
+
+public struct SystemPrintOutputBackend: PrintJobOutputBackend {
+    public init() {}
+
+    public func process(data: Data, title: String?, receivedAt: Date, mode: PrintOutputMode) throws -> PrintOutputResult {
+        try PrintOutputBackend.process(data: data, title: title, receivedAt: receivedAt, mode: mode)
+    }
+}
+
 public enum PrintOutputBackend {
     /// Handle a received PAP print job according to `mode`.
     public static func process(job: PAPReceivedJob, mode: PrintOutputMode) throws -> PrintOutputResult {
+        try process(data: job.data, title: job.metadata.title, receivedAt: job.receivedAt, mode: mode)
+    }
+
+    /// Handle a received RFC 1179 LPR print job according to `mode`.
+    public static func process(job: LPRReceivedJob, mode: PrintOutputMode) throws -> PrintOutputResult {
+        try process(data: job.data, title: job.title, receivedAt: job.receivedAt, mode: mode)
+    }
+
+    /// Handle raw received PostScript/print data according to `mode`.
+    public static func process(
+        data: Data,
+        title: String?,
+        receivedAt: Date = Date(),
+        mode: PrintOutputMode
+    ) throws -> PrintOutputResult {
         #if os(WASI)
         throw PrintBackendError.unsupportedOnPlatform
         #else
-        let baseName = makeSafeBaseName(title: job.metadata.title, date: job.receivedAt)
+        let baseName = makeSafeBaseName(title: title, date: receivedAt)
 
         switch mode {
         case .savePostScript(let directory):
             try ensureDirectory(directory)
             let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
             do {
-                try job.data.write(to: psURL, options: .atomic)
+                try data.write(to: psURL, options: .atomic)
             } catch {
                 throw PrintBackendError.writeFailed(error.localizedDescription)
             }
@@ -90,7 +117,7 @@ public enum PrintOutputBackend {
             let psURL = uniqueFileURL(in: directory, baseName: baseName, ext: "ps")
             let pdfURL = uniqueFileURL(in: directory, baseName: baseName, ext: "pdf")
             do {
-                try job.data.write(to: psURL, options: .atomic)
+                try data.write(to: psURL, options: .atomic)
             } catch {
                 throw PrintBackendError.writeFailed(error.localizedDescription)
             }
@@ -115,16 +142,16 @@ public enum PrintOutputBackend {
             let tempDir = FileManager.default.temporaryDirectory
             let tempPS = uniqueFileURL(in: tempDir, baseName: baseName, ext: "ps")
             do {
-                try job.data.write(to: tempPS, options: .atomic)
+                try data.write(to: tempPS, options: .atomic)
             } catch {
                 throw PrintBackendError.writeFailed(error.localizedDescription)
             }
             defer { try? FileManager.default.removeItem(at: tempPS) }
 
-            let title = job.metadata.title ?? baseName
+            let effectiveTitle = title ?? baseName
             let (status, stdout, stderr) = runTool(
                 executable: "lp",
-                arguments: ["-d", printerName, "-t", title, tempPS.path]
+                arguments: ["-d", printerName, "-t", effectiveTitle, tempPS.path]
             )
             guard status == 0 else {
                 let errMsg = stderr.isEmpty ? stdout : stderr

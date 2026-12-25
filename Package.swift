@@ -64,13 +64,15 @@ var packageTargets: [Target] = [
         path: "Libraries/AppleTalkRouter"
     ),
 
-    // PAP (Printer Access Protocol) + PostScript DSC 2.0 client/server
+    // PAP (Printer Access Protocol), RFC 1179 LPR, and PostScript DSC 2.0 client/server
     .target(
         name: "PAPProtocol",
         dependencies: [
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Libraries/PAPProtocol"
     ),
@@ -255,6 +257,8 @@ var packageTargets: [Target] = [
         name: "PAPProtocolTests",
         dependencies: [
             "PAPProtocol", "AppleTalkCore", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Tests/PAPProtocolTests"
     ),

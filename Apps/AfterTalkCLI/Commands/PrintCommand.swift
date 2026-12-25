@@ -17,7 +17,7 @@ import Shared
 struct PrintCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "print",
-        abstract: "AppleTalk Printing (PAP / LaserWriter) operations",
+        abstract: "AppleTalk & LPR Printing (PAP / LaserWriter / RFC 1179) operations",
         subcommands: [List.self, Status.self, Send.self, Serve.self]
     )
 
@@ -38,7 +38,7 @@ struct PrintCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
     var aurpLocalPort: UInt16 = AURPConstants.defaultPort
 
-    @Option(name: .long, help: "Transport: ethertalk, ltoudp, or aurp")
+    @Option(name: .long, help: "Transport: ethertalk, ltoudp, aurp, or lpr (serve only)")
     var transport: String?
 
     func resolveInterface() -> String {
@@ -331,12 +331,12 @@ struct PrintCommand: AsyncParsableCommand {
     struct Serve: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "serve",
-            abstract: "Run a virtual PostScript LaserWriter (PAP spooler) for Classic Macs"
+            abstract: "Run a virtual PostScript LaserWriter (PAP and/or RFC 1179 LPR spooler) for Classic Macs"
         )
 
         @OptionGroup var parent: PrintCommand
 
-        @Option(name: .long, help: "NBP printer name (default: 'AfterTalk LaserWriter')")
+        @Option(name: .long, help: "Printer name for NBP and LPR status (default: 'AfterTalk LaserWriter')")
         var name: String = "AfterTalk LaserWriter"
 
         @Option(name: .long, help: "Directory to save received print jobs (default: ~/Downloads/AfterTalk Prints)")
@@ -351,8 +351,17 @@ struct PrintCommand: AsyncParsableCommand {
         @Option(name: .long, help: "AppleTalk zone for NBP registration (default: '*')")
         var zone: String = "*"
 
-        @Option(name: .long, help: "Maximum concurrent print jobs (default: 1)")
+        @Option(name: .long, help: "Maximum concurrent PAP print jobs (default: 1)")
         var maxJobs: Int = 1
+
+        @Flag(name: .long, help: "Enable RFC 1179 LPR TCP listener (for Mac OS 8.1-9 Desktop Printer Utility)")
+        var lpr: Bool = false
+
+        @Flag(name: .long, help: "Serve RFC 1179 LPR over TCP/IP only (disable AppleTalk PAP)")
+        var lprOnly: Bool = false
+
+        @Option(name: .long, help: "TCP port for LPR listener (default: 515; use e.g. 1515 without root)")
+        var lprPort: UInt16 = LPRConstants.defaultPort
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
@@ -375,38 +384,78 @@ struct PrintCommand: AsyncParsableCommand {
                 destinationSummary = pdf ? "PDF folder \(dirURL.path)" : "PostScript folder \(dirURL.path)"
             }
 
-            let config = PAPServerConfiguration(
-                printerName: name,
-                zone: zone,
-                maxConcurrentJobs: max(1, maxJobs)
-            )
+            let isLPROnly = lprOnly || (parent.transport?.lowercased() == "lpr")
+            let enableLPR = lpr || isLPROnly
+            let enablePAP = !isLPROnly
 
-            let (io, iface) = try await parent.openDatagramIO(replySocket: config.slsSocket, isServerNode: true)
-
-            let server = PAPServer(
-                io: io,
-                interface: iface,
-                ownsIO: false,
-                configuration: config,
-                onJobReceived: { job in
-                    let title = job.metadata.title ?? "Untitled"
-                    let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                    do {
-                        let result = try PrintOutputBackend.process(job: job, mode: outputMode)
-                        print("Received job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
-                    } catch {
-                        print("Failed to save job '\(title.sanitizedForDisplay())' from \(from): \(error)")
-                    }
-                    fflush(nil)
-                }
-            )
+            var papIO: AppleTalkDatagramIO?
+            var papServer: PAPServer?
+            var lprServer: LPRServer?
 
             do {
-                let sls = try await server.start()
-                print("Virtual LaserWriter '\(name.sanitizedForDisplay()):\(PAPConstants.nbpType)@\(zone.sanitizedForDisplay())' listening on \(sls.network).\(sls.node).\(sls.socket) (\(iface))")
+                if enableLPR {
+                    let lprConfig = LPRServerConfiguration(
+                        printerName: name,
+                        port: lprPort
+                    )
+                    let server = LPRServer(
+                        configuration: lprConfig,
+                        onJobReceived: { job in
+                            let title = job.title
+                            let from = job.userHostDisplay
+                            let queue = job.effectiveQueue
+                            do {
+                                let result = try PrintOutputBackend.process(job: job, mode: outputMode)
+                                print("Received LPR job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes, queue: \(queue.sanitizedForDisplay())) from \(from.sanitizedForDisplay()) -> \(result.detail)")
+                            } catch {
+                                print("Failed to save LPR job '\(title.sanitizedForDisplay())' from \(from.sanitizedForDisplay()): \(error)")
+                            }
+                            fflush(nil)
+                        }
+                    )
+                    let boundPort = try await server.start()
+                    lprServer = server
+                    let hostHint = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
+                    print("LPR (RFC 1179) virtual print server '\(name.sanitizedForDisplay())' listening on \(hostHint):\(boundPort)")
+                }
+
+                if enablePAP {
+                    let config = PAPServerConfiguration(
+                        printerName: name,
+                        zone: zone,
+                        maxConcurrentJobs: max(1, maxJobs)
+                    )
+                    let (io, iface) = try await parent.openDatagramIO(replySocket: config.slsSocket, isServerNode: true)
+                    papIO = io
+                    let server = PAPServer(
+                        io: io,
+                        interface: iface,
+                        ownsIO: false,
+                        configuration: config,
+                        onJobReceived: { job in
+                            let title = job.metadata.title ?? "Untitled"
+                            let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                            do {
+                                let result = try PrintOutputBackend.process(job: job, mode: outputMode)
+                                print("Received PAP job '\(title.sanitizedForDisplay())' (\(job.data.count) bytes) from \(from) -> \(result.detail)")
+                            } catch {
+                                print("Failed to save PAP job '\(title.sanitizedForDisplay())' from \(from): \(error)")
+                            }
+                            fflush(nil)
+                        }
+                    )
+                    let sls = try await server.start()
+                    papServer = server
+                    print("Virtual LaserWriter '\(name.sanitizedForDisplay()):\(PAPConstants.nbpType)@\(zone.sanitizedForDisplay())' listening on \(sls.network).\(sls.node).\(sls.socket) (\(iface))")
+                }
+
                 print("Output: \(destinationSummary)")
                 print("Press Ctrl+C to stop.")
                 fflush(nil)
+
+                let activePAP = papServer
+                let activeIO = papIO
+                let activeLPR = lprServer
 
                 // Wait until cancelled (SIGINT/SIGTERM)
                 await withTaskCancellationHandler {
@@ -415,16 +464,19 @@ struct PrintCommand: AsyncParsableCommand {
                     }
                 } onCancel: {
                     Task {
-                        await server.stop()
-                        await io.close()
+                        await activeLPR?.stop()
+                        await activePAP?.stop()
+                        await activeIO?.close()
                     }
                 }
 
-                await server.stop()
-                await io.close()
+                await lprServer?.stop()
+                await papServer?.stop()
+                await papIO?.close()
             } catch {
-                await server.stop()
-                await io.close()
+                await lprServer?.stop()
+                await papServer?.stop()
+                await papIO?.close()
                 throw error
             }
         }
