@@ -434,6 +434,10 @@ bool    ImGui::BeginTableEx(const char* name, ImGuiID id, int columns_count, ImG
         BeginChildEx(name, instance_id, outer_rect.GetSize(), ImGuiChildFlags_None, child_window_flags);
         table->InnerWindow = g.CurrentWindow;
         table->WorkRect = table->InnerWindow->WorkRect;
+        if (g.Style.FrameBorderSize > 0.0f && (flags & ImGuiTableFlags_BordersOuterV) && table->InnerWindow->ScrollbarY)
+            table->WorkRect.Max.x = ImMax(table->WorkRect.Min.x, table->WorkRect.Max.x - 1.0f);
+        if (g.Style.FrameBorderSize > 0.0f && (flags & ImGuiTableFlags_BordersOuterH) && table->InnerWindow->ScrollbarX)
+            table->WorkRect.Max.y = ImMax(table->WorkRect.Min.y, table->WorkRect.Max.y - 1.0f);
         table->OuterRect = table->InnerWindow->Rect();
         table->InnerRect = table->InnerWindow->InnerRect;
         IM_ASSERT(table->InnerWindow->WindowPadding.x == 0.0f && table->InnerWindow->WindowPadding.y == 0.0f && table->InnerWindow->WindowBorderSize == 0.0f);
