@@ -23,6 +23,7 @@ enum AFPCommand: UInt8 {
     case logout = 20
     case getServerParams = 16
     case getServerInfo = 15
+    /// `FPGetSrvrMsg` (`afpGetSrvrMsg`, 0x26) — AFP 2.1+ login greeting & server message retrieval (AFP 2.1 p. 13, 27).
     case getServerMessage = 38
     case changePassword = 36
     case loginExt = 63
@@ -386,15 +387,25 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
-    /// FPGetSrvrMsg (0x26) - Fetch login greeting or live server message.
+    /// Build an `FPGetSrvrMsg` (`afpGetSrvrMsg`, command `0x26` / `38`) request block.
     ///
-    /// Wire layout (6 bytes): CommandCode (0x26), Pad (0x00), MessageType (BE16), MessageBitmap (BE16).
+    /// Spec: *AppleTalk Filing Protocol Version 2.1* (1992), pp. 13–14; *AFP Reference* (AFP 3.0+).
+    /// Wire layout (6 bytes, all multi-byte integers big-endian):
+    /// - Byte 0: `CommandCode` = `0x26` (38)
+    /// - Byte 1: `Pad` = `0x00`
+    /// - Bytes 2..3: `MessageType` (`0` = login greeting, `1` = server/shutdown message)
+    /// - Bytes 4..5: `MessageBitmap` (`0x0001` = MacRoman `Str199`; `0x0003` = AFP 3.0+ UTF-8)
+    ///
+    /// Note: Sending bit 1 (`0x0002`, `kUTF8SrvrMsg`) to an AFP 2.1/2.2 server causes `afpBitmapError` (`-5004`).
     public static func getServerMessage(
         type: AFPServerMessageType,
         bitmap: AFPServerMessageBitmap = [.message]
     ) -> Data {
+        // AFPCommandBuilder(command:) writes [0x26, 0x00] (CommandCode + Pad byte)
         var cmd = AFPCommandBuilder(command: .getServerMessage)
+        // Offset 2..3: MessageType (BE16: 0 = login, 1 = server)
         cmd.writeUInt16(type.rawValue)
+        // Offset 4..5: MessageBitmap (BE16: bit 0 = get message, bit 1 = UTF-8 on AFP 3.0+)
         cmd.writeUInt16(bitmap.rawValue)
         return cmd.build()
     }
@@ -808,26 +819,32 @@ extension AFPCommandBuilder {
         return try AFPBinaryDecoder.parseGetIconInfo(data)
     }
 
-    /// Parse FPGetSrvrMsg (0x26) reply.
+    /// Parse an `FPGetSrvrMsg` (`afpGetSrvrMsg`, command `0x26`) reply block.
     ///
-    /// Reply layout:
-    /// - Bytes 0..1: `MessageType` (BE16: 0 = login, 1 = server)
-    /// - Bytes 2..3: `MessageBitmap` (BE16: bit 0 = message present, bit 1 = UTF-8)
-    /// - Bytes 4...: If bit 0 set:
-    ///   - Bit 1 clear (AFP 2.1/2.2 MacRoman): 1-byte length + MacRoman bytes
-    ///   - Bit 1 set (AFP 3.0+ UTF-8): 2-byte big-endian length + UTF-8 bytes
+    /// Spec: *AppleTalk Filing Protocol Version 2.1* (1992), pp. 13–14; *AFP Reference* (AFP 3.0+).
+    /// Reply wire layout (big-endian):
+    /// - Bytes 0..1: `MessageType` (`0` = login greeting, `1` = server message)
+    /// - Bytes 2..3: `MessageBitmap` (bit 0 `0x0001` = message present; bit 1 `0x0002` = UTF-8 encoding)
+    /// - Bytes 4...: Present only when bit 0 (`0x0001`) is set:
+    ///   - Bit 1 clear (AFP 2.1/2.2 MacRoman): 1-byte unsigned length (`UInt8`, max 199 bytes / `Str199`) + MacRoman bytes.
+    ///   - Bit 1 set (AFP 3.0+ UTF-8): 2-byte big-endian unsigned length (`UInt16`) + UTF-8 bytes.
+    ///   - Zero length (`0x00` or `0x00 0x00`) signals no message available under `kFPNoErr` (`0`).
     public static func parseServerMessage(data: Data) throws -> AFPServerMessageReply {
+        // Fixed reply header is 4 bytes: MessageType (2) + MessageBitmap (2)
         guard data.count >= 4 else {
             throw AFPError.protocolError("FPGetSrvrMsg reply too short (\(data.count) bytes, need at least 4)")
         }
         let base = data.startIndex
+        // Offset 0..1: Echoed MessageType (only 0 = login and 1 = server are defined by AFP 2.1 p. 14)
         let rawType = UInt16(data[base]) << 8 | UInt16(data[base + 1])
         guard let msgType = AFPServerMessageType(rawValue: rawType) else {
             throw AFPError.protocolError("FPGetSrvrMsg reply has invalid MessageType \(rawType)")
         }
+        // Offset 2..3: Echoed MessageBitmap
         let rawBitmap = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
         let bitmap = AFPServerMessageBitmap(rawValue: rawBitmap)
 
+        // If bit 0 (0x0001) is clear, no ServerMessage string follows in the reply block
         guard bitmap.contains(.message) else {
             return AFPServerMessageReply(type: msgType, bitmap: bitmap, message: "", rawBytes: Data())
         }
@@ -837,6 +854,7 @@ extension AFPCommandBuilder {
         let decoded: String
 
         if bitmap.contains(.utf8Message) {
+            // AFP 3.0+ kUTF8SrvrMsg (bitmap bit 1 = 0x0002): 2-byte big-endian length prefix + UTF-8 bytes
             guard data.count >= 6 else {
                 throw AFPError.protocolError("FPGetSrvrMsg UTF-8 reply truncated (missing 2-byte length)")
             }
@@ -848,6 +866,7 @@ extension AFPCommandBuilder {
             rawBytes = Data(data[payloadStart..<(payloadStart + length)])
             decoded = String(decoding: rawBytes, as: UTF8.self)
         } else {
+            // AFP 2.1/2.2 MacRoman (bitmap bit 1 clear): 1-byte Pascal length (Str199) + MacRoman bytes
             guard data.count >= 5 else {
                 throw AFPError.protocolError("FPGetSrvrMsg MacRoman reply truncated (missing 1-byte length)")
             }
@@ -860,8 +879,8 @@ extension AFPCommandBuilder {
             decoded = MacRomanCodec.decode(rawBytes) ?? String(decoding: rawBytes, as: UTF8.self)
         }
 
-        // Classic Mac OS AppleShare servers separate lines with CR (\r); normalize CRLF/CR to LF.
-        // Pure-Swift scalar pass so WASI (FoundationEssentials, no NSString bridging) compiles cleanly.
+        // Classic Mac OS AppleShare servers separate lines with CR (0x0D); normalize CRLF and CR to LF.
+        // Pure-Swift scalar pass keeps WASI (FoundationEssentials, no NSString bridging) green.
         var normalized = ""
         normalized.reserveCapacity(decoded.count)
         var prevWasCR = false

@@ -72,7 +72,9 @@ public actor DSISession: AFPTransport {
     private var recvTask: Task<Void, Never>?
     private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
 
-    /// Register a callback invoked when the server sends a `DSIAttention` packet.
+    /// Register a callback invoked with the 16-bit `AFPUserBytes` attention code whenever
+    /// the server sends a `DSIAttention` request (DSI command `8`, `Flags = 0x00`).
+    /// Multiple handlers may be registered and are invoked in registration order.
     public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {
         attentionHandlers.append(handler)
     }
@@ -468,12 +470,20 @@ public actor DSISession: AFPTransport {
         }
     }
 
+    /// Process a server-initiated `DSIAttention` frame (DSI command `8`).
+    ///
+    /// Spec (*Apple Filing Protocol Reference*, DSI): unlike ASP `SPAttention` (which uses
+    /// connectionless ATP-ALO and requires an `AttentionReply` `TResp`), DSI runs over reliable
+    /// TCP and `DSIAttention` is a one-way notification carrying the 2-byte big-endian
+    /// `AFPUserBytes` attention quantum — no DSI reply packet is sent back to the server.
     private func handleAttention(payload: Data) {
+        // AFP attention quantum is 2 bytes (big-endian UInt16); drop truncated frames instead of
+        // synthesizing 0x0000 (reserved / illegal attention code per AFP 2.1 p. 12).
         guard payload.count >= 2 else {
             logger.warning("Ignoring truncated DSIAttention payload (\(payload.count) bytes)")
             return
         }
-        // Parse attention flags using the response parser
+        // Parse 16-bit attention flags (0xF000 upper 4 bits + 0x0FFF low 12-bit countdown/status)
         let flags = DSIResponseParser.parseAttentionFlags(payload)
         for handler in attentionHandlers {
             handler(flags.rawValue)

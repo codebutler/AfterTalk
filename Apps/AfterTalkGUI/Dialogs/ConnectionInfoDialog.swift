@@ -2,8 +2,9 @@
 // AfterTalkGUI
 //
 // Classic Mac OS 9 Platinum Volume & Connection Info window displaying server
-// connection details, active shutdown status, and a scrollable history of all
-// received AFP server messages so dismissed notices remain readable.
+// connection details, active shutdown status, and an AppleShare IP–style
+// multi-column Platinum log table (Time | Type | Message) of all received AFP
+// server messages so dismissed notices remain readable.
 
 import Foundation
 import SwiftImGui
@@ -17,6 +18,7 @@ final class ConnectionInfoEntry {
     let session: BrowserSession
     let noticeState: ClientNoticeState
     @State var isOpen: Bool = true
+    @State var selectedNoticeID: UUID?
 
     init(session: BrowserSession, noticeState: ClientNoticeState) {
         self.session = session
@@ -33,7 +35,7 @@ struct ConnectionInfoDialog: Screen {
         "Server:", "Machine:", "Protocol:", "Volume:", "Capacity:", "Status:"
     ]
 
-    private let contentWidth: Float = 368
+    private let contentWidth: Float = 448
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -50,7 +52,6 @@ struct ConnectionInfoDialog: Screen {
         let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 72
         let labelRightX = PlatinumForm.windowPadX + widestLabel + 4
         let valueX = labelRightX + 8
-        let rightEdgeX = PlatinumForm.windowPadX + contentWidth
 
         Window("\(session.volumeName) Info###conninfo_\(entry.windowID)",
                open: entry.$isOpen,
@@ -70,7 +71,7 @@ struct ConnectionInfoDialog: Screen {
 
             Dummy(size: ImVec2(0, 2))
 
-            // Header: 32x32 Volume icon + Volume & Server title
+            // Classic Mac OS 9 Get Info header: 32x32 Volume icon + Volume & Server title
             SetCursorPosX(PlatinumForm.windowPadX + 10)
             Image(textureID: SystemIconTextures.shared.volume32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
@@ -83,7 +84,7 @@ struct ConnectionInfoDialog: Screen {
             Separator()
             Dummy(size: ImVec2(0, 4))
 
-            // Connection & Volume metadata
+            // Connection & Volume metadata (right-aligned Charcoal labels + black Geneva values)
             infoRow("Server:", session.serverName.isEmpty ? "Unknown" : session.serverName,
                     labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
             if !notices.machineType.isEmpty && notices.machineType != "Unknown" {
@@ -105,29 +106,15 @@ struct ConnectionInfoDialog: Screen {
                         labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
             }
 
-            if let shutdown = notices.activeShutdown {
-                rightAlignedLabel("Status:", rightX: labelRightX, font: labelFont)
-                SameLine(offsetFromStartX: valueX)
-                WithFont(valueFont) {
-                    Text(shutdown.headline())
-                        .wrapped()
-                        .styleColor(
-                            ImGuiCol(ImGuiCol_Text.rawValue),
-                            shutdown.isServerCrash
-                                ? ImVec4(0.65, 0.08, 0.08, 1.0)
-                                : ImVec4(0.55, 0.32, 0.0, 1.0)
-                        )
-                }
-            } else {
-                infoRow("Status:", "Connected",
-                        labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-            }
+            let statusText = notices.activeShutdown?.headline() ?? "Connected"
+            infoRow("Status:", statusText,
+                    labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
 
             Dummy(size: ImVec2(0, 6))
             Separator()
             Dummy(size: ImVec2(0, 4))
 
-            // Server Messages History header row
+            // Server Messages header row
             let history = notices.history
             ContentRegion { avail in
                 let startX = UI.cursorPos.x
@@ -144,6 +131,7 @@ struct ConnectionInfoDialog: Screen {
                     WithFont(AppFonts.geneva ?? labelFont) {
                         Button("Clear##clear_msg_\(entry.windowID)", size: ImVec2(clearW, 20)) {
                             notices.clearHistory()
+                            entry.selectedNoticeID = nil
                         }
                     }
                 }
@@ -151,63 +139,88 @@ struct ConnectionInfoDialog: Screen {
 
             Dummy(size: ImVec2(0, 3))
 
-            // Scrollable recessed white Platinum message log (newest first)
-            Child("##conn_msg_log_\(entry.windowID)",
-                  size: ImVec2(-1, 176),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                if history.isEmpty {
+            // Classic AppleShare IP–style multi-column Platinum table (Time | Type | Message)
+            if history.isEmpty {
+                Child("##conn_msg_empty_\(entry.windowID)",
+                      size: ImVec2(-1, 168),
+                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
                     Dummy(size: ImVec2(0, 4))
                     SetCursorPosX(8)
                     WithFont(valueFont) {
                         TextDisabled("No server messages received during this session.")
                     }
-                } else {
-                    let ordered = Array(history.reversed())
-                    ForEachIndex(0..<ordered.count) { [self] idx in
-                        let notice = ordered[idx]
-                        if idx > 0 {
-                            Dummy(size: ImVec2(0, 3))
-                            Separator()
-                            Dummy(size: ImVec2(0, 3))
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            } else {
+                let ordered = Array(history.reversed())
+                ListFontScope { [self] in
+                    Table(
+                        "##conn_msg_table_\(entry.windowID)",
+                        columns: 3,
+                        flags: PlatinumForm.tableFlags,
+                        outerSize: ImVec2(-1, 168)
+                    ) { [self] in
+                        TableSetupColumn(
+                            "Time",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                            initWidthOrWeight: 78
+                        )
+                        TableSetupColumn(
+                            "Type",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                            initWidthOrWeight: 112
+                        )
+                        TableSetupColumn(
+                            "Message",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                            initWidthOrWeight: 1.0
+                        )
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        ForEachIndex(0..<ordered.count) { [self] idx in
+                            let notice = ordered[idx]
+                            let isSelected = (entry.selectedNoticeID == notice.id)
+                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+                            let timeStr = Self.timeFormatter.string(from: notice.receivedAt)
+                            let selFlags = ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                            let selBinding = Binding<Bool>(
+                                get: { isSelected },
+                                set: { if $0 { entry.selectedNoticeID = notice.id } }
+                            )
+
+                            TableNextRow()
+                            if isSelected {
+                                TableSetBgColor(
+                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                    color: UI.platinumRowHighlightU32()
+                                )
+                            }
+
+                            TableNextColumn()
+                            Selectable("\(timeStr)##msg_row_\(idx)", selected: selBinding, flags: selFlags)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(notice.categoryLabel)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(notice.summaryText)
+                                .wrapped()
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         }
-                        renderMessageRow(notice: notice, labelFont: labelFont, valueFont: valueFont)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
 
             Dummy(size: ImVec2(0, 4))
-        }
-    }
-
-    @UIBuilder private func renderMessageRow(
-        notice: AFPServerNotice,
-        labelFont: UnsafeMutablePointer<ImFont>?,
-        valueFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        let timeStr = Self.timeFormatter.string(from: notice.receivedAt)
-        let categoryColor: ImVec4 = notice.isWarning
-            ? ImVec4(0.58, 0.25, 0.0, 1.0)
-            : ImVec4(0.10, 0.18, 0.42, 1.0)
-
-        ContentRegion { avail in
-            let startX = UI.cursorPos.x
-            WithFont(labelFont) {
-                Text(notice.categoryLabel)
-                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), categoryColor)
-            }
-            SameLine(spacing: 0)
-            WithFont(AppFonts.geneva ?? valueFont) {
-                let tw = UI.calcTextSize(timeStr, font: AppFonts.geneva ?? valueFont).x
-                SetCursorPosX(max(startX + 120, startX + avail.x - tw - 2))
-                TextDisabled(timeStr)
-            }
-        }
-
-        WithFont(valueFont) {
-            Text(notice.summaryText)
-                .wrapped()
-                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.08, 0.08, 0.08, 1.0))
         }
     }
 

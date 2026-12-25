@@ -216,19 +216,21 @@ public actor AFPClient {
         return serverInfo?.uamList ?? []
     }
 
-    /// The negotiated AFP protocol version.
+    /// The negotiated AFP protocol version selected from `FPGetSrvrInfo` (`AFPVersionNegotiator`).
     public var afpVersion: AFPVersion {
         negotiatedVersion
     }
 
-    /// True if the server negotiated AFP 2.1+ and advertised `SupportsServerMessages` (flag bit 3).
+    /// True if the server negotiated AFP 2.1+ and advertised `SupportsServerMessages`
+    /// (`FPGetSrvrInfo` Flags word bit 3 = `0x0008`, per *AFP Version 2.1* p. 7 & *Inside AppleTalk* Ch. 13 p. 13-96).
     public var supportsServerMessages: Bool {
         negotiatedVersion >= .afp21 && (serverInfo?.serverFlags.contains(.supportsServerMessages) ?? false)
     }
 
     // MARK: - Server Messages & Attention Events
 
-    /// Subscribe to a live stream of server messages, login greetings, and shutdown notices.
+    /// Subscribe to a live stream of decoded `AFPServerNotice` events (post-login greetings,
+    /// live server broadcast messages, shutdown countdowns, cancellations, and crash notices).
     public func serverEvents() -> AsyncStream<AFPServerNotice> {
         let id = UUID()
         return AsyncStream { continuation in
@@ -243,30 +245,35 @@ public actor AFPClient {
         eventContinuations.removeValue(forKey: id)
     }
 
-    /// Fetch the login greeting (`type: .login`) or current server message (`type: .server`)
-    /// using `FPGetSrvrMsg` (command `0x26`).
+    /// Fetch the login greeting (`type: .login`, `0`) or current server/shutdown message
+    /// (`type: .server`, `1`) using `FPGetSrvrMsg` (command `0x26`).
     ///
-    /// On AFP 3.0+, requests UTF-8 (`bitmap = 0x0003`) and gracefully falls back to MacRoman
-    /// (`bitmap = 0x0001`) if the server replies with `kFPBitmapErr` (`-5004`).
+    /// Spec: *AFP Version 2.1* pp. 13–14 (requires logged-in session, else `afpUserNotAuth = -5023`)
+    /// and *AFP Reference* (AFP 3.0+ `kUTF8SrvrMsg` bitmap bit 1 = `0x0002`).
+    /// On AFP 3.0+, requests UTF-8 (`bitmap = 0x0003`) first and gracefully falls back to MacRoman
+    /// (`bitmap = 0x0001`) if the server replies with `afpBitmapError` (`-5004`).
     public func getServerMessage(type: AFPServerMessageType) async throws -> String {
         guard isLoggedIn else {
             throw AFPError.notConnected
         }
         if negotiatedVersion >= .afp30 {
             do {
+                // AFP 3.0+ supports kUTF8SrvrMsg (0x0002) combined with kSrvrMsg (0x0001) = 0x0003
                 let cmd = AFPCommandBuilder.getServerMessage(type: type, bitmap: [.message, .utf8Message])
                 let response = try await transport.sendAFPCommand(cmd)
                 return try AFPCommandBuilder.parseServerMessage(data: response).message
             } catch AFPError.afpError(let code, _) where code == AFPResultCode.bitmapErr.rawValue {
+                // Some AFP 3.x servers reject bit 1 with kFPBitmapErr (-5004); retry MacRoman (0x0001)
                 logger.debug("Server rejected UTF-8 FPGetSrvrMsg bitmap; falling back to MacRoman")
             }
         }
+        // AFP 2.1/2.2 (or fallback): strictly send bitmap 0x0001 (bit 1 triggers -5004 on AFP 2.x)
         let cmd = AFPCommandBuilder.getServerMessage(type: type, bitmap: [.message])
         let response = try await transport.sendAFPCommand(cmd)
         return try AFPCommandBuilder.parseServerMessage(data: response).message
     }
 
-    /// Stdlib-only trim so WASI (`FoundationEssentials`, no `CharacterSet`) compiles cleanly.
+    /// Stdlib-only whitespace/newline trim so WASI (`FoundationEssentials`, no `CharacterSet`) compiles cleanly.
     private static func trimWhitespaceAndNewlines(_ s: String) -> String {
         let scalars = s.unicodeScalars
         guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }) else { return "" }
@@ -279,8 +286,11 @@ public actor AFPClient {
         return String(scalars[start..<end])
     }
 
-    /// Automatically retrieve `kLoginMessage` (`type: .login`) after authentication when supported.
-    /// Errors (such as `callNotSupported` or `bitmapErr`) are swallowed so login never fails.
+    /// Automatically retrieve `kLoginMessage` (`type: .login` = `0`) immediately after login when
+    /// the server negotiated AFP 2.1+ and advertised `SupportsServerMessages` (`0x0008`).
+    ///
+    /// Per *AFP Version 2.1* p. 14, an empty string or unsupported-call error (`-5024`) means no
+    /// greeting is displayed; errors are swallowed so authentication never fails.
     private func fetchLoginMessageIfSupported() async {
         guard supportsServerMessages else { return }
         do {
@@ -294,11 +304,20 @@ public actor AFPClient {
         }
     }
 
-    /// Handle an asynchronous 16-bit attention code delivered by ASP or DSI.
+    /// Decode and dispatch an asynchronous 16-bit `AFPUserBytes` attention code received over
+    /// ASP `SPAttention` (`SPFunction = 8`) or `DSIAttention` (command `8`).
+    ///
+    /// Spec: *AFP Version 2.1* pp. 10–12 ("New AFPUserBytes definitions"):
+    /// - Bit 13 (`0x2000`): fetch `FPGetSrvrMsg(type: .server)` immediately before it goes stale.
+    /// - Bit 14 (`0x4000`): server crash / immediate disconnect with minimal flushing.
+    /// - Bit 15 (`0x8000`): server shutdown (or targeted user disconnect if bit 12 `0x1000` is also set),
+    ///   with low 12 bits (`0x0FFF`) carrying minutes `0...4094` or `0x0FFF` to cancel.
     internal func handleAttention(rawCode: UInt16) async {
         let code = AFPAttentionCode(rawValue: rawCode)
         let now = Date()
 
+        // AFP 2.1 p. 11–12: Whenever bit 13 (0x2000) is set on a logged-in session, immediately
+        // query FPGetSrvrMsg with MessageType = 1 (server) before the message becomes outdated.
         var fetchedMessage: String?
         if code.hasServerMessage && isLoggedIn {
             do {
@@ -312,6 +331,7 @@ public actor AFPClient {
             }
         }
 
+        // Dispatch in priority order: ServerCrash (0x4000) -> ShutDown/Cancel (0x8000) -> ServerMessage (0x2000)
         if code.isServerCrash {
             activeShutdown = AFPShutdownState(
                 minutesRemaining: 0,
@@ -323,6 +343,7 @@ public actor AFPClient {
             recordNotice(AFPServerNotice(kind: .serverCrash, receivedAt: now, attentionCode: code))
         } else if code.isShutdown {
             if code.isShutdownCancelled {
+                // Low 12 bits == 0x0FFF (4095) cancels any previously announced shutdown/disconnect
                 activeShutdown = nil
                 recordNotice(AFPServerNotice(
                     kind: .shutdownCancelled(isUserDisconnect: code.isDisconnect, message: fetchedMessage),
@@ -330,6 +351,7 @@ public actor AFPClient {
                     attentionCode: code
                 ))
             } else {
+                // Low 12 bits == 0...4094 minutes until shutdown (or user disconnect when bit 12 = 0x1000 set)
                 let minutes = code.shutdownMinutes ?? 0
                 activeShutdown = AFPShutdownState(
                     minutesRemaining: minutes,
@@ -345,10 +367,12 @@ public actor AFPClient {
                 ))
             }
         } else if code.hasServerMessage {
+            // Standalone 0x2000 broadcast: emit only when FPGetSrvrMsg returned non-empty text
             if let text = fetchedMessage {
                 recordNotice(AFPServerNotice(kind: .serverMessage(text), receivedAt: now, attentionCode: code))
             }
         } else if rawCode != 0 {
+            // Non-zero attention code outside standard AFP 2.1 combinations (0x0000 is illegal in ASP)
             recordNotice(AFPServerNotice(kind: .attention(code), receivedAt: now, attentionCode: code))
         }
     }

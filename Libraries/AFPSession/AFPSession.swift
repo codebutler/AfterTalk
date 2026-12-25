@@ -128,22 +128,26 @@ public actor AFPSession {
 
     // MARK: - Server Messages & Attention Events
 
-    /// History of server messages and attention notices received during this session.
+    /// Chronological history of `AFPServerNotice` events received during this session
+    /// (login greetings fetched via `FPGetSrvrMsg(type: .login)` plus live ASP/DSI Attention notices).
     public var serverMessages: [AFPServerNotice] {
         get async { await client.serverMessages }
     }
 
-    /// Currently active server shutdown or crash notice, if any.
+    /// Currently active server shutdown countdown (`0x8000`) or crash (`0x4000`) notice, if any.
+    /// Cleared automatically if the server cancels the shutdown (`0x8FFF`/`0x9FFF`/`0xAFFF`/`0xBFFF`).
     public var activeShutdown: AFPShutdownState? {
         get async { await client.activeShutdown }
     }
 
-    /// Subscribe to a live stream of login greetings, server broadcasts, and shutdown warnings.
+    /// Subscribe to a live `AsyncStream` of decoded `AFPServerNotice` events from both
+    /// post-login `FPGetSrvrMsg` retrieval and asynchronous ASP/DSI Attention packets.
     public func serverEvents() async -> AsyncStream<AFPServerNotice> {
         await client.serverEvents()
     }
 
-    /// Fetch the login greeting or current server message explicitly via `FPGetSrvrMsg`.
+    /// Explicitly fetch the login greeting (`type: .login` = `0`) or live server message
+    /// (`type: .server` = `1`) via `FPGetSrvrMsg` (`0x26`, *AFP Version 2.1* pp. 13–14).
     public func getServerMessage(type: AFPServerMessageType) async throws -> String {
         guard _isLoggedIn else {
             throw AFPSessionError.notLoggedIn

@@ -63,8 +63,11 @@ public actor AppleTalkTransport: AFPTransport {
 
     private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
 
-    /// Called with the AFP attention code of each ASP Attention the server
-    /// sends on our session (once per attention). Safe to set before or after `connect()`.
+    /// Register a listener invoked with the 16-bit `AFPUserBytes` code of each ASP `SPAttention`
+    /// (`SPFunction = 8`, *Inside AppleTalk, 2nd Ed.* Ch. 11, pp. 11-35–36, Fig. 11-15) received
+    /// on this session. Retransmitted ATP-ALO requests are acknowledged by `AttentionHandler` with
+    /// an ATP `AttentionReply` (`userBytes = 0x00000000`) and deduplicated by `AppleTalkPacketDispatcher`.
+    /// Safe to register before or after `connect()`; multiple handlers fan out in order.
     public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {
         attentionHandlers.append(handler)
         if let dispatcher {
