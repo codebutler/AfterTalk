@@ -17,19 +17,33 @@ import Foundation
 #endif
 import Utilities
 
-/// Known StuffIt Classic & StuffIt 5 compression methods.
+/// Compression method identifiers defined across StuffIt Classic (1.5–4.x) and StuffIt 5.
+///
+/// Method IDs appear in the low 4 bits of bytes `0` and `1` in StuffIt Classic 112-byte entry
+/// headers and in the full method byte of StuffIt 5 entry headers.
 public enum StuffItCompressionMethod: UInt8, Equatable, Sendable {
+    /// Method 0: Stored / uncompressed raw bytes.
     case none = 0
+    /// Method 1: `0x90`-escaped run-length encoding (identical to RFC 1741 BinHex 4.0 RLE90).
     case rle90 = 1
+    /// Method 2: 14-bit LSB-first LZW with block-clear mode (Unix `compress` compatible).
     case lzw = 2
+    /// Method 3: MSB-first static pre-order serialized binary Huffman tree.
     case huffman = 3
+    /// Method 5: LZ77 + adaptive Huffman (rare, legacy StuffIt 2.x).
     case lzahr = 5
+    /// Method 6: Fixed Huffman (rare, legacy StuffIt 2.x).
     case fixedHuffman = 6
+    /// Method 8: Miller-Wegman (rare, legacy StuffIt 2.x).
     case mw = 8
+    /// Method 13: StuffIt Deluxe / StuffIt 3–5 LZSS + dynamic/static canonical Huffman.
     case method13 = 13
+    /// Method 14: Unreleased/rare StuffIt method.
     case method14 = 14
+    /// Method 15: StuffIt 5 "Arsenic" (Burrows-Wheeler Transform + MTF + Zero-RLE + 26-bit Arithmetic + RLE4).
     case arsenic = 15
 
+    /// Human-readable compression algorithm name for diagnostics and error alerts.
     public var displayName: String {
         switch self {
         case .none: return "None (Uncompressed)"
@@ -46,9 +60,26 @@ public enum StuffItCompressionMethod: UInt8, Equatable, Sendable {
     }
 }
 
-/// Decompression engine for StuffIt forks.
+/// Pure-Swift decompression engine for StuffIt Classic and StuffIt 5 forks.
+///
+/// Implements deterministic binary decoders for the six core StuffIt algorithms:
+/// - **Method 0 (Stored):** Direct uncompressed copy.
+/// - **Method 1 (RLE90):** `0x90` escape RLE (RFC 1741 / Raymond Lau StuffIt 1.5).
+/// - **Method 2 (LZW-14):** Welch (1984) / Unix `compress` (`-b 14`) LSB-first variable-width LZW
+///   with clear code `256` and 8-code block alignment on bit-width increase and dictionary reset.
+/// - **Method 3 (Huffman):** MSB-first pre-order tree serialization (`1` + 8-bit leaf, `0` + left/right).
+/// - **Method 13 (LZSS + Huffman):** LSB-first canonical Huffman prefix codes with 64 KB sliding
+///   window back-references (dynamic 37-symbol meta-code tables or built-in preset tables).
+/// - **Method 15 (Arsenic):** StuffIt 5 block-sorting compressor combining 26-bit MSB range
+///   arithmetic coding, 7-bucket Move-to-Front coding, bijective base-2 zero-run encoding, O(n)
+///   LF-mapping Inverse Burrows-Wheeler Transform (Burrows & Wheeler, 1994), optional 256-entry
+///   de-randomization XOR table, 4-byte RLE4 expansion, and IEEE 802.3 CRC-32 verification.
 public enum StuffItDecompressor {
-    /// Decompress a StuffIt fork compressed with `method`.
+    /// Decompress a StuffIt fork payload using the specified method ID and expected uncompressed size.
+    ///
+    /// - Throws: ``ClassicMacArchiveError/unsupportedCompressionMethod(_:name:)`` for legacy/exotic
+    ///   methods outside `{0, 1, 2, 3, 13, 15}`, or ``ClassicMacArchiveError/truncatedData(_:)`` /
+    ///   ``ClassicMacArchiveError/corruptedStructure(_:)`` / ``ClassicMacArchiveError/checksumMismatch(context:expected:actual:)``.
     public static func decompress(
         _ input: Data,
         method: UInt8,
@@ -82,6 +113,7 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 0: Stored (Uncompressed)
 
+    /// Copy `expectedLength` raw bytes from an uncompressed (Method 0) fork.
     private static func decompressNone(_ input: Data, expectedLength: Int) throws -> Data {
         guard input.count >= expectedLength else {
             throw ClassicMacArchiveError.truncatedData(
@@ -93,6 +125,7 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 1: RLE90
 
+    /// Decompress a StuffIt Method 1 (`RLE90`) fork using ``BinHex4/decodeRLE90(_:)``.
     private static func decompressRLE90(_ input: Data, expectedLength: Int) throws -> Data {
         let decoded = try BinHex4.decodeRLE90(input)
         if decoded.count > expectedLength {
@@ -108,13 +141,19 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 2: LZW (Unix compress, 14-bit LSB-first, block-clear mode)
 
+    /// Decompress a StuffIt Method 2 stream (14-bit LSB-first LZW, Unix `compress` block mode).
+    ///
+    /// Starts at 9-bit codes (`nextCode = 257`, `clearCode = 256`, `maxBits = 14` -> 16,384 entries).
+    /// Matches Unix `compress` (`uncompress.c`) block alignment: codes are packed in 8-code groups
+    /// (`codeBits` bytes per group), and any bit-width increase (`nextCode > maxCode`) or `clearCode`
+    /// discards remaining unread codes in the current 8-code group to realign on the next byte boundary.
     public static func decompressLZW14(_ input: Data, expectedLength: Int) throws -> Data {
         var reader = BitReaderLSB(data: input)
         var output = Data()
         output.reserveCapacity(expectedLength)
 
         let maxBits = 14
-        let maxTableSize = 1 << maxBits // 16384
+        let maxTableSize = 1 << maxBits // 16,384 dictionary entries
         let clearCode = 256
 
         var prefix = [Int](repeating: -1, count: maxTableSize)
@@ -132,6 +171,7 @@ public enum StuffItDecompressor {
         var stack = [UInt8]()
         stack.reserveCapacity(4096)
 
+        // Unix compress aligns to the next 8-code group boundary on bit-width bump or clear code.
         func alignToBlockBoundary() {
             if codesInBlock > 0 {
                 let remainingCodes = 8 - codesInBlock
@@ -147,6 +187,7 @@ public enum StuffItDecompressor {
             let code = Int(rawCode)
             codesInBlock = (codesInBlock + 1) & 7
 
+            // Clear code (256): realign current 8-code group and reset dictionary to 9-bit initial state.
             if code == clearCode {
                 alignToBlockBoundary()
                 codeBits = 9
@@ -156,6 +197,7 @@ public enum StuffItDecompressor {
                 continue
             }
 
+            // First symbol after stream start or clear code must be a literal byte (0..255).
             if prevCode == -1 {
                 guard code < 256 else {
                     throw ClassicMacArchiveError.corruptedStructure("Invalid initial LZW code \(code)")
@@ -167,6 +209,7 @@ public enum StuffItDecompressor {
                 continue
             }
 
+            // Decode dictionary chain onto `stack` (handling the classic LZW KwKwK special case).
             stack.removeAll(keepingCapacity: true)
             var current: Int
             if code < nextCode {
@@ -201,6 +244,7 @@ public enum StuffItDecompressor {
                 }
             }
 
+            // Insert (prevCode, firstByte) into dictionary and bump code width at power-of-2 boundary.
             if nextCode < maxTableSize {
                 prefix[nextCode] = prevCode
                 suffix[nextCode] = firstByte
@@ -226,17 +270,24 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 3: Static Huffman (MSB-first pre-order tree)
 
+    /// Binary Huffman tree node parsed from a StuffIt Method 3 stream.
     private indirect enum HuffmanNode {
         case leaf(UInt8)
         case branch(left: HuffmanNode, right: HuffmanNode)
     }
 
+    /// Decompress a StuffIt Method 3 stream (MSB-first pre-order static Huffman tree + bitstream).
+    ///
+    /// Tree header format: pre-order traversal where bit `1` introduces an 8-bit leaf symbol and
+    /// bit `0` introduces an internal branch (`left` child followed by `right` child). Encoded
+    /// data follows immediately (`0` = left, `1` = right) until `expectedLength` bytes are emitted.
     public static func decompressHuffman(_ input: Data, expectedLength: Int) throws -> Data {
         var reader = BitReaderMSB(data: input)
         var nodeCount = 0
 
         func parseNode(depth: Int) throws -> HuffmanNode {
             nodeCount += 1
+            // A valid 256-leaf binary tree has at most 511 nodes; cap at 1024/depth 64 to block malformed loops.
             guard depth <= 64, nodeCount <= 1024 else {
                 throw ClassicMacArchiveError.corruptedStructure("Huffman tree depth/size limit exceeded")
             }
@@ -277,7 +328,10 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 13: LZSS + Dynamic/Static Huffman
 
-    /// Canonical LSB-first prefix code decoder used by Method 13.
+    /// Canonical LSB-first prefix code tree used by StuffIt Method 13.
+    ///
+    /// Assigns canonical bit codes by ascending `(codeLength, symbol)` order and inserts them into
+    /// a binary trie decoded LSB-first from `BitReaderLSB`.
     private struct PrefixCodeLSB {
         private struct Entry {
             var left: Int = -1
@@ -286,6 +340,7 @@ public enum StuffItDecompressor {
         }
         private var nodes: [Entry] = [Entry()]
 
+        /// Build a canonical prefix tree from per-symbol bit lengths (`0` = symbol unused).
         init(codeLengths: [Int]) throws {
             let maxLen = codeLengths.max() ?? 0
             guard maxLen > 0, maxLen <= 24 else {
@@ -307,7 +362,6 @@ public enum StuffItDecompressor {
             for (sym, len) in codeLengths.enumerated() where len > 0 {
                 let canonical = nextCode[len]
                 nextCode[len] += 1
-                // Insert bit-reversed for LSB-first reading
                 var nodeIdx = 0
                 for bitPos in 0..<len {
                     let bit = (canonical >> (len - 1 - bitPos)) & 1
@@ -329,6 +383,7 @@ public enum StuffItDecompressor {
             }
         }
 
+        /// Decode one symbol from an LSB-first bitstream by walking the trie to a leaf.
         func decode(_ reader: inout BitReaderLSB) throws -> Int {
             var nodeIdx = 0
             while true {
@@ -347,6 +402,17 @@ public enum StuffItDecompressor {
         }
     }
 
+    /// Decompress a StuffIt Method 13 stream (LSB-first LZSS + canonical dynamic/static Huffman).
+    ///
+    /// Leading `meta` byte layout:
+    /// - Low nibble (`meta & 0x0F`): `0` = dynamic tables transmitted via a 37-symbol meta-code;
+    ///   `1..3` = built-in static preset Huffman tables.
+    /// - High bit (`meta & 0x80`): when set, uses a single literal/length table (`secondCode = firstCode`);
+    ///   when clear, switches to `secondCode` immediately following each LZSS match.
+    ///
+    /// Literal/length alphabet (326 symbols): `0..255` literals, `256` EOF, `257..317` match lengths
+    /// `3..63`, `318..325` extended match lengths (`64..1595` with 2..10 extra bits).
+    /// Distance alphabet (51 symbols): `0..3` distances `1..4`, `4..50` base + `(sym - 2) / 2` extra bits.
     public static func decompressMethod13(_ input: Data, expectedLength: Int) throws -> Data {
         guard !input.isEmpty else {
             throw ClassicMacArchiveError.truncatedData("Empty Method 13 stream")
@@ -364,8 +430,7 @@ public enum StuffItDecompressor {
 
         switch tableMode {
         case 0:
-            // Dynamic tables: 37-symbol meta table encoded with 4-bit code lengths (16..37 zero-filled if omitted),
-            // followed by firstCode (326), optional secondCode (326), and offsetCode (51).
+            // Mode 0: decode 37-symbol meta tree, then dynamic first/second (326) and offset (51) trees.
             let metaTree = try readMethod13MetaCode(&reader)
             firstCode = try readMethod13DynamicTable(&reader, metaTree: metaTree, symbolCount: 326)
             if useSingleTable {
@@ -387,7 +452,7 @@ public enum StuffItDecompressor {
         output.reserveCapacity(expectedLength)
         var useSecond = false
 
-        // Extra-bit tables for match lengths (symbols 318..325)
+        // Extra-bit base lengths and bit widths for symbols 318..325.
         let lengthBase = [64, 68, 76, 92, 124, 188, 316, 572]
         let lengthExtraBits = [2, 3, 4, 5, 6, 7, 8, 10]
 
@@ -401,7 +466,7 @@ public enum StuffItDecompressor {
             } else {
                 let matchLen: Int
                 if sym <= 317 {
-                    matchLen = sym - 254 // 3..63
+                    matchLen = sym - 254 // Direct match lengths 3..63
                 } else {
                     let idx = sym - 318
                     guard idx >= 0 && idx < lengthBase.count else {
@@ -430,6 +495,7 @@ public enum StuffItDecompressor {
                     )
                 }
 
+                // Copy byte-by-byte to handle overlapping LZSS matches (where matchLen > distance).
                 for _ in 0..<matchLen {
                     if output.count >= expectedLength { break }
                     let byte = output[output.count - distance]
@@ -447,6 +513,7 @@ public enum StuffItDecompressor {
         return output
     }
 
+    /// Read the 37-symbol 4-bit-per-length meta Huffman table preceding dynamic Method 13 trees.
     private static func readMethod13MetaCode(_ reader: inout BitReaderLSB) throws -> PrefixCodeLSB {
         var metaLengths = [Int](repeating: 0, count: 37)
         for i in 0..<37 {
@@ -458,6 +525,7 @@ public enum StuffItDecompressor {
         return try PrefixCodeLSB(codeLengths: metaLengths)
     }
 
+    /// Decode a run-length-compressed dynamic Method 13 code-length table of `symbolCount` entries.
     private static func readMethod13DynamicTable(
         _ reader: inout BitReaderLSB,
         metaTree: PrefixCodeLSB,
@@ -473,7 +541,7 @@ public enum StuffItDecompressor {
                 lastLen = sym
                 i += 1
             } else if sym == 31 {
-                // Repeat 0 (3 + 3 bits)
+                // Short zero-run: 3 + 3 extra bits (3..10 zeros)
                 guard let extra = reader.readBits(3) else {
                     throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE")
                 }
@@ -481,7 +549,7 @@ public enum StuffItDecompressor {
                 for _ in 0..<count { lengths[i] = 0; i += 1 }
                 lastLen = 0
             } else if sym == 32 {
-                // Repeat 0 (11 + 7 bits)
+                // Long zero-run: 11 + 7 extra bits (11..138 zeros)
                 guard let extra = reader.readBits(7) else {
                     throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE")
                 }
@@ -489,7 +557,7 @@ public enum StuffItDecompressor {
                 for _ in 0..<count { lengths[i] = 0; i += 1 }
                 lastLen = 0
             } else if sym == 33 {
-                // Repeat last length (3 + 2 bits)
+                // Repeat previous code length: 3 + 2 extra bits (3..6 copies)
                 guard let extra = reader.readBits(2) else {
                     throw ClassicMacArchiveError.truncatedData("Truncated Method 13 code length RLE")
                 }
@@ -505,8 +573,8 @@ public enum StuffItDecompressor {
         return try PrefixCodeLSB(codeLengths: lengths)
     }
 
+    /// Return balanced canonical static preset code lengths for Method 13 modes `1..3`.
     private static func method13StaticLengths(preset: UInt8) -> ([Int], [Int], [Int]) {
-        // Balanced canonical static preset tables for Method 13 fallback modes 1..3
         var first = [Int](repeating: 9, count: 326)
         for i in 0..<186 { first[i] = 8 }
         first[256] = 10
@@ -526,7 +594,10 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 15: Arsenic (Arithmetic + MTF + Zero-RLE + Inverse BWT + RLE4)
 
-    /// Adaptive frequency model used by StuffIt 5 Arsenic arithmetic coding.
+    /// Adaptive cumulative-frequency model for StuffIt 5 Arsenic arithmetic coding.
+    ///
+    /// Increments the decoded symbol's weight by `increment` after every symbol and halves all
+    /// frequencies (rounded up to minimum 1) whenever `totalFrequency` exceeds `frequencyLimit`.
     private struct ArsenicModel {
         let firstSymbol: Int
         let lastSymbol: Int
@@ -535,6 +606,7 @@ public enum StuffItDecompressor {
         var frequencies: [Int]
         var totalFrequency: Int
 
+        /// Initialize uniform symbol weights equal to `increment` across `firstSymbol...lastSymbol`.
         init(firstSymbol: Int, lastSymbol: Int, increment: Int, frequencyLimit: Int) {
             self.firstSymbol = firstSymbol
             self.lastSymbol = lastSymbol
@@ -545,6 +617,7 @@ public enum StuffItDecompressor {
             self.totalFrequency = count * increment
         }
 
+        /// Reset all symbol frequencies back to uniform initial weights at the start of each BWT block.
         mutating func reset() {
             for i in 0..<frequencies.count {
                 frequencies[i] = increment
@@ -552,6 +625,7 @@ public enum StuffItDecompressor {
             totalFrequency = frequencies.count * increment
         }
 
+        /// Update symbol weight and rescale the model if `totalFrequency > frequencyLimit`.
         mutating func increaseFrequency(at index: Int) {
             frequencies[index] += increment
             totalFrequency += increment
@@ -565,7 +639,10 @@ public enum StuffItDecompressor {
         }
     }
 
-    /// 26-bit range arithmetic decoder for StuffIt 5 Arsenic.
+    /// 26-bit MSB range arithmetic decoder matching StuffIt 5's Arsenic specification.
+    ///
+    /// Precision constants: `numBits = 26`, `one = 1 << 25`, `half = 1 << 24`. Renormalizes
+    /// whenever `range <= half` by shifting `range` and `code` left 1 bit and shifting in the next MSB.
     private struct ArsenicArithmeticDecoder {
         private static let numBits = 26
         private static let one: UInt64 = 1 << 25
@@ -575,6 +652,7 @@ public enum StuffItDecompressor {
         private var range: UInt64
         private var code: UInt64
 
+        /// Prime the 26-bit arithmetic register from the MSB-first input stream.
         init(data: Data) throws {
             self.reader = BitReaderMSB(data: data)
             self.range = Self.one
@@ -585,6 +663,7 @@ public enum StuffItDecompressor {
             }
         }
 
+        /// Decode one symbol from `model`, renormalize the range, and adapt `model`'s frequencies.
         mutating func readSymbol(model: inout ArsenicModel) throws -> Int {
             let total = UInt64(model.totalFrequency)
             guard total > 0 else {
@@ -611,6 +690,7 @@ public enum StuffItDecompressor {
             code &-= renormFactor &* cumulative
             range = renormFactor &* symFreq
 
+            // Renormalize until range exceeds half (1 << 24).
             while range <= Self.half {
                 range <<= 1
                 let bit = UInt64(reader.readBit() ?? 0)
@@ -621,6 +701,7 @@ public enum StuffItDecompressor {
             return model.firstSymbol + chosenIndex
         }
 
+        /// Decode a `bitCount`-bit LSB-first unsigned integer using a binary arithmetic model.
         mutating func readBitString(model: inout ArsenicModel, bitCount: Int) throws -> UInt32 {
             var value: UInt32 = 0
             for i in 0..<bitCount {
@@ -633,7 +714,7 @@ public enum StuffItDecompressor {
         }
     }
 
-    /// Official StuffIt Arsenic randomization intervals (identical to bzip2/Arsenic table).
+    /// Standard 256-entry Arsenic/bzip2 randomization interval table (toggles bit 0 when `randomized == 1`).
     private static let arsenicRandomTable: [Int] = [
         0xee, 0x56, 0xf8, 0xc3, 0x9d, 0x9f, 0xae, 0x2c,
         0xad, 0xcd, 0x24, 0x9d, 0xa6, 0x101, 0x18, 0xb9,
@@ -669,8 +750,19 @@ public enum StuffItDecompressor {
         0x25, 0x12, 0x24, 0x24, 0x25, 0x12, 0x24, 0x48,
     ]
 
+    /// Decompress a StuffIt 5 Arsenic (Method 15) stream and verify its trailing IEEE 802.3 CRC-32.
+    ///
+    /// Stream structure:
+    /// 1. Arithmetically coded header: `'A'` (`0x41`), `'s'` (`0x73`), 4-bit `blockBits - 9` (`9..24`),
+    ///    and 1-bit `endOfBlocks` flag.
+    /// 2. Per block: 1-bit `randomized` flag, `blockBits`-bit BWT primary `transformIndex`, MTF +
+    ///    bijective base-2 zero-RLE symbols terminated by selector `10`, and next `endOfBlocks` bit.
+    /// 3. Per-block reconstruction: O(n) LF-mapping Inverse BWT -> optional de-randomization -> RLE4
+    ///    post-pass (4 identical bytes followed by 8-bit extra repeat count).
+    /// 4. Trailing 32-bit CRC verified against `ClassicMacCRC.crc32(output)`.
     public static func decompressArsenic(_ input: Data, expectedLength: Int) throws -> Data {
         var decoder = try ArsenicArithmeticDecoder(data: input)
+        // Exact adaptive model parameters from StuffIt 5 Arsenic specification.
         var initialModel = ArsenicModel(firstSymbol: 0, lastSymbol: 1, increment: 1, frequencyLimit: 256)
         var selectorModel = ArsenicModel(firstSymbol: 0, lastSymbol: 10, increment: 8, frequencyLimit: 1024)
         var mtfModels = [
@@ -683,7 +775,7 @@ public enum StuffItDecompressor {
             ArsenicModel(firstSymbol: 128, lastSymbol: 255, increment: 1, frequencyLimit: 1024),
         ]
 
-        // Stream signature 'A' 's'
+        // Stream magic signature: ASCII 'A' (0x41), 's' (0x73).
         let sig0 = try decoder.readBitString(model: &initialModel, bitCount: 8)
         let sig1 = try decoder.readBitString(model: &initialModel, bitCount: 8)
         guard sig0 == 0x41 && sig1 == 0x73 else {
@@ -702,6 +794,7 @@ public enum StuffItDecompressor {
         var output = Data()
         output.reserveCapacity(expectedLength)
 
+        // RLE4 final decoder state (persists across block boundaries, identical to bzip2/Arsenic).
         var repeatByte: UInt8 = 0
         var repeatCount = 0
         var expectRepeatCount = false
@@ -746,6 +839,7 @@ public enum StuffItDecompressor {
             var block = [UInt8]()
             block.reserveCapacity(min(maxBlockSize, max(256, expectedLength)))
 
+            // Bijective base-2 zero-run accumulator: selector 0 adds 1*2^k, selector 1 adds 2*2^k.
             var zeroState = 1
             var zeroCount = 0
 
@@ -761,6 +855,7 @@ public enum StuffItDecompressor {
                     continue
                 }
 
+                // Flush accumulated zero-run (repeating mtf[0]) before processing non-zero selector.
                 if zeroCount > 0 {
                     guard block.count + zeroCount <= maxBlockSize else {
                         throw ClassicMacArchiveError.corruptedStructure("Arsenic block exceeds maximum size")
@@ -774,9 +869,10 @@ public enum StuffItDecompressor {
                 }
 
                 if sel == 10 {
-                    break
+                    break // End-of-block sentinel
                 }
 
+                // Selector 2 = MTF index 1; selectors 3..9 select bucket models covering indices 2..255.
                 let mtfIndex: Int
                 if sel == 2 {
                     mtfIndex = 1
@@ -789,7 +885,7 @@ public enum StuffItDecompressor {
                 }
 
                 let byte = mtf[mtfIndex]
-                // Move to front
+                // Move-to-front update
                 if mtfIndex > 0 {
                     for k in stride(from: mtfIndex, through: 1, by: -1) {
                         mtf[k] = mtf[k - 1]
@@ -805,7 +901,7 @@ public enum StuffItDecompressor {
 
             endOfBlocks = try decoder.readSymbol(model: &initialModel) != 0
 
-            // Inverse Burrows-Wheeler Transform (O(n) LF-mapping)
+            // O(n) Inverse Burrows-Wheeler Transform via LF-mapping (Burrows & Wheeler, 1994).
             let n = block.count
             if n > 0 {
                 guard transformIndex >= 0 && transformIndex < n else {
@@ -837,6 +933,7 @@ public enum StuffItDecompressor {
                     var byte = block[idx]
                     idx = transform[idx]
 
+                    // Optional Arsenic/bzip2 de-randomization pass
                     if randomized {
                         if randCount == 0 {
                             byte ^= 1
@@ -851,7 +948,7 @@ public enum StuffItDecompressor {
             }
         }
 
-        // Read trailing 32-bit CRC and verify
+        // Verify trailing 32-bit IEEE 802.3 CRC against reconstructed uncompressed output.
         let expectedCRC = try decoder.readBitString(model: &initialModel, bitCount: 32)
         let actualCRC = ClassicMacCRC.crc32(output)
         if expectedCRC != actualCRC {
@@ -873,20 +970,26 @@ public enum StuffItDecompressor {
 
 // MARK: - Bitstream Readers (LSB-first & MSB-first)
 
+/// LSB-first bitstream reader (least-significant bit of each byte consumed first).
+///
+/// Used by StuffIt Method 2 (14-bit Unix `compress` LZW) and StuffIt Method 13 (LZSS + Huffman).
 struct BitReaderLSB {
     private let bytes: [UInt8]
     private var byteIndex: Int = 0
     private var bitBuffer: UInt64 = 0
     private var bitCount: Int = 0
 
+    /// Initialize an LSB-first bit reader over `data`.
     init(data: Data) {
         self.bytes = Array(data)
     }
 
+    /// Read a single bit (`0` or `1`), or `nil` at end of input.
     mutating func readBit() -> UInt32? {
         return readBits(1)
     }
 
+    /// Read `count` bits (`0...32`) LSB-first, returning `nil` if fewer than `count` bits remain.
     mutating func readBits(_ count: Int) -> UInt32? {
         guard count > 0, count <= 32 else { return count == 0 ? 0 : nil }
         while bitCount < count {
@@ -902,6 +1005,7 @@ struct BitReaderLSB {
         return result
     }
 
+    /// Discard `count` bits (used to realign Unix `compress` 8-code groups).
     mutating func skipBits(_ count: Int) {
         var remaining = count
         while remaining > 0 {
@@ -912,20 +1016,26 @@ struct BitReaderLSB {
     }
 }
 
+/// MSB-first bitstream reader (most-significant bit of each byte consumed first).
+///
+/// Used by StuffIt Method 3 (Static Huffman) and StuffIt Method 15 (Arsenic arithmetic decoder).
 struct BitReaderMSB {
     private let bytes: [UInt8]
     private var byteIndex: Int = 0
     private var bitBuffer: UInt64 = 0
     private var bitCount: Int = 0
 
+    /// Initialize an MSB-first bit reader over `data`.
     init(data: Data) {
         self.bytes = Array(data)
     }
 
+    /// Read a single bit (`0` or `1`), or `nil` at end of input.
     mutating func readBit() -> UInt32? {
         return readBits(1)
     }
 
+    /// Read `count` bits (`0...32`) MSB-first, returning `nil` if fewer than `count` bits remain.
     mutating func readBits(_ count: Int) -> UInt32? {
         guard count > 0, count <= 32 else { return count == 0 ? 0 : nil }
         while bitCount < count {
