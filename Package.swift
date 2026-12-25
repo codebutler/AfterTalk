@@ -90,6 +90,19 @@ var packageTargets: [Target] = [
         path: "Libraries/MacIPGateway"
     ),
 
+    // Network Time Server (Classic Mac TimeLord over AppleTalk ATP + RFC 4330 SNTP/NTP)
+    .target(
+        name: "TimeServer",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/TimeServer"
+    ),
+
     // Utilities
     .target(
         name: "Utilities",
@@ -198,6 +211,7 @@ var packageTargets: [Target] = [
             "AppleTalkRouter",
             "MacIPGateway",
             "PAPProtocol",
+            "TimeServer",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -272,6 +286,15 @@ var packageTargets: [Target] = [
         path: "Tests/MacIPGatewayTests"
     ),
     .testTarget(
+        name: "TimeServerTests",
+        dependencies: [
+            "TimeServer", "AppleTalkCore", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/TimeServerTests"
+    ),
+    .testTarget(
         name: "AppleTalkRouterTests",
         dependencies: [
             "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
@@ -312,6 +335,7 @@ if enableGUI {
                 "AppleTalkRouter",
                 "MacIPGateway",
                 "PAPProtocol",
+                "TimeServer",
                 "Utilities",
                 "Shared",
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
@@ -405,6 +429,11 @@ let package = Package(
         .library(
             name: "MacIPGateway",
             targets: ["MacIPGateway"]
+        ),
+        // Network Time Server (TimeLord ATP + SNTP/NTP)
+        .library(
+            name: "TimeServer",
+            targets: ["TimeServer"]
         ),
         // AFP CLI client
         .executable(

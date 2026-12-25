@@ -44,6 +44,8 @@ enum ScreenshotCapture {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
+                await runTimeCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
                 await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LPR_CAPTURE"] == "1" {
@@ -1145,13 +1147,28 @@ enum ScreenshotCapture {
             appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
             appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
+            // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
+            let savedTimeName = appState.timeServerService.serverName
+            let savedTimeIface = appState.timeServerService.selectedInterface
+            let savedTimePort = appState.timeServerService.sntpPortText
+            appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.selectedSettingsTab = 5
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("14c-time-settings.png", in: outputDir, focusedOnly: true)
+            appState.timeServerService.clearDemo()
+            appState.timeServerService.serverName = savedTimeName
+            appState.timeServerService.selectedInterface = savedTimeIface
+            appState.timeServerService.sntpPortText = savedTimePort
+
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 5
+            appState.selectedSettingsTab = 6
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false
@@ -1369,6 +1386,47 @@ enum ScreenshotCapture {
         appState.macIPGatewayService.selectedInterface = savedIface
         appState.macIPGatewayService.subnetCIDR = savedSubnet
         appState.macIPGatewayService.dnsServer = savedDNS
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    private static func runTimeCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedName = appState.timeServerService.serverName
+        let savedIface = appState.timeServerService.selectedInterface
+        let savedPort = appState.timeServerService.sntpPortText
+        let savedTZ = appState.timeServerService.timeZoneModeIndex
+        let savedTL = appState.timeServerService.enableTimeLord
+        let savedSNTP = appState.timeServerService.enableSNTP
+
+        appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.selectedSettingsTab = 5
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("time-settings-active.png", in: outputDir, focusedOnly: true)
+
+        appState.timeServerService.clearDemo()
+        appState.timeServerService.serverName = "AfterTalk"
+        appState.timeServerService.selectedInterface = LToUDPConstants.interfaceString()
+        appState.timeServerService.sntpPortText = "123"
+        appState.timeServerService.timeZoneModeIndex = 0
+        appState.timeServerService.enableTimeLord = true
+        appState.timeServerService.enableSNTP = true
+        await waitFrames(300)
+        await snap("time-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.timeServerService.serverName = savedName
+        appState.timeServerService.selectedInterface = savedIface
+        appState.timeServerService.sntpPortText = savedPort
+        appState.timeServerService.timeZoneModeIndex = savedTZ
+        appState.timeServerService.enableTimeLord = savedTL
+        appState.timeServerService.enableSNTP = savedSNTP
         appState.showSettings = false
         await waitFrames(150)
         Application.quit()
