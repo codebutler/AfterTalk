@@ -161,7 +161,14 @@ final class MacIPGatewayService {
 
         let io: AppleTalkDatagramIO
         let lowerIface = interfaceName.lowercased()
-        if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
+        if TashTalkConstants.isTashTalkInterface(interfaceName) {
+            guard let devPath = TashTalkConstants.parseSpec(interfaceName) else {
+                isStarting = false
+                errorMessage = "Invalid TashTalk serial device: \(interfaceName)"
+                return
+            }
+            io = TashTalkService(devicePath: devPath, isServerNode: true)
+        } else if lowerIface.hasPrefix(LToUDPConstants.interfacePrefix) {
             let spec = LToUDPConstants.parseSpec(interfaceName)
             io = LToUDPService(
                 group: spec?.group ?? LToUDPConstants.defaultMulticastGroup,

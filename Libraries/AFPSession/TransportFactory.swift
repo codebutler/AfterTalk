@@ -54,6 +54,12 @@ public struct TransportFactory {
                 localPort: localPort,
                 serverAddress: addr
             )
+
+        case .tashTalk(let device):
+            guard let addr = serverAddress else {
+                throw TransportFactoryError.serverAddressRequired
+            }
+            return createTashTalkTransport(device: device, serverAddress: addr)
         }
     }
 
@@ -115,6 +121,22 @@ public struct TransportFactory {
             sourceSocket: 244,
             localNode: 1,
             ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
+        )
+    }
+
+    /// Create a native TashTalk USB LocalTalk serial transport.
+    public static func createTashTalkTransport(
+        device: String,
+        serverAddress: AppleTalkAddress
+    ) -> AFPTransport {
+        logger.debug("Creating TashTalk transport to \(serverAddress.network).\(serverAddress.node) on \(device)")
+        let spec = TashTalkConstants.interfaceString(device: device)
+        return AppleTalkTransport(
+            interface: spec,
+            serverSLS: serverAddress,
+            sourceSocket: 244,
+            localNode: 1,
+            ioFactory: { TashTalkService(devicePath: device) }
         )
     }
 

@@ -12,10 +12,10 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 - **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour, SLP), Peers, AppleTalk Router, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (AppleTalk, Finder on macOS / FUSE Mounts on Linux, AppleShare, Printing, MacIP, Time Server, Proxy, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
-- **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
+- **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk** USB LocalTalk, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
 - **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
-- **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, and AURP
-- **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
+- **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, TashTalk, and AURP
+- **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), native **TashTalk USB LocalTalk** (1 Mbps UART + RTS/CTS hardware flow control directly over USB serial with no `tashtalkd` required), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
 - **AppleTalk Printing (PAP / LaserWriter)** - Discover LaserWriters, query live status, print PostScript/PDF/text files, or run a Virtual PostScript LaserWriter spooler (PDF, PostScript, or CUPS forwarding) in both `aft print` and Settings → Printing
@@ -75,11 +75,12 @@ aft [--log-level <level>] <command> [subcommand] [options]
 
 ### AppleTalk Operations (`aft talk`)
 
-**Discover zones** (via RTMP/ZIP or AURP):
+**Discover zones** (via RTMP/ZIP, TashTalk, or AURP):
 ```bash
 aft talk zones --interface vmenet0
-aft talk zones --ltoudp                      # Zero-privilege LToUDP (239.192.76.84:1954)
-aft talk zones --aurp router.example.com     # Remote AIR / jrouter / GlobalTalk peer (UDP 387)
+aft talk zones --ltoudp                                   # Zero-privilege LToUDP (239.192.76.84:1954)
+aft talk zones --serial-device /dev/cu.usbserial-FT1234   # Native TashTalk USB LocalTalk (1 Mbps, RTS/CTS)
+aft talk zones --aurp router.example.com                  # Remote AIR / jrouter / GlobalTalk peer (UDP 387)
 ```
 
 **Discover servers & NBP entities** (Chooser / InterPoll-style):
@@ -91,6 +92,7 @@ aft talk discover --interface vmenet0 --all                  # Same: Workstation
 aft talk discover --interface vmenet0 --type LaserWriter --all
 aft talk discover --interface vmenet0 --watch --timeout 5    # Live monitoring
 aft talk discover --ltoudp --all
+aft talk discover --serial-device /dev/cu.usbserial-FT1234
 aft talk discover --aurp router.example.com --zone "GlobalTalk" --all
 aft talk discover --slp                                      # Discover AFP-over-TCP servers via SLP (UDP 427)
 ```
@@ -146,13 +148,18 @@ In `AfterTalkGUI`, open the **Peers** window from the floating toolbar to manage
 
 ### Built-in AppleTalk Router (`aft router`)
 
-Bridge EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one Phase 2 multi-zone AppleTalk internet:
+Bridge EtherTalk, LocalTalk over UDP (LToUDP), **TashTalk USB LocalTalk**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one Phase 2 multi-zone AppleTalk internet:
 
 ```bash
 # Seed EtherTalk (nets 100–105, zones Engineering & QA) + bridge LToUDP (net 200)
 aft router start \
   --port vmenet0:100-105:Engineering,QA \
   --port ltoudp:200-200:LocalTalk
+
+# Bridge a real LocalTalk/PhoneNET Mac via TashTalk USB adapter (net 300) to EtherTalk
+aft router start \
+  --port en0:100-105:Engineering \
+  --port tashtalk@/dev/cu.usbserial-FT1234:300:PhoneNET
 
 # Soft-seed or non-seed Ethernet + connect an AURP exterior router peer (UDP 387)
 aft router start \
@@ -216,6 +223,12 @@ aft afp connect --transport ethertalk --interface vmenet0 \
 aft afp connect --ltoudp --host 0.142.250 --user <username> --password-stdin
 ```
 
+**Connect via TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS):**
+```bash
+aft afp connect --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 \
+  --host 0.142.250 --user <username> --password-stdin
+```
+
 **Connect via AURP (RFC 1504 / GlobalTalk, UDP port 387):**
 ```bash
 aft afp connect --aurp router.example.com --host 200.42.250 --user <username> --password-stdin
@@ -252,6 +265,10 @@ aft afp serve --tcp-only --tcp-port 548 \
 
 # Zero-privilege LToUDP (239.192.76.84:1954)
 aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
+
+# Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS)
+aft afp serve --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 \
+  --name "AfterTalk" --volume /path/to/share:Share
 ```
 
 ### Mounting AFP Volumes on Linux (FUSE 3)
@@ -308,6 +325,7 @@ When connected to an AFP server, the following commands are available:
 - **TCP/DSI** - AFP over TCP/IP (port 548) client & server, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427) discovery and advertisement
 - **EtherTalk** - Native AppleTalk Phase 2 over Ethernet via BPF (macOS) / `AF_PACKET` (Linux)
 - **LToUDP** - Zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`) for Mini vMac, Snow, and TashRouter
+- **TashTalk USB LocalTalk** - Native 1 Mbps / 8N1 / RTS-CTS USB serial LocalTalk transport and Phase 1 router port (`AppleTalkCore/TashTalk`, no `tashtalkd` daemon needed) for Ethernet-less Classic Macs over PhoneNET
 - **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs)
 - **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`

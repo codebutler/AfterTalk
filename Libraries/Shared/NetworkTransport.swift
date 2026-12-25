@@ -24,6 +24,9 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
     /// AFP over AppleTalk/ASP via RFC 1504 AURP over UDP (default port 387)
     case aurp(peerHost: String, peerPort: UInt16 = 387, localPort: UInt16 = 387)
 
+    /// AFP over AppleTalk/ASP via native TashTalk USB LocalTalk serial port (1 Mbps, RTS/CTS)
+    case tashTalk(device: String)
+
     /// Human-readable description
     public var description: String {
         switch self {
@@ -35,6 +38,8 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
             return "ltoudp://\(group):\(port)"
         case .aurp(let peerHost, let peerPort, _):
             return "aurp://\(peerHost):\(peerPort)"
+        case .tashTalk(let device):
+            return "tashtalk://\(device)"
         }
     }
 
@@ -43,7 +48,7 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
         switch self {
         case .tcp:
             return false  // TCP has no NBP
-        case .etherTalk, .ltoUDP, .aurp:
+        case .etherTalk, .ltoUDP, .aurp, .tashTalk:
             return true
         }
     }

@@ -1,0 +1,529 @@
+// SerialPort.swift
+// AppleTalkCore
+//
+// Cross-platform POSIX serial port abstraction & USB serial device discovery.
+// Designed for TashTalk (1,000,000 baud, 8N1, RTS/CTS) and reusable for future
+// serial protocols (e.g. ARAP).
+//
+// Platform specifics:
+//   - macOS: `termios` raw 8N1 + `CRTSCTS` + `IOSSIOSPEED` ioctl for 1 Mbps;
+//            discovers `/dev/cu.usbserial-*` and `/dev/cu.usbmodem*`.
+//   - Linux: `termios` raw 8N1 + `CRTSCTS` + `B1000000` (with standard baud table);
+//            discovers `/dev/ttyUSB*` and `/dev/ttyACM*`.
+//   - WASI:  Protocol & value types compile cleanly; `SerialPortDiscovery` returns `[]`.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+import Dispatch
+#endif
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+// MARK: - WASI-Safe Value Types & Stream Protocol
+
+/// Discovered USB or platform serial port device.
+public struct SerialPortDevice: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public enum Kind: String, Codable, Equatable, Hashable, Sendable {
+        case usbSerial
+        case usbModem
+        case other
+    }
+
+    public var id: String { path }
+    public let path: String
+    public let name: String
+    public let kind: Kind
+
+    public init(path: String, name: String? = nil, kind: Kind = .usbSerial) {
+        self.path = path
+        self.name = name ?? TashTalkConstants.shortDeviceName(for: path)
+        self.kind = kind
+    }
+
+    /// Friendly label for menus and pickers (e.g. `"USB Serial — cu.usbserial-FT1234"`).
+    public var displayLabel: String {
+        switch kind {
+        case .usbSerial:
+            return "USB Serial — \(name)"
+        case .usbModem:
+            return "USB Modem — \(name)"
+        case .other:
+            return name
+        }
+    }
+}
+
+/// Serial port configuration parameters (8N1 raw framing).
+public struct SerialPortConfiguration: Equatable, Hashable, Sendable {
+    public let baudRate: UInt32
+    public let hardwareFlowControl: Bool
+
+    public init(baudRate: UInt32 = TashTalkConstants.defaultBaudRate, hardwareFlowControl: Bool = true) {
+        self.baudRate = baudRate
+        self.hardwareFlowControl = hardwareFlowControl
+    }
+
+    /// Standard TashTalk configuration: 1,000,000 baud, 8N1, RTS/CTS hardware flow control.
+    public static let tashTalk = SerialPortConfiguration(
+        baudRate: TashTalkConstants.defaultBaudRate,
+        hardwareFlowControl: true
+    )
+}
+
+/// Errors from opening, configuring, reading, or writing a serial port.
+public enum SerialPortError: Error, LocalizedError, Equatable, Sendable {
+    case emptyDevicePath
+    case openFailed(path: String, errno: Int32, message: String)
+    case configurationFailed(operation: String, errno: Int32, message: String)
+    case unsupportedBaudRate(UInt32)
+    case writeFailed(errno: Int32, message: String)
+    case notOpen
+    case unsupportedPlatform
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyDevicePath:
+            return "No serial device path specified."
+        case .openFailed(let path, let code, let message):
+            return "Failed to open serial port '\(path)' (errno \(code): \(message))"
+        case .configurationFailed(let op, let code, let message):
+            return "Serial port \(op) failed (errno \(code): \(message))"
+        case .unsupportedBaudRate(let rate):
+            return "Unsupported serial baud rate: \(rate)"
+        case .writeFailed(let code, let message):
+            return "Serial port write failed (errno \(code): \(message))"
+        case .notOpen:
+            return "Serial port is not open."
+        case .unsupportedPlatform:
+            return "POSIX serial ports are not supported on this platform."
+        }
+    }
+}
+
+/// Asynchronous bidirectional byte-stream interface for serial hardware and in-memory mocks.
+public protocol SerialByteStream: Sendable {
+    /// Human-readable device identifier (e.g. `"/dev/cu.usbserial-FT1234"` or `"virtual://..."`).
+    var deviceDescription: String { get }
+
+    /// Open and configure the serial port.
+    func open() async throws
+
+    /// Write raw bytes to the serial port, honoring hardware flow control backpressure.
+    func write(_ data: Data) async throws
+
+    /// Stream of raw byte chunks read from the serial port until closed.
+    func incomingBytes() async -> AsyncStream<Data>
+
+    /// Close the serial port and finish any active incoming byte streams.
+    func close() async
+}
+
+// MARK: - USB Serial Device Discovery
+
+/// Discovers locally attached USB serial devices suitable for TashTalk.
+public enum SerialPortDiscovery {
+    /// Scan `/dev` for USB serial adapters.
+    /// - macOS: `/dev/cu.usbserial-*`, `/dev/cu.usbmodem*`
+    /// - Linux: `/dev/ttyUSB*`, `/dev/ttyACM*`
+    /// - WASI:  always returns `[]`
+    public static func availableDevices() -> [SerialPortDevice] {
+        #if os(WASI)
+        return []
+        #else
+        return scanDirectory(at: "/dev")
+        #endif
+    }
+
+    #if !os(WASI)
+    /// Scan an arbitrary directory (exposed as internal for deterministic unit testing).
+    static func scanDirectory(at directoryPath: String) -> [SerialPortDevice] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directoryPath) else {
+            return []
+        }
+
+        let base = directoryPath.hasSuffix("/") ? String(directoryPath.dropLast()) : directoryPath
+        var devices: [SerialPortDevice] = []
+
+        for entry in entries {
+            #if os(macOS)
+            if entry.hasPrefix("cu.usbserial") {
+                devices.append(SerialPortDevice(path: "\(base)/\(entry)", name: entry, kind: .usbSerial))
+            } else if entry.hasPrefix("cu.usbmodem") {
+                devices.append(SerialPortDevice(path: "\(base)/\(entry)", name: entry, kind: .usbModem))
+            }
+            #elseif os(Linux)
+            if entry.hasPrefix("ttyUSB") {
+                devices.append(SerialPortDevice(path: "\(base)/\(entry)", name: entry, kind: .usbSerial))
+            } else if entry.hasPrefix("ttyACM") {
+                devices.append(SerialPortDevice(path: "\(base)/\(entry)", name: entry, kind: .usbModem))
+            }
+            #endif
+        }
+
+        // Prefer USB serial adapters (FTDI/CH340/CP210x) before USB CDC modems, then alphabetical.
+        devices.sort { a, b in
+            if a.kind != b.kind {
+                return a.kind == .usbSerial
+            }
+            return a.path < b.path
+        }
+        return devices
+    }
+    #endif
+}
+
+// MARK: - POSIX Serial Port Implementation (macOS & Linux)
+
+#if !os(WASI)
+
+/// Cross-platform POSIX serial port implementation using `termios`, RTS/CTS hardware
+/// flow control, high-speed baud configuration (`IOSSIOSPEED` on macOS, `B1000000`
+/// on Linux), and `DispatchSourceRead` for zero-polling asynchronous RX.
+public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
+    public let path: String
+    public let configuration: SerialPortConfiguration
+    public var deviceDescription: String { path }
+
+    private let lock = NSLock()
+    private let ioQueue: DispatchQueue
+    private var fd: Int32 = -1
+    private var readSource: DispatchSourceRead?
+    private var streamContinuation: AsyncStream<Data>.Continuation?
+    private var incomingStream: AsyncStream<Data>?
+
+    /// macOS `IOSSIOSPEED` ioctl request code (`_IOW('T', 2, speed_t)` from `<IOKit/serial/ioss.h>`).
+    #if os(macOS)
+    private static let iossiospeedRequest: UInt = {
+        let iocIn: UInt = 0x8000_0000
+        let sizeBits = UInt(MemoryLayout<speed_t>.size & 0x1FFF) << 16
+        let groupBits = UInt(0x54) << 8 // 'T'
+        let numBits: UInt = 2
+        return iocIn | sizeBits | groupBits | numBits
+    }()
+
+    /// macOS `TIOCEXCL` ioctl request code (`_IO('t', 13)` from `<sys/ttycom.h>`).
+    private static let tiocexclRequest: UInt = 0x2000_740D
+    #endif
+
+    public init(path: String, configuration: SerialPortConfiguration = .tashTalk) {
+        self.path = TashTalkConstants.trimWhitespace(path)
+        self.configuration = configuration
+        self.ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.serial.\(self.path)", qos: .userInteractive)
+    }
+
+    deinit {
+        closeSync()
+    }
+
+    public func open() async throws {
+        guard !path.isEmpty else { throw SerialPortError.emptyDevicePath }
+
+        let alreadyOpen: Bool = lock.withLock { fd >= 0 }
+        if alreadyOpen { return }
+
+        #if canImport(Darwin)
+        let rawFD = Darwin.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+        #else
+        let rawFD = Glibc.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+        #endif
+        guard rawFD >= 0 else {
+            let err = errno
+            throw SerialPortError.openFailed(path: path, errno: err, message: errnoString(err))
+        }
+
+        do {
+            try configurePort(fd: rawFD)
+        } catch {
+            #if canImport(Darwin)
+            _ = Darwin.close(rawFD)
+            #else
+            _ = Glibc.close(rawFD)
+            #endif
+            throw error
+        }
+
+        var capturedCont: AsyncStream<Data>.Continuation!
+        let stream = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(512)) { cont in
+            capturedCont = cont
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: rawFD, queue: ioQueue)
+        source.setEventHandler { [weak self] in
+            self?.drainReadableBytes()
+        }
+        source.setCancelHandler {
+            #if canImport(Darwin)
+            _ = Darwin.close(rawFD)
+            #else
+            _ = Glibc.close(rawFD)
+            #endif
+        }
+
+        lock.withLock {
+            self.fd = rawFD
+            self.readSource = source
+            self.streamContinuation = capturedCont
+            self.incomingStream = stream
+        }
+        source.resume()
+    }
+
+    public func incomingBytes() async -> AsyncStream<Data> {
+        lock.withLock {
+            if let existing = incomingStream {
+                return existing
+            }
+            return AsyncStream { $0.finish() }
+        }
+    }
+
+    public func write(_ data: Data) async throws {
+        guard !data.isEmpty else { return }
+        let currentFD: Int32 = lock.withLock { fd }
+        guard currentFD >= 0 else { throw SerialPortError.notOpen }
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            ioQueue.async { [weak self] in
+                guard let self else {
+                    cont.resume(throwing: SerialPortError.notOpen)
+                    return
+                }
+                do {
+                    try self.writeAllBlockingWithPoll(data)
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public func close() async {
+        closeSync()
+    }
+
+    private func closeSync() {
+        let (source, cont, rawFD): (DispatchSourceRead?, AsyncStream<Data>.Continuation?, Int32) = lock.withLock {
+            let s = readSource
+            let c = streamContinuation
+            let f = fd
+            readSource = nil
+            streamContinuation = nil
+            incomingStream = nil
+            fd = -1
+            return (s, c, f)
+        }
+        cont?.finish()
+        if let source {
+            source.cancel()
+        } else if rawFD >= 0 {
+            #if canImport(Darwin)
+            _ = Darwin.close(rawFD)
+            #else
+            _ = Glibc.close(rawFD)
+            #endif
+        }
+    }
+
+    /// Configure the opened serial file descriptor for raw 8N1 operation, hardware RTS/CTS
+    /// flow control, non-blocking reads, and the requested baud rate.
+    ///
+    /// References:
+    /// - POSIX `termios(3)` (`cfmakeraw`, `CLOCAL | CREAD | CS8`, `CRTSCTS`, `VMIN=0, VTIME=0`)
+    /// - Darwin `<IOKit/serial/ioss.h>` (`IOSSIOSPEED` required after `tcsetattr` for 1 Mbps)
+    /// - Linux `<bits/termios-baud.h>` (`B1000000`) & `flock(2)` (`LOCK_EX | LOCK_NB`)
+    /// - `lampmerchant/tashtalk/documentation/protocol.md` ("Flow Control": CTS deasserted at
+    ///   half-full 128-byte PIC RX queue; software XON/XOFF would corrupt binary frames).
+    private func configurePort(fd: Int32) throws {
+        // Request exclusive access so another daemon (e.g. tashtalkd) cannot collide.
+        // Ignore errors for pseudo-terminals used in tests.
+        #if canImport(Darwin)
+        _ = ioctl(fd, Self.tiocexclRequest)
+        #elseif os(Linux)
+        _ = Glibc.flock(fd, LOCK_EX | LOCK_NB)
+        #endif
+
+        var tio = termios()
+        guard tcgetattr(fd, &tio) == 0 else {
+            let err = errno
+            throw SerialPortError.configurationFailed(operation: "tcgetattr", errno: err, message: errnoString(err))
+        }
+
+        // Raw 8N1 mode
+        cfmakeraw(&tio)
+        tio.c_cflag |= tcflag_t(CLOCAL | CREAD)
+        tio.c_cflag &= ~tcflag_t(CSIZE | PARENB | CSTOPB)
+        tio.c_cflag |= tcflag_t(CS8)
+
+        if configuration.hardwareFlowControl {
+            tio.c_cflag |= tcflag_t(CRTSCTS)
+        } else {
+            tio.c_cflag &= ~tcflag_t(CRTSCTS)
+        }
+
+        // Disable software flow control (XON/XOFF would corrupt binary LocalTalk frames)
+        tio.c_iflag &= ~tcflag_t(IXON | IXOFF | IXANY)
+
+        // Non-blocking read behavior (VMIN=0, VTIME=0)
+        withUnsafeMutablePointer(to: &tio.c_cc) { ptr in
+            ptr.withMemoryRebound(to: cc_t.self, capacity: Int(NCCS)) { cc in
+                cc[Int(VMIN)] = 0
+                cc[Int(VTIME)] = 0
+            }
+        }
+
+        #if os(Linux)
+        let speedConstant = try Self.linuxBaudConstant(for: configuration.baudRate)
+        if cfsetispeed(&tio, speedConstant) != 0 || cfsetospeed(&tio, speedConstant) != 0 {
+            let err = errno
+            throw SerialPortError.configurationFailed(operation: "cfsetspeed", errno: err, message: errnoString(err))
+        }
+        #elseif os(macOS)
+        // Set a valid standard speed before tcsetattr; then override with IOSSIOSPEED for 1 Mbps.
+        let initialSpeed: speed_t = configuration.baudRate <= 230_400 ? speed_t(configuration.baudRate) : speed_t(B230400)
+        _ = cfsetispeed(&tio, initialSpeed)
+        _ = cfsetospeed(&tio, initialSpeed)
+        #endif
+
+        guard tcsetattr(fd, TCSANOW, &tio) == 0 else {
+            let err = errno
+            throw SerialPortError.configurationFailed(operation: "tcsetattr", errno: err, message: errnoString(err))
+        }
+
+        #if os(macOS)
+        // macOS requires IOSSIOSPEED after tcsetattr to set non-standard high rates like 1,000,000 baud.
+        var desiredSpeed = speed_t(configuration.baudRate)
+        if ioctl(fd, Self.iossiospeedRequest, &desiredSpeed) != 0 {
+            let err = errno
+            // Allow pseudo-terminals (ENOTTY/ENODEV) to still work in local diagnostics/tests
+            // when baud rate isn't applicable, while failing hard on real serial devices.
+            if err != ENOTTY && err != ENODEV {
+                throw SerialPortError.configurationFailed(operation: "IOSSIOSPEED(\(configuration.baudRate))", errno: err, message: errnoString(err))
+            }
+        }
+        #endif
+
+        // Flush any stale bytes buffered in the USB-UART bridge before starting.
+        _ = tcflush(fd, TCIOFLUSH)
+    }
+
+    #if os(Linux)
+    private static func linuxBaudConstant(for baudRate: UInt32) throws -> speed_t {
+        switch baudRate {
+        case 9600: return speed_t(B9600)
+        case 19200: return speed_t(B19200)
+        case 38400: return speed_t(B38400)
+        case 57600: return speed_t(B57600)
+        case 115200: return speed_t(B115200)
+        case 230400: return speed_t(B230400)
+        case 460800: return speed_t(B460800)
+        case 500000: return speed_t(B500000)
+        case 576000: return speed_t(B576000)
+        case 921600: return speed_t(B921600)
+        case 1_000_000: return speed_t(B1000000)
+        case 1_152_000: return speed_t(B1152000)
+        case 1_500_000: return speed_t(B1500000)
+        case 2_000_000: return speed_t(B2000000)
+        default:
+            throw SerialPortError.unsupportedBaudRate(baudRate)
+        }
+    }
+    #endif
+
+    /// Drain all immediately available bytes from the non-blocking serial file descriptor
+    /// into the `AsyncStream` continuation whenever `DispatchSourceRead` fires.
+    private func drainReadableBytes() {
+        let (currentFD, cont): (Int32, AsyncStream<Data>.Continuation?) = lock.withLock {
+            (fd, streamContinuation)
+        }
+        guard currentFD >= 0, let cont else { return }
+
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            #if canImport(Darwin)
+            let n = Darwin.read(currentFD, &buf, buf.count)
+            #else
+            let n = Glibc.read(currentFD, &buf, buf.count)
+            #endif
+            if n > 0 {
+                cont.yield(Data(buf[0..<n]))
+            } else if n == 0 {
+                // EOF (USB adapter unplugged)
+                closeSync()
+                return
+            } else {
+                let err = errno
+                if err == EAGAIN || err == EWOULDBLOCK {
+                    return
+                }
+                if err == EINTR {
+                    continue
+                }
+                closeSync()
+                return
+            }
+        }
+    }
+
+    /// Write the full payload to the non-blocking serial descriptor, using `poll(POLLOUT)`
+    /// to yield cleanly whenever the TashTalk PIC deasserts hardware CTS backpressure
+    /// (`lampmerchant/tashtalk/documentation/protocol.md`, "Flow Control").
+    private func writeAllBlockingWithPoll(_ data: Data) throws {
+        let currentFD: Int32 = lock.withLock { fd }
+        guard currentFD >= 0 else { throw SerialPortError.notOpen }
+
+        try data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var offset = 0
+            let total = rawBuf.count
+            while offset < total {
+                #if canImport(Darwin)
+                let written = Darwin.write(currentFD, base.advanced(by: offset), total - offset)
+                #else
+                let written = Glibc.write(currentFD, base.advanced(by: offset), total - offset)
+                #endif
+
+                if written > 0 {
+                    offset += written
+                    continue
+                }
+                let err = errno
+                if err == EINTR { continue }
+                if err == EAGAIN || err == EWOULDBLOCK {
+                    // Wait for UART TX buffer / CTS to assert without spinning.
+                    var pfd = pollfd(fd: currentFD, events: Int16(POLLOUT), revents: 0)
+                    #if canImport(Darwin)
+                    let pr = Darwin.poll(&pfd, 1, 200)
+                    #else
+                    let pr = Glibc.poll(&pfd, 1, 200)
+                    #endif
+                    if pr < 0 {
+                        let pollErr = errno
+                        if pollErr == EINTR { continue }
+                        throw SerialPortError.writeFailed(errno: pollErr, message: errnoString(pollErr))
+                    }
+                    if (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                        throw SerialPortError.writeFailed(errno: EIO, message: "Serial device disconnected")
+                    }
+                    // Verify port wasn't closed while waiting
+                    let stillOpen: Bool = lock.withLock { fd >= 0 }
+                    guard stillOpen else { throw SerialPortError.notOpen }
+                    continue
+                }
+                throw SerialPortError.writeFailed(errno: err, message: errnoString(err))
+            }
+        }
+    }
+
+    private func errnoString(_ code: Int32) -> String {
+        String(cString: strerror(code))
+    }
+}
+
+#endif // !os(WASI)

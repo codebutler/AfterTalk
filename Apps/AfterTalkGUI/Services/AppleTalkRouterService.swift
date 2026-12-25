@@ -47,6 +47,8 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
             return interface.isEmpty ? "Unassigned" : interface
         case .ltoUDP:
             return interface.isEmpty ? "239.192.76.84:1954" : interface
+        case .tashTalk:
+            return interface.isEmpty ? "No USB Device" : TashTalkConstants.shortDeviceName(for: interface)
         case .aurp:
             return interface.isEmpty ? "Peer" : interface
         case .p2p:
@@ -59,7 +61,7 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         if seedMode == .nonSeed { return "Auto" }
         let s = rangeStart.trimmingCharacters(in: .whitespaces)
         let e = rangeEnd.trimmingCharacters(in: .whitespaces)
-        if kind == .ltoUDP || e.isEmpty || s == e {
+        if kind == .ltoUDP || kind == .tashTalk || e.isEmpty || s == e {
             return s.isEmpty ? "—" : s
         }
         return "\(s)–\(e)"
@@ -116,6 +118,35 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
                 id: "ltoudp",
                 kind: .ltoUDP,
                 interface: endpoint,
+                seedMode: seedMode,
+                networkRange: singleRange,
+                zones: zoneList,
+                defaultZone: zoneList.first
+            )
+            try cfg.validate()
+            return cfg
+
+        case .tashTalk:
+            let devPath = TashTalkConstants.parseSpec(trimmedIface) ?? trimmedIface
+            guard !devPath.isEmpty else {
+                throw RouterConfigError.invalidPortSpec("TashTalk port \(index + 1) requires a USB serial device path.")
+            }
+            let portID = "tashtalk:\(TashTalkConstants.shortDeviceName(for: devPath))"
+            if seedMode == .nonSeed {
+                return RouterPortConfig(
+                    id: portID,
+                    kind: .tashTalk,
+                    interface: devPath,
+                    seedMode: .nonSeed
+                )
+            }
+            let range = try RouterPortConfig.parseNetworkRange(rangeStart)
+            let singleRange = AppleTalkNetworkRange(start: range.start, end: range.start)
+            let zoneList = parsedZones
+            let cfg = RouterPortConfig(
+                id: portID,
+                kind: .tashTalk,
+                interface: devPath,
                 seedMode: seedMode,
                 networkRange: singleRange,
                 zones: zoneList,

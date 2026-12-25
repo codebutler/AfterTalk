@@ -82,7 +82,7 @@ struct AppleTalkRouterScreen: Screen {
                     Caption("Opening ports and acquiring AppleTalk addresses...")
                 } else {
                     Text("AppleTalk Router is off.")
-                    Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP networks into one AppleTalk internet.")
+                    Caption("Bridge EtherTalk, LocalTalk over UDP, TashTalk, and AURP networks into one AppleTalk internet.")
                 }
             }
 
@@ -111,7 +111,9 @@ struct AppleTalkRouterScreen: Screen {
 
     @UIBuilder private func renderPortsTab() -> Void {
         ContentRegion { [self] avail in
-            let tableHeight = max(140, avail.y - 166)
+            let selIdx = Int(router.selectedPortIndex)
+            let selectedIsTashTalk = selIdx >= 0 && selIdx < router.ports.count && router.ports[selIdx].kind == .tashTalk
+            let tableHeight = max(130, avail.y - (selectedIsTashTalk ? 210 : 166))
             let snapPorts = router.snapshot.ports
 
             ListFontScope { [self] in
@@ -220,7 +222,6 @@ struct AppleTalkRouterScreen: Screen {
             Spacing()
 
             // Selected Port Configuration Editor
-            let selIdx = Int(router.selectedPortIndex)
             if selIdx >= 0 && selIdx < router.ports.count {
                 renderPortEditor(index: selIdx, width: avail.x, editable: canEdit)
             }
@@ -232,7 +233,7 @@ struct AppleTalkRouterScreen: Screen {
         let boxWidth = max(320, width)
         let innerWidth = boxWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Type:", "Interface:", "Multicast:", "Peer:", "Mode:", "Network:", "Zones:"],
+            labels: ["Type:", "Interface:", "Multicast:", "USB Device:", "Device Path:", "Peer:", "Mode:", "Network:", "Zones:"],
             startX: 0,
             gap: 10
         )
@@ -240,7 +241,7 @@ struct AppleTalkRouterScreen: Screen {
         PlatinumGroupBox("Port Settings", width: boxWidth) { [self] in
             BeginDisabled(!editable) { [self] in
                 // Row 1: Type + Mode (P2P ports are managed dynamically by Trusted Peers)
-                let editableKinds: [RouterPortKind] = [.etherTalk, .ltoUDP, .aurp]
+                let editableKinds: [RouterPortKind] = [.etherTalk, .ltoUDP, .tashTalk, .aurp]
                 let kindIndex = Binding<Int32>(
                     get: { Int32(editableKinds.firstIndex(of: router.ports[index].kind) ?? 0) },
                     set: { newVal in
@@ -249,14 +250,21 @@ struct AppleTalkRouterScreen: Screen {
                             p.kind = picked
                             switch picked {
                             case .etherTalk:
-                                if p.interface.isEmpty || p.interface.contains(":") {
+                                if p.interface.isEmpty || p.interface.contains(":") || p.interface.hasPrefix("/") {
                                     p.interface = appState.selectedInterfaceName
                                 }
                             case .ltoUDP:
                                 p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
                                 p.rangeEnd = p.rangeStart
+                            case .tashTalk:
+                                appState.refreshSerialDevices()
+                                if !p.interface.hasPrefix("/") {
+                                    p.interface = appState.availableSerialDevices.first?.path
+                                        ?? appState.tashTalkDevicePath
+                                }
+                                p.rangeEnd = p.rangeStart
                             case .aurp:
-                                if !p.interface.contains(".") {
+                                if !p.interface.contains(".") || p.interface.hasPrefix("/") {
                                     p.interface = ""
                                 }
                                 p.seedMode = .nonSeed
@@ -327,6 +335,58 @@ struct AppleTalkRouterScreen: Screen {
                     SetNextItemWidth(min(260, endpointWidth))
                     InputTextWithHint("##rport_ltoudp", hint: "239.192.76.84:1954", text: ifaceBinding)
 
+                case .tashTalk:
+                    let devices = appState.availableSerialDevices
+                    let refreshW: Float = 72
+                    let pickerW = max(160, min(320, endpointWidth - refreshW - 8))
+                    let preview: String = {
+                        if let match = devices.first(where: { $0.path == draft.interface }) {
+                            return match.displayLabel
+                        }
+                        if devices.isEmpty {
+                            return "No USB serial devices detected"
+                        }
+                        return draft.interface.isEmpty ? "Select USB serial device..." : draft.interface
+                    }()
+                    Text("USB Device:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(pickerW)
+                    Combo("##rport_tashtalk_dev", previewValue: preview) { [self] in
+                        if devices.isEmpty {
+                            Selectable(
+                                "No USB serial devices detected",
+                                selected: .constant(false),
+                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_Disabled.rawValue)
+                            ) {}
+                        } else {
+                            ForEachIndex(devices.indices) { dIdx in
+                                let dev = devices[dIdx]
+                                let isSel = (dev.path == draft.interface)
+                                Selectable(dev.displayLabel, selected: .constant(isSel)) {
+                                    router.updatePort(at: index) { $0.interface = dev.path }
+                                }
+                            }
+                        }
+                    }
+                    SameLine(spacing: 8)
+                    Button("Refresh", size: ImVec2(refreshW, 0)) { [self] in
+                        appState.refreshSerialDevices()
+                    }
+
+                    let pathHint: String = {
+                        #if os(Linux)
+                        return "/dev/ttyUSB0"
+                        #else
+                        return "/dev/cu.usbserial-..."
+                        #endif
+                    }()
+                    Text("Device Path:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(min(280, endpointWidth - 180))
+                    InputTextWithHint("##rport_tashtalk_path", hint: pathHint, text: ifaceBinding)
+                    SameLine(spacing: 10)
+                    Caption("1 Mbps · 8N1 · RTS/CTS").alignTextToFramePadding()
+
                 case .aurp:
                     Text("Peer:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
@@ -351,7 +411,7 @@ struct AppleTalkRouterScreen: Screen {
                     Text("Managed automatically by Trusted Peers.").alignTextToFramePadding()
                 }
 
-                // Row 3 & 4: Network Range + Zones (only when seeding/soft-seeding EtherTalk or LToUDP)
+                // Row 3 & 4: Network Range + Zones (only when seeding/soft-seeding EtherTalk, LToUDP, or TashTalk)
                 if !draft.kind.isExterior && draft.seedMode != .nonSeed {
                     let startBinding = Binding<String>(
                         get: { router.ports[index].rangeStart },
@@ -359,7 +419,7 @@ struct AppleTalkRouterScreen: Screen {
                             let digits = String(val.filter(\.isNumber).prefix(5))
                             router.updatePort(at: index) { p in
                                 p.rangeStart = digits
-                                if p.kind == .ltoUDP { p.rangeEnd = digits }
+                                if p.kind == .ltoUDP || p.kind == .tashTalk { p.rangeEnd = digits }
                             }
                         }
                     )
