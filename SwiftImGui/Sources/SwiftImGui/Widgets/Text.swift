@@ -101,6 +101,25 @@ public struct TextColored: UIComponent {
     }
 }
 
+// MARK: - TextLink
+
+/// Interactive underlined hyperlink text widget (wraps `ImGui::TextLink`).
+public struct TextLink: UIComponent {
+    private let label: String
+    private let action: () -> Void
+
+    public init(_ label: String, action: @escaping () -> Void) {
+        self.label = label
+        self.action = action
+    }
+
+    public func render() {
+        if ImGui.TextLink(label) {
+            action()
+        }
+    }
+}
+
 // MARK: - TextDisabled
 
 /// Displays greyed-out (disabled) text.

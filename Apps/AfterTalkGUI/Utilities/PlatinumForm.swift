@@ -70,6 +70,41 @@ struct GenevaScope: Screen {
     }
 }
 
+/// External link target opened in the system default browser.
+struct ExternalLinkItem {
+    let label: String
+    let url: String
+}
+
+/// Compact Classic Mac Geneva caption row with clickable blue hyperlinks (e.g. Macintosh Garden downloads).
+@MainActor
+struct ClassicSoftwareLinks: Screen {
+    let prefix: String
+    let links: [ExternalLinkItem]
+
+    @UIBuilder var body: Void {
+        GenevaScope {
+            Text(prefix)
+            ForEachIndex(links.indices) { i in
+                if i > 0 {
+                    SameLine(spacing: 4)
+                    Text("·")
+                    SameLine(spacing: 4)
+                } else {
+                    SameLine(spacing: 4)
+                }
+                let item = links[i]
+                TextLink(item.label) {
+                    if let url = URL(string: item.url) {
+                        PlatformBridge.openURL(url)
+                    }
+                }
+                .tooltip("Open on Macintosh Garden (\(item.url))")
+            }
+        }
+    }
+}
+
 /// Renders child UI in Geneva 13px for consistent lists and data-browser tables
 /// across Finder List View, Chooser, Volume Select, and Control Panels.
 @MainActor

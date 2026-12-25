@@ -196,6 +196,12 @@ struct SettingsScreen: Screen {
 
         PlatinumGroupBox("AURP Tunnels", width: tabInnerWidth) { [self] in
             Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers.", wrapped: true)
+            ClassicSoftwareLinks(
+                prefix: "Classic Mac software:",
+                links: [
+                    ExternalLinkItem(label: "Apple Internet Router 3", url: "https://macintoshgarden.org/apps/apple-internet-router"),
+                ]
+            )
             Spacing()
             Child("##aurp_peers_list", size: ImVec2(boxInnerWidth, 64),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
@@ -481,6 +487,12 @@ struct SettingsScreen: Screen {
             if sharing.isRunning && !sharing.boundTCPAddress.isEmpty {
                 Caption("TCP/IP active at afp://\(sharing.boundTCPAddress)")
             }
+            ClassicSoftwareLinks(
+                prefix: "Classic Mac TCP/IP client:",
+                links: [
+                    ExternalLinkItem(label: "AppleShare Client 3.x", url: "https://macintoshgarden.org/apps/appleshare-client-372"),
+                ]
+            )
         }
 
         Spacing()
@@ -828,6 +840,14 @@ struct SettingsScreen: Screen {
             }
         }
 
+        Spacing()
+        ClassicSoftwareLinks(
+            prefix: "Classic Mac driver:",
+            links: [
+                ExternalLinkItem(label: "LaserWriter 8", url: "https://macintoshgarden.org/apps/laserwriter-driverssofts"),
+            ]
+        )
+
         if !printing.errorMessage.isEmpty {
             Spacing()
             Text(printing.errorMessage)
@@ -1012,6 +1032,15 @@ struct SettingsScreen: Screen {
                 Caption("No active leases. Start the gateway to assign addresses to Classic Macs.")
             }
         }
+
+        Spacing()
+        ClassicSoftwareLinks(
+            prefix: "Classic Mac software:",
+            links: [
+                ExternalLinkItem(label: "MacTCP", url: "https://macintoshgarden.org/apps/mactcp-206"),
+                ExternalLinkItem(label: "Open Transport", url: "https://macintoshgarden.org/apps/open-transport"),
+            ]
+        )
 
         if !macip.errorMessage.isEmpty {
             Spacing()
