@@ -258,7 +258,7 @@ public actor AFPSessionHandler {
             openVolumes.removeAll()
             forkClosingTurn += 1
             forkClosing = (forkClosingTurn, Task {
-                for fork in forks { try? await fork.handle.close() }
+                for fork in forks { try? await fork.handle.close(reason: .cleanup) }
             })
         }
     }
@@ -325,7 +325,7 @@ public actor AFPSessionHandler {
         case 0x0A:  // FPFlush
             return await handleFlush(command.payload)
         case 0x0B:  // FPFlushFork
-            return handleFlushFork(command.payload)
+            return await handleFlushFork(command.payload)
         case 0x0E:  // FPGetForkParms
             return await handleGetForkParms(command.payload)
         case 0x25:  // FPGetUserInfo (37)
@@ -864,7 +864,7 @@ public actor AFPSessionHandler {
             // A fork opened before the failure is closed again: the client
             // never learnt its reference.
             if let ref = openedRef, let fork = openForks.removeValue(forKey: ref) {
-                try? await fork.handle.close()
+                try? await fork.handle.close(reason: .cleanup)
             }
             return failure(error, default: .objectNotFound)
         }
@@ -886,7 +886,7 @@ public actor AFPSessionHandler {
         // The reference is gone either way; a close the volume refused is
         // the client's error to see (data may not have reached storage).
         do {
-            try await fork.handle.close()
+            try await fork.handle.close(reason: .client)
             return .success()
         } catch {
             logger.error("CloseFork failed: \(error)")
@@ -1270,6 +1270,8 @@ public actor AFPSessionHandler {
 
     // MARK: - Flush and Sync
 
+    /// FPFlush (Inside AppleTalk 13-77): flush any buffered writes or metadata
+    /// for an open volume.
     private func handleFlush(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 4 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -1279,23 +1281,37 @@ public actor AFPSessionHandler {
 
         logger.debug("Flush: volID=\(volumeID)")
 
-        // We don't buffer writes, so just return success
-        return .success()
+        guard let volume = openVolumes[volumeID] else {
+            return .error(AFPServerResultCode.paramErr.rawValue)
+        }
+
+        do {
+            try await volume.flush()
+            return .success()
+        } catch {
+            logger.error("Flush failed: \(error)")
+            return failure(error)
+        }
     }
 
     /// FPFlushFork (Inside AppleTalk 13-78): flush data buffered by FPWrite.
-    /// Fork handles write through, so there is nothing to flush; the only
-    /// error is an unknown fork reference.
-    private func handleFlushFork(_ payload: Data) -> AFPServerResponse {
+    private func handleFlushFork(_ payload: Data) async -> AFPServerResponse {
         guard payload.count >= 4 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
         let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
         logger.debug("FlushFork: ref=\(forkRef)")
-        guard openForks[forkRef] != nil else {
+        guard let fork = openForks[forkRef] else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        return .success()
+
+        do {
+            try await fork.handle.flush()
+            return .success()
+        } catch {
+            logger.error("FlushFork failed: \(error)")
+            return failure(error)
+        }
     }
 
     // MARK: - User Info and Server Messages

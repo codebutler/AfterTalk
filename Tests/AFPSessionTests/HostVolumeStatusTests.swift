@@ -25,10 +25,12 @@ final class StatusHost: VolumeCalling, @unchecked Sendable {
     private var failing: [EmbedOp: Int32] = [:]
     private var payloads: [EmbedOp: [UInt8]] = [:]
     private(set) var seen: [EmbedOp] = []
+    private(set) var seenPayloads: [(EmbedOp, [UInt8])] = []
 
     func fail(_ op: EmbedOp, _ status: Int32) { lock.withLock { failing[op] = status } }
     func answer(_ op: EmbedOp, _ payload: [UInt8]) { lock.withLock { payloads[op] = payload } }
     var calls: [EmbedOp] { lock.withLock { seen } }
+    var recordedPayloads: [(EmbedOp, [UInt8])] { lock.withLock { seenPayloads } }
 
     private static func file(_ name: String, node: UInt32, parent: UInt32, directory: Bool, into w: inout RecordWriter) {
         w.u32(node); w.u32(parent); w.u8(directory ? 1 : 0); w.u16(0); w.u32(0); w.u32(0)
@@ -36,7 +38,11 @@ final class StatusHost: VolumeCalling, @unchecked Sendable {
     }
 
     func callVolume(_ op: EmbedOp, _ payload: [UInt8]) async throws -> RecordReader {
-        let (status, canned): (Int32?, [UInt8]?) = lock.withLock { seen.append(op); return (failing[op], payloads[op]) }
+        let (status, canned): (Int32?, [UInt8]?) = lock.withLock {
+            seen.append(op)
+            seenPayloads.append((op, payload))
+            return (failing[op], payloads[op])
+        }
         if let status { throw AFPVolumeError(resultCode: status, message: "refused") }
         if let canned { return RecordReader(canned) }
         var input = RecordReader(payload)
@@ -117,6 +123,8 @@ struct HostVolumeStatusTests {
         (.forkGetLength, [openFork], ClientCommand([0x0E, 0], fork, be16(0x0200))),  // FPGetForkParms
         (.forkSetLength, [openFork], ClientCommand([0x1F, 0], fork, be16(0x0200), be32(2))),
         (.forkClose, [openFork], ClientCommand([0x04, 0], fork)),
+        (.volumeFlush, [], ClientCommand([0x0A, 0], vol)),
+        (.forkFlush, [openFork], ClientCommand([0x0B, 0], fork)),
         (.dtGetIcon, [openDT], ClientCommand([0x33, 0], ref, be32(0x41424344), be32(0x54455854), [1, 0], be16(32))),
         (.dtGetIconInfo, [openDT], ClientCommand([0x34, 0], ref, be32(0x41424344), be16(1))),
         (.dtAddIcon, [openDT], ClientCommand([0xC0, 0], ref, be32(0x41424344), be32(0x54455854), [1, 0], be32(1), be16(32),
@@ -149,6 +157,7 @@ struct HostVolumeStatusTests {
         let misc = AFPServerResultCode.miscErr.rawValue
         // FPGetVolParms lists no result for a volume that cannot answer.
         if op == .volumeInfo { return misc }
+        if (op == .volumeFlush || op == .forkFlush) && status == -2 { return 0 }
         if status == -2 { return AFPServerResultCode.callNotSupported.rawValue }
         guard let code = AFPServerResultCode(rawValue: status), code != .noError else { return misc }
         return code.rawValue
@@ -161,7 +170,7 @@ struct HostVolumeStatusTests {
         // database, so they are left out of that one).
         for status: Int32 in [AFPServerResultCode.accessDenied.rawValue, -4, 7, -2] {
             for row in Self.rows {
-                let isDesktop = row.op.rawValue >= EmbedOp.dtGetIcon.rawValue
+                let isDesktop = row.op.rawValue >= EmbedOp.dtGetIcon.rawValue && row.op.rawValue <= EmbedOp.dtSetComment.rawValue
                 if status == -2 && isDesktop { continue }
                 let host = StatusHost()
                 let setupCount = row.setup.count
@@ -244,6 +253,71 @@ struct HostVolumeStatusTests {
             if index == 0 { host.fail(.forkGetLength, -4) }
         }
         #expect(codes == [0, 0, AFPServerResultCode.miscErr.rawValue, AFPServerResultCode.paramErr.rawValue], "\(codes)")
-        #expect(host.calls.filter { $0 == .forkClose }.count == 1, "\(host.calls)")
+        let closes = host.recordedPayloads.filter { $0.0 == .forkClose }
+        #expect(closes.count == 1, "\(host.calls)")
+        #expect(closes.first?.1.count == 5 && closes.first?.1[4] == ForkCloseReason.cleanup.rawValue)
+    }
+
+    @Test("FPFlush and FPFlushFork reach the host once, pass diskFull, and treat -2 (unknown op) as success")
+    func flushCallsAndDiskFull() async {
+        // 1. Happy path: host hears volumeFlush and forkFlush once each.
+        let okHost = StatusHost()
+        let okCodes = await run(okHost, [
+            Self.openFork,
+            ClientCommand([0x0B, 0], Self.fork),  // FPFlushFork
+            ClientCommand([0x0A, 0], Self.vol),   // FPFlush
+            ClientCommand([0x04, 0], Self.fork),  // FPCloseFork
+        ])
+        #expect(okCodes == [0, 0, 0, 0, 0, 0], "\(okCodes)")
+        #expect(okHost.calls.filter { $0 == .forkFlush }.count == 1)
+        #expect(okHost.calls.filter { $0 == .volumeFlush }.count == 1)
+        // Client close carries reason = 0 (client).
+        let clientCloses = okHost.recordedPayloads.filter { $0.0 == .forkClose }
+        #expect(clientCloses.count == 1)
+        #expect(clientCloses[0].1.count == 5 && clientCloses[0].1[4] == ForkCloseReason.client.rawValue)
+
+        // 2. diskFull (-5008) reaches the client for both FPFlushFork and FPFlush.
+        let fullHost = StatusHost()
+        fullHost.fail(.forkFlush, AFPServerResultCode.diskFull.rawValue)
+        fullHost.fail(.volumeFlush, AFPServerResultCode.diskFull.rawValue)
+        let fullCodes = await run(fullHost, [
+            Self.openFork,
+            ClientCommand([0x0B, 0], Self.fork),
+            ClientCommand([0x0A, 0], Self.vol),
+        ])
+        #expect(fullCodes == [0, 0, 0, AFPServerResultCode.diskFull.rawValue, AFPServerResultCode.diskFull.rawValue], "\(fullCodes)")
+
+        // 3. Unknown op (-2) stays success (0) for older write-through hosts.
+        let legacyHost = StatusHost()
+        legacyHost.fail(.forkFlush, EmbedStatus.unknownOp.rawValue)
+        legacyHost.fail(.volumeFlush, EmbedStatus.unknownOp.rawValue)
+        let legacyCodes = await run(legacyHost, [
+            Self.openFork,
+            ClientCommand([0x0B, 0], Self.fork),
+            ClientCommand([0x0A, 0], Self.vol),
+        ])
+        #expect(legacyCodes == [0, 0, 0, 0, 0], "\(legacyCodes)")
+    }
+
+    @Test("Session cleanup closes abandoned forks with reason = cleanup (1)")
+    func cleanupCloseReason() async {
+        let host = StatusHost()
+        let session = ScriptedSession()
+        let volume = HostVolume(name: "Shared", volumeID: 1, isReadOnly: false, hostsDesktop: true, canMove: true, host: host)
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume])
+        let commands = [
+            ClientCommand(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1").map { $0 }),
+            ClientCommand(AFPCommandBuilder.openVolume(name: "Shared").map { $0 }),
+            Self.openFork,
+        ]
+        for command in commands {
+            await session.add(command.bytes, writeData: command.writeData)
+            await handler.runPending()
+        }
+        #expect(host.recordedPayloads.filter { $0.0 == .forkClose }.isEmpty)
+        await handler.close()
+        let closes = host.recordedPayloads.filter { $0.0 == .forkClose }
+        #expect(closes.count == 1)
+        #expect(closes[0].1.count == 5 && closes[0].1[4] == ForkCloseReason.cleanup.rawValue)
     }
 }

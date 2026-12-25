@@ -67,6 +67,14 @@ public struct ServerFileInfo: Sendable {
     public init() {}
 }
 
+/// Why a fork is being closed.
+public enum ForkCloseReason: UInt8, Sendable {
+    /// Closed by the client (`FPCloseFork`) or after a completed internal AFP operation.
+    case client = 0
+    /// Closed by the server during cleanup (session end, server stop, or failed open/copy).
+    case cleanup = 1
+}
+
 /// Protocol for fork handles
 public protocol ForkHandle: Sendable {
     func read(offset: Int64, length: Int32) async throws -> Data
@@ -75,7 +83,21 @@ public protocol ForkHandle: Sendable {
     /// "unknown").
     func getLength() async throws -> Int64
     func setLength(_ length: Int64) async throws
+    /// Flush any buffered writes for this fork (`FPFlushFork`).
+    func flush() async throws
     func close() async throws
+    /// Close the fork, indicating whether the client closed it or the server
+    /// is cleaning up an abandoned fork.
+    func close(reason: ForkCloseReason) async throws
+}
+
+extension ForkHandle {
+    /// Write-through handles have nothing to flush.
+    public func flush() async throws {}
+
+    public func close(reason: ForkCloseReason) async throws {
+        try await close()
+    }
 }
 
 /// Protocol for AFP volume backends
@@ -142,6 +164,8 @@ public protocol AFPServerVolume: Sendable {
     /// directory `destinationID`, named `newName` (nil: keep its name).
     /// Volumes that cannot move throw `callNotSupported`.
     func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws
+    /// Flush any buffered volume writes or metadata (`FPFlush`).
+    func flush() async throws
     /// The volume's own Desktop database storage; nil uses the server's
     /// in-memory one.
     var desktopDatabase: (any AFPDesktopDatabase)? { get }
@@ -157,6 +181,9 @@ extension AFPServerVolume {
     public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         throw AFPVolumeError(.callNotSupported, "this volume cannot move objects")
     }
+
+    /// Write-through volumes have nothing to flush.
+    public func flush() async throws {}
 
     public var desktopDatabase: (any AFPDesktopDatabase)? { nil }
 }
@@ -671,6 +698,12 @@ actor LocalForkHandle: ForkHandle {
 
         let handle = try getHandle(forWriting: true)
         try handle.truncate(atOffset: UInt64(length))
+    }
+
+    func flush() async throws {
+        if !readOnly {
+            try fileHandle?.synchronize()
+        }
     }
 
     func close() async throws {

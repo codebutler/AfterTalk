@@ -789,7 +789,7 @@ extension AFPSessionHandler {
         do {
             output = try await destination.openFork(directoryID: parent, path: name, resourceFork: resource, accessMode: 0x0003)
         } catch {
-            try? await input.close()
+            try? await input.close(reason: .cleanup)
             throw error
         }
         // Both forks are closed (awaited, in order) before the reply, so no
@@ -809,9 +809,8 @@ extension AFPSessionHandler {
         }
         // A close the volume refused fails the copy (the data may not have
         // reached storage), after both closes were tried.
-        for fork in [input, output] {
-            do { try await fork.close() } catch { failure = failure ?? error }
-        }
+        do { try await input.close(reason: .client) } catch { failure = failure ?? error }
+        do { try await output.close(reason: failure == nil ? .client : .cleanup) } catch { failure = failure ?? error }
         if let failure { throw failure }
     }
 

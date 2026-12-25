@@ -201,8 +201,18 @@ try {
     assert.deepEqual(Buffer.from(shared.find("New").data), Buffer.from(payload));
     ok(await req(OP.clientForkSetLength, H(handle).u16(fork).u32(4_000).done(), "set length"), "set length");
     assert.equal(shared.find("New").data.length, 4_000);
+    const flushesBefore = shared.calls.filter((c) => c === "forkFlush").length;
     ok(await req(OP.clientForkFlush, H(handle).u16(fork).done(), "flush"), "flush");
+    assert.equal(shared.calls.filter((c) => c === "forkFlush").length, flushesBefore + 1, "host heard forkFlush once");
+    shared.failOps.set(OP.forkFlush, AFP.diskFull);
+    assert.equal((await req(OP.clientForkFlush, H(handle).u16(fork).done(), "flush diskFull")).status, AFP.diskFull);
+    shared.failOps.set(OP.forkFlush, STATUS.unknownOp);
+    ok(await req(OP.clientForkFlush, H(handle).u16(fork).done(), "flush unknownOp"), "unknownOp stays success");
+    shared.failOps.delete(OP.forkFlush);
+    const closesBefore = shared.closeReasons.length;
     ok(await req(OP.clientCloseFork, H(handle).u16(fork).done(), "close"), "close");
+    assert.equal(shared.closeReasons.length, closesBefore + 1);
+    assert.equal(shared.closeReasons[closesBefore].reason, 0, "client close carries reason 0");
   });
 
   await step("C clientCreateDir, clientRenameItem, clientMove, clientDeleteItem", async () => {
@@ -233,6 +243,9 @@ try {
   });
 
   await step("S stops with a 2 s grace period: C gets an attention with its minutes, reads the message, then sessionLost", async () => {
+    // Leave a fork open so serverStop must clean it up with reason 1.
+    await openFork("Doc", false, 1);
+    const closesBeforeStop = shared.closeReasons.length;
     const before = attentions().length;
     // One pump loop at a time: the stop's response is collected later.
     const stopping = S.request(OP.serverStop, new Writer().u32(2).str("bye").done());
@@ -250,8 +263,10 @@ try {
     assert.equal(C.lost[0].handle, handle);
     assert.equal(C.lost[0].reason, 1);
     assert.equal(attentions().length, before + 1, "one attention, reported once");
+    assert.equal(shared.closeReasons.length, closesBeforeStop + 1, "abandoned fork closed on stop");
+    assert.equal(shared.closeReasons[closesBeforeStop].reason, 1, "cleanup close carries reason 1");
     assert.equal((await req(OP.clientGetInfo, target(handle, vol, 2, "").done(), "after loss")).status, STATUS.sessionLost);
-    return `code 0x${a.code.toString(16)}, ${a.minutes} minute(s), then sessionLost`;
+    return `code 0x${a.code.toString(16)}, ${a.minutes} minute(s), cleanup forkClose reason 1, then sessionLost`;
   });
 } catch {
   // step() printed the failure.

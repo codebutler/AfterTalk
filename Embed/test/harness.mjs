@@ -65,14 +65,14 @@ export const OP = {
   forkOpen: 0x47, forkRead: 0x48, forkWrite: 0x49, forkGetLength: 0x4a, forkSetLength: 0x4b, forkClose: 0x4c,
   volumeSetInfo: 0x4d, volumeMove: 0x4e,
   dtGetIcon: 0x50, dtGetIconInfo: 0x51, dtAddIcon: 0x52, dtAddAppl: 0x53, dtRemoveAppl: 0x54, dtGetAppl: 0x55,
-  dtGetComment: 0x56, dtSetComment: 0x57,
+  dtGetComment: 0x56, dtSetComment: 0x57, volumeFlush: 0x58, forkFlush: 0x59,
   serverSessions: 0x12, serverMessage: 0x13,
   responseReady: 0x80, sessionLost: 0x81, serverSessionOpened: 0x82, serverSessionClosed: 0x83,
 };
-const FORK_OPS = new Set([0x48, 0x49, 0x4a, 0x4b, 0x4c]);
+const FORK_OPS = new Set([0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x59]);
 export const STATUS = { malformed: -1, unknownOp: -2, badState: -3, failed: -4, timedOut: -5, noSession: -6, sessionLost: -7 };
 export const AFP = {
-  accessDenied: -5000, authContinue: -5001, badUAM: -5002, cantMove: -5005, dirNotEmpty: -5007, itemNotFound: -5012,
+  accessDenied: -5000, authContinue: -5001, badUAM: -5002, cantMove: -5005, dirNotEmpty: -5007, diskFull: -5008, itemNotFound: -5012,
   objectExists: -5017, objectNotFound: -5018, paramErr: -5019, userNotAuth: -5023, callNotSupported: -5024,
   iconTypeErr: -5030, volLocked: -5031, miscErr: -5014, serverGoingDown: -5027, eofErr: -5009,
 };
@@ -132,6 +132,8 @@ export class MemoryVolume {
     this.forks = new Map();
     this.nextFork = (volumeID << 16) + 1;
     this.calls = [];
+    this.closeReasons = [];
+    this.failOps = new Map();
     for (const [path, data] of Object.entries(files)) {
       let parent = 2;
       const parts = path.split("/");
@@ -244,6 +246,7 @@ export class MemoryVolume {
     const w = new Writer();
     const name = Object.keys(OP).find((k) => OP[k] === op);
     this.calls.push(name);
+    if (this.failOps.has(op)) return [this.failOps.get(op), new Uint8Array()];
     try {
       if (FORK_OPS.has(op)) {
         const fork = this.forks.get(r.u32());
@@ -267,7 +270,13 @@ export class MemoryVolume {
           }
           case OP.forkGetLength: w.u64(node[key].length); break;
           case OP.forkSetLength: { const n = r.u64(); const b = new Uint8Array(n); b.set(node[key].subarray(0, n)); node[key] = b; break; }
-          case OP.forkClose: this.forks.delete(fork.handle); break;
+          case OP.forkFlush: break;
+          case OP.forkClose: {
+            const reason = r.o < r.b.length ? r.u8() : 0;
+            this.closeReasons.push({ handle: fork.handle, reason });
+            this.forks.delete(fork.handle);
+            break;
+          }
           default: throw AFP.paramErr;
         }
         return [0, w.done()];
@@ -334,6 +343,8 @@ export class MemoryVolume {
           node.parent = dest.id; node.name = name;
           break;
         }
+        case OP.volumeFlush:
+          break;
         default:
           if (op >= OP.dtGetIcon && op <= OP.dtSetComment) return this.desktop(op, r, w);
           // A volume call this host does not implement.

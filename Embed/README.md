@@ -443,7 +443,7 @@ returned from `forkOpen`:
 | 0x49 | forkWrite | u32 handle, u64 offset, bytes | u64 end offset |
 | 0x4A | forkGetLength | u32 handle | u64 length |
 | 0x4B | forkSetLength | u32 handle, u64 length | — |
-| 0x4C | forkClose | u32 handle | — |
+| 0x4C | forkClose | u32 handle, u8 reason (0 client, 1 cleanup) | — |
 | 0x4D | volumeSetInfo | u16 volume, u32 dir ID, str path, u16 bitmap, u16 attributes, u32 created, u32 modified, 32 bytes Finder info | — |
 | 0x4E | volumeMove (flag bit 2) | u16 volume, u32 source dir ID, str source name, u32 destination dir ID, str new name ("" keeps the name) | — |
 | 0x50 | dtGetIcon (flag bit 1) | u16 volume, u32 creator, u32 type, u8 icon type | u32 tag, bitmap bytes (≤ 4096) |
@@ -454,12 +454,17 @@ returned from `forkOpen`:
 | 0x55 | dtGetAppl | u16 volume, u32 creator, u16 index (1-based) | u32 tag, u32 dir ID, str name |
 | 0x56 | dtGetComment | u16 volume, u32 node ID | comment bytes (≤ 199) |
 | 0x57 | dtSetComment | u16 volume, u32 node ID, comment bytes (none removes it) | — |
+| 0x58 | volumeFlush | u16 volume | — |
+| 0x59 | forkFlush | u32 handle | — |
 
 **Optional calls.** `volumeMove` and the dt calls are sent only for volumes
 whose flags ask for them, so a host built against the first release sees
 none. A host must answer every call; one it does not implement it answers
 with status -2 (unknown op) or -5024 (not supported). A declined
-`volumeMove` is CallNotSupported to the client. Desktop database calls
+`volumeMove` is CallNotSupported to the client. A declined `volumeFlush` or
+`forkFlush` is treated as success (0) for the client so write-through hosts
+that do not implement them need no change, while any other status (such as
+`diskFull`, `-5008`) reaches the client. Desktop database calls
 the host declines (or a volume without bit 1) are served from a bounded
 in-memory database the module keeps per volume while the server runs, so
 a Finder's FPOpenDT always succeeds and it never falls back to creating a
@@ -513,9 +518,15 @@ AccessDenied when that is the status, the one volume error its spec lists;
 MiscErr otherwise; the volume is not opened) and FPGetVolParms fail with
 MiscErr: the Mac is never shown a volume of zero bytes. (The block size, the
 last field, may be left off: 4096.) A refused `forkClose` is the client's
-FPCloseFork error (the fork reference is gone either way), and a refused
-`forkGetLength` fails the FPOpenFork, FPRead, FPWrite or FPGetForkParms that
-needed it (a fork FPOpenFork opened is closed again).
+FPCloseFork error (the fork reference is gone either way); `forkClose` also
+carries a trailing `u8 reason` (`0` for the client's own `FPCloseFork` or a
+completed internal copy, `1` when the engine cleans up an open fork on
+session end, server stop, `at_close`, or a rolled-back `FPOpenFork`; older
+hosts that read only `u32 handle` remain compatible). A refused `volumeFlush`
+or `forkFlush` (other than `-2` / `-5024`) is the client's `FPFlush` or
+`FPFlushFork` error. A refused `forkGetLength` fails the FPOpenFork, FPRead,
+FPWrite or FPGetForkParms that needed it (a fork FPOpenFork opened is closed
+again with reason `1`).
 
 `volumeSetInfo` carries FPSetFileParms, FPSetDirParms and FPSetFileDirParms
 (a Finder copying a file in sets its type, creator and flags this way). Its
