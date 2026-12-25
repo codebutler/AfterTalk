@@ -47,8 +47,12 @@ enum ScreenshotCapture {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
+                await runTimeCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
                 await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_LPR_CAPTURE"] == "1" {
+                await runLPRPrintingCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {
                 await runLivePAPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
@@ -1079,15 +1083,52 @@ enum ScreenshotCapture {
             appState.fileSharingService.connectedClients = 0
             appState.showAppleShareActivity = false
 
-            // 14. Settings — Printing tab (Virtual LaserWriter with LToUDP selected)
+            // 14. Settings — Printing tab (Virtual LaserWriter with LToUDP + LPR enabled & Recent Print Jobs)
             let savedPrintIface = appState.printSharingService.selectedInterface
+            let savedEnableLPR = appState.printSharingService.enableLPR
+            let savedLPRPort = appState.printSharingService.lprPort
+            let savedPrintJobs = appState.printSharingService.receivedJobs
+            let savedJobIndex = appState.printSharingService.selectedJobIndex
             appState.printSharingService.selectedInterface = LToUDPConstants.interfaceString()
+            appState.printSharingService.enableLPR = true
+            appState.printSharingService.lprPort = "515"
+            appState.printSharingService.receivedJobs = [
+                ReceivedPrintJobRecord(
+                    id: UUID(),
+                    title: "Quarterly Report",
+                    fromAddress: "192.168.1.42",
+                    byteCount: 18_432,
+                    receivedAt: Date().addingTimeInterval(-120),
+                    format: "PDF",
+                    detail: "Saved Quarterly Report.pdf",
+                    outputPath: nil,
+                    transport: .lpr,
+                    userHost: "eric@mac9",
+                    queue: "laserwriter"
+                ),
+                ReceivedPrintJobRecord(
+                    id: UUID(),
+                    title: "SimpleText Note",
+                    fromAddress: "65280.42",
+                    byteCount: 4_096,
+                    receivedAt: Date().addingTimeInterval(-600),
+                    format: "PDF",
+                    detail: "Saved SimpleText Note.pdf",
+                    outputPath: nil,
+                    transport: .pap
+                ),
+            ]
+            appState.printSharingService.selectedJobIndex = 0
             appState.selectedSettingsTab = 3
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("14-printing-settings.png", in: outputDir, focusedOnly: true)
             appState.printSharingService.selectedInterface = savedPrintIface
+            appState.printSharingService.enableLPR = savedEnableLPR
+            appState.printSharingService.lprPort = savedLPRPort
+            appState.printSharingService.receivedJobs = savedPrintJobs
+            appState.printSharingService.selectedJobIndex = savedJobIndex
             appState.aurpPeers = savedAURPPeers
             appState.selectedAURPPeerIndex = savedAURPIndex
             appState.enableLToUDP = savedLToUDP
@@ -1109,13 +1150,28 @@ enum ScreenshotCapture {
             appState.macIPGatewayService.subnetCIDR = savedMacIPSubnet
             appState.macIPGatewayService.dnsServer = savedMacIPDNS
 
+            // 14c. Settings — Network Time Server tab (TimeLord ATP + SNTP/NTP)
+            let savedTimeName = appState.timeServerService.serverName
+            let savedTimeIface = appState.timeServerService.selectedInterface
+            let savedTimePort = appState.timeServerService.sntpPortText
+            appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+            appState.selectedSettingsTab = 5
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("14c-time-settings.png", in: outputDir, focusedOnly: true)
+            appState.timeServerService.clearDemo()
+            appState.timeServerService.serverName = savedTimeName
+            appState.timeServerService.selectedInterface = savedTimeIface
+            appState.timeServerService.sntpPortText = savedTimePort
+
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 5
+            appState.selectedSettingsTab = 6
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false
@@ -1216,6 +1272,93 @@ enum ScreenshotCapture {
         Application.quit()
     }
 
+    private static func runLPRPrintingCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let printing = appState.printSharingService
+        let savedName = printing.printerName
+        let savedIface = printing.selectedInterface
+        let savedDest = printing.destinationKind
+        let savedOutDir = printing.outputDirectory
+        let savedEnableLPR = printing.enableLPR
+        let savedLPRPort = printing.lprPort
+        let savedRunning = printing.isRunning
+        let savedBoundLPR = printing.boundLPRAddress
+        let savedJobs = printing.receivedJobs
+        let savedIdx = printing.selectedJobIndex
+
+        // 1. Settings -> Printing (Off, LPR enabled on port 515 with privilege hint)
+        printing.printerName = "AfterTalk LaserWriter"
+        printing.selectedInterface = LToUDPConstants.interfaceString()
+        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+        printing.outputDirectory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads")
+            .appendingPathComponent("AfterTalk Prints")
+            .path
+        printing.enableLPR = true
+        printing.lprPort = "515"
+        printing.isRunning = false
+        printing.boundLPRAddress = ""
+        printing.receivedJobs = []
+        printing.selectedJobIndex = -1
+        appState.selectedSettingsTab = 3
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(350)
+        await snap("printing-lpr-settings-off.png", in: outputDir, focusedOnly: true)
+
+        // 2. Settings -> Printing (Running on LPR + PAP with Recent Print Jobs showing LPR & PAP)
+        printing.lprPort = "1515"
+        printing.isRunning = true
+        printing.boundLPRAddress = "192.168.1.42:1515"
+        printing.receivedJobs = [
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Quarterly Report",
+                fromAddress: "192.168.1.88",
+                byteCount: 24_576,
+                receivedAt: Date().addingTimeInterval(-90),
+                format: "PDF",
+                detail: "Saved Quarterly Report-20261225-152000.pdf",
+                outputPath: nil,
+                transport: .lpr,
+                userHost: "eric@mac9",
+                queue: "laserwriter"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "SimpleText Note",
+                fromAddress: "65280.42",
+                byteCount: 6_144,
+                receivedAt: Date().addingTimeInterval(-420),
+                format: "PDF",
+                detail: "Saved SimpleText Note-20261225-151430.pdf",
+                outputPath: nil,
+                transport: .pap
+            ),
+        ]
+        printing.selectedJobIndex = 0
+        await waitFrames(300)
+        await snap("printing-lpr-settings-active.png", in: outputDir, focusedOnly: true)
+
+        printing.printerName = savedName
+        printing.selectedInterface = savedIface
+        printing.destinationKind = savedDest
+        printing.outputDirectory = savedOutDir
+        printing.enableLPR = savedEnableLPR
+        printing.lprPort = savedLPRPort
+        printing.isRunning = savedRunning
+        printing.boundLPRAddress = savedBoundLPR
+        printing.receivedJobs = savedJobs
+        printing.selectedJobIndex = savedIdx
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
     private static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false
@@ -1246,6 +1389,47 @@ enum ScreenshotCapture {
         appState.macIPGatewayService.selectedInterface = savedIface
         appState.macIPGatewayService.subnetCIDR = savedSubnet
         appState.macIPGatewayService.dnsServer = savedDNS
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    private static func runTimeCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let savedName = appState.timeServerService.serverName
+        let savedIface = appState.timeServerService.selectedInterface
+        let savedPort = appState.timeServerService.sntpPortText
+        let savedTZ = appState.timeServerService.timeZoneModeIndex
+        let savedTL = appState.timeServerService.enableTimeLord
+        let savedSNTP = appState.timeServerService.enableSNTP
+
+        appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
+        appState.selectedSettingsTab = 5
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("time-settings-active.png", in: outputDir, focusedOnly: true)
+
+        appState.timeServerService.clearDemo()
+        appState.timeServerService.serverName = "AfterTalk"
+        appState.timeServerService.selectedInterface = LToUDPConstants.interfaceString()
+        appState.timeServerService.sntpPortText = "123"
+        appState.timeServerService.timeZoneModeIndex = 0
+        appState.timeServerService.enableTimeLord = true
+        appState.timeServerService.enableSNTP = true
+        await waitFrames(300)
+        await snap("time-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.timeServerService.serverName = savedName
+        appState.timeServerService.selectedInterface = savedIface
+        appState.timeServerService.sntpPortText = savedPort
+        appState.timeServerService.timeZoneModeIndex = savedTZ
+        appState.timeServerService.enableTimeLord = savedTL
+        appState.timeServerService.enableSNTP = savedSNTP
         appState.showSettings = false
         await waitFrames(150)
         Application.quit()

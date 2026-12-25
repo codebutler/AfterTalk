@@ -94,6 +94,7 @@ targets:
           - "-lAppleTalkP2P"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
+          - "-lTimeServer"
           - "-lShared"
           - "-lUtilities"
       configs:
@@ -110,6 +111,7 @@ targets:
       - target: AppleTalkP2P
       - target: MacIPGateway
       - target: PAPProtocol
+      - target: TimeServer
       - target: Utilities
       - target: Shared
       - sdk: FSKit.framework
@@ -477,6 +479,10 @@ targets:
       - target: Utilities
       - package: swift-log
         product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
 
   MacIPGateway:
     type: library.static
@@ -488,6 +494,48 @@ targets:
     settings:
       base:
         PRODUCT_NAME: MacIPGateway
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+
+  TimeServer:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/TimeServer
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: TimeServer
         DEFINES_MODULE: YES
         OTHER_SWIFT_FLAGS:
           - "-Xcc"
@@ -616,6 +664,7 @@ schemes:
         AppleTalkP2P: all
         MacIPGateway: all
         PAPProtocol: all
+        TimeServer: all
         Utilities: all
         Shared: all
     run:

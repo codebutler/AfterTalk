@@ -85,13 +85,15 @@ var packageTargets: [Target] = [
         path: "Libraries/AppleTalkP2P"
     ),
 
-    // PAP (Printer Access Protocol) + PostScript DSC 2.0 client/server
+    // PAP (Printer Access Protocol), RFC 1179 LPR, and PostScript DSC 2.0 client/server
     .target(
         name: "PAPProtocol",
         dependencies: [
             "AppleTalkCore",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Libraries/PAPProtocol"
     ),
@@ -107,6 +109,19 @@ var packageTargets: [Target] = [
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Libraries/MacIPGateway"
+    ),
+
+    // Network Time Server (Classic Mac TimeLord over AppleTalk ATP + RFC 4330 SNTP/NTP)
+    .target(
+        name: "TimeServer",
+        dependencies: [
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/TimeServer"
     ),
 
     // Utilities
@@ -218,6 +233,7 @@ var packageTargets: [Target] = [
             "AppleTalkP2P",
             "MacIPGateway",
             "PAPProtocol",
+            "TimeServer",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -277,6 +293,8 @@ var packageTargets: [Target] = [
         name: "PAPProtocolTests",
         dependencies: [
             "PAPProtocol", "AppleTalkCore", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Tests/PAPProtocolTests"
     ),
@@ -288,6 +306,15 @@ var packageTargets: [Target] = [
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ],
         path: "Tests/MacIPGatewayTests"
+    ),
+    .testTarget(
+        name: "TimeServerTests",
+        dependencies: [
+            "TimeServer", "AppleTalkCore", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/TimeServerTests"
     ),
     .testTarget(
         name: "AppleTalkRouterTests",
@@ -340,6 +367,7 @@ if enableGUI {
                 "AppleTalkP2P",
                 "MacIPGateway",
                 "PAPProtocol",
+                "TimeServer",
                 "Utilities",
                 "Shared",
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
@@ -438,6 +466,11 @@ let package = Package(
         .library(
             name: "MacIPGateway",
             targets: ["MacIPGateway"]
+        ),
+        // Network Time Server (TimeLord ATP + SNTP/NTP)
+        .library(
+            name: "TimeServer",
+            targets: ["TimeServer"]
         ),
         // AFP CLI client
         .executable(

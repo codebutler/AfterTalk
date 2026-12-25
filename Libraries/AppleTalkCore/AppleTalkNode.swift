@@ -162,7 +162,8 @@ public final class AppleTalkNode: @unchecked Sendable {
     ///   - mac: the port's hardware address.
     public init(device: any RawFrameDevice, mac: [UInt8], limits: Limits = Limits()) {
         self.limits = limits
-        self.service = LocalAppleTalkService(device: device, mac: mac)
+        // AppleTalkNode runs its own Echoer in `runServices()` (supporting intranode echoes and stats).
+        self.service = LocalAppleTalkService(device: device, mac: mac, autoRespondToAEP: false)
         let service = self.service, lifetime = limits.trustLifetime
         Task { await service.setTrustLifetime(lifetime) }
         self.servicesQueue = DatagramQueue(capacity: limits.servicesQueue)
@@ -539,11 +540,21 @@ public final class AppleTalkNode: @unchecked Sendable {
     }
 
     private func handleEcho(_ datagram: AppleTalkDatagram) async {
-        var reply = Data(datagram.payload)
-        guard reply.first == 1 else { return }  // echo request
-        reply[0] = 2  // echo reply
-        let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
-        try? await send(from: Self.echoerSocket, to: requester, protocolType: Self.protocolAEP, payload: reply, replyingTo: datagram.linkSource)
+        guard let reply = AEPResponder.makeReply(
+            for: datagram,
+            localAddress: address,
+            networkRange: router?.networkRange,
+            allowIntranodeSelf: true
+        ) else {
+            return
+        }
+        try? await send(
+            from: reply.sourceSocket,
+            to: reply.destination,
+            protocolType: reply.protocolType,
+            payload: reply.payload,
+            replyingTo: reply.replyHardwareAddress
+        )
     }
 
     /// Registered names matching an NBP lookup (`=` any object or type, `≈` partial,

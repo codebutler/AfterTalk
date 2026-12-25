@@ -1125,8 +1125,10 @@ public final class NativeWindowManager {
                 }
                 ImGui.End()
             } else if isCombo {
-                if CImGui_BeginNativeComboPopup("##Combo_00", minWidth, maxHeight) {
+                let comboPopupId = "##Combo_00"
+                if CImGui_BeginNativeComboPopup(comboPopupId, minWidth, maxHeight) {
                     if ImGui.IsKeyPressed(ImGuiKey_Escape, false) {
+                        ImGui.CloseCurrentPopup()
                         shouldClosePopup = true
                     }
                     content()
@@ -1135,6 +1137,11 @@ public final class NativeWindowManager {
                         shouldClosePopup = true
                     }
                     CImGui_EndNativeComboPopup()
+                    if !ImGui.IsPopupOpen(comboPopupId, 0) {
+                        shouldClosePopup = true
+                    }
+                } else {
+                    shouldClosePopup = true
                 }
             } else {
                 // Menu popup: use real ImGui.OpenPopup + BeginPopup so Platinum MDEF 0 borders,

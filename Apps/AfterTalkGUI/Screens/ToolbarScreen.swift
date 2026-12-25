@@ -108,7 +108,7 @@ struct ToolbarScreen: Screen {
             )
             let canToggleAppleShare = sharing.isRunning || (!sharing.isStarting && !sharing.volumes.isEmpty)
             let printInterfaces = appState.printSharingInterfaces
-            let canTogglePrinting = printing.isRunning || (!printing.isStarting && !printInterfaces.isEmpty && printing.currentOutputMode != nil)
+            let canTogglePrinting = printing.isRunning || (!printing.isStarting && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil)
             PlatinumBevelButton(
                 "tb_filesharing",
                 icon: icons.appleShare32,
@@ -153,6 +153,9 @@ struct ToolbarScreen: Screen {
                 Separator()
                 MenuItem("MacIP Gateway Settings...") {
                     appState.openMacIPSettingsWindow()
+                }
+                MenuItem("Network Time Settings...") {
+                    appState.openTimeSettingsWindow()
                 }
             }
 

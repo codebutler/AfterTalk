@@ -114,6 +114,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "02A1FE788B5F50074D83F60C"
+               BuildableName = "libTimeServer.a"
+               BlueprintName = "TimeServer"
+               ReferencedContainer = "container:AfterTalk.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "89D9EFDFE0A06C64134FC0C3"
                BuildableName = "libUtilities.a"
                BlueprintName = "Utilities"

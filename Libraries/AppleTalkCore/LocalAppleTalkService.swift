@@ -29,6 +29,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private var receiveDevice: (any RawFrameDevice)?
     /// The device was handed in by the caller, who owns its lifetime.
     private let injected: Bool
+    /// When true (default), automatically replies to AEP Echo Requests on DDP socket 4
+    /// once `localAddress` is set (Inside AppleTalk Ch. 6).
+    private var autoRespondToAEP: Bool
     private var sourceMac: MacAddress?
     private var localAddress: AppleTalkAddress?
     private var routerInfo: AppleTalkRouterInfo?
@@ -95,18 +98,25 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// suspension (see `paceBurst()`).
     private var unsuspendedReads = 0
 
-    public init() {
+    public init(autoRespondToAEP: Bool = true) {
         injected = false
+        self.autoRespondToAEP = autoRespondToAEP
     }
 
     /// Run over a device the caller owns, with the caller's MAC address.
     ///
     /// `open(interface:promiscuous:)` is then a no-op, and `close()` detaches
     /// from the device without closing it.
-    public init(device: any RawFrameDevice, mac: [UInt8]) {
+    public init(device: any RawFrameDevice, mac: [UInt8], autoRespondToAEP: Bool = true) {
         self.device = device
         self.sourceMac = MacAddress(bytes: mac)
         self.injected = true
+        self.autoRespondToAEP = autoRespondToAEP
+    }
+
+    /// Enable or disable the built-in AEP Echoer responder on DDP socket 4.
+    public func setAutoRespondToAEP(_ enabled: Bool) {
+        self.autoRespondToAEP = enabled
     }
 
     public func hardwareAddress() async throws -> [UInt8] {
@@ -296,7 +306,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                 observePassiveRTMP(ddp)
                 glean(ddp, frame: frame)
                 logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
-                pendingDatagrams.append(AppleTalkDatagram(
+                let datagram = AppleTalkDatagram(
                     sourceNet: ddp.source.network,
                     sourceNode: ddp.source.node,
                     sourceSocket: ddp.source.socket,
@@ -306,7 +316,17 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                     protocolType: ddp.protocolType,
                     payload: ddp.payload,
                     linkSource: linkSrc
-                ))
+                )
+                if autoRespondToAEP,
+                   let reply = AEPResponder.makeReply(
+                       for: datagram,
+                       localAddress: localAddress,
+                       networkRange: activeRouter?.networkRange
+                   ) {
+                    sendImmediateAEPReply(reply)
+                    continue
+                }
+                pendingDatagrams.append(datagram)
             } else if let message = AARPHelper.parse(parsed.payload), let device {
                 handleAARP(message, device: device)
             }
@@ -415,6 +435,33 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             return
         }
         learn(Self.gleanedFromData, address: AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0), mac: mac)
+    }
+
+    /// Transmit an immediate AEP Echo Reply from socket 4 without waiting for an AARP round-trip.
+    private func sendImmediateAEPReply(_ reply: AEPResponder.Reply) {
+        guard let device, let sourceMac, let localAddress else { return }
+        let sourceAddress = AppleTalkAddress(
+            network: localAddress.network,
+            node: localAddress.node,
+            socket: reply.sourceSocket
+        )
+        let ddp = DDPHelper.buildLongHeader(
+            destination: reply.destination,
+            source: sourceAddress,
+            protocolType: reply.protocolType,
+            payload: reply.payload
+        )
+        let destMac: MacAddress
+        if let macBytes = reply.replyHardwareAddress, macBytes.count == 6, (macBytes[0] & 0x01) == 0 {
+            destMac = MacAddress(bytes: macBytes)
+        } else {
+            let nextHop = nextHopAddress(for: reply.destination)
+            let key = AppleTalkAddress(network: nextHop.network, node: nextHop.node, socket: 0)
+            destMac = aarpCache.mac(for: key) ?? EtherTalkConstants.broadcastMac
+        }
+        let frame = EtherTalkFramer.buildAppleTalkFrame(destination: destMac, source: sourceMac, payload: ddp)
+        logger.trace("AEP: Echo Reply (\(reply.payload.count)B) -> \(reply.destination.network).\(reply.destination.node):\(reply.destination.socket)")
+        try? device.writeFrame(frame)
     }
 
     /// Send one datagram to an explicit hardware address: the direct reply

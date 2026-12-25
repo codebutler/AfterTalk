@@ -1162,21 +1162,21 @@ public actor AppleTalkRouter {
         await transmit(lkUpDDP, outPort: portID, target: target)
     }
 
-    // MARK: - AEP Echoer (Socket 4, Inside AppleTalk Ch. 4)
+    // MARK: - AEP Echoer (Socket 4, Inside AppleTalk Ch. 6)
 
     private func handleAEPSocket(_ packet: IncomingRouterPacket) async {
         let ddp = packet.datagram
-        guard ddp.protocolType == DDPConstants.protocolAEP,
-              ddp.payload.first == 0x01,
+        guard ddp.protocolType == AEPConstants.protocolType,
+              ddp.source.node != 0, ddp.source.node != 0xFF,
+              ddp.source.socket != 0, ddp.source.socket != 0xFF,
+              let replyPayload = AEPPacketBuilder.buildReplyFromRequest(ddp.payload),
               let ingress = activePorts[packet.portID] else {
             return
         }
-        var replyPayload = Data(ddp.payload)
-        replyPayload[replyPayload.startIndex] = 0x02 // AEP Echo Reply
         let reply = DDPDatagram(
-            source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: DDPConstants.aepSocket),
+            source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: AEPConstants.echoerSocket),
             destination: ddp.source,
-            protocolType: DDPConstants.protocolAEP,
+            protocolType: AEPConstants.protocolType,
             payload: replyPayload
         )
         await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)

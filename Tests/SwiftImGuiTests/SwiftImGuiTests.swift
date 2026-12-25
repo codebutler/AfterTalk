@@ -830,4 +830,81 @@ struct NativeWindowManagerLifecycleTests {
         #expect(mgr.activeOverlayCount == 0)
         #expect(host.destroyedKeys.contains("###browser_1"))
     }
+
+    @Test("Native combo popup opens, renders, and dismisses without crashing")
+    func nativeComboPopupLifecycle() {
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: 1.0,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true
+              ) else {
+            Issue.record("Failed to create shared atlas or root ImGuiContext")
+            return
+        }
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        var selected: Int32 = 0
+        var openCombo = false
+
+        func stepFrame() {
+            ImGuiBootstrap.prepareFrame()
+            mgr.beginFrame()
+
+            UIBuilder.render {
+                Window("Settings###settings", size: ImVec2(400, 300)) {
+                    if openCombo {
+                        let _ = {
+                            mgr.toggleComboPopup(
+                                id: "##native_combo_##transport",
+                                anchor: ImVec2(10, 40),
+                                minWidth: 160,
+                                maxHeight: 160
+                            )
+                            openCombo = false
+                        }()
+                    }
+                    Combo(
+                        "##transport",
+                        currentItem: Binding(get: { selected }, set: { selected = $0 }),
+                        items: ["EtherTalk", "TCP/IP (DSI)", "LocalTalk"]
+                    )
+                }
+            }
+
+            WindowFocusTracker.shared.endFrame()
+            mgr.endFrame()
+        }
+
+        // Frame 1: window opens without combo popup
+        stepFrame()
+        #expect(mgr.activeWindowCount == 1)
+        #expect(mgr.activeOverlayCount == 0)
+
+        // Frame 2: opening native combo popup renders via OpenPopup + BeginPopup without asserting
+        openCombo = true
+        stepFrame()
+        #expect(mgr.activeOverlayCount == 1)
+        #expect(host.popupParentsByKey.values.contains("###settings"))
+
+        // Frame 3: stays open cleanly across subsequent frames
+        stepFrame()
+        #expect(mgr.activeOverlayCount == 1)
+
+        // Frame 4: dismissing popups destroys the combo overlay
+        mgr.dismissAllPopups()
+        stepFrame()
+        #expect(mgr.activeOverlayCount == 0)
+    }
 }
