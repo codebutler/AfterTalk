@@ -1780,61 +1780,7 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
-        // Group 3: Live Connection Log
-        PlatinumGroupBox("Live Connection Log", width: tabInnerWidth) { [self] in
-            ListFontScope { [self] in
-                Table(
-                    "##proxy_conn_log",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 100)
-                ) { [self] in
-                    TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 42)
-                    TableSetupColumn("Request / Session", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                    TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 118)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    ForEachIndex(0..<proxy.logEntries.count) { i in
-                        let entry = proxy.logEntries[i]
-                        TableNextRow()
-
-                        TableNextColumn()
-                        Text(entry.kind.rawValue)
-
-                        TableNextColumn()
-                        Text(entry.summary).tooltip("\(entry.clientAddress) — \(entry.summary)")
-
-                        TableNextColumn()
-                        if entry.isError {
-                            Text(entry.status)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
-                        } else {
-                            Text(entry.status)
-                        }
-                    }
-                }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
-            }
-
-            Spacing()
-            Caption(
-                proxy.logEntries.isEmpty
-                    ? "No proxy or TLS bridge activity yet."
-                    : "Showing \(PlatinumForm.plural(proxy.logEntries.count, "recent event")) (ring buffer)."
-            )
-            let clearW: Float = 68
-            SameLine(offsetFromStartX: boxInnerWidth - clearW)
-            BeginDisabled(proxy.logEntries.isEmpty) { [self] in
-                Button("Clear##proxy_log_clear", size: ImVec2(clearW, 0)) { [self] in
-                    proxy.clearLog()
-                }
-            }
-        }
-
-        Spacing()
+        // Footer row: Classic Mac software links on left, dedicated Connection Log window button on right
         ClassicSoftwareLinks(
             prefix: "Classic Mac internet apps:",
             links: [
@@ -1844,6 +1790,12 @@ struct SettingsScreen: Screen {
                 ExternalLinkItem(label: "Ircle", url: "https://macintoshgarden.org/apps/ircle-3"),
             ]
         )
+
+        let logBtnW: Float = 132
+        SameLine(offsetFromStartX: tabInnerWidth - logBtnW)
+        Button("Connection Log...", size: ImVec2(logBtnW, 0)) { [self] in
+            appState.openRetroProxyLogWindow()
+        }
     }
 
     // MARK: - Tab 7: Appearance

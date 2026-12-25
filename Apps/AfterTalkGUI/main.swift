@@ -66,6 +66,9 @@ struct AfterTalkScene: Scene {
                 state.helperMonitor.disconnect()
             }
         }
+        if state.showRetroProxyLog {
+            RetroProxyLogScreen(appState: state).render()
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -523,6 +526,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("Retro Proxy Settings...") {
                 appState.openRetroProxySettingsWindow()
             }
+            NativeMenuItem("Retro Proxy Log...") {
+                appState.openRetroProxyLogWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("AppleTalk Tools...") {
                 appState.openAppleTalkToolsWindow()
@@ -618,6 +624,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+                    }
+                }
+                if appState.showRetroProxyLog {
+                    NativeMenuItem("Retro Proxy Log", isChecked: {
+                        if case .retroProxyLog = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
                     }
                 }
                 if appState.showHelperMonitor {

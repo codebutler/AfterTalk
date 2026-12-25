@@ -160,6 +160,9 @@ struct ToolbarScreen: Screen {
                 MenuItem("Retro Proxy Settings...") {
                     appState.openRetroProxySettingsWindow()
                 }
+                MenuItem("Retro Proxy Log...") {
+                    appState.openRetroProxyLogWindow()
+                }
             }
 
             SameLine(spacing: 0)

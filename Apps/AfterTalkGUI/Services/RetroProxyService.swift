@@ -59,6 +59,7 @@ final class RetroProxyService {
 
     // Live connection log (newest first for display)
     @State var logEntries: [RetroProxyLogEntry] = []
+    @State var logFilterIndex: Int32 = 0
 
     private let logBuffer = RetroProxyLogBuffer(capacity: 200)
     private var httpServer: RetroHTTPProxyServer?

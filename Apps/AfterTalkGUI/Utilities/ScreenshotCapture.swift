@@ -1278,14 +1278,22 @@ enum ScreenshotCapture {
             appState.timeServerService.selectedInterface = savedTimeIface
             appState.timeServerService.sntpPortText = savedTimePort
 
-            // 14d. Settings — Retro Proxy & TLS Bridge tab
+            // 14d. Settings — Retro Proxy & TLS Bridge tab + dedicated Retro Proxy Log window
             appState.retroProxyService.seedDemo(mode: .retro)
             appState.selectedSettingsTab = 6
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("14d-proxy-settings.png", in: outputDir, focusedOnly: true)
+            appState.showSettings = false
+
+            appState.showRetroProxyLog = true
+            SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+            await waitFrames(300)
+            await snap("14e-proxy-log.png", in: outputDir, focusedOnly: true)
+            appState.showRetroProxyLog = false
             appState.retroProxyService.clearDemo()
+            appState.showSettings = true
 
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
@@ -1501,7 +1509,7 @@ enum ScreenshotCapture {
         appState.selectScheme(10)
         await waitFrames(250)
 
-        // 1. Active Retro/Readability HTTP Proxy + TLS Bridge + live connection log
+        // 1. Active Retro/Readability HTTP Proxy + TLS Bridge
         appState.retroProxyService.seedDemo(mode: .retro)
         appState.selectedSettingsTab = 6
         appState.showSettings = true
@@ -1514,9 +1522,21 @@ enum ScreenshotCapture {
         await waitFrames(300)
         await snap("proxy-settings-wayback.png", in: outputDir, focusedOnly: true)
 
-        // 3. Stopped / Idle state
+        // 3. Dedicated Retro Proxy Log window
+        appState.showSettings = false
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.retroProxyService.logFilterIndex = 0
+        appState.showRetroProxyLog = true
+        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+        await waitFrames(400)
+        await snap("proxy-connection-log.png", in: outputDir, focusedOnly: true)
+        appState.showRetroProxyLog = false
+
+        // 4. Stopped / Idle state
         appState.retroProxyService.clearDemo()
         appState.retroProxyService.transformModeIndex = 0
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("proxy-settings-off.png", in: outputDir, focusedOnly: true)
 
