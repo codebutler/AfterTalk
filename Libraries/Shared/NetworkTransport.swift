@@ -1,7 +1,7 @@
 // NetworkTransport.swift
 // Shared
 //
-// Unified transport enum for all network transports (TCP, EtherTalk, LToUDP)
+// Unified transport enum for all network transports (TCP, EtherTalk, LToUDP, AURP)
 // Used by CLI, helper daemon, and XPC protocol
 
 #if os(WASI)
@@ -21,6 +21,9 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
     /// AFP over AppleTalk/ASP via LocalTalk over UDP multicast (default 239.192.76.84:1954)
     case ltoUDP(group: String = "239.192.76.84", port: UInt16 = 1954)
 
+    /// AFP over AppleTalk/ASP via RFC 1504 AURP over UDP (default port 387)
+    case aurp(peerHost: String, peerPort: UInt16 = 387, localPort: UInt16 = 387)
+
     /// Human-readable description
     public var description: String {
         switch self {
@@ -30,6 +33,8 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
             return "ethertalk://\(interface)"
         case .ltoUDP(let group, let port):
             return "ltoudp://\(group):\(port)"
+        case .aurp(let peerHost, let peerPort, _):
+            return "aurp://\(peerHost):\(peerPort)"
         }
     }
 
@@ -38,7 +43,7 @@ public enum NetworkTransport: Sendable, Equatable, Hashable, Codable, CustomStri
         switch self {
         case .tcp:
             return false  // TCP has no NBP
-        case .etherTalk, .ltoUDP:
+        case .etherTalk, .ltoUDP, .aurp:
             return true
         }
     }

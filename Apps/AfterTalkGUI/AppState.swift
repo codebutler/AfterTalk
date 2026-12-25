@@ -38,6 +38,7 @@ enum ServerAddressTransport: Int32, CaseIterable {
     case tcp = 0
     case appleTalk = 1
     case ltoUDP = 2
+    case aurp = 3
 }
 
 /// A unified row inside the Chooser's server list.
@@ -83,6 +84,7 @@ struct ServerSelection {
     enum Transport {
         case etherTalk(interface: String, address: AppleTalkAddress)
         case ltoUDP(group: String, port: UInt16, address: AppleTalkAddress)
+        case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16, address: AppleTalkAddress)
         case tcp(host: String, port: UInt16)
     }
 
@@ -105,6 +107,8 @@ struct ServerSelection {
             return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
         case .ltoUDP(let group, let port, let addr):
             return "\(addr.network).\(addr.node).\(addr.socket) · LToUDP (\(group):\(port))"
+        case .aurp(let peerHost, let peerPort, _, let addr):
+            return "\(addr.network).\(addr.node).\(addr.socket) · AURP (\(peerHost):\(peerPort))"
         }
     }
 }
@@ -231,6 +235,7 @@ final class AppState {
     private static let browsingActiveDefaultsKey = "AfterTalkGUI.AppleTalkBrowsingActive"
     private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
     private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
+    private static let aurpPeersDefaultsKey = "AfterTalkGUI.AURPPeers"
 
     // MARK: - Window Visibility State
 
@@ -256,6 +261,8 @@ final class AppState {
     @State var addressDraftLToUDPGroup: String = LToUDPConstants.defaultMulticastGroup
     @State var addressDraftLToUDPPort: String = "\(LToUDPConstants.defaultPort)"
     @State var addressDraftLToUDPTarget: String = ""
+    @State var addressDraftAURPPeer: String = ""
+    @State var addressDraftAURPTarget: String = ""
     @State var addressDraftError: String = ""
 
     /// When set, the widget gallery captures itself to this path after a few frames.
@@ -285,6 +292,9 @@ final class AppState {
     @State var nbpZone: String = "*"
     @State var appleTalkBrowsingMode: Int32 = 1  // 1 = Active, 0 = Inactive
     @State var enableLToUDP: Bool = true
+    @State var aurpPeers: [String] = []
+    @State var aurpPeerDraft: String = ""
+    @State var selectedAURPPeerIndex: Int32 = -1
     @State var globalLocalNode: String = "1"
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
 
@@ -383,6 +393,10 @@ final class AppState {
         if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
             enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
         }
+        if let storedPeers = defaults.stringArray(forKey: Self.aurpPeersDefaultsKey) {
+            aurpPeers = storedPeers
+            selectedAURPPeerIndex = storedPeers.isEmpty ? -1 : 0
+        }
         if let storedTx = defaults.object(forKey: Self.addressTransportDefaultsKey) as? Int,
            let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
             addressDraftTransport = tx.rawValue
@@ -432,6 +446,7 @@ final class AppState {
         defaults.set(globalLocalNode, forKey: Self.localNodeDefaultsKey)
         defaults.set(appleTalkBrowsingMode == 1, forKey: Self.browsingActiveDefaultsKey)
         defaults.set(enableLToUDP, forKey: Self.enableLToUDPDefaultsKey)
+        defaults.set(aurpPeers, forKey: Self.aurpPeersDefaultsKey)
     }
 
     func persistAddressDraftTransport() {
@@ -1094,7 +1109,44 @@ final class AppState {
         if enableLToUDP {
             targets.append(LToUDPConstants.interfaceString())
         }
+        for peer in aurpPeers {
+            if let parsed = AURPConstants.parseSpec(peer) {
+                targets.append(AURPConstants.interfaceString(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                ))
+            }
+        }
         return targets
+    }
+
+    func addAURPPeer(_ raw: String) {
+        guard let parsed = AURPConstants.parseSpec(raw) else { return }
+        let normalized = parsed.peerPort == AURPConstants.defaultPort
+            ? parsed.peerHost
+            : "\(parsed.peerHost):\(parsed.peerPort)"
+        guard !aurpPeers.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) else { return }
+        aurpPeers.append(normalized)
+        selectedAURPPeerIndex = Int32(aurpPeers.count - 1)
+        aurpPeerDraft = ""
+        persistAppleTalkPreferences()
+        if appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
+    }
+
+    func removeSelectedAURPPeer() {
+        let idx = Int(selectedAURPPeerIndex)
+        guard idx >= 0, idx < aurpPeers.count else { return }
+        aurpPeers.remove(at: idx)
+        if selectedAURPPeerIndex >= Int32(aurpPeers.count) {
+            selectedAURPPeerIndex = Int32(aurpPeers.count) - 1
+        }
+        persistAppleTalkPreferences()
+        if appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
     }
 
     func setEnableLToUDP(_ enabled: Bool) {
@@ -1106,7 +1158,7 @@ final class AppState {
         }
     }
 
-    /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk or LToUDP).
+    /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk, LToUDP, or AURP).
     func serverSelection(for server: DiscoveredServer) -> ServerSelection? {
         let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
         if server.interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
@@ -1116,6 +1168,18 @@ final class AppState {
                 transport: .ltoUDP(
                     group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
                     port: parsed?.port ?? LToUDPConstants.defaultPort,
+                    address: addr
+                )
+            )
+        }
+        if server.interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+           let parsed = AURPConstants.parseSpec(server.interface) {
+            return ServerSelection(
+                name: server.displayName,
+                transport: .aurp(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort,
                     address: addr
                 )
             )
@@ -1341,7 +1405,7 @@ final class AppState {
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
-            case .ltoUDP: return false
+            case .ltoUDP, .aurp: return false
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
@@ -1371,6 +1435,19 @@ final class AppState {
                         localNode: localNode,
                         ioFactory: { @Sendable () -> AppleTalkDatagramIO in
                             LToUDPService(group: group, port: port)
+                        }
+                    )
+                case .aurp(let peerHost, let peerPort, let localPort, let address):
+                    transport = AppleTalkTransport(
+                        interface: AURPConstants.interfaceString(
+                            peerHost: peerHost,
+                            peerPort: peerPort,
+                            localPort: localPort
+                        ),
+                        serverSLS: address,
+                        localNode: localNode,
+                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                         }
                     )
                 case .tcp(let host, let port):
@@ -1801,6 +1878,11 @@ final class AppState {
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = p
             iface = group
+        case .aurp(let peerHost, let peerPort, _, let addr):
+            transportType = "aurp"
+            host = "\(addr.network).\(addr.node).\(addr.socket)"
+            port = peerPort
+            iface = peerHost
         }
 
         let existingSaved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) })
@@ -1850,6 +1932,12 @@ final class AppState {
                 && saved.port == p
             if !baseMatches { return false }
             return saved.interface == nil || saved.interface == group
+        case .aurp(let peerHost, let peerPort, _, let addr):
+            let baseMatches = saved.transportType == "aurp"
+                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
+                && saved.port == peerPort
+            if !baseMatches { return false }
+            return saved.interface == nil || saved.interface == peerHost
         }
     }
 
@@ -1904,6 +1992,25 @@ final class AppState {
             selection = ServerSelection(
                 name: saved.name,
                 transport: .ltoUDP(group: group, port: port, address: addr)
+            )
+        case "aurp":
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {
+                showError(title: "Invalid Server Address", message: "Invalid saved AURP AppleTalk address: \(saved.host)")
+                return
+            }
+            guard let peerHost = saved.interface, !peerHost.isEmpty else {
+                showError(title: "Invalid AURP Peer", message: "Missing AURP peer host for \(saved.name).")
+                return
+            }
+            let peerPort = saved.port > 0 ? saved.port : AURPConstants.defaultPort
+            selection = ServerSelection(
+                name: saved.name,
+                transport: .aurp(
+                    peerHost: peerHost,
+                    peerPort: peerPort,
+                    localPort: AURPConstants.defaultPort,
+                    address: addr
+                )
             )
         default:
             return

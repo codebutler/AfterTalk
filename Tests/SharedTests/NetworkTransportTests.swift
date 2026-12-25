@@ -43,6 +43,18 @@ import Foundation
         }
     }
 
+    @Test func aurpTransportInit() {
+        let transport = NetworkTransport.aurp(peerHost: "air.example.com")
+
+        if case .aurp(let peerHost, let peerPort, let localPort) = transport {
+            #expect(peerHost == "air.example.com")
+            #expect(peerPort == 387)
+            #expect(localPort == 387)
+        } else {
+            Issue.record("Expected aurp transport")
+        }
+    }
+
     // MARK: - Description Tests
 
     @Test func tcpDescription() {
@@ -75,6 +87,11 @@ import Foundation
         #expect(transport.description == "ltoudp://239.192.76.84:1954")
     }
 
+    @Test func aurpDescription() {
+        let transport = NetworkTransport.aurp(peerHost: "192.168.1.9", peerPort: 387, localPort: 387)
+        #expect(transport.description == "aurp://192.168.1.9:387")
+    }
+
     // MARK: - supportsDiscovery Tests
 
     @Test func tcpDoesNotSupportDiscovery() {
@@ -89,6 +106,11 @@ import Foundation
 
     @Test func ltoUDPSupportsDiscovery() {
         let transport = NetworkTransport.ltoUDP()
+        #expect(transport.supportsDiscovery == true)
+    }
+
+    @Test func aurpSupportsDiscovery() {
+        let transport = NetworkTransport.aurp(peerHost: "192.168.1.9")
         #expect(transport.supportsDiscovery == true)
     }
 
@@ -206,6 +228,18 @@ import Foundation
 
     @Test func ltoUDPCodable() throws {
         let original = NetworkTransport.ltoUDP(group: "239.192.76.84", port: 1954)
+
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(NetworkTransport.self, from: data)
+
+        #expect(original == decoded)
+    }
+
+    @Test func aurpCodable() throws {
+        let original = NetworkTransport.aurp(peerHost: "air.example.com", peerPort: 387, localPort: 1387)
 
         let encoder = JSONEncoder()
         let data = try encoder.encode(original)

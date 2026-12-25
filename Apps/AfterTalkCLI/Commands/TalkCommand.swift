@@ -30,7 +30,13 @@ struct TalkCommand: AsyncParsableCommand {
     @Option(name: .long, help: "LToUDP multicast group[:port] (default: 239.192.76.84:1954)")
     var ltoudpGroup: String?
 
-    @Option(name: .long, help: "Transport: ethertalk or ltoudp")
+    @Option(name: .long, help: "AURP tunnel peer host[:port] (default port: 387)")
+    var aurp: String?
+
+    @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
+    var aurpLocalPort: UInt16 = AURPConstants.defaultPort
+
+    @Option(name: .long, help: "Transport: ethertalk, ltoudp, or aurp")
     var transport: String?
 
     /// Resolve the interface to use, preferring explicit option, then default route.
@@ -43,6 +49,13 @@ struct TalkCommand: AsyncParsableCommand {
 
     /// Create NetworkTransport from options
     func resolveTransport() -> NetworkTransport {
+        if let aurpSpec = aurp, let parsed = AURPConstants.parseSpec(aurpSpec) {
+            return .aurp(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: aurpLocalPort
+            )
+        }
         if ltoudp || ltoudpGroup != nil || transport?.lowercased() == "ltoudp" {
             if let spec = ltoudpGroup, let parsed = LToUDPConstants.parseSpec(spec) {
                 return .ltoUDP(group: parsed.group, port: parsed.port)
@@ -158,6 +171,9 @@ struct TalkCommand: AsyncParsableCommand {
             case .ltoUDP(let group, let port):
                 interface = LToUDPConstants.interfaceString(group: group, port: port)
                 io = LToUDPService(group: group, port: port)
+            case .aurp(let peerHost, let peerPort, let localPort):
+                interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
             }
 
             let interfaceSpec: String
@@ -236,7 +252,20 @@ struct TalkCommand: AsyncParsableCommand {
                 let io = LToUDPService(group: group, port: port, preferredNode: localNode == 1 ? nil : localNode)
                 try await io.open(interface: spec, promiscuous: true)
                 do {
-                    try await runResolveNBPOnly(io: io, spec: spec)
+                    try await runResolveNBPOnly(io: io, spec: spec, label: "LToUDP")
+                    await io.close()
+                } catch {
+                    await io.close()
+                    throw error
+                }
+                return
+            }
+            if case .aurp(let peerHost, let peerPort, let localPort) = transport {
+                let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                let io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                try await io.open(interface: spec, promiscuous: true)
+                do {
+                    try await runResolveNBPOnly(io: io, spec: spec, label: "AURP \(peerHost):\(peerPort)")
                     await io.close()
                 } catch {
                     await io.close()
@@ -258,9 +287,9 @@ struct TalkCommand: AsyncParsableCommand {
             }
         }
 
-        private func runResolveNBPOnly(io: AppleTalkDatagramIO, spec: String) async throws {
+        private func runResolveNBPOnly(io: AppleTalkDatagramIO, spec: String, label: String) async throws {
             if let address = try? AddressParser.parseAddress(target) {
-                print("\(address.network).\(address.node).\(address.socket) (LToUDP node \(address.node); no AARP MAC on LocalTalk)")
+                print("\(address.network).\(address.node).\(address.socket) (\(label); no AARP MAC)")
                 return
             }
             let (object, type, zone) = parseNBPName(target)

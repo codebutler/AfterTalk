@@ -171,6 +171,7 @@ final class NBPBrowseService {
         generation gen: UInt64
     ) async {
         let isLToUDP = interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
+        let isAURP = interface.lowercased().hasPrefix(AURPConstants.interfacePrefix)
         let isVirtual = interface.hasPrefix("vmenet")
 
         let io: AppleTalkDatagramIO
@@ -181,6 +182,17 @@ final class NBPBrowseService {
             } else {
                 io = LToUDPService()
             }
+        } else if isAURP {
+            // RFC 1504 AURP over UDP port 387 — connects directly to remote AIR / GlobalTalk peer
+            guard let parsed = AURPConstants.parseSpec(interface) else {
+                setStatus(interface: interface, state: .failed("Invalid AURP peer"), generation: gen)
+                return
+            }
+            io = AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort
+            )
         } else {
             // Determine transport: Direct vs Helper XPC
             let useXPC: Bool

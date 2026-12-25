@@ -43,6 +43,17 @@ public struct TransportFactory {
                 throw TransportFactoryError.serverAddressRequired
             }
             return createLToUDPTransport(group: group, port: port, serverAddress: addr)
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            guard let addr = serverAddress else {
+                throw TransportFactoryError.serverAddressRequired
+            }
+            return createAURPTransport(
+                peerHost: peerHost,
+                peerPort: peerPort,
+                localPort: localPort,
+                serverAddress: addr
+            )
         }
     }
 
@@ -86,6 +97,24 @@ public struct TransportFactory {
             sourceSocket: 244,
             localNode: 1,
             ioFactory: { LToUDPService(group: group, port: port) }
+        )
+    }
+
+    /// Create an RFC 1504 AURP over UDP (port 387) transport.
+    public static func createAURPTransport(
+        peerHost: String,
+        peerPort: UInt16 = AURPConstants.defaultPort,
+        localPort: UInt16 = AURPConstants.defaultPort,
+        serverAddress: AppleTalkAddress
+    ) -> AFPTransport {
+        logger.debug("Creating AURP transport to \(serverAddress.network).\(serverAddress.node) via \(peerHost):\(peerPort)")
+        let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        return AppleTalkTransport(
+            interface: spec,
+            serverSLS: serverAddress,
+            sourceSocket: 244,
+            localNode: 1,
+            ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
         )
     }
 

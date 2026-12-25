@@ -53,6 +53,10 @@ enum NetworkInterfaceDisplay {
         if bsdName.lowercased().hasPrefix("ltoudp://") {
             return "LocalTalk (LToUDP)"
         }
+        if bsdName.lowercased().hasPrefix("aurp://") {
+            let host = String(bsdName.dropFirst("aurp://".count))
+            return "AURP (\(host))"
+        }
         let scMap = systemConfigurationNames()
         let display = scMap[bsdName].flatMap { $0.isEmpty ? nil : $0 } ?? heuristicName(for: bsdName)
         return NetworkInterfaceItem(bsdName: bsdName, displayName: display).label
@@ -62,6 +66,10 @@ enum NetworkInterfaceDisplay {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
         if bsdName.lowercased().hasPrefix("ltoudp://") {
             return "LToUDP"
+        }
+        if bsdName.lowercased().hasPrefix("aurp://") {
+            let host = String(bsdName.dropFirst("aurp://".count))
+            return "AURP (\(host))"
         }
         let scMap = systemConfigurationNames()
         if let name = scMap[bsdName], !name.isEmpty {

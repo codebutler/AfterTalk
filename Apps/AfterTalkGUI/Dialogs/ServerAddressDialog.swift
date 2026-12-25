@@ -58,7 +58,8 @@ struct ServerAddressDialog: Screen {
                     "Port:",
                     "Interface:",
                     "Address:",
-                    "Multicast Group:"
+                    "Multicast Group:",
+                    "AURP Peer:"
                 ])
                 let rightEdgeX = PlatinumForm.windowPadX + contentWidth
                 let fieldWidth = max(120, rightEdgeX - labelColX)
@@ -67,7 +68,7 @@ struct ServerAddressDialog: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 Combo("##addr_transport",
                       currentItem: transportBinding,
-                      items: ["TCP/IP", "AppleTalk", "LocalTalk (LToUDP)"])
+                      items: ["TCP/IP", "AppleTalk", "LocalTalk (LToUDP)", "AURP Tunnel"])
                     .itemWidth(fieldWidth)
 
                 Spacing()
@@ -139,6 +140,25 @@ struct ServerAddressDialog: Screen {
 
                     Spacing()
                     Caption("Zero-privilege LocalTalk over UDP multicast (Mini vMac, Snow, TashRouter).", wrapped: true)
+
+                case .aurp:
+                    Text("AURP Peer:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    if UI.isWindowAppearing {
+                        SetKeyboardFocusHere()
+                    }
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##addr_aurp_peer", hint: "router.example.com or IP[:387]", text: state.$addressDraftAURPPeer)
+                        .onSubmit { [self] in submitIfValid() }
+
+                    Text("Address:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##addr_aurp_target", hint: "200.42.250", text: state.$addressDraftAURPTarget)
+                        .onSubmit { [self] in submitIfValid() }
+
+                    Spacing()
+                    Caption("Connect through an RFC 1504 AURP router (Apple Internet Router, jrouter, GlobalTalk).", wrapped: true)
                 }
 
                 if !state.addressDraftError.isEmpty {
@@ -220,6 +240,22 @@ struct ServerAddressDialog: Screen {
             }
             let label = "\(addr.network).\(addr.node).\(addr.socket)"
             return ServerSelection(name: label, transport: .ltoUDP(group: group, port: port, address: addr))
+
+        case .aurp:
+            guard let peer = AURPConstants.parseSpec(state.addressDraftAURPPeer) else { return nil }
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftAURPTarget) else {
+                return nil
+            }
+            let label = "\(addr.network).\(addr.node).\(addr.socket)"
+            return ServerSelection(
+                name: label,
+                transport: .aurp(
+                    peerHost: peer.peerHost,
+                    peerPort: peer.peerPort,
+                    localPort: peer.localPort,
+                    address: addr
+                )
+            )
         }
     }
 
@@ -242,6 +278,11 @@ struct ServerAddressDialog: Screen {
             let portText = state.addressDraftLToUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
             if !portText.isEmpty && (UInt16(portText) ?? 0) == 0 {
                 return "Enter a valid UDP port (1-65535)."
+            }
+            return "Enter a valid AppleTalk address (net.node.socket)."
+        case .aurp:
+            if AURPConstants.parseSpec(state.addressDraftAURPPeer) == nil {
+                return "Enter an AURP peer host or IP (optional :port)."
             }
             return "Enter a valid AppleTalk address (net.node.socket)."
         }

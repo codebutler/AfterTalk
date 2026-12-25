@@ -41,6 +41,9 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
             // LToUDP uses standard userspace UDP multicast (no Helper/XPC needed)
             interface = LToUDPConstants.interfaceString(group: group, port: port)
             io = LToUDPService(group: group, port: port)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
         }
 
         logger.debug("Discovering servers on \(interface)")
@@ -125,6 +128,18 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
                 serverSLS: serverAddress,
                 localNode: localNode ?? 1,
                 ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferred) }
+            )
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            guard let serverAddress = serverAddress else {
+                fatalError("AURP transport requires serverAddress")
+            }
+            let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            return AppleTalkTransport(
+                interface: spec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
             )
         }
     }

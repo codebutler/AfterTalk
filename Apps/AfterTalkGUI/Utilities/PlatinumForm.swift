@@ -205,6 +205,11 @@ enum PlatinumForm {
             return "\(saved.name) — AppleTalk \(saved.host)"
         case "ltoudp":
             return "\(saved.name) — LToUDP \(saved.host)"
+        case "aurp":
+            if let peer = saved.interface, !peer.isEmpty {
+                return "\(saved.name) — AURP (\(peer))"
+            }
+            return "\(saved.name) — AURP \(saved.host)"
         default:
             return saved.name
         }

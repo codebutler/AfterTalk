@@ -295,6 +295,11 @@ final class FSKitMountService {
             errorMessage = "Finder mounting is not supported for LToUDP servers; open this volume in AfterTalk instead."
             statusMessage = ""
             return
+        case .aurp:
+            isMounting = false
+            errorMessage = "Finder mounting is not supported for AURP tunnel servers; open this volume in AfterTalk instead."
+            statusMessage = ""
+            return
         }
 
         if readOnly {
@@ -385,6 +390,20 @@ final class FSKitMountService {
                         serverSLS: address,
                         localNode: 1,
                         ioFactory: { @Sendable () in LToUDPService(group: group, port: port) }
+                    )
+                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
+                case .aurp(let peerHost, let peerPort, let localPort, let address):
+                    transport = AppleTalkTransport(
+                        interface: AURPConstants.interfaceString(
+                            peerHost: peerHost,
+                            peerPort: peerPort,
+                            localPort: localPort
+                        ),
+                        serverSLS: address,
+                        localNode: 1,
+                        ioFactory: { @Sendable () in
+                            AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                        }
                     )
                     hostLabel = "\(address.network).\(address.node).\(address.socket)"
                 }

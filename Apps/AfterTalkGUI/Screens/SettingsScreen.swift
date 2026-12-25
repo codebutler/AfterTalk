@@ -192,6 +192,50 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
+        PlatinumGroupBox("AURP Tunnels (RFC 1504)", width: tabInnerWidth) { [self] in
+            Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers (UDP 387).", wrapped: true)
+            Spacing()
+            Child("##aurp_peers_list", size: ImVec2(boxInnerWidth, 64),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                if appState.aurpPeers.isEmpty {
+                    TextDisabled("No AURP peers configured.")
+                } else {
+                    ListFontScope { [self] in
+                        SelectableList(count: appState.aurpPeers.count, selection: appState.$selectedAURPPeerIndex) { [self] i in
+                            Text(appState.aurpPeers[i])
+                        }
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+
+            Spacing()
+            let addBtnW: Float = 64
+            let remBtnW: Float = 72
+            let inputW = max(120, boxInnerWidth - addBtnW - remBtnW - 16)
+            SetNextItemWidth(inputW)
+            InputTextWithHint("##aurp_peer_draft", hint: "host or IP[:387]", text: appState.$aurpPeerDraft)
+                .onSubmit { [self] in
+                    appState.addAURPPeer(appState.aurpPeerDraft)
+                }
+            SameLine(spacing: 8)
+            let canAdd = !appState.aurpPeerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            BeginDisabled(!canAdd) { [self] in
+                Button("Add", size: ImVec2(addBtnW, 0)) { [self] in
+                    appState.addAURPPeer(appState.aurpPeerDraft)
+                }
+            }
+            SameLine(spacing: 8)
+            let canRemove = appState.selectedAURPPeerIndex >= 0 && Int(appState.selectedAURPPeerIndex) < appState.aurpPeers.count
+            BeginDisabled(!canRemove) { [self] in
+                Button("Remove", size: ImVec2(remBtnW, 0)) { [self] in
+                    appState.removeSelectedAURPPeer()
+                }
+            }
+        }
+
+        Spacing()
+
         PlatinumGroupBox("Advanced", width: tabInnerWidth) { [self] in
             let accessBinding = Binding<Int32>(
                 get: { appState.networkAccessMode },

@@ -41,6 +41,9 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
         case .ltoUDP(let group, let port):
             interface = LToUDPConstants.interfaceString(group: group, port: port)
             io = LToUDPService(group: group, port: port)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
         }
 
         // Build interface spec with optional receive interface (EtherTalk only)
@@ -117,6 +120,9 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                     case .ltoUDP(let group, let port):
                         interface = LToUDPConstants.interfaceString(group: group, port: port)
                         io = LToUDPService(group: group, port: port)
+                    case .aurp(let peerHost, let peerPort, let localPort):
+                        interface = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                        io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
                     }
 
                     // Build interface spec with optional receive interface (EtherTalk only)
@@ -305,6 +311,18 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                 serverSLS: serverAddress,
                 localNode: localNode ?? 1,
                 ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferred) }
+            )
+
+        case .aurp(let peerHost, let peerPort, let localPort):
+            guard let serverAddress = serverAddress else {
+                fatalError("AURP transport requires serverAddress")
+            }
+            let spec = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            return AppleTalkTransport(
+                interface: spec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort) }
             )
         }
     }
