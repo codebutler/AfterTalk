@@ -820,19 +820,19 @@ public enum SLPCodec {
     /// Also tolerates bare `<srvtype>` or `<srvtype>/<scope>` from non-strict clients.
     public static func parseV1Predicate(_ raw: String) -> (serviceType: String, scope: String, whereClause: String) {
         let parts = raw.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
-        let serviceType = parts.count > 0 ? String(parts[0]).trimmingCharacters(in: .whitespaces) : ""
-        let scope = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+        let serviceType = parts.count > 0 ? slpTrimWhitespace(parts[0]) : ""
+        let scope = parts.count > 1 ? slpTrimWhitespace(parts[1]) : ""
         let whereClause: String
         if parts.count > 2 {
             // If trailing "/" was omitted or extra "/" appeared inside predicate, preserve interior content
             if parts.count == 4 && parts[3].isEmpty {
-                whereClause = String(parts[2]).trimmingCharacters(in: .whitespaces)
+                whereClause = slpTrimWhitespace(parts[2])
             } else if parts.count == 4 {
                 var joined = String(parts[2]) + "/" + String(parts[3])
                 if joined.hasSuffix("/") { joined.removeLast() }
-                whereClause = joined.trimmingCharacters(in: .whitespaces)
+                whereClause = slpTrimWhitespace(joined)
             } else {
-                whereClause = String(parts[2]).trimmingCharacters(in: .whitespaces)
+                whereClause = slpTrimWhitespace(parts[2])
             }
         } else {
             whereClause = ""
@@ -982,7 +982,7 @@ public enum SLPCodec {
     private static func splitCommaList(_ raw: String) -> [String] {
         guard !raw.isEmpty else { return [] }
         return raw.split(separator: ",", omittingEmptySubsequences: true)
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .map { slpTrimWhitespace($0) }
             .filter { !$0.isEmpty }
     }
 }
@@ -1004,7 +1004,7 @@ public enum SLPAttributeCodec {
 
     /// Parse an SLP attribute list string into `[SLPAttribute]`.
     public static func parse(_ raw: String, version: SLPVersion = .v2) -> [SLPAttribute] {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty else { return [] }
 
         var result: [SLPAttribute] = []
@@ -1028,15 +1028,15 @@ public enum SLPAttributeCodec {
                     idx = trimmed.index(after: idx)
                 }
                 if let eqIdx = inner.firstIndex(of: "=") {
-                    let tag = String(inner[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+                    let tag = slpTrimWhitespace(inner[..<eqIdx])
                     let valPart = String(inner[inner.index(after: eqIdx)...])
                     let vals = valPart.split(separator: ",", omittingEmptySubsequences: false)
-                        .map { unescapeValue(String($0).trimmingCharacters(in: .whitespaces), version: version) }
+                        .map { unescapeValue(slpTrimWhitespace($0), version: version) }
                     if !tag.isEmpty {
                         result.append(SLPAttribute(tag: tag, values: vals))
                     }
                 } else {
-                    let kw = inner.trimmingCharacters(in: .whitespaces)
+                    let kw = slpTrimWhitespace(inner)
                     if !kw.isEmpty {
                         result.append(SLPAttribute(keyword: kw))
                     }
@@ -1046,7 +1046,7 @@ public enum SLPAttributeCodec {
                 while idx < trimmed.endIndex && trimmed[idx] != "," {
                     idx = trimmed.index(after: idx)
                 }
-                let kw = String(trimmed[start..<idx]).trimmingCharacters(in: .whitespaces)
+                let kw = slpTrimWhitespace(trimmed[start..<idx])
                 if !kw.isEmpty {
                     result.append(SLPAttribute(keyword: kw))
                 }
@@ -1062,11 +1062,14 @@ public enum SLPAttributeCodec {
             UInt8(ascii: "\\"), UInt8(ascii: "!"), UInt8(ascii: "<"),
             UInt8(ascii: "="), UInt8(ascii: ">"), UInt8(ascii: "~"),
         ]
+        let hex: [Character] = Array("0123456789ABCDEF")
         var out = ""
         for byte in value.utf8 {
             if reserved.contains(byte) || byte < 0x20 {
                 if version == .v2 {
-                    out += String(format: "\\%02X", byte)
+                    out.append("\\")
+                    out.append(hex[Int(byte >> 4)])
+                    out.append(hex[Int(byte & 0x0F)])
                 } else {
                     out += "&#\(byte);"
                 }
@@ -1194,7 +1197,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         legacyScheme: Bool = false
     ) -> String {
         let scheme = legacyScheme ? "afp" : SLPConstants.afpOverTCPServiceType
-        let hostPart = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let hostPart = host.contains(Character(":")) && !host.hasPrefix("[") ? "[\(host)]" : host
         let authority = port == SLPConstants.defaultAFPPort ? hostPart : "\(hostPart):\(port)"
         var url = "\(scheme)://\(authority)"
         if let name, !name.isEmpty {
@@ -1212,15 +1215,15 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
         port: UInt16 = SLPConstants.defaultLPRPort,
         queue: String
     ) -> String {
-        let hostPart = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let hostPart = host.contains(Character(":")) && !host.hasPrefix("[") ? "[\(host)]" : host
         let authority = port == SLPConstants.defaultLPRPort ? hostPart : "\(hostPart):\(port)"
         return "\(SLPConstants.lprServiceType)://\(authority)/\(percentEncodeQueryValue(queue))"
     }
 
     /// Parse any SLP service URL. Returns `nil` if the string does not contain `:/`.
     public static func parse(_ raw: String) -> SLPServiceURL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let sepRange = trimmed.range(of: ":/") else {
+        let trimmed = slpTrimWhitespace(raw)
+        guard !trimmed.isEmpty, let sepRange = slpFindSubstring(in: trimmed, of: ":/") else {
             return nil
         }
 
@@ -1321,7 +1324,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
     }
 
     private static func parseHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16)? {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty else { return nil }
 
         // IPv6 bracketed literal: `[fe80::1]:548`
@@ -1409,7 +1412,7 @@ public struct SLPServiceURL: Sendable, Equatable, Hashable {
                 i += 1
             }
         }
-        if let str = String(bytes: out, encoding: .utf8) {
+        if let str = slpDecodeStrictUTF8(out) {
             return str
         }
         return MacRomanCodec.decode(Data(out)) ?? String(decoding: out, as: UTF8.self)
@@ -1432,7 +1435,7 @@ public enum SLPMatcher {
     /// Normalize an SLP string for comparison per RFC 2608 §6.4 / RFC 2165 §5.5:
     /// trim leading/trailing whitespace, collapse internal whitespace, ASCII lowercase.
     public static func normalize(_ string: String) -> String {
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = slpTrimWhitespace(string)
         var out = ""
         var prevWasSpace = false
         for ch in trimmed {
@@ -1524,16 +1527,16 @@ public enum SLPMatcher {
     /// Evaluate an SLPv2 LDAPv3 / SLPv1 predicate against a service's attributes.
     /// Empty predicates always match. Supports `(tag=value)`, `(tag==value)`, `!(...)`, `(&...)`, `(|...)`.
     public static func predicateMatches(_ predicate: String, attributes: [SLPAttribute]) -> Bool {
-        let trimmed = predicate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = slpTrimWhitespace(predicate)
         guard !trimmed.isEmpty else { return true }
         return evalFilter(trimmed, attributes: attributes)
     }
 
     private static func evalFilter(_ expr: String, attributes: [SLPAttribute]) -> Bool {
-        var s = expr.trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = slpTrimWhitespace(expr)
         guard !s.isEmpty else { return true }
         if s.hasPrefix("(") && s.hasSuffix(")") && matchingCloseParen(s) == s.index(before: s.endIndex) {
-            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            s = slpTrimWhitespace(s.dropFirst().dropLast())
         }
         if s.hasPrefix("&") {
             let children = splitSubfilters(String(s.dropFirst()))
@@ -1544,21 +1547,21 @@ public enum SLPMatcher {
             return children.contains { evalFilter($0, attributes: attributes) }
         }
         if s.hasPrefix("!") {
-            let rest = String(s.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rest = slpTrimWhitespace(s.dropFirst())
             return !evalFilter(rest, attributes: attributes)
         }
         // Simple comparison: tag==val, tag!=val, tag=val
-        if let range = s.range(of: "!=") {
+        if let range = slpFindSubstring(in: s, of: "!=") {
             let tag = String(s[..<range.lowerBound])
             let val = String(s[range.upperBound...])
             return !attributeEquals(tag: tag, pattern: val, in: attributes)
         }
-        if let range = s.range(of: "==") {
+        if let range = slpFindSubstring(in: s, of: "==") {
             let tag = String(s[..<range.lowerBound])
             let val = String(s[range.upperBound...])
             return attributeEquals(tag: tag, pattern: val, in: attributes)
         }
-        if let range = s.range(of: "=") {
+        if let range = slpFindSubstring(in: s, of: "=") {
             let tag = String(s[..<range.lowerBound])
             let val = String(s[range.upperBound...])
             return attributeEquals(tag: tag, pattern: val, in: attributes)
@@ -1740,7 +1743,7 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
            let reqHost = reqURL.host,
            let regURL = SLPServiceURL.parse(url),
            let regHost = regURL.host {
-            if reqHost.caseInsensitiveCompare(regHost) == .orderedSame
+            if reqHost.lowercased() == regHost.lowercased()
                 && reqURL.port == regURL.port
                 && matchingURL(forQueriedServiceType: reqURL.serviceType) != nil {
                 return true
@@ -1771,11 +1774,11 @@ public enum SLPServiceResponder {
         receivedViaMulticast: Bool = false
     ) -> SLPPacket? {
         let isMulticast = receivedViaMulticast || packet.isMulticast
-        let normalizedLocal = Set(localAddresses.map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+        let normalizedLocal = Set(localAddresses.map { slpTrimWhitespace($0).lowercased() })
 
         func suppressedByPRList(_ prList: [String]) -> Bool {
             guard !normalizedLocal.isEmpty else { return false }
-            return prList.contains { normalizedLocal.contains($0.trimmingCharacters(in: .whitespaces).lowercased()) }
+            return prList.contains { normalizedLocal.contains(slpTrimWhitespace($0).lowercased()) }
         }
 
         switch packet.body {
@@ -1900,7 +1903,7 @@ public enum SLPServiceResponder {
                 return isMulticast ? nil : errorReply(for: packet, code: .scopeNotSupported)
             }
 
-            let isFullURL = req.urlOrServiceType.contains(":/")
+            let isFullURL = slpFindSubstring(in: req.urlOrServiceType, of: ":/") != nil
             var collected: [SLPAttribute] = []
             var anyScopeMatched = false
             var anyTargetMatched = false
@@ -1967,7 +1970,7 @@ public enum SLPServiceResponder {
         case .all:
             return true
         case .iana:
-            return serviceNA.isEmpty || serviceNA.caseInsensitiveCompare("IANA") == .orderedSame
+            return serviceNA.isEmpty || serviceNA.lowercased() == "iana"
         case .named(let na):
             return SLPMatcher.normalize(na) == SLPMatcher.normalize(serviceNA)
         }
@@ -1997,5 +2000,56 @@ public enum SLPServiceResponder {
             }
         }
         return result
+    }
+}
+
+// MARK: - WASI-Safe Pure Swift String Helpers
+
+/// Trim leading and trailing whitespace/newlines without depending on Foundation's `CharacterSet`.
+private func slpTrimWhitespace<S: StringProtocol>(_ input: S) -> String {
+    var start = input.startIndex
+    var end = input.endIndex
+    while start < end && input[start].isWhitespace {
+        start = input.index(after: start)
+    }
+    while end > start {
+        let prev = input.index(before: end)
+        if input[prev].isWhitespace {
+            end = prev
+        } else {
+            break
+        }
+    }
+    return String(input[start..<end])
+}
+
+/// Find the first range of `needle` inside `haystack` using pure Swift standard library indexing.
+private func slpFindSubstring(in haystack: String, of needle: String) -> Range<String.Index>? {
+    guard !needle.isEmpty else { return haystack.startIndex..<haystack.startIndex }
+    var searchStart = haystack.startIndex
+    while searchStart < haystack.endIndex {
+        if haystack[searchStart...].hasPrefix(needle) {
+            let end = haystack.index(searchStart, offsetBy: needle.count)
+            return searchStart..<end
+        }
+        searchStart = haystack.index(after: searchStart)
+    }
+    return nil
+}
+
+/// Strictly decode UTF-8 bytes using only Swift stdlib (macOS 14+, Linux, and WASI compatible).
+private func slpDecodeStrictUTF8(_ bytes: [UInt8]) -> String? {
+    var decoder = UTF8()
+    var iterator = bytes.makeIterator()
+    var scalars = String.UnicodeScalarView()
+    while true {
+        switch decoder.decode(&iterator) {
+        case .scalarValue(let scalar):
+            scalars.append(scalar)
+        case .emptyInput:
+            return String(scalars)
+        case .error:
+            return nil
+        }
     }
 }
