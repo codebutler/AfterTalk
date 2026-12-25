@@ -13,8 +13,6 @@ AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure
 - **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Multi-server, multi-volume spatial Finder, Chooser, Get Info, and ResEdit-style Resource Browser rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls
 - **AFP Client** - Connect to Classic Mac file servers via TCP/IP or native EtherTalk
 - **AFP Server** - Share directories to Classic Macs via native AppleTalk
-- **SMB Bridge** - Expose AFP volumes via SMB2/3 for Finder integration
-- **WebDAV Bridge** - Proxy AFP volumes over HTTP/WebDAV
 - **WebAssembly / WASI Embed (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module for browser/WASM runtimes
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Classic Mac Driver** - UDP tunnel driver for System 7-9
@@ -117,24 +115,6 @@ aft afp serve --transport ethertalk --interface vmenet0 \
   --name "AfterTalk" --volume /path/to/share:Share
 ```
 
-### SMB Bridge
-
-Expose AFP volumes via SMB2/3 for macOS Finder access:
-
-```bash
-aft smb serve --afp-host 192.168.1.100 --afp-user <username> --password-stdin
-```
-
-Then connect in Finder via `smb://localhost:<port>/`
-
-### WebDAV Bridge
-
-Proxy AFP volumes over HTTP/WebDAV:
-
-```bash
-aft webdav serve --afp-host 192.168.1.100 --port 8080
-```
-
 ### Interactive REPL Commands
 
 When connected to an AFP server, the following commands are available:
@@ -215,8 +195,6 @@ AfterTalk/
 │   ├── AFPSession/          # High-level AFP session management
 │   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, Keychain store)
 │   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/NBP/ATP/ASP
-│   ├── SMBServer/           # SMB2/3 bridge server
-│   ├── WebDAVServer/        # WebDAV bridge server
 │   ├── Shared/              # Common networking types
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork & icon parsers
 ├── Embed/                   # WebAssembly (WASI) embeddable AppleTalk/AFP station

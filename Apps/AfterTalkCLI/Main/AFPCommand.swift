@@ -76,7 +76,7 @@ struct AFTCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aft",
         abstract: "AFP client for Classic Mac OS file servers",
-        subcommands: [TalkCommand.self, AFPCommand.self, WebDAVCommand.self, SMBCommand.self]
+        subcommands: [TalkCommand.self, AFPCommand.self]
     )
 
     @OptionGroup var globalOptions: GlobalOptions

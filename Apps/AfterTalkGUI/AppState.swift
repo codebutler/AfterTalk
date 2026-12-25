@@ -102,7 +102,7 @@ struct ServerSelection {
     }
 }
 
-/// Connection metadata tracked per AFPClient for FSKit mounting & Proxy prefill
+/// Connection metadata tracked per AFPClient for FSKit mounting
 struct ClientConnectionContext {
     let selection: ServerSelection
     let username: String
@@ -259,11 +259,10 @@ final class AppState {
     /// When true, connecting via Chooser/File->"Mount in Finder..." defaults VolumeSelect to macOS Finder.
     var preferFinderDestinationOnNextConnect: Bool = false
 
-    // MARK: - Services (FSKit, File Sharing, Proxies, Resolver, Helper Monitor)
+    // MARK: - Services (FSKit, File Sharing, Resolver, Helper Monitor)
 
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
-    let proxyService = ProxyServerService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
     let nbpBrowser = NBPBrowseService()
@@ -442,7 +441,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || proxyService.smbRunning || proxyService.davRunning
+        fileSharingService.isRunning
     }
 
     // MARK: - Unified Chooser Server List
@@ -720,7 +719,7 @@ final class AppState {
         if let tab {
             selectedSettingsTab = tab
         }
-        if (selectedSettingsTab == 0 || selectedSettingsTab == 2 || selectedSettingsTab == 3) && availableInterfaces.isEmpty {
+        if (selectedSettingsTab == 0 || selectedSettingsTab == 2) && availableInterfaces.isEmpty {
             refreshInterfaces()
         } else if selectedSettingsTab == 1 {
             fskitService.refreshAll()
@@ -739,10 +738,6 @@ final class AppState {
 
     func openAppleShareSettingsWindow() {
         openSettingsWindow(tab: 2)
-    }
-
-    func openProxySettingsWindow() {
-        openSettingsWindow(tab: 3)
     }
 
     func openAppleShareActivityWindow() {
@@ -838,12 +833,6 @@ final class AppState {
         // Sync default BSD interface name onto services only when unset or no longer available
         if fileSharingService.selectedInterface.isEmpty || !found.contains(fileSharingService.selectedInterface) {
             fileSharingService.selectedInterface = selectedInterfaceName
-        }
-        if proxyService.smbInterface.isEmpty || !found.contains(proxyService.smbInterface) {
-            proxyService.smbInterface = selectedInterfaceName
-        }
-        if proxyService.davInterface.isEmpty || !found.contains(proxyService.davInterface) {
-            proxyService.davInterface = selectedInterfaceName
         }
         if resolverService.selectedInterface.isEmpty || !found.contains(resolverService.selectedInterface) {
             resolverService.selectedInterface = selectedInterfaceName
@@ -1425,55 +1414,6 @@ final class AppState {
         openMountedVolumesWindow()
     }
 
-    /// Prefill the active stopped SMB/WebDAV proxy tab from the active browser connection (or VolumeSelect).
-    func prefillProxyFromCurrentConnection() -> Bool {
-        if let session = activeBrowserSession, let ctx = clientContexts[ObjectIdentifier(session.client)] {
-            proxyService.prefillActiveTab(
-                selection: ctx.selection,
-                username: ctx.username,
-                password: ctx.password,
-                isGuest: ctx.isGuest
-            )
-            return true
-        }
-        if let vs = volumeSelectState {
-            proxyService.prefillActiveTab(
-                selection: vs.selection,
-                username: vs.username,
-                password: vs.password,
-                isGuest: vs.isGuest
-            )
-            return true
-        }
-        return false
-    }
-
-    /// Prefill active stopped proxy tab from a remembered SavedServer.
-    func prefillProxy(from saved: SavedServer) {
-        let pass = saved.hasSavedPassword ? (loadLoginPassword(for: saved) ?? "") : ""
-        switch saved.transportType {
-        case "tcp":
-            proxyService.prefillActiveTab(
-                selection: ServerSelection(name: saved.name, transport: .tcp(host: saved.host, port: saved.port)),
-                username: saved.username,
-                password: pass,
-                isGuest: saved.isGuest
-            )
-        case "ethertalk":
-            if let addr = try? ProxyServerService.parseAppleTalkAddress(saved.host) {
-                let iface = (saved.interface?.isEmpty == false) ? saved.interface! : selectedInterfaceName
-                proxyService.prefillActiveTab(
-                    selection: ServerSelection(name: saved.name, transport: .etherTalk(interface: iface, address: addr)),
-                    username: saved.username,
-                    password: pass,
-                    isGuest: saved.isGuest
-                )
-            }
-        default:
-            break
-        }
-    }
-
     /// Cleanly close all open AFP volumes, servers, and disconnect all clients on app quit
     /// without hopping back to `@MainActor` while waiting.
     func disconnectAll() {
@@ -1483,7 +1423,6 @@ final class AppState {
         #endif
         stopDiscovery()
         fileSharingService.stop()
-        proxyService.stopAll()
         helperMonitor.disconnect()
         resolverService.cancel()
         connectTask?.cancel()
@@ -1651,7 +1590,7 @@ final class AppState {
                 bonjourName: saved.bonjourName
             )
         case "ethertalk":
-            guard let addr = try? ProxyServerService.parseAppleTalkAddress(saved.host) else {
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {
                 showError(title: "Invalid Server Address", message: "Invalid saved AppleTalk address: \(saved.host)")
                 return
             }
@@ -1669,7 +1608,7 @@ final class AppState {
                 transport: .etherTalk(interface: iface, address: addr)
             )
         case "udp":
-            guard let serverAddr = try? ProxyServerService.parseAppleTalkAddress(saved.host) else {
+            guard let serverAddr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {
                 showError(title: "Invalid Server Address", message: "Invalid saved UDP AppleTalk address: \(saved.host)")
                 return
             }

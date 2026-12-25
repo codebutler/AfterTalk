@@ -2,12 +2,11 @@
 // AfterTalkGUI
 //
 // Floating Classic Mac OS 9 AppleShare IP–style icon toolbar palette.
-// Five focused buttons with clear visual semantics:
+// Four focused buttons with clear visual semantics:
 // 1. Chooser       — Open Chooser, Server Address..., Saved Servers
 // 2. Finder        — Mounted Volumes, Mount in Finder, live mounted volumes, Finder Settings
 // 3. AppleShare    — Toggle AppleShare, AppleShare Activity monitor, AppleShare Settings
-// 4. Proxy Servers — Toggle SMB / WebDAV Proxies, Proxy Settings
-// 5. Utilities     — AppleTalk Tools, Helper Monitor, AppleTalk Settings
+// 4. Utilities     — AppleTalk Tools, Helper Monitor, AppleTalk Settings
 
 import SwiftImGui
 import CImGui
@@ -132,43 +131,7 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 4. Proxy Servers (SMB & WebDAV checkboxes + Settings)
-            let proxy = appState.proxyService
-            let anyProxyRunning = proxy.smbRunning || proxy.davRunning
-            let smbToggle = Binding<Bool>(
-                get: { proxy.smbRunning },
-                set: { _ in }
-            )
-            let davToggle = Binding<Bool>(
-                get: { proxy.davRunning },
-                set: { _ in }
-            )
-            let canToggleSMB = proxy.smbRunning
-                || (!proxy.smbStarting && (proxy.smbTestMode || !proxy.smbAFPHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            let canToggleWebDAV = proxy.davRunning
-                || (!proxy.davStarting && !proxy.davAFPHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            PlatinumBevelButton(
-                "tb_proxies",
-                icon: icons.proxy32,
-                size: btnSize,
-                toggled: anyProxyRunning,
-                tooltip: anyProxyRunning ? "Proxy Servers (Running)" : "Proxy Servers (SMB / WebDAV)"
-            ) { [self] in
-                MenuItem("SMB Proxy", selected: smbToggle, enabled: canToggleSMB) {
-                    toggleSMBProxy()
-                }
-                MenuItem("WebDAV Proxy", selected: davToggle, enabled: canToggleWebDAV) {
-                    toggleWebDAVProxy()
-                }
-                Separator()
-                MenuItem("Proxy Settings...") {
-                    appState.openProxySettingsWindow()
-                }
-            }
-
-            SameLine(spacing: 0)
-
-            // 5. Network Utilities & Settings
+            // 4. Network Utilities & Settings
             PlatinumBevelButton(
                 "tb_utilities",
                 icon: icons.appleTalk32,
@@ -189,38 +152,5 @@ struct ToolbarScreen: Screen {
             }
         }
         .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(4, 4))
-    }
-
-    private func toggleSMBProxy() {
-        let proxy = appState.proxyService
-        if proxy.smbRunning {
-            proxy.stopSMB()
-            return
-        }
-        // Match Settings → Proxies routing: nil interface for TCP, selected BSD interface for EtherTalk
-        let iface: String? = proxy.smbAFPTransport == 1
-            ? (proxy.smbInterface.isEmpty ? appState.selectedInterfaceName : proxy.smbInterface)
-            : nil
-        proxy.startSMB(
-            availableInterfaces: appState.availableInterfaces,
-            useXPC: appState.shouldUseHelper(forInterface: iface),
-            localNode: appState.parsedGlobalLocalNode
-        )
-    }
-
-    private func toggleWebDAVProxy() {
-        let proxy = appState.proxyService
-        if proxy.davRunning {
-            proxy.stopWebDAV()
-            return
-        }
-        let iface: String? = proxy.davAFPTransport == 1
-            ? (proxy.davInterface.isEmpty ? appState.selectedInterfaceName : proxy.davInterface)
-            : nil
-        proxy.startWebDAV(
-            availableInterfaces: appState.availableInterfaces,
-            useXPC: appState.shouldUseHelper(forInterface: iface),
-            localNode: appState.parsedGlobalLocalNode
-        )
     }
 }

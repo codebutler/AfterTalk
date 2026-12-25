@@ -220,7 +220,6 @@ enum ScreenshotCapture {
       • Inspect Classic Mac Type/Creator codes, Finder labels, and resource forks
       • Mount AFP volumes directly into macOS Finder using Finder Integration
       • Share local folders back to Classic Macs with built-in File Sharing
-      • Bridge AFP shares over SMB or WebDAV with Proxy Servers
 
     Keyboard Shortcuts:
       Cmd+K   Open Chooser
@@ -836,23 +835,15 @@ enum ScreenshotCapture {
             appState.fileSharingService.connectedClients = 0
             appState.showAppleShareActivity = false
 
-            // 14. Settings — Proxies tab (SMB / WebDAV radio selector)
-            appState.proxyService.smbAFPHost = "192.168.1.42"
-            appState.proxyService.smbAFPPort = "548"
-            appState.proxyService.selectedTabIndex = 0
-            appState.selectedSettingsTab = 3
-            appState.showSettings = true
-            SetWindowFocus.now(AfterTalkWindowID.settings)
-            await waitFrames(300)
-            await snap("14-proxy-servers.png", in: outputDir, focusedOnly: true)
-
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 4
+            appState.selectedSettingsTab = 3
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false
@@ -918,13 +909,6 @@ enum ScreenshotCapture {
             appState.demoOpenToolbarPopupID = "##bevel_menu_tb_chooser"
             await waitFrames(350)
             await snap("19b-toolbar-menu.png", in: outputDir, focusedOnly: false)
-
-            // 19c. Toolbar with open Proxy Servers checkbox dropdown menu
-            appState.proxyService.smbRunning = true
-            appState.demoOpenToolbarPopupID = "##bevel_menu_tb_proxies"
-            await waitFrames(350)
-            await snap("19c-toolbar-proxies-menu.png", in: outputDir, focusedOnly: false)
-            appState.proxyService.smbRunning = false
             appState.showToolbar = false
         }
 
