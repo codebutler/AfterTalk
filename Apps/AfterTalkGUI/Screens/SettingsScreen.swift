@@ -126,9 +126,16 @@ struct SettingsScreen: Screen {
                         let detail: String = {
                             switch st.state {
                             case .browsing:
-                                return st.serverCount > 0
+                                let base = st.serverCount > 0
                                     ? "Browsing (\(PlatinumForm.plural(st.serverCount, "server")))"
                                     : "Browsing"
+                                if let router = appState.nbpBrowser.routerInfo(for: st.interface) {
+                                    if let zone = router.defaultZone, !zone.isEmpty {
+                                        return "\(base) · Zone: \(zone)"
+                                    }
+                                    return "\(base) · Net \(router.networkRange.start)–\(router.networkRange.end)"
+                                }
+                                return base
                             case .starting:
                                 return "Starting..."
                             case .needsHelper:

@@ -148,6 +148,22 @@ public actor AppleTalkTransport: AFPTransport {
                let acquired = await selfAddressing.acquiredLocalAddress() {
                 // XPC/self-addressing IO already acquired and set its local address during open().
                 localAddress = acquired
+            } else if serverSLS.network != 0 && !(0xFF00...0xFFFE).contains(serverSLS.network) {
+                // Target is on a numbered (routed) network: run Phase 2 extended startup
+                // so we discover A-ROUTER, acquire within THIS-NET-RANGE, and forward off-network DDP.
+                if let routed = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: interface,
+                    io: io,
+                    replySocket: sourceSocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(300)
+                ) {
+                    localAddress = routed.address
+                } else {
+                    localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
+                        ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)
+                    try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+                }
             } else {
                 localAddress = (try? await AppleTalkAddressAcquirer.acquire(interface: interface, io: io))
                     ?? AppleTalkAddress(network: 0, node: localNode, socket: 0)

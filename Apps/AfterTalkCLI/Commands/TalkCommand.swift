@@ -16,7 +16,7 @@ struct TalkCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "talk",
         abstract: "AppleTalk network operations",
-        subcommands: [Discover.self, Resolve.self]
+        subcommands: [Discover.self, Zones.self, Resolve.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -116,6 +116,96 @@ struct TalkCommand: AsyncParsableCommand {
         }
     }
 
+    // MARK: - Zones Subcommand
+
+    struct Zones: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "zones",
+            abstract: "Discover AppleTalk router and zones via RTMP/ZIP"
+        )
+
+        @OptionGroup var parent: TalkCommand
+
+        @Flag(name: .long, help: "List only zones on the local cable (ZIP GetLocalZones)")
+        var localOnly: Bool = false
+
+        @Option(name: .long, help: "Discovery timeout in seconds (default: 2.0)")
+        var timeout: Double = 2.0
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            let transport = parent.resolveTransport()
+            let interface: String
+            let io: AppleTalkDatagramIO
+
+            switch transport {
+            case .tcp:
+                throw ServiceFactoryError.discoveryNotSupported
+            case .etherTalk(let iface):
+                interface = iface
+                #if os(macOS)
+                if parent.root.globalOptions.mode == .xpc {
+                    io = XPCDDPDatagramIO(socket: 0x20)
+                } else {
+                    io = LocalAppleTalkService()
+                }
+                #else
+                io = LocalAppleTalkService()
+                #endif
+            case .udp(let bindAddress, let port):
+                interface = "\(bindAddress):\(port)"
+                io = AppleTalkUDPTunnelService(defaultPort: port)
+            }
+
+            let interfaceSpec = parent.root.globalOptions.receiveInterface != nil
+                ? "\(interface),\(parent.root.globalOptions.receiveInterface!)"
+                : interface
+
+            try await io.open(interface: interfaceSpec, promiscuous: true)
+            do {
+                let probeMs = max(250, Int((timeout * 350.0).rounded()))
+                let queryMs = max(600, Int((timeout * 650.0).rounded()))
+                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: interface,
+                    io: io,
+                    replySocket: 0x20,
+                    fetchZoneList: true,
+                    localOnlyZones: localOnly,
+                    probeTimeout: .milliseconds(probeMs),
+                    queryTimeout: .milliseconds(queryMs)
+                )
+                await io.close()
+
+                guard let router = discovery.router else {
+                    print("No AppleTalk router found (no zones on local network; local address \(localAddr.network).\(localAddr.node)).")
+                    return
+                }
+
+                print("Router:  \(router.address.network).\(router.address.node) (\(router.isExtended ? "Phase 2 extended" : "Phase 1"))")
+                print("Network: \(router.networkRange.start)-\(router.networkRange.end) (local \(localAddr.network).\(localAddr.node))")
+                if let myZone = discovery.myZone {
+                    print("My Zone: \(myZone.sanitizedForDisplay())")
+                }
+
+                if discovery.zones.isEmpty {
+                    print("Zones:   (none)")
+                } else {
+                    let heading = localOnly ? "Local Zones" : "Zones"
+                    print("\(heading) (\(discovery.zones.count)):")
+                    for zone in discovery.zones {
+                        let isMine = discovery.myZone.map { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) } ?? false
+                        let marker = isMine ? "*" : " "
+                        print("  \(marker) \(zone.sanitizedForDisplay())")
+                    }
+                }
+            } catch {
+                await io.close()
+                throw error
+            }
+        }
+    }
+
     // MARK: - Resolve Subcommand
 
     struct Resolve: AsyncParsableCommand {
@@ -158,34 +248,54 @@ struct TalkCommand: AsyncParsableCommand {
             if let address = try? AddressParser.parseAddress(target) {
                 parsedAddress = address
                 displayAddress = target
-                try await io.setLocalAddress(network: parsedAddress.network, node: localNode)
+                if address.network != 0 && !(0xFF00...0xFFFE).contains(address.network) {
+                    _ = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                        interface: iface,
+                        io: io,
+                        replySocket: 0x20,
+                        fetchZoneList: false,
+                        probeTimeout: .milliseconds(300)
+                    )
+                } else {
+                    try await io.setLocalAddress(network: parsedAddress.network, node: localNode)
+                }
             } else {
-                // Treat as NBP name (object, object:type, or object:type:zone)
+                // Treat as NBP name (object, object:type, object:type:zone, or object:type@zone)
                 let (object, type, zone) = parseNBPName(target)
-                let nbpName = "\(object):\(type):\(zone)"
+                let nbpName = "\(object):\(type)@\(zone)"
 
                 // Show the full NBP name if it differs from input
                 if target != nbpName {
                     print("\(target) -> \(nbpName)")
                 }
 
-                // Acquire local address for NBP lookup
-                var localAddress = try await AppleTalkAddressAcquirer.acquire(interface: iface, io: io)
+                // Acquire local address and discover any local AppleTalk router for BrRq
+                let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: iface,
+                    io: io,
+                    replySocket: 0x20,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(350)
+                )
+                var localAddress = acquired
                 if localNode != 1 {
                     localAddress = AppleTalkAddress(network: localAddress.network, node: localNode, socket: 0)
+                    try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
                 }
-                try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
 
-                // Do NBP lookup
-                let nbpRequest = NBPBuilder.lookupPacket(
+                let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
+                    io: io,
+                    localAddress: localAddress,
+                    replySocket: 0x20,
+                    router: discovery.router,
                     object: object,
                     type: type,
                     zone: zone,
-                    id: UInt8.random(in: 1...255),
-                    address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
+                    timeout: .seconds(3),
+                    retryInterval: .seconds(1)
                 )
 
-                guard let tuple = try await nbpLookupFirst(io: io, localAddress: localAddress, nbpRequest: nbpRequest) else {
+                guard let tuple = tuples.first else {
                     print("\(nbpName) -> (not found)")
                     return
                 }
@@ -203,51 +313,21 @@ struct TalkCommand: AsyncParsableCommand {
             }
         }
 
-        /// Parse NBP name in format "object:type:zone" or "object:type" (zone defaults to "*")
+        /// Parse NBP name in format "object:type@zone", "object:type:zone", or "object:type" (zone defaults to "*")
         private func parseNBPName(_ name: String) -> (object: String, type: String, zone: String) {
+            if let atIndex = name.lastIndex(of: "@") {
+                let left = String(name[..<atIndex])
+                let zone = String(name[name.index(after: atIndex)...])
+                let parts = left.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                let object = parts.count > 0 && !parts[0].isEmpty ? String(parts[0]) : "="
+                let type = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : "AFPServer"
+                return (object, type, zone.isEmpty ? "*" : zone)
+            }
             let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
             let object = parts.count > 0 ? String(parts[0]) : "="
             let type = parts.count > 1 ? String(parts[1]) : "AFPServer"
             let zone = parts.count > 2 ? String(parts[2]) : "*"
             return (object, type, zone)
-        }
-
-        /// Do NBP lookup and return the first matching tuple
-        private func nbpLookupFirst(
-            io: AppleTalkDatagramIO,
-            localAddress: AppleTalkAddress,
-            nbpRequest: Data
-        ) async throws -> NBPTuple? {
-            let deadline = Date().addingTimeInterval(3.0)
-            var lastLookup = Date.distantPast
-
-            while Date() < deadline {
-                if Date().timeIntervalSince(lastLookup) >= 1.0 {
-                    // Send to both local net broadcast and net 0 broadcast
-                    try await io.sendDDP(
-                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                        sourceSocket: 0x20,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: nbpRequest
-                    )
-                    try await io.sendDDP(
-                        destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                        sourceSocket: 0x20,
-                        protocolType: DDPConstants.protocolNBP,
-                        payload: nbpRequest
-                    )
-                    lastLookup = Date()
-                }
-
-                if let datagram = try await io.readDDP() {
-                    guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
-                    let tuples = NBPParser.parseLookupReply(datagram.payload)
-                    if let first = tuples.first {
-                        return first
-                    }
-                }
-            }
-            return nil
         }
     }
 }

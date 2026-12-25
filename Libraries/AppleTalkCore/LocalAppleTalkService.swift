@@ -32,18 +32,49 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private var sourceMac: MacAddress?
     private var localAddress: AppleTalkAddress?
     private var routerInfo: AppleTalkRouterInfo?
+    /// When a passively-learned router ages out (Inside AppleTalk Ch. 5 p. 5-19: 50s).
+    /// Nil for explicitly pinned routers (or when no router is configured).
+    private var routerExpiresAt: ContinuousClock.Instant?
+    /// Best-router cache (Inside AppleTalk Ch. 4 p. 4-20): maps non-local `srcNet`
+    /// to the 48-bit Ethernet MAC of the router that delivered it, aged after 40s.
+    private var bestRouterCache: [UInt16: (mac: MacAddress, lastHeard: ContinuousClock.Instant)] = [:]
+    private static let bestRouterMaxAge: Duration = .seconds(40)
+    private static let bestRouterCapacity = 128
 
     /// Configure the local AppleTalk router (`A-ROUTER`) for off-network DDP forwarding
     /// (Inside AppleTalk Ch. 4, p. 4-19).
-    public func setRouter(_ router: AppleTalkRouterInfo?) {
+    public func setRouter(_ router: AppleTalkRouterInfo?, expiresAfter: Duration? = nil) {
         self.routerInfo = router
+        if let router, let expiresAfter {
+            self.routerExpiresAt = ContinuousClock.now + expiresAfter
+            _ = router
+        } else {
+            self.routerExpiresAt = nil
+        }
+        if router == nil {
+            self.bestRouterCache.removeAll()
+        }
+    }
+
+    /// The currently active router (nil if none or if a dynamic router aged out).
+    public var activeRouter: AppleTalkRouterInfo? {
+        if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
+            routerInfo = nil
+            routerExpiresAt = nil
+            bestRouterCache.removeAll()
+        }
+        return routerInfo
+    }
+
+    private func isLocalNetwork(_ network: UInt16, router: AppleTalkRouterInfo) -> Bool {
+        network == 0
+            || router.networkRange.contains(network)
+            || (0xFF00...0xFFFE).contains(network)
     }
 
     private func nextHopAddress(for destination: AppleTalkAddress) -> AppleTalkAddress {
-        guard let router = routerInfo else { return destination }
-        if destination.network == 0
-            || router.networkRange.contains(destination.network)
-            || (0xFF00...0xFFFE).contains(destination.network) {
+        guard let router = activeRouter else { return destination }
+        if isLocalNetwork(destination.network, router: router) {
             return destination
         }
         return router.address
@@ -250,6 +281,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             guard let parsed = EtherTalkFramer.parse(frame) else { continue }
             if parsed.isAppleTalk {
                 guard let ddp = DDPHelper.parse(parsed.payload) else { continue }
+                let linkSrc: [UInt8]? = frame.count >= 12 ? Array(frame[frame.startIndex + 6..<frame.startIndex + 12]) : nil
+                observePassiveRTMP(ddp)
                 glean(ddp, frame: frame)
                 logger.trace("DDP \(ddp.source.network).\(ddp.source.node).\(ddp.source.socket) -> \(ddp.destination.network).\(ddp.destination.node).\(ddp.destination.socket), type \(ddp.protocolType)")
                 pendingDatagrams.append(AppleTalkDatagram(
@@ -261,7 +294,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                     destinationSocket: ddp.destination.socket,
                     protocolType: ddp.protocolType,
                     payload: ddp.payload,
-                    linkSource: frame.count >= 12 ? Array(frame[frame.startIndex + 6..<frame.startIndex + 12]) : nil
+                    linkSource: linkSrc
                 ))
             } else if let message = AARPHelper.parse(parsed.payload), let device {
                 handleAARP(message, device: device)
@@ -292,8 +325,42 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// - Data packet: only fills an empty entry or confirms it; a different
     ///   MAC changes nothing (see `glean`).
     /// Never for this node (any network), our MAC, or a group address.
+    /// Passively track `A-ROUTER` from periodic RTMP Data broadcasts (Ch. 5 pp. 5-19–5-20).
+    /// Validates `THIS-NET-RANGE` consistency when a router is already known and resets the 50s timer.
+    private func observePassiveRTMP(_ ddp: DDPDatagram) {
+        guard ddp.protocolType == RTMPConstants.dataProtocolType,
+              ddp.destination.socket == RTMPConstants.socket,
+              let rtmp = RTMPParser.parseData(ddp.payload) else { return }
+        let now = ContinuousClock.now
+        let aging = Duration.seconds(Int64(RTMPConstants.agingTimeout))
+        if let existing = activeRouter {
+            // Ch. 5 p. 5-20: reject RTMP Data whose cable range disagrees with THIS-NET-RANGE.
+            guard rtmp.networkRange == existing.networkRange else { return }
+            routerInfo = AppleTalkRouterInfo(
+                address: rtmp.routerAddress,
+                networkRange: existing.networkRange,
+                isExtended: existing.isExtended,
+                defaultZone: existing.defaultZone,
+                multicastAddress: existing.multicastAddress,
+                onlyOneZone: existing.onlyOneZone,
+                useBroadcast: existing.useBroadcast
+            )
+            if routerExpiresAt != nil {
+                routerExpiresAt = now + aging
+            }
+        } else {
+            routerInfo = AppleTalkRouterInfo(
+                address: rtmp.routerAddress,
+                networkRange: rtmp.networkRange,
+                isExtended: rtmp.isExtended
+            )
+            routerExpiresAt = now + aging
+        }
+    }
+
     func learn(_ function: UInt16, address: AppleTalkAddress, mac: MacAddress) {
-        if let localAddress, address.node == localAddress.node { return }
+        if let localAddress, address.node == localAddress.node,
+           address.network == localAddress.network || address.network == 0 { return }
         if address.node == 0 || address.node == 0xFF { return }
         if mac == sourceMac || mac.bytes.first.map({ $0 & 0x01 != 0 }) ?? true { return }
         let existing = aarpCache.entry(for: address)
@@ -318,12 +385,24 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     }
 
     /// Glean the sender of a data packet sent to this node (Inside
-    /// AppleTalk ch. 3: optional). Never from a broadcast or multicast
-    /// frame, our own node or MAC; it only fills or confirms (`learn`).
+    /// AppleTalk ch. 3: optional) or update the best-router cache for a
+    /// remote network (Inside AppleTalk ch. 4 p. 4-20).
     private func glean(_ ddp: DDPDatagram, frame: Data) {
         guard frame.count >= 14, let localAddress, ddp.destination.node == localAddress.node,
               frame[frame.startIndex] & 0x01 == 0 else { return }
         let mac = MacAddress(bytes: Array(frame[frame.startIndex + 6..<frame.startIndex + 12]))
+        guard mac != sourceMac, (mac.bytes.first ?? 1) & 0x01 == 0 else { return }
+        if let router = activeRouter, !isLocalNetwork(ddp.source.network, router: router) {
+            // Remote network packet arrived via a router: record in best-router cache.
+            let now = ContinuousClock.now
+            if bestRouterCache[ddp.source.network] == nil,
+               bestRouterCache.count >= Self.bestRouterCapacity,
+               let oldest = bestRouterCache.min(by: { $0.value.lastHeard < $1.value.lastHeard })?.key {
+                bestRouterCache[oldest] = nil
+            }
+            bestRouterCache[ddp.source.network] = (mac: mac, lastHeard: now)
+            return
+        }
         learn(Self.gleanedFromData, address: AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0), mac: mac)
     }
 
@@ -424,7 +503,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// The bound owner of `address` was heard from `mac` (session traffic
     /// the server accepted): its trust is renewed.
     public func trustedOwnerHeard(_ address: AppleTalkAddress, mac: [UInt8]) {
-        aarpCache.trustedOwnerHeard(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
+        let hop = nextHopAddress(for: address)
+        aarpCache.trustedOwnerHeard(AppleTalkAddress(network: hop.network, node: hop.node, socket: 0), mac: MacAddress(bytes: mac))
     }
 
     /// Tests: the mapping and trusted table sizes, and trust refusals.
@@ -434,11 +514,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
 
     /// A session bound to `address` at `mac` was accepted / ended.
     public func pinBinding(_ address: AppleTalkAddress, mac: [UInt8]) -> Bool {
-        aarpCache.pin(AppleTalkAddress(network: address.network, node: address.node, socket: 0), mac: MacAddress(bytes: mac))
+        let hop = nextHopAddress(for: address)
+        return aarpCache.pin(AppleTalkAddress(network: hop.network, node: hop.node, socket: 0), mac: MacAddress(bytes: mac))
     }
 
     public func unpinBinding(_ address: AppleTalkAddress) {
-        aarpCache.unpin(AppleTalkAddress(network: address.network, node: address.node, socket: 0))
+        let hop = nextHopAddress(for: address)
+        aarpCache.unpin(AppleTalkAddress(network: hop.network, node: hop.node, socket: 0))
     }
 
     /// Tests: make a trust lifetime shorter than the floor.
@@ -448,13 +530,15 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
 
     /// The trusted MAC for `address` (tests and diagnostics).
     func trustedHardwareAddress(for address: AppleTalkAddress) -> [UInt8]? {
-        aarpCache.trustedMac(for: AppleTalkAddress(network: address.network, node: address.node, socket: 0))?.bytes
+        let hop = nextHopAddress(for: address)
+        return aarpCache.trustedMac(for: AppleTalkAddress(network: hop.network, node: hop.node, socket: 0))?.bytes
     }
 
     /// Whether a trusted answer already binds `address` to `expected`:
     /// verification then needs no request.
     public func isTrustedBinding(_ address: AppleTalkAddress, expected: [UInt8]) -> Bool {
-        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        let hop = nextHopAddress(for: address)
+        let key = AppleTalkAddress(network: hop.network, node: hop.node, socket: 0)
         return aarpCache.isTrustedAnswer(key) && aarpCache.mac(for: key) == MacAddress(bytes: expected)
     }
 
@@ -470,7 +554,8 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     /// the trust lifetime), any other MAC is refused, whoever answers; a new
     /// MAC can be trusted only after the old one has aged out.
     public func verifyBinding(_ address: AppleTalkAddress, expected: [UInt8], window: Duration = verificationWindow) async -> Bool {
-        let key = AppleTalkAddress(network: address.network, node: address.node, socket: 0)
+        let hop = nextHopAddress(for: address)
+        let key = AppleTalkAddress(network: hop.network, node: hop.node, socket: 0)
         let expectedMac = MacAddress(bytes: expected)
         guard let device, let sourceMac, expected.count == 6, expected[0] & 0x01 == 0 else { return false }
         let trusted = aarpCache.trustedMac(for: key)
@@ -478,7 +563,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         if let trusted, trusted != expectedMac { return false }
         if trusted == expectedMac, aarpCache.isTrustedAnswer(key) { return true }
         do {
-            try beginCollecting(address, key: key, sourceMac: sourceMac, device: device)
+            try beginCollecting(hop, key: key, sourceMac: sourceMac, device: device)
         } catch {
             return false
         }
@@ -548,12 +633,22 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
 
     private func resolveMac(for address: AppleTalkAddress, sourceMac: MacAddress, device: any RawFrameDevice) async throws -> MacAddress {
         let target = nextHopAddress(for: address)
+        let now = ContinuousClock.now
+        // Best-router cache (Inside AppleTalk Ch. 4 p. 4-20): for non-local destinations,
+        // send directly to the router MAC that recently forwarded from that network.
+        if target.network != address.network || target.node != address.node {
+            if let cached = bestRouterCache[address.network] {
+                if now - cached.lastHeard < Self.bestRouterMaxAge {
+                    return cached.mac
+                }
+                bestRouterCache[address.network] = nil
+            }
+        }
         if target.node == 0xFF {
             return EtherTalkConstants.broadcastMac
         }
         // AARP cache is keyed by (network, node) only - socket is not part of MAC resolution
         let cacheKey = AppleTalkAddress(network: target.network, node: target.node, socket: 0)
-        let now = ContinuousClock.now
         if aarpCache.isTrusted(cacheKey, now: now) {
             return aarpCache.mac(for: cacheKey)!
         }

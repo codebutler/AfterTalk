@@ -75,9 +75,16 @@ final class DDPHandler: NSObject, AfterTalkDDPProtocol, @unchecked Sendable {
                 } else {
                     let etherIO = LocalAppleTalkService()
                     try await etherIO.open(interface: interface, promiscuous: true)
-                    // Acquire local AppleTalk address via AARP
-                    localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: etherIO)
-                    try await etherIO.setLocalAddress(network: localAddress.network, node: localAddress.node)
+                    // Phase 2 startup: acquire provisional address, probe for A-ROUTER, and
+                    // re-acquire inside THIS-NET-RANGE so off-network DDP routes transparently.
+                    let routed = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                        interface: interface,
+                        io: etherIO,
+                        replySocket: socket,
+                        fetchZoneList: false,
+                        probeTimeout: .milliseconds(250)
+                    )
+                    localAddress = routed.address
                     io = etherIO
                 }
 

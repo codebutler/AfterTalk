@@ -259,4 +259,316 @@ struct AppleTalkRoutingTests {
         #expect(result.myZone == "Engineering")
         #expect(result.zones == ["AppleShare", "Engineering", "Media Lab", "Twilight"])
     }
+
+    // MARK: - MacRoman Appendix D Table D-2 & Wildcard Matching
+
+    @Test("MacRoman Table D-2 case folding is case-insensitive and diacritical-sensitive")
+    func testMacRomanTableD2() {
+        #expect(AppleTalkNameCodec.equalsCaseInsensitive("Café", "CAFÉ"))
+        #expect(AppleTalkNameCodec.equalsCaseInsensitive("München", "MÜNCHEN"))
+        #expect(AppleTalkNameCodec.equalsCaseInsensitive("Façade", "FAÇADE"))
+        #expect(!AppleTalkNameCodec.equalsCaseInsensitive("Cafe", "Café"))
+        #expect(ZIPZoneMulticast.ethernetAddress(for: "Café") == ZIPZoneMulticast.ethernetAddress(for: "CAFÉ"))
+
+        // NBP partial wildcard ≈ (U+2248, MacRoman 0xC5)
+        #expect(AppleTalkNameCodec.matchesNBPField(pattern: "Mac≈", value: "Mac9 Server"))
+        #expect(AppleTalkNameCodec.matchesNBPField(pattern: "≈Server", value: "AFPServer"))
+        #expect(AppleTalkNameCodec.matchesNBPField(pattern: "Mac≈9", value: "MacOS 9"))
+        #expect(!AppleTalkNameCodec.matchesNBPField(pattern: "Mac≈8", value: "MacOS 9"))
+    }
+
+    @Test("NBP zone matching follows Inside AppleTalk Ch. 7 & Ch. 8 rules")
+    func testNBPZoneMatching() {
+        // Zoneless node (no router): only "*" or "" matches
+        #expect(AppleTalkNameCodec.matchesNBPZone(pattern: "*", entityZone: "*", localZone: nil))
+        #expect(AppleTalkNameCodec.matchesNBPZone(pattern: "", entityZone: "*", localZone: nil))
+        #expect(!AppleTalkNameCodec.matchesNBPZone(pattern: "Engineering", entityZone: "*", localZone: nil))
+
+        // Routed node in "Engineering": "*" entity matches "Engineering" (case-insensitive) and "*", not "Accounting"
+        #expect(AppleTalkNameCodec.matchesNBPZone(pattern: "*", entityZone: "*", localZone: "Engineering"))
+        #expect(AppleTalkNameCodec.matchesNBPZone(pattern: "engineering", entityZone: "*", localZone: "Engineering"))
+        #expect(!AppleTalkNameCodec.matchesNBPZone(pattern: "Accounting", entityZone: "*", localZone: "Engineering"))
+    }
+
+    @Test("ZIP GetLocalZones honors OnlyOneZone shortcut and paginates ATP function 9")
+    func testGetLocalZones() async {
+        // 1. OnlyOneZone shortcut avoids ATP query
+        let singleRouter = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Engineering",
+            onlyOneZone: true
+        )
+        let silentIO = MockRouterDatagramIO()
+        let singleRes = await AppleTalkZoneDiscovery.fetchLocalZones(from: singleRouter, io: silentIO, replySocket: 0x20)
+        #expect(singleRes.zones == ["Engineering"])
+        #expect(await silentIO.sentDatagrams.isEmpty)
+
+        // 2. Multi-zone cable queries ATP function 9 (GetLocalZones)
+        let multiRouter = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Engineering",
+            onlyOneZone: false
+        )
+        let multiIO = MockRouterDatagramIO { dest, srcSocket, proto, payload in
+            if proto == DDPConstants.protocolATP, dest.socket == ZIPConstants.socket,
+               payload.count >= 8, payload[4] == ZIPConstants.atpGetLocalZones {
+                let tid = (UInt16(payload[2]) << 8) | UInt16(payload[3])
+                let reply = ZIPBuilder.atpQueryReplyPacket(transactionID: tid, isLastPacket: true, zones: ["Studio", "Engineering"])
+                return [AppleTalkDatagram(
+                    sourceNet: 100, sourceNode: 1, sourceSocket: ZIPConstants.socket,
+                    destinationNet: 100, destinationNode: 5, destinationSocket: srcSocket,
+                    protocolType: DDPConstants.protocolATP, payload: reply
+                )]
+            }
+            return []
+        }
+        let multiRes = await AppleTalkZoneDiscovery.fetchLocalZones(from: multiRouter, io: multiIO, replySocket: 0x20)
+        #expect(multiRes.zones == ["Engineering", "Studio"])
+    }
+
+    @Test("AppleTalkNodeRouting accepts remote host with same node ID, routes RTMP Data to services, drops RTMP Request")
+    func testNodeRoutingRules() {
+        let local = AppleTalkAddress(network: 100, node: 42, socket: 0)
+        let range = AppleTalkNetworkRange(start: 100, end: 105)
+
+        // Remote host on network 200 with same node ID 42 MUST be accepted
+        let fromRemoteSameNode = AppleTalkDatagram(
+            sourceNet: 200, sourceNode: 42, sourceSocket: 250,
+            destinationNet: 100, destinationNode: 42, destinationSocket: 128,
+            protocolType: DDPConstants.protocolATP, payload: Data([1])
+        )
+        #expect(AppleTalkNodeRouting.accepts(fromRemoteSameNode, at: local, networkRange: range))
+
+        // Local echo from our own network+node MUST still be dropped
+        let localEcho = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 42, sourceSocket: 128,
+            destinationNet: 100, destinationNode: 0xFF, destinationSocket: 2,
+            protocolType: DDPConstants.protocolNBP, payload: Data([1])
+        )
+        #expect(!AppleTalkNodeRouting.accepts(localEcho, at: local, networkRange: range))
+
+        // RTMP Data (type 1, socket 1) goes to services; RTMP Request (type 5, socket 1) is dropped
+        let rtmpData = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 1, sourceSocket: 1,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: RTMPConstants.socket,
+            protocolType: RTMPConstants.dataProtocolType, payload: Data([0])
+        )
+        let rtmpReq = AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 5, sourceSocket: 128,
+            destinationNet: 0, destinationNode: 0xFF, destinationSocket: RTMPConstants.socket,
+            protocolType: RTMPConstants.requestProtocolType, payload: Data([1])
+        )
+        #expect(AppleTalkNodeRouting.destination(of: rtmpData) == .services)
+        #expect(AppleTalkNodeRouting.destination(of: rtmpReq) == .drop)
+    }
+
+    @Test("Extended-network Phase 2 startup re-acquires address inside cable range and forwards off-network DDP via A-ROUTER")
+    func testPhase2StartupAndOffNetworkForwarding() async throws {
+        let routerMac: [UInt8] = [0x02, 0x00, 0xAA, 0xBB, 0xCC, 0x01]
+        let stationMac: [UInt8] = [0x02, 0x00, 0xAA, 0xBB, 0xCC, 0x02]
+        let routerNet: UInt16 = 300
+        let routerNode: UInt8 = 1
+        let routerProto: [UInt8] = [0, UInt8(routerNet >> 8), UInt8(routerNet & 0xFF), routerNode]
+
+        let captured = Box<(count: Int, destNet: UInt16)>((0, 0))
+        let lock = NSLock()
+
+        let deviceBox = Box<QueuedFrameDevice?>(nil)
+        let device = QueuedFrameDevice { frame in
+            guard let parsed = EtherTalkFramer.parse(frame) else { return }
+            let dstMac = Array(frame[frame.startIndex..<(frame.startIndex + 6)])
+            let srcMac = Array(frame[(frame.startIndex + 6)..<(frame.startIndex + 12)])
+
+            if !parsed.isAppleTalk, let aarp = AARPHelper.parse(parsed.payload) {
+                // Answer AARP Requests for A-ROUTER (300.1)
+                if aarp.function == 1 && aarp.targetProto == routerProto {
+                    let resp = AARPHelper.buildResponse(
+                        sourceMac: MacAddress(bytes: routerMac),
+                        sourceProto: routerProto,
+                        targetMac: MacAddress(bytes: srcMac),
+                        targetProto: aarp.sourceProto
+                    )
+                    let out = EtherTalkFramer.buildAARPFrame(
+                        destination: MacAddress(bytes: srcMac),
+                        source: MacAddress(bytes: routerMac),
+                        payload: resp
+                    )
+                    deviceBox.value?.deliver(out)
+                }
+                return
+            }
+
+            guard parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload) else { return }
+
+            // Answer ZIP GetNetInfo Request with cable range 300..305 and zone "Engineering"
+            if ddp.protocolType == ZIPConstants.ddpProtocolType && ddp.destination.socket == ZIPConstants.socket,
+               ddp.payload.first == ZIPConstants.getNetInfoRequest {
+                let gniReply = ZIPBuilder.getNetInfoReply(
+                    flags: ZIPConstants.flagZoneInvalid,
+                    networkRange: AppleTalkNetworkRange(start: 300, end: 305),
+                    requestedZoneName: "",
+                    multicastAddress: ZIPZoneMulticast.ethernetAddress(for: "Engineering"),
+                    defaultZoneName: "Engineering"
+                )
+                let replyDDP = DDPHelper.buildLongHeader(
+                    destination: ddp.source,
+                    source: AppleTalkAddress(network: routerNet, node: routerNode, socket: ZIPConstants.socket),
+                    protocolType: ZIPConstants.ddpProtocolType,
+                    payload: gniReply
+                )
+                let out = EtherTalkFramer.buildAppleTalkFrame(
+                    destination: MacAddress(bytes: srcMac),
+                    source: MacAddress(bytes: routerMac),
+                    payload: replyDDP
+                )
+                deviceBox.value?.deliver(out)
+                return
+            }
+
+            // Record packets routed to remote network 500 via A-ROUTER's Ethernet MAC
+            if ddp.destination.network == 500 && dstMac == routerMac {
+                lock.withLock {
+                    captured.value.count += 1
+                    captured.value.destNet = ddp.destination.network
+                }
+            }
+        }
+        deviceBox.value = device
+        defer { device.close() }
+
+        let service = LocalAppleTalkService(device: device, mac: stationMac)
+        let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "test",
+            io: service,
+            replySocket: 0x20,
+            fetchZoneList: false,
+            probeTimeout: .milliseconds(250)
+        )
+
+        // Station MUST have re-acquired inside cable range 300...305!
+        #expect((300...305).contains(addr.network), "Expected address in 300...305, got \(addr.network).\(addr.node)")
+        #expect(discovery.router?.address == AppleTalkAddress(network: routerNet, node: routerNode, socket: 0))
+        #expect(discovery.myZone == "Engineering")
+
+        // Sending DDP to remote network 500.42 must go to routerMac while keeping DDP dest = 500.42
+        try await service.sendDDP(
+            destination: AppleTalkAddress(network: 500, node: 42, socket: 250),
+            sourceSocket: 0x20,
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x40, 0x01, 0x00, 0x01, 0, 0, 0, 0])
+        )
+        let (count, destNet) = lock.withLock { (captured.value.count, captured.value.destNet) }
+        #expect(count == 1)
+        #expect(destNet == 500)
+    }
+
+    @Test("AppleTalkNode NIS replies to NBP tuple address (not router source) and filters by learned zone")
+    func testNodeNISRoutedReplyAndZoneFilter() async throws {
+        let stationMac: [UInt8] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x01]
+        let routerMac: [UInt8] = [0x02, 0x11, 0x22, 0x33, 0x44, 0xFE]
+        let routerNet: UInt16 = 100
+        let routerNode: UInt8 = 1
+        let routerProto: [UInt8] = [0, 0, 100, 1]
+
+        let repliesLock = NSLock()
+        let nbpReplies = Box<[(dstMac: [UInt8], ddpDest: AppleTalkAddress, tuples: [NBPTuple])]>([])
+        let deviceBox = Box<QueuedFrameDevice?>(nil)
+
+        let device = QueuedFrameDevice { frame in
+            guard let parsed = EtherTalkFramer.parse(frame) else { return }
+            let dstMac = Array(frame[frame.startIndex..<(frame.startIndex + 6)])
+            let srcMac = Array(frame[(frame.startIndex + 6)..<(frame.startIndex + 12)])
+
+            if !parsed.isAppleTalk, let aarp = AARPHelper.parse(parsed.payload),
+               aarp.function == 1 && aarp.targetProto == routerProto {
+                let resp = AARPHelper.buildResponse(
+                    sourceMac: MacAddress(bytes: routerMac),
+                    sourceProto: routerProto,
+                    targetMac: MacAddress(bytes: srcMac),
+                    targetProto: aarp.sourceProto
+                )
+                deviceBox.value?.deliver(EtherTalkFramer.buildAARPFrame(
+                    destination: MacAddress(bytes: srcMac),
+                    source: MacAddress(bytes: routerMac),
+                    payload: resp
+                ))
+                return
+            }
+
+            if parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload),
+               ddp.protocolType == DDPConstants.protocolNBP,
+               let fn = ddp.payload.first.map({ $0 >> 4 }), fn == NBPConstants.lookupReply {
+                let tuples = NBPParser.parseLookupReply(ddp.payload)
+                repliesLock.withLock {
+                    nbpReplies.value.append((dstMac, ddp.destination, tuples))
+                }
+            }
+        }
+        deviceBox.value = device
+        defer { device.close() }
+
+        let node = AppleTalkNode(device: device, mac: stationMac)
+        defer { node.close() }
+        let socket = try await node.openSocket()
+        try socket.registerNBPName(object: "Mac9", type: "AFPServer", zone: "*")
+
+        let router = AppleTalkRouterInfo(
+            address: AppleTalkAddress(network: routerNet, node: routerNode, socket: 0),
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            isExtended: true,
+            defaultZone: "Engineering"
+        )
+        await node.setRouter(router)
+
+        // 1. Router forwards a LkUp for WRONG zone ("Accounting") -> must NOT reply
+        let remoteRequester = AppleTalkAddress(network: 200, node: 77, socket: 0x20)
+        let wrongZoneLkUp = NBPBuilder.lookupPacket(object: "=", type: "AFPServer", zone: "Accounting", id: 10, address: remoteRequester)
+        let wrongDDP = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            source: AppleTalkAddress(network: routerNet, node: routerNode, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: wrongZoneLkUp
+        )
+        device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+            destination: EtherTalkConstants.broadcastMac,
+            source: MacAddress(bytes: routerMac),
+            payload: wrongDDP
+        ))
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(repliesLock.withLock { nbpReplies.value.isEmpty })
+
+        // 2. Router forwards a LkUp for OUR zone ("Engineering") -> MUST reply to remoteRequester (200.77:0x20) via routerMac!
+        let rightZoneLkUp = NBPBuilder.lookupPacket(object: "=", type: "AFPServer", zone: "Engineering", id: 11, address: remoteRequester)
+        let rightDDP = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            source: AppleTalkAddress(network: routerNet, node: routerNode, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: rightZoneLkUp
+        )
+        device.deliver(EtherTalkFramer.buildAppleTalkFrame(
+            destination: EtherTalkConstants.broadcastMac,
+            source: MacAddress(bytes: routerMac),
+            payload: rightDDP
+        ))
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline && repliesLock.withLock({ nbpReplies.value.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let captured = repliesLock.withLock { nbpReplies.value }
+        #expect(captured.count == 1)
+        #expect(captured.first?.dstMac == routerMac)
+        #expect(captured.first?.ddpDest == remoteRequester)
+        #expect(captured.first?.tuples.first?.object == "Mac9")
+        #expect(captured.first?.tuples.first?.zone == "*")
+    }
+}
+
+private final class Box<T>: @unchecked Sendable {
+    var value: T
+    init(_ value: T) { self.value = value }
 }

@@ -42,58 +42,43 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
 
         logger.debug("Discovering servers via XPC DDP on \(interface)")
 
-        let io = XPCDDPDatagramIO()
+        let io = XPCDDPDatagramIO(socket: 0x20)
         try await io.open(interface: interface, promiscuous: true)
-        defer { Task { await io.close() } }
-
-        // Build NBP lookup
-        let localAddress = AppleTalkAddress(network: 0, node: 1, socket: 0x20)
-        let nbpRequest = NBPBuilder.lookupPacket(
-            object: objectName ?? "=",
-            type: "AFPServer",
-            zone: zone ?? "*",
-            id: UInt8.random(in: 1...255),
-            address: localAddress
-        )
-
-        // Collect NBP responses
-        let deadline = Date().addingTimeInterval(timeout)
-        var tuples: [NBPTuple] = []
-        var seen: Set<String> = []
-        var lastLookup = Date.distantPast
-
-        while Date() < deadline {
-            if Date().timeIntervalSince(lastLookup) >= 2.0 {
-                try await io.sendDDP(
-                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                    sourceSocket: 0x20,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: nbpRequest
-                )
-                lastLookup = Date()
-            }
-
-            if let datagram = try await io.readDDP() {
-                guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
-                let replyTuples = NBPParser.parseLookupReply(datagram.payload)
-                for tuple in replyTuples {
-                    let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
-                    if !seen.contains(key) {
-                        seen.insert(key)
-                        tuples.append(tuple)
-                    }
-                }
-            }
-        }
-
-        return tuples.map { tuple in
-            AppleTalkServer(
-                object: tuple.object,
-                type: tuple.type,
-                zone: tuple.zone,
-                address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
-                tcpAddresses: []
+        do {
+            let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: interface,
+                io: io,
+                replySocket: 0x20,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(350)
             )
+
+            let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
+                io: io,
+                localAddress: localAddress,
+                replySocket: 0x20,
+                router: discovery.router,
+                object: objectName ?? "=",
+                type: "AFPServer",
+                zone: zone ?? "*",
+                timeout: .milliseconds(max(200, Int((timeout * 1000.0).rounded()))),
+                retryInterval: .seconds(1)
+            )
+            await io.close()
+
+            return tuples.map { tuple in
+                AppleTalkServer(
+                    object: tuple.object,
+                    type: tuple.type,
+                    zone: tuple.zone,
+                    address: "\(tuple.network).\(tuple.node).\(tuple.socket)",
+                    tcpAddresses: [],
+                    interface: interface
+                )
+            }
+        } catch {
+            await io.close()
+            throw error
         }
     }
 

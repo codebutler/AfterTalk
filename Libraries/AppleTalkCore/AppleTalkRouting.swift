@@ -12,6 +12,96 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Utilities
+
+// MARK: - MacRoman Name Codec & Appendix D Table D-2 Matching
+
+/// Byte-exact AppleTalk name encoding (MacRoman) and case-insensitive matching
+/// per *Inside AppleTalk, Second Edition* Appendix D, Table D-2 (p. D-3) and Ch. 7 (pp. 7-13, 7-17).
+public enum AppleTalkNameCodec {
+    /// MacRoman byte for the NBP partial-match wildcard `≈` (U+2248).
+    public static let partialWildcardByte: UInt8 = 0xC5
+
+    /// Encode an AppleTalk object, type, or zone string to MacRoman wire bytes (max 32 bytes).
+    public static func encode(_ string: String, maxBytes: Int = NBPConstants.maxNameLength) -> [UInt8] {
+        if let macRoman = MacRomanCodec.encode(string) {
+            return Array(macRoman.prefix(maxBytes))
+        }
+        return Array(string.utf8.prefix(maxBytes))
+    }
+
+    /// Decode MacRoman wire bytes into a Swift `String`.
+    public static func decode<C: Collection>(_ bytes: C) -> String where C.Element == UInt8 {
+        let data = Data(bytes)
+        return MacRomanCodec.decode(data) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    /// Uppercase one MacRoman byte per *Inside AppleTalk* Appendix D, Table D-2
+    /// (case-insensitive, diacritical-sensitive).
+    public static func uppercaseTableD2(_ byte: UInt8) -> UInt8 {
+        if byte >= 0x61 && byte <= 0x7A {
+            return byte - 0x20
+        }
+        switch byte {
+        case 0x88: return 0xCB // à -> À
+        case 0x8A: return 0x80 // ä -> Ä
+        case 0x8B: return 0xCC // ã -> Ã
+        case 0x8C: return 0x81 // å -> Å
+        case 0x8D: return 0x82 // ç -> Ç
+        case 0x8E: return 0x83 // é -> É
+        case 0x96: return 0x84 // ñ -> Ñ
+        case 0x9A: return 0x85 // ö -> Ö
+        case 0x9B: return 0xCD // õ -> Õ
+        case 0x9F: return 0x86 // ü -> Ü
+        case 0xBE: return 0xAE // æ -> Æ
+        case 0xBF: return 0xAF // ø -> Ø
+        case 0xCF: return 0xCE // œ -> Œ
+        default: return byte
+        }
+    }
+
+    /// Normalized Table D-2 uppercase MacRoman bytes for comparison or hashing.
+    public static func normalizedBytes(_ string: String, maxBytes: Int = NBPConstants.maxNameLength) -> [UInt8] {
+        encode(string, maxBytes: maxBytes).map(uppercaseTableD2)
+    }
+
+    /// Case-insensitive, diacritical-sensitive AppleTalk name equality (Table D-2).
+    public static func equalsCaseInsensitive(_ a: String, _ b: String) -> Bool {
+        normalizedBytes(a) == normalizedBytes(b)
+    }
+
+    /// Match an NBP object or type field against a lookup pattern.
+    /// Supports `=` (any), single `≈` (MacRoman 0xC5, 0+ chars anywhere), and Table D-2 case folding.
+    public static func matchesNBPField(pattern: String, value: String) -> Bool {
+        if pattern == "=" { return true }
+        let pBytes = normalizedBytes(pattern)
+        let vBytes = normalizedBytes(value)
+        if let wildcardIdx = pBytes.firstIndex(of: partialWildcardByte) {
+            let prefix = pBytes[..<wildcardIdx]
+            let suffix = pBytes[(wildcardIdx + 1)...]
+            guard vBytes.count >= prefix.count + suffix.count else { return false }
+            return vBytes.starts(with: prefix) && vBytes.suffix(suffix.count).elementsEqual(suffix)
+        }
+        return pBytes == vBytes
+    }
+
+    /// Match an incoming NBP lookup's zone against a locally registered entity's zone.
+    /// Per *Inside AppleTalk* Ch. 7 p. 7-17 & Ch. 8 p. 8-10:
+    /// - Empty zone (`""`) is equivalent to `"*"`.
+    /// - When no router/zone is known (`localZone == nil`), only `"*"` (or `""`) matches.
+    /// - When `localZone` is known, `"*"` matches, and an entity registered with `"*"` belongs to `localZone`.
+    public static func matchesNBPZone(pattern: String, entityZone: String, localZone: String?) -> Bool {
+        let normalizedPattern = pattern.isEmpty ? "*" : pattern
+        if normalizedPattern == "*" {
+            return true
+        }
+        guard let localZone, !localZone.isEmpty else {
+            return false
+        }
+        let effectiveEntityZone = (entityZone.isEmpty || entityZone == "*") ? localZone : entityZone
+        return equalsCaseInsensitive(normalizedPattern, effectiveEntityZone)
+    }
+}
 
 // MARK: - Network Range & Router State
 
@@ -292,7 +382,7 @@ public enum ZIPBuilder {
         var data = Data()
         data.append(ZIPConstants.getNetInfoRequest)
         data.append(contentsOf: [0x00, 0x00, 0x00, 0x00, 0x00]) // 5 reserved zero bytes
-        let zoneBytes = Array(zoneName.utf8.prefix(NBPConstants.maxNameLength))
+        let zoneBytes = AppleTalkNameCodec.encode(zoneName)
         data.append(UInt8(zoneBytes.count))
         data.append(contentsOf: zoneBytes)
         return data
@@ -314,7 +404,7 @@ public enum ZIPBuilder {
         data.append(UInt8((networkRange.end >> 8) & 0xFF))
         data.append(UInt8(networkRange.end & 0xFF))
 
-        let reqBytes = Array(requestedZoneName.utf8.prefix(NBPConstants.maxNameLength))
+        let reqBytes = AppleTalkNameCodec.encode(requestedZoneName)
         data.append(UInt8(reqBytes.count))
         data.append(contentsOf: reqBytes)
 
@@ -322,7 +412,7 @@ public enum ZIPBuilder {
         data.append(contentsOf: multicastAddress.prefix(255))
 
         if (flags & ZIPConstants.flagZoneInvalid) != 0 {
-            let defBytes = Array((defaultZoneName ?? "").utf8.prefix(NBPConstants.maxNameLength))
+            let defBytes = AppleTalkNameCodec.encode(defaultZoneName ?? "")
             data.append(UInt8(defBytes.count))
             data.append(contentsOf: defBytes)
         }
@@ -361,7 +451,7 @@ public enum ZIPBuilder {
         data.append(UInt8((count >> 8) & 0xFF))
         data.append(UInt8(count & 0xFF))
         for zone in zones {
-            let bytes = Array(zone.utf8.prefix(NBPConstants.maxNameLength))
+            let bytes = AppleTalkNameCodec.encode(zone)
             data.append(UInt8(bytes.count))
             data.append(contentsOf: bytes)
         }
@@ -386,7 +476,7 @@ public enum ZIPParser {
         let reqZoneLen = Int(data[offset])
         offset += 1
         guard offset + reqZoneLen <= data.endIndex else { return nil }
-        let requestedZone = String(decoding: data[offset..<(offset + reqZoneLen)], as: UTF8.self)
+        let requestedZone = AppleTalkNameCodec.decode(data[offset..<(offset + reqZoneLen)])
         offset += reqZoneLen
 
         guard offset < data.endIndex else { return nil }
@@ -401,7 +491,7 @@ public enum ZIPParser {
             let defLen = Int(data[offset])
             offset += 1
             if offset + defLen <= data.endIndex {
-                defaultZone = String(decoding: data[offset..<(offset + defLen)], as: UTF8.self)
+                defaultZone = AppleTalkNameCodec.decode(data[offset..<(offset + defLen)])
             }
         }
 
@@ -435,7 +525,7 @@ public enum ZIPParser {
             let len = Int(data[offset])
             offset += 1
             guard offset + len <= data.endIndex else { break }
-            let name = String(decoding: data[offset..<(offset + len)], as: UTF8.self)
+            let name = AppleTalkNameCodec.decode(data[offset..<(offset + len)])
             offset += len
             if !name.isEmpty {
                 zones.append(name)
@@ -454,10 +544,11 @@ public enum ZIPParser {
 // MARK: - ELAP Zone Multicast Hashing (Inside AppleTalk Ch. 3 & Ch. 8)
 
 public enum ZIPZoneMulticast {
-    /// Compute the 16-bit DDP checksum over the uppercased zone name bytes (excluding length byte).
+    /// Compute the 16-bit DDP checksum over the Table D-2 uppercased MacRoman zone name bytes
+    /// (excluding length byte), per *Inside AppleTalk* Ch. 3 p. 3-10 & Ch. 8 p. 8-18.
     public static func ddpChecksum(for zoneName: String) -> UInt16 {
         var cksum: UInt16 = 0
-        for byte in zoneName.uppercased().utf8 {
+        for byte in AppleTalkNameCodec.normalizedBytes(zoneName) {
             let sum = UInt32(cksum) + UInt32(byte)
             let wrapped = UInt16(sum & 0xFFFF)
             cksum = (wrapped << 1) | (wrapped >> 15)
@@ -504,13 +595,182 @@ public enum AppleTalkZoneDiscovery {
         return await fetchZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
     }
 
+    /// Extended-network Phase 2 startup (*Inside AppleTalk* Ch. 3 p. 3-9, Ch. 8 p. 8-9):
+    /// 1. Acquire a provisional startup address via AARP probes (unless `io` is self-addressing).
+    /// 2. Probe for `A-ROUTER` via ZIP `GetNetInfo` (and RTMP Request fallback).
+    /// 3. If a router responds with a cable network range that excludes our provisional network,
+    ///    re-acquire a final node address inside `router.networkRange` via AARP probes.
+    /// 4. Configure `router` on `LocalAppleTalkService` (when applicable) and optionally fetch zones.
+    public static func acquireRoutedAddress(
+        interface: String,
+        io: AppleTalkDatagramIO,
+        replySocket: UInt8,
+        preferredZone: String = "",
+        fetchZoneList: Bool = true,
+        localOnlyZones: Bool = false,
+        probeTimeout: Duration = .milliseconds(400),
+        queryTimeout: Duration = .milliseconds(1200)
+    ) async throws -> (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult) {
+        var localAddress: AppleTalkAddress
+        let isSelfAddressing: Bool
+        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+           let acquired = await selfAddr.acquiredLocalAddress() {
+            localAddress = acquired
+            isSelfAddressing = true
+        } else {
+            localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
+            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+            isSelfAddressing = false
+        }
+
+        guard let router = await probeRouter(
+            io: io,
+            replySocket: replySocket,
+            preferredZone: preferredZone,
+            timeout: probeTimeout
+        ) else {
+            return (localAddress, .noRouter)
+        }
+
+        // Re-acquire inside THIS-NET-RANGE if our provisional address is outside the cable's range.
+        if !isSelfAddressing,
+           io is AppleTalkFrameIO,
+           !router.networkRange.contains(localAddress.network) {
+            let cableRange = router.networkRange.start...router.networkRange.end
+            localAddress = try await AppleTalkAddressAcquirer.acquire(
+                interface: interface,
+                io: io,
+                networkRange: cableRange
+            )
+            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+        }
+
+        if let localService = io as? LocalAppleTalkService {
+            await localService.setRouter(router)
+        }
+
+        guard fetchZoneList else {
+            let single = AppleTalkZoneDiscoveryResult(
+                router: router,
+                myZone: router.defaultZone,
+                zones: router.defaultZone.map { [$0] } ?? []
+            )
+            return (localAddress, single)
+        }
+
+        let result = localOnlyZones
+            ? await fetchLocalZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
+            : await fetchZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
+        if let finalRouter = result.router, let localService = io as? LocalAppleTalkService {
+            await localService.setRouter(finalRouter)
+        }
+        return (localAddress, result)
+    }
+
+    /// Perform an NBP lookup using `BrRq` unicast to `A-ROUTER` when a router is known,
+    /// or broadcast `LkUp` on a zoneless link (*Inside AppleTalk* Ch. 7 pp. 7-9–7-11).
+    public static func nbpLookup(
+        io: AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        replySocket: UInt8,
+        router: AppleTalkRouterInfo?,
+        object: String = "=",
+        type: String = "AFPServer",
+        zone: String = "*",
+        timeout: Duration = .seconds(3),
+        retryInterval: Duration = .seconds(1)
+    ) async throws -> [NBPTuple] {
+        let normalizedZone = zone.isEmpty ? "*" : zone
+        // On a zoneless network (no router), concrete non-"*" zones cannot exist (Ch. 7 p. 7-9).
+        if router == nil && normalizedZone != "*" {
+            return []
+        }
+
+        let nbpID = UInt8.random(in: 1...255)
+        let replyAddr = AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: replySocket)
+        let effectiveZone = router?.effectiveNBPZone(for: normalizedZone) ?? "*"
+
+        let packet: Data
+        let destinations: [AppleTalkAddress]
+        if let router {
+            packet = NBPBuilder.broadcastRequestPacket(
+                object: object,
+                type: type,
+                zone: effectiveZone,
+                id: nbpID,
+                address: replyAddr
+            )
+            destinations = [
+                AppleTalkAddress(network: router.address.network, node: router.address.node, socket: NBPConstants.nisSocket)
+            ]
+        } else {
+            packet = NBPBuilder.lookupPacket(
+                object: object,
+                type: type,
+                zone: "*",
+                id: nbpID,
+                address: replyAddr
+            )
+            destinations = [
+                AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
+            ]
+        }
+
+        let deadline = ContinuousClock.now + timeout
+        var lastSend = ContinuousClock.now - retryInterval
+        var seen = Set<String>()
+        var results: [NBPTuple] = []
+
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+            if ContinuousClock.now - lastSend >= retryInterval {
+                for dest in destinations {
+                    try await io.sendDDP(
+                        destination: dest,
+                        sourceSocket: replySocket,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: packet
+                    )
+                }
+                lastSend = ContinuousClock.now
+            }
+
+            let stepDeadline = min(deadline, lastSend + retryInterval)
+            if let datagram = try await readDDP(from: io, until: stepDeadline) {
+                guard datagram.protocolType == DDPConstants.protocolNBP,
+                      datagram.payload.count >= 2,
+                      datagram.payload[1] == nbpID else { continue }
+                let tuples = NBPParser.parseLookupReply(datagram.payload)
+                for tuple in tuples {
+                    let resolvedZone = (tuple.zone == "*" && effectiveZone != "*") ? effectiveZone : tuple.zone
+                    let key = "\(tuple.network).\(tuple.node).\(tuple.socket):\(tuple.object):\(tuple.type)"
+                    if seen.insert(key).inserted {
+                        results.append(NBPTuple(
+                            network: tuple.network,
+                            node: tuple.node,
+                            socket: tuple.socket,
+                            object: tuple.object,
+                            type: tuple.type,
+                            zone: resolvedZone
+                        ))
+                    }
+                }
+            } else if ContinuousClock.now < stepDeadline {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
+
+        return results.sorted { $0.object.localizedCaseInsensitiveCompare($1.object) == .orderedAscending }
+    }
+
     /// Probe for `A-ROUTER` using ZIP `GetNetInfo` (DDP type 6, socket 6) and RTMP Request (DDP type 5, socket 1).
     public static func probeRouter(
         io: AppleTalkDatagramIO,
         replySocket: UInt8,
+        preferredZone: String = "",
         timeout: Duration = .milliseconds(450)
     ) async -> AppleTalkRouterInfo? {
-        let gniReq = ZIPBuilder.getNetInfoRequest(zoneName: "")
+        let gniReq = ZIPBuilder.getNetInfoRequest(zoneName: preferredZone)
         let rtmpReq = RTMPBuilder.requestPacket()
         let zisBroadcast = AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket)
         let rtmpBroadcast = AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket)
@@ -543,10 +803,11 @@ public enum AppleTalkZoneDiscovery {
                 await sendProbes()
             }
 
-            if let datagram = try? await io.readDDP() {
+            let stepDeadline = sentRetry ? deadline : min(deadline, halfWay)
+            if let datagram = try? await readDDP(from: io, until: stepDeadline) {
                 if datagram.protocolType == ZIPConstants.ddpProtocolType,
                    let reply = ZIPParser.parseGetNetInfoReply(datagram.payload),
-                   reply.requestedZoneName.isEmpty,
+                   AppleTalkNameCodec.equalsCaseInsensitive(reply.requestedZoneName, preferredZone),
                    datagram.sourceNode != 0 && datagram.sourceNode != 0xFF {
                     return AppleTalkRouterInfo(
                         address: AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: 0),
@@ -563,7 +824,7 @@ public enum AppleTalkZoneDiscovery {
                    let rtmp = RTMPParser.parseData(datagram.payload) {
                     fallbackRTMP = rtmp
                 }
-            } else {
+            } else if ContinuousClock.now < stepDeadline {
                 try? await Task.sleep(for: .milliseconds(15))
             }
         }
@@ -586,6 +847,42 @@ public enum AppleTalkZoneDiscovery {
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
     ) async -> AppleTalkZoneDiscoveryResult {
+        await fetchZoneList(
+            function: ZIPConstants.atpGetZoneList,
+            from: router,
+            io: io,
+            replySocket: replySocket,
+            timeout: timeout
+        )
+    }
+
+    /// Given a known `A-ROUTER`, query `GetLocalZones` (ATP function 9, zones on the local cable).
+    /// Honors the `OnlyOneZone` optimization from `GetNetInfo` (Inside AppleTalk Ch. 8 p. 8-17).
+    public static func fetchLocalZones(
+        from router: AppleTalkRouterInfo,
+        io: AppleTalkDatagramIO,
+        replySocket: UInt8,
+        timeout: Duration = .milliseconds(1200)
+    ) async -> AppleTalkZoneDiscoveryResult {
+        if router.onlyOneZone, let myZone = router.defaultZone, !myZone.isEmpty {
+            return AppleTalkZoneDiscoveryResult(router: router, myZone: myZone, zones: [myZone])
+        }
+        return await fetchZoneList(
+            function: ZIPConstants.atpGetLocalZones,
+            from: router,
+            io: io,
+            replySocket: replySocket,
+            timeout: timeout
+        )
+    }
+
+    private static func fetchZoneList(
+        function: UInt8,
+        from router: AppleTalkRouterInfo,
+        io: AppleTalkDatagramIO,
+        replySocket: UInt8,
+        timeout: Duration
+    ) async -> AppleTalkZoneDiscoveryResult {
         var myZone = router.defaultZone
 
         // Fallback to ATP GetMyZone (function 7) if we only learned router via RTMP
@@ -602,8 +899,8 @@ public enum AppleTalkZoneDiscovery {
             }
         }
 
-        // Paginate ATP GetZoneList (function 8) starting at 1-based index 1
-        var seenLower = Set<String>()
+        // Paginate ATP GetZoneList (8) / GetLocalZones (9) starting at 1-based index 1
+        var seenNormalized = Set<[UInt8]>()
         var allZones: [String] = []
         var startIndex: UInt16 = 1
         let maxPages = 64
@@ -611,7 +908,7 @@ public enum AppleTalkZoneDiscovery {
         for _ in 0..<maxPages {
             guard !Task.isCancelled else { break }
             guard let resp = await sendZIPATPQuery(
-                function: ZIPConstants.atpGetZoneList,
+                function: function,
                 startIndex: startIndex,
                 router: router.address,
                 io: io,
@@ -622,8 +919,8 @@ public enum AppleTalkZoneDiscovery {
             }
 
             for z in resp.zones {
-                let key = z.lowercased()
-                if seenLower.insert(key).inserted {
+                let key = AppleTalkNameCodec.normalizedBytes(z)
+                if seenNormalized.insert(key).inserted {
                     allZones.append(z)
                 }
             }
@@ -637,7 +934,7 @@ public enum AppleTalkZoneDiscovery {
         }
 
         // Ensure myZone is present even if GetZoneList timed out on a single-zone router
-        if let myZone, !myZone.isEmpty, seenLower.insert(myZone.lowercased()).inserted {
+        if let myZone, !myZone.isEmpty, seenNormalized.insert(AppleTalkNameCodec.normalizedBytes(myZone)).inserted {
             allZones.append(myZone)
         }
 
@@ -689,17 +986,41 @@ public enum AppleTalkZoneDiscovery {
                 )
             }
 
-            if let datagram = try? await io.readDDP() {
+            let stepDeadline = retried ? deadline : min(deadline, retryAt)
+            if let datagram = try? await readDDP(from: io, until: stepDeadline) {
                 if datagram.protocolType == DDPConstants.protocolATP,
                    datagram.sourceSocket == ZIPConstants.socket,
                    let parsed = ZIPParser.parseATPQueryReply(datagram.payload),
                    parsed.transactionID == tid {
                     return parsed
                 }
-            } else {
+            } else if ContinuousClock.now < stepDeadline {
                 try? await Task.sleep(for: .milliseconds(15))
             }
         }
         return nil
+    }
+
+    /// Read one datagram from `io`, respecting `deadline` even on parking devices (`QueuedFrameDevice` / `AppleTalkSocket`).
+    private static func readDDP(
+        from io: AppleTalkDatagramIO,
+        until deadline: ContinuousClock.Instant
+    ) async throws -> AppleTalkDatagram? {
+        if let local = io as? LocalAppleTalkService {
+            return try await local.readDDP(until: deadline)
+        }
+        if io is AppleTalkSocket {
+            return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
+                group.addTask { try? await io.readDDP() }
+                group.addTask {
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+        }
+        return try await io.readDDP()
     }
 }

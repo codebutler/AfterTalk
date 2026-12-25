@@ -152,6 +152,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var acquisition: Task<AppleTalkAddress, any Error>?
     private var currentAddress: AppleTalkAddress?
     private var routerInfo: AppleTalkRouterInfo?
+    private var routerExpiresAt: ContinuousClock.Instant?
     private var tasks: [Task<Void, Never>] = []
     private var isClosed = false
     private var stats = Statistics()
@@ -170,13 +171,55 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// The node address, once acquired.
     public var address: AppleTalkAddress? { lock.withLock { currentAddress } }
 
-    /// The discovered local AppleTalk router (`A-ROUTER`), if any.
-    public var router: AppleTalkRouterInfo? { lock.withLock { routerInfo } }
+    /// The discovered local AppleTalk router (`A-ROUTER`), if any (nil if aged out).
+    public var router: AppleTalkRouterInfo? {
+        lock.withLock {
+            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
+                routerInfo = nil
+                routerExpiresAt = nil
+            }
+            return routerInfo
+        }
+    }
 
     /// Configure the local AppleTalk router (`A-ROUTER`) for NBP `BrRq` and off-network DDP routing.
-    public func setRouter(_ router: AppleTalkRouterInfo?) async {
-        lock.withLock { routerInfo = router }
-        await service.setRouter(router)
+    /// Pass `expiresAfter` for dynamically learned routers (e.g., 50s RTMP aging) or `nil` to pin.
+    public func setRouter(_ router: AppleTalkRouterInfo?, expiresAfter: Duration? = nil) async {
+        lock.withLock {
+            routerInfo = router
+            routerExpiresAt = (router != nil) ? expiresAfter.map { ContinuousClock.now + $0 } : nil
+        }
+        await service.setRouter(router, expiresAfter: expiresAfter)
+    }
+
+    /// Probe the local network for an AppleTalk router (ZIP `GetNetInfo` / RTMP) and zone list,
+    /// updating this node's `router` state if found.
+    public func discoverRouterAndZones(
+        preferredZone: String = "",
+        probeTimeout: Duration = .milliseconds(450),
+        queryTimeout: Duration = .milliseconds(1200)
+    ) async throws -> AppleTalkZoneDiscoveryResult {
+        let socket = try await openSocket()
+        defer { socket.closeNow() }
+        guard let probed = await AppleTalkZoneDiscovery.probeRouter(
+            io: socket,
+            replySocket: socket.number,
+            preferredZone: preferredZone,
+            timeout: probeTimeout
+        ) else {
+            return .noRouter
+        }
+        await setRouter(probed)
+        let result = await AppleTalkZoneDiscovery.fetchZones(
+            from: probed,
+            io: socket,
+            replySocket: socket.number,
+            timeout: queryTimeout
+        )
+        if let finalRouter = result.router {
+            await setRouter(finalRouter)
+        }
+        return result
     }
 
     public var statistics: Statistics {
@@ -228,7 +271,8 @@ public final class AppleTalkNode: @unchecked Sendable {
             if isClosed { throw AppleTalkNodeError.closed }
             let chosen: UInt8
             if let number {
-                guard number != 0, number != 255, number != NBPConstants.nisSocket, number != Self.echoerSocket else {
+                guard number != 0, number != 255, number != RTMPConstants.socket,
+                      number != NBPConstants.nisSocket, number != Self.echoerSocket else {
                     throw AppleTalkNodeError.invalidSocket(number)
                 }
                 guard sockets[number] == nil else { throw AppleTalkNodeError.socketInUse(number) }
@@ -369,7 +413,11 @@ public final class AppleTalkNode: @unchecked Sendable {
     func route(_ datagram: AppleTalkDatagram, fromWire: Bool) {
         let target: DatagramQueue? = lock.withLock {
             guard let local = currentAddress, !isClosed else { return nil }
-            if fromWire && !AppleTalkNodeRouting.accepts(datagram, at: local) {
+            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
+                routerInfo = nil
+                routerExpiresAt = nil
+            }
+            if fromWire && !AppleTalkNodeRouting.accepts(datagram, at: local, networkRange: routerInfo?.networkRange) {
                 stats.filtered += 1
                 return nil
             }
@@ -392,18 +440,64 @@ public final class AppleTalkNode: @unchecked Sendable {
         target?.push(datagram)
     }
 
-    // MARK: - NBP and AEP
+    // MARK: - RTMP, NBP, and AEP
 
     private func runServices() async {
         var pace = BurstPacer()
         while !Task.isCancelled {
             guard let datagram = try? await servicesQueue.pop() else { return }
             await pace.step()
-            if datagram.protocolType == DDPConstants.protocolNBP {
+            if datagram.protocolType == RTMPConstants.dataProtocolType && datagram.destinationSocket == RTMPConstants.socket {
+                await handleRTMPData(datagram)
+            } else if datagram.protocolType == DDPConstants.protocolNBP {
                 await handleNBP(datagram)
             } else {
                 await handleEcho(datagram)
             }
+        }
+    }
+
+    /// End-node RTMP Stub (Inside AppleTalk Ch. 5 pp. 5-19–5-20):
+    /// Learns or refreshes `A-ROUTER` from RTMP Data broadcasts and resets the 50s aging timer.
+    /// Rejects RTMP Data whose cable range disagrees with an already-established `THIS-NET-RANGE`.
+    private func handleRTMPData(_ datagram: AppleTalkDatagram) async {
+        guard let rtmp = RTMPParser.parseData(datagram.payload) else { return }
+        let aging = Duration.seconds(Int64(RTMPConstants.agingTimeout))
+        let updated: AppleTalkRouterInfo? = lock.withLock {
+            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
+                routerInfo = nil
+                routerExpiresAt = nil
+            }
+            if let existing = routerInfo {
+                guard rtmp.networkRange == existing.networkRange else { return nil }
+                let refreshed = AppleTalkRouterInfo(
+                    address: rtmp.routerAddress,
+                    networkRange: existing.networkRange,
+                    isExtended: existing.isExtended,
+                    defaultZone: existing.defaultZone,
+                    multicastAddress: existing.multicastAddress,
+                    onlyOneZone: existing.onlyOneZone,
+                    useBroadcast: existing.useBroadcast
+                )
+                routerInfo = refreshed
+                if routerExpiresAt != nil {
+                    routerExpiresAt = ContinuousClock.now + aging
+                }
+                return refreshed
+            } else {
+                let learned = AppleTalkRouterInfo(
+                    address: rtmp.routerAddress,
+                    networkRange: rtmp.networkRange,
+                    isExtended: rtmp.isExtended
+                )
+                routerInfo = learned
+                routerExpiresAt = ContinuousClock.now + aging
+                return learned
+            }
+        }
+        if let updated {
+            let expires: Duration? = lock.withLock { routerExpiresAt != nil ? aging : nil }
+            await service.setRouter(updated, expiresAfter: expires)
         }
     }
 
@@ -416,11 +510,21 @@ public final class AppleTalkNode: @unchecked Sendable {
             let matches = localMatches(object: request.object, type: request.type, zone: request.zone)
             guard !matches.isEmpty else { return }
             let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matches)
-            let requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+            // Inside AppleTalk Ch. 8 p. 8-20: reply to the NBP tuple's requester address
+            // (NOT the incoming DDP source, which is the router on a routed network).
+            let requester: AppleTalkAddress
+            if request.node != 0 || request.socket != 0 {
+                requester = AppleTalkAddress(network: request.network, node: request.node, socket: request.socket)
+            } else {
+                requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+            }
+            // Only bypass routing with `replyingTo` when the requester is directly on our link.
+            let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
+                && requester.node == datagram.sourceNode
             do {
                 try await send(
                     from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply,
-                    replyingTo: datagram.linkSource
+                    replyingTo: isDirectLocalRequester ? datagram.linkSource : nil
                 )
             } catch {
                 logger.debug("NBP reply failed: \(error)")
@@ -442,16 +546,23 @@ public final class AppleTalkNode: @unchecked Sendable {
         try? await send(from: Self.echoerSocket, to: requester, protocolType: Self.protocolAEP, payload: reply, replyingTo: datagram.linkSource)
     }
 
-    /// Registered names matching an NBP lookup (`=` any object or type, `*`
-    /// this zone; case-insensitive), as tuples at the registering socket.
+    /// Registered names matching an NBP lookup (`=` any object or type, `≈` partial,
+    /// `*` or empty for this zone; Table D-2 case-insensitive), as tuples at the registering socket.
     func localMatches(object: String, type: String, zone: String) -> [NBPTuple] {
         lock.withLock {
             guard let local = currentAddress else { return [] }
+            if let expiresAt = routerExpiresAt, ContinuousClock.now >= expiresAt {
+                routerInfo = nil
+                routerExpiresAt = nil
+            }
+            let localZone = routerInfo?.defaultZone
             return names.filter {
-                NBPNameMatcher.matches(object, $0.object) && NBPNameMatcher.matches(type, $0.type)
-                    && NBPNameMatcher.matches(zone, $0.zone)
+                AppleTalkNameCodec.matchesNBPField(pattern: object, value: $0.object)
+                    && AppleTalkNameCodec.matchesNBPField(pattern: type, value: $0.type)
+                    && AppleTalkNameCodec.matchesNBPZone(pattern: zone, entityZone: $0.zone, localZone: localZone)
             }.map {
-                NBPTuple(network: local.network, node: local.node, socket: $0.socket, object: $0.object, type: $0.type, zone: $0.zone)
+                // Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply carries "*" in the zone field.
+                NBPTuple(network: local.network, node: local.node, socket: $0.socket, object: $0.object, type: $0.type, zone: "*")
             }
         }
     }
@@ -542,16 +653,37 @@ public enum AppleTalkNodeRouting {
     /// Source node 0 (unknown) and 255 (broadcast) are never a sender on
     /// EtherTalk: dropped too, so a forged datagram cannot use "unknown" to
     /// pass the session checks above that treat 0 as a wildcard.
-    public static func accepts(_ datagram: AppleTalkDatagram, at local: AppleTalkAddress) -> Bool {
-        if datagram.sourceNode == local.node || datagram.sourceNode == 0 || datagram.sourceNode == 0xFF { return false }
+    public static func accepts(
+        _ datagram: AppleTalkDatagram,
+        at local: AppleTalkAddress,
+        networkRange: AppleTalkNetworkRange? = nil
+    ) -> Bool {
+        if datagram.sourceNode == 0 || datagram.sourceNode == 0xFF { return false }
+        if datagram.sourceNode == local.node {
+            // Without a router (`networkRange == nil`), every network number is local, so any
+            // wire frame claiming our node ID is an echo or impersonation. With a router, only
+            // our own network (or net 0) is an echo; remote networks may legitimately reuse our node ID.
+            if networkRange == nil || datagram.sourceNet == local.network || datagram.sourceNet == 0 {
+                return false
+            }
+        }
         guard datagram.destinationNode == local.node || datagram.destinationNode == 0xFF else { return false }
-        return datagram.destinationNet == local.network || datagram.destinationNet == 0
+        if datagram.destinationNet == local.network || datagram.destinationNet == 0 {
+            return true
+        }
+        if datagram.destinationNode == 0xFF, let networkRange, networkRange.contains(datagram.destinationNet) {
+            return true
+        }
+        return false
     }
 
     public static func destination(of datagram: AppleTalkDatagram) -> Destination {
         switch datagram.destinationSocket {
         case 0, 255:
             return .drop
+        case RTMPConstants.socket:
+            // End-node RTMP Stub processes RTMP Data (type 1) and ignores RTMP Request (type 5).
+            return datagram.protocolType == RTMPConstants.dataProtocolType ? .services : .drop
         case NBPConstants.nisSocket:
             return datagram.protocolType == DDPConstants.protocolNBP ? .services : .drop
         case AppleTalkNode.echoerSocket:
@@ -562,11 +694,12 @@ public enum AppleTalkNodeRouting {
     }
 }
 
-/// NBP name matching for lookups: `=` matches any object or type, `*` any
-/// zone (this one), anything else case-insensitively.
+/// NBP name matching for lookups: `=` matches any object or type, `≈` partial
+/// wildcard, `*` any zone (this one), anything else Table D-2 case-insensitively.
 public enum NBPNameMatcher {
     public static func matches(_ pattern: String, _ value: String) -> Bool {
-        pattern == "=" || pattern == "*" || pattern.lowercased() == value.lowercased()
+        if pattern == "=" || pattern == "*" { return true }
+        return AppleTalkNameCodec.matchesNBPField(pattern: pattern, value: value)
     }
 
     /// The longest prefix of whole characters that fits an NBP name field
