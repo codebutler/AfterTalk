@@ -185,9 +185,20 @@ public struct SLPUserAgent: Sendable {
                 if afpOnly && !parsed.isAFPOverTCP { continue }
                 guard let host = parsed.host, !host.isEmpty else { continue }
                 let port = parsed.port > 0 ? parsed.port : (afpOnly ? SLPConstants.defaultAFPPort : 0)
-                let key = "\(host.lowercased()):\(port)"
+                // Deduplicate AFP-over-TCP endpoints by `(host, port)` so `service:afpovertcp://` and
+                // legacy `afp://` replies for the same server coalesce cleanly. For non-AFP services
+                // (e.g. `service:lpr://host:515/queue1` vs `/queue2`), preserve the resource path in
+                // the identity key so distinct queues on the same host never collide.
+                let key: String
+                if parsed.isAFPOverTCP {
+                    key = "\(host.lowercased()):\(port)"
+                } else {
+                    let normPath = parsed.path.map { "/\($0.lowercased())" } ?? ""
+                    key = "\(SLPMatcher.canonicalServiceTypeKey(parsed.serviceType))|\(host.lowercased()):\(port)\(normPath)"
+                }
                 let explicitName = parsed.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let displayName = (explicitName?.isEmpty == false) ? explicitName! : host
+                let fallbackName = (!parsed.isAFPOverTCP ? parsed.path : nil) ?? host
+                let displayName = (explicitName?.isEmpty == false) ? explicitName! : fallbackName
 
                 let candidate = SLPDiscoveredServer(
                     id: key,
@@ -328,43 +339,43 @@ public struct SLPUserAgent: Sendable {
         return []
     }
 
-    // MARK: - Transport Execution (Multicast Convergence over UDP & Bus)
+    // MARK: - Transport Execution (Per-Query Multicast Convergence over UDP & Bus)
 
-    /// Build one `SrvRqst` per `(version, serviceType)` pair with distinct XIDs and the current `PRList`.
-    private func buildSrvRqstBatch(
+    /// Per-`(version, serviceType)` convergence query descriptor with a stable XID (RFC 2165 §4.1, RFC 2608 §8)
+    /// so each query tracks its own isolated `PRList` across retries (RFC 2608 §6.3).
+    private struct ConvergenceQuery {
+        let version: SLPVersion
+        let serviceType: String
+        let destHost: String
+        let isMulticast: Bool
+        let xid: UInt16
+    }
+
+    private func makeConvergenceQueries(
         serviceTypes: [String],
-        scopes: [String],
-        versions: [SLPVersion],
-        predicate: String,
-        prList: [String],
-        baseXID: inout UInt16
-    ) -> [(packet: SLPPacket, destHost: String, isMulticast: Bool)] {
-        var batch: [(SLPPacket, String, Bool)] = []
+        versions: [SLPVersion]
+    ) -> [ConvergenceQuery] {
+        var queries: [ConvergenceQuery] = []
         let isMcast = (unicastHost == nil)
+        var nextXID = UInt16.random(in: 1...50000)
         for version in versions {
             let dest = unicastHost ?? (version == .v1 ? v1MulticastGroup : v2MulticastGroup)
             for st in serviceTypes {
-                let xid = baseXID
-                baseXID = baseXID == UInt16.max ? 1 : baseXID + 1
-                let req = SLPSrvRqst(
-                    prList: prList,
-                    serviceType: st,
-                    scopes: scopes,
-                    predicate: predicate
-                )
-                let pkt = SLPPacket(
+                let xid = nextXID
+                nextXID = nextXID == UInt16.max ? 1 : nextXID + 1
+                queries.append(ConvergenceQuery(
                     version: version,
-                    xid: xid,
+                    serviceType: st,
+                    destHost: dest,
                     isMulticast: isMcast,
-                    body: .srvRqst(req)
-                )
-                batch.append((pkt, dest, isMcast))
+                    xid: xid
+                ))
             }
         }
-        return batch
+        return queries
     }
 
-    /// Execute multicast convergence retries over the deterministic in-memory `SLPPacketBus`.
+    /// Execute per-query multicast convergence retries over the deterministic in-memory `SLPPacketBus`.
     private func executeBusDiscovery(
         bus: SLPPacketBus,
         serviceTypes: [String],
@@ -378,7 +389,10 @@ public struct SLPUserAgent: Sendable {
         let (subID, stream) = await bus.subscribe(endpoint: localEndpoint)
         defer { Task { await bus.unsubscribe(subID) } }
 
+        let queries = makeConvergenceQueries(serviceTypes: serviceTypes, versions: versions)
         let state = ReplyCollector()
+        for q in queries { state.expect(xid: q.xid) }
+
         let readerTask = Task {
             for await dgram in stream {
                 if let pkt = try? SLPCodec.decode(dgram.data) {
@@ -390,28 +404,31 @@ public struct SLPUserAgent: Sendable {
 
         let totalNanos = max(10_000_000, timeout.totalNanoseconds)
         let perRetryNanos = totalNanos / Int64(retries)
-        var nextXID = UInt16.random(in: 1...50000)
 
         for attempt in 0..<retries {
             if Task.isCancelled { break }
-            // RFC 2608 §6.3 / RFC 2165 §21.2: include all previously seen responder IPs in PRList on retries.
-            let prList = attempt == 0 ? [] : state.responderHosts()
-            let batch = buildSrvRqstBatch(
-                serviceTypes: serviceTypes,
-                scopes: scopes,
-                versions: versions,
-                predicate: predicate,
-                prList: prList,
-                baseXID: &nextXID
-            )
-            for (pkt, destHost, isMcast) in batch {
-                state.expect(xid: pkt.xid)
+            for q in queries {
+                // RFC 2608 §6.3 / RFC 2165 §21.2: each (version, serviceType) query maintains its own
+                // isolated PRList and reuses its stable XID across retransmissions so a reply for one
+                // service type never suppresses retries for another service type on the same SA.
+                let prList = attempt == 0 ? [] : state.responderHosts(forXID: q.xid)
+                let pkt = SLPPacket(
+                    version: q.version,
+                    xid: q.xid,
+                    isMulticast: q.isMulticast,
+                    body: .srvRqst(SLPSrvRqst(
+                        prList: prList,
+                        serviceType: q.serviceType,
+                        scopes: scopes,
+                        predicate: predicate
+                    ))
+                )
                 if let data = try? SLPCodec.encode(pkt) {
                     await bus.send(SLPBusDatagram(
                         data: data,
                         source: localEndpoint,
-                        destination: SLPBusEndpoint(host: destHost, port: targetPort),
-                        isMulticast: isMcast
+                        destination: SLPBusEndpoint(host: q.destHost, port: targetPort),
+                        isMulticast: q.isMulticast
                     ))
                 }
             }
@@ -421,7 +438,7 @@ public struct SLPUserAgent: Sendable {
         return state.matchingReplies()
     }
 
-    /// Execute multicast convergence retries over a real ephemeral POSIX UDP socket.
+    /// Execute per-query multicast convergence retries over a real ephemeral POSIX UDP socket.
     private func executeUDPDiscovery(
         serviceTypes: [String],
         scopes: [String],
@@ -431,7 +448,10 @@ public struct SLPUserAgent: Sendable {
         retries: Int
     ) async throws -> [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] {
         let sock = try openEphemeralUDPSocket()
+        let queries = makeConvergenceQueries(serviceTypes: serviceTypes, versions: versions)
         let state = ReplyCollector()
+        for q in queries { state.expect(xid: q.xid) }
+
         let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.slp.ua.rx", qos: .utility)
         let source = DispatchSource.makeReadSource(fileDescriptor: sock, queue: readQueue)
         source.setEventHandler {
@@ -446,25 +466,26 @@ public struct SLPUserAgent: Sendable {
 
         let totalNanos = max(50_000_000, timeout.totalNanoseconds)
         let perRetryNanos = totalNanos / Int64(retries)
-        var nextXID = UInt16.random(in: 1...50000)
         let multicastIfaces = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
 
         for attempt in 0..<retries {
             if Task.isCancelled { break }
-            // RFC 2608 §6.3 / RFC 2165 §21.2: accumulate previous responders in PRList across retries.
-            let prList = attempt == 0 ? [] : state.responderHosts()
-            let batch = buildSrvRqstBatch(
-                serviceTypes: serviceTypes,
-                scopes: scopes,
-                versions: versions,
-                predicate: predicate,
-                prList: prList,
-                baseXID: &nextXID
-            )
-            for (pkt, destHost, isMcast) in batch {
-                state.expect(xid: pkt.xid)
+            for q in queries {
+                // RFC 2608 §6.3 / RFC 2165 §21.2: maintain dedicated PRList + stable XID per query.
+                let prList = attempt == 0 ? [] : state.responderHosts(forXID: q.xid)
+                let pkt = SLPPacket(
+                    version: q.version,
+                    xid: q.xid,
+                    isMulticast: q.isMulticast,
+                    body: .srvRqst(SLPSrvRqst(
+                        prList: prList,
+                        serviceType: q.serviceType,
+                        scopes: scopes,
+                        predicate: predicate
+                    ))
+                )
                 if let data = try? SLPCodec.encode(pkt) {
-                    sendUDP(data, on: sock, host: destHost, port: targetPort, isMulticast: isMcast, multicastIfaces: multicastIfaces)
+                    sendUDP(data, on: sock, host: q.destHost, port: targetPort, isMulticast: q.isMulticast, multicastIfaces: multicastIfaces)
                 }
             }
             try? await Task.sleep(for: .nanoseconds(perRetryNanos))
@@ -637,8 +658,10 @@ public struct SLPUserAgent: Sendable {
     }
 
     /// Drain all pending unicast replies from the UA's ephemeral UDP socket and filter by expected XID.
+    /// Allocates a full 65,535-byte UDP datagram buffer so oversized replies from third-party SAs/DAs
+    /// are never silently truncated by `recvfrom`.
     private static func drainUDPReplySocket(_ sockFD: Int32, into collector: ReplyCollector) {
-        var buf = [UInt8](repeating: 0, count: 4096)
+        var buf = [UInt8](repeating: 0, count: 65_535)
         while true {
             var peer = sockaddr_in()
             var peerLen = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -660,12 +683,12 @@ public struct SLPUserAgent: Sendable {
     }
 }
 
-/// Thread-safe collector tracking outstanding request XIDs, matching replies, and responder IPs for `PRList`.
+/// Thread-safe collector tracking outstanding request XIDs, matching replies, and per-XID responder IPs for `PRList`.
 private final class ReplyCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var expectedXIDs = Set<UInt16>()
     private var replies: [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] = []
-    private var responders = Set<String>()
+    private var respondersByXID: [UInt16: Set<String>] = [:]
 
     func expect(xid: UInt16) {
         lock.withLock { _ = expectedXIDs.insert(xid) }
@@ -677,13 +700,13 @@ private final class ReplyCollector: @unchecked Sendable {
             guard expectedXIDs.contains(packet.xid) else { return }
             replies.append((packet, host, port))
             if !host.isEmpty {
-                responders.insert(host)
+                respondersByXID[packet.xid, default: []].insert(host)
             }
         }
     }
 
-    func responderHosts() -> [String] {
-        lock.withLock { Array(responders).sorted() }
+    func responderHosts(forXID xid: UInt16) -> [String] {
+        lock.withLock { Array(respondersByXID[xid] ?? []).sorted() }
     }
 
     func matchingReplies() -> [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] {

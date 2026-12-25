@@ -97,6 +97,17 @@ struct TalkCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Continuously watch for servers appearing/disappearing")
         var watch: Bool = false
 
+        func validate() throws {
+            guard timeout.isFinite && timeout > 0 && timeout <= 3600 else {
+                throw ValidationError("--timeout must be a finite number greater than 0 and at most 3600 seconds.")
+            }
+        }
+
+        private var timeoutDuration: Duration {
+            let ms = max(250, Int((timeout * 1000.0).rounded()))
+            return .milliseconds(ms)
+        }
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
@@ -114,7 +125,7 @@ struct TalkCommand: AsyncParsableCommand {
             let factory = try parent.root.globalOptions.makeServiceFactory()
 
             if watch {
-                try await runWatch(transport: transport, factory: factory)
+                try await runWatch(transport: transport, factory: factory, includeSLP: includeSLP)
             } else {
                 let nbpServers = try await factory.discoverServers(
                     transport: transport,
@@ -127,7 +138,7 @@ struct TalkCommand: AsyncParsableCommand {
                     let ua = SLPUserAgent()
                     slpServers = (try? await ua.discoverAFPServers(
                         scopes: [slpScope],
-                        timeout: .milliseconds(max(250, Int((timeout * 1000.0).rounded())))
+                        timeout: timeoutDuration
                     )) ?? []
                 } else {
                     slpServers = []
@@ -150,7 +161,7 @@ struct TalkCommand: AsyncParsableCommand {
             let ua = SLPUserAgent()
             let servers = try await ua.discoverAFPServers(
                 scopes: [slpScope],
-                timeout: .milliseconds(max(250, Int((timeout * 1000.0).rounded())))
+                timeout: timeoutDuration
             )
             let filtered: [SLPDiscoveredServer]
             if name != "=" {
@@ -169,18 +180,25 @@ struct TalkCommand: AsyncParsableCommand {
 
         private func runSLPWatch() async throws {
             let ua = SLPUserAgent()
+            let queryTimeout = timeoutDuration
             print("Watching for SLP AFP-over-TCP servers... (Ctrl+C to stop)\n")
             while !Task.isCancelled {
                 let servers = (try? await ua.discoverAFPServers(
                     scopes: [slpScope],
-                    timeout: .seconds(2)
+                    timeout: queryTimeout
                 )) ?? []
+                let filtered: [SLPDiscoveredServer]
+                if name != "=" {
+                    filtered = servers.filter { $0.name.localizedCaseInsensitiveContains(name) }
+                } else {
+                    filtered = servers
+                }
                 print("\u{1B}[2J\u{1B}[H", terminator: "")
                 print("Watching for SLP AFP-over-TCP servers... (Ctrl+C to stop)\n")
-                if servers.isEmpty {
+                if filtered.isEmpty {
                     print("(no servers found)")
                 } else {
-                    for server in servers {
+                    for server in filtered {
                         print(formatSLPServer(server))
                     }
                 }
@@ -197,22 +215,80 @@ struct TalkCommand: AsyncParsableCommand {
             return "\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]"
         }
 
-        private func runWatch(transport: NetworkTransport, factory: ServiceFactory) async throws {
-            let stream = factory.watchServers(transport: transport)
+        private actor WatchRenderState {
+            var nbpServers: [AppleTalkServer] = []
+            var slpServers: [SLPDiscoveredServer] = []
+            let includeSLP: Bool
 
-            print("Watching for AppleTalk servers... (Ctrl+C to stop)\n")
+            init(includeSLP: Bool) {
+                self.includeSLP = includeSLP
+            }
 
-            for try await servers in stream {
-                // Clear screen and redraw from top
+            func updateNBP(_ servers: [AppleTalkServer]) {
+                nbpServers = servers.sorted { $0.displayName < $1.displayName }
+                render()
+            }
+
+            func updateSLP(_ servers: [SLPDiscoveredServer]) {
+                slpServers = servers
+                render()
+            }
+
+            private func render() {
+                let header = includeSLP
+                    ? "Watching for AppleTalk & SLP servers... (Ctrl+C to stop)\n"
+                    : "Watching for AppleTalk servers... (Ctrl+C to stop)\n"
                 print("\u{1B}[2J\u{1B}[H", terminator: "")
-                print("Watching for AppleTalk servers... (Ctrl+C to stop)\n")
-
-                let sorted = servers.sorted { $0.displayName < $1.displayName }
-                for server in sorted {
+                print(header)
+                for server in nbpServers {
                     print(server.displayName.sanitizedForDisplay())
                 }
-                // Flush output buffer to ensure display updates immediately
+                for server in slpServers {
+                    let addr = server.port == SLPConstants.defaultAFPPort
+                        ? "afp://\(server.host)"
+                        : "afp://\(server.host):\(server.port)"
+                    let ver = server.slpVersion == .v1 ? "SLPv1" : "SLPv2"
+                    print("\(server.name.sanitizedForDisplay())  \(addr)  [\(ver)]")
+                }
                 try? FileHandle.standardOutput.synchronize()
+            }
+        }
+
+        private func runWatch(transport: NetworkTransport, factory: ServiceFactory, includeSLP: Bool) async throws {
+            let stream = factory.watchServers(transport: transport)
+            let renderState = WatchRenderState(includeSLP: includeSLP)
+
+            let header = includeSLP
+                ? "Watching for AppleTalk & SLP servers... (Ctrl+C to stop)\n"
+                : "Watching for AppleTalk servers... (Ctrl+C to stop)\n"
+            print(header)
+
+            let slpTask: Task<Void, Never>?
+            if includeSLP {
+                let scope = slpScope
+                let queryTimeout = timeoutDuration
+                let nameFilter = name
+                slpTask = Task {
+                    let ua = SLPUserAgent()
+                    while !Task.isCancelled {
+                        let found = (try? await ua.discoverAFPServers(
+                            scopes: [scope],
+                            timeout: queryTimeout
+                        )) ?? []
+                        let filtered = nameFilter == "="
+                            ? found
+                            : found.filter { $0.name.localizedCaseInsensitiveContains(nameFilter) }
+                        await renderState.updateSLP(filtered)
+                        try? await Task.sleep(for: .seconds(5))
+                    }
+                }
+            } else {
+                slpTask = nil
+            }
+            defer { slpTask?.cancel() }
+
+            for try await servers in stream {
+                await renderState.updateNBP(servers)
             }
         }
     }

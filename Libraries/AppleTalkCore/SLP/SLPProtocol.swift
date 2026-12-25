@@ -35,6 +35,10 @@ public enum SLPConstants {
     /// SLPv1 Directory Agent discovery multicast group (`SVRLOC-DA`, RFC 2165 §5.2 & §23).
     public static let v1DADiscoveryMulticastAddress = "224.0.1.35"
 
+    /// Base IPv4 multicast address for RFC 2165 §3.6.2 SLPv1 service-specific discovery groups
+    /// (`base + v1ServiceHash(serviceType)` across 1024 contiguous addresses `0...1023`).
+    public static let v1ServiceSpecificMulticastBase = "224.0.1.35"
+
     /// SLPv2 administratively scoped multicast group (RFC 2608 §6.1 & §17).
     /// Used by both User Agents and Service Agents for multicast discovery on port 427.
     public static let v2MulticastAddress = "239.255.255.253"
@@ -522,6 +526,85 @@ public enum SLPCodec {
             return try encodeV1(packet)
         case .v2:
             return try encodeV2(packet)
+        }
+    }
+
+    /// Encode an `SLPPacket` for UDP transport within `maxBytes` (default `SLPConstants.defaultMTU` = 1400 bytes,
+    /// RFC 2608 §6.1 & §8.2, RFC 2165 §18.1).
+    ///
+    /// If the full message fits within `maxBytes`, it is returned unmodified. Otherwise, reply bodies are
+    /// truncated strictly on complete entry boundaries (never splitting a URL entry or attribute mid-field per
+    /// RFC 2608 §8.2) and the header `OVERFLOW` flag (`0x80` in SLPv1, `0x8000` in SLPv2) is set so UAs know
+    /// the reply was truncated at MTU.
+    public static func encodeForUDP(_ packet: SLPPacket, maxBytes: Int = SLPConstants.defaultMTU) throws -> Data {
+        let full = try encode(packet)
+        guard full.count > maxBytes else {
+            return full
+        }
+
+        var truncated = packet
+        truncated.isOverflow = true
+
+        switch packet.body {
+        case .srvRply(let rply):
+            // Pack as many complete URL entries as fit within `maxBytes` (RFC 2608 §8.2).
+            var kept: [SLPURLEntry] = []
+            for entry in rply.entries {
+                var candidate = truncated
+                candidate.body = .srvRply(SLPSrvRply(errorCode: rply.errorCode, entries: kept + [entry]))
+                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
+                    kept.append(entry)
+                } else {
+                    break
+                }
+            }
+            truncated.body = .srvRply(SLPSrvRply(errorCode: rply.errorCode, entries: kept))
+            return try encode(truncated)
+
+        case .srvTypeRply(let rply):
+            var kept: [String] = []
+            for st in rply.serviceTypes {
+                var candidate = truncated
+                candidate.body = .srvTypeRply(SLPSrvTypeRply(errorCode: rply.errorCode, serviceTypes: kept + [st]))
+                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
+                    kept.append(st)
+                } else {
+                    break
+                }
+            }
+            truncated.body = .srvTypeRply(SLPSrvTypeRply(errorCode: rply.errorCode, serviceTypes: kept))
+            return try encode(truncated)
+
+        case .attrRply(let rply):
+            var kept: [SLPAttribute] = []
+            for attr in rply.attributes {
+                var candidate = truncated
+                candidate.body = .attrRply(SLPAttrRply(errorCode: rply.errorCode, attributes: kept + [attr]))
+                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
+                    kept.append(attr)
+                } else {
+                    break
+                }
+            }
+            truncated.body = .attrRply(SLPAttrRply(errorCode: rply.errorCode, attributes: kept))
+            return try encode(truncated)
+
+        case .saAdvert(let advert):
+            var kept: [SLPAttribute] = []
+            for attr in advert.attributes {
+                var candidate = truncated
+                candidate.body = .saAdvert(SLPSAAdvert(url: advert.url, scopes: advert.scopes, attributes: kept + [attr]))
+                if let encoded = try? encode(candidate), encoded.count <= maxBytes {
+                    kept.append(attr)
+                } else {
+                    break
+                }
+            }
+            truncated.body = .saAdvert(SLPSAAdvert(url: advert.url, scopes: advert.scopes, attributes: kept))
+            return try encode(truncated)
+
+        default:
+            return try encode(truncated)
         }
     }
 
@@ -1054,6 +1137,28 @@ public enum SLPCodec {
         return UInt16(h & 0x03FF)
     }
 
+    /// Derive the IPv4 service-specific multicast group address for an SLPv1 service type per RFC 2165 §3.6.2
+    /// by adding `v1ServiceHash(serviceType)` (`0...1023`) to `base` (default `224.0.1.35`).
+    ///
+    /// Returns `nil` if `base` is not a valid IPv4 dotted-quad literal or if the resulting address
+    /// falls outside the IPv4 multicast range (`224.0.0.0/4`). Pure Swift stdlib (WASI-safe).
+    public static func v1ServiceSpecificMulticastAddress(
+        for serviceType: String,
+        base: String = SLPConstants.v1ServiceSpecificMulticastBase
+    ) -> String? {
+        let trimmedType = slpTrimWhitespace(serviceType)
+        guard !trimmedType.isEmpty, let baseIPv4 = slpParseIPv4(base) else {
+            return nil
+        }
+        let offset = UInt32(v1ServiceHash(trimmedType))
+        let derived = baseIPv4 &+ offset
+        // Ensure result remains within IPv4 multicast space (224.0.0.0/4)
+        guard (derived & 0xF000_0000) == 0xE000_0000 else {
+            return nil
+        }
+        return slpFormatIPv4(derived)
+    }
+
     // MARK: Binary Cursor Helpers
 
     /// Bounds-checked big-endian binary reader restricted to `[data.startIndex, limit)`.
@@ -1275,7 +1380,8 @@ public enum SLPAttributeCodec {
     }
 
     /// Escape reserved SLP attribute value characters `(`, `)`, `,`, `\`, `!`, `<`, `=`, `>`, `~`
-    /// and ASCII control bytes per RFC 2608 §6.4 (`\XX`) and RFC 2165 §17.1.1 (`&#NNN;`).
+    /// and ASCII control bytes per RFC 2608 §6.4 (`\XX`) and RFC 2165 §17.1.1 (`&#NNN;`),
+    /// while preserving all non-ASCII Unicode scalars intact (e.g. `Café`).
     public static func escapeValue(_ value: String, version: SLPVersion = .v2) -> String {
         let reserved: Set<UInt8> = [
             UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: ","),
@@ -1284,20 +1390,24 @@ public enum SLPAttributeCodec {
         ]
         let hex: [Character] = Array("0123456789ABCDEF")
         var out = ""
-        for byte in value.utf8 {
-            if reserved.contains(byte) || byte < 0x20 {
-                if version == .v2 {
-                    // RFC 2608 §6.4: backslash followed by 2 uppercase hex digits.
-                    out.append("\\")
-                    out.append(hex[Int(byte >> 4)])
-                    out.append(hex[Int(byte & 0x0F)])
-                } else {
-                    // RFC 2165 §17.1.1: decimal character entity `&#NNN;`.
-                    out += "&#\(byte);"
+        for scalar in value.unicodeScalars {
+            if scalar.value < 0x80 {
+                let byte = UInt8(scalar.value)
+                if reserved.contains(byte) || byte < 0x20 {
+                    if version == .v2 {
+                        // RFC 2608 §6.4: backslash followed by 2 uppercase hex digits.
+                        out.append("\\")
+                        out.append(hex[Int(byte >> 4)])
+                        out.append(hex[Int(byte & 0x0F)])
+                    } else {
+                        // RFC 2165 §17.1.1: decimal character entity `&#NNN;`.
+                        out += "&#\(byte);"
+                    }
+                    continue
                 }
-            } else {
-                out.append(Character(UnicodeScalar(byte)))
             }
+            // Preserve valid Unicode scalars directly (never re-interpret raw UTF-8 bytes as Latin-1 scalars).
+            out.unicodeScalars.append(scalar)
         }
         return out
     }
@@ -1691,6 +1801,141 @@ public enum SLPPredicateOperator: Sendable, Equatable, Hashable {
     case approx
 }
 
+/// Compiled wildcard-aware value pattern inside an `SLPPredicateNode` comparison.
+///
+/// Preserves the RFC 2608 §8.1 / RFC 2254 §4 distinction between unescaped `*` wildcards and
+/// escaped literal asterisks (`\2A` in SLPv2, `&#42;` in SLPv1) by splitting unescaped `*` tokens
+/// BEFORE unescaping literal segments.
+public struct SLPPredicatePattern: Sendable, Equatable {
+    /// A single component of a compiled predicate pattern.
+    public enum Segment: Sendable, Equatable {
+        /// Literal text segment (already unescaped for the packet's SLP version).
+        case literal(String)
+        /// Unescaped `*` wildcard matching zero or more characters.
+        case wildcard
+    }
+
+    /// Ordered segments composing this pattern.
+    public let segments: [Segment]
+
+    public init(segments: [Segment]) {
+        self.segments = segments
+    }
+
+    /// Compile a raw (still-escaped) predicate RHS value into literal and wildcard segments
+    /// according to `version` (RFC 2608 §6.4 `\XX` for v2; RFC 2165 §17.1.1 `&#NNN;` for v1).
+    public static func compile(_ rawValue: String, version: SLPVersion) -> SLPPredicatePattern {
+        let chars = Array(rawValue)
+        var segments: [Segment] = []
+        var buf = ""
+        var i = 0
+
+        func flushLiteral() {
+            if !buf.isEmpty {
+                segments.append(.literal(SLPAttributeCodec.unescapeValue(buf, version: version)))
+                buf = ""
+            }
+        }
+
+        while i < chars.count {
+            let c = chars[i]
+            if version == .v2, c == "\\", i + 2 < chars.count {
+                // Keep `\XX` escape intact inside literal buffer (e.g. `\2A` becomes literal `*`, not wildcard).
+                buf.append(c)
+                buf.append(chars[i + 1])
+                buf.append(chars[i + 2])
+                i += 3
+                continue
+            }
+            if version == .v1, c == "&", i + 3 < chars.count, chars[i + 1] == "#" {
+                // Keep `&#NNN;` decimal entity intact inside literal buffer (e.g. `&#42;` becomes literal `*`).
+                var j = i + 2
+                while j < chars.count && chars[j].isNumber && j - (i + 2) < 4 {
+                    j += 1
+                }
+                if j > i + 2, j < chars.count, chars[j] == ";" {
+                    buf.append(contentsOf: chars[i...j])
+                    i = j + 1
+                    continue
+                }
+            }
+            if c == "*" {
+                flushLiteral()
+                if segments.last != .wildcard {
+                    segments.append(.wildcard)
+                }
+                i += 1
+                continue
+            }
+            buf.append(c)
+            i += 1
+        }
+        flushLiteral()
+        return SLPPredicatePattern(segments: segments)
+    }
+
+    /// True if this pattern consists solely of a single unescaped `*` (attribute presence `(tag=*)`).
+    public var isPureWildcard: Bool {
+        segments == [.wildcard]
+    }
+
+    /// Flatten literal segments into a plain string for ordered comparisons (`<=`, `>=`, `<`, `>`).
+    public var plainStringValue: String {
+        segments.map { seg in
+            switch seg {
+            case .literal(let s): return s
+            case .wildcard: return "*"
+            }
+        }.joined()
+    }
+
+    /// Match `value` against this compiled pattern (case-insensitive after SLP string normalization).
+    public func matches(_ value: String) -> Bool {
+        let target = SLPMatcher.normalize(value)
+        if segments.isEmpty {
+            return target.isEmpty
+        }
+
+        // Convert normalized segments into exact substring constraints separated by wildcards.
+        let anchoredStart = (segments.first != .wildcard)
+        let anchoredEnd = (segments.last != .wildcard)
+        let literals = segments.compactMap { seg -> String? in
+            if case .literal(let s) = seg { return SLPMatcher.normalize(s) }
+            return nil
+        }
+
+        if literals.isEmpty {
+            return true // Only `.wildcard`
+        }
+        if anchoredStart && anchoredEnd && literals.count == 1 {
+            return target == literals[0]
+        }
+
+        var cursor = target.startIndex
+        for (idx, lit) in literals.enumerated() {
+            if idx == 0 && anchoredStart {
+                guard target[cursor...].hasPrefix(lit) else { return false }
+                cursor = target.index(cursor, offsetBy: lit.count)
+            } else if idx == literals.count - 1 && anchoredEnd {
+                guard target[cursor...].hasSuffix(lit) else { return false }
+                // Ensure the suffix does not overlap bytes already consumed by earlier segments.
+                let remainingCount = target.distance(from: cursor, to: target.endIndex)
+                return remainingCount >= lit.count
+            } else {
+                guard let found = slpFindSubstring(in: String(target[cursor...]), of: lit) else {
+                    return false
+                }
+                let advance = String(target[cursor...]).distance(
+                    from: String(target[cursor...]).startIndex,
+                    to: found.upperBound
+                )
+                cursor = target.index(cursor, offsetBy: advance)
+            }
+        }
+        return true
+    }
+}
+
 /// Abstract syntax tree node for a parsed SLPv1 / SLPv2 search predicate.
 public indirect enum SLPPredicateNode: Sendable, Equatable {
     /// Logical conjunction `(& (f1) (f2) ...)` or RFC 2165 §5.4 comma-joined clauses.
@@ -1701,26 +1946,27 @@ public indirect enum SLPPredicateNode: Sendable, Equatable {
     case not(SLPPredicateNode)
     /// Attribute or keyword presence test `(tag=*)` or `(keyword)` (RFC 2254 §4, RFC 2165 §5.4).
     case present(tag: String)
-    /// Attribute comparison `(tag <op> value)`.
-    case comparison(tag: String, op: SLPPredicateOperator, value: String)
+    /// Attribute comparison `(tag <op> pattern)` distinguishing unescaped `*` wildcards from literal `*`.
+    case comparison(tag: String, op: SLPPredicateOperator, pattern: SLPPredicatePattern)
 }
 
 /// Recursive-descent parser for SLPv2 LDAPv3 search filters (RFC 2254 §4, RFC 2608 §8.1)
 /// and SLPv1 `<where>` predicates (RFC 2165 §5.4).
 ///
-/// Uses an explicit character cursor with zero regexes, respecting `\XX` / `&#NNN;` escapes
-/// and supporting nested boolean combinators (`&`, `|`, `!`), presence `(tag=*)`, all
-/// comparison operators (`=`, `==`, `!=`, `<=`, `>=`, `<`, `>`, `~=`), and RFC 2165 top-level
-/// comma-separated `query-join` lists.
+/// Uses an explicit character cursor with zero regexes, respecting version-specific escapes
+/// (`\XX` for SLPv2 per RFC 2608 §6.4; `&#NNN;` for SLPv1 per RFC 2165 §17.1.1) and preserving
+/// the distinction between unescaped `*` wildcards and escaped literal asterisks (`\2A` / `&#42;`).
 public struct SLPPredicateParser: Sendable {
     private let chars: [Character]
+    private let version: SLPVersion
     private var pos: Int = 0
 
-    /// Parse `raw` into a structured `SLPPredicateNode` AST. Returns `nil` for empty or malformed filters.
-    public static func parse(_ raw: String) -> SLPPredicateNode? {
+    /// Parse `raw` into a structured `SLPPredicateNode` AST using escape rules for `version`.
+    /// Returns `nil` for empty or malformed filters.
+    public static func parse(_ raw: String, version: SLPVersion = .v2) -> SLPPredicateNode? {
         let trimmed = slpTrimWhitespace(raw)
         guard !trimmed.isEmpty else { return nil }
-        var parser = SLPPredicateParser(chars: Array(trimmed))
+        var parser = SLPPredicateParser(chars: Array(trimmed), version: version)
         return parser.parseTopLevel()
     }
 
@@ -1814,10 +2060,20 @@ public struct SLPPredicateParser: Sendable {
             if stopAtCloseParen && c == ")" { break }
             if !stopAtCloseParen && c == "," { break }
 
-            // Skip backslash-escaped `\XX` sequence so escaped characters never split an operator.
-            if c == "\\" && pos + 2 < chars.count {
+            // Skip version-specific escape sequences so escaped operators or ')' never split an item.
+            if version == .v2 && c == "\\" && pos + 2 < chars.count {
                 pos += 3
                 continue
+            }
+            if version == .v1 && c == "&" && pos + 3 < chars.count && chars[pos + 1] == "#" {
+                var j = pos + 2
+                while j < chars.count && chars[j].isNumber && j - (pos + 2) < 4 {
+                    j += 1
+                }
+                if j > pos + 2 && j < chars.count && chars[j] == ";" {
+                    pos = j + 1
+                    continue
+                }
             }
 
             if parsedOp == nil {
@@ -1853,11 +2109,11 @@ public struct SLPPredicateParser: Sendable {
         let tag = slpTrimWhitespace(String(chars[start..<oStart]))
         guard !tag.isEmpty else { return nil }
         let rawVal = slpTrimWhitespace(String(chars[oEnd..<pos]))
-        if op == .equal && rawVal == "*" {
+        let pattern = SLPPredicatePattern.compile(rawVal, version: version)
+        if op == .equal && pattern.isPureWildcard {
             return .present(tag: tag)
         }
-        let unescaped = SLPAttributeCodec.unescapeValue(rawVal, version: .v2)
-        return .comparison(tag: tag, op: op, value: unescaped)
+        return .comparison(tag: tag, op: op, pattern: pattern)
     }
 }
 
@@ -1966,14 +2222,18 @@ public enum SLPMatcher {
     }
 
     /// Evaluate an SLPv2 LDAPv3 search filter (RFC 2254 / RFC 2608 §8.1) or SLPv1 `<where>` predicate
-    /// (RFC 2165 §5.4) against a service's attributes.
+    /// (RFC 2165 §5.4) against a service's attributes using the escape syntax for `version`.
     ///
     /// An empty predicate matches every service. Non-empty predicates are parsed by `SLPPredicateParser`
     /// into an AST and evaluated recursively; malformed predicates evaluate to `false`.
-    public static func predicateMatches(_ predicate: String, attributes: [SLPAttribute]) -> Bool {
+    public static func predicateMatches(
+        _ predicate: String,
+        attributes: [SLPAttribute],
+        version: SLPVersion = .v2
+    ) -> Bool {
         let trimmed = slpTrimWhitespace(predicate)
         guard !trimmed.isEmpty else { return true }
-        guard let ast = SLPPredicateParser.parse(trimmed) else { return false }
+        guard let ast = SLPPredicateParser.parse(trimmed, version: version) else { return false }
         return evaluate(ast, attributes: attributes)
     }
 
@@ -1988,20 +2248,21 @@ public enum SLPMatcher {
         case .present(let tag):
             let normTag = normalize(tag)
             return attributes.contains { normalize($0.tag) == normTag }
-        case .comparison(let tag, let op, let targetValue):
+        case .comparison(let tag, let op, let pattern):
             let normTag = normalize(tag)
             let matchingAttrs = attributes.filter { normalize($0.tag) == normTag }
             guard !matchingAttrs.isEmpty else { return false }
             switch op {
             case .equal, .approx:
                 return matchingAttrs.contains { attr in
-                    attr.values.contains { wildcardMatch($0, pattern: targetValue) }
+                    attr.values.contains { pattern.matches($0) }
                 }
             case .notEqual:
                 return !matchingAttrs.contains { attr in
-                    attr.values.contains { wildcardMatch($0, pattern: targetValue) }
+                    attr.values.contains { pattern.matches($0) }
                 }
             case .lessOrEqual, .greaterOrEqual, .lessThan, .greaterThan:
+                let targetValue = pattern.plainStringValue
                 return matchingAttrs.contains { attr in
                     attr.values.contains { compareValues($0, targetValue, op: op) }
                 }
@@ -2154,7 +2415,9 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
     }
 
     /// Return true if an `AttrRqst` target matches this registration's primary URL, an alias URL,
-    /// the same parsed `(concreteType, host, port)` endpoint (for UAs that omit `?NAME=`), or its service type.
+    /// its service type, or (for AFP-over-TCP only, where clients may omit `?NAME=`) the same
+    /// `(concreteType, host, port)` endpoint. Non-AFP services (such as `service:lpr://host/queue1`
+    /// vs `/queue2`) preserve their URL resource path when comparing endpoints.
     public func matchesAttrTarget(_ urlOrType: String) -> Bool {
         let normTarget = SLPMatcher.normalize(urlOrType)
         if SLPMatcher.normalize(url) == normTarget {
@@ -2167,13 +2430,44 @@ public struct SLPServiceRegistration: Sendable, Equatable, Hashable, Identifiabl
            let reqHost = reqURL.host,
            let regURL = SLPServiceURL.parse(url),
            let regHost = regURL.host {
-            if reqHost.lowercased() == regHost.lowercased()
+            let sameEndpoint = reqHost.lowercased() == regHost.lowercased()
                 && reqURL.port == regURL.port
-                && matchingURL(forQueriedServiceType: reqURL.serviceType) != nil {
-                return true
+                && matchingURL(forQueriedServiceType: reqURL.serviceType) != nil
+            if sameEndpoint {
+                // Path-insensitive fallback is restricted to AFP-over-TCP (which carries server name in `?NAME=`).
+                // Services like LPR distinguish distinct resources by path (`/queue1` vs `/queue2`).
+                if reqURL.isAFPOverTCP && regURL.isAFPOverTCP {
+                    return true
+                }
+                if SLPMatcher.normalize(reqURL.path ?? "") == SLPMatcher.normalize(regURL.path ?? "") {
+                    return true
+                }
             }
         }
         return matchingURL(forQueriedServiceType: urlOrType) != nil
+    }
+
+    /// All distinct SLPv1 service type strings (canonical, stripped concrete, and aliases) whose
+    /// RFC 2165 §3.6.2 hash-derived multicast groups an SA should join for this registration.
+    public var v1MulticastServiceTypeNames: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        func add(_ raw: String) {
+            let trimmed = slpTrimWhitespace(raw)
+            guard !trimmed.isEmpty else { return }
+            if seen.insert(trimmed).inserted {
+                result.append(trimmed)
+            }
+            let stripped = SLPMatcher.canonicalServiceTypeKey(trimmed)
+            if !stripped.isEmpty && seen.insert(stripped).inserted {
+                result.append(stripped)
+            }
+        }
+        add(serviceType)
+        for alias in serviceTypeAliases {
+            add(alias)
+        }
+        return result
     }
 
     /// All distinct URLs associated with this registration (primary URL plus any alias overrides).
@@ -2263,7 +2557,7 @@ public enum SLPServiceResponder {
                 guard let matchedURL = reg.matchingURL(forQueriedServiceType: req.serviceType) else {
                     continue
                 }
-                guard SLPMatcher.predicateMatches(req.predicate, attributes: reg.attributes) else {
+                guard SLPMatcher.predicateMatches(req.predicate, attributes: reg.attributes, version: packet.version) else {
                     continue
                 }
                 matchedEntries.append(SLPURLEntry(lifetime: reg.lifetime, url: matchedURL))
@@ -2485,4 +2779,25 @@ private func slpDecodeStrictUTF8(_ bytes: [UInt8]) -> String? {
             return nil
         }
     }
+}
+
+/// Parse a dotted-quad IPv4 literal into a host-byte-order `UInt32` (pure Swift stdlib, WASI-safe).
+private func slpParseIPv4(_ ip: String) -> UInt32? {
+    let parts = slpTrimWhitespace(ip).split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 4 else { return nil }
+    var result: UInt32 = 0
+    for part in parts {
+        guard let octet = UInt8(part) else { return nil }
+        result = (result << 8) | UInt32(octet)
+    }
+    return result
+}
+
+/// Format a host-byte-order IPv4 `UInt32` as dotted-quad text (pure Swift stdlib, WASI-safe).
+private func slpFormatIPv4(_ value: UInt32) -> String {
+    let a = (value >> 24) & 0xFF
+    let b = (value >> 16) & 0xFF
+    let c = (value >> 8) & 0xFF
+    let d = value & 0xFF
+    return "\(a).\(b).\(c).\(d)"
 }

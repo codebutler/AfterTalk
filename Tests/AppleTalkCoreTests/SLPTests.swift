@@ -605,4 +605,263 @@ struct SLPTests {
         #expect(await sa.isRunning == false)
         #expect(await sa.lastStartError != nil)
     }
+
+    // MARK: - Regression Tests (Copilot Review Fixes)
+
+    @Test("Non-ASCII UTF-8 attributes (Café) round-trip losslessly in both SLPv1 and SLPv2")
+    func nonASCIIUTF8AttributeRoundTrip() throws {
+        let attrs = [
+            SLPAttribute(tag: "NAME", value: "Café (Lab), naïve"),
+            SLPAttribute(tag: "location", value: "München=Büro"),
+        ]
+        for version in [SLPVersion.v1, SLPVersion.v2] {
+            let formatted = SLPAttributeCodec.format(attrs, version: version)
+            #expect(formatted.contains("Café"))
+            #expect(!formatted.contains("Ã©"))
+            let parsed = SLPAttributeCodec.parse(formatted, version: version)
+            #expect(parsed == attrs)
+
+            let rply = SLPPacket(
+                version: version,
+                xid: 0x0404,
+                charEncoding: SLPConstants.charsetUTF8,
+                body: .attrRply(SLPAttrRply(attributes: attrs))
+            )
+            let decoded = try SLPCodec.decode(try SLPCodec.encode(rply))
+            #expect(decoded == rply)
+        }
+    }
+
+    @Test("Predicates honor version-specific unescaping (SLPv1 &#40; vs SLPv2 \\XX) and distinguish escaped literal * from wildcard")
+    func versionSpecificPredicateUnescapingAndEscapedAsterisk() {
+        let parenAttrs = [SLPAttribute(tag: "NAME", value: "Quadra(800)")]
+        // SLPv1 uses RFC 2165 §17.1.1 decimal HTML entities
+        #expect(SLPMatcher.predicateMatches("(NAME==Quadra&#40;800&#41;)", attributes: parenAttrs, version: .v1))
+        #expect(!SLPMatcher.predicateMatches("(NAME==Quadra&#40;900&#41;)", attributes: parenAttrs, version: .v1))
+        // SLPv2 uses RFC 2608 §6.4 \XX hex escapes
+        #expect(SLPMatcher.predicateMatches("(NAME=Quadra\\28800\\29)", attributes: parenAttrs, version: .v2))
+
+        // Escaped literal `*` (\2A in v2, &#42; in v1) must NOT act as a wildcard
+        let serverAttrs = [SLPAttribute(tag: "NAME", value: "AfterTalk Server")]
+        let literalStarAttrs = [SLPAttribute(tag: "NAME", value: "AfterTalk*")]
+
+        #expect(SLPMatcher.predicateMatches("(NAME=AfterTalk*)", attributes: serverAttrs, version: .v2))
+        #expect(!SLPMatcher.predicateMatches("(NAME=AfterTalk\\2A)", attributes: serverAttrs, version: .v2))
+        #expect(SLPMatcher.predicateMatches("(NAME=AfterTalk\\2A)", attributes: literalStarAttrs, version: .v2))
+
+        #expect(!SLPMatcher.predicateMatches("(NAME==AfterTalk&#42;)", attributes: serverAttrs, version: .v1))
+        #expect(SLPMatcher.predicateMatches("(NAME==AfterTalk&#42;)", attributes: literalStarAttrs, version: .v1))
+
+        // Escaped single `*` (`\2A`) is literal equality, NOT attribute presence (`(NAME=*)`)
+        #expect(SLPMatcher.predicateMatches("(NAME=*)", attributes: serverAttrs, version: .v2))
+        #expect(!SLPMatcher.predicateMatches("(NAME=\\2A)", attributes: serverAttrs, version: .v2))
+    }
+
+    @Test("Multiple LPR queues on the same host preserve distinct URL paths in AttrRqst and UA discovery")
+    func lprMultiQueuePathSeparation() async throws {
+        let q1 = SLPServiceRegistration.lpr(name: "LaserWriter Color", host: "192.168.1.20", queue: "queue1")
+        let q2 = SLPServiceRegistration.lpr(name: "LaserWriter Mono", host: "192.168.1.20", queue: "queue2")
+
+        // Responder AttrRqst for /queue1 must NOT merge /queue2's attributes
+        let attrReq = SLPPacket(
+            version: .v2,
+            xid: 0x1111,
+            body: .attrRqst(SLPAttrRqst(urlOrServiceType: "service:lpr://192.168.1.20/queue1"))
+        )
+        let attrReply = try #require(SLPServiceResponder.handleRequest(attrReq, registrations: [q1, q2]))
+        if case .attrRply(let r) = attrReply.body {
+            let names = r.attributes.filter { $0.tag == "NAME" }.compactMap(\.firstValue)
+            #expect(names == ["LaserWriter Color"])
+            let queues = r.attributes.filter { $0.tag == "queue" }.compactMap(\.firstValue)
+            #expect(queues == ["queue1"])
+        } else {
+            Issue.record("Expected AttrRply for LPR queue1")
+        }
+
+        // UA discovery for service:lpr must return BOTH queues without collapsing them into host:515
+        let bus = SLPPacketBus()
+        let sa = SLPServiceAgent(port: SLPConstants.port, localAddresses: ["192.168.1.20"], bus: bus)
+        await sa.register(q1)
+        await sa.register(q2)
+        try await sa.start()
+        defer { Task { await sa.stop() } }
+
+        let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
+        let discovered = try await ua.discover(
+            serviceTypes: [SLPConstants.lprServiceType],
+            versions: [.v2],
+            timeout: .milliseconds(150),
+            retries: 1
+        )
+        #expect(discovered.count == 2)
+        #expect(Set(discovered.map(\.url)) == Set([q1.url, q2.url]))
+    }
+
+    @Test("Per-query PRList isolation ensures an AFP reply never suppresses retries for LPR on the same SA")
+    func perQueryPRListIsolation() async throws {
+        let bus = SLPPacketBus()
+        let saHost = "192.168.1.77"
+        let saEndpoint = SLPBusEndpoint(host: saHost, port: SLPConstants.port)
+        let (subID, stream) = await bus.subscribe(
+            endpoint: saEndpoint,
+            multicastGroups: [SLPConstants.v2MulticastAddress]
+        )
+        defer { Task { await bus.unsubscribe(subID) } }
+
+        let afpReg = SLPServiceRegistration.afpOverTCP(name: "Dual Mac", host: saHost, port: 548)
+        let lprReg = SLPServiceRegistration.lpr(name: "Dual Printer", host: saHost, queue: "lp")
+
+        // Custom simulated SA: answers AFP immediately, drops the FIRST LPR attempt, and answers LPR on attempt 2.
+        // Because SLPServiceResponder drops any request whose PRList includes saHost, LPR is ONLY recovered
+        // if AFP's reply did not pollute LPR's PRList!
+        let tracker = AttemptTracker()
+        let saTask = Task {
+            for await dgram in stream {
+                guard let pkt = try? SLPCodec.decode(dgram.data),
+                      case .srvRqst(let req) = pkt.body else { continue }
+                let key = SLPMatcher.canonicalServiceTypeKey(req.serviceType)
+                let attemptNum = tracker.record(serviceKey: key, xid: pkt.xid, prList: req.prList)
+                if key == "lpr" && attemptNum == 1 {
+                    continue // Simulate dropped first LPR reply
+                }
+                if let reply = SLPServiceResponder.handleRequest(
+                    pkt,
+                    registrations: [afpReg, lprReg],
+                    localAddresses: [saHost],
+                    receivedViaMulticast: dgram.isMulticast
+                ), let wire = try? SLPCodec.encode(reply) {
+                    await bus.send(SLPBusDatagram(
+                        data: wire,
+                        source: saEndpoint,
+                        destination: dgram.source,
+                        isMulticast: false
+                    ))
+                }
+            }
+        }
+        defer { saTask.cancel() }
+
+        let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
+        let discovered = try await ua.discover(
+            serviceTypes: [SLPConstants.afpOverTCPServiceType, SLPConstants.lprServiceType],
+            versions: [.v2],
+            timeout: .milliseconds(200),
+            retries: 2
+        )
+
+        #expect(discovered.count == 2)
+        #expect(discovered.contains { $0.url == afpReg.url })
+        #expect(discovered.contains { $0.url == lprReg.url })
+        // Verify AFP retry included saHost in PRList (suppression) while LPR retry had empty PRList & stable XID!
+        let snapshot = tracker.snapshot()
+        #expect(snapshot.afpXIDs.count == 2 && snapshot.afpXIDs[0] == snapshot.afpXIDs[1])
+        #expect(snapshot.lprXIDs.count == 2 && snapshot.lprXIDs[0] == snapshot.lprXIDs[1])
+        #expect(snapshot.afpSecondPRList.contains(saHost))
+        #expect(!snapshot.lprSecondPRList.contains(saHost))
+    }
+
+    @Test("RFC 2165 §3.6.2 service-specific multicast groups are derived by SLPhash and dynamically joined by SA")
+    func v1ServiceSpecificMulticastGroups() async throws {
+        let afpGroup = try #require(SLPCodec.v1ServiceSpecificMulticastAddress(for: "afpovertcp"))
+        let expectedOffset = UInt32(SLPCodec.v1ServiceHash("afpovertcp"))
+        #expect(expectedOffset < 1024)
+        // Base 224.0.1.35 == 0xE0000123; derived IP must equal base + offset
+        let parts = afpGroup.split(separator: ".").compactMap { UInt32($0) }
+        #expect(parts.count == 4)
+        let derivedIP = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
+        #expect(derivedIP == 0xE000_0123 + expectedOffset)
+
+        // Verify dynamic join on SLPPacketBus: start SA BEFORE registering, then register AFP,
+        // and send an SLPv1 SrvRqst specifically to `afpGroup` (NOT 224.0.1.22)!
+        let bus = SLPPacketBus()
+        let sa = SLPServiceAgent(port: SLPConstants.port, localAddresses: ["192.168.1.90"], bus: bus)
+        try await sa.start()
+        defer { Task { await sa.stop() } }
+
+        let afpReg = SLPServiceRegistration.afpOverTCP(name: "Classic 8.6", host: "192.168.1.90", port: 548)
+        await sa.register(afpReg)
+        let groups = await sa.desiredMulticastGroups()
+        #expect(groups.contains(SLPConstants.v1MulticastAddress))
+        #expect(groups.contains(SLPConstants.v2MulticastAddress))
+        #expect(groups.contains(afpGroup))
+
+        // UA targeting the service-specific v1 multicast group discovers the server!
+        let ua = SLPUserAgent(
+            targetPort: SLPConstants.port,
+            v1MulticastGroup: afpGroup,
+            bus: bus
+        )
+        let found = try await ua.discover(
+            serviceTypes: ["afpovertcp"],
+            scopes: [],
+            versions: [.v1],
+            timeout: .milliseconds(150),
+            retries: 1
+        )
+        #expect(found.count == 1)
+        #expect(found.first?.name == "Classic 8.6")
+    }
+
+    @Test("UDP MTU packing caps oversized replies at 1400 bytes on complete entry boundaries and sets OVERFLOW")
+    func udpMTUOverflowPacking() throws {
+        var entries: [SLPURLEntry] = []
+        for i in 1...40 {
+            entries.append(SLPURLEntry(
+                lifetime: 3600,
+                url: "service:afpovertcp://192.168.1.\(i)/?NAME=Macintosh%20Server%20Number%20\(i)"
+            ))
+        }
+
+        for version in [SLPVersion.v1, SLPVersion.v2] {
+            let reply = SLPPacket(
+                version: version,
+                xid: 0x2222,
+                body: .srvRply(SLPSrvRply(errorCode: 0, entries: entries))
+            )
+            let fullWire = try SLPCodec.encode(reply)
+            #expect(fullWire.count > SLPConstants.defaultMTU)
+
+            let udpWire = try SLPCodec.encodeForUDP(reply, maxBytes: SLPConstants.defaultMTU)
+            #expect(udpWire.count <= SLPConstants.defaultMTU)
+
+            let decoded = try SLPCodec.decode(udpWire)
+            #expect(decoded.isOverflow == true)
+            if case .srvRply(let r) = decoded.body {
+                #expect(!r.entries.isEmpty)
+                #expect(r.entries.count < entries.count)
+                // Every included entry must be an intact, uncorrupted prefix entry
+                #expect(r.entries == Array(entries.prefix(r.entries.count)))
+            } else {
+                Issue.record("Expected SrvRply after MTU packing")
+            }
+        }
+    }
+}
+
+private final class AttemptTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private var afpXIDs: [UInt16] = []
+    private var lprXIDs: [UInt16] = []
+    private var afpSecondPRList: [String] = []
+    private var lprSecondPRList: [String] = []
+
+    func record(serviceKey: String, xid: UInt16, prList: [String]) -> Int {
+        lock.withLock {
+            let n = (counts[serviceKey] ?? 0) + 1
+            counts[serviceKey] = n
+            if serviceKey == "afpovertcp" {
+                afpXIDs.append(xid)
+                if n == 2 { afpSecondPRList = prList }
+            } else if serviceKey == "lpr" {
+                lprXIDs.append(xid)
+                if n == 2 { lprSecondPRList = prList }
+            }
+            return n
+        }
+    }
+
+    func snapshot() -> (afpXIDs: [UInt16], lprXIDs: [UInt16], afpSecondPRList: [String], lprSecondPRList: [String]) {
+        lock.withLock { (afpXIDs, lprXIDs, afpSecondPRList, lprSecondPRList) }
+    }
 }

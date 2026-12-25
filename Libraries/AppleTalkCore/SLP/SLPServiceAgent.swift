@@ -85,6 +85,16 @@ public actor SLPPacketBus {
         return (id, stream)
     }
 
+    /// Update the set of multicast groups subscribed to by an existing bus participant.
+    public func updateMulticastGroups(for id: UUID, groups: Set<String>) {
+        guard let existing = subscribers[id] else { return }
+        subscribers[id] = Subscriber(
+            endpoint: existing.endpoint,
+            multicastGroups: groups,
+            continuation: existing.continuation
+        )
+    }
+
     /// Detach a subscriber and finish its datagram stream.
     public func unsubscribe(_ id: UUID) {
         if let sub = subscribers.removeValue(forKey: id) {
@@ -234,7 +244,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.slp.sa.rx", qos: .userInitiated)
-    private var joinedMemberships: [ip_mreq] = []
+    private var membershipsByGroup: [String: [ip_mreq]] = [:]
     /// Actual bound UDP port (non-zero once `open` succeeds; resolves ephemeral port `0`).
     private(set) var boundPort: UInt16 = 0
 
@@ -298,31 +308,11 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             }
             let resolvedPort = (nameRes == 0) ? UInt16(bigEndian: actualAddr.sin_port) : port
 
-            // Join SLPv1 (224.0.1.22) and SLPv2 (239.255.255.253) on every active multicast-capable
-            // IPv4 interface so multi-homed hosts receive queries on all LANs (with INADDR_ANY fallback).
-            let ifaceAddrs = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
-            var memberships: [ip_mreq] = []
-            for groupStr in multicastGroups where !groupStr.isEmpty {
-                var groupAddr = in_addr()
-                guard inet_pton(AF_INET, groupStr, &groupAddr) == 1 else {
-                    throw SLPAgentError.invalidAddress(groupStr)
-                }
-                var joinedAny = false
-                for ifAddr in ifaceAddrs {
-                    var mreq = ip_mreq(imr_multiaddr: groupAddr, imr_interface: ifAddr)
-                    if setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
-                        memberships.append(mreq)
-                        joinedAny = true
-                    }
-                }
-                if !joinedAny {
-                    var mreq = ip_mreq(imr_multiaddr: groupAddr, imr_interface: in_addr(s_addr: INADDR_ANY))
-                    if setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
-                        memberships.append(mreq)
-                    } else {
-                        slpSALogger.debug("SLP could not join multicast group \(groupStr) (errno \(errno)); unicast still active")
-                    }
-                }
+            // Join SLPv1 general (224.0.1.22), SLPv2 (239.255.255.253), and any RFC 2165 §3.6.2
+            // service-specific multicast groups on every active multicast-capable IPv4 interface.
+            var joinedByGroup: [String: [ip_mreq]] = [:]
+            for groupStr in Set(multicastGroups) where !groupStr.isEmpty {
+                joinedByGroup[groupStr] = try Self.joinGroup(groupStr, on: sockFD)
             }
 
             // Configure non-blocking mode so `drainReadable` can drain all queued packets per kqueue/epoll wakeup.
@@ -342,7 +332,7 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 
             lock.withLock {
                 self.fd = sockFD
-                self.joinedMemberships = memberships
+                self.membershipsByGroup = joinedByGroup
                 self.boundPort = resolvedPort
                 self.readSource = source
             }
@@ -351,6 +341,61 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             _ = close(sockFD)
             throw error
         }
+    }
+
+    /// Synchronize active kernel multicast memberships to match `desiredGroups` (used when
+    /// services are registered or unregistered while the Service Agent is already running).
+    func syncMulticastGroups(_ desiredGroups: Set<String>) {
+        let (sockFD, currentGroups) = lock.withLock { (fd, Set(membershipsByGroup.keys)) }
+        guard sockFD >= 0 else { return }
+
+        let toJoin = desiredGroups.subtracting(currentGroups)
+        let toLeave = currentGroups.subtracting(desiredGroups)
+
+        for group in toJoin where !group.isEmpty {
+            if let joined = try? Self.joinGroup(group, on: sockFD) {
+                lock.withLock {
+                    if self.fd == sockFD {
+                        self.membershipsByGroup[group] = joined
+                    }
+                }
+            }
+        }
+        for group in toLeave {
+            let dropped = lock.withLock { () -> [ip_mreq] in
+                guard self.fd == sockFD else { return [] }
+                return self.membershipsByGroup.removeValue(forKey: group) ?? []
+            }
+            for var mreq in dropped {
+                _ = setsockopt(sockFD, Int32(IPPROTO_IP), IP_DROP_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
+            }
+        }
+    }
+
+    private static func joinGroup(_ groupStr: String, on sockFD: Int32) throws -> [ip_mreq] {
+        var groupAddr = in_addr()
+        guard inet_pton(AF_INET, groupStr, &groupAddr) == 1 else {
+            throw SLPAgentError.invalidAddress(groupStr)
+        }
+        let ifaceAddrs = SLPNetworkInterfaceHelper.activeMulticastInterfaceAddresses()
+        var memberships: [ip_mreq] = []
+        var joinedAny = false
+        for ifAddr in ifaceAddrs {
+            var mreq = ip_mreq(imr_multiaddr: groupAddr, imr_interface: ifAddr)
+            if setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
+                memberships.append(mreq)
+                joinedAny = true
+            }
+        }
+        if !joinedAny {
+            var mreq = ip_mreq(imr_multiaddr: groupAddr, imr_interface: in_addr(s_addr: INADDR_ANY))
+            if setsockopt(sockFD, Int32(IPPROTO_IP), IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size)) == 0 {
+                memberships.append(mreq)
+            } else {
+                slpSALogger.debug("SLP could not join multicast group \(groupStr) (errno \(errno)); unicast still active")
+            }
+        }
+        return memberships
     }
 
     /// Unicast an encoded SLP reply back to the requesting UA's source address and port (RFC 2165 §3.6, RFC 2608 §6.1).
@@ -373,10 +418,10 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         let (sockFD, source, memberships) = lock.withLock { () -> (Int32, DispatchSourceRead?, [ip_mreq]) in
             let f = fd
             let s = readSource
-            let m = joinedMemberships
+            let m = membershipsByGroup.values.flatMap { $0 }
             fd = -1
             readSource = nil
-            joinedMemberships = []
+            membershipsByGroup = [:]
             boundPort = 0
             return (f, s, m)
         }
@@ -401,22 +446,26 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
             var peerAddr = sockaddr_in()
             var receivedMulticast = false
 
+            // Keep `iovPtr`, `peerPtr`, `dataRaw`, and `ctrlRaw` strictly scoped inside nested closures
+            // across `recvmsg` so no temporary pointer can ever dangle under optimization.
             let bytesRead: Int = payloadBuf.withUnsafeMutableBytes { dataRaw in
                 controlBuf.withUnsafeMutableBytes { ctrlRaw in
                     withUnsafeMutablePointer(to: &peerAddr) { peerPtr in
                         var iov = iovec(iov_base: dataRaw.baseAddress, iov_len: dataRaw.count)
-                        var msg = msghdr()
-                        msg.msg_name = UnsafeMutableRawPointer(peerPtr)
-                        msg.msg_namelen = socklen_t(MemoryLayout<sockaddr_in>.size)
-                        msg.msg_iov = withUnsafeMutablePointer(to: &iov) { $0 }
-                        msg.msg_iovlen = 1
-                        msg.msg_control = ctrlRaw.baseAddress
-                        msg.msg_controllen = .init(ctrlRaw.count)
-                        let n = recvmsg(sockFD, &msg, 0)
-                        if n > 0 {
-                            receivedMulticast = Self.detectMulticastDestination(in: &msg)
+                        return withUnsafeMutablePointer(to: &iov) { iovPtr in
+                            var msg = msghdr()
+                            msg.msg_name = UnsafeMutableRawPointer(peerPtr)
+                            msg.msg_namelen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                            msg.msg_iov = iovPtr
+                            msg.msg_iovlen = 1
+                            msg.msg_control = ctrlRaw.baseAddress
+                            msg.msg_controllen = .init(ctrlRaw.count)
+                            let n = recvmsg(sockFD, &msg, 0)
+                            if n > 0 {
+                                receivedMulticast = Self.detectMulticastDestination(in: &msg)
+                            }
+                            return n
                         }
-                        return n
                     }
                 }
             }
@@ -452,7 +501,14 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         let end = base.advanced(by: Int(msg.msg_controllen))
         var ptr = base
         let hdrSize = MemoryLayout<cmsghdr>.size
-        let align = MemoryLayout<UInt>.size
+        #if canImport(Darwin)
+        // Darwin `CMSG_ALIGN` uses 4-byte (`__darwin_size_t` / `UInt32`) alignment even on 64-bit macOS:
+        // `cmsghdr` is 12 bytes + 4-byte `in_addr` = `cmsg_len` 16 (8-byte alignment would misalign to 16!).
+        let align = MemoryLayout<UInt32>.size
+        #else
+        // Linux/glibc `CMSG_ALIGN` uses native `size_t` alignment.
+        let align = MemoryLayout<Int>.size
+        #endif
 
         func alignUp(_ n: Int) -> Int {
             (n + align - 1) & ~(align - 1)
@@ -499,10 +555,16 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 public actor SLPServiceAgent {
     /// Requested UDP listening port (defaults to `427`; `0` selects an ephemeral port).
     public let requestedPort: UInt16
-    /// SLPv1 multicast group joined on startup (defaults to `224.0.1.22`, RFC 2165 §23).
+    /// SLPv1 general multicast group joined on startup (defaults to `224.0.1.22`, RFC 2165 §23).
     public let v1MulticastGroup: String
+    /// SLPv1 service-specific multicast base address (defaults to `224.0.1.35`, RFC 2165 §3.6.2).
+    /// Hash-derived groups (`base + v1ServiceHash(type)`) are joined for all registered types and aliases.
+    public let v1ServiceSpecificMulticastBase: String
     /// SLPv2 multicast group joined on startup (defaults to `239.255.255.253`, RFC 2608 §6.1).
     public let v2MulticastGroup: String
+    /// Maximum UDP reply payload size in bytes before truncating entries and setting `OVERFLOW`
+    /// (defaults to `SLPConstants.defaultMTU` = 1400 bytes per RFC 2608 §6.1 & RFC 2165 §18.1).
+    public let maxUDPPayloadBytes: Int
     private let explicitLocalAddresses: [String]
     private let bus: SLPPacketBus?
 
@@ -523,37 +585,78 @@ public actor SLPServiceAgent {
     public init(
         port: UInt16 = SLPConstants.port,
         v1MulticastGroup: String = SLPConstants.v1MulticastAddress,
+        v1ServiceSpecificMulticastBase: String = SLPConstants.v1ServiceSpecificMulticastBase,
         v2MulticastGroup: String = SLPConstants.v2MulticastAddress,
+        maxUDPPayloadBytes: Int = SLPConstants.defaultMTU,
         localAddresses: [String] = [],
         bus: SLPPacketBus? = nil
     ) {
         self.requestedPort = port
         self.v1MulticastGroup = v1MulticastGroup
+        self.v1ServiceSpecificMulticastBase = v1ServiceSpecificMulticastBase
         self.v2MulticastGroup = v2MulticastGroup
+        self.maxUDPPayloadBytes = max(64, maxUDPPayloadBytes)
         self.explicitLocalAddresses = localAddresses
         self.bus = bus
     }
 
     // MARK: - Extensible Service Registry
 
-    /// Register or replace a service advertisement in this Service Agent's registry.
-    public func register(_ service: SLPServiceRegistration) {
+    /// Register or replace a service advertisement in this Service Agent's registry,
+    /// dynamically joining its RFC 2165 §3.6.2 service-specific multicast groups if running.
+    public func register(_ service: SLPServiceRegistration) async {
         registrations[service.id] = service
+        await syncActiveMulticastGroups()
     }
 
-    /// Remove a previously registered service by its `id`.
-    public func unregister(id: String) {
+    /// Remove a previously registered service by its `id`, updating multicast memberships if running.
+    public func unregister(id: String) async {
         registrations.removeValue(forKey: id)
+        await syncActiveMulticastGroups()
     }
 
-    /// Remove all registered services from this Service Agent.
-    public func unregisterAll() {
+    /// Remove all registered services from this Service Agent, dropping service-specific groups if running.
+    public func unregisterAll() async {
         registrations.removeAll()
+        await syncActiveMulticastGroups()
     }
 
     /// Return a snapshot of all currently registered services.
     public func registeredServices() -> [SLPServiceRegistration] {
         Array(registrations.values)
+    }
+
+    /// Compute all IPv4 multicast groups this SA should belong to: SLPv1 general (`224.0.1.22`),
+    /// SLPv2 (`239.255.255.253`), and RFC 2165 §3.6.2 hash-derived service-specific groups for every
+    /// registered service type and alias.
+    public func desiredMulticastGroups() -> Set<String> {
+        var groups = Set<String>()
+        if !v1MulticastGroup.isEmpty { groups.insert(v1MulticastGroup) }
+        if !v2MulticastGroup.isEmpty { groups.insert(v2MulticastGroup) }
+        if !v1ServiceSpecificMulticastBase.isEmpty {
+            for reg in registrations.values {
+                for typeName in reg.v1MulticastServiceTypeNames {
+                    if let derived = SLPCodec.v1ServiceSpecificMulticastAddress(
+                        for: typeName,
+                        base: v1ServiceSpecificMulticastBase
+                    ) {
+                        groups.insert(derived)
+                    }
+                }
+            }
+        }
+        return groups
+    }
+
+    private func syncActiveMulticastGroups() async {
+        guard isRunning else { return }
+        let desired = desiredMulticastGroups()
+        if let bus, let subID = busSubscriptionID {
+            await bus.updateMulticastGroups(for: subID, groups: desired)
+        }
+        if let sock = socket {
+            sock.syncMulticastGroups(desired)
+        }
     }
 
     // MARK: - Lifecycle
@@ -563,11 +666,12 @@ public actor SLPServiceAgent {
         guard !isRunning else { return }
         lastStartError = nil
 
+        let groups = desiredMulticastGroups()
+
         if let bus {
             let effectivePort = requestedPort == 0 ? SLPConstants.port : requestedPort
             let host = explicitLocalAddresses.first ?? "0.0.0.0"
             let endpoint = SLPBusEndpoint(host: host, port: effectivePort)
-            let groups: Set<String> = [v1MulticastGroup, v2MulticastGroup]
             let (subID, stream) = await bus.subscribe(endpoint: endpoint, multicastGroups: groups)
             self.busSubscriptionID = subID
             self.boundPort = effectivePort
@@ -586,7 +690,7 @@ public actor SLPServiceAgent {
         let agent = self
         try sock.open(
             port: requestedPort,
-            multicastGroups: [v1MulticastGroup, v2MulticastGroup]
+            multicastGroups: Array(groups)
         ) { received in
             Task {
                 await agent.handleSocketPacket(received, socket: sock)
@@ -660,7 +764,7 @@ public actor SLPServiceAgent {
         ) else {
             return
         }
-        guard let encoded = try? SLPCodec.encode(reply) else { return }
+        guard let encoded = try? SLPCodec.encodeForUDP(reply, maxBytes: maxUDPPayloadBytes) else { return }
         socket.send(encoded, to: received.peerAddress)
     }
 
@@ -681,7 +785,7 @@ public actor SLPServiceAgent {
         ) else {
             return
         }
-        guard let encoded = try? SLPCodec.encode(reply) else { return }
+        guard let encoded = try? SLPCodec.encodeForUDP(reply, maxBytes: maxUDPPayloadBytes) else { return }
         await bus.send(SLPBusDatagram(
             data: encoded,
             source: localEndpoint,

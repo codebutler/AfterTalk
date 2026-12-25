@@ -362,7 +362,7 @@ public actor AFPServerCore {
         // Start SLPv1 (RFC 2165, 224.0.1.22:427) + SLPv2 (RFC 2608, 239.255.255.253:427) Service Agent
         // alongside Bonjour so Mac OS 8.5–9 Network Browser & Mac OS X 10.0–10.1 discover this DSI server.
         // Uses `startGracefully()` so an unprivileged or busy UDP port 427 never aborts TCP/DSI serving.
-        if config.enableTCP && config.enableSLP, let port = resolvedTCPPort, port > 0 {
+        if config.enableTCP && config.enableSLP, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
             let advertisedHosts: [String] = {
                 if !config.advertisedTCPAddresses.isEmpty {
                     return config.advertisedTCPAddresses
@@ -379,8 +379,15 @@ public actor AFPServerCore {
                     port: port
                 ))
             }
-            if await agent.startGracefully() {
-                self.slpAgent = agent
+            if stopping || stopped {
+                // Shutdown began while awaiting registration; do not start the Service Agent.
+            } else if await agent.startGracefully() {
+                if stopping || stopped {
+                    // Shutdown raced with `startGracefully()`; stop immediately so the socket is not leaked.
+                    await agent.stop()
+                } else {
+                    self.slpAgent = agent
+                }
             }
         }
         #endif
