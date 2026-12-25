@@ -31,6 +31,20 @@ Quick reference for which spec to consult:
 - **NTLM auth**: `Documentation/[MS-NLMP].txt`
 - **DCE/RPC**: `Documentation/[MS-RPCE].txt`
 
+### Protocol & Codec Documentation - Extensive Spec Citations at All Levels
+**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, SMB, NTLM, SPNEGO, DCE/RPC, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, `[MS-SMB2]`/`[MS-NLMP]` section, Netatalk/CAP/TashTalk reference, or Apple Technical Note).
+
+Documentation is mandatory at **all three levels**:
+1. **Top-level types** (`struct`, `class`, `actor`, `enum`, `protocol`): `///` doc comments explaining the type's role in the protocol, wire layout or state model, and exact spec citation(s).
+2. **Functions, methods, and properties**: `///` doc comments covering semantics, wire encoding/decoding rules, invariants, error/edge conditions, and exact spec section(s).
+3. **Inline comments inside function bodies**: explanatory comments immediately above non-trivial logic blocks, byte offsets, bitmasks/flags, state transitions, timers/retransmissions, sequence arithmetic, and Classic Mac OS / vendor interop quirks, citing the specific spec rule or quirk.
+
+### Code Quality - Use Real Parsers for Structured Formats (No Fragile Regex Hacks)
+**IMPORTANT**: Do not parse, rewrite, or sanitize structured formats with chains of regular expressions.
+1. **NEVER** use regex chains to parse, rewrite, or sanitize structured or grammar-defined formats — including HTML, XML, CSS, URLs, HTTP headers, MIME, JSON, SQL, or binary/text wire protocols.
+2. **ALWAYS** use a real, spec-compliant parser or tokenizer (a vetted Swift package or a proper lexer, state machine, or DOM parser).
+3. **Regexes are acceptable ONLY** for trivial, bounded lexical patterns (e.g., matching a fixed token or validating a simple identifier), never for nested or grammar-defined formats.
+
 ### Xcode Project Changes - NEVER Edit .xcodeproj Directly
 **IMPORTANT**: The Xcode project is generated from `project.yml` using XcodeGen.
 1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly
@@ -68,6 +82,19 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 1. **MUST** update `README.md` in the same PR (Overview / Key Capabilities, CLI examples, Supported Features, and Project Structure).
 2. **MUST** verify every CLI command and flag documented in `README.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
 3. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible surface change) do not need `README.md` edits.
+
+### Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)
+**IMPORTANT**: `AfterTalkGUI` must strictly follow period-authentic **Mac OS 8/9 Appearance Manager / Platinum HIG** — never modern web or Electron styling.
+1. **NEVER use modern web / Tailwind / Bootstrap / Material / Electron UI idioms**:
+   - No colored left accent bars, no pastel or semantic tinted callout banners, no rounded pill badges/chips, no colored category headings, no modern notification/toast stacks, and no modern activity-feed cards.
+2. **Communicate status and severity the Classic Mac way**:
+   - Use **classic Mac icons** (Note / Caution / Stop / AppleShare / classic 16×16 or 32×32 icons) and crisp black Charcoal/Geneva text on standard beveled Platinum chrome (`#DDDDDD` surfaces, CDEF 21 window headers/placards, `#FFFFFF` beveled list/text wells, `#000000` text).
+3. **Restrict the Appearance Manager accent color to authentic Mac OS 8/9 uses**:
+   - Use it strictly for selection highlights, progress bars, focus rings, and active bevel accents — **never** for background fills or colored headings.
+4. **Match real Mac OS 8.5–9 system conventions**:
+   - Follow Finder, Chooser, Get Info, Control Panels, and AppleShare IP 6.x patterns: multi-column Geneva lists with beveled headers, classic group boxes, tab wells, right-aligned Charcoal field labels, and standard dialog button bars.
+5. **Enforce during screenshot inspection**:
+   - When visually inspecting PR screenshots, explicitly check for and reject any non-Platinum or modern-web styling before opening or merging.
 
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):
@@ -480,6 +507,7 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 - `.render()` is only called on top-level `Screen` instances in main.swift — never on individual components
 
 ### Coding Rules for App Code
+- **FOLLOW** [Classic Mac OS 8/9 Platinum Visual Design Rules (HIG)](#classic-mac-os-89-platinum-visual-design-rules-hig) — period-authentic Appearance Manager chrome only, never modern web/Electron styling
 - **NEVER** call `ImGui.` APIs directly — always use the declarative component wrapper (`Canvas` for custom `ImDrawList` pixel rendering)
 - **NEVER** use `imgui_` helper functions — use `TextDisabled`, `TextWrapped` components
 - **NEVER** call `.render()` on a UIComponent — if you think you need it, you're in the wrong context
