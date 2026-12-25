@@ -130,9 +130,14 @@ public struct DialogButtonBar: UIComponent {
             trailingRightInset: rightInset
         )
 
-        var renderedAny = false
+        renderButtons(layout: layout, leadingW: leadingW, trailingW: trailingW)
+    }
+
+    @UIBuilder
+    private func renderButtons(layout: LayoutResult, leadingW: [Float], trailingW: [Float]) -> Void {
+        let hasLeading = !leading.isEmpty
         for (i, btn) in leading.enumerated() {
-            if renderedAny {
+            if i > 0 {
                 SameLine(offsetFromStartX: layout.leadingX[i])
             } else {
                 SetCursorPosX(layout.leadingX[i])
@@ -141,11 +146,10 @@ public struct DialogButtonBar: UIComponent {
                 Button(btn.title, size: ImVec2(leadingW[i], 0), action: btn.action)
                     .isDefault(btn.isDefault && btn.isEnabled)
             }
-            renderedAny = true
         }
 
         for (i, btn) in trailing.enumerated() {
-            if renderedAny {
+            if hasLeading || i > 0 {
                 SameLine(offsetFromStartX: layout.trailingX[i])
             } else {
                 SetCursorPosX(layout.trailingX[i])
@@ -154,7 +158,6 @@ public struct DialogButtonBar: UIComponent {
                 Button(btn.title, size: ImVec2(trailingW[i], 0), action: btn.action)
                     .isDefault(btn.isDefault && btn.isEnabled)
             }
-            renderedAny = true
         }
     }
 }

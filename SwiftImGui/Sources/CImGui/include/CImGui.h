@@ -109,6 +109,16 @@ inline bool CImGui_IsViewportsEnabled(void) {
     return (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
 }
 
+// Switch the current window draw list between nearest-neighbor and linear texture sampling
+// using Dear ImGui v1.93.1's standard backend sampler callbacks (no-op if backend has no callback).
+inline void CImGui_SetDrawListSamplerNearest(bool nearest) {
+    ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
+    ImDrawCallback cb = nearest ? pio.DrawCallback_SetSamplerNearest : pio.DrawCallback_SetSamplerLinear;
+    if (cb) {
+        ImGui::GetWindowDrawList()->AddCallback(cb, nullptr);
+    }
+}
+
 // Queue a Cmd+<key> text-editing shortcut into Dear ImGui (for native macOS Edit menu forwarding).
 inline void CImGui_SendTextEditShortcut(ImGuiKey key) {
     ImGuiIO& io = ImGui::GetIO();

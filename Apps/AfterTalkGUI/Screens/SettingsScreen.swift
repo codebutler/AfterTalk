@@ -919,7 +919,7 @@ struct SettingsScreen: Screen {
                             dl.pointee.AddRect(
                                 ImVec2(sx, sy),
                                 ImVec2(sx + swatchSize, sy + swatchSize),
-                                borderCol, 0, 0, 1.0
+                                borderCol, 0.0, Float(1.0), ImDrawFlags(0)
                             )
                         }
                         Dummy(size: ImVec2(swatchSize + 4, swatchSize))
