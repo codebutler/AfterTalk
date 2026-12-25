@@ -308,6 +308,65 @@ struct AFPServerMessageTests {
 
         await client.disconnect()
     }
+
+    @Test("AFPClient processes attentions in strict FIFO order so stale FPGetSrvrMsg fetches never overwrite newer shutdown state")
+    func clientSerializesAttentionsInFIFOOrder() async throws {
+        let transport = MockMessageTransport(
+            afpVersions: ["AFPVersion 2.1"],
+            serverFlags: [.supportsServerMessages],
+            loginMessage: "",
+            serverMessage: "Initial shutdown reason"
+        )
+        let client = AFPClient(transport: transport)
+        let stream = await client.serverEvents()
+        var iterator = stream.makeAsyncIterator()
+
+        try await client.connect()
+        try await client.loginGuest()
+
+        // Hold the FPGetSrvrMsg response for 0xA005 so 0x8FFF arrives while 0xA005 is mid-fetch
+        await transport.holdNextServerMessageFetch()
+        await transport.emitAttention(0xA005) // Shutdown in 5 min + message (blocked on FPGetSrvrMsg)
+        await transport.waitUntilFetchHeld()
+        await transport.emitAttention(0x8FFF) // Cancel shutdown (arrives while 0xA005 is in flight)
+
+        // Release the delayed fetch for 0xA005; FIFO worker must finish 0xA005, then apply 0x8FFF
+        await transport.releaseHeldServerMessageFetch()
+
+        let first = await iterator.next()
+        let second = await iterator.next()
+        #expect(first?.kind == AFPServerEventKind.shutdownWarning(
+            minutes: 5,
+            isUserDisconnect: false,
+            message: "Initial shutdown reason"
+        ))
+        #expect(second?.kind == AFPServerEventKind.shutdownCancelled(
+            isUserDisconnect: false,
+            message: nil
+        ))
+        #expect(await client.activeShutdown == nil)
+
+        // Reverse check: cancel followed immediately by a delayed 0xA002 shutdown warning
+        await transport.setServerMessage("Second shutdown reason")
+        await transport.holdNextServerMessageFetch()
+        await transport.emitAttention(0x8FFF)
+        await transport.emitAttention(0xA002)
+        await transport.waitUntilFetchHeld()
+        await transport.releaseHeldServerMessageFetch()
+
+        let third = await iterator.next()
+        let fourth = await iterator.next()
+        #expect(third?.kind == AFPServerEventKind.shutdownCancelled(isUserDisconnect: false, message: nil))
+        #expect(fourth?.kind == AFPServerEventKind.shutdownWarning(
+            minutes: 2,
+            isUserDisconnect: false,
+            message: "Second shutdown reason"
+        ))
+        #expect(await client.activeShutdown?.minutesRemaining == 2)
+        #expect(await client.activeShutdown?.message == "Second shutdown reason")
+
+        await client.disconnect()
+    }
 }
 
 // MARK: - Mock Transport
@@ -321,6 +380,12 @@ private actor MockMessageTransport: AFPTransport {
 
     private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
     private(set) var receivedMsgBitmaps: [UInt16] = []
+
+    // Optional gate to simulate a slow FPGetSrvrMsg reply during FIFO ordering tests
+    private var shouldHoldNextServerFetch = false
+    private var heldFetchContinuation: CheckedContinuation<Void, Never>?
+    private var fetchHeldWaiter: CheckedContinuation<Void, Never>?
+    private var isFetchCurrentlyHeld = false
 
     init(
         afpVersions: [String],
@@ -338,6 +403,25 @@ private actor MockMessageTransport: AFPTransport {
 
     func setServerMessage(_ message: String) {
         serverMessage = message
+    }
+
+    func holdNextServerMessageFetch() {
+        shouldHoldNextServerFetch = true
+        isFetchCurrentlyHeld = false
+    }
+
+    func waitUntilFetchHeld() async {
+        if isFetchCurrentlyHeld { return }
+        await withCheckedContinuation { cont in
+            fetchHeldWaiter = cont
+        }
+    }
+
+    func releaseHeldServerMessageFetch() {
+        isFetchCurrentlyHeld = false
+        let cont = heldFetchContinuation
+        heldFetchContinuation = nil
+        cont?.resume()
     }
 
     func emitAttention(_ code: UInt16) {
@@ -376,6 +460,17 @@ private actor MockMessageTransport: AFPTransport {
             let type = UInt16(commandData[2]) << 8 | UInt16(commandData[3])
             let bitmap = UInt16(commandData[4]) << 8 | UInt16(commandData[5])
             receivedMsgBitmaps.append(bitmap)
+
+            if type == 1 && shouldHoldNextServerFetch {
+                shouldHoldNextServerFetch = false
+                isFetchCurrentlyHeld = true
+                let waiter = fetchHeldWaiter
+                fetchHeldWaiter = nil
+                waiter?.resume()
+                await withCheckedContinuation { cont in
+                    heldFetchContinuation = cont
+                }
+            }
 
             if rejectUTF8Bitmap && (bitmap & 0x0002) != 0 {
                 throw AFPError.afpError(code: AFPResultCode.bitmapErr.rawValue)

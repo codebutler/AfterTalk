@@ -6,6 +6,7 @@
 
 import Foundation
 import CImGui
+import SwiftImGui
 #if os(macOS)
 import AppKit
 import Darwin
@@ -208,11 +209,13 @@ enum PlatformBridge {
     }
 
     /// True when the AfterTalkGUI application is currently active in the foreground.
+    /// Uses `NSApp.isActive` on macOS and `NativeWindowManager.shared.isAppActive`
+    /// (`LinuxNativeWindowHost`'s SDL3 focus state) on Linux.
     static var isAppActive: Bool {
         #if os(macOS)
-        return NSApp?.isActive ?? true
+        return NSApp?.isActive ?? NativeWindowManager.shared.isAppActive
         #else
-        return true
+        return NativeWindowManager.shared.isAppActive
         #endif
     }
 

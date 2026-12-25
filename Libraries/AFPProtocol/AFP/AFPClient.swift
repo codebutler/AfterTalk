@@ -34,6 +34,8 @@ public actor AFPClient {
     public private(set) var activeShutdown: AFPShutdownState?
     private var eventContinuations: [UUID: AsyncStream<AFPServerNotice>.Continuation] = [:]
     private var attentionWired = false
+    private let attentionRelay = AttentionStreamRelay()
+    private var attentionWorkerTask: Task<Void, Never>?
     private static let maxStoredMessages = 50
 
     // Volume tracking
@@ -97,14 +99,18 @@ public actor AFPClient {
         logger.info("Connecting to AFP server...")
         activeShutdown = nil
 
+        // Start a single serial FIFO worker for asynchronous ASP/DSI attention packets so
+        // concurrent FPGetSrvrMsg fetches never complete out of order or overwrite newer
+        // shutdown/cancellation state.
+        startAttentionWorkerIfNeeded()
+
         // Wire transport attention notifications once before connecting so no early
         // ASP/DSI attention packet can be missed (and reconnects do not duplicate handlers).
         if !attentionWired {
             attentionWired = true
-            await transport.onAttention { [weak self] rawCode in
-                Task {
-                    await self?.handleAttention(rawCode: rawCode)
-                }
+            let relay = attentionRelay
+            await transport.onAttention { rawCode in
+                relay.yield(rawCode)
             }
         }
 
@@ -159,6 +165,10 @@ public actor AFPClient {
         openVolumes.removeAll()
         isLoggedIn = false
         if !keepEventStreams {
+            attentionRelay.finish()
+            attentionWorkerTask?.cancel()
+            attentionWorkerTask = nil
+
             let continuations = eventContinuations.values
             eventContinuations.removeAll()
             for continuation in continuations {
@@ -228,6 +238,23 @@ public actor AFPClient {
     }
 
     // MARK: - Server Messages & Attention Events
+
+    private func startAttentionWorkerIfNeeded() {
+        guard attentionWorkerTask == nil else { return }
+        let (stream, continuation) = AsyncStream<UInt16>.makeStream()
+        attentionRelay.replace(continuation)
+        attentionWorkerTask = Task { [weak self] in
+            for await rawCode in stream {
+                guard !Task.isCancelled else { break }
+                await self?.handleAttention(rawCode: rawCode)
+            }
+        }
+    }
+
+    deinit {
+        attentionRelay.finish()
+        attentionWorkerTask?.cancel()
+    }
 
     /// Subscribe to a live stream of decoded `AFPServerNotice` events (post-login greetings,
     /// live server broadcast messages, shutdown countdowns, cancellations, and crash notices).
@@ -1606,5 +1633,47 @@ public actor AFPClient {
         }
 
         return info
+    }
+}
+
+/// Thread-safe, WASI-compatible relay forwarding synchronous transport `onAttention`
+/// callbacks into the active FIFO `AsyncStream<UInt16>.Continuation`.
+private final class AttentionStreamRelay: @unchecked Sendable {
+    #if !os(WASI)
+    private let lock = NSLock()
+    #endif
+    private var continuation: AsyncStream<UInt16>.Continuation?
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        #if os(WASI)
+        return body()
+        #else
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+        #endif
+    }
+
+    func replace(_ newContinuation: AsyncStream<UInt16>.Continuation) {
+        let old = withLock { () -> AsyncStream<UInt16>.Continuation? in
+            let previous = continuation
+            continuation = newContinuation
+            return previous
+        }
+        old?.finish()
+    }
+
+    func yield(_ code: UInt16) {
+        let active = withLock { continuation }
+        active?.yield(code)
+    }
+
+    func finish() {
+        let old = withLock { () -> AsyncStream<UInt16>.Continuation? in
+            let previous = continuation
+            continuation = nil
+            return previous
+        }
+        old?.finish()
     }
 }

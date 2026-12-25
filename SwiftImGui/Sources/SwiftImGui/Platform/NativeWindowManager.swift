@@ -201,6 +201,12 @@ public final class NativeWindowManager {
     /// Whether native multi-window mode is currently active.
     public private(set) var isEnabled: Bool = false
 
+    /// Whether any window owned by this application currently holds OS-level focus.
+    /// Backed by `MacNativeWindowHost` on macOS and `LinuxNativeWindowHost` on Linux.
+    public var isAppActive: Bool {
+        host?.isAppActive ?? true
+    }
+
     /// Key of the window currently rendering its `content()` closure (for child popup/modal parenting).
     public private(set) var currentRenderingWindowKey: String?
 

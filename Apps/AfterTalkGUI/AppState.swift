@@ -913,13 +913,16 @@ final class AppState {
 
         clientEventTasks[clientID]?.cancel()
         clientEventTasks[clientID] = Task { @MainActor [weak self] in
+            // Subscribe before reading the history snapshot so no notice arriving between
+            // snapshot and stream registration can be missed (ClientNoticeState deduplicates by id).
+            let stream = await client.serverEvents()
+
             // Ingest any messages already fetched during login (e.g. login greeting).
             let existing = await client.serverMessages
             for notice in existing {
                 notices.record(notice)
             }
 
-            let stream = await client.serverEvents()
             for await notice in stream {
                 guard !Task.isCancelled else { break }
                 let isNew = notices.record(notice)

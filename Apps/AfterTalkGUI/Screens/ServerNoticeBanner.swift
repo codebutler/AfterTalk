@@ -70,6 +70,7 @@ struct ServerNoticeBanner: Screen {
         let buttonFont = AppFonts.geneva ?? AppFonts.charcoalSmall
 
         let availWidth = max(200, UI.contentRegionAvail.x)
+        let availHeight = max(120, UI.contentRegionAvail.y)
         let leftPad: Float = 10
         let iconSize: Float = 16
         let iconGap: Float = 8
@@ -81,17 +82,22 @@ struct ServerNoticeBanner: Screen {
         let textX = leftPad + iconSize + iconGap
         let textWrapW = max(80, availWidth - textX - dismissW - rightPad - 10)
 
-        let cleanDetail: String? = {
-            guard let detail else { return nil }
+        let (cleanDetail, wasTruncated): (String?, Bool) = {
+            guard let detail else { return (nil, false) }
             let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            guard !trimmed.isEmpty else { return (nil, false) }
+            // Keep inline placards compact (at most 2 wrapped lines) so server-controlled
+            // text with many line breaks can never push the file view or Dismiss offscreen.
+            // Full untruncated message text always remains readable in Connection Info.
+            return Self.clampDetailText(trimmed, font: bodyFont, wrapWidth: textWrapW, maxLines: 2)
         }()
 
         let headlineSize = UI.calcTextSize(headline, font: titleFont, wrapWidth: textWrapW)
         let detailSize = cleanDetail.map { UI.calcTextSize($0, font: bodyFont, wrapWidth: textWrapW) } ?? ImVec2(0, 0)
         let textBlockH = headlineSize.y + (cleanDetail != nil ? 2 + detailSize.y : 0)
         let verticalPad: Float = 7
-        let bannerH = max(34, ceil(textBlockH + verticalPad * 2))
+        let maxBannerH = max(34, min(72, floor(availHeight * 0.25)))
+        let bannerH = min(maxBannerH, max(34, ceil(textBlockH + verticalPad * 2)))
 
         let childFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoScrollbar.rawValue |
@@ -119,7 +125,13 @@ struct ServerNoticeBanner: Screen {
             if let cleanDetail {
                 SetCursorPos(x: textX, y: textStartY + headlineSize.y + 2)
                 WithFont(bodyFont) {
-                    Text(cleanDetail).wrapped(at: textX + textWrapW)
+                    if wasTruncated {
+                        Text(cleanDetail)
+                            .wrapped(at: textX + textWrapW)
+                            .tooltip("Open Connection & Volume Info to read the full message")
+                    } else {
+                        Text(cleanDetail).wrapped(at: textX + textWrapW)
+                    }
                 }
             }
 
@@ -173,5 +185,46 @@ struct ServerNoticeBanner: Screen {
                 )
             }
         }
+    }
+
+    /// Collapse excessive line breaks and truncate detail text to fit within `maxLines`
+    /// at `wrapWidth`, appending an ellipsis if shortened.
+    private static func clampDetailText(
+        _ raw: String,
+        font: UnsafeMutablePointer<ImFont>?,
+        wrapWidth: Float,
+        maxLines: Int
+    ) -> (String, Bool) {
+        // Collapse multiline server messages into single spaces for compact inline display
+        // (prevents newline-flood messages from expanding vertical height).
+        let collapsed = raw
+            .split(whereSeparator: { $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        guard !collapsed.isEmpty else { return ("", false) }
+
+        let lineHeight = max(12, UI.calcTextSize("Ag", font: font).y)
+        let maxHeight = lineHeight * Float(maxLines) + 4
+        if UI.calcTextSize(collapsed, font: font, wrapWidth: wrapWidth).y <= maxHeight {
+            return (collapsed, false)
+        }
+
+        // Binary-search the longest prefix that fits with "…" within maxHeight
+        let chars = Array(collapsed)
+        var lo = 0
+        var hi = chars.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let candidate = String(chars[0..<mid]).trimmingCharacters(in: .whitespaces) + "…"
+            if UI.calcTextSize(candidate, font: font, wrapWidth: wrapWidth).y <= maxHeight {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        let prefix = String(chars[0..<max(1, lo)]).trimmingCharacters(in: .whitespaces)
+        return (prefix + "…", true)
     }
 }
