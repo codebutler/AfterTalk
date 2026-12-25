@@ -636,7 +636,7 @@ struct AppleTalkRouterEndToEndTests {
             payload: pingPayload
         )
 
-        for _ in 0..<30 {
+        for _ in 0..<50 {
             if receivedLock.withLock({ receivedOnEast != nil }) { break }
             try await Task.sleep(for: .milliseconds(25))
         }

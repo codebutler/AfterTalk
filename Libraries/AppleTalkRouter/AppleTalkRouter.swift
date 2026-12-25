@@ -90,7 +90,7 @@ public actor AppleTalkRouter {
                         Task { await self?.handleIncomingPacket(packet) }
                     },
                     onExteriorEvent: { [weak self] event in
-                        Task { await self?.handleExteriorEvent(event) }
+                        await self?.handleExteriorEvent(event)
                     },
                     exportRoutesAndZones: { [weak self] in
                         guard let self else { return ([], [:]) }
@@ -98,11 +98,13 @@ public actor AppleTalkRouter {
                     }
                 )
 
+                let alreadyLearnedExterior = (port.config.kind == .aurp)
+                    && routingTable.entries.contains { $0.portID == port.id }
                 var active = ActivePort(
                     port: port,
                     address: addr,
                     networkRange: nil,
-                    isSeeded: false
+                    isSeeded: alreadyLearnedExterior
                 )
 
                 if port.config.kind != .aurp && port.config.seedMode == .seed,

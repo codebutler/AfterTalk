@@ -171,7 +171,7 @@ struct RouterCommand: AsyncParsableCommand {
 
             print("Zones (\(snap.zones.count)): \(snap.zones.map(\.zoneName).joined(separator: ", "))")
             print("Counters: forwarded=\(snap.stats.totalForwarded) dropped=\(snap.stats.totalDropped) (hopLimit=\(snap.stats.hopLimitDrops), noRoute=\(snap.stats.noRouteDrops)) local=\(snap.stats.totalLocalDelivered)")
-            fflush(stdout)
+            try? FileHandle.standardOutput.synchronize()
         }
     }
 }

@@ -64,7 +64,7 @@ public protocol RouterPort: Sendable {
 
     func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
-        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) -> Void,
+        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress
 
@@ -123,7 +123,7 @@ public actor EtherTalkRouterPort: RouterPort {
 
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
-        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) -> Void,
+        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
@@ -487,7 +487,7 @@ public actor LToUDPRouterPort: RouterPort {
 
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
-        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) -> Void,
+        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
@@ -718,7 +718,7 @@ public actor AURPRouterPort: RouterPort {
     private var zonesWaiter: CheckedContinuation<Void, Never>?
 
     private var onPacketCallback: (@Sendable (IncomingRouterPacket) -> Void)?
-    private var onExteriorEventCallback: (@Sendable (ExteriorPortRoutingEvent) -> Void)?
+    private var onExteriorEventCallback: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
     private var exportProvider: (@Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]))?
 
     public init(
@@ -738,7 +738,7 @@ public actor AURPRouterPort: RouterPort {
 
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
-        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) -> Void,
+        onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
@@ -926,7 +926,7 @@ public actor AURPRouterPort: RouterPort {
             await waitForZones(timeout: handshakeTimeout)
         }
 
-        emitRoutesSynced()
+        await emitRoutesSynced()
     }
 
     private func waitForOpenRsp(sending openReq: Data, via link: any AURPWireLink) async throws {
@@ -1083,7 +1083,7 @@ public actor AURPRouterPort: RouterPort {
             if header.flags.contains(.last) {
                 routesWaiter?.resume()
                 routesWaiter = nil
-                emitRoutesSynced()
+                await emitRoutesSynced()
             }
 
         case .riAck:
@@ -1117,7 +1117,7 @@ public actor AURPRouterPort: RouterPort {
                 command: .riAck
             )
             try? await link.send(ack.encode())
-            onExteriorEventCallback?(.routeEvents(portID: id, events: events, zonesByNetwork: learnedZones))
+            await onExteriorEventCallback?(.routeEvents(portID: id, events: events, zonesByNetwork: learnedZones))
             if !newNetsToQuery.isEmpty {
                 let ziReq = AURPPacket.routing(
                     destinationDI: peerDI,
@@ -1158,7 +1158,7 @@ public actor AURPRouterPort: RouterPort {
             }
             zonesWaiter?.resume()
             zonesWaiter = nil
-            emitRoutesSynced()
+            await emitRoutesSynced()
 
         case .gznReq(let zoneName):
             let exported = await exportProvider?() ?? (routes: [], zones: [:])
@@ -1216,16 +1216,16 @@ public actor AURPRouterPort: RouterPort {
             learnedRoutes.removeAll()
             learnedZones.removeAll()
             receiverOpen = false
-            onExteriorEventCallback?(.peerDisconnected(portID: id))
+            await onExteriorEventCallback?(.peerDisconnected(portID: id))
 
         case .gznRsp, .gdzlRsp, .tickleAck:
             break
         }
     }
 
-    private func emitRoutesSynced() {
+    private func emitRoutesSynced() async {
         let routes = learnedRoutes.values.sorted { $0.rangeStart < $1.rangeStart }
-        onExteriorEventCallback?(.routesSynced(portID: id, routes: routes, zonesByNetwork: learnedZones))
+        await onExteriorEventCallback?(.routesSynced(portID: id, routes: routes, zonesByNetwork: learnedZones))
     }
 }
 
