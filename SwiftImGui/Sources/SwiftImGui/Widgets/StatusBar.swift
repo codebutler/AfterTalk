@@ -59,3 +59,35 @@ public struct StatusBar: UIComponent {
         ImGui.Dummy(ImVec2(availWidth, height))
     }
 }
+
+/// Draws an authentic Mac OS 9 Platinum CDEF 21 window header / placard background
+/// (`#DDDDDD` fill, `#FFFFFF` top/left highlight, `#AAAAAA` bottom/right shadow,
+/// `#000000` frame when active, flat `#555555` frame when inactive) spanning the
+/// current content region width without advancing the layout cursor.
+public struct PlatinumWindowHeaderBackground: UIComponent {
+    private let height: Float
+
+    public init(height: Float) {
+        self.height = height
+    }
+
+    public func render() {
+        guard let drawList = ImGui.GetWindowDrawList() else { return }
+        let regionMin = ImGui.GetCursorScreenPos()
+        let availWidth = max(1, ImGui.GetContentRegionAvail().x)
+        let regionMax = ImVec2(regionMin.x + availWidth, regionMin.y + height)
+        let isActive = PlatinumIsWindowActive()
+
+        // Share left/top/right 1px black frame lines with WDEF 64 and stacked CDEF 21 headers
+        // so consecutive headers sit flush with zero double borders.
+        platinum_draw_window_header(
+            drawList,
+            Int32(regionMin.x) - 1,
+            Int32(regionMin.y) - 1,
+            Int32(regionMax.x) + 1,
+            Int32(regionMax.y),
+            isActive,
+            0
+        )
+    }
+}

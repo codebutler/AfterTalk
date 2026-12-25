@@ -40,8 +40,16 @@ struct FileBrowserScreen: Screen {
 
                 renderStatusBar()
 
-                // Cancel ItemSpacing.y gap between status bar and white Finder content area
+                // Cancel ItemSpacing.y gap between status bar and inline banners / white Finder content area
                 CursorOffsetY(-UI.itemSpacing.y)
+
+                // Non-intrusive inline Platinum CDEF 21 placard banners for login greetings, server broadcasts, and shutdowns
+                if let appState {
+                    let notices = appState.noticeState(for: session.client, serverName: session.serverName)
+                    if notices.hasVisibleBanner {
+                        ServerNoticeBanner(session: session, noticeState: notices)
+                    }
+                }
 
                 switch session.viewMode {
                 case .icon:
@@ -513,6 +521,9 @@ struct FileBrowserScreen: Screen {
         Separator()
         MenuItem("Refresh") { [self] in
             session.refresh()
+        }
+        MenuItem("Connection & Volume Info...") { [self] in
+            appState?.openConnectionInfo(for: session)
         }
         if session.viewMode == .icon {
             MenuItem("Clean Up") { [self] in

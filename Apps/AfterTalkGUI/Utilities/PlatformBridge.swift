@@ -6,9 +6,11 @@
 
 import Foundation
 import CImGui
+import SwiftImGui
 #if os(macOS)
 import AppKit
 import Darwin
+import UserNotifications
 #elseif os(Linux)
 import Glibc
 #endif
@@ -203,6 +205,52 @@ enum PlatformBridge {
         Darwin._exit(code)
         #else
         Glibc._exit(code)
+        #endif
+    }
+
+    /// True when the AfterTalkGUI application is currently active in the foreground.
+    /// Uses `NSApp.isActive` on macOS and `NativeWindowManager.shared.isAppActive`
+    /// (`LinuxNativeWindowHost`'s SDL3 focus state) on Linux.
+    static var isAppActive: Bool {
+        #if os(macOS)
+        return NSApp?.isActive ?? NativeWindowManager.shared.isAppActive
+        #else
+        return NativeWindowManager.shared.isAppActive
+        #endif
+    }
+
+    /// Fire a non-intrusive native OS notification when the app is in the background.
+    /// Never steals focus or blocks the UI thread.
+    static func postBackgroundNotification(title: String, body: String) {
+        guard !isAppActive else { return }
+        #if os(macOS)
+        // Gentle Dock attention request (never steals focus; safe even when unbundled).
+        NSApp?.requestUserAttention(.informationalRequest)
+
+        // UNUserNotificationCenter requires a real app bundle identifier; calling `.current()`
+        // in an unbundled SwiftPM debug executable throws an ObjC exception.
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "aftertalk.servermsg.\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            )
+            center.add(request, withCompletionHandler: nil)
+        }
+        #else
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["notify-send", "--app-name=AfterTalk", title, body]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
         #endif
     }
 

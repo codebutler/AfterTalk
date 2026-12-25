@@ -15,10 +15,20 @@ public protocol AFPTransport: Sendable {
     func openSession() async throws
     func sendAFPCommand(_ commandData: Data) async throws -> Data
     func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data
+    /// Register a callback invoked with the 16-bit big-endian `AFPUserBytes` attention code
+    /// whenever the server sends an asynchronous attention packet:
+    /// - Over AppleTalk/ASP: `SPAttention` (`SPFunction = 8`, *Inside AppleTalk, 2nd Ed.* Ch. 11,
+    ///   pp. 11-35–36, Fig. 11-15), deduplicated per ATP transaction ID.
+    /// - Over TCP/DSI: `DSIAttention` (DSI command `8`, 2-byte attention quantum payload).
+    ///
+    /// Implementations should fan out to all registered handlers so upper layers (`AFPClient`)
+    /// and embedders/tests can observe attention packets simultaneously.
+    func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async
 }
 
 public extension AFPTransport {
     var maximumWriteSize: Int { 4096 }
+    func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {}
 }
 
 public actor DSITransport: AFPTransport {

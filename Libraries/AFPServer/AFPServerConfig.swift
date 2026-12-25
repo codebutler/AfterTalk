@@ -65,6 +65,9 @@ public struct AFPServerConfig: Sendable {
     /// ASP session maintenance (tickles, the session timeout).
     public var sessionTiming: ASPServerTiming
 
+    /// Optional login greeting returned by `FPGetSrvrMsg(type: .login)`.
+    public var loginMessage: String
+
     /// Per-volume access, by volume ID. A volume not listed: guests
     /// allowed, read/write as the volume says, no volume password.
     public var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
@@ -97,7 +100,8 @@ public struct AFPServerConfig: Sendable {
         serverFlags: UInt16 = AFPServerFlags.supportsCopyFile | AFPServerFlags.supportsServerMessages,
         allowGuest: Bool = true,
         users: [AFPServerUser] = [],
-        sessionTiming: ASPServerTiming = .standard
+        sessionTiming: ASPServerTiming = .standard,
+        loginMessage: String = ""
     ) {
         self.serverName = serverName
         self.interface = interface
@@ -116,6 +120,7 @@ public struct AFPServerConfig: Sendable {
         self.allowGuest = allowGuest
         self.users = users
         self.sessionTiming = sessionTiming
+        self.loginMessage = loginMessage
     }
 
     /// The UAMs the server answers to and advertises: of `supportedUAMs`,

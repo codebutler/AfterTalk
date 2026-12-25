@@ -126,6 +126,35 @@ public actor AFPSession {
         get async { await client.serverName }
     }
 
+    // MARK: - Server Messages & Attention Events
+
+    /// Chronological history of `AFPServerNotice` events received during this session
+    /// (login greetings fetched via `FPGetSrvrMsg(type: .login)` plus live ASP/DSI Attention notices).
+    public var serverMessages: [AFPServerNotice] {
+        get async { await client.serverMessages }
+    }
+
+    /// Currently active server shutdown countdown (`0x8000`) or crash (`0x4000`) notice, if any.
+    /// Cleared automatically if the server cancels the shutdown (`0x8FFF`/`0x9FFF`/`0xAFFF`/`0xBFFF`).
+    public var activeShutdown: AFPShutdownState? {
+        get async { await client.activeShutdown }
+    }
+
+    /// Subscribe to a live `AsyncStream` of decoded `AFPServerNotice` events from both
+    /// post-login `FPGetSrvrMsg` retrieval and asynchronous ASP/DSI Attention packets.
+    public func serverEvents() async -> AsyncStream<AFPServerNotice> {
+        await client.serverEvents()
+    }
+
+    /// Explicitly fetch the login greeting (`type: .login` = `0`) or live server message
+    /// (`type: .server` = `1`) via `FPGetSrvrMsg` (`0x26`, *AFP Version 2.1* pp. 13–14).
+    public func getServerMessage(type: AFPServerMessageType) async throws -> String {
+        guard _isLoggedIn else {
+            throw AFPSessionError.notLoggedIn
+        }
+        return try await client.getServerMessage(type: type)
+    }
+
     // MARK: - Volume Operations
 
     /// List available volumes

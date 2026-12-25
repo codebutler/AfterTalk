@@ -15,16 +15,16 @@ public struct Text: UIComponent {
     }
 
     private var segments: [Segment]
-    private var isWrapped: Bool
+    private var wrapPosX: Float?
 
     public init(_ content: String) {
         self.segments = [Segment(content: content)]
-        self.isWrapped = false
+        self.wrapPosX = nil
     }
 
-    private init(segments: [Segment], isWrapped: Bool) {
+    private init(segments: [Segment], wrapPosX: Float?) {
         self.segments = segments
-        self.isWrapped = isWrapped
+        self.wrapPosX = wrapPosX
     }
 
     // MARK: - Text-specific modifiers (return Text, composable with +)
@@ -32,13 +32,20 @@ public struct Text: UIComponent {
     /// Sets the text color for all segments in this Text.
     public func foregroundColor(_ color: ImVec4) -> Text {
         let colored = segments.map { Segment(content: $0.content, color: color) }
-        return Text(segments: colored, isWrapped: isWrapped)
+        return Text(segments: colored, wrapPosX: wrapPosX)
     }
 
     /// Enables word wrapping at the current content region width.
     public func wrapped() -> Text {
         var copy = self
-        copy.isWrapped = true
+        copy.wrapPosX = 0
+        return copy
+    }
+
+    /// Enables word wrapping at a specific window-local X coordinate.
+    public func wrapped(at localPosX: Float) -> Text {
+        var copy = self
+        copy.wrapPosX = localPosX
         return copy
     }
 
@@ -47,15 +54,15 @@ public struct Text: UIComponent {
     public static func + (lhs: Text, rhs: Text) -> Text {
         Text(
             segments: lhs.segments + rhs.segments,
-            isWrapped: lhs.isWrapped || rhs.isWrapped
+            wrapPosX: lhs.wrapPosX ?? rhs.wrapPosX
         )
     }
 
     // MARK: - Render
 
     public func render() {
-        if isWrapped {
-            ImGui.PushTextWrapPos(0)
+        if let wrapPosX {
+            ImGui.PushTextWrapPos(wrapPosX)
         }
 
         let dimInactive = !PlatinumIsWindowActive() && !PlatinumIsInDocumentSurface()
@@ -76,7 +83,7 @@ public struct Text: UIComponent {
             }
         }
 
-        if isWrapped {
+        if wrapPosX != nil {
             ImGui.PopTextWrapPos()
         }
     }
