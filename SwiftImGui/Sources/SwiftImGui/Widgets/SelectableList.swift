@@ -94,11 +94,11 @@ public struct SelectableList: UIComponent {
                     let availX = ImGui.GetContentRegionAvail().x
                     let textSz = ImGui.CalcTextSize(headerTitle)
                     let drawTop = (i > 0)
-                    let rowH = drawTop ? max(20.0, textSz.y + 6.0) : max(19.0, textSz.y + 5.0)
+                    let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
                     let winActive = PlatinumIsWindowActive()
                     var advanceH = rowH
                     if let dl = ImGui.GetWindowDrawList() {
-                        // Authentic Mac OS 9 CDEF 21 beveled Platinum list header bar,
+                        // Authentic Mac OS 9 Appearance Manager beveled Platinum list header bar,
                         // flush edge-to-edge against the list box's inner frame (and scrollbar).
                         let clipMin = dl.pointee.GetClipRectMin()
                         let clipMax = dl.pointee.GetClipRectMax()
@@ -115,7 +115,7 @@ public struct SelectableList: UIComponent {
                         )
                         let textCol: ImU32 = winActive ? 0xFF000000 : 0xFF555555
                         let tx = floor(cursor.x)
-                        let innerTop = drawTop ? (y1 + 1.0) : y1
+                        let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
                         let innerBot = y2 - 2.0
                         let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
                         headerTitle.withCString { cstr in

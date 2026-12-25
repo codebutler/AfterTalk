@@ -1805,17 +1805,19 @@ extern "C" void platinum_draw_window_header(
             vline(dl, right - 1, top, bottom - 1, frame_col);
         }
 
+        const int shadow_b = (variant == 0) ? (bottom - 2) : (bottom - 1);
+
         // Step 3: Inner bevel — white highlight on top-left
-        // draw.line([(left + 1, bottom - 3), (left + 1, top + 1)], fill=highlight)
-        vline(dl, left + 1, top + 1, bottom - 3, highlight_col);
+        // draw.line([(left + 1, shadow_b - 1), (left + 1, top + 1)], fill=highlight)
+        vline(dl, left + 1, top + 1, shadow_b - 1, highlight_col);
         // draw.line([(left + 1, top + 1), (right - 2, top + 1)], fill=highlight)
         hline(dl, left + 1, right - 2, top + 1, highlight_col);
 
         // Step 4: Inner bevel — shadow on bottom-right
-        // draw.line([(left + 2, bottom - 2), (right - 2, bottom - 2)], fill=shadow)
-        hline(dl, left + 2, right - 2, bottom - 2, shadow_col);
-        // draw.line([(right - 2, bottom - 2), (right - 2, top + 2)], fill=shadow)
-        vline(dl, right - 2, top + 2, bottom - 2, shadow_col);
+        // draw.line([(left + 2, shadow_b), (right - 2, shadow_b)], fill=shadow)
+        hline(dl, left + 2, right - 2, shadow_b, shadow_col);
+        // draw.line([(right - 2, shadow_b), (right - 2, top + 2)], fill=shadow)
+        vline(dl, right - 2, top + 2, shadow_b, shadow_col);
     } else {
         // Inactive: frame only, no inner bevel
         ImU32 frame_col = qd_color_to_imu32(CDEF21_INACTIVE_FRAME);
@@ -1835,12 +1837,16 @@ extern "C" void platinum_draw_window_header(
     }
 }
 
-// Appearance Manager — Platinum List View / Data Browser column header cell
-// Matches Mac OS 9 Finder & AppleShare IP 6 list headers:
-//   - Normal:  #DDDDDD face, #FFFFFF top/left highlight, #AAAAAA bottom/right shadow
-//   - Sorted:  #999999 sunken face, #777777 top/left shadow, #BBBBBB bottom/right highlight
-//   - Pressed: #666666 sunken face, #444444 top/left shadow, #888888 bottom/right highlight
-//   - Crisp 1px #000000 divider & outer frame lines (#555555 flat when inactive)
+// Appearance Manager — Platinum List View / Data Browser column header button
+// Exact Mac OS 8/9 Appearance Manager pixel values (kThemeListViewHeaderButton):
+//   - Normal:  #CCCCCC face, #666666 outer TL / #333333 outer BR (#555555 outer TR/BL),
+//              #FFFFFF inner TL / #888888 inner BR (#CCCCCC inner TR/BL)
+//   - Sorted:  #888888 face, #111111 outer TL / #444444 outer BR (#222222 outer TR/BL),
+//              #555555 inner TL / #AAAAAA inner BR (#777777 inner TR/BL)
+//   - Pressed: #666666 face, #111111 outer TL / #333333 outer BR (#222222 outer TR/BL),
+//              #444444 inner TL / #888888 inner BR (#555555 inner TR/BL)
+// Adjacent columns each draw their own right (#88/#33) and left (#66/#FF) edges,
+// creating the signature 2px sculpted Platinum column seam (#33 | #66).
 extern "C" void platinum_draw_list_header_cell(
     ImDrawList* dl,
     int left, int top, int right, int bottom,
@@ -1850,54 +1856,83 @@ extern "C" void platinum_draw_list_header_cell(
     if (!dl || right <= left || bottom <= top)
         return;
 
-    const int il = draw_left_border  ? (left + 1)  : left;
-    const int it = draw_top_border   ? (top + 1)   : top;
-    const int ir = draw_right_border ? (right - 2) : (right - 1);
-    const int ib = bottom - 2;
+    const int L = left;
+    const int T = top;
+    const int R = right - 1;
+    const int B = bottom - 1;
+
+    const int il = draw_left_border  ? (L + 1) : L;
+    const int it = draw_top_border   ? (T + 1) : T;
+    const int ir = draw_right_border ? (R - 1) : R;
+    const int ib = B - 1;
 
     if (active) {
-        ImU32 fill_col, tl_col, br_col;
+        ImU32 face_col, outer_tl, outer_br, outer_mix, inner_tl, inner_br, inner_mix;
         if (pressed) {
-            fill_col = IM_COL32(0x66, 0x66, 0x66, 0xFF);
-            tl_col   = IM_COL32(0x44, 0x44, 0x44, 0xFF);
-            br_col   = IM_COL32(0x88, 0x88, 0x88, 0xFF);
+            face_col  = IM_COL32(0x66, 0x66, 0x66, 0xFF);
+            outer_tl  = IM_COL32(0x11, 0x11, 0x11, 0xFF);
+            outer_br  = IM_COL32(0x33, 0x33, 0x33, 0xFF);
+            outer_mix = IM_COL32(0x22, 0x22, 0x22, 0xFF);
+            inner_tl  = IM_COL32(0x44, 0x44, 0x44, 0xFF);
+            inner_br  = IM_COL32(0x88, 0x88, 0x88, 0xFF);
+            inner_mix = IM_COL32(0x55, 0x55, 0x55, 0xFF);
         } else if (sorted) {
-            fill_col = IM_COL32(0x99, 0x99, 0x99, 0xFF);
-            tl_col   = IM_COL32(0x77, 0x77, 0x77, 0xFF);
-            br_col   = IM_COL32(0xBB, 0xBB, 0xBB, 0xFF);
+            face_col  = IM_COL32(0x88, 0x88, 0x88, 0xFF);
+            outer_tl  = IM_COL32(0x11, 0x11, 0x11, 0xFF);
+            outer_br  = IM_COL32(0x44, 0x44, 0x44, 0xFF);
+            outer_mix = IM_COL32(0x22, 0x22, 0x22, 0xFF);
+            inner_tl  = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+            inner_br  = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);
+            inner_mix = IM_COL32(0x77, 0x77, 0x77, 0xFF);
         } else {
-            fill_col = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
-            tl_col   = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
-            br_col   = IM_COL32(0xAA, 0xAA, 0xAA, 0xFF);
+            face_col  = IM_COL32(0xCC, 0xCC, 0xCC, 0xFF);
+            outer_tl  = IM_COL32(0x66, 0x66, 0x66, 0xFF);
+            outer_br  = IM_COL32(0x33, 0x33, 0x33, 0xFF);
+            outer_mix = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+            inner_tl  = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF);
+            inner_br  = IM_COL32(0x88, 0x88, 0x88, 0xFF);
+            inner_mix = IM_COL32(0xCC, 0xCC, 0xCC, 0xFF);
         }
 
-        // Face fill
-        draw_filled_rect(dl, left, top, right - 1, bottom - 1, fill_col);
+        // 1. Face fill
+        draw_filled_rect(dl, L, T, R, B, face_col);
 
-        // 3D inner Platinum bevel (exact CDEF 21 corner geometry)
+        // 2. Inner 1px 3D Platinum bevel (with anti-diagonal corner pixels)
         if (ir > il && ib > it) {
-            draw_hline(dl, il, ir - 1, it, tl_col);
-            draw_vline(dl, il, it, ib - 1, tl_col);
-            draw_hline(dl, il + 1, ir, ib, br_col);
-            draw_vline(dl, ir, it + 1, ib, br_col);
+            draw_hline(dl, il, ir - 1, it, inner_tl);
+            draw_vline(dl, il, it, ib - 1, inner_tl);
+            draw_hline(dl, il + 1, ir, ib, inner_br);
+            draw_vline(dl, ir, it + 1, ib, inner_br);
+            draw_point(dl, ir, it, inner_mix);
+            draw_point(dl, il, ib, inner_mix);
         }
 
-        // Crisp 1px black frame & column dividers
-        const ImU32 black = IM_COL32(0x00, 0x00, 0x00, 0xFF);
-        draw_hline(dl, left, right - 1, bottom - 1, black);
-        if (draw_top_border)   draw_hline(dl, left, right - 1, top, black);
-        if (draw_left_border)  draw_vline(dl, left, top, bottom - 1, black);
-        if (draw_right_border) draw_vline(dl, right - 1, top, bottom - 1, black);
+        // 3. Outer 1px sculpted border
+        draw_hline(dl, draw_left_border ? (L + 1) : L, R, B, outer_br);
+        if (draw_top_border) {
+            draw_hline(dl, L, draw_right_border ? (R - 1) : R, T, outer_tl);
+        }
+        if (draw_left_border) {
+            draw_vline(dl, L, T, B - 1, outer_tl);
+            draw_point(dl, L, B, outer_mix);
+        }
+        if (draw_right_border) {
+            draw_vline(dl, R, draw_top_border ? (T + 1) : T, B, outer_br);
+            if (draw_top_border) {
+                draw_point(dl, R, T, outer_mix);
+            }
+        }
     } else {
-        // Inactive window: flat light gray fill, #555555 frame, no bevel
+        // Inactive window: flat light gray fill, subtle #888888 dividers & #555555 bottom border
         const ImU32 fill_col = sorted ? IM_COL32(0xCC, 0xCC, 0xCC, 0xFF)
                                       : IM_COL32(0xEE, 0xEE, 0xEE, 0xFF);
-        const ImU32 frame_col = IM_COL32(0x55, 0x55, 0x55, 0xFF);
-        draw_filled_rect(dl, left, top, right - 1, bottom - 1, fill_col);
-        draw_hline(dl, left, right - 1, bottom - 1, frame_col);
-        if (draw_top_border)   draw_hline(dl, left, right - 1, top, frame_col);
-        if (draw_left_border)  draw_vline(dl, left, top, bottom - 1, frame_col);
-        if (draw_right_border) draw_vline(dl, right - 1, top, bottom - 1, frame_col);
+        const ImU32 frame_col = IM_COL32(0x88, 0x88, 0x88, 0xFF);
+        const ImU32 bot_col   = IM_COL32(0x55, 0x55, 0x55, 0xFF);
+        draw_filled_rect(dl, L, T, R, B, fill_col);
+        draw_hline(dl, L, R, B, bot_col);
+        if (draw_top_border)   draw_hline(dl, L, R, T, frame_col);
+        if (draw_left_border)  draw_vline(dl, L, T, B - 1, frame_col);
+        if (draw_right_border) draw_vline(dl, R, T, B - 1, frame_col);
     }
 }
 
@@ -2552,29 +2587,17 @@ static void _draw_vertical_scrollbar(ImDrawList* dl,
 {
     int height = bottom - top;
 
-    // Mac OS 8/9: both arrow buttons stacked at BOTTOM
-    int arrow_area = ARROW_SIZE * 2;
-
-    // Arrow button rects (both at bottom)
-    int up_top    = bottom - arrow_area;
-    int up_bottom = bottom - ARROW_SIZE;
+    // Mac OS 8/9: both 16x16 arrow buttons stacked at BOTTOM, sharing their 1px black
+    // seam so the divider between up/down arrows (and between thumb and up-arrow) is 1px.
+    int up_top    = bottom - (ARROW_SIZE * 2 - 1);
+    int up_bottom = bottom - (ARROW_SIZE - 1);
     int dn_top    = bottom - ARROW_SIZE;
     int dn_bottom = bottom;
 
-    // Track rect (from top of control to arrow pair)
-    int track_top    = top + ARROW_SIZE;       // leave room for top frame area
-    int track_bottom = bottom - arrow_area;
+    // Track runs from top to up_top + 1 (sharing up-arrow's 1px top black border)
+    int track_top    = top;
+    int track_bottom = up_top + 1;
     int track_height = track_bottom - track_top;
-
-    // But per the Python: track starts right below top frame at top + ARROW_SIZE?
-    // Actually in the Python, the track is between up_rect and down_rect which are
-    // at top and bottom. We need to re-interpret for Mac OS 8/9 double-arrow style.
-    //
-    // Mac OS 8/9 style: track goes from top to (bottom - 2*ARROW_SIZE), then
-    // two arrow buttons stacked at the bottom.
-    track_top = top;
-    track_bottom = bottom - arrow_area;
-    track_height = track_bottom - track_top;
 
     // Draw track background -- FUN_00001330: RGBBackColor(0xEE) + EraseRect
     // draw.rectangle([left, track_top, right - 1, track_bottom - 1], fill=TRACK_FILL)
@@ -2642,18 +2665,15 @@ static void _draw_horizontal_scrollbar(ImDrawList* dl,
 {
     int width = right - left;
 
-    // Mac OS 8/9: both arrow buttons stacked at RIGHT
-    int arrow_area = ARROW_SIZE * 2;
-
-    // Arrow button rects (both at right)
-    int left_arrow_left  = right - arrow_area;
-    int left_arrow_right = right - ARROW_SIZE;
-    int right_arrow_left = right - ARROW_SIZE;
+    // Mac OS 8/9: both 16x16 arrow buttons stacked at RIGHT, sharing their 1px black seam.
+    int left_arrow_left   = right - (ARROW_SIZE * 2 - 1);
+    int left_arrow_right  = right - (ARROW_SIZE - 1);
+    int right_arrow_left  = right - ARROW_SIZE;
     int right_arrow_right = right;
 
-    // Track rect (from left of control to arrow pair)
+    // Track runs from left to left_arrow_left + 1 (sharing left-arrow's 1px left black border)
     int track_left  = left;
-    int track_right = right - arrow_area;
+    int track_right = left_arrow_left + 1;
     int track_width = track_right - track_left;
 
     // Draw track background -- FUN_00001330: RGBBackColor(0xEE) + EraseRect
