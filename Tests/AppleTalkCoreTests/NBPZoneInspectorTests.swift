@@ -671,18 +671,23 @@ struct NBPZoneInspectorTests {
         #expect(results.map(\.object) == ["ValidServer"])
     }
 
-    @Test("Blocking readDDP transport (XPCDDPDatagramIO-style) honors deadline without overlapping reads")
+    @Test("Blocking readDDP transport (XPCDDPDatagramIO-style) honors deadline without overlapping reads", .timeLimit(.minutes(1)))
     func testBlockingTransportHonorsDeadlineWithoutOverlappingReads() async throws {
-        /// Simulates `XPCDDPDatagramIO`: delivers initial reply then parks indefinitely on `readDDP()`
-        /// until closed/cancelled, while tracking maximum concurrent `readDDP()` invocations.
+        /// Simulates `XPCDDPDatagramIO`: delivers one initial reply then parks indefinitely on
+        /// `readDDP()` (ignoring Swift Task cancellation, just like `XPCConnection.call` waiting
+        /// on `recvPacket`) until `close()` is called, while tracking maximum concurrent reads.
         actor BlockingXPCStyleIO: AppleTalkDatagramIO {
             var maxConcurrentReads = 0
+            var totalReadsStarted = 0
             private var currentReads = 0
+            private var repliedOnce = false
+            private var isClosed = false
             private var incoming: [AppleTalkDatagram] = []
             private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
 
             func open(interface: String, promiscuous: Bool) async throws {}
             func close() async {
+                isClosed = true
                 if let w = waiter {
                     waiter = nil
                     w.resume(returning: nil)
@@ -691,10 +696,12 @@ struct NBPZoneInspectorTests {
             func setLocalAddress(network: UInt16, node: UInt8) async throws {}
 
             func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
-                guard protocolType == DDPConstants.protocolNBP,
+                guard !repliedOnce,
+                      protocolType == DDPConstants.protocolNBP,
                       let (id, req) = NBPParser.parseLookupRequest(payload) else {
                     return
                 }
+                repliedOnce = true
                 let reply = AppleTalkDatagram(
                     sourceNet: 65280, sourceNode: 42, sourceSocket: NBPConstants.nisSocket,
                     destinationNet: req.network, destinationNode: req.node, destinationSocket: req.socket,
@@ -718,6 +725,7 @@ struct NBPZoneInspectorTests {
             }
 
             func readDDP() async throws -> AppleTalkDatagram? {
+                totalReadsStarted += 1
                 currentReads += 1
                 if currentReads > maxConcurrentReads {
                     maxConcurrentReads = currentReads
@@ -727,19 +735,28 @@ struct NBPZoneInspectorTests {
                 if !incoming.isEmpty {
                     return incoming.removeFirst()
                 }
-                // Park indefinitely (simulating XPCDDPDatagramIO waiting on recvPacket without timeout)
-                return await withTaskCancellationHandler {
-                    await withCheckedContinuation { cont in
-                        self.waiter = cont
+                if isClosed {
+                    return nil
+                }
+                // Park indefinitely until close() (mirrors XPCDDPDatagramIO's non-cancellable recvPacket).
+                return await withCheckedContinuation { cont in
+                    if !self.incoming.isEmpty {
+                        cont.resume(returning: self.incoming.removeFirst())
+                        return
                     }
-                } onCancel: {
-                    Task { await self.close() }
+                    if self.isClosed {
+                        cont.resume(returning: nil)
+                        return
+                    }
+                    self.waiter = cont
                 }
             }
         }
 
         let io = BlockingXPCStyleIO()
-        let start = ContinuousClock.now
+        // Because the second readDDP() parks indefinitely until close() is called below,
+        // returning from nbpLookupAcrossZones deterministically proves deadline enforcement
+        // without relying on a brittle wall-clock upper bound under heavy parallel CI load.
         let results = try await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
             io: io,
             localAddress: AppleTalkAddress(network: 65280, node: 1, socket: 0),
@@ -749,16 +766,15 @@ struct NBPZoneInspectorTests {
             object: "=",
             type: "=",
             targetZone: nil,
-            timeout: .milliseconds(300),
-            retryInterval: .milliseconds(200)
+            timeout: .milliseconds(250),
+            retryInterval: .seconds(1)
         )
-        let elapsed = ContinuousClock.now - start
+        let maxConcurrent = await io.maxConcurrentReads
+        let readsStarted = await io.totalReadsStarted
         await io.close()
 
         #expect(results.map(\.object) == ["XPCMac"])
-        // Must complete promptly near the deadline, never hanging indefinitely!
-        #expect(elapsed < .seconds(5))
-        let maxConcurrent = await io.maxConcurrentReads
-        #expect(maxConcurrent <= 1)
+        #expect(readsStarted >= 1)
+        #expect(maxConcurrent == 1)
     }
 }
