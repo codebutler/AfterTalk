@@ -2,14 +2,85 @@
 // AfterTalkGUI
 //
 // In-app AppleTalk network utilities:
+// - Shared transport configuration (EtherTalk, LToUDP, AURP) for all AppleTalk Tools tabs
 // - NBP service lookup (`aft talk discover`: object/type/zone filter + continuous watch)
+// - Router & zone discovery (`aft talk zones`: RTMP/ZIP zone list, local-only option)
 // - NBP name + AARP MAC resolution (`aft talk resolve`)
-// Tracks interface by BSD name and routes both tabs through AfterTalk Helper when needed.
+// Routes EtherTalk through AfterTalk Helper when needed.
 
 import Foundation
 import AppleTalkCore
 import AFPProtocol
 import SwiftImGui
+
+enum AppleTalkToolTransportMode: Int32, CaseIterable {
+    case etherTalk = 0
+    case ltoUDP = 1
+    case aurp = 2
+
+    var label: String {
+        switch self {
+        case .etherTalk: return "EtherTalk"
+        case .ltoUDP: return "LToUDP"
+        case .aurp: return "AURP"
+        }
+    }
+}
+
+struct AppleTalkToolTransportError: Error {
+    let message: String
+}
+
+enum AppleTalkToolTransportSpec {
+    case etherTalk(interface: String, useXPC: Bool)
+    case ltoUDP(group: String, port: UInt16)
+    case aurp(peerHost: String, peerPort: UInt16, localPort: UInt16)
+
+    var interfaceSpec: String {
+        switch self {
+        case .etherTalk(let iface, _):
+            return iface
+        case .ltoUDP(let group, let port):
+            return LToUDPConstants.interfaceString(group: group, port: port)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            return AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        }
+    }
+
+    @MainActor
+    var displayLabel: String {
+        switch self {
+        case .etherTalk(let iface, _):
+            return NetworkInterfaceDisplay.shortLabel(for: iface)
+        case .ltoUDP(let group, let port):
+            return "LToUDP \(group):\(port)"
+        case .aurp(let peerHost, let peerPort, _):
+            return "AURP \(peerHost):\(peerPort)"
+        }
+    }
+
+    func makeDatagramIO(socket: UInt8, preferredNode: UInt8? = nil) -> AppleTalkDatagramIO {
+        switch self {
+        case .etherTalk(_, let useXPC):
+            #if os(macOS)
+            return useXPC ? XPCDDPDatagramIO(socket: socket) : LocalAppleTalkService()
+            #else
+            _ = useXPC
+            return LocalAppleTalkService()
+            #endif
+        case .ltoUDP(let group, let port):
+            return LToUDPService(group: group, port: port, preferredNode: preferredNode)
+        case .aurp(let peerHost, let peerPort, let localPort):
+            return AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        }
+    }
+}
+
+struct AppleTalkZoneEntry: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let isMyZone: Bool
+}
 
 struct NBPLookupEntry: Identifiable, Equatable {
     let id: String
@@ -28,6 +99,80 @@ struct NBPLookupEntry: Identifiable, Equatable {
 final class AppleTalkResolverService {
     @State var selectedTabIndex: Int32 = 0
 
+    // MARK: - Shared Transport Selection (EtherTalk / LToUDP / AURP)
+
+    @State var transportMode: Int32 = AppleTalkToolTransportMode.etherTalk.rawValue
+    @State var ltoUDPGroup: String = LToUDPConstants.defaultMulticastGroup
+    @State var ltoUDPPort: String = "\(LToUDPConstants.defaultPort)"
+    @State var aurpPeerHost: String = ""
+    @State var aurpPeerPort: String = "\(AURPConstants.defaultPort)"
+    @State var aurpLocalPort: String = "\(AURPConstants.defaultPort)"
+
+    var activeTransportMode: AppleTalkToolTransportMode {
+        AppleTalkToolTransportMode(rawValue: transportMode) ?? .etherTalk
+    }
+
+    func buildTransportSpec(
+        interface: String,
+        availableInterfaces: [String],
+        useXPC: Bool
+    ) -> Result<AppleTalkToolTransportSpec, AppleTalkToolTransportError> {
+        switch activeTransportMode {
+        case .etherTalk:
+            let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
+            let iface: String
+            if !interface.isEmpty && validInterfaces.contains(interface) {
+                iface = interface
+            } else if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
+                iface = selectedInterface
+            } else if let first = validInterfaces.first {
+                iface = first
+                selectedInterface = first
+            } else {
+                return .failure(AppleTalkToolTransportError(message: "No active network interface is available."))
+            }
+            return .success(.etherTalk(interface: iface, useXPC: useXPC))
+
+        case .ltoUDP:
+            let group = ltoUDPGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !group.isEmpty else {
+                return .failure(AppleTalkToolTransportError(message: "Enter an LToUDP multicast group (default \(LToUDPConstants.defaultMulticastGroup))."))
+            }
+            guard let port = UInt16(ltoUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else {
+                return .failure(AppleTalkToolTransportError(message: "Enter a valid LToUDP UDP port (1–65535)."))
+            }
+            return .success(.ltoUDP(group: group, port: port))
+
+        case .aurp:
+            let rawPeer = aurpPeerHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawPeer.isEmpty else {
+                return .failure(AppleTalkToolTransportError(message: "Enter an AURP peer host or IP address."))
+            }
+            // Allow "host:port" convenience syntax in the peer field
+            let host: String
+            let peerPort: UInt16
+            if let colonIdx = rawPeer.lastIndex(of: ":"),
+               !rawPeer.contains("]"),
+               let parsedPort = UInt16(rawPeer[rawPeer.index(after: colonIdx)...]),
+               parsedPort > 0 {
+                host = String(rawPeer[..<colonIdx])
+                peerPort = parsedPort
+            } else {
+                host = rawPeer
+                guard let parsedPort = UInt16(aurpPeerPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      parsedPort > 0 else {
+                    return .failure(AppleTalkToolTransportError(message: "Enter a valid AURP peer port (1–65535)."))
+                }
+                peerPort = parsedPort
+            }
+            guard let localPort = UInt16(aurpLocalPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  localPort > 0 else {
+                return .failure(AppleTalkToolTransportError(message: "Enter a valid AURP local UDP port (1–65535)."))
+            }
+            return .success(.aurp(peerHost: host, peerPort: peerPort, localPort: localPort))
+        }
+    }
+
     // MARK: - NBP Lookup (`aft talk discover`) State
 
     @State var lookupObject: String = "="
@@ -41,6 +186,20 @@ final class AppleTalkResolverService {
     @State var lookupError: String = ""
 
     private var lookupTask: Task<Void, Never>?
+
+    // MARK: - Zones (`aft talk zones`) State
+
+    @State var zonesLocalOnly: Bool = false
+    @State var isQueryingZones: Bool = false
+    @State var zonesRouterSummary: String = ""
+    @State var zonesNetworkSummary: String = ""
+    @State var zonesMyZone: String = ""
+    @State var zonesList: [AppleTalkZoneEntry] = []
+    @State var selectedZoneIndex: Int32 = -1
+    @State var zonesStatus: String = ""
+    @State var zonesError: String = ""
+
+    private var zonesTask: Task<Void, Never>?
 
     // MARK: - Resolve Address (NBP + AARP) State
 
@@ -56,23 +215,12 @@ final class AppleTalkResolverService {
 
     // MARK: - NBP Lookup (`aft talk discover`)
 
-    func startLookup(availableInterfaces: [String], useXPC: Bool) {
-        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        let iface: String
-        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            iface = selectedInterface
-        } else if let first = validInterfaces.first {
-            iface = first
-            selectedInterface = first
-        } else {
-            lookupError = "No active network interface is available."
-            return
-        }
-
+    func startLookup(transport: AppleTalkToolTransportSpec, localNode: UInt8 = 1) {
         let obj = lookupObject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "=" : lookupObject.trimmingCharacters(in: .whitespacesAndNewlines)
-        let type = lookupType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AFPServer" : lookupType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let type = lookupType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "=" : lookupType.trimmingCharacters(in: .whitespacesAndNewlines)
         let zone = lookupZone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : lookupZone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: iface)
+        let ifaceSpec = transport.interfaceSpec
+        let ifaceLabel = transport.displayLabel
 
         lookupTask?.cancel()
         isLookingUp = true
@@ -83,18 +231,14 @@ final class AppleTalkResolverService {
 
         lookupTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            #if os(macOS)
-            let io: AppleTalkDatagramIO = useXPC ? XPCDDPDatagramIO(socket: 0x22) : LocalAppleTalkService()
-            #else
-            let io: AppleTalkDatagramIO = LocalAppleTalkService()
-            #endif
+            let io = transport.makeDatagramIO(socket: 0x22, preferredNode: localNode)
             var isOpen = false
             do {
-                try await io.open(interface: iface, promiscuous: true)
+                try await io.open(interface: ifaceSpec, promiscuous: true)
                 isOpen = true
 
                 let (local, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: iface,
+                    interface: ifaceSpec,
                     io: io,
                     replySocket: 0x22,
                     fetchZoneList: false,
@@ -195,27 +339,120 @@ final class AppleTalkResolverService {
         isLookingUp = false
     }
 
+    // MARK: - Zones (`aft talk zones`)
+
+    func startZoneQuery(transport: AppleTalkToolTransportSpec, localNode: UInt8 = 1) {
+        let ifaceSpec = transport.interfaceSpec
+        let ifaceLabel = transport.displayLabel
+        let localOnly = zonesLocalOnly
+
+        zonesTask?.cancel()
+        isQueryingZones = true
+        zonesError = ""
+        zonesRouterSummary = ""
+        zonesNetworkSummary = ""
+        zonesMyZone = ""
+        zonesList = []
+        selectedZoneIndex = -1
+        zonesStatus = "Querying RTMP/ZIP on \(ifaceLabel)..."
+
+        zonesTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let io = transport.makeDatagramIO(socket: 0x20, preferredNode: localNode)
+            var isOpen = false
+            do {
+                try await io.open(interface: ifaceSpec, promiscuous: true)
+                isOpen = true
+
+                let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: ifaceSpec,
+                    io: io,
+                    replySocket: 0x20,
+                    fetchZoneList: true,
+                    localOnlyZones: localOnly,
+                    probeTimeout: .milliseconds(700),
+                    queryTimeout: .milliseconds(1300)
+                )
+
+                if let router = discovery.router {
+                    let phase = router.isExtended ? "Phase 2 extended" : "Phase 1"
+                    self.zonesRouterSummary = "\(router.address.network).\(router.address.node) (\(phase))"
+                    self.zonesNetworkSummary = "\(router.networkRange.start)–\(router.networkRange.end) (local \(localAddr.network).\(localAddr.node))"
+                    self.zonesMyZone = discovery.myZone ?? ""
+                    self.zonesList = discovery.zones.map { zone in
+                        let isMine = discovery.myZone.map {
+                            AppleTalkNameCodec.equalsCaseInsensitive($0, zone)
+                        } ?? false
+                        return AppleTalkZoneEntry(id: zone, name: zone, isMyZone: isMine)
+                    }
+                    if !self.zonesList.isEmpty {
+                        self.selectedZoneIndex = 0
+                    }
+                    let heading = localOnly ? "local zone" : "zone"
+                    self.zonesStatus = "Found \(PlatinumForm.plural(self.zonesList.count, heading))."
+                } else {
+                    self.zonesRouterSummary = "None detected"
+                    self.zonesNetworkSummary = "Local address \(localAddr.network).\(localAddr.node)"
+                    self.zonesStatus = "No AppleTalk router found (single-segment network)."
+                }
+            } catch is CancellationError {
+                self.zonesStatus = "Stopped."
+            } catch {
+                self.zonesError = PlatinumForm.friendlyError(error)
+                self.zonesStatus = "Zone query failed."
+            }
+            if isOpen {
+                await io.close()
+            }
+            self.isQueryingZones = false
+        }
+    }
+
+    func stopZoneQuery() {
+        zonesTask?.cancel()
+        zonesTask = nil
+        isQueryingZones = false
+    }
+
+    func seedZonesDemo() {
+        stopZoneQuery()
+        zonesLocalOnly = false
+        zonesError = ""
+        zonesRouterSummary = "100.1 (Phase 2 extended)"
+        zonesNetworkSummary = "100–105 (local 100.42)"
+        zonesMyZone = "Engineering"
+        zonesList = [
+            AppleTalkZoneEntry(id: "Engineering", name: "Engineering", isMyZone: true),
+            AppleTalkZoneEntry(id: "Design Lab", name: "Design Lab", isMyZone: false),
+            AppleTalkZoneEntry(id: "Print Room", name: "Print Room", isMyZone: false),
+            AppleTalkZoneEntry(id: "Retro LAN", name: "Retro LAN", isMyZone: false),
+        ]
+        selectedZoneIndex = 0
+        zonesStatus = "Found 4 zones."
+    }
+
+    func clearZones() {
+        stopZoneQuery()
+        zonesRouterSummary = ""
+        zonesNetworkSummary = ""
+        zonesMyZone = ""
+        zonesList = []
+        selectedZoneIndex = -1
+        zonesStatus = ""
+        zonesError = ""
+    }
+
     // MARK: - Resolve (`aft talk resolve`)
 
-    func resolve(availableInterfaces: [String], useXPC: Bool, localNode: UInt8) {
+    func resolve(transport: AppleTalkToolTransportSpec, localNode: UInt8) {
         let query = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             errorMessage = "Enter a server name or AppleTalk address (for example, 65280.128.250)."
             return
         }
 
-        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        let iface: String
-        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            iface = selectedInterface
-        } else if let first = validInterfaces.first {
-            iface = first
-            selectedInterface = first
-        } else {
-            errorMessage = "No active network interface is available."
-            return
-        }
-        let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: iface)
+        let ifaceSpec = transport.interfaceSpec
+        let ifaceLabel = transport.displayLabel
 
         resolveTask?.cancel()
         isResolving = true
@@ -226,14 +463,10 @@ final class AppleTalkResolverService {
 
         resolveTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            #if os(macOS)
-            let io: AppleTalkDatagramIO = useXPC ? XPCDDPDatagramIO(socket: 0x20) : LocalAppleTalkService()
-            #else
-            let io: AppleTalkDatagramIO = LocalAppleTalkService()
-            #endif
+            let io = transport.makeDatagramIO(socket: 0x20, preferredNode: localNode)
             var isOpen = false
             do {
-                try await io.open(interface: iface, promiscuous: true)
+                try await io.open(interface: ifaceSpec, promiscuous: true)
                 isOpen = true
 
                 let parsedAddress: AppleTalkAddress
@@ -245,7 +478,7 @@ final class AppleTalkResolverService {
                     if !(io is any AppleTalkSelfAddressingIO) {
                         if direct.network != 0 && !(0xFF00...0xFFFE).contains(direct.network) {
                             _ = try? await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                                interface: iface,
+                                interface: ifaceSpec,
                                 io: io,
                                 replySocket: 0x20,
                                 fetchZoneList: false,
@@ -261,7 +494,7 @@ final class AppleTalkResolverService {
                     self.outputLines.append("NBP Lookup: \(fullName)")
 
                     let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                        interface: iface,
+                        interface: ifaceSpec,
                         io: io,
                         replySocket: 0x20,
                         fetchZoneList: false,
@@ -306,9 +539,12 @@ final class AppleTalkResolverService {
                         self.resolvedMAC = "No reply"
                         self.outputLines.append("AARP: \(displayAddress) -> no reply")
                     }
-                } else {
+                } else if case .etherTalk = transport {
                     self.resolvedMAC = "Available on direct interfaces"
                     self.outputLines.append("AARP: MAC lookup is handled inside AfterTalk Helper")
+                } else {
+                    self.resolvedMAC = "N/A (\(transport.displayLabel))"
+                    self.outputLines.append("AARP: Not applicable over \(transport.displayLabel)")
                 }
             } catch is CancellationError {
                 self.outputLines.append("(cancelled)")
@@ -326,6 +562,7 @@ final class AppleTalkResolverService {
 
     func cancel() {
         stopLookup()
+        stopZoneQuery()
         resolveTask?.cancel()
         resolveTask = nil
         isResolving = false

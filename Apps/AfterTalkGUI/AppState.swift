@@ -291,6 +291,7 @@ final class AppState {
     let timeServerService = TimeServerService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
+    let pingService = AppleTalkPingService()
     let packetMonitor = AppleTalkPacketMonitorService()
     let routerService = AppleTalkRouterService()
     let p2pService = P2PService()
@@ -945,6 +946,7 @@ final class AppState {
             _focusedWindow = nil
         case .appleTalkTools:
             showAppleTalkTools = false
+            pingService.stop()
             packetMonitor.stop()
             _focusedWindow = nil
         case .appleTalkRouter:
@@ -1888,6 +1890,7 @@ final class AppState {
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()
+        pingService.stop()
         packetMonitor.stop()
         connectTask?.cancel()
         connectTask = nil
