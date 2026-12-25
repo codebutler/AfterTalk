@@ -268,12 +268,16 @@ struct AppleTalkRouterScreen: Screen {
                 )
                 Text("Type:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
-                Combo(
-                    "##rport_kind",
-                    currentItem: kindIndex,
-                    items: editableKinds.map(\.displayName)
-                )
-                .itemWidth(176)
+                if draft.kind == .p2p {
+                    Text(draft.kind.displayName).alignTextToFramePadding()
+                } else {
+                    Combo(
+                        "##rport_kind",
+                        currentItem: kindIndex,
+                        items: editableKinds.map(\.displayName)
+                    )
+                    .itemWidth(176)
+                }
 
                 if !draft.kind.isExterior {
                     SameLine(spacing: 16)

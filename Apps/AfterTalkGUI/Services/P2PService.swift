@@ -52,10 +52,30 @@ final class P2PService {
     @State var snapshot: P2PSnapshot = P2PSnapshot()
     @State var selectedPeersTab: Int32 = 0 // 0 = Trusted, 1 = Requests (N), 2 = Directory (N)
     @State var selectedTrustedIndex: Int32 = -1
+    @State var selectedRequestIndex: Int32 = -1
     @State var selectedDirectoryIndex: Int32 = -1
     @State var directorySearch: String = ""
+
+    // Modal triggers & inspected targets (consistent List -> Double-Click -> Modal Dialog pattern)
+    @State var showTrustedDetailModal: Bool = false
+    var detailTrustedPeerID: String = ""
+
+    @State var showRequestDetailModal: Bool = false
+    var detailRequestPeerID: String = ""
+    var detailRequestDirection: TrustRequestDirection = .incoming
+
+    @State var showDirectoryDetailModal: Bool = false
+    var detailDirectoryPeerID: String = ""
+    @State var directoryRequestNoteDraft: String = ""
+
+    @State var showCreateInviteModal: Bool = false
+    @State var inviteAllowAppleShare: Bool = true
+    @State var inviteAllowPrinting: Bool = false
+    @State var inviteAllowBridge: Bool = false
+    @State var generatedInviteURI: String = ""
+
     @State var showAddPeerModal: Bool = false
-    @State var showFolderPeersModal: Bool = false
+    @State var showFolderEditModal: Bool = false
     @State var addPeerCodeDraft: String = ""
     @State var addPeerNoteDraft: String = ""
     @State var statusFeedback: String = ""
@@ -286,6 +306,39 @@ final class P2PService {
         statusFeedback = "Copied Peer Code (\(snapshot.fingerprint)) to clipboard."
     }
 
+    func openCreateInviteModal() {
+        inviteAllowAppleShare = true
+        inviteAllowPrinting = false
+        inviteAllowBridge = false
+        regenerateInviteLink()
+        showCreateInviteModal = true
+    }
+
+    func regenerateInviteLink() {
+        let perms = PeerPermissions(
+            allowAppleShare: inviteAllowAppleShare,
+            allowPrinting: inviteAllowPrinting,
+            allowRouterBridge: inviteAllowBridge,
+            allowPeerToPeerTransit: false
+        )
+        if demoMode {
+            let shortCode = String(snapshot.peerCode.prefix(36))
+            generatedInviteURI = "aftertalk://peer/\(shortCode)...?invite=7a9c4e12f801b3d9"
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            let res = await mgr.createInviteURI(permissions: perms)
+            self?.generatedInviteURI = res.uri
+        }
+    }
+
+    func copyGeneratedInviteLink() {
+        guard !generatedInviteURI.isEmpty else { return }
+        PlatformBridge.copyToClipboard(generatedInviteURI)
+        statusFeedback = "Copied one-time Invite Link (single-use, expires in 7 days)."
+    }
+
     func createAndCopyInviteLink() {
         if demoMode {
             let fake = "aftertalk://peer/\(snapshot.peerCode)?invite=7a9c4e12f801"
@@ -334,7 +387,7 @@ final class P2PService {
         }
     }
 
-    func requestDirectoryPeer(_ card: DirectoryPeerCard) {
+    func requestDirectoryPeer(_ card: DirectoryPeerCard, customNote: String? = nil) {
         if demoMode {
             statusFeedback = card.isPublicOpen
                 ? "Connected as Guest to \(card.displayName)."
@@ -342,6 +395,7 @@ final class P2PService {
             return
         }
         guard let mgr = manager else { return }
+        let noteToSend = customNote ?? self.note
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -354,7 +408,7 @@ final class P2PService {
                         encryptionPublicKeyHex: card.encryptionPublicKeyHex,
                         displayName: card.displayName,
                         zoneName: card.zoneName,
-                        note: self.note
+                        note: noteToSend
                     )
                     self.statusFeedback = "Sent Trust Request to \(card.displayName)."
                 }
@@ -363,6 +417,21 @@ final class P2PService {
                 self.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Format a 64-char hex Ed25519 public key into 16 readable 4-char uppercase groups across 2 lines
+    /// so users can verify the full cryptographic identity out-of-band.
+    static func formattedFullPublicKey(_ hex: String) -> (line1: String, line2: String) {
+        let upper = hex.uppercased()
+        var groups: [String] = []
+        var idx = upper.startIndex
+        while idx < upper.endIndex {
+            let next = upper.index(idx, offsetBy: 4, limitedBy: upper.endIndex) ?? upper.endIndex
+            groups.append(String(upper[idx..<next]))
+            idx = next
+        }
+        let half = max(1, groups.count / 2)
+        return (groups.prefix(half).joined(separator: " "), groups.dropFirst(half).joined(separator: " "))
     }
 
     func approveRequest(_ req: PendingTrustRequest) {

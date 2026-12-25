@@ -191,8 +191,9 @@ struct ToolbarScreen: Screen {
                 MenuItem("Copy My Peer Code") {
                     p2p.copyMyPeerCode()
                 }
-                MenuItem("Create Invite Link") {
-                    p2p.createAndCopyInviteLink()
+                MenuItem("Create Invite Link...") {
+                    appState.openPeersWindow(tab: 0)
+                    p2p.openCreateInviteModal()
                 }
                 Separator()
                 ForEachIndex(PeerVisibility.allCases.indices) { vi in
