@@ -69,7 +69,7 @@ public enum LToUDPConstants {
 
     /// Parse `"ltoudp://group:port"`, `"ltoudp"`, or `"group:port"` into `(group, port)`.
     public static func parseSpec(_ spec: String) -> (group: String, port: UInt16)? {
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = AURPConstants.trimWhitespace(spec)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.lowercased() == "ltoudp" {
             return (defaultMulticastGroup, defaultPort)

@@ -53,7 +53,7 @@ public enum AURPConstants {
 
     /// Parse `"aurp://host[:port][?localPort=N]"` or `"host[:port]"` into peer parameters.
     public static func parseSpec(_ spec: String) -> (peerHost: String, peerPort: UInt16, localPort: UInt16)? {
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimWhitespace(spec)
         guard !trimmed.isEmpty else { return nil }
 
         var body = trimmed
@@ -77,7 +77,7 @@ public enum AURPConstants {
 
         guard !body.isEmpty else { return nil }
         let parts = body.split(separator: ":", maxSplits: 1)
-        let host = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = trimWhitespace(String(parts[0]))
         guard !host.isEmpty else { return nil }
 
         if parts.count == 2 {
@@ -85,6 +85,17 @@ public enum AURPConstants {
             return (host, p, localPort)
         }
         return (host, defaultPort, localPort)
+    }
+
+    static func trimWhitespace(_ s: String) -> String {
+        var slice = s[...]
+        while let first = slice.first, first.isWhitespace {
+            slice = slice.dropFirst()
+        }
+        while let last = slice.last, last.isWhitespace {
+            slice = slice.dropLast()
+        }
+        return String(slice)
     }
 }
 
@@ -100,7 +111,7 @@ public enum AURPDomainIdentifier: Equatable, Hashable, Sendable {
 
     /// Create an IPv4 DI from a dotted-quad string (e.g. `"192.168.1.10"`).
     public init?(ipv4String: String, distinguisher: UInt16 = 0) {
-        let parts = ipv4String.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = AURPConstants.trimWhitespace(ipv4String)
             .split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4,
               let a = UInt8(parts[0]),

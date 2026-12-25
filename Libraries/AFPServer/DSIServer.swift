@@ -55,8 +55,8 @@ public enum DSINetworkAddressHelper {
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             defer { ptr = current.pointee.ifa_next }
-            let flags = Int32(current.pointee.ifa_flags)
-            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+            let flags = Int(current.pointee.ifa_flags)
+            guard (flags & Int(IFF_UP)) != 0, (flags & Int(IFF_LOOPBACK)) == 0 else { continue }
             guard let sa = current.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else {
                 continue
             }
