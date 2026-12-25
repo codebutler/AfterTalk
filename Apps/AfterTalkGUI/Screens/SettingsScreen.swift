@@ -271,6 +271,12 @@ struct SettingsScreen: Screen {
                 Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP ports into one AppleTalk internet.", wrapped: true)
             }
 
+            if !routerSvc.errorMessage.isEmpty {
+                Spacing()
+                TextWrapped(routerSvc.errorMessage)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+            }
+
             Spacing()
             let toggleW: Float = 84
             let cfgW: Float = 148

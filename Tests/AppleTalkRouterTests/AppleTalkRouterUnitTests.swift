@@ -251,4 +251,72 @@ struct AppleTalkRouterUnitTests {
         #expect(pages >= 2)
         #expect(collected.count == manyZones.count + 2)
     }
+
+    @Test("EtherTalkRouterPort open completes without starving actor on non-blocking RawFrameDevice")
+    func etherTalkPortNonBlockingDeviceDoesNotHang() async throws {
+        final class NonBlockingEmptyDevice: RawFrameDevice, @unchecked Sendable {
+            func readFrames() throws -> [Data] { [] }
+            func writeFrame(_ frame: Data) throws {}
+            func close() {}
+            // Uses default RawFrameDevice.waitForFrames(until:) which returns false immediately
+        }
+
+        let cfg = RouterPortConfig(
+            id: "en0",
+            kind: .etherTalk,
+            interface: "en0",
+            seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 105),
+            zones: ["Engineering"],
+            preferredNode: 1
+        )
+        let port = EtherTalkRouterPort(
+            config: cfg,
+            device: NonBlockingEmptyDevice(),
+            mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+            probeCount: 3,
+            probeInterval: .milliseconds(5)
+        )
+
+        let addr = try await port.open(
+            onPacket: { _ in },
+            onExteriorEvent: { _ in },
+            exportRoutesAndZones: { ([], [:]) }
+        )
+        #expect(addr.network == 100)
+        #expect(addr.node == 1)
+        await port.close()
+    }
+
+    #if !os(WASI)
+    @Test("AURPRouterPort open times out cleanly when peer does not respond")
+    func aurpPortUnreachablePeerDoesNotHang() async throws {
+        final class SilentWireLink: AURPWireLink, @unchecked Sendable {
+            func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier) {
+                (.ipv4(127, 0, 0, 1), .ipv4(192, 0, 2, 1))
+            }
+            func send(_ data: Data) async throws {}
+            func close() async {}
+        }
+
+        let cfg = RouterPortConfig(
+            id: "aurp:unreachable",
+            kind: .aurp,
+            interface: "192.0.2.1:387",
+            seedMode: .nonSeed
+        )
+        let port = AURPRouterPort(
+            config: cfg,
+            link: SilentWireLink(),
+            handshakeTimeout: .milliseconds(100)
+        )
+
+        _ = try await port.open(
+            onPacket: { _ in },
+            onExteriorEvent: { _ in },
+            exportRoutesAndZones: { ([], [:]) }
+        )
+        await port.close()
+    }
+    #endif
 }
