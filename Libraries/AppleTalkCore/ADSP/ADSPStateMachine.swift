@@ -244,6 +244,9 @@ public struct ADSPStateMachine: Sendable {
     private var deliveredQueue: [ReceivedSegment] = []
     private var deliveredSeqCount: Int = 0
     private var outOfOrderBuffer: [OutOfOrderSegment] = []
+    /// Bounded queue of accepted inbound Attention messages awaiting application reads
+    /// ("Attention messages", p. 12-21).
+    private var attentionReceiveQueue: [ADSPAttentionMessage] = []
 
     /// Cap on buffered out-of-order segments to bound memory under packet-flood attacks.
     private static let maxOutOfOrderSegments = 128
@@ -276,6 +279,17 @@ public struct ADSPStateMachine: Sendable {
     /// `true` if unread bytes or an EOM marker are available for ``consumeReceived(maxBytes:)``.
     public var hasReadableData: Bool {
         !deliveredQueue.isEmpty
+    }
+
+    /// `true` if at least one accepted inbound Attention message is buffered for
+    /// ``consumeReceivedAttention()``.
+    public var hasReadableAttention: Bool {
+        !attentionReceiveQueue.isEmpty
+    }
+
+    /// Number of unread inbound Attention messages currently buffered locally.
+    public var bufferedAttentionCount: Int {
+        attentionReceiveQueue.count
     }
 
     /// `true` when the data retransmit / zero-window probe timer should be scheduled.
@@ -526,6 +540,14 @@ public struct ADSPStateMachine: Sendable {
             message: message
         )
         return [.send(packet: pkt, to: dest)]
+    }
+
+    /// Consume the oldest buffered inbound Attention message, freeing a buffer slot so
+    /// subsequent incoming Attention messages can be accepted and acknowledged
+    /// ("Attention messages", p. 12-21).
+    public mutating func consumeReceivedAttention() -> ADSPAttentionMessage? {
+        guard !attentionReceiveQueue.isEmpty else { return nil }
+        return attentionReceiveQueue.removeFirst()
     }
 
     // MARK: - Forward Reset API
@@ -1100,13 +1122,19 @@ public struct ADSPStateMachine: Sendable {
         }
 
         if case .attention(let msg) = packet.body {
-            // Accept iff PktAttnSendSeq == AttnRecvSeq (p. 12-21); duplicates are discarded.
-            if packet.header.firstByteSeq == attnRecvSeq {
+            // Per "Attention messages" (p. 12-21): accept and increment AttnRecvSeq ONLY
+            // when PktAttnSendSeq == AttnRecvSeq AND local attention buffer space is available.
+            // When full, discard without advancing AttnRecvSeq so the peer retransmits until
+            // the application drains a buffered attention message.
+            if packet.header.firstByteSeq == attnRecvSeq,
+               attentionReceiveQueue.count < configuration.maxBufferedAttentions {
+                attentionReceiveQueue.append(msg)
                 attnRecvSeq &+= 1
                 actions.append(.attentionReceived(msg))
             }
             // Always reply with Attention Ack (0x90) carrying current AttnRecvSeq because
-            // AckRequest is set on 0x50 (p. 12-12), ensuring recovery if an earlier 0x90 was lost.
+            // AckRequest is set on 0x50 (p. 12-12): acknowledges acceptance when AttnRecvSeq
+            // advanced, or reports unchanged AttnRecvSeq on duplicate / full buffer.
             let ack = ADSPPacket.attentionAck(
                 sourceConnID: localConnID,
                 attnSendSeq: attnSendSeq,

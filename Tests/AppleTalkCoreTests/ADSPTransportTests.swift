@@ -376,4 +376,317 @@ struct ADSPTransportTests {
         await connA.close()
         await connB.close()
     }
+
+    @Test func rawDatagramIOSocketFilteringIgnoresOtherSockets() async throws {
+        // Minimal shared-wire AppleTalkDatagramIO (delivers datagrams for ALL destination sockets,
+        // matching LocalAppleTalkService) to verify ADSPListener & ADSPConnection filter on localSocket.
+        actor SharedRawDatagramIO: AppleTalkDatagramIO {
+            let localNet: UInt16
+            let localNode: UInt8
+            var peer: SharedRawDatagramIO?
+            private var queue: [AppleTalkDatagram] = []
+            private var waiters: [CheckedContinuation<AppleTalkDatagram?, Error>] = []
+            private var closed = false
+
+            init(network: UInt16, node: UInt8) {
+                self.localNet = network
+                self.localNode = node
+            }
+
+            func setPeer(_ peer: SharedRawDatagramIO) { self.peer = peer }
+            func open(interface: String, promiscuous: Bool) async throws {}
+            func setLocalAddress(network: UInt16, node: UInt8) async throws {}
+
+            func close() async {
+                closed = true
+                let w = waiters
+                waiters.removeAll()
+                for c in w { c.resume(throwing: AppleTalkIOError.deviceClosed) }
+            }
+
+            func inject(_ datagram: AppleTalkDatagram) {
+                guard !closed else { return }
+                if !waiters.isEmpty {
+                    waiters.removeFirst().resume(returning: datagram)
+                } else {
+                    queue.append(datagram)
+                }
+            }
+
+            func sendDDP(
+                destination: AppleTalkAddress,
+                sourceSocket: UInt8,
+                protocolType: UInt8,
+                payload: Data
+            ) async throws {
+                let dg = AppleTalkDatagram(
+                    sourceNet: localNet, sourceNode: localNode, sourceSocket: sourceSocket,
+                    destinationNet: destination.network, destinationNode: destination.node,
+                    destinationSocket: destination.socket,
+                    protocolType: protocolType,
+                    payload: payload
+                )
+                await peer?.inject(dg)
+            }
+
+            func sendDDPBatch(
+                destination: AppleTalkAddress,
+                sourceSocket: UInt8,
+                protocolType: UInt8,
+                payloads: [Data]
+            ) async throws {
+                for p in payloads {
+                    try await sendDDP(destination: destination, sourceSocket: sourceSocket, protocolType: protocolType, payload: p)
+                }
+            }
+
+            func readDDP() async throws -> AppleTalkDatagram? {
+                if !queue.isEmpty { return queue.removeFirst() }
+                if closed { throw AppleTalkIOError.deviceClosed }
+                return try await withCheckedThrowingContinuation { continuation in
+                    if !queue.isEmpty {
+                        continuation.resume(returning: queue.removeFirst())
+                    } else if closed {
+                        continuation.resume(throwing: AppleTalkIOError.deviceClosed)
+                    } else {
+                        waiters.append(continuation)
+                    }
+                }
+            }
+        }
+
+        let serverIO = SharedRawDatagramIO(network: 100, node: 1)
+        let clientIO = SharedRawDatagramIO(network: 100, node: 2)
+        await serverIO.setPeer(clientIO)
+        await clientIO.setPeer(serverIO)
+
+        let config = fastADSPConfig()
+        let listener = await ADSPListener.listen(on: serverIO, localSocket: 200, configuration: config)
+
+        // Inject an OpenReq addressed to a DIFFERENT destination socket (99 != 200): listener must ignore it!
+        let strayOpen = try ADSPWire.encode(ADSPPacket.open(
+            code: .openRequest,
+            sourceConnID: 777,
+            firstByteSeq: 0,
+            nextRecvSeq: 0,
+            recvWindow: 4096,
+            parameters: ADSPOpenParameters(version: 0x0100, destinationConnID: 0, attnRecvSeq: 0)
+        ))
+        await serverIO.inject(AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 99, sourceSocket: 150,
+            destinationNet: 100, destinationNode: 1, destinationSocket: 99,
+            protocolType: ADSPConstants.ddpType,
+            payload: strayOpen
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await listener.activeConnectionCount == 0)
+
+        // Real connection targeting socket 200 succeeds cleanly.
+        let serverAddr = AppleTalkAddress(network: 100, node: 1, socket: 200)
+        async let acceptedTask = listener.accept()
+        let clientConn = try await ADSPConnection.connect(
+            to: serverAddr,
+            over: clientIO,
+            localSocket: 201,
+            configuration: config
+        )
+        let serverConn = try await acceptedTask
+
+        // Inject a bogus CloseAdvice addressed to socket 202 (not client's socket 201):
+        // clientConn must ignore it and stay open!
+        let strayClose = try ADSPWire.encode(ADSPPacket.control(
+            .closeAdvice,
+            sourceConnID: serverConn.localConnID,
+            firstByteSeq: 0,
+            nextRecvSeq: 0,
+            recvWindow: 4096
+        ))
+        await clientIO.inject(AppleTalkDatagram(
+            sourceNet: 100, sourceNode: 1, sourceSocket: 200,
+            destinationNet: 100, destinationNode: 2, destinationSocket: 202,
+            protocolType: ADSPConstants.ddpType,
+            payload: strayClose
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await clientConn.state == .open)
+
+        try await clientConn.send(Data("still-alive".utf8), eom: true)
+        let got = try #require(try await serverConn.receive())
+        #expect(got == ADSPReceivedData(data: Data("still-alive".utf8), eom: true))
+
+        await clientConn.close()
+        await serverConn.close()
+        await listener.close()
+        await clientIO.close()
+        await serverIO.close()
+    }
+
+    @Test func demandDrivenBackpressureBoundedAttentionAndSendSpaceWaiters() async throws {
+        let lan = ADSPTestSwitch()
+        let serverNode = lan.node(1)
+        let clientNode = lan.node(2)
+        defer { serverNode.close(); clientNode.close() }
+
+        let serverBase = try await serverNode.start()
+        _ = try await clientNode.start()
+
+        var config = fastADSPConfig(receiveBufferSize: 600)
+        config.maxSendBufferSize = 572
+        config.maxBufferedAttentions = 1
+
+        let listener = try await ADSPListener.listen(on: serverNode, socket: 245, configuration: config)
+        let serverAddr = AppleTalkAddress(network: serverBase.network, node: serverBase.node, socket: 245)
+
+        async let acceptedTask = listener.accept()
+        let client = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+        let server = try await acceptedTask
+
+        // Create demand-driven streams WITHOUT iterating them yet: must NOT eagerly drain buffers!
+        let dataStream = server.incomingData
+        let attnStream = server.attentionMessages
+
+        // Bounded Attention backpressure (maxBufferedAttentions == 1):
+        // Attention #1 succeeds immediately; Attention #2 blocks waiting for retry until #1 is consumed.
+        try await client.sendAttention(code: 0x0001, data: Data("a1".utf8))
+        let secondAttnTask = Task {
+            try await client.sendAttention(code: 0x0002, data: Data("a2".utf8))
+        }
+        try await Task.sleep(for: .milliseconds(120))
+
+        // Consume both attentions via demand-driven `attnStream` -> unblocks Attention #2!
+        var collectedAttns: [ADSPAttentionMessage] = []
+        for await msg in attnStream {
+            collectedAttns.append(msg)
+            if collectedAttns.count == 2 { break }
+        }
+        try await secondAttnTask.value
+        #expect(collectedAttns.map(\.code) == [0x0001, 0x0002])
+
+        // Partial send-space backpressure (400 bytes queued out of 572, then 300-byte write waits
+        // without spinning while window is closed by unread demand-driven `dataStream`).
+        let sendTask = Task {
+            try await client.send(Data(repeating: 0x41, count: 400))
+            try await client.send(Data(repeating: 0x42, count: 300))
+            try await client.send(Data(repeating: 0x43, count: 300), eom: true)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+
+        var received = Data()
+        var sawEOM = false
+        for try await chunk in dataStream {
+            received.append(chunk.data)
+            if chunk.eom {
+                sawEOM = true
+                break
+            }
+        }
+        try await sendTask.value
+        #expect(sawEOM)
+        #expect(received.count == 1000)
+
+        await client.close()
+        await server.close()
+        await listener.close()
+    }
+
+    @Test func forwardResetFailsPendingFlushAndInFlightAttentionCancelsCleanly() async throws {
+        let lan = ADSPTestSwitch()
+        let serverNode = lan.node(1)
+        let clientNode = lan.node(2)
+        defer { serverNode.close(); clientNode.close() }
+
+        let serverBase = try await serverNode.start()
+        _ = try await clientNode.start()
+
+        let config = fastADSPConfig()
+        let listener = try await ADSPListener.listen(on: serverNode, socket: 246, configuration: config)
+        let serverAddr = AppleTalkAddress(network: serverBase.network, node: serverBase.node, socket: 246)
+
+        async let acceptedTask = listener.accept()
+        let client = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+        let server = try await acceptedTask
+
+        // Blackhole traffic so outbound send stays unacknowledged and in-flight attention stays pending.
+        lan.setDropPredicate { _ in true }
+
+        // 1. In-flight sendAttention cancellation resumes immediately with CancellationError.
+        let attnTask = Task {
+            try await client.sendAttention(code: 0x0099, data: Data("cancel-me".utf8))
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        attnTask.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await attnTask.value
+        }
+
+        // 2. Pending flush() fails immediately with ADSPError.forwardReset when forwardReset() runs.
+        try await client.send(Data("will-be-discarded".utf8))
+        let flushTask = Task {
+            try await client.flush()
+        }
+        try await Task.sleep(for: .milliseconds(40))
+
+        // Restore network so ForwardResetAck (0x87) completes forwardReset().
+        lan.setDropPredicate(nil)
+        try await client.forwardReset()
+        await #expect(throws: ADSPError.forwardReset) {
+            try await flushTask.value
+        }
+
+        await client.close()
+        await server.close()
+        await listener.close()
+    }
+
+    @Test func listenerPendingAcceptBacklogDeniesExcessAndConnectionsStreamIsDemandDriven() async throws {
+        let lan = ADSPTestSwitch()
+        let serverNode = lan.node(1)
+        let clientNode = lan.node(2)
+        defer { serverNode.close(); clientNode.close() }
+
+        let serverBase = try await serverNode.start()
+        _ = try await clientNode.start()
+
+        let config = fastADSPConfig()
+        let listener = try await ADSPListener.listen(
+            on: serverNode,
+            socket: 247,
+            configuration: config,
+            maxConnections: 8,
+            maxPendingAccepts: 2
+        )
+        let serverAddr = AppleTalkAddress(network: serverBase.network, node: serverBase.node, socket: 247)
+
+        // Create demand-driven `connections` stream WITHOUT pulling yet: must NOT drain pending backlog!
+        let connStream = listener.connections
+
+        let c1 = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+        let c2 = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await listener.pendingAcceptCount == 2)
+
+        // 3rd client hits maxPendingAccepts == 2 and is denied with OpenDenial!
+        await #expect(throws: ADSPError.connectionDenied) {
+            _ = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+        }
+
+        // Pulling 1 connection via demand-driven `connStream` frees a backlog slot.
+        var accepted: ADSPConnection?
+        for await s in connStream {
+            accepted = s
+            break
+        }
+        #expect(accepted != nil)
+        #expect(await listener.pendingAcceptCount == 1)
+
+        // Now a new client connects cleanly!
+        let c3 = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+        #expect(await c3.state == .open)
+
+        await c1.close()
+        await c2.close()
+        await c3.close()
+        await accepted?.close()
+        await listener.close()
+    }
 }

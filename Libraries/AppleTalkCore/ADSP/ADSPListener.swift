@@ -62,6 +62,7 @@ public actor ADSPListener {
     private let io: any AppleTalkDatagramIO
     private let ownsIO: Bool
     private let maxConnections: Int
+    private let maxPendingAccepts: Int
     private let openFilter: OpenFilter?
 
     private var isClosed = false
@@ -71,11 +72,17 @@ public actor ADSPListener {
     private var connectionsByPair: [ADSPPairKey: ADSPConnection] = [:]
     private var connectionsByLocalID: [UInt16: ADSPConnection] = [:]
     private var connectionsByRemoteAddress: [AppleTalkAddress: UInt16] = [:]
+    /// Local ConnIDs currently completing the passive 3-way open handshake before entering
+    /// `acceptedQueue`; counted together with `acceptedQueue` against `maxPendingAccepts`.
+    private var openingLocalIDs: Set<UInt16> = []
     private var acceptedQueue: [ADSPConnection] = []
     private var acceptWaiters: [ADSPAcceptWaiter] = []
 
     /// Number of currently opening or open connections multiplexed on this listening socket.
     public var activeConnectionCount: Int { connectionsByLocalID.count }
+
+    /// Number of connections currently in the unaccepted backlog (handshaking + queued for ``accept()``).
+    public var pendingAcceptCount: Int { openingLocalIDs.count + acceptedQueue.count }
 
     // MARK: - Factory Constructors
 
@@ -87,6 +94,7 @@ public actor ADSPListener {
         nbpName: (object: String, type: String, zone: String)? = nil,
         configuration: ADSPConfiguration = .standard,
         maxConnections: Int = 64,
+        maxPendingAccepts: Int? = nil,
         openFilter: OpenFilter? = nil
     ) async throws -> ADSPListener {
         let boundSocket = try await node.openSocket(socket)
@@ -102,13 +110,15 @@ public actor ADSPListener {
                 throw error
             }
         }
+        let maxConns = max(1, maxConnections)
         let listener = ADSPListener(
             io: boundSocket,
             localSocket: boundSocket.number,
             localAddress: boundSocket.address,
             ownsIO: true,
             configuration: configuration,
-            maxConnections: max(1, maxConnections),
+            maxConnections: maxConns,
+            maxPendingAccepts: max(1, min(maxConns, maxPendingAccepts ?? maxConns)),
             openFilter: openFilter
         )
         await listener.start()
@@ -120,16 +130,19 @@ public actor ADSPListener {
         on io: any AppleTalkBoundSocketIO,
         configuration: ADSPConfiguration = .standard,
         maxConnections: Int = 64,
+        maxPendingAccepts: Int? = nil,
         ownsIO: Bool = false,
         openFilter: OpenFilter? = nil
     ) async -> ADSPListener {
+        let maxConns = max(1, maxConnections)
         let listener = ADSPListener(
             io: io,
             localSocket: io.boundAddress.socket,
             localAddress: io.boundAddress,
             ownsIO: ownsIO,
             configuration: configuration,
-            maxConnections: max(1, maxConnections),
+            maxConnections: maxConns,
+            maxPendingAccepts: max(1, min(maxConns, maxPendingAccepts ?? maxConns)),
             openFilter: openFilter
         )
         await listener.start()
@@ -142,16 +155,19 @@ public actor ADSPListener {
         localSocket: UInt8,
         configuration: ADSPConfiguration = .standard,
         maxConnections: Int = 64,
+        maxPendingAccepts: Int? = nil,
         ownsIO: Bool = false,
         openFilter: OpenFilter? = nil
     ) async -> ADSPListener {
+        let maxConns = max(1, maxConnections)
         let listener = ADSPListener(
             io: io,
             localSocket: localSocket,
             localAddress: nil,
             ownsIO: ownsIO,
             configuration: configuration,
-            maxConnections: max(1, maxConnections),
+            maxConnections: maxConns,
+            maxPendingAccepts: max(1, min(maxConns, maxPendingAccepts ?? maxConns)),
             openFilter: openFilter
         )
         await listener.start()
@@ -165,6 +181,7 @@ public actor ADSPListener {
         ownsIO: Bool,
         configuration: ADSPConfiguration,
         maxConnections: Int,
+        maxPendingAccepts: Int,
         openFilter: OpenFilter?
     ) {
         self.io = io
@@ -173,6 +190,7 @@ public actor ADSPListener {
         self.ownsIO = ownsIO
         self.configuration = configuration
         self.maxConnections = maxConnections
+        self.maxPendingAccepts = maxPendingAccepts
         self.openFilter = openFilter
     }
 
@@ -210,19 +228,12 @@ public actor ADSPListener {
         }
     }
 
-    /// Convenience `AsyncStream` yielding each accepted, open ``ADSPConnection`` until
-    /// ``close()`` is called.
+    /// Demand-driven `AsyncStream` yielding each accepted, open ``ADSPConnection`` until
+    /// ``close()`` is called. Invokes ``accept()`` only when the consumer awaits the next
+    /// connection, preserving `maxPendingAccepts` backlog enforcement.
     public nonisolated var connections: AsyncStream<ADSPConnection> {
-        AsyncStream { continuation in
-            let task = Task {
-                while let conn = try? await self.accept() {
-                    continuation.yield(conn)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+        AsyncStream {
+            try? await self.accept()
         }
     }
 
@@ -243,6 +254,7 @@ public actor ADSPListener {
 
         let unaccepted = acceptedQueue
         acceptedQueue.removeAll()
+        openingLocalIDs.removeAll()
 
         let active = Array(connectionsByLocalID.values)
         connectionsByPair.removeAll()
@@ -267,6 +279,7 @@ public actor ADSPListener {
     private func start() {
         guard readerTask == nil else { return }
         let io = self.io
+        let expectedSocket = self.localSocket
         readerTask = Task { [weak self] in
             while !Task.isCancelled {
                 let datagram: AppleTalkDatagram?
@@ -279,6 +292,9 @@ public actor ADSPListener {
                     return
                 }
                 guard let datagram else { continue }
+                // Require destination socket match so shared/raw AppleTalkDatagramIO
+                // implementations cannot leak traffic for other sockets into this listener.
+                guard datagram.destinationSocket == expectedSocket else { continue }
                 guard datagram.protocolType == ADSPConstants.ddpType else { continue }
                 guard let packet = try? ADSPWire.decode(datagram.payload) else { continue }
                 let source = AppleTalkAddress(
@@ -347,8 +363,12 @@ public actor ADSPListener {
             return
         }
 
-        // Enforce listener capacity and allocate a unique non-zero local ConnID (p. 12-6).
+        // Enforce both total connection capacity and unaccepted backlog bound (`maxPendingAccepts`,
+        // counting both handshaking connections and queued unaccepted connections), denying
+        // excess Open Requests with OpenDenial (0x84) (Fig. 12-10 p. 12-27; p. 12-6).
+        let pendingCount = openingLocalIDs.count + acceptedQueue.count
         guard connectionsByLocalID.count < maxConnections,
+              pendingCount < maxPendingAccepts,
               let localConnID = connIDAllocator.allocate(avoiding: Set(connectionsByLocalID.keys)) else {
             await sendDenial(to: source, destinationConnID: remoteConnID)
             return
@@ -382,6 +402,7 @@ public actor ADSPListener {
         connectionsByPair[pairKey] = conn
         connectionsByLocalID[localConnID] = conn
         connectionsByRemoteAddress[source] = localConnID
+        openingLocalIDs.insert(localConnID)
 
         let accepted = await conn.startPassiveOpen(request: packet, from: source)
         guard accepted else {
@@ -394,7 +415,7 @@ public actor ADSPListener {
         Task { [weak self] in
             do {
                 try await conn.waitUntilOpen()
-                await self?.enqueueAcceptedConnection(conn)
+                await self?.enqueueAcceptedConnection(conn, localConnID: localConnID)
             } catch {
                 await conn.close(abort: true)
                 await self?.removeConnection(localConnID: localConnID, pairKey: pairKey)
@@ -402,7 +423,8 @@ public actor ADSPListener {
         }
     }
 
-    private func enqueueAcceptedConnection(_ connection: ADSPConnection) async {
+    private func enqueueAcceptedConnection(_ connection: ADSPConnection, localConnID: UInt16) async {
+        openingLocalIDs.remove(localConnID)
         guard !isClosed else {
             await connection.close(abort: true)
             return
@@ -416,6 +438,10 @@ public actor ADSPListener {
     }
 
     private func removeConnection(localConnID: UInt16, pairKey: ADSPPairKey) {
+        openingLocalIDs.remove(localConnID)
+        if let idx = acceptedQueue.firstIndex(where: { $0.localConnID == localConnID }) {
+            acceptedQueue.remove(at: idx)
+        }
         if connectionsByLocalID[localConnID] != nil {
             connectionsByLocalID.removeValue(forKey: localConnID)
         }

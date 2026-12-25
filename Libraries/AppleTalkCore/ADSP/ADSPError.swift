@@ -51,6 +51,10 @@ public enum ADSPError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The ``ADSPListener`` was closed while awaiting an incoming connection.
     case listenerClosed
 
+    /// Pending outbound data was discarded by a local Forward Reset (`0x86`) before
+    /// acknowledgment ("Forward resets", pp. 12-9–12-10).
+    case forwardReset
+
     /// A wire-format encoding or decoding error occurred.
     case wireError(ADSPWireError)
 
@@ -74,6 +78,8 @@ public enum ADSPError: Error, Sendable, Equatable, CustomStringConvertible {
             "ADSP attention data too large: \(count) bytes (max \(ADSPConstants.maxAttentionDataSize))"
         case .listenerClosed:
             "ADSP listener closed"
+        case .forwardReset:
+            "ADSP outbound data discarded by Forward Reset"
         case .wireError(let err):
             err.description
         }
@@ -143,6 +149,11 @@ public struct ADSPConfiguration: Sendable, Equatable {
     /// Retransmit Advice (`0x88`; "Control packets", p. 12-15).
     public var retransmitAdviceThreshold: Int
 
+    /// Maximum number of unread incoming Attention messages buffered locally before
+    /// discarding new arrivals without advancing `AttnRecvSeq` so the peer retries
+    /// ("Attention messages", p. 12-21).
+    public var maxBufferedAttentions: Int
+
     /// Create an ADSP configuration, clamping invalid bounds safely.
     public init(
         probeInterval: Duration = .seconds(30),
@@ -155,7 +166,8 @@ public struct ADSPConfiguration: Sendable, Equatable {
         closeDrainTimeout: Duration = .seconds(5),
         receiveBufferSize: UInt16 = 16384,
         maxSendBufferSize: Int = 65536,
-        retransmitAdviceThreshold: Int = 3
+        retransmitAdviceThreshold: Int = 3,
+        maxBufferedAttentions: Int = 8
     ) {
         self.probeInterval = probeInterval
         self.maxProbeRetries = max(1, maxProbeRetries)
@@ -168,6 +180,7 @@ public struct ADSPConfiguration: Sendable, Equatable {
         self.receiveBufferSize = max(1, receiveBufferSize)
         self.maxSendBufferSize = max(ADSPConstants.maxDataPayloadSize, maxSendBufferSize)
         self.retransmitAdviceThreshold = max(1, retransmitAdviceThreshold)
+        self.maxBufferedAttentions = max(1, maxBufferedAttentions)
     }
 
     /// Standard Inside AppleTalk Chapter 12 defaults (30 s × 4 probe timer, 16 KB receive window).

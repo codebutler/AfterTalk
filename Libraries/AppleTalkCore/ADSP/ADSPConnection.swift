@@ -92,9 +92,10 @@ private struct ADSPReceiveWaiter {
     let continuation: CheckedContinuation<ADSPReceivedData?, Error>
 }
 
-/// Pending async writer waiting for local send-buffer backpressure to clear.
+/// Pending async writer waiting for `requiredUnits` of local send-buffer capacity.
 private struct ADSPSendSpaceWaiter {
     let id: UUID
+    let requiredUnits: Int
     let continuation: CheckedContinuation<Void, Error>
 }
 
@@ -103,6 +104,19 @@ private struct ADSPFlushWaiter {
     let id: UUID
     let targetSeq: UInt32
     let continuation: CheckedContinuation<Void, Error>
+}
+
+/// Active in-flight ``ADSPConnection/sendAttention(code:data:)`` waiter tracked by ID so
+/// task cancellation resumes the caller immediately while keeping wire retransmission intact.
+private struct ADSPInFlightAttentionWaiter {
+    let id: UUID
+    let continuation: CheckedContinuation<Void, Error>
+}
+
+/// Pending async reader waiting for a buffered inbound Attention message.
+private struct ADSPAttentionReceiveWaiter {
+    let id: UUID
+    let continuation: CheckedContinuation<ADSPAttentionMessage?, Never>
 }
 
 /// Queued Attention message awaiting its turn under ADSP's stop-and-wait rule
@@ -146,9 +160,15 @@ public actor ADSPConnection {
     /// Timing and buffer configuration applied to this connection.
     public nonisolated let configuration: ADSPConfiguration
 
-    /// Stream of accepted out-of-band Attention messages from the remote peer
-    /// ("Attention messages", pp. 12-19–12-22). Finishes when the connection closes.
-    public nonisolated let attentionMessages: AsyncStream<ADSPAttentionMessage>
+    /// Demand-driven stream of accepted out-of-band Attention messages from the remote peer
+    /// ("Attention messages", pp. 12-19–12-22). Pulls via ``receiveAttention()`` only when
+    /// awaited, preserving bounded receive-buffer backpressure (`configuration.maxBufferedAttentions`).
+    /// Finishes once the connection closes and all buffered attention messages are consumed.
+    public nonisolated var attentionMessages: AsyncStream<ADSPAttentionMessage> {
+        AsyncStream {
+            await self.receiveAttention()
+        }
+    }
 
     /// Stream yielding each time the remote peer issues a valid Forward Reset (`0x86`)
     /// that discards unread local receive data ("Forward resets", pp. 12-9–12-10).
@@ -167,7 +187,6 @@ public actor ADSPConnection {
 
     private var stateMachine: ADSPStateMachine
     private let transport: ADSPConnectionTransport
-    private let attentionContinuation: AsyncStream<ADSPAttentionMessage>.Continuation
     private let forwardResetContinuation: AsyncStream<Void>.Continuation
 
     private var readerTask: Task<Void, Never>?
@@ -183,9 +202,10 @@ public actor ADSPConnection {
 
     private var openWaiters: [CheckedContinuation<Void, Error>] = []
     private var receiveWaiters: [ADSPReceiveWaiter] = []
+    private var attentionReceiveWaiters: [ADSPAttentionReceiveWaiter] = []
     private var sendSpaceWaiters: [ADSPSendSpaceWaiter] = []
     private var flushWaiters: [ADSPFlushWaiter] = []
-    private var inFlightAttentionWaiter: CheckedContinuation<Void, Error>?
+    private var inFlightAttentionWaiter: ADSPInFlightAttentionWaiter?
     private var queuedAttentionWaiters: [ADSPPendingAttention] = []
     private var forwardResetWaiters: [CheckedContinuation<Void, Error>] = []
 
@@ -207,11 +227,10 @@ public actor ADSPConnection {
         self.transport = transport
         self.stateMachine = ADSPStateMachine(localConnID: localConnID, configuration: configuration)
 
-        let (attnStream, attnCont) = AsyncStream.makeStream(of: ADSPAttentionMessage.self)
-        self.attentionMessages = attnStream
-        self.attentionContinuation = attnCont
-
-        let (resetStream, resetCont) = AsyncStream.makeStream(of: Void.self)
+        let (resetStream, resetCont) = AsyncStream.makeStream(
+            of: Void.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
         self.forwardResets = resetStream
         self.forwardResetContinuation = resetCont
     }
@@ -219,7 +238,6 @@ public actor ADSPConnection {
     deinit {
         readerTask?.cancel()
         timerTask?.cancel()
-        attentionContinuation.finish()
         forwardResetContinuation.finish()
     }
 
@@ -442,16 +460,21 @@ public actor ADSPConnection {
         try await sendSingleChunk(data, eom: eom)
     }
 
+    private func canEnqueueSendUnits(_ needed: Int) -> Bool {
+        stateMachine.queuedSendCount == 0
+            || stateMachine.queuedSendCount + needed <= configuration.maxSendBufferSize
+    }
+
     private func sendSingleChunk(_ data: Data, eom: Bool) async throws {
+        let needed = data.count + (eom ? 1 : 0)
         while true {
             guard stateMachine.state == .open else {
                 throw terminalError ?? ADSPError.connectionClosed
             }
-            let needed = data.count + (eom ? 1 : 0)
-            if stateMachine.queuedSendCount == 0 || stateMachine.queuedSendCount + needed <= configuration.maxSendBufferSize {
+            if canEnqueueSendUnits(needed) {
                 break
             }
-            try await waitForSendSpace()
+            try await waitForSendSpace(requiredUnits: needed)
         }
 
         guard stateMachine.state == .open else {
@@ -542,27 +565,48 @@ public actor ADSPConnection {
         }
     }
 
-    /// Convenience `AsyncThrowingStream` wrapper over ``receive(maxBytes:)`` for
-    /// `for try await` stream iteration.
+    /// Demand-driven `AsyncThrowingStream` over ``receive(maxBytes:)`` for `for try await`
+    /// consumption. Invokes ``receive(maxBytes:)`` only when the consumer awaits the next
+    /// element, allowing a slow reader to naturally close the ADSP receive window (`PktRecvWdw`)
+    /// rather than buffering unbounded memory ("Flow control and windows", pp. 12-8–12-9).
     public nonisolated var incomingData: AsyncThrowingStream<ADSPReceivedData, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    while let chunk = try await self.receive() {
-                        continuation.yield(chunk)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+        AsyncThrowingStream {
+            try await self.receive()
         }
     }
 
     // MARK: - Public Attention API
+
+    /// Receive the next buffered out-of-band Attention message, or `nil` once the connection
+    /// has closed and all buffered attention messages have been drained.
+    ///
+    /// Consuming a message frees a slot in the bounded attention receive buffer
+    /// (`configuration.maxBufferedAttentions`; "Attention messages", p. 12-21).
+    public func receiveAttention() async -> ADSPAttentionMessage? {
+        if let msg = stateMachine.consumeReceivedAttention() {
+            return msg
+        }
+        if stateMachine.state == .closed {
+            return nil
+        }
+
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<ADSPAttentionMessage?, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: nil)
+                } else if let msg = stateMachine.consumeReceivedAttention() {
+                    continuation.resume(returning: msg)
+                } else if stateMachine.state == .closed {
+                    continuation.resume(returning: nil)
+                } else {
+                    attentionReceiveWaiters.append(ADSPAttentionReceiveWaiter(id: waiterID, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelAttentionReceiveWaiter(id: waiterID) }
+        }
+    }
 
     /// Send an out-of-band Attention message (`code` in `0x0000...0xEFFF`, `data.count <= 570`)
     /// and suspend until the remote peer acknowledges it via `AttentionAck (0x90)` or a
@@ -570,6 +614,8 @@ public actor ADSPConnection {
     ///
     /// Concurrent callers are serialized automatically to enforce ADSP's stop-and-wait
     /// requirement of at most one unacknowledged Attention message per direction (p. 12-21).
+    /// Cancelling the calling task resumes immediately with `CancellationError` while keeping
+    /// wire retransmission of any already-sent Attention packet intact until acknowledged or closed.
     public func sendAttention(code: UInt16, data: Data = Data()) async throws {
         guard code <= ADSPConstants.maxAttentionCode else {
             throw ADSPError.invalidAttentionCode(code)
@@ -586,6 +632,10 @@ public actor ADSPConnection {
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 if stateMachine.state != .open {
                     continuation.resume(throwing: terminalError ?? ADSPError.connectionClosed)
                     return
@@ -594,7 +644,7 @@ public actor ADSPConnection {
                     do {
                         let now = ContinuousClock.now
                         let actions = try stateMachine.sendAttention(message)
-                        inFlightAttentionWaiter = continuation
+                        inFlightAttentionWaiter = ADSPInFlightAttentionWaiter(id: waiterID, continuation: continuation)
                         attentionDeadline = now.advanced(by: configuration.attentionRetransmitInterval)
                         rescheduleTimer(now: now)
                         Task { await self.executeActions(actions, now: now) }
@@ -607,7 +657,7 @@ public actor ADSPConnection {
                 }
             }
         } onCancel: {
-            Task { await self.cancelQueuedAttention(id: waiterID) }
+            Task { await self.cancelAttentionWaiter(id: waiterID) }
         }
     }
 
@@ -617,9 +667,20 @@ public actor ADSPConnection {
     /// bytes and instructing the remote peer to purge undelivered receive data, then
     /// suspend until a valid Forward Reset Acknowledgment (`0x87`) arrives
     /// ("Forward resets", pp. 12-9–12-10).
+    ///
+    /// Any pending ``flush()`` waiters whose queued data is discarded fail immediately with
+    /// ``ADSPError/forwardReset``.
     public func forwardReset() async throws {
         guard stateMachine.state == .open else {
             throw terminalError ?? ADSPError.connectionClosed
+        }
+
+        // Fail any pending flush() waiters whose unacknowledged/unsent data is about to be
+        // discarded by Forward Reset so they never hang or falsely complete on later writes.
+        let discardedFlushes = flushWaiters
+        flushWaiters.removeAll()
+        for w in discardedFlushes {
+            w.continuation.resume(throwing: ADSPError.forwardReset)
         }
 
         let now = ContinuousClock.now
@@ -682,7 +743,7 @@ public actor ADSPConnection {
     /// Spawn the background DDP read loop when backed by `.ownedIO`.
     private func startReaderIfNeeded() {
         guard readerTask == nil else { return }
-        guard case .ownedIO(let io, _, _, _) = transport else { return }
+        guard case .ownedIO(let io, let expectedSocket, _, _) = transport else { return }
 
         readerTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -696,6 +757,9 @@ public actor ADSPConnection {
                     return
                 }
                 guard let datagram else { continue }
+                // Require destination socket match so shared/raw AppleTalkDatagramIO
+                // implementations cannot leak another socket's traffic into this connection.
+                guard datagram.destinationSocket == expectedSocket else { continue }
                 // Filter strictly to DDP type 7 (ADSP; "Packet format", p. 12-12).
                 guard datagram.protocolType == ADSPConstants.ddpType else { continue }
                 guard let packet = try? ADSPWire.decode(datagram.payload) else { continue }
@@ -831,14 +895,14 @@ public actor ADSPConnection {
             case .sendSpaceAvailable:
                 resumeSendSpaceAndFlushWaiters()
 
-            case .attentionReceived(let message):
-                attentionContinuation.yield(message)
+            case .attentionReceived:
+                drainAttentionReceiveWaiters()
 
             case .attentionAcknowledged:
                 attentionDeadline = nil
                 let waiter = inFlightAttentionWaiter
                 inFlightAttentionWaiter = nil
-                waiter?.resume()
+                waiter?.continuation.resume()
                 // Advance to the next queued Attention message under stop-and-wait (p. 12-21).
                 await startNextQueuedAttention(now: now)
 
@@ -895,11 +959,27 @@ public actor ADSPConnection {
         }
     }
 
+    private func drainAttentionReceiveWaiters() {
+        while !attentionReceiveWaiters.isEmpty && stateMachine.hasReadableAttention {
+            let waiter = attentionReceiveWaiters.removeFirst()
+            let msg = stateMachine.consumeReceivedAttention()
+            waiter.continuation.resume(returning: msg)
+        }
+    }
+
     private func resumeSendSpaceAndFlushWaiters() {
-        if !sendSpaceWaiters.isEmpty && stateMachine.queuedSendCount < configuration.maxSendBufferSize {
-            let waiters = sendSpaceWaiters
-            sendSpaceWaiters.removeAll()
-            for w in waiters { w.continuation.resume() }
+        if !sendSpaceWaiters.isEmpty {
+            // Only wake waiters whose required sequence units actually fit (or when queue is empty)
+            // so partial buffer availability never causes a tight busy-spin loop.
+            var remaining: [ADSPSendSpaceWaiter] = []
+            for w in sendSpaceWaiters {
+                if canEnqueueSendUnits(w.requiredUnits) {
+                    w.continuation.resume()
+                } else {
+                    remaining.append(w)
+                }
+            }
+            sendSpaceWaiters = remaining
         }
 
         if !flushWaiters.isEmpty {
@@ -924,7 +1004,7 @@ public actor ADSPConnection {
         let next = queuedAttentionWaiters.removeFirst()
         do {
             let actions = try stateMachine.sendAttention(next.message)
-            inFlightAttentionWaiter = next.continuation
+            inFlightAttentionWaiter = ADSPInFlightAttentionWaiter(id: next.id, continuation: next.continuation)
             attentionDeadline = now.advanced(by: configuration.attentionRetransmitInterval)
             await executeActions(actions, now: now)
         } catch {
@@ -965,7 +1045,7 @@ public actor ADSPConnection {
 
         if let attnWaiter = inFlightAttentionWaiter {
             inFlightAttentionWaiter = nil
-            attnWaiter.resume(throwing: closeErr)
+            attnWaiter.continuation.resume(throwing: closeErr)
         }
         let qAttn = queuedAttentionWaiters
         queuedAttentionWaiters.removeAll()
@@ -975,7 +1055,7 @@ public actor ADSPConnection {
         forwardResetWaiters.removeAll()
         for w in rResetWaiters { w.resume(throwing: closeErr) }
 
-        // Deliver any already-buffered in-order bytes to waiting readers before signaling EOF/error.
+        // Deliver any already-buffered in-order bytes and attentions before signaling EOF/error.
         await drainReceiveWaiters(now: .now)
         let rWaiters = receiveWaiters
         receiveWaiters.removeAll()
@@ -987,7 +1067,13 @@ public actor ADSPConnection {
             }
         }
 
-        attentionContinuation.finish()
+        drainAttentionReceiveWaiters()
+        let aRecvWaiters = attentionReceiveWaiters
+        attentionReceiveWaiters.removeAll()
+        for w in aRecvWaiters {
+            w.continuation.resume(returning: nil)
+        }
+
         forwardResetContinuation.finish()
 
         if !didNotifyClosed {
@@ -1007,16 +1093,20 @@ public actor ADSPConnection {
 
     // MARK: - Waiter Cancellation Helpers
 
-    private func waitForSendSpace() async throws {
+    private func waitForSendSpace(requiredUnits: Int) async throws {
         let waiterID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if stateMachine.state != .open {
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else if stateMachine.state != .open {
                     continuation.resume(throwing: terminalError ?? ADSPError.connectionClosed)
-                } else if stateMachine.queuedSendCount < configuration.maxSendBufferSize {
+                } else if canEnqueueSendUnits(requiredUnits) {
                     continuation.resume()
                 } else {
-                    sendSpaceWaiters.append(ADSPSendSpaceWaiter(id: waiterID, continuation: continuation))
+                    sendSpaceWaiters.append(
+                        ADSPSendSpaceWaiter(id: waiterID, requiredUnits: requiredUnits, continuation: continuation)
+                    )
                 }
             }
         } onCancel: {
@@ -1028,6 +1118,13 @@ public actor ADSPConnection {
         if let idx = receiveWaiters.firstIndex(where: { $0.id == id }) {
             let waiter = receiveWaiters.remove(at: idx)
             waiter.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func cancelAttentionReceiveWaiter(id: UUID) {
+        if let idx = attentionReceiveWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = attentionReceiveWaiters.remove(at: idx)
+            waiter.continuation.resume(returning: nil)
         }
     }
 
@@ -1045,7 +1142,16 @@ public actor ADSPConnection {
         }
     }
 
-    private func cancelQueuedAttention(id: UUID) {
+    private func cancelAttentionWaiter(id: UUID) {
+        // If this caller's Attention message is already in flight on the wire, resume the
+        // caller immediately with CancellationError while keeping `stateMachine.inFlightAttention`
+        // and its retransmit timer intact until the peer acknowledges or the connection closes
+        // (preserving Chapter 12 p. 12-21 stop-and-wait sequencing).
+        if let active = inFlightAttentionWaiter, active.id == id {
+            inFlightAttentionWaiter = nil
+            active.continuation.resume(throwing: CancellationError())
+            return
+        }
         if let idx = queuedAttentionWaiters.firstIndex(where: { $0.id == id }) {
             let waiter = queuedAttentionWaiters.remove(at: idx)
             waiter.continuation.resume(throwing: CancellationError())

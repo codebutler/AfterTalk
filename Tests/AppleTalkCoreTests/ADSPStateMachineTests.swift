@@ -579,4 +579,52 @@ struct ADSPStateMachineTests {
         #expect(server.state == .open)
         #expect(closeActions.isEmpty)
     }
+
+    @Test func boundedAttentionBufferDiscardsWithoutAdvancingSeqUntilConsumed() throws {
+        var serverConfig = ADSPConfiguration.standard
+        serverConfig.maxBufferedAttentions = 1
+        var (client, server) = try openPair(serverConfig: serverConfig)
+
+        // Attention #1 fills server's 1-slot buffer and advances attnRecvSeq 0 -> 1.
+        let m1 = ADSPAttentionMessage(code: 0x0010, data: Data("first".utf8))
+        let p1 = try #require(sentPackets(from: try client.sendAttention(m1)).first?.packet)
+        let r1 = server.receive(packet: p1, from: clientAddr)
+        #expect(r1.contains(.attentionReceived(m1)))
+        #expect(server.attnRecvSeq == 1)
+        #expect(server.bufferedAttentionCount == 1)
+        let ack1 = try #require(sentPackets(from: r1).first?.packet)
+        _ = client.receive(packet: ack1, from: serverAddr)
+        #expect(client.attnSendSeq == 1)
+
+        // Attention #2 arrives while server buffer is STILL full (m1 unread):
+        // Per Ch. 12 p. 12-21, server discards m2 WITHOUT incrementing attnRecvSeq and ACKs 1.
+        let m2 = ADSPAttentionMessage(code: 0x0020, data: Data("second".utf8))
+        let p2 = try #require(sentPackets(from: try client.sendAttention(m2)).first?.packet)
+        let r2 = server.receive(packet: p2, from: clientAddr)
+        #expect(!r2.contains(.attentionReceived(m2)))
+        #expect(server.attnRecvSeq == 1)
+        #expect(server.bufferedAttentionCount == 1)
+        let nack2 = try #require(sentPackets(from: r2).first?.packet)
+        #expect(nack2.header.nextRecvSeq == 1)
+
+        // Client sees unchanged attnRecvSeq == 1 -> keeps m2 in flight and retransmits on timer.
+        let c2 = client.receive(packet: nack2, from: serverAddr)
+        #expect(!c2.contains(.attentionAcknowledged))
+        #expect(client.inFlightAttention == m2)
+
+        // Server drains m1 -> frees the buffer slot -> retransmitted m2 is accepted and ACKed with 2!
+        #expect(server.consumeReceivedAttention() == m1)
+        #expect(server.bufferedAttentionCount == 0)
+        let rtmt2 = try #require(sentPackets(from: client.onAttentionTimerExpired()).first?.packet)
+        let r2Retry = server.receive(packet: rtmt2, from: clientAddr)
+        #expect(r2Retry.contains(.attentionReceived(m2)))
+        #expect(server.attnRecvSeq == 2)
+        let ack2 = try #require(sentPackets(from: r2Retry).first?.packet)
+        #expect(ack2.header.nextRecvSeq == 2)
+
+        let c2Done = client.receive(packet: ack2, from: serverAddr)
+        #expect(c2Done.contains(.attentionAcknowledged))
+        #expect(client.attnSendSeq == 2)
+        #expect(server.consumeReceivedAttention() == m2)
+    }
 }
