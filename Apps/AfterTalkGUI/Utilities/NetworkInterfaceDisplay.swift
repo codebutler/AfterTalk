@@ -50,6 +50,9 @@ enum NetworkInterfaceDisplay {
 
     static func label(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        if bsdName.lowercased().hasPrefix("ltoudp://") {
+            return "LocalTalk (LToUDP)"
+        }
         let scMap = systemConfigurationNames()
         let display = scMap[bsdName].flatMap { $0.isEmpty ? nil : $0 } ?? heuristicName(for: bsdName)
         return NetworkInterfaceItem(bsdName: bsdName, displayName: display).label
@@ -57,6 +60,9 @@ enum NetworkInterfaceDisplay {
 
     static func shortLabel(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
+        if bsdName.lowercased().hasPrefix("ltoudp://") {
+            return "LToUDP"
+        }
         let scMap = systemConfigurationNames()
         if let name = scMap[bsdName], !name.isEmpty {
             return name

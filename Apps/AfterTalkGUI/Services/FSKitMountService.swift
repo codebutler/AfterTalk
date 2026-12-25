@@ -290,6 +290,11 @@ final class FSKitMountService {
             comps.host = interface
             comps.path = "/\(addrStr)/\(volumeName)"
             keychainKey = addrStr
+        case .ltoUDP:
+            isMounting = false
+            errorMessage = "Finder mounting is not supported for LToUDP servers; open this volume in AfterTalk instead."
+            statusMessage = ""
+            return
         }
 
         if readOnly {
@@ -372,6 +377,14 @@ final class FSKitMountService {
                         serverSLS: address,
                         localNode: 1,
                         ioFactory: { @Sendable () in LocalAppleTalkService() }
+                    )
+                    hostLabel = "\(address.network).\(address.node).\(address.socket)"
+                case .ltoUDP(let group, let port, let address):
+                    transport = AppleTalkTransport(
+                        interface: LToUDPConstants.interfaceString(group: group, port: port),
+                        serverSLS: address,
+                        localNode: 1,
+                        ioFactory: { @Sendable () in LToUDPService(group: group, port: port) }
                     )
                     hostLabel = "\(address.network).\(address.node).\(address.socket)"
                 }

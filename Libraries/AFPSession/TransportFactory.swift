@@ -37,6 +37,12 @@ public struct TransportFactory {
                 throw TransportFactoryError.serverAddressRequired
             }
             return try await createAppleTalkTransport(interface: interface, serverAddress: addr)
+
+        case .ltoUDP(let group, let port):
+            guard let addr = serverAddress else {
+                throw TransportFactoryError.serverAddressRequired
+            }
+            return createLToUDPTransport(group: group, port: port, serverAddress: addr)
         }
     }
 
@@ -63,6 +69,23 @@ public struct TransportFactory {
             sourceSocket: 244,
             localNode: 1,
             ioFactory: { AppleTalkIOAdapter() }
+        )
+    }
+
+    /// Create a zero-privilege LocalTalk over UDP (LToUDP) transport.
+    public static func createLToUDPTransport(
+        group: String = LToUDPConstants.defaultMulticastGroup,
+        port: UInt16 = LToUDPConstants.defaultPort,
+        serverAddress: AppleTalkAddress
+    ) -> AFPTransport {
+        logger.debug("Creating LToUDP transport to \(serverAddress.network).\(serverAddress.node) on \(group):\(port)")
+        let spec = LToUDPConstants.interfaceString(group: group, port: port)
+        return AppleTalkTransport(
+            interface: spec,
+            serverSLS: serverAddress,
+            sourceSocket: 244,
+            localNode: 1,
+            ioFactory: { LToUDPService(group: group, port: port) }
         )
     }
 

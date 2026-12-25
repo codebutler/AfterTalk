@@ -32,6 +32,17 @@ import Foundation
         }
     }
 
+    @Test func ltoUDPTransportInit() {
+        let transport = NetworkTransport.ltoUDP()
+
+        if case .ltoUDP(let group, let port) = transport {
+            #expect(group == "239.192.76.84")
+            #expect(port == 1954)
+        } else {
+            Issue.record("Expected ltoUDP transport")
+        }
+    }
+
     // MARK: - Description Tests
 
     @Test func tcpDescription() {
@@ -59,6 +70,11 @@ import Foundation
         #expect(transport.description == "ethertalk://en0")
     }
 
+    @Test func ltoUDPDescription() {
+        let transport = NetworkTransport.ltoUDP(group: "239.192.76.84", port: 1954)
+        #expect(transport.description == "ltoudp://239.192.76.84:1954")
+    }
+
     // MARK: - supportsDiscovery Tests
 
     @Test func tcpDoesNotSupportDiscovery() {
@@ -68,6 +84,11 @@ import Foundation
 
     @Test func etherTalkSupportsDiscovery() {
         let transport = NetworkTransport.etherTalk(interface: "en0")
+        #expect(transport.supportsDiscovery == true)
+    }
+
+    @Test func ltoUDPSupportsDiscovery() {
+        let transport = NetworkTransport.ltoUDP()
         #expect(transport.supportsDiscovery == true)
     }
 
@@ -173,6 +194,18 @@ import Foundation
 
     @Test func etherTalkCodable() throws {
         let original = NetworkTransport.etherTalk(interface: "vmenet0")
+
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(NetworkTransport.self, from: data)
+
+        #expect(original == decoded)
+    }
+
+    @Test func ltoUDPCodable() throws {
+        let original = NetworkTransport.ltoUDP(group: "239.192.76.84", port: 1954)
 
         let encoder = JSONEncoder()
         let data = try encoder.encode(original)

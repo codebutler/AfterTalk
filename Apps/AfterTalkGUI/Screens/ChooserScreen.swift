@@ -686,16 +686,10 @@ struct ChooserScreen: Screen {
         switch rows[idx] {
         case .discovered(let server):
             guard !server.isUnavailable else { return }
-            let iface = server.interface.isEmpty ? state.selectedInterfaceName : server.interface
-            guard !iface.isEmpty else {
+            guard let selection = state.serverSelection(for: server) else {
                 state.showError(title: "No Network Interface", message: "No active network interface is available.")
                 return
             }
-            let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
-            let selection = ServerSelection(
-                name: server.displayName,
-                transport: .etherTalk(interface: iface, address: addr)
-            )
             state.beginLogin(for: selection)
 
         case .bonjour(let server):

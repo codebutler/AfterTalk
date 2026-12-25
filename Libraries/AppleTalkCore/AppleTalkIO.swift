@@ -25,9 +25,16 @@ public protocol AppleTalkDatagramIO: Sendable {
 
 /// Datagram I/O that acquires its own AppleTalk local address during
 /// `open(interface:promiscuous:)` (for example, an XPC proxy whose helper
-/// daemon performs AARP or UDP node binding on the host side).
+/// daemon performs AARP binding, LToUDP LLAP ENQ/ACK acquisition, or an AURP
+/// exterior router peer).
 public protocol AppleTalkSelfAddressingIO: AppleTalkDatagramIO {
     func acquiredLocalAddress() async -> AppleTalkAddress?
+}
+
+/// Datagram I/O that supports configuring a discovered local router (`A-ROUTER`)
+/// for off-network DDP next-hop forwarding.
+public protocol AppleTalkRouterConfigurable: AppleTalkDatagramIO {
+    func setRouter(_ router: AppleTalkRouterInfo?) async
 }
 
 public protocol AppleTalkFrameIO: Sendable {

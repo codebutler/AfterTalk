@@ -645,8 +645,19 @@ public enum AppleTalkZoneDiscovery {
             try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
         }
 
-        if let localService = io as? LocalAppleTalkService {
-            await localService.setRouter(router)
+        if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+            await routerConfigurable.setRouter(router)
+        }
+
+        // On non-extended LocalTalk (e.g. LToUDP), a self-addressing node starts
+        // at network 0 and learns its network number once a router answers.
+        if isSelfAddressing, localAddress.network == 0, router.networkRange.start != 0 {
+            localAddress = AppleTalkAddress(
+                network: router.networkRange.start,
+                node: localAddress.node,
+                socket: localAddress.socket
+            )
+            try? await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
         }
 
         guard fetchZoneList else {
@@ -661,8 +672,8 @@ public enum AppleTalkZoneDiscovery {
         let result = localOnlyZones
             ? await fetchLocalZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
             : await fetchZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
-        if let finalRouter = result.router, let localService = io as? LocalAppleTalkService {
-            await localService.setRouter(finalRouter)
+        if let finalRouter = result.router, let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+            await routerConfigurable.setRouter(finalRouter)
         }
         return (localAddress, result)
     }

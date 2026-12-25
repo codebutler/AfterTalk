@@ -170,40 +170,51 @@ final class NBPBrowseService {
         helperWorking: Bool,
         generation gen: UInt64
     ) async {
+        let isLToUDP = interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix)
         let isVirtual = interface.hasPrefix("vmenet")
 
-        // Determine transport: Direct vs Helper XPC
-        let useXPC: Bool
-        switch accessMode {
-        case .direct:
-            useXPC = false
-        case .helper:
-            if !helperWorking {
-                setStatus(interface: interface, state: .needsHelper, generation: gen)
-                return
-            }
-            useXPC = true
-        case .automatic:
-            #if os(macOS)
-            if isVirtual {
-                useXPC = false
-            } else if helperWorking {
-                useXPC = true
+        let io: AppleTalkDatagramIO
+        if isLToUDP {
+            // Zero-privilege userspace UDP multicast — never needs AfterTalk Helper
+            if let parsed = LToUDPConstants.parseSpec(interface) {
+                io = LToUDPService(group: parsed.group, port: parsed.port)
             } else {
-                // Physical en* requires BPF privilege on macOS; avoid surfacing raw EACCES
-                setStatus(interface: interface, state: .needsHelper, generation: gen)
-                return
+                io = LToUDPService()
             }
+        } else {
+            // Determine transport: Direct vs Helper XPC
+            let useXPC: Bool
+            switch accessMode {
+            case .direct:
+                useXPC = false
+            case .helper:
+                if !helperWorking {
+                    setStatus(interface: interface, state: .needsHelper, generation: gen)
+                    return
+                }
+                useXPC = true
+            case .automatic:
+                #if os(macOS)
+                if isVirtual {
+                    useXPC = false
+                } else if helperWorking {
+                    useXPC = true
+                } else {
+                    // Physical en* requires BPF privilege on macOS; avoid surfacing raw EACCES
+                    setStatus(interface: interface, state: .needsHelper, generation: gen)
+                    return
+                }
+                #else
+                useXPC = false
+                #endif
+            }
+
+            #if os(macOS)
+            io = useXPC ? XPCDDPDatagramIO(socket: 0x20) : LocalAppleTalkService()
             #else
-            useXPC = false
+            io = LocalAppleTalkService()
             #endif
         }
-
-        #if os(macOS)
-        let io: AppleTalkDatagramIO = useXPC ? XPCDDPDatagramIO(socket: 0x20) : LocalAppleTalkService()
-        #else
-        let io: AppleTalkDatagramIO = LocalAppleTalkService()
-        #endif
         var isOpen = false
         do {
             try await io.open(interface: interface, promiscuous: true)
@@ -351,8 +362,8 @@ final class NBPBrowseService {
                                         useBroadcast: existing.useBroadcast
                                     )
                                     routerByInterface[interface] = rotated
-                                    if let localService = io as? LocalAppleTalkService {
-                                        await localService.setRouter(rotated)
+                                    if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+                                        await routerConfigurable.setRouter(rotated)
                                     }
                                 }
                             }
@@ -363,8 +374,8 @@ final class NBPBrowseService {
                                 networkRange: rtmp.networkRange,
                                 isExtended: rtmp.isExtended
                             )
-                            if let localService = io as? LocalAppleTalkService {
-                                await localService.setRouter(detected)
+                            if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+                                await routerConfigurable.setRouter(detected)
                             }
                             let fetched = await AppleTalkZoneDiscovery.fetchZones(
                                 from: detected,
@@ -373,8 +384,8 @@ final class NBPBrowseService {
                                 timeout: .milliseconds(900)
                             )
                             if let finalRouter = fetched.router {
-                                if let localService = io as? LocalAppleTalkService {
-                                    await localService.setRouter(finalRouter)
+                                if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+                                    await routerConfigurable.setRouter(finalRouter)
                                 }
                                 registerDiscoveredRouter(
                                     finalRouter,
@@ -400,8 +411,8 @@ final class NBPBrowseService {
                     routerLastHeardByInterface.removeValue(forKey: interface)
                     zonesByInterface.removeValue(forKey: interface)
                     myZoneByInterface.removeValue(forKey: interface)
-                    if let localService = io as? LocalAppleTalkService {
-                        await localService.setRouter(nil)
+                    if let routerConfigurable = io as? any AppleTalkRouterConfigurable {
+                        await routerConfigurable.setRouter(nil)
                     }
                     recomputeZones()
                     sendCount = 0

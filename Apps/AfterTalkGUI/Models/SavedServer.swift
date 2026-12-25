@@ -14,7 +14,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
     var id: String { key }
 
     let name: String              // Display name (server name or host)
-    let transportType: String     // "tcp", "ethertalk"
+    let transportType: String     // "tcp", "ethertalk", "ltoudp"
     let host: String              // TCP host or AppleTalk address string
     let port: UInt16              // TCP port
     let interface: String?        // EtherTalk interface name
@@ -84,7 +84,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
     /// Unique key for deduplication (includes interface for EtherTalk)
     var key: String {
         switch transportType {
-        case "ethertalk":
+        case "ethertalk", "ltoudp":
             if let iface = interface, !iface.isEmpty {
                 return "\(transportType)://\(iface)@\(host):\(port)"
             }
@@ -109,6 +109,8 @@ struct SavedServer: Codable, Identifiable, Equatable {
                 return "AppleTalk \(host) on \(iface)"
             }
             return "AppleTalk \(host)"
+        case "ltoudp":
+            return "LToUDP \(host)"
         default:
             return host
         }

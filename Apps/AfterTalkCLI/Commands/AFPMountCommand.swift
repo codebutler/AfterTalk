@@ -29,20 +29,29 @@ struct AFPMountCommand: AsyncParsableCommand {
 
     @Option(
         name: [.customShort("H"), .long],
-        help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk)"
+        help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/ltoudp)"
     )
     var host: String
 
     @Option(name: .shortAndLong, help: "Port number (default: 548)")
     var port: UInt16 = 548
 
-    @Option(name: .long, help: "Transport: tcp or ethertalk (auto-detected from host format)")
+    @Option(name: .long, help: "Transport: tcp, ethertalk, or ltoudp (auto-detected from host format)")
     var transport: String?
+
+    @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
+    var ltoudp: Bool = false
+
+    @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
+    var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
+
+    @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
+    var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
 
     @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
     var interface: String?
 
-    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk (default: 1)")
+    @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
     var localNode: UInt8?
 
     @Option(name: .shortAndLong, help: "Username for authentication")
@@ -70,8 +79,8 @@ struct AFPMountCommand: AsyncParsableCommand {
     var allowOther: Bool = false
 
     func validate() throws {
-        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" {
-            throw ValidationError("Invalid transport. Use 'tcp' or 'ethertalk'.")
+        if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" {
+            throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'ltoudp'.")
         }
         if transport?.lowercased() == "ethertalk" && interface == nil {
             throw ValidationError("--interface is required when using --transport ethertalk.")
@@ -97,7 +106,9 @@ struct AFPMountCommand: AsyncParsableCommand {
             throw FuseMountError.mountPointInvalid(resolvedMountPoint)
         }
 
-        let transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
+        let transportMode = ltoudp
+            ? "ltoudp"
+            : (transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host))
         let factory = try parent.root.globalOptions.makeServiceFactory()
 
         let networkTransport: NetworkTransport
@@ -111,6 +122,11 @@ struct AFPMountCommand: AsyncParsableCommand {
             networkTransport = .etherTalk(interface: interfaceName)
             serverAddress = address
             node = localNode ?? 1
+        case "ltoudp":
+            let address = try AddressParser.parseAddress(host)
+            networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
+            serverAddress = address
+            node = localNode
         default:
             networkTransport = .tcp(host: host, port: port)
             serverAddress = nil

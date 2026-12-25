@@ -37,6 +37,7 @@ enum NetworkAccessMode: Int32, CaseIterable {
 enum ServerAddressTransport: Int32, CaseIterable {
     case tcp = 0
     case appleTalk = 1
+    case ltoUDP = 2
 }
 
 /// A unified row inside the Chooser's server list.
@@ -81,6 +82,7 @@ enum ChooserServerRow {
 struct ServerSelection {
     enum Transport {
         case etherTalk(interface: String, address: AppleTalkAddress)
+        case ltoUDP(group: String, port: UInt16, address: AppleTalkAddress)
         case tcp(host: String, port: UInt16)
     }
 
@@ -101,6 +103,8 @@ struct ServerSelection {
             return "\(hostStr) · TCP/IP"
         case .etherTalk(let iface, let addr):
             return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
+        case .ltoUDP(let group, let port, let addr):
+            return "\(addr.network).\(addr.node).\(addr.socket) · LToUDP (\(group):\(port))"
         }
     }
 }
@@ -226,6 +230,7 @@ final class AppState {
     private static let localNodeDefaultsKey = "AfterTalkGUI.LocalNode"
     private static let browsingActiveDefaultsKey = "AfterTalkGUI.AppleTalkBrowsingActive"
     private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
+    private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
 
     // MARK: - Window Visibility State
 
@@ -248,6 +253,9 @@ final class AppState {
     @State var addressDraftPort: String = "548"
     @State var addressDraftInterface: String = ""
     @State var addressDraftAppleTalk: String = ""
+    @State var addressDraftLToUDPGroup: String = LToUDPConstants.defaultMulticastGroup
+    @State var addressDraftLToUDPPort: String = "\(LToUDPConstants.defaultPort)"
+    @State var addressDraftLToUDPTarget: String = ""
     @State var addressDraftError: String = ""
 
     /// When set, the widget gallery captures itself to this path after a few frames.
@@ -276,6 +284,7 @@ final class AppState {
     @State var selectedInterfaceName: String = ""
     @State var nbpZone: String = "*"
     @State var appleTalkBrowsingMode: Int32 = 1  // 1 = Active, 0 = Inactive
+    @State var enableLToUDP: Bool = true
     @State var globalLocalNode: String = "1"
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
 
@@ -371,6 +380,9 @@ final class AppState {
         if defaults.object(forKey: Self.browsingActiveDefaultsKey) != nil {
             appleTalkBrowsingMode = defaults.bool(forKey: Self.browsingActiveDefaultsKey) ? 1 : 0
         }
+        if defaults.object(forKey: Self.enableLToUDPDefaultsKey) != nil {
+            enableLToUDP = defaults.bool(forKey: Self.enableLToUDPDefaultsKey)
+        }
         if let storedTx = defaults.object(forKey: Self.addressTransportDefaultsKey) as? Int,
            let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
             addressDraftTransport = tx.rawValue
@@ -419,6 +431,7 @@ final class AppState {
         }
         defaults.set(globalLocalNode, forKey: Self.localNodeDefaultsKey)
         defaults.set(appleTalkBrowsingMode == 1, forKey: Self.browsingActiveDefaultsKey)
+        defaults.set(enableLToUDP, forKey: Self.enableLToUDPDefaultsKey)
     }
 
     func persistAddressDraftTransport() {
@@ -1067,13 +1080,52 @@ final class AppState {
     /// Interfaces scanned by Chooser discovery for the current `browseScope`.
     var browseInterfaces: [String] {
         let valid = availableInterfaces.filter { !$0.isEmpty }
+        var targets: [String]
         switch browseScope {
         case .automatic:
-            return valid
+            targets = valid
         case .interface(let bsd):
-            if valid.contains(bsd) { return [bsd] }
-            return valid.isEmpty ? [] : [selectedInterfaceName].filter { !$0.isEmpty }
+            if valid.contains(bsd) {
+                targets = [bsd]
+            } else {
+                targets = valid.isEmpty ? [] : [selectedInterfaceName].filter { !$0.isEmpty }
+            }
         }
+        if enableLToUDP {
+            targets.append(LToUDPConstants.interfaceString())
+        }
+        return targets
+    }
+
+    func setEnableLToUDP(_ enabled: Bool) {
+        guard enableLToUDP != enabled else { return }
+        enableLToUDP = enabled
+        persistAppleTalkPreferences()
+        if appleTalkBrowsingMode == 1 && showChooser {
+            restartDiscovery()
+        }
+    }
+
+    /// Build a `ServerSelection` for a Chooser NBP entity (EtherTalk or LToUDP).
+    func serverSelection(for server: DiscoveredServer) -> ServerSelection? {
+        let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+        if server.interface.lowercased().hasPrefix(LToUDPConstants.interfacePrefix) {
+            let parsed = LToUDPConstants.parseSpec(server.interface)
+            return ServerSelection(
+                name: server.displayName,
+                transport: .ltoUDP(
+                    group: parsed?.group ?? LToUDPConstants.defaultMulticastGroup,
+                    port: parsed?.port ?? LToUDPConstants.defaultPort,
+                    address: addr
+                )
+            )
+        }
+        let iface = server.interface.isEmpty ? selectedInterfaceName : server.interface
+        guard !iface.isEmpty else { return nil }
+        return ServerSelection(
+            name: server.displayName,
+            transport: .etherTalk(interface: iface, address: addr)
+        )
     }
 
     func setBrowseScope(_ scope: AppleTalkBrowseScope) {
@@ -1289,6 +1341,7 @@ final class AppState {
         let useXPC: Bool = {
             switch selection.transport {
             case .etherTalk(let iface, _): return shouldUseHelper(forInterface: iface)
+            case .ltoUDP: return false
             case .tcp: return shouldUseHelper(forInterface: nil)
             }
         }()
@@ -1309,6 +1362,15 @@ final class AppState {
                             if useXPC { return XPCDDPDatagramIO() }
                             #endif
                             return LocalAppleTalkService()
+                        }
+                    )
+                case .ltoUDP(let group, let port, let address):
+                    transport = AppleTalkTransport(
+                        interface: LToUDPConstants.interfaceString(group: group, port: port),
+                        serverSLS: address,
+                        localNode: localNode,
+                        ioFactory: { @Sendable () -> AppleTalkDatagramIO in
+                            LToUDPService(group: group, port: port)
                         }
                     )
                 case .tcp(let host, let port):
@@ -1734,6 +1796,11 @@ final class AppState {
             host = "\(addr.network).\(addr.node).\(addr.socket)"
             port = 0
             iface = i
+        case .ltoUDP(let group, let p, let addr):
+            transportType = "ltoudp"
+            host = "\(addr.network).\(addr.node).\(addr.socket)"
+            port = p
+            iface = group
         }
 
         let existingSaved = savedServerStore.servers.first(where: { matchesSavedServer($0, selection: selection) })
@@ -1777,6 +1844,12 @@ final class AppState {
                 && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
             if !addrMatches { return false }
             return saved.interface == nil || saved.interface == iface
+        case .ltoUDP(let group, let p, let addr):
+            let baseMatches = saved.transportType == "ltoudp"
+                && saved.host == "\(addr.network).\(addr.node).\(addr.socket)"
+                && saved.port == p
+            if !baseMatches { return false }
+            return saved.interface == nil || saved.interface == group
         }
     }
 
@@ -1820,6 +1893,17 @@ final class AppState {
             selection = ServerSelection(
                 name: saved.name,
                 transport: .etherTalk(interface: iface, address: addr)
+            )
+        case "ltoudp":
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(saved.host) else {
+                showError(title: "Invalid Server Address", message: "Invalid saved LToUDP AppleTalk address: \(saved.host)")
+                return
+            }
+            let group = (saved.interface?.isEmpty == false) ? saved.interface! : LToUDPConstants.defaultMulticastGroup
+            let port = saved.port > 0 ? saved.port : LToUDPConstants.defaultPort
+            selection = ServerSelection(
+                name: saved.name,
+                transport: .ltoUDP(group: group, port: port, address: addr)
             )
         default:
             return

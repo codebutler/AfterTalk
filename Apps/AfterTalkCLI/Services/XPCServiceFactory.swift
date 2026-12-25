@@ -29,18 +29,22 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
             throw ServiceFactoryError.discoveryNotSupported
         }
 
-        // For discovery, we use DDP transport via XPC to do NBP lookups
         let interface: String
+        let io: AppleTalkDatagramIO
         switch transport {
         case .tcp:
             throw ServiceFactoryError.discoveryNotSupported
         case .etherTalk(let iface):
             interface = iface
+            io = XPCDDPDatagramIO(socket: 0x20)
+        case .ltoUDP(let group, let port):
+            // LToUDP uses standard userspace UDP multicast (no Helper/XPC needed)
+            interface = LToUDPConstants.interfaceString(group: group, port: port)
+            io = LToUDPService(group: group, port: port)
         }
 
-        logger.debug("Discovering servers via XPC DDP on \(interface)")
+        logger.debug("Discovering servers on \(interface)")
 
-        let io = XPCDDPDatagramIO(socket: 0x20)
         try await io.open(interface: interface, promiscuous: true)
         do {
             let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
@@ -108,6 +112,19 @@ struct XPCServiceFactory: ServiceFactory, Sendable {
                 serverSLS: serverAddress,
                 localNode: localNode ?? 1,
                 ioFactory: { XPCDDPDatagramIO() }
+            )
+
+        case .ltoUDP(let group, let port):
+            guard let serverAddress = serverAddress else {
+                fatalError("LToUDP transport requires serverAddress")
+            }
+            let spec = LToUDPConstants.interfaceString(group: group, port: port)
+            let preferred = localNode
+            return AppleTalkTransport(
+                interface: spec,
+                serverSLS: serverAddress,
+                localNode: localNode ?? 1,
+                ioFactory: { LToUDPService(group: group, port: port, preferredNode: preferred) }
             )
         }
     }

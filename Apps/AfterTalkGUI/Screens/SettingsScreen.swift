@@ -120,6 +120,14 @@ struct SettingsScreen: Screen {
                 }
             }
 
+            let ltoUDPBinding = Binding<Bool>(
+                get: { appState.enableLToUDP },
+                set: { appState.setEnableLToUDP($0) }
+            )
+            Spacing()
+            Checkbox("Enable LocalTalk over UDP (239.192.76.84:1954)", value: ltoUDPBinding)
+            Caption("Discovers Mini vMac, Snow, and TashRouter Macs with no Helper required.", wrapped: true)
+
             let statuses = appState.nbpBrowser.interfaceStatuses
             if !statuses.isEmpty {
                 Spacing()

@@ -57,7 +57,8 @@ struct ServerAddressDialog: Screen {
                     "Server:",
                     "Port:",
                     "Interface:",
-                    "Address:"
+                    "Address:",
+                    "Multicast Group:"
                 ])
                 let rightEdgeX = PlatinumForm.windowPadX + contentWidth
                 let fieldWidth = max(120, rightEdgeX - labelColX)
@@ -66,7 +67,7 @@ struct ServerAddressDialog: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 Combo("##addr_transport",
                       currentItem: transportBinding,
-                      items: ["TCP/IP", "AppleTalk"])
+                      items: ["TCP/IP", "AppleTalk", "LocalTalk (LToUDP)"])
                     .itemWidth(fieldWidth)
 
                 Spacing()
@@ -112,6 +113,32 @@ struct ServerAddressDialog: Screen {
 
                     Spacing()
                     Caption("Enter a network.node.socket AppleTalk address.", wrapped: true)
+
+                case .ltoUDP:
+                    Text("Address:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    if UI.isWindowAppearing {
+                        SetKeyboardFocusHere()
+                    }
+                    SetNextItemWidth(fieldWidth)
+                    InputTextWithHint("##addr_ltoudp_target", hint: "0.142.250", text: state.$addressDraftLToUDPTarget)
+                        .onSubmit { [self] in submitIfValid() }
+
+                    Text("Multicast Group:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(124)
+                    InputText("##addr_ltoudp_group", text: state.$addressDraftLToUDPGroup)
+                        .onSubmit { [self] in submitIfValid() }
+                    SameLine(spacing: 10)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    let portW = max(56, rightEdgeX - (labelColX + 124 + 10 + UI.calcTextSize("Port:").x + 6))
+                    SetNextItemWidth(portW)
+                    InputTextWithHint("##addr_ltoudp_port", hint: "1954", text: state.$addressDraftLToUDPPort)
+                        .onSubmit { [self] in submitIfValid() }
+
+                    Spacing()
+                    Caption("Zero-privilege LocalTalk over UDP multicast (Mini vMac, Snow, TashRouter).", wrapped: true)
                 }
 
                 if !state.addressDraftError.isEmpty {
@@ -175,6 +202,24 @@ struct ServerAddressDialog: Screen {
             }
             let label = "\(addr.network).\(addr.node).\(addr.socket)"
             return ServerSelection(name: label, transport: .etherTalk(interface: iface, address: addr))
+
+        case .ltoUDP:
+            let group = state.addressDraftLToUDPGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !group.isEmpty else { return nil }
+            let portText = state.addressDraftLToUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
+            let port: UInt16
+            if portText.isEmpty {
+                port = LToUDPConstants.defaultPort
+            } else if let parsed = UInt16(portText), parsed > 0 {
+                port = parsed
+            } else {
+                return nil
+            }
+            guard let addr = try? PlatinumForm.parseAppleTalkAddress(state.addressDraftLToUDPTarget) else {
+                return nil
+            }
+            let label = "\(addr.network).\(addr.node).\(addr.socket)"
+            return ServerSelection(name: label, transport: .ltoUDP(group: group, port: port, address: addr))
         }
     }
 
@@ -188,6 +233,15 @@ struct ServerAddressDialog: Screen {
         case .appleTalk:
             if state.addressDraftInterface.isEmpty || state.addressDraftInterface == "(none)" {
                 return "No Ethernet interface is available."
+            }
+            return "Enter a valid AppleTalk address (net.node.socket)."
+        case .ltoUDP:
+            if state.addressDraftLToUDPGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "Enter a multicast group address (e.g. 239.192.76.84)."
+            }
+            let portText = state.addressDraftLToUDPPort.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !portText.isEmpty && (UInt16(portText) ?? 0) == 0 {
+                return "Enter a valid UDP port (1-65535)."
             }
             return "Enter a valid AppleTalk address (net.node.socket)."
         }

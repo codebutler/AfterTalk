@@ -41,20 +41,29 @@ struct AFPCommand: AsyncParsableCommand {
 
         @Option(
             name: [.customShort("H"), .long],
-            help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk)"
+            help: "AFP server hostname/IP (tcp) or AppleTalk net.node.socket (ethertalk/ltoudp)"
         )
         var host: String
 
         @Option(name: .shortAndLong, help: "Port number (default: 548)")
         var port: UInt16 = 548
 
-        @Option(name: .long, help: "Transport: tcp or ethertalk (auto-detected from host format)")
+        @Option(name: .long, help: "Transport: tcp, ethertalk, or ltoudp (auto-detected from host format)")
         var transport: String?
+
+        @Flag(name: .long, help: "Shortcut for --transport ltoudp (LocalTalk over UDP 239.192.76.84:1954)")
+        var ltoudp: Bool = false
+
+        @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
+        var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
+
+        @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
+        var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
 
         @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
         var interface: String?
 
-        @Option(name: .long, help: "Local AppleTalk node ID for ethertalk (default: 1)")
+        @Option(name: .long, help: "Local AppleTalk node ID for ethertalk/ltoudp (default: auto)")
         var localNode: UInt8?
 
         @Option(name: .shortAndLong, help: "Username for authentication")
@@ -82,8 +91,8 @@ struct AFPCommand: AsyncParsableCommand {
         var readOnly: Bool = false
 
         func validate() throws {
-            if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" {
-                throw ValidationError("Invalid transport. Use 'tcp' or 'ethertalk'.")
+            if let t = transport?.lowercased(), t != "tcp" && t != "ethertalk" && t != "ltoudp" {
+                throw ValidationError("Invalid transport. Use 'tcp', 'ethertalk', or 'ltoudp'.")
             }
             if transport?.lowercased() == "ethertalk" && interface == nil {
                 throw ValidationError("--interface is required when using --transport ethertalk.")
@@ -93,7 +102,9 @@ struct AFPCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let transportMode = transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host)
+            let transportMode = ltoudp
+                ? "ltoudp"
+                : (transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: host))
 
             let factory = try parent.root.globalOptions.makeServiceFactory()
 
@@ -109,6 +120,12 @@ struct AFPCommand: AsyncParsableCommand {
                 networkTransport = .etherTalk(interface: interfaceName)
                 serverAddress = address
                 node = localNode ?? 1
+
+            case "ltoudp":
+                let address = try AddressParser.parseAddress(host)
+                networkTransport = .ltoUDP(group: ltoudpGroup, port: ltoudpPort)
+                serverAddress = address
+                node = localNode
 
             default:  // tcp
                 networkTransport = .tcp(host: host, port: port)
@@ -341,8 +358,17 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], parsing: .upToNextOption, help: "Volume spec: local_path:VolumeName (can specify multiple)")
         var volume: [String] = []
 
-        @Option(name: .long, help: "Transport (ethertalk or tcp)")
+        @Option(name: .long, help: "Transport (ethertalk or ltoudp)")
         var transport: String = "ethertalk"
+
+        @Flag(name: .long, help: "Serve over zero-privilege LocalTalk over UDP (239.192.76.84:1954)")
+        var ltoudp: Bool = false
+
+        @Option(name: .long, help: "LToUDP multicast group (default: 239.192.76.84)")
+        var ltoudpGroup: String = LToUDPConstants.defaultMulticastGroup
+
+        @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
+        var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
 
         @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk (default: auto)")
         var interface: String?
@@ -373,12 +399,12 @@ struct AFPCommand: AsyncParsableCommand {
                 throw ValidationError("At least one --volume is required")
             }
 
-            let transportMode = transport.lowercased()
+            let transportMode = ltoudp ? "ltoudp" : transport.lowercased()
             if transportMode == "tcp" {
-                throw ValidationError("TCP transport is not yet supported for 'aft afp serve'; use '--transport ethertalk'.")
+                throw ValidationError("TCP transport is not yet supported for 'aft afp serve'; use '--transport ethertalk' or '--ltoudp'.")
             }
-            if transportMode != "ethertalk" {
-                throw ValidationError("Invalid transport. Use 'ethertalk'.")
+            if transportMode != "ethertalk" && transportMode != "ltoudp" {
+                throw ValidationError("Invalid transport. Use 'ethertalk' or 'ltoudp'.")
             }
             if noGuest && authUser == nil {
                 throw ValidationError("--no-guest requires --auth-user to be set.")
@@ -434,7 +460,10 @@ struct AFPCommand: AsyncParsableCommand {
                 users.append(AFPServerUser(username: u, password: p))
             }
 
-            let interfaceName = interface ?? NetworkInterfaces.defaultEthernetInterface()
+            let useLToUDP = ltoudp || transport.lowercased() == "ltoudp"
+            let interfaceName = useLToUDP
+                ? LToUDPConstants.interfaceString(group: ltoudpGroup, port: ltoudpPort)
+                : (interface ?? NetworkInterfaces.defaultEthernetInterface())
             logger.info("Starting AFP server '\(name)' on \(interfaceName)...")
 
             do {
@@ -442,15 +471,26 @@ struct AFPCommand: AsyncParsableCommand {
                     serverName: name,
                     interface: interfaceName,
                     localNode: localNode ?? 1,
-                    network: network,
+                    network: useLToUDP ? 0 : network,
                     supportedUAMs: users.isEmpty ? ["No User Authent"] : AFPServerUAM.allNames,
                     allowGuest: !noGuest,
                     users: users
                 )
 
+                let ioFactory: (@Sendable () throws -> AppleTalkDatagramIO)?
+                if useLToUDP {
+                    let group = ltoudpGroup
+                    let port = ltoudpPort
+                    let preferred = localNode
+                    ioFactory = { LToUDPService(group: group, port: port, isServerNode: true, preferredNode: preferred) }
+                } else {
+                    ioFactory = nil
+                }
+
                 let server = try await AFPServerCore(
                     config: config,
-                    volumes: volumes
+                    volumes: volumes,
+                    ioFactory: ioFactory
                 )
 
                 logger.info("Server started. Press Ctrl+C to stop.")
