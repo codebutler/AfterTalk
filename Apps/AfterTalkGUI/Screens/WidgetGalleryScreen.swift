@@ -30,7 +30,8 @@ private func galleryCol32(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255) 
 }
 
 /// Reserves a rect and draws a Platinum CDEF into it.
-struct CDEFBox: UIComponent {
+@MainActor
+struct CDEFBox: Screen {
     let width: Float
     let height: Float
     var label: String? = nil
@@ -38,16 +39,15 @@ struct CDEFBox: UIComponent {
     var labelPressed: Bool = false
     let draw: (UnsafeMutablePointer<ImDrawList>, Int32, Int32, Int32, Int32) -> Void
 
-    func render() {
-        let pos = ImGui.GetCursorScreenPos()
-        if let dl = ImGui.GetWindowDrawList() {
+    @UIBuilder var body: Void {
+        Canvas(width: width, height: height) { [self] dl, rect in
             draw(dl,
-                 Int32(pos.x.rounded(.down)),
-                 Int32(pos.y.rounded(.down)),
-                 Int32((pos.x + width).rounded(.down)),
-                 Int32((pos.y + height).rounded(.down)))
+                 Int32(rect.minX.rounded(.down)),
+                 Int32(rect.minY.rounded(.down)),
+                 Int32(rect.maxX.rounded(.down)),
+                 Int32(rect.maxY.rounded(.down)))
             if let label {
-                let size = ImGui.CalcTextSize(label, nil, false, 0)
+                let size = UI.calcTextSize(label)
                 let color: ImU32
                 if labelPressed {
                     color = galleryCol32(0xFF, 0xFF, 0xFF)
@@ -58,12 +58,11 @@ struct CDEFBox: UIComponent {
                 }
                 dl.pointee.AddText(
                     nil, 0,
-                    ImVec2(pos.x + (width - size.x) / 2,
-                           pos.y + (height - size.y) / 2),
+                    ImVec2(rect.minX + (width - size.x) / 2,
+                           rect.minY + (height - size.y) / 2),
                     color, label, nil)
             }
         }
-        ImGui.Dummy(ImVec2(width, height))
     }
 }
 
@@ -88,12 +87,13 @@ struct WidgetGalleryScreen: Screen {
 
     @UIBuilder var body: Void {
         let isCaptureMode = appState.widgetGalleryCapturePath != nil
-        let windowCond = ImGuiCond(isCaptureMode ? ImGuiCond_Always.rawValue : ImGuiCond_FirstUseEver.rawValue)
-        SetNextWindowPos(ImVec2(16, 16))
-            .condition(windowCond)
-        SetNextWindowSize(ImVec2(1080, 700))
-            .condition(windowCond)
-        Window("Platinum Widget Gallery", open: appState.$showWidgetGallery) { [self] in
+        let windowCond: WindowCondition = isCaptureMode ? .always : .firstUseEver
+        Window("Platinum Widget Gallery",
+               open: appState.$showWidgetGallery,
+               size: ImVec2(1080, 700),
+               sizeCondition: windowCond,
+               position: ImVec2(16, 16),
+               positionCondition: windowCond) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .widgetGallery }
             TextDisabled("AfterTalk Platinum CDEF / WDEF drawing — \(platinumSchemes[appState.currentSchemeIndex].name) scheme")
             Spacing()

@@ -480,12 +480,13 @@ The UDP tunnel driver uses a hybrid architecture:
 - `.render()` is only called on top-level `Screen` instances in main.swift — never on individual components
 
 ### Coding Rules for App Code
-- **NEVER** use `Raw {}` unless doing DrawList pixel rendering (the only valid exception)
-- **NEVER** use `ImGui.` API calls directly — always use the declarative component wrapper
+- **NEVER** call `ImGui.` APIs directly — always use the declarative component wrapper (`Canvas` for custom `ImDrawList` pixel rendering)
 - **NEVER** use `imgui_` helper functions — use `TextDisabled`, `TextWrapped` components
 - **NEVER** call `.render()` on a UIComponent — if you think you need it, you're in the wrong context
-- **NEVER** make a component a free function to avoid `.render()` — always use a struct conforming to UIComponent
+- **NEVER** make a component a free function to avoid `.render()` — always use a struct conforming to `UIComponent` or `Screen`
 - All screens and dialogs should conform to `Screen` protocol
+- Layout is explicit single-pass ImGui: items stack vertically by default; use `SameLine(spacing:)` (or `FormGrid` / `DialogButtonBar`) for horizontal placement
+- Attach window geometry (`size:`, `position:`, `minSize:`, `maxSize:`, `contentSize:`) directly on `Window(...)` / `PopupModal(...)`
 - For hit testing, use `TapArea` — it handles window occlusion automatically via InvisibleButton
 - For popup triggers, use `OpenPopupTrigger(name, trigger: $binding)`
 
@@ -521,10 +522,9 @@ func Icon(...) { IconRenderer.drawIcon(...) }
 
 // CORRECT: imperative method becomes @UIBuilder
 @UIBuilder func renderControls() -> Void {
-    HStack(spacing: 8) {
-        Text("Label:")
-        InputText("##field", text: $value)
-    }
+    Text("Label:").alignTextToFramePadding()
+    SameLine(spacing: 8)
+    InputText("##field", text: $value)
 }
 ```
 
@@ -553,7 +553,8 @@ func Icon(...) { IconRenderer.drawIcon(...) }
 | `ImGui.Dummy` | `Dummy(size:)` |
 | `ImGui.SetCursorPosX/Y` | `SetCursorPosX(x)` / `SetCursorPosY(y)` |
 | `ImGui.SetCursorPos` | `SetCursorPos(pos)` |
-| `ImGui.SetNextWindowSize` | `SetNextWindowSize(size).condition(cond)` |
+| `ImGui.SetNextWindowSize` | `Window(name, size:, sizeCondition:) { }` |
+| Custom `ImDrawList` drawing | `Canvas(width:, height:) { dl, rect in }` |
 | `ImGui.SetNextItemWidth` | `SetNextItemWidth(width)` |
 | `ImGui.BeginDisabled/EndDisabled` | `BeginDisabled(cond) { }` |
 | `ImGui.BeginGroup/EndGroup` | `Group { }` |
@@ -568,7 +569,6 @@ func Icon(...) { IconRenderer.drawIcon(...) }
 | `ImGui.PushStyleColor/Pop` | `.styleColor(idx, color)` modifier |
 | `ImGui.PushStyleVar/Pop` | `.styleVar(idx, val)` modifier |
 | Custom hit testing | `TapArea(id, size:) { }.onTap { }.onDoubleTap { }` |
-| `ImGui.HStack` | `HStack(spacing:) { }` |
 | `ImGui.Combo` | `Combo(id, currentItem: $binding, items:)` |
 
 ### Platform Fixes (Hard-Won Knowledge)

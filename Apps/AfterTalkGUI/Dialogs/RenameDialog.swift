@@ -14,9 +14,10 @@ struct RenameDialog: Screen {
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
-        SetNextWindowSize(ImVec2(310, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        PopupModal("Rename", flags: Int32(
+        PopupModal("Rename",
+                   size: ImVec2(310, 0),
+                   sizeCondition: .always,
+                   flags: Int32(
             ImGuiWindowFlags_NoResize.rawValue |
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )) { [self] in

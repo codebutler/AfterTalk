@@ -13,9 +13,10 @@ struct DeleteConfirmDialog: Screen {
             session.operationError = ""
             session.shouldCloseActiveModal = false
         }
-        SetNextWindowSize(ImVec2(330, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        PopupModal("Delete", flags: Int32(
+        PopupModal("Delete",
+                   size: ImVec2(330, 0),
+                   sizeCondition: .always,
+                   flags: Int32(
             ImGuiWindowFlags_NoResize.rawValue |
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )) { [self] in

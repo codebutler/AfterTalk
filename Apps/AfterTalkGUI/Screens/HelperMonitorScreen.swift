@@ -26,11 +26,13 @@ struct HelperMonitorScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(560, 360))
-            .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-        SetNextWindowSizeConstraints(min: ImVec2(460, 280), max: ImVec2(1400, 1000))
-
-        Window("Helper Monitor\(AfterTalkWindowID.helperMonitor)", open: appState.$showHelperMonitor, flags: windowFlags) { [self] in
+        Window("Helper Monitor\(AfterTalkWindowID.helperMonitor)",
+               open: appState.$showHelperMonitor,
+               size: ImVec2(560, 360),
+               sizeCondition: .firstUseEver,
+               minSize: ImVec2(460, 280),
+               maxSize: ImVec2(1400, 1000),
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .helperMonitor }
 
             ContentRegion { avail in

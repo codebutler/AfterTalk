@@ -28,11 +28,10 @@ struct ServerAddressDialog: Screen {
 
     @UIBuilder var body: Void {
         if state.showServerAddressModal {
-            SetNextWindowSize(ImVec2(dialogWidth, 0))
-                .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-
             Window("Server Address\(AfterTalkWindowID.serverAddress)",
                    open: state.$showServerAddressModal,
+                   size: ImVec2(dialogWidth, 0),
+                   sizeCondition: .always,
                    flags: windowFlags) { [self] in
                 OnWindowFocused { [self] in
                     state._focusedWindow = .serverAddress

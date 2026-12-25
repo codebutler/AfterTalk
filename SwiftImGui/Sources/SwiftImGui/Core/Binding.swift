@@ -37,6 +37,7 @@ public struct Binding<T> {
 
 extension Binding where T: RangeReplaceableCollection, T.Index == Int {
     /// Defers removal of the element at `index` until the start of the next frame.
+    @MainActor
     public func deferredRemove(at index: Int) {
         DeferredActionQueue.shared.enqueue {
             if index >= 0 && index < self.value.count {
@@ -46,6 +47,7 @@ extension Binding where T: RangeReplaceableCollection, T.Index == Int {
     }
 
     /// Defers removal of all elements matching `predicate` until the start of the next frame.
+    @MainActor
     public func deferredRemoveAll(where predicate: @escaping (T.Element) -> Bool) {
         DeferredActionQueue.shared.enqueue {
             self.value.removeAll(where: predicate)
@@ -53,6 +55,7 @@ extension Binding where T: RangeReplaceableCollection, T.Index == Int {
     }
 
     /// Defers appending `element` until the start of the next frame.
+    @MainActor
     public func deferredAppend(_ element: T.Element) {
         DeferredActionQueue.shared.enqueue {
             self.value.append(element)

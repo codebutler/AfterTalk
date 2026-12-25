@@ -17,7 +17,7 @@ struct FileBrowserScreen: Screen {
         if shouldSkipFrameForInitialPosition {
             // Still loading initial directoryFinderInfo — skip frame to avoid flicker
         } else {
-            applyInitialWindowPosition()
+            let initialGeometry = consumeInitialWindowGeometry()
 
             let duplicateTitleCount = appState?.browserSessions.filter {
                 $0.isOpen && $0.windowTitle == session.windowTitle
@@ -27,7 +27,11 @@ struct FileBrowserScreen: Screen {
                 : session.windowTitle
 
             Window(displayTitle + "###browser_\(session.id)",
-                   open: session.$isOpen) { [self] in
+                   open: session.$isOpen,
+                   size: initialGeometry?.size,
+                   sizeCondition: .firstUseEver,
+                   position: initialGeometry?.pos,
+                   positionCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedSession = session
                     appState?._focusedWindow = .browser(session)
@@ -70,23 +74,16 @@ struct FileBrowserScreen: Screen {
         return session.isLoading
     }
 
-    @UIBuilder private func applyInitialWindowPosition() -> Void {
-        if !session.windowPositionApplied {
-            if let rect = session.directoryFinderInfo?.windowRect,
-               rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
-                let width = max(280, Float(rect.right - rect.left))
-                let height = max(200, Float(rect.bottom - rect.top))
-                SetNextWindowSize(ImVec2(width, height))
-                    .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-                SetNextWindowPos(ImVec2(Float(rect.left), Float(rect.top)))
-                    .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-                let _ = { session.windowPositionApplied = true }()
-            } else {
-                SetNextWindowSize(ImVec2(580, 360))
-                    .condition(ImGuiCond(ImGuiCond_FirstUseEver.rawValue))
-                let _ = { session.windowPositionApplied = true }()
-            }
+    private func consumeInitialWindowGeometry() -> (size: ImVec2, pos: ImVec2?)? {
+        guard !session.windowPositionApplied else { return nil }
+        session.windowPositionApplied = true
+        if let rect = session.directoryFinderInfo?.windowRect,
+           rect.bottom - rect.top > 0 && rect.right - rect.left > 0 {
+            let width = max(280, Float(rect.right - rect.left))
+            let height = max(200, Float(rect.bottom - rect.top))
+            return (ImVec2(width, height), ImVec2(Float(rect.left), Float(rect.top)))
         }
+        return (ImVec2(580, 360), nil)
     }
 
     // MARK: - Icon Grid View

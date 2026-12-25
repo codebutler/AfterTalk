@@ -6,6 +6,7 @@ public protocol App {
 }
 
 /// Protocol for a renderable scene that participates in the main render loop.
+@MainActor
 public protocol Scene {
     /// Called each frame to render the scene's content.
     func render()

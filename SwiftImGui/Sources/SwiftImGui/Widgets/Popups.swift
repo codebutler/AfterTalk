@@ -36,21 +36,50 @@ public struct PopupModal: UIComponent {
     private let name: String
     private var open: Binding<Bool>?
     private var flags: Int32
+    private var nextSize: (size: ImVec2, cond: ImGuiCond)?
+    private var nextPos: (pos: ImVec2, cond: ImGuiCond, pivot: ImVec2)?
+    private var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
+    private var nextContentSize: ImVec2?
     private let content: () -> Void
 
     public init(
         _ name: String,
         open: Binding<Bool>? = nil,
+        size: ImVec2? = nil,
+        sizeCondition: WindowCondition = .always,
+        position: ImVec2? = nil,
+        positionCondition: WindowCondition = .appearing,
+        pivot: ImVec2 = ImVec2(0, 0),
+        minSize: ImVec2? = nil,
+        maxSize: ImVec2? = nil,
+        contentSize: ImVec2? = nil,
         flags: Int32 = 0,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
         self.flags = flags
+        if let size { self.nextSize = (size, sizeCondition.rawValue) }
+        if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
+        if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
+        self.nextContentSize = contentSize
         self.content = content
     }
 
     public func render() {
+        if let pos = nextPos {
+            ImGui.SetNextWindowPos(pos.pos, pos.cond, pos.pivot)
+        }
+        if let sz = nextSize {
+            ImGui.SetNextWindowSize(sz.size, sz.cond)
+        }
+        if let constraints = nextSizeConstraints {
+            ImGui.SetNextWindowSizeConstraints(constraints.min, constraints.max)
+        }
+        if let contentSz = nextContentSize {
+            ImGui.SetNextWindowContentSize(contentSz)
+        }
+
         let isOpen: Bool
         if let open {
             isOpen = open.withUnsafeMutablePointer { openPtr in
@@ -69,6 +98,38 @@ public struct PopupModal: UIComponent {
     public func flags(_ flags: Int32) -> PopupModal {
         var copy = self
         copy.flags = flags
+        return copy
+    }
+
+    /// Sets the modal's size immediately before `BeginPopupModal`.
+    public func size(_ size: ImVec2, condition: WindowCondition = .always) -> PopupModal {
+        var copy = self
+        copy.nextSize = (size, condition.rawValue)
+        return copy
+    }
+
+    /// Sets the modal's position immediately before `BeginPopupModal`.
+    public func position(
+        _ pos: ImVec2,
+        condition: WindowCondition = .appearing,
+        pivot: ImVec2 = ImVec2(0, 0)
+    ) -> PopupModal {
+        var copy = self
+        copy.nextPos = (pos, condition.rawValue, pivot)
+        return copy
+    }
+
+    /// Sets min/max resize constraints immediately before `BeginPopupModal`.
+    public func sizeConstraints(min: ImVec2, max: ImVec2) -> PopupModal {
+        var copy = self
+        copy.nextSizeConstraints = (min, max)
+        return copy
+    }
+
+    /// Sets the modal's content size immediately before `BeginPopupModal`.
+    public func contentSize(_ size: ImVec2) -> PopupModal {
+        var copy = self
+        copy.nextContentSize = size
         return copy
     }
 }

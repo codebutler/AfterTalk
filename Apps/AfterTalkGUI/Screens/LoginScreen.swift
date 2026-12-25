@@ -26,9 +26,10 @@ struct LoginScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(dialogWidth, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-        Window("Connect to Server\(AfterTalkWindowID.login)", flags: windowFlags) { [self] in
+        Window("Connect to Server\(AfterTalkWindowID.login)",
+               size: ImVec2(dialogWidth, 0),
+               sizeCondition: .always,
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in state._focusedWindow = .login }
 
             let canConnect = !state.isConnecting

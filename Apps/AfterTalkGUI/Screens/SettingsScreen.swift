@@ -36,10 +36,11 @@ struct SettingsScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        SetNextWindowSize(ImVec2(panelWidth, 0))
-            .condition(ImGuiCond(ImGuiCond_Always.rawValue))
-
-        Window("Settings\(AfterTalkWindowID.settings)", open: appState.$showSettings, flags: windowFlags) { [self] in
+        Window("Settings\(AfterTalkWindowID.settings)",
+               open: appState.$showSettings,
+               size: ImVec2(panelWidth, 0),
+               sizeCondition: .always,
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .settings }
 
             let tabBinding = Binding<Int32>(
