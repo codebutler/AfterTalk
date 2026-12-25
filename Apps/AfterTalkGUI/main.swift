@@ -53,6 +53,9 @@ struct AfterTalkScene: Scene {
                 state.packetMonitor.stop()
             }
         }
+        if state.showAppleTalkRouter {
+            AppleTalkRouterScreen(appState: state).render()
+        }
         if state.showHelperMonitor {
             HelperMonitorScreen(appState: state).render()
             if !state.showHelperMonitor {
@@ -166,13 +169,15 @@ MainActor.assumeIsolated {
         let runningFile = appState.fileSharingService.isRunning
         let runningPrint = appState.printSharingService.isRunning
         let runningMacIP = appState.macIPGatewayService.isRunning
-        var names: [String] = []
-        if runningFile { names.append("AppleShare") }
-        if runningPrint { names.append("Virtual LaserWriter") }
-        if runningMacIP { names.append("MacIP Gateway") }
-        let joined = names.joined(separator: ", ")
+        let runningRouter = appState.routerService.isRunning
+        var activeNames: [String] = []
+        if runningFile { activeNames.append("AppleShare") }
+        if runningPrint { activeNames.append("Virtual LaserWriter") }
+        if runningMacIP { activeNames.append("MacIP Gateway") }
+        if runningRouter { activeNames.append("AppleTalk Router") }
+        let joined = activeNames.joined(separator: ", ")
         alert.messageText = "Stop \(joined) and quit AfterTalk?"
-        alert.informativeText = "\(joined) currently running. Quitting AfterTalk will stop active AppleTalk services and disconnect clients."
+        alert.informativeText = "\(joined) \(activeNames.count == 1 ? "is" : "are") currently running. Quitting AfterTalk will stop active AppleTalk services and disconnect clients."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
@@ -474,6 +479,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleTalk Tools...") {
                 appState.openAppleTalkToolsWindow()
             }
+            NativeMenuItem("AppleTalk Router...") {
+                appState.openAppleTalkRouterWindow()
+            }
             NativeMenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()
             }
@@ -554,6 +562,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+                    }
+                }
+                if appState.showAppleTalkRouter {
+                    NativeMenuItem("AppleTalk Router", isChecked: {
+                        if case .appleTalkRouter = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
                     }
                 }
                 if appState.showHelperMonitor {

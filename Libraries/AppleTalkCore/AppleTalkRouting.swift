@@ -107,7 +107,7 @@ public enum AppleTalkNameCodec {
 
 /// An AppleTalk extended network number range (`start...end`).
 /// On non-extended Phase 1 networks, `start == end == routerNet`.
-public struct AppleTalkNetworkRange: Equatable, Hashable, Sendable {
+public struct AppleTalkNetworkRange: Equatable, Hashable, Codable, Sendable {
     public let start: UInt16
     public let end: UInt16
 
@@ -180,8 +180,52 @@ public enum RTMPConstants {
     public static let routeDataRequestSplitHorizon: UInt8 = 0x02
     public static let routeDataRequestNoSplitHorizon: UInt8 = 0x03
     public static let version: UInt8 = 0x82
+    public static let maxDistance: UInt8 = 15
+    public static let badDistance: UInt8 = 31
+    public static let maxDDPPayload = 586
     /// Standard RTMP aging interval (~50s; routers broadcast every 10s).
     public static let agingTimeout: TimeInterval = 50.0
+}
+
+/// A single routing tuple inside an RTMP Data packet (extended 6-byte or non-extended 3-byte).
+public struct RTMPRouteTuple: Equatable, Hashable, Sendable {
+    public let networkRange: AppleTalkNetworkRange
+    public let distance: UInt8
+    public let isExtended: Bool
+
+    public init(networkRange: AppleTalkNetworkRange, distance: UInt8, isExtended: Bool) {
+        self.networkRange = networkRange
+        self.distance = distance & 0x7F
+        self.isExtended = isExtended
+    }
+
+    public var encodedSize: Int { isExtended ? 6 : 3 }
+
+    public func encode() -> Data {
+        var data = Data(capacity: encodedSize)
+        data.append(UInt8((networkRange.start >> 8) & 0xFF))
+        data.append(UInt8(networkRange.start & 0xFF))
+        if isExtended {
+            data.append(0x80 | (distance & 0x7F))
+            data.append(UInt8((networkRange.end >> 8) & 0xFF))
+            data.append(UInt8(networkRange.end & 0xFF))
+            data.append(RTMPConstants.version)
+        } else {
+            data.append(distance & 0x7F)
+        }
+        return data
+    }
+}
+
+/// Parsed RTMP Data packet header plus all routing tuples.
+public struct RTMPDataPacket: Equatable, Sendable {
+    public let header: RTMPDataHeader
+    public let tuples: [RTMPRouteTuple]
+
+    public init(header: RTMPDataHeader, tuples: [RTMPRouteTuple]) {
+        self.header = header
+        self.tuples = tuples
+    }
 }
 
 /// Parsed header of an RTMP Data or RTMP Response packet (`DDP type = 1`).
@@ -229,9 +273,104 @@ public enum RTMPBuilder {
         data.append(RTMPConstants.version)
         return data
     }
+    /// Build a non-extended 4-byte RTMP Response (`DDP type = 1`).
+    public static func nonExtendedResponsePacket(routerNet: UInt16, routerNode: UInt8) -> Data {
+        Data([
+            UInt8((routerNet >> 8) & 0xFF),
+            UInt8(routerNet & 0xFF),
+            0x08,
+            routerNode,
+        ])
+    }
+
+    /// Build one or more RTMP Data packets (`DDP type = 1`, each <= 586 bytes),
+    /// never splitting a tuple across packet boundaries (Inside AppleTalk Ch. 5).
+    public static func dataPackets(
+        routerNet: UInt16,
+        routerNode: UInt8,
+        portRange: AppleTalkNetworkRange,
+        isExtended: Bool,
+        tuples: [RTMPRouteTuple]
+    ) -> [Data] {
+        func makeHeader() -> Data {
+            if isExtended {
+                return extendedResponsePacket(
+                    routerNet: routerNet,
+                    routerNode: routerNode,
+                    rangeStart: portRange.start,
+                    rangeEnd: portRange.end
+                )
+            } else {
+                var data = nonExtendedResponsePacket(routerNet: routerNet, routerNode: routerNode)
+                data.append(contentsOf: [0x00, 0x00, RTMPConstants.version])
+                return data
+            }
+        }
+
+        if tuples.isEmpty {
+            return [makeHeader()]
+        }
+
+        var packets: [Data] = []
+        var current = makeHeader()
+        for tuple in tuples {
+            let encoded = tuple.encode()
+            if current.count + encoded.count > RTMPConstants.maxDDPPayload {
+                packets.append(current)
+                current = makeHeader()
+            }
+            current.append(encoded)
+        }
+        packets.append(current)
+        return packets
+    }
 }
 
 public enum RTMPParser {
+    /// Parse an RTMP Data packet (`DDP type = 1`), returning the header and all routing tuples.
+    public static func parseDataPacket(_ data: Data) -> RTMPDataPacket? {
+        guard let header = parseData(data) else { return nil }
+        let base = data.startIndex
+        var offset: Int
+        if header.isExtended {
+            // 4-byte router ID header + 6-byte port range tuple already parsed into `header`.
+            offset = base + 10
+        } else if data.count >= 7 && data[base + 4] == 0x00 && data[base + 5] == 0x00 && data[base + 6] == RTMPConstants.version {
+            offset = base + 7
+        } else {
+            return RTMPDataPacket(header: header, tuples: [])
+        }
+
+        var tuples: [RTMPRouteTuple] = []
+        while offset + 3 <= data.endIndex {
+            let netStart = (UInt16(data[offset]) << 8) | UInt16(data[offset + 1])
+            let flagsAndDist = data[offset + 2]
+            let isExt = (flagsAndDist & 0x80) != 0
+            let dist = flagsAndDist & 0x7F
+            if isExt {
+                guard offset + 6 <= data.endIndex else { break }
+                let netEnd = (UInt16(data[offset + 3]) << 8) | UInt16(data[offset + 4])
+                offset += 6
+                if netStart != 0 && netEnd >= netStart {
+                    tuples.append(RTMPRouteTuple(
+                        networkRange: AppleTalkNetworkRange(start: netStart, end: netEnd),
+                        distance: dist,
+                        isExtended: true
+                    ))
+                }
+            } else {
+                offset += 3
+                if netStart != 0 {
+                    tuples.append(RTMPRouteTuple(
+                        networkRange: AppleTalkNetworkRange(start: netStart, end: netStart),
+                        distance: dist,
+                        isExtended: false
+                    ))
+                }
+            }
+        }
+        return RTMPDataPacket(header: header, tuples: tuples)
+    }
     /// Parse an RTMP Data or RTMP Response packet (`DDP type = 1`).
     /// Supports both Phase 2 extended (first tuple at bytes 4..9 with range flag `0x80` and version `0x82`)
     /// and Phase 1 non-extended (bytes 4..6 == `0x00, 0x00, 0x82`, or 4-byte non-extended RTMP Response).
@@ -302,8 +441,14 @@ public enum ZIPConstants {
     public static let ddpProtocolType: UInt8 = 6
 
     // DDP-based ZIP functions (DDP type 6, socket 6)
+    public static let query: UInt8 = 1
+    public static let reply: UInt8 = 2
     public static let getNetInfoRequest: UInt8 = 5
     public static let getNetInfoReply: UInt8 = 6
+    public static let notify: UInt8 = 7
+    public static let extendedReply: UInt8 = 8
+    public static let maxDDPPayload = 586
+    public static let maxATPDataPayload = 578
 
     // ATP-based ZIP functions (DDP type 3, socket 6, userBytes[0])
     public static let atpGetMyZone: UInt8 = 7
@@ -375,6 +520,79 @@ public struct ZIPATPQueryResponse: Equatable, Sendable {
 }
 
 public enum ZIPBuilder {
+    /// Build a ZIP `Query` packet (`DDP type = 6`, function `1`).
+    public static func queryPacket(networks: [UInt16]) -> Data {
+        let capped = Array(networks.prefix(255))
+        var data = Data(capacity: 2 + capped.count * 2)
+        data.append(ZIPConstants.query)
+        data.append(UInt8(capped.count))
+        for net in capped {
+            data.append(UInt8((net >> 8) & 0xFF))
+            data.append(UInt8(net & 0xFF))
+        }
+        return data
+    }
+
+    /// Build one or more ZIP `Reply` (`0x02`) or `ExtendedReply` (`0x08`) packets for the requested networks.
+    /// Per Inside AppleTalk Ch. 8 p. 8-12..8-15:
+    /// - If a network's entire zone list fits in one 586-byte DDP packet, emit `ZIP Reply (0x02)` (packing multiple
+    ///   networks if they fit).
+    /// - If a single network's zone list exceeds one DDP packet, emit one or more `ZIP Extended Reply (0x08)`
+    ///   packets for that network where byte 1 is the total number of zones in that network's list.
+    public static func replyPackets(networkZones: [(network: UInt16, zones: [String])]) -> [Data] {
+        var packets: [Data] = []
+        var current = Data([ZIPConstants.reply, 0])
+        var currentNetworkCount: UInt8 = 0
+
+        func flushRegular() {
+            if currentNetworkCount > 0 {
+                current[1] = currentNetworkCount
+                packets.append(current)
+                current = Data([ZIPConstants.reply, 0])
+                currentNetworkCount = 0
+            }
+        }
+
+        for (net, zones) in networkZones where !zones.isEmpty {
+            let encodedTuples: [Data] = zones.map { zone in
+                let bytes = AppleTalkNameCodec.encode(zone)
+                var t = Data(capacity: 3 + bytes.count)
+                t.append(UInt8((net >> 8) & 0xFF))
+                t.append(UInt8(net & 0xFF))
+                t.append(UInt8(bytes.count))
+                t.append(contentsOf: bytes)
+                return t
+            }
+            let totalBytes = encodedTuples.reduce(0) { $0 + $1.count }
+
+            if 2 + totalBytes <= ZIPConstants.maxDDPPayload {
+                if currentNetworkCount == 255 || current.count + totalBytes > ZIPConstants.maxDDPPayload {
+                    flushRegular()
+                }
+                for t in encodedTuples {
+                    current.append(t)
+                }
+                currentNetworkCount &+= 1
+            } else {
+                flushRegular()
+                let totalZoneCount = UInt8(min(zones.count, 255))
+                var ext = Data([ZIPConstants.extendedReply, totalZoneCount])
+                for t in encodedTuples {
+                    if ext.count + t.count > ZIPConstants.maxDDPPayload {
+                        packets.append(ext)
+                        ext = Data([ZIPConstants.extendedReply, totalZoneCount])
+                    }
+                    ext.append(t)
+                }
+                if ext.count > 2 {
+                    packets.append(ext)
+                }
+            }
+        }
+        flushRegular()
+        return packets
+    }
+
     /// Build a ZIP `GetNetInfo` Request (`DDP type = 6`, `destSocket = 6`).
     /// Per Inside AppleTalk Ch. 8: byte 0 = 0x05, bytes 1..5 = five 0x00 bytes,
     /// byte 6 = zoneNameLen, bytes 7.. = zoneName.
@@ -460,6 +678,73 @@ public enum ZIPBuilder {
 }
 
 public enum ZIPParser {
+    /// Parse a ZIP `GetNetInfo` Request (`DDP type = 6`, byte 0 == `0x05`). Returns requested zone name (may be empty).
+    public static func parseGetNetInfoRequest(_ data: Data) -> String? {
+        guard data.count >= 7 else { return nil }
+        let base = data.startIndex
+        guard data[base] == ZIPConstants.getNetInfoRequest else { return nil }
+        let len = Int(data[base + 6])
+        guard base + 7 + len <= data.endIndex else { return nil }
+        return AppleTalkNameCodec.decode(data[(base + 7)..<(base + 7 + len)])
+    }
+
+    /// Parse a ZIP `Query` (`DDP type = 6`, byte 0 == `0x01`). Returns queried network start numbers.
+    public static func parseQuery(_ data: Data) -> [UInt16]? {
+        guard data.count >= 2 else { return nil }
+        let base = data.startIndex
+        guard data[base] == ZIPConstants.query else { return nil }
+        let count = Int(data[base + 1])
+        guard data.count >= 2 + count * 2 else { return nil }
+        var nets: [UInt16] = []
+        nets.reserveCapacity(count)
+        for i in 0..<count {
+            let off = base + 2 + i * 2
+            nets.append((UInt16(data[off]) << 8) | UInt16(data[off + 1]))
+        }
+        return nets
+    }
+
+    /// Parse a ZIP `Reply` (`0x02`) or `ExtendedReply` (`0x08`).
+    /// Reads all `(network, zoneName)` tuples until end of payload.
+    public static func parseReply(_ data: Data) -> (isExtended: Bool, countField: UInt8, entries: [(network: UInt16, zone: String)])? {
+        guard data.count >= 2 else { return nil }
+        let base = data.startIndex
+        let fn = data[base]
+        guard fn == ZIPConstants.reply || fn == ZIPConstants.extendedReply else { return nil }
+        let countField = data[base + 1]
+        var offset = base + 2
+        var entries: [(network: UInt16, zone: String)] = []
+        while offset + 3 <= data.endIndex {
+            let net = (UInt16(data[offset]) << 8) | UInt16(data[offset + 1])
+            let len = Int(data[offset + 2])
+            offset += 3
+            guard offset + len <= data.endIndex else { break }
+            let zone = AppleTalkNameCodec.decode(data[offset..<(offset + len)])
+            offset += len
+            if !zone.isEmpty {
+                entries.append((net, zone))
+            }
+        }
+        return (fn == ZIPConstants.extendedReply, countField, entries)
+    }
+
+    /// Parse an ATP `TReq` packet sent to a router's ZIS (socket 6) for
+    /// `GetMyZone` (7), `GetZoneList` (8), or `GetLocalZones` (9).
+    public static func parseATPQueryRequest(_ data: Data) -> (transactionID: UInt16, function: UInt8, startIndex: UInt16)? {
+        guard data.count >= 8 else { return nil }
+        let base = data.startIndex
+        guard (data[base] & ZIPConstants.atpControlTypeMask) == ZIPConstants.atpControlTReqALO else {
+            return nil
+        }
+        let tid = (UInt16(data[base + 2]) << 8) | UInt16(data[base + 3])
+        let fn = data[base + 4]
+        guard fn == ZIPConstants.atpGetMyZone || fn == ZIPConstants.atpGetZoneList || fn == ZIPConstants.atpGetLocalZones else {
+            return nil
+        }
+        let startIndex = (UInt16(data[base + 6]) << 8) | UInt16(data[base + 7])
+        return (tid, fn, startIndex)
+    }
+
     /// Parse a ZIP `GetNetInfo` Reply (`DDP type = 6`, byte 0 == `0x06`).
     public static func parseGetNetInfoReply(_ data: Data) -> ZIPGetNetInfoReply? {
         guard data.count >= 8 else { return nil }

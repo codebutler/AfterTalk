@@ -1,0 +1,505 @@
+// RouterConfiguration.swift
+// AppleTalkRouter
+//
+// Configuration models, CLI port spec parser, and live snapshot types
+// for AfterTalk's Phase 2 AppleTalk Internet Router.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import AppleTalkCore
+
+/// Transport type for a router port.
+public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
+    /// Raw Ethernet Phase 2 EtherTalk (BPF / AF_PACKET / RawFrameDevice).
+    case etherTalk = "ethertalk"
+    /// Zero-privilege LocalTalk over UDP multicast (239.192.76.84:1954).
+    case ltoUDP = "ltoudp"
+    /// RFC 1504 AURP exterior-router tunnel (UDP 387).
+    case aurp = "aurp"
+
+    public var displayName: String {
+        switch self {
+        case .etherTalk: return "EtherTalk"
+        case .ltoUDP: return "LocalTalk over UDP"
+        case .aurp: return "AURP"
+        }
+    }
+}
+
+/// Seeding behavior for an AppleTalk router port (Inside AppleTalk Ch. 5 & Ch. 8).
+public enum RouterSeedMode: String, Codable, CaseIterable, Sendable {
+    /// Authoritatively seeds the configured network range and zones.
+    case seed = "seed"
+    /// Learns network range via RTMP and zones via ZIP from an existing seed router.
+    case nonSeed = "nonseed"
+    /// Probes for an existing router first; adopts its config if found, otherwise seeds.
+    case softSeed = "softseed"
+
+    public var displayName: String {
+        switch self {
+        case .seed: return "Seed"
+        case .nonSeed: return "Non-Seed"
+        case .softSeed: return "Soft-Seed"
+        }
+    }
+}
+
+/// Configuration validation and CLI spec parsing errors.
+public enum RouterConfigError: Error, LocalizedError, Equatable, Sendable {
+    case invalidPortSpec(String)
+    case invalidNetworkRange(String)
+    case missingSeedRange(String)
+    case missingSeedZones(String)
+    case duplicatePortID(String)
+    case overlappingRanges(String, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidPortSpec(let spec):
+            return "Invalid router port specification '\(spec)'. Expected <iface>:<start-end>:<zone> (or <iface>:nonseed)."
+        case .invalidNetworkRange(let raw):
+            return "Invalid AppleTalk network range '\(raw)'. Expected <net> or <start>-<end> (1...65279)."
+        case .missingSeedRange(let id):
+            return "Seed port '\(id)' requires a network range."
+        case .missingSeedZones(let id):
+            return "Seed port '\(id)' requires at least one zone name."
+        case .duplicatePortID(let id):
+            return "Duplicate router port ID '\(id)'."
+        case .overlappingRanges(let a, let b):
+            return "Router ports '\(a)' and '\(b)' have overlapping network ranges."
+        }
+    }
+}
+
+/// Configuration for a single AppleTalk router port.
+public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
+    public var id: String
+    public var kind: RouterPortKind
+    /// Interface or endpoint identifier:
+    /// - `.etherTalk`: BSD/Linux interface name (e.g. `"en0"`, `"vmenet0"`).
+    /// - `.ltoUDP`: multicast `"group:port"` (default `"239.192.76.84:1954"`).
+    /// - `.aurp`: peer `"host:port"` (default port `387`).
+    public var interface: String
+    public var seedMode: RouterSeedMode
+    public var networkRange: AppleTalkNetworkRange?
+    public var zones: [String]
+    public var defaultZone: String?
+    public var preferredNode: UInt8?
+    /// Local UDP port for AURP peering (default 387).
+    public var localPort: UInt16
+
+    /// Whether this port uses Phase 2 extended addressing (EtherTalk, AURP) or
+    /// non-extended LocalTalk addressing (LToUDP).
+    public var isExtended: Bool {
+        kind != .ltoUDP
+    }
+
+    /// Effective default zone (explicit `defaultZone` if present in `zones`, else first zone).
+    public var effectiveDefaultZone: String? {
+        if let explicit = defaultZone, !explicit.isEmpty {
+            if zones.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, explicit) }) {
+                return explicit
+            }
+        }
+        return zones.first
+    }
+
+    public init(
+        id: String? = nil,
+        kind: RouterPortKind,
+        interface: String,
+        seedMode: RouterSeedMode = .seed,
+        networkRange: AppleTalkNetworkRange? = nil,
+        zones: [String] = [],
+        defaultZone: String? = nil,
+        preferredNode: UInt8? = nil,
+        localPort: UInt16 = AURPConstants.defaultPort
+    ) {
+        self.id = id ?? "\(kind.rawValue):\(interface)"
+        self.kind = kind
+        self.interface = interface
+        self.seedMode = seedMode
+        self.networkRange = networkRange
+        self.zones = zones
+        self.defaultZone = defaultZone ?? zones.first
+        self.preferredNode = preferredNode
+        self.localPort = localPort
+    }
+
+    /// Validate a single port configuration.
+    public func validate() throws {
+        if kind == .aurp {
+            return
+        }
+        switch seedMode {
+        case .seed, .softSeed:
+            guard let range = networkRange, range.start >= 1, range.end <= 0xFEFF else {
+                throw RouterConfigError.missingSeedRange(id)
+            }
+            if kind == .ltoUDP && range.start != range.end {
+                throw RouterConfigError.invalidNetworkRange("\(range.start)-\(range.end) (LToUDP is non-extended and uses a single network number)")
+            }
+            let nonEmptyZones = zones.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            guard !nonEmptyZones.isEmpty else {
+                throw RouterConfigError.missingSeedZones(id)
+            }
+        case .nonSeed:
+            break
+        }
+    }
+
+    /// Parse a CLI `--port` spec into a `RouterPortConfig`.
+    ///
+    /// Accepted forms:
+    /// - `vmenet0:100-105:Engineering` (EtherTalk seed, single zone)
+    /// - `vmenet0:100-105:Engineering,QA` (EtherTalk seed, multiple zones; first is default)
+    /// - `en0:nonseed` (EtherTalk non-seed)
+    /// - `en0:softseed:100-105:Engineering` (EtherTalk soft-seed)
+    /// - `ltoudp:200-200:LocalTalk` or `ltoudp:200:LocalTalk` (LToUDP default multicast group)
+    /// - `ltoudp@239.192.76.84:1954:200:LocalTalk` (LToUDP custom multicast group/port)
+    public static func parseCLISpec(_ spec: String) throws -> RouterPortConfig {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw RouterConfigError.invalidPortSpec(spec)
+        }
+
+        // Handle optional `ltoudp@group:port:...` prefix cleanly before splitting on ":"
+        var head: String
+        var tailParts: [String]
+        if trimmed.lowercased().hasPrefix("ltoudp@") {
+            let afterAt = String(trimmed.dropFirst("ltoudp@".count))
+            let parts = afterAt.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            // Expect group, port, range/mode, [zone...]
+            guard parts.count >= 3 else {
+                throw RouterConfigError.invalidPortSpec(spec)
+            }
+            head = "ltoudp@\(parts[0]):\(parts[1])"
+            tailParts = Array(parts.dropFirst(2))
+        } else {
+            let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count >= 2 else {
+                throw RouterConfigError.invalidPortSpec(spec)
+            }
+            head = parts[0]
+            tailParts = Array(parts.dropFirst())
+        }
+
+        let kind: RouterPortKind
+        let iface: String
+        let lowerHead = head.lowercased()
+        if lowerHead == "ltoudp" {
+            kind = .ltoUDP
+            iface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
+        } else if lowerHead.hasPrefix("ltoudp@") {
+            kind = .ltoUDP
+            let rest = String(head.dropFirst("ltoudp@".count))
+            guard let parsed = LToUDPConstants.parseSpec(rest) else {
+                throw RouterConfigError.invalidPortSpec(spec)
+            }
+            iface = "\(parsed.group):\(parsed.port)"
+        } else {
+            kind = .etherTalk
+            iface = head
+        }
+
+        if tailParts.count == 1 && tailParts[0].lowercased() == "nonseed" {
+            return RouterPortConfig(
+                id: kind == .ltoUDP ? "ltoudp" : iface,
+                kind: kind,
+                interface: iface,
+                seedMode: .nonSeed
+            )
+        }
+
+        var mode: RouterSeedMode = .seed
+        var idx = 0
+        if tailParts[0].lowercased() == "softseed" {
+            mode = .softSeed
+            idx = 1
+        } else if tailParts[0].lowercased() == "seed" {
+            mode = .seed
+            idx = 1
+        }
+
+        guard tailParts.count >= idx + 2 else {
+            throw RouterConfigError.invalidPortSpec(spec)
+        }
+        let rangeRaw = tailParts[idx]
+        let zonesRaw = tailParts[(idx + 1)...].joined(separator: ":")
+
+        let range = try parseNetworkRange(rangeRaw)
+        if kind == .ltoUDP && range.start != range.end {
+            throw RouterConfigError.invalidNetworkRange(rangeRaw)
+        }
+
+        let zones = zonesRaw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !zones.isEmpty else {
+            throw RouterConfigError.missingSeedZones(iface)
+        }
+
+        let port = RouterPortConfig(
+            id: kind == .ltoUDP ? "ltoudp" : iface,
+            kind: kind,
+            interface: iface,
+            seedMode: mode,
+            networkRange: range,
+            zones: zones,
+            defaultZone: zones.first
+        )
+        try port.validate()
+        return port
+    }
+
+    /// Parse a CLI `--aurp-peer <host[:port]>` specification.
+    public static func parseAURPPeerSpec(
+        _ spec: String,
+        localPort: UInt16 = AURPConstants.defaultPort
+    ) throws -> RouterPortConfig {
+        guard let parsed = AURPConstants.parseSpec(spec) else {
+            throw RouterConfigError.invalidPortSpec(spec)
+        }
+        let endpoint = "\(parsed.peerHost):\(parsed.peerPort)"
+        let resolvedLocalPort = parsed.localPort != AURPConstants.defaultPort ? parsed.localPort : localPort
+        return RouterPortConfig(
+            id: "aurp:\(endpoint)",
+            kind: .aurp,
+            interface: endpoint,
+            seedMode: .nonSeed,
+            localPort: resolvedLocalPort
+        )
+    }
+
+    /// Parse `"100-105"` or `"200"` into a validated `AppleTalkNetworkRange` (`1...65279`).
+    public static func parseNetworkRange(_ raw: String) throws -> AppleTalkNetworkRange {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
+        let start: UInt16
+        let end: UInt16
+        if parts.count == 1 {
+            guard let n = UInt16(parts[0]), n >= 1, n <= 0xFEFF else {
+                throw RouterConfigError.invalidNetworkRange(raw)
+            }
+            start = n
+            end = n
+        } else if parts.count == 2 {
+            guard let s = UInt16(parts[0]), let e = UInt16(parts[1]),
+                  s >= 1, e <= 0xFEFF, s <= e else {
+                throw RouterConfigError.invalidNetworkRange(raw)
+            }
+            start = s
+            end = e
+        } else {
+            throw RouterConfigError.invalidNetworkRange(raw)
+        }
+        return AppleTalkNetworkRange(start: start, end: end)
+    }
+}
+
+/// Top-level router configuration with injectable timers for deterministic testing.
+public struct AppleTalkRouterConfig: Equatable, Sendable {
+    public var ports: [RouterPortConfig]
+    /// RTMP Data broadcast interval (Inside AppleTalk Ch. 5: 10 seconds).
+    public var rtmpBroadcastInterval: Duration
+    /// RTMP validity aging timer interval (Inside AppleTalk Ch. 5: 20 seconds).
+    public var rtmpValidityInterval: Duration
+    /// ZIP Query retransmission interval (Inside AppleTalk Ch. 8: 10 seconds).
+    public var zipQueryInterval: Duration
+    /// Probe timeout before a soft-seed port asserts its own seed configuration.
+    public var softSeedProbeTimeout: Duration
+
+    public init(
+        ports: [RouterPortConfig],
+        rtmpBroadcastInterval: Duration = .seconds(10),
+        rtmpValidityInterval: Duration = .seconds(20),
+        zipQueryInterval: Duration = .seconds(10),
+        softSeedProbeTimeout: Duration = .milliseconds(1200)
+    ) {
+        self.ports = ports
+        self.rtmpBroadcastInterval = rtmpBroadcastInterval
+        self.rtmpValidityInterval = rtmpValidityInterval
+        self.zipQueryInterval = zipQueryInterval
+        self.softSeedProbeTimeout = softSeedProbeTimeout
+    }
+
+    public func validate() throws {
+        var seenIDs = Set<String>()
+        var seededRanges: [(id: String, range: AppleTalkNetworkRange)] = []
+
+        for port in ports {
+            guard seenIDs.insert(port.id).inserted else {
+                throw RouterConfigError.duplicatePortID(port.id)
+            }
+            try port.validate()
+            if port.kind != .aurp, port.seedMode != .nonSeed, let range = port.networkRange {
+                for existing in seededRanges {
+                    if range.start <= existing.range.end && existing.range.start <= range.end {
+                        throw RouterConfigError.overlappingRanges(existing.id, port.id)
+                    }
+                }
+                seededRanges.append((port.id, range))
+            }
+        }
+    }
+}
+
+// MARK: - Live Snapshots for CLI & GUI
+
+public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let kind: RouterPortKind
+    public let interface: String
+    public let seedMode: RouterSeedMode
+    public let isExtended: Bool
+    public let isActive: Bool
+    public let isSeeded: Bool
+    public let address: AppleTalkAddress?
+    public let networkRange: AppleTalkNetworkRange?
+    public let zones: [String]
+    public let defaultZone: String?
+    public let rxPackets: UInt64
+    public let txPackets: UInt64
+    public let forwardedPackets: UInt64
+    public let droppedPackets: UInt64
+    public let localDeliveredPackets: UInt64
+
+    public init(
+        id: String,
+        kind: RouterPortKind,
+        interface: String,
+        seedMode: RouterSeedMode,
+        isExtended: Bool,
+        isActive: Bool,
+        isSeeded: Bool,
+        address: AppleTalkAddress?,
+        networkRange: AppleTalkNetworkRange?,
+        zones: [String],
+        defaultZone: String?,
+        rxPackets: UInt64 = 0,
+        txPackets: UInt64 = 0,
+        forwardedPackets: UInt64 = 0,
+        droppedPackets: UInt64 = 0,
+        localDeliveredPackets: UInt64 = 0
+    ) {
+        self.id = id
+        self.kind = kind
+        self.interface = interface
+        self.seedMode = seedMode
+        self.isExtended = isExtended
+        self.isActive = isActive
+        self.isSeeded = isSeeded
+        self.address = address
+        self.networkRange = networkRange
+        self.zones = zones
+        self.defaultZone = defaultZone
+        self.rxPackets = rxPackets
+        self.txPackets = txPackets
+        self.forwardedPackets = forwardedPackets
+        self.droppedPackets = droppedPackets
+        self.localDeliveredPackets = localDeliveredPackets
+    }
+}
+
+public struct RouteTableEntrySnapshot: Equatable, Sendable {
+    public let networkRange: AppleTalkNetworkRange
+    public let portID: String
+    public let nextHop: AppleTalkAddress?
+    public let hops: UInt8
+    public let state: RouteState
+    public let isExtended: Bool
+    public let zones: [String]
+
+    public init(
+        networkRange: AppleTalkNetworkRange,
+        portID: String,
+        nextHop: AppleTalkAddress?,
+        hops: UInt8,
+        state: RouteState,
+        isExtended: Bool,
+        zones: [String]
+    ) {
+        self.networkRange = networkRange
+        self.portID = portID
+        self.nextHop = nextHop
+        self.hops = hops
+        self.state = state
+        self.isExtended = isExtended
+        self.zones = zones
+    }
+}
+
+public struct ZoneTableEntrySnapshot: Equatable, Sendable {
+    public let zoneName: String
+    public let networks: [AppleTalkNetworkRange]
+    public let portIDs: [String]
+
+    public init(zoneName: String, networks: [AppleTalkNetworkRange], portIDs: [String]) {
+        self.zoneName = zoneName
+        self.networks = networks
+        self.portIDs = portIDs
+    }
+}
+
+public struct RouterStatsSnapshot: Equatable, Sendable {
+    public let totalForwarded: UInt64
+    public let totalDropped: UInt64
+    public let totalLocalDelivered: UInt64
+    public let hopLimitDrops: UInt64
+    public let noRouteDrops: UInt64
+    public let checksumDrops: UInt64
+
+    public init(
+        totalForwarded: UInt64 = 0,
+        totalDropped: UInt64 = 0,
+        totalLocalDelivered: UInt64 = 0,
+        hopLimitDrops: UInt64 = 0,
+        noRouteDrops: UInt64 = 0,
+        checksumDrops: UInt64 = 0
+    ) {
+        self.totalForwarded = totalForwarded
+        self.totalDropped = totalDropped
+        self.totalLocalDelivered = totalLocalDelivered
+        self.hopLimitDrops = hopLimitDrops
+        self.noRouteDrops = noRouteDrops
+        self.checksumDrops = checksumDrops
+    }
+}
+
+public struct RouterSnapshot: Equatable, Sendable {
+    public let isRunning: Bool
+    public let startedAt: Date?
+    public let ports: [RouterPortSnapshot]
+    public let routes: [RouteTableEntrySnapshot]
+    public let zones: [ZoneTableEntrySnapshot]
+    public let stats: RouterStatsSnapshot
+
+    public static let stopped = RouterSnapshot(
+        isRunning: false,
+        startedAt: nil,
+        ports: [],
+        routes: [],
+        zones: [],
+        stats: RouterStatsSnapshot()
+    )
+
+    public init(
+        isRunning: Bool,
+        startedAt: Date?,
+        ports: [RouterPortSnapshot],
+        routes: [RouteTableEntrySnapshot],
+        zones: [ZoneTableEntrySnapshot],
+        stats: RouterStatsSnapshot
+    ) {
+        self.isRunning = isRunning
+        self.startedAt = startedAt
+        self.ports = ports
+        self.routes = routes
+        self.zones = zones
+        self.stats = stats
+    }
+}

@@ -216,14 +216,16 @@ public enum LToUDPError: Error, LocalizedError, Sendable {
 
 /// Low-level POSIX UDP multicast socket wrapper using `DispatchSourceRead` for
 /// zero-polling, sub-millisecond packet delivery on both macOS and Linux.
-private final class LToUDPMulticastSocket: @unchecked Sendable {
+public final class LToUDPMulticastSocket: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.ltoudp.rx", qos: .userInitiated)
     private var groupAddr = sockaddr_in()
 
-    func open(group: String, port: UInt16, onPacket: @escaping @Sendable (Data) -> Void) throws {
+    public init() {}
+
+    public func open(group: String, port: UInt16, onPacket: @escaping @Sendable (Data) -> Void) throws {
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         #elseif canImport(Glibc)
@@ -356,7 +358,7 @@ private final class LToUDPMulticastSocket: @unchecked Sendable {
         }
     }
 
-    func send(_ data: Data) throws {
+    public func send(_ data: Data) throws {
         let (sockFD, dest) = lock.withLock { (fd, groupAddr) }
         guard sockFD >= 0 else {
             throw AppleTalkIOError.deviceNotOpen
@@ -379,7 +381,7 @@ private final class LToUDPMulticastSocket: @unchecked Sendable {
         }
     }
 
-    func close() {
+    public func close() {
         let sourceToCancel = lock.withLock { () -> DispatchSourceRead? in
             let src = readSource
             readSource = nil

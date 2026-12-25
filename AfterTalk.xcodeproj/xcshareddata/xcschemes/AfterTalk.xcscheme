@@ -44,6 +44,20 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "B4C5016D0FE86B7897825F96"
+               BuildableName = "libAppleTalkRouter.a"
+               BlueprintName = "AppleTalkRouter"
+               ReferencedContainer = "container:AfterTalk.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "7D96830118FE72DDD84BA486"
                BuildableName = "libMacIPGateway.a"
                BlueprintName = "MacIPGateway"
