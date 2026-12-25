@@ -311,21 +311,90 @@ void PlatinumRenderScrollbar(
     int sb_top = (int)bb_frame.Min.y;
     int sb_right = (int)bb_frame.Max.x;
     int sb_bottom = (int)bb_frame.Max.y;
-    bool flush_child = (window->Flags & ImGuiWindowFlags_ChildWindow) != 0 && window->WindowBorderSize == 0.0f;
-    if (axis == ImGuiAxis_Y)
+
+    const bool is_child = (window->Flags & ImGuiWindowFlags_ChildWindow) != 0;
+    const bool bordered_child = is_child && window->WindowBorderSize > 0.0f;
+    ImGuiWindow* root = window->RootWindow;
+    const bool touches_root_right = is_child && window->WindowBorderSize == 0.0f && root != NULL
+        && root->WindowBorderSize > 0.0f
+        && fabsf((window->Pos.x + window->Size.x) - root->InnerRect.Max.x) <= 1.0f;
+    const bool touches_root_bottom = is_child && window->WindowBorderSize == 0.0f && root != NULL
+        && root->WindowBorderSize > 0.0f
+        && fabsf((window->Pos.y + window->Size.y) - root->InnerRect.Max.y) <= 1.0f;
+    const bool flush_root_child = touches_root_right || touches_root_bottom;
+    const bool inset_borderless_child = is_child && window->WindowBorderSize == 0.0f && !flush_root_child;
+
+    bool expand_clip = false;
+    if (bordered_child)
     {
-        if (flush_child) sb_top -= 1;
-        sb_right += 1;
-        if (window->ScrollbarX) sb_bottom += 1;
+        // Share all outer 1px black scrollbar borders with the child's own 1px frame
+        // so top, bottom, left, and right edges never double up to 2px.
+        if (axis == ImGuiAxis_Y)
+        {
+            sb_top -= 1;
+            sb_right += 1;
+            sb_bottom += 1;
+        }
+        else
+        {
+            sb_left -= 1;
+            sb_right += 1;
+            sb_bottom += 1;
+        }
+        expand_clip = true;
+    }
+    else if (flush_root_child)
+    {
+        // Full-bleed child touching WDEF 64's inner black window frame (e.g. Finder Icon/List View):
+        // share outer 1px borders with WDEF 64 frame, StatusBar, and grow-box separators.
+        if (axis == ImGuiAxis_Y)
+        {
+            if (window->DC.CurrentTableIdx == -1)
+                sb_top -= 1;
+            sb_right += 1;
+            if (window->ScrollbarX) sb_bottom += 1;
+        }
+        else
+        {
+            sb_left -= 1;
+            if (window->ScrollbarY) sb_right += 1;
+            sb_bottom += 1;
+        }
+        expand_clip = true;
+    }
+    else if (inset_borderless_child)
+    {
+        // Inset borderless child (e.g. scrolling ImGui Table with BordersOuter):
+        // bb_frame's top, right, and bottom already coincide with the table's outer 1px black border.
+        // Shift the inner edge by 1px to fit the 16px CDEF 24 arrow bitmaps inside the outer border.
+        if (axis == ImGuiAxis_Y)
+        {
+            sb_left -= 1;
+            if (window->ScrollbarX) sb_bottom += 1;
+        }
+        else
+        {
+            sb_top -= 1;
+            if (window->ScrollbarY) sb_right += 1;
+        }
+        expand_clip = true;
     }
     else
     {
-        if (flush_child) sb_left -= 1;
-        if (window->ScrollbarY) sb_right += 1;
-        sb_bottom += 1;
+        // Top-level root window scrollbar
+        if (axis == ImGuiAxis_Y)
+        {
+            sb_right += 1;
+            if (window->ScrollbarX) sb_bottom += 1;
+        }
+        else
+        {
+            if (window->ScrollbarY) sb_right += 1;
+            sb_bottom += 1;
+        }
     }
 
-    if (flush_child)
+    if (expand_clip)
         window->DrawList->PushClipRect(ImVec2((float)sb_left, (float)sb_top), ImVec2((float)sb_right, (float)sb_bottom), false);
     platinum_draw_scrollbar(
         window->DrawList,
@@ -333,7 +402,7 @@ void PlatinumRenderScrollbar(
         (axis == ImGuiAxis_Y) ? 0 : 1,
         grab_min_norm, grab_max_norm,
         scrollbar_active, held, arrow_pressed, window_focused);
-    if (flush_child)
+    if (expand_clip)
         window->DrawList->PopClipRect();
 }
 

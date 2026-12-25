@@ -2587,29 +2587,17 @@ static void _draw_vertical_scrollbar(ImDrawList* dl,
 {
     int height = bottom - top;
 
-    // Mac OS 8/9: both arrow buttons stacked at BOTTOM
-    int arrow_area = ARROW_SIZE * 2;
-
-    // Arrow button rects (both at bottom)
-    int up_top    = bottom - arrow_area;
-    int up_bottom = bottom - ARROW_SIZE;
+    // Mac OS 8/9: both 16x16 arrow buttons stacked at BOTTOM, sharing their 1px black
+    // seam so the divider between up/down arrows (and between thumb and up-arrow) is 1px.
+    int up_top    = bottom - (ARROW_SIZE * 2 - 1);
+    int up_bottom = bottom - (ARROW_SIZE - 1);
     int dn_top    = bottom - ARROW_SIZE;
     int dn_bottom = bottom;
 
-    // Track rect (from top of control to arrow pair)
-    int track_top    = top + ARROW_SIZE;       // leave room for top frame area
-    int track_bottom = bottom - arrow_area;
+    // Track runs from top to up_top + 1 (sharing up-arrow's 1px top black border)
+    int track_top    = top;
+    int track_bottom = up_top + 1;
     int track_height = track_bottom - track_top;
-
-    // But per the Python: track starts right below top frame at top + ARROW_SIZE?
-    // Actually in the Python, the track is between up_rect and down_rect which are
-    // at top and bottom. We need to re-interpret for Mac OS 8/9 double-arrow style.
-    //
-    // Mac OS 8/9 style: track goes from top to (bottom - 2*ARROW_SIZE), then
-    // two arrow buttons stacked at the bottom.
-    track_top = top;
-    track_bottom = bottom - arrow_area;
-    track_height = track_bottom - track_top;
 
     // Draw track background -- FUN_00001330: RGBBackColor(0xEE) + EraseRect
     // draw.rectangle([left, track_top, right - 1, track_bottom - 1], fill=TRACK_FILL)
@@ -2677,18 +2665,15 @@ static void _draw_horizontal_scrollbar(ImDrawList* dl,
 {
     int width = right - left;
 
-    // Mac OS 8/9: both arrow buttons stacked at RIGHT
-    int arrow_area = ARROW_SIZE * 2;
-
-    // Arrow button rects (both at right)
-    int left_arrow_left  = right - arrow_area;
-    int left_arrow_right = right - ARROW_SIZE;
-    int right_arrow_left = right - ARROW_SIZE;
+    // Mac OS 8/9: both 16x16 arrow buttons stacked at RIGHT, sharing their 1px black seam.
+    int left_arrow_left   = right - (ARROW_SIZE * 2 - 1);
+    int left_arrow_right  = right - (ARROW_SIZE - 1);
+    int right_arrow_left  = right - ARROW_SIZE;
     int right_arrow_right = right;
 
-    // Track rect (from left of control to arrow pair)
+    // Track runs from left to left_arrow_left + 1 (sharing left-arrow's 1px left black border)
     int track_left  = left;
-    int track_right = right - arrow_area;
+    int track_right = left_arrow_left + 1;
     int track_width = track_right - track_left;
 
     // Draw track background -- FUN_00001330: RGBBackColor(0xEE) + EraseRect

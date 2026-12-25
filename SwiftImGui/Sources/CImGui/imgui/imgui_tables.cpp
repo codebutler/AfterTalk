@@ -3450,7 +3450,7 @@ void ImGui::TableHeader(const char* label)
         const int hdr_t = (int)floorf(has_outer_h ? ImMax(cell_r.Min.y, table->BgClipRect.Min.y) : cell_r.Min.y);
         int hdr_r;
         if (is_last_col && has_scrollbar_y)
-            hdr_r = (int)floorf(table->InnerWindow->InnerRect.Max.x);
+            hdr_r = (int)floorf(table->InnerWindow->InnerRect.Max.x) - (has_outer_v ? 1 : 0);
         else if (is_last_col && has_outer_v)
             hdr_r = (int)floorf(ImMin(cell_r.Max.x, table->BgClipRect.Max.x));
         else
@@ -3459,7 +3459,7 @@ void ImGui::TableHeader(const char* label)
 
         ImDrawList* dl = window->DrawList;
         const float clip_max_x = (is_last_col && has_scrollbar_y)
-            ? table->InnerWindow->InnerRect.Max.x
+            ? (float)hdr_r
             : ImMin((float)hdr_r, table->BgClipRect.Max.x);
         const ImVec2 clip_min(ImMax((float)hdr_l, table->BgClipRect.Min.x), ImMax((float)hdr_t, table->BgClipRect.Min.y));
         const ImVec2 clip_max(clip_max_x, ImMin(bb.Max.y, table->BgClipRect.Max.y));
