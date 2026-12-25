@@ -1423,6 +1423,7 @@ final class AppState {
         #endif
         stopDiscovery()
         fileSharingService.stop()
+        fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()
         connectTask?.cancel()

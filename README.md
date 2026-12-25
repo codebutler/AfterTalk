@@ -15,6 +15,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol) implementation in pure
 - **AFP Server** - Share directories to Classic Macs via native AppleTalk
 - **WebAssembly / WASI Embed (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module for browser/WASM runtimes
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
+- **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency)
 - **Classic Mac Driver** - UDP tunnel driver for System 7-9
 
 ## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
@@ -115,6 +116,21 @@ aft afp serve --transport ethertalk --interface vmenet0 \
   --name "AfterTalk" --volume /path/to/share:Share
 ```
 
+### Mounting AFP Volumes on Linux (FUSE 3)
+
+Mount an AFP volume directly into the Linux VFS (requires `fuse3` / `fusermount3`, no root required for TCP/IP):
+
+```bash
+mkdir -p /tmp/mac-share
+aft afp mount /tmp/mac-share --host 192.168.1.100 --user <username> --password-stdin --volume "Macintosh HD"
+
+# Classic Mac resource forks and FinderInfo are exposed as Linux extended attributes:
+getfattr -d /tmp/mac-share/SimpleText   # user.com.apple.ResourceFork, user.com.apple.FinderInfo
+
+# Unmount:
+fusermount3 -u /tmp/mac-share
+```
+
 ### Interactive REPL Commands
 
 When connected to an AFP server, the following commands are available:
@@ -191,6 +207,7 @@ AfterTalk/
 │   └── AfterTalkHelper/     # XPC helper daemon
 ├── Libraries/
 │   ├── AFPProtocol/         # AFP 2.x client & wire protocol
+│   ├── AFPFuse/             # Pure-Swift Linux FUSE 3 filesystem & /dev/fuse mount driver
 │   ├── AFPServer/           # AFP 2.x file server
 │   ├── AFPSession/          # High-level AFP session management
 │   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, Keychain store)
