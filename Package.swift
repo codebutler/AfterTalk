@@ -149,6 +149,15 @@ var packageTargets: [Target] = [
         ]
     ),
 
+    // Pure-Swift Classic Mac archive, encoding, and HFS disk image library
+    .target(
+        name: "ClassicMacArchives",
+        dependencies: [
+            "Utilities",
+        ],
+        path: "Libraries/ClassicMacArchives"
+    ),
+
     // AFP Server library - AFP file server implementation
     .target(
         name: "AFPServer",
@@ -267,6 +276,11 @@ var packageTargets: [Target] = [
         name: "UtilitiesTests",
         dependencies: ["Utilities"],
         path: "Tests/UtilitiesTests"
+    ),
+    .testTarget(
+        name: "ClassicMacArchivesTests",
+        dependencies: ["ClassicMacArchives", "Utilities"],
+        path: "Tests/ClassicMacArchivesTests"
     ),
     .testTarget(
         name: "SharedTests",
@@ -389,6 +403,7 @@ if enableGUI {
                 "AppleTalkCore",
                 "AppleTalkRouter",
                 "AppleTalkP2P",
+                "ClassicMacArchives",
                 "MacIPGateway",
                 "PAPProtocol",
                 "TimeServer",
@@ -501,6 +516,11 @@ let package = Package(
         .library(
             name: "RetroProxy",
             targets: ["RetroProxy"]
+        ),
+        // Classic Mac archive, encoding, and HFS disk image support
+        .library(
+            name: "ClassicMacArchives",
+            targets: ["ClassicMacArchives"]
         ),
         // AFP CLI client
         .executable(

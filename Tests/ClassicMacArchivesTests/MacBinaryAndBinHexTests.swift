@@ -1,0 +1,183 @@
+// MacBinaryAndBinHexTests.swift
+// ClassicMacArchivesTests
+
+import Foundation
+import Testing
+import Utilities
+@testable import ClassicMacArchives
+
+@Suite("CRC, MacBinary, and BinHex 4.0")
+struct MacBinaryAndBinHexTests {
+
+    // MARK: - Standard CRC Check Vectors
+
+    @Test("Standard CRC-16-CCITT, CRC-16-IBM, CRC-32, and Mac epoch date vectors")
+    func standardCheckVectors() {
+        let check = Data("123456789".utf8)
+        #expect(ClassicMacCRC.ccitt(check) == 0x31C3)
+        #expect(ClassicMacCRC.ibm(check) == 0xBB3D)
+        #expect(ClassicMacCRC.crc32(check) == 0xCBF4_3926)
+
+        // Mac epoch: Jan 1, 1970 00:00:00 UTC == 2_082_844_800 seconds since 1904-01-01
+        let unixEpoch = ClassicMacDate.date(fromMacTimestamp: 2_082_844_800)
+        #expect(unixEpoch?.timeIntervalSince1970 == 0)
+        #expect(ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 0)) == 2_082_844_800)
+        #expect(ClassicMacDate.date(fromMacTimestamp: 0) == nil)
+
+        // Disk Copy 4.2 checksum on known words
+        let dcData = Data([0x00, 0x02, 0x00, 0x04])
+        // word 0 = 2 -> ror1 = 1; word 1 = 1+4=5 -> ror1 = 0x80000002
+        #expect(ClassicMacCRC.diskCopy42Checksum(dcData) == 0x8000_0002)
+    }
+
+    // MARK: - MacBinary I/II/III
+
+    @Test("MacBinary III full round-trip preserving forks, MacRoman name, FinderInfo, dates, and comment")
+    func macBinaryIIIRoundTrip() throws {
+        var flags: FinderFlags = [.hasCustomIcon, .hasBeenInited, .hasBundle]
+        flags.setLabelColor(6)
+
+        let created = Date(timeIntervalSince1970: 946_684_800) // 2000-01-01 00:00:00 UTC
+        let modified = Date(timeIntervalSince1970: 978_307_200) // 2001-01-01 00:00:00 UTC
+
+        let original = ClassicMacFile(
+            filename: "Café ReadMe",
+            fileType: Utilities.FourCharCode("APPL"),
+            creator: Utilities.FourCharCode("ttxt"),
+            finderFlags: flags,
+            location: (v: 42, h: 128),
+            folderID: 7,
+            isProtected: true,
+            scriptCode: 0,
+            extendedFlags: 0x04,
+            creationDate: created,
+            modificationDate: modified,
+            dataFork: Data("Hello from Classic Mac OS 9!".utf8),
+            resourceFork: Data([0x00, 0x00, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE]),
+            comment: "Classic Mac software archive"
+        )
+
+        let encoded = MacBinary.encode(original, version: .v3)
+        #expect(MacBinary.detectVersion(encoded) == .v3)
+        #expect(ClassicMacArchiveFormat.detect(data: encoded) == .macBinary)
+
+        let decoded = try MacBinary.decode(encoded)
+        #expect(decoded == original)
+        #expect(decoded.finderInfo.fileType == Utilities.FourCharCode("APPL"))
+        #expect(decoded.finderInfo.creator == Utilities.FourCharCode("ttxt"))
+        #expect(decoded.finderInfo.finderFlags.labelColor == 6)
+        #expect(decoded.finderInfo.location.v == 42)
+        #expect(decoded.finderInfo.location.h == 128)
+    }
+
+    @Test("MacBinary II round-trip and CRC mismatch detection")
+    func macBinaryIIAndCRCCheck() throws {
+        let original = ClassicMacFile(
+            filename: "SimpleText",
+            fileType: Utilities.FourCharCode("APPL"),
+            creator: Utilities.FourCharCode("ttxt"),
+            finderFlags: [.hasBundle],
+            dataFork: Data(repeating: 0x5A, count: 300),
+            resourceFork: Data(repeating: 0xA5, count: 150)
+        )
+
+        var encoded = MacBinary.encode(original, version: .v2)
+        #expect(MacBinary.detectVersion(encoded) == .v2)
+
+        let decoded = try MacBinary.decode(encoded)
+        #expect(decoded.filename == "SimpleText")
+        #expect(decoded.dataFork == original.dataFork)
+        #expect(decoded.resourceFork == original.resourceFork)
+
+        // Corrupt a header byte -> CRC mismatch must throw
+        encoded[65] ^= 0xFF
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try MacBinary.decode(encoded)
+        }
+    }
+
+    @Test("MacBinary I heuristic detection and decoding")
+    func macBinaryIHeuristic() throws {
+        let original = ClassicMacFile(
+            filename: "LegacyApp",
+            fileType: Utilities.FourCharCode("TEXT"),
+            creator: Utilities.FourCharCode("MACA"),
+            finderFlags: [.hasBeenInited], // high byte only in MacBinary I
+            dataFork: Data("MacBinary I payload".utf8),
+            resourceFork: Data([1, 2, 3, 4])
+        )
+        let encoded = MacBinary.encode(original, version: .v1)
+        #expect(MacBinary.detectVersion(encoded) == .v1)
+
+        let decoded = try MacBinary.decode(encoded)
+        #expect(decoded.filename == "LegacyApp")
+        #expect(decoded.fileType == Utilities.FourCharCode("TEXT"))
+        #expect(decoded.creator == Utilities.FourCharCode("MACA"))
+        #expect(decoded.dataFork == original.dataFork)
+        #expect(decoded.resourceFork == original.resourceFork)
+    }
+
+    // MARK: - BinHex 4.0
+
+    @Test("BinHex 4.0 round-trip with email preamble, CRLF line endings, RLE90 runs, and literal 0x90")
+    func binHex4RoundTrip() throws {
+        var dataFork = Data()
+        dataFork.append(contentsOf: "Header ".utf8)
+        dataFork.append(contentsOf: repeatElement(UInt8(0x41), count: 20)) // RLE90 run
+        dataFork.append(0x90) // literal 0x90
+        dataFork.append(contentsOf: repeatElement(UInt8(0x90), count: 7))  // repeated literal 0x90
+        dataFork.append(contentsOf: " Tail".utf8)
+
+        let rsrcFork = Data([0x00, 0x00, 0x01, 0x00] + Array(repeating: UInt8(0x00), count: 40) + [0x12, 0x34])
+
+        var flags: FinderFlags = [.hasBundle, .hasCustomIcon]
+        flags.setLabelColor(3)
+        let original = ClassicMacFile(
+            filename: "ResEdit 2.1.3",
+            fileType: Utilities.FourCharCode("APPL"),
+            creator: Utilities.FourCharCode("RSED"),
+            finderFlags: flags,
+            dataFork: dataFork,
+            resourceFork: rsrcFork
+        )
+
+        let encoded = BinHex4.encode(original)
+        // Wrap with email noise and CRLF line breaks
+        let wrappedString = "From: vintage@apple.com\r\nSubject: ResEdit\r\n\r\n"
+            + (String(data: encoded, encoding: .ascii) ?? "").replacingOccurrences(of: "\n", with: "\r\n")
+            + "\r\n-- \r\nSent from Quadra 800\r\n"
+        let wrappedData = Data(wrappedString.utf8)
+
+        #expect(BinHex4.isBinHex(wrappedData))
+        #expect(ClassicMacArchiveFormat.detect(data: wrappedData) == .binHex)
+
+        let decoded = try BinHex4.decode(wrappedData)
+        #expect(decoded.filename == original.filename)
+        #expect(decoded.fileType == original.fileType)
+        #expect(decoded.creator == original.creator)
+        #expect(decoded.finderFlags == original.finderFlags)
+        #expect(decoded.dataFork == original.dataFork)
+        #expect(decoded.resourceFork == original.resourceFork)
+    }
+
+    @Test("BinHex 4.0 rejects corrupted CRC")
+    func binHex4CorruptedCRC() throws {
+        let original = ClassicMacFile(
+            filename: "Test.txt",
+            fileType: .text,
+            creator: .simpleText,
+            dataFork: Data("Hello BinHex CRC test!".utf8),
+            resourceFork: Data([0xAA, 0xBB, 0xCC, 0xDD])
+        )
+        var encodedStr = String(data: BinHex4.encode(original), encoding: .ascii)!
+        // Flip one valid alphabet character inside the body between the two colons
+        let firstColon = encodedStr.firstIndex(of: ":")!
+        let targetIdx = encodedStr.index(firstColon, offsetBy: 12)
+        let replacement: Character = (encodedStr[targetIdx] == "A") ? "B" : "A"
+        encodedStr.replaceSubrange(targetIdx...targetIdx, with: String(replacement))
+
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try BinHex4.decode(Data(encodedStr.utf8))
+        }
+    }
+}

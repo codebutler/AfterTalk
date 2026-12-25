@@ -7,6 +7,7 @@ import Foundation
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import ClassicMacArchives
 import Utilities
 
 /// Sort column for the file browser
@@ -145,6 +146,9 @@ final class BrowserSession: Identifiable {
 
     /// Last known window content rect in screen coordinates (for cross-window drag & drop)
     var lastScreenRect: (minX: Float, minY: Float, maxX: Float, maxY: Float)?
+
+    /// Demo/QA hook for automated screenshot capture to open a context menu on a specific node.
+    var demoOpenContextMenuNodeID: UInt32? = nil
 
     var windowTitle: String {
         if pathComponents.isEmpty {
@@ -1352,7 +1356,7 @@ final class BrowserSession: Identifiable {
     }
 
     /// Upload one or more local files and/or directories recursively into `currentDirectoryID`
-    func uploadURLs(_ urls: [URL]) {
+    func uploadURLs(_ urls: [URL], autoDecodeArchives: Bool = false) {
         guard !urls.isEmpty, !isTransferring else { return }
         isTransferring = true
         operationError = ""
@@ -1366,6 +1370,7 @@ final class BrowserSession: Identifiable {
         let client = self.client
         let volumeID = self.volumeID
         let rootDirID = self.currentDirectoryID
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
         let startTime = Date()
 
         let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
@@ -1385,8 +1390,23 @@ final class BrowserSession: Identifiable {
             do {
                 let totalBytes = Self.measureLocalURLs(urls, depth: 0)
                 var doneBytes: Int64 = 0
+                var usedNames = existingNames
                 for url in urls {
                     try Task.checkCancellation()
+                    if autoDecodeArchives, let decoded = Self.tryDecodeLocalArchiveForUpload(url) {
+                        let destName = Self.uniqueRemoteName(base: decoded.filename, usedLowercased: &usedNames)
+                        try await Self.uploadClassicMacFile(
+                            client: client,
+                            volumeID: volumeID,
+                            directoryID: rootDirID,
+                            file: decoded,
+                            remoteName: destName,
+                            totalBytes: max(totalBytes, Int64(decoded.dataFork.count + decoded.resourceFork.count)),
+                            doneBytes: &doneBytes,
+                            onStatus: onStatus
+                        )
+                        continue
+                    }
                     try await Self.uploadURLRecursive(
                         client: client, volumeID: volumeID,
                         directoryID: rootDirID, localURL: url, depth: 0,
@@ -1414,8 +1434,636 @@ final class BrowserSession: Identifiable {
         }
     }
 
-    func uploadFile(from localURL: URL) {
-        uploadURLs([localURL])
+    func uploadFile(from localURL: URL, autoDecodeArchives: Bool = false) {
+        uploadURLs([localURL], autoDecodeArchives: autoDecodeArchives)
+    }
+
+    /// Attempt to decode a local `.bin` (MacBinary) or `.hqx` (BinHex 4.0) file before AFP upload.
+    /// Returns `nil` for directories, oversized files (>64 MB), or non-archive `.bin` files.
+    nonisolated private static func tryDecodeLocalArchiveForUpload(_ url: URL) -> ClassicMacFile? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        let ext = url.pathExtension.lowercased()
+        guard ext == "bin" || ext == "macbin" || ext == "hqx" else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              size > 0, size <= 64 * 1024 * 1024,
+              let raw = try? Data(contentsOf: url) else {
+            return nil
+        }
+        if ext == "hqx" || BinHex4.isBinHex(raw) {
+            return try? BinHex4.decode(raw)
+        }
+        if MacBinary.detectVersion(raw) != nil {
+            return try? MacBinary.decode(raw)
+        }
+        return nil
+    }
+
+    nonisolated private static func uniqueRemoteName(base: String, usedLowercased: inout Set<String>) -> String {
+        let sanitized = MacRomanCodec.sanitizeFilename(base, forHFSPlus: false)
+        if !usedLowercased.contains(sanitized.lowercased()) {
+            usedLowercased.insert(sanitized.lowercased())
+            return sanitized
+        }
+        var n = 2
+        while n < 10_000 {
+            let suffix = " \(n)"
+            let trimmed = String(sanitized.prefix(max(1, 31 - suffix.count)))
+            let candidate = trimmed + suffix
+            if !usedLowercased.contains(candidate.lowercased()) {
+                usedLowercased.insert(candidate.lowercased())
+                return candidate
+            }
+            n += 1
+        }
+        let fallback = "File \(UUID().uuidString.prefix(4))"
+        usedLowercased.insert(fallback.lowercased())
+        return fallback
+    }
+
+    /// Upload an in-memory `ClassicMacFile` (data fork, resource fork, FinderInfo, timestamps) directly to AFP.
+    nonisolated static func uploadClassicMacFile(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        file: ClassicMacFile,
+        remoteName: String,
+        totalBytes: Int64,
+        doneBytes: inout Int64,
+        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
+    ) async throws {
+        guard file.dataFork.count <= Int(Int32.max), file.resourceFork.count <= Int(Int32.max) else {
+            throw BrowserTransferError.fileTooLarge(Int64(max(file.dataFork.count, file.resourceFork.count)))
+        }
+
+        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteName)
+        let chunkSize = max(1, await client.maximumWriteSize)
+
+        for (isRes, forkData) in [(false, file.dataFork), (true, file.resourceFork)] where !forkData.isEmpty {
+            let forkRef = try await client.openFork(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: remoteName,
+                resourceFork: isRes,
+                accessMode: .write
+            )
+            do {
+                var offset = 0
+                while offset < forkData.count {
+                    try Task.checkCancellation()
+                    let end = min(offset + chunkSize, forkData.count)
+                    let chunk = forkData.subdata(in: offset..<end)
+                    _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
+                    offset = end
+                    doneBytes += Int64(chunk.count)
+                    onStatus(remoteName, doneBytes, totalBytes)
+                }
+                try await client.flushFork(forkRef)
+                try? await client.closeFork(forkRef)
+            } catch {
+                try? await client.closeFork(forkRef)
+                throw error
+            }
+        }
+
+        try? await client.setFileDirParams(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: remoteName,
+            finderInfo: file.finderInfo,
+            creationDate: file.creationDate,
+            modificationDate: file.modificationDate
+        )
+    }
+
+    // MARK: - Classic Mac Archive & Disk Image Actions
+
+    /// Decode a remote `.bin` (MacBinary) or `.hqx` (BinHex 4.0) file.
+    /// If the volume is writable and `toLocalDirectory` is nil, writes the decoded file directly
+    /// onto the AFP server (preserving data fork, resource fork, and FinderInfo).
+    func decodeArchiveItem(_ item: AFPFileInfo, toLocalDirectory: URL? = nil) {
+        guard !item.isDirectory, !isTransferring else { return }
+        let maxBytes = 64 * 1024 * 1024
+        guard item.dataForkLength > 0, item.dataForkLength <= Int64(maxBytes) else {
+            onError?("Archive file is empty or exceeds the 64 MB in-memory decode limit.")
+            return
+        }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Decoding Archive..."
+        transferFileName = item.name
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = item.dataForkLength
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let sourceDirID = directoryID(for: item)
+        let targetDirID = currentDirectoryID
+        let writeToServer = !isReadOnly && toLocalDirectory == nil
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
+        let startTime = Date()
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let rawData = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: sourceDirID,
+                    item: item, resourceFork: false, onBytes: { done in
+                        onStatus(item.name, done, item.dataForkLength)
+                    }
+                )
+                try Task.checkCancellation()
+
+                let decoded: ClassicMacFile
+                if BinHex4.isBinHex(rawData) || item.name.lowercased().hasSuffix(".hqx") {
+                    decoded = try BinHex4.decode(rawData)
+                } else {
+                    decoded = try MacBinary.decode(rawData)
+                }
+
+                if writeToServer {
+                    var used = existingNames
+                    let destName = Self.uniqueRemoteName(base: decoded.filename, usedLowercased: &used)
+                    let totalOut = Int64(decoded.dataFork.count + decoded.resourceFork.count)
+                    var doneOut: Int64 = 0
+                    try await Self.uploadClassicMacFile(
+                        client: client, volumeID: volumeID, directoryID: targetDirID,
+                        file: decoded, remoteName: destName,
+                        totalBytes: totalOut, doneBytes: &doneOut, onStatus: onStatus
+                    )
+                    await MainActor.run { [weak self] in self?.refresh() }
+                } else if let localDir = toLocalDirectory {
+                    try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+                    let safeName = decoded.filename.replacingOccurrences(of: "/", with: ":")
+                    let outURL = localDir.appendingPathComponent(safeName.isEmpty ? "Untitled" : safeName)
+                    try DiskImageSession.writeClassicMacFileLocally(decoded, to: outURL)
+                }
+            } catch is CancellationError {
+                // Cancelled by user
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Extract a remote StuffIt (`.sit`) archive with full data fork, resource fork, and FinderInfo preservation.
+    func extractStuffItItem(_ item: AFPFileInfo, toLocalDirectory: URL? = nil) {
+        guard !item.isDirectory, !isTransferring else { return }
+        let maxBytes = 64 * 1024 * 1024
+        guard item.dataForkLength > 0, item.dataForkLength <= Int64(maxBytes) else {
+            onError?("StuffIt archive is empty or exceeds the 64 MB in-memory extraction limit.")
+            return
+        }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Extracting StuffIt Archive..."
+        transferFileName = item.name
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = item.dataForkLength
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let sourceDirID = directoryID(for: item)
+        let targetDirID = currentDirectoryID
+        let writeToServer = !isReadOnly && toLocalDirectory == nil
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
+        let startTime = Date()
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let rawData = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: sourceDirID,
+                    item: item, resourceFork: false, onBytes: { done in
+                        onStatus(item.name, done, item.dataForkLength)
+                    }
+                )
+                try Task.checkCancellation()
+
+                // Unwrap MacBinary / BinHex wrapper transparently if needed (e.g., .sit.bin / .sit.hqx)
+                let sitData: Data
+                if BinHex4.isBinHex(rawData), let decoded = try? BinHex4.decode(rawData) {
+                    sitData = decoded.dataFork
+                } else if MacBinary.detectVersion(rawData) != nil, let decoded = try? MacBinary.decode(rawData) {
+                    sitData = decoded.dataFork
+                } else {
+                    sitData = rawData
+                }
+
+                let archive = try StuffItArchive.parse(sitData)
+                let baseFolderName: String = {
+                    let stem = (item.name as NSString).deletingPathExtension
+                    return (stem.isEmpty ? item.name : stem) + " Folder"
+                }()
+
+                let totalExtractBytes = archive.entries.reduce(Int64(0)) {
+                    $0 + Int64($1.dataUncompressedLength + $1.resourceUncompressedLength)
+                }
+                var doneExtract: Int64 = 0
+
+                if writeToServer {
+                    var usedRoot = existingNames
+                    let folderName = Self.uniqueRemoteName(base: baseFolderName, usedLowercased: &usedRoot)
+                    let rootFolderID = try await client.createDirectory(
+                        volumeID: volumeID, directoryID: targetDirID, name: folderName
+                    )
+                    var dirIDMap: [[String]: UInt32] = [[]: rootFolderID]
+                    var usedPerDir: [UInt32: Set<String>] = [rootFolderID: []]
+
+                    func ensureRemoteDir(_ components: [String]) async throws -> UInt32 {
+                        if let existing = dirIDMap[components] { return existing }
+                        let parentComps = Array(components.dropLast())
+                        let parentID = try await ensureRemoteDir(parentComps)
+                        let rawSeg = components.last ?? "Folder"
+                        var used = usedPerDir[parentID] ?? []
+                        let cleanName = Self.uniqueRemoteName(base: rawSeg, usedLowercased: &used)
+                        usedPerDir[parentID] = used
+                        let newID = try await client.createDirectory(
+                            volumeID: volumeID, directoryID: parentID, name: cleanName
+                        )
+                        dirIDMap[components] = newID
+                        usedPerDir[newID] = []
+                        return newID
+                    }
+
+                    for entry in archive.entries {
+                        try Task.checkCancellation()
+                        if entry.isDirectory {
+                            _ = try await ensureRemoteDir(entry.pathComponents)
+                        } else {
+                            let extracted = try archive.extract(entry)
+                            let parentID = try await ensureRemoteDir(Array(entry.pathComponents.dropLast()))
+                            var used = usedPerDir[parentID] ?? []
+                            let remoteName = Self.uniqueRemoteName(base: extracted.filename, usedLowercased: &used)
+                            usedPerDir[parentID] = used
+                            try await Self.uploadClassicMacFile(
+                                client: client, volumeID: volumeID, directoryID: parentID,
+                                file: extracted, remoteName: remoteName,
+                                totalBytes: max(1, totalExtractBytes), doneBytes: &doneExtract,
+                                onStatus: onStatus
+                            )
+                        }
+                    }
+                    await MainActor.run { [weak self] in self?.refresh() }
+                } else if let localParent = toLocalDirectory {
+                    let rootURL = localParent.appendingPathComponent(
+                        baseFolderName.replacingOccurrences(of: "/", with: ":"), isDirectory: true
+                    )
+                    try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+                    for entry in archive.entries {
+                        try Task.checkCancellation()
+                        var url = rootURL
+                        for comp in entry.pathComponents {
+                            let safe = comp.replacingOccurrences(of: "/", with: ":")
+                            if safe.isEmpty || safe == "." || safe == ".." { continue }
+                            url.appendPathComponent(safe)
+                        }
+                        if entry.isDirectory {
+                            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                        } else {
+                            let extracted = try archive.extract(entry)
+                            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            try DiskImageSession.writeClassicMacFileLocally(extracted, to: url)
+                            doneExtract += Int64(extracted.dataFork.count + extracted.resourceFork.count)
+                            onStatus(extracted.filename, doneExtract, max(1, totalExtractBytes))
+                        }
+                    }
+                }
+            } catch is CancellationError {
+                // Cancelled
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Export any AFP file (data fork + resource fork + FinderInfo + dates) cleanly as MacBinary III (`.bin`).
+    func exportAsMacBinary(_ item: AFPFileInfo, to localURL: URL) {
+        guard !item.isDirectory, !isTransferring else { return }
+        let total = max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Exporting MacBinary..."
+        transferFileName = item.name
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = total
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let dirID = directoryID(for: item)
+        let startTime = Date()
+
+        let onStatus: @Sendable (Int64) -> Void = { [weak self] done in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferBytesDone = done
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let dataFork = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: dirID,
+                    item: item, resourceFork: false, onBytes: { done in onStatus(done) }
+                )
+                let baseDone = Int64(dataFork.count)
+                let rsrcFork = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: dirID,
+                    item: item, resourceFork: true, onBytes: { done in onStatus(baseDone + done) }
+                )
+
+                let fi = item.finderInfo ?? FinderInfo(isDirectory: false)
+                let macFile = ClassicMacFile(
+                    filename: item.name,
+                    fileType: fi.fileType,
+                    creator: fi.creator,
+                    finderFlags: fi.finderFlags,
+                    location: fi.location,
+                    folderID: fi.reservedFolder,
+                    isProtected: item.attributes.contains(.writeInhibit),
+                    scriptCode: fi.scriptCode,
+                    extendedFlags: fi.extendedFlags,
+                    creationDate: item.creationDate,
+                    modificationDate: item.modificationDate,
+                    dataFork: dataFork,
+                    resourceFork: rsrcFork
+                )
+                let encoded = MacBinary.encode(macFile, version: .v3)
+                try encoded.write(to: localURL, options: .atomic)
+            } catch is CancellationError {
+                // Cancelled
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Download and open a remote `.dsk`/`.img`/`.smi` disk image in a read-only Platinum Disk Image browser window.
+    func openDiskImageItem(_ item: AFPFileInfo, appState: AppState) {
+        guard !item.isDirectory, !isTransferring else { return }
+        let maxBytes: Int64 = 128 * 1024 * 1024
+        guard item.dataForkLength > 0, item.dataForkLength <= maxBytes else {
+            onError?("Disk image is empty or exceeds the 128 MB in-memory browsing limit.")
+            return
+        }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Opening Disk Image..."
+        transferFileName = item.name
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = item.dataForkLength
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let dirID = directoryID(for: item)
+        let srcLocation = serverName.isEmpty ? hfsPath : "\(serverName) — \(hfsPath)"
+        let startTime = Date()
+
+        let onStatus: @Sendable (Int64) -> Void = { [weak self] done in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = item.dataForkLength > 0 ? min(1.0, Float(done) / Float(item.dataForkLength)) : 1.0
+            Task { @MainActor in
+                self?.transferBytesDone = done
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let rawData = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: dirID,
+                    item: item, resourceFork: false, onBytes: onStatus
+                )
+                try Task.checkCancellation()
+                let volume = try HFSVolume.parse(rawData)
+                await MainActor.run {
+                    appState.openDiskImage(volume: volume, sourceName: item.name, sourceLocation: srcLocation)
+                }
+            } catch is CancellationError {
+                // Cancelled
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Copy items from an open read-only HFS Disk Image directly into this writable AFP folder.
+    func uploadHFSItems(_ hfsItems: [HFSCatalogItem], from volume: HFSVolume) {
+        guard !hfsItems.isEmpty, !isReadOnly, !isTransferring else { return }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Copying from Disk Image..."
+        transferFileName = hfsItems.first?.name ?? ""
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = 0
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let rootDirID = self.currentDirectoryID
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
+        let startTime = Date()
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            func measureHFS(_ list: [HFSCatalogItem], depth: Int) -> Int64 {
+                guard depth < 64 else { return 0 }
+                var sum: Int64 = 0
+                for it in list {
+                    if it.isDirectory {
+                        sum += measureHFS(volume.contents(ofDirectoryID: it.nodeID), depth: depth + 1)
+                    } else {
+                        sum += it.dataForkLength + it.resourceForkLength
+                    }
+                }
+                return sum
+            }
+
+            func uploadHFSRecursive(
+                _ item: HFSCatalogItem,
+                into dirID: UInt32,
+                used: inout Set<String>,
+                total: Int64,
+                done: inout Int64,
+                depth: Int
+            ) async throws {
+                guard depth < 64 else { throw BrowserTransferError.maxDepthExceeded }
+                try Task.checkCancellation()
+                let remoteName = Self.uniqueRemoteName(base: item.name, usedLowercased: &used)
+                if item.isDirectory {
+                    let newDirID = try await client.createDirectory(
+                        volumeID: volumeID, directoryID: dirID, name: remoteName
+                    )
+                    var childUsed: Set<String> = []
+                    for child in volume.contents(ofDirectoryID: item.nodeID) {
+                        try await uploadHFSRecursive(
+                            child, into: newDirID, used: &childUsed,
+                            total: total, done: &done, depth: depth + 1
+                        )
+                    }
+                } else {
+                    let macFile = try volume.extractFile(item)
+                    try await Self.uploadClassicMacFile(
+                        client: client, volumeID: volumeID, directoryID: dirID,
+                        file: macFile, remoteName: remoteName,
+                        totalBytes: max(1, total), doneBytes: &done, onStatus: onStatus
+                    )
+                }
+            }
+
+            do {
+                let total = measureHFS(hfsItems, depth: 0)
+                var done: Int64 = 0
+                var used = existingNames
+                for hfsItem in hfsItems {
+                    try await uploadHFSRecursive(
+                        hfsItem, into: rootDirID, used: &used, total: total, done: &done, depth: 0
+                    )
+                }
+                await MainActor.run { [weak self] in self?.refresh() }
+            } catch is CancellationError {
+                await MainActor.run { [weak self] in self?.refresh() }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    nonisolated private static func readCompleteFork(
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        item: AFPFileInfo,
+        resourceFork: Bool,
+        onBytes: (@Sendable (Int64) -> Void)? = nil
+    ) async throws -> Data {
+        let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
+        guard forkLen > 0 else { return Data() }
+        guard forkLen <= Int64(Int32.max) else {
+            throw BrowserTransferError.fileTooLarge(forkLen)
+        }
+        let totalSize = Int32(forkLen)
+        let chunkSize: Int32 = 65536
+        let forkRef = try await client.openFork(
+            volumeID: volumeID,
+            directoryID: directoryID,
+            path: item.name,
+            resourceFork: resourceFork,
+            accessMode: .readOnly
+        )
+        do {
+            var result = Data()
+            result.reserveCapacity(Int(totalSize))
+            var offset: Int32 = 0
+            while offset < totalSize {
+                try Task.checkCancellation()
+                let toRead = min(chunkSize, totalSize - offset)
+                let chunk = try await client.read(forkRefNum: forkRef, offset: offset, length: toRead)
+                if chunk.isEmpty { break }
+                result.append(chunk)
+                offset += Int32(chunk.count)
+                onBytes?(Int64(offset))
+            }
+            try? await client.closeFork(forkRef)
+            return result
+        } catch {
+            try? await client.closeFork(forkRef)
+            throw error
+        }
     }
 
     nonisolated private static func measureLocalURLs(_ urls: [URL], depth: Int) -> Int64 {

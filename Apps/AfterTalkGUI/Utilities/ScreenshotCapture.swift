@@ -17,6 +17,7 @@ import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
 import RetroProxy
+import ClassicMacArchives
 import Utilities
 
 private actor DemoNoOpAFPTransport: AFPTransport {
@@ -53,6 +54,8 @@ enum ScreenshotCapture {
                 await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_VIEWERS_CAPTURE"] == "1" {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {
+                await runArchivesCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PROXY_CAPTURE"] == "1" {
@@ -2263,5 +2266,250 @@ enum ScreenshotCapture {
 
         await waitFrames(150)
         Application.quit()
+    }
+
+    /// Build a real Disk Copy 4.2 HFS volume in memory for authentic Classic Mac archive & disk image QA captures.
+    private static func buildDemoDiskCopy42Image() -> Data {
+        let blockSize = 512
+        let firstAllocSector = 4
+        let totalAllocBlocks = 64
+        var img = Data(count: (firstAllocSector + totalAllocBlocks) * blockSize)
+
+        func writeBE16(_ off: Int, _ v: UInt16) {
+            img[off] = UInt8(v >> 8); img[off + 1] = UInt8(v & 0xFF)
+        }
+        func writeBE32(_ off: Int, _ v: UInt32) {
+            img[off] = UInt8((v >> 24) & 0xFF); img[off + 1] = UInt8((v >> 16) & 0xFF)
+            img[off + 2] = UInt8((v >> 8) & 0xFF); img[off + 3] = UInt8(v & 0xFF)
+        }
+        func writeBlocks(startBlock: Int, data: Data) {
+            let start = (firstAllocSector + startBlock) * blockSize
+            let len = min(data.count, img.count - start)
+            img.replaceSubrange(start..<(start + len), with: data.prefix(len))
+        }
+        func makeHeaderNode(firstLeaf: UInt32, lastLeaf: UInt32, totalNodes: UInt32, numRecs: UInt32) -> Data {
+            var node = Data(count: 512)
+            node[8] = 0x01; node[11] = 3
+            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
+            func put32(_ o: Int, _ v: UInt32) {
+                node[o] = UInt8((v >> 24) & 0xFF); node[o + 1] = UInt8((v >> 16) & 0xFF)
+                node[o + 2] = UInt8((v >> 8) & 0xFF); node[o + 3] = UInt8(v & 0xFF)
+            }
+            put16(14, 1); put32(16, firstLeaf); put32(20, numRecs)
+            put32(24, firstLeaf); put32(28, lastLeaf); put16(32, 512)
+            put16(34, 37); put32(36, totalNodes)
+            put16(510, 14); put16(508, 120); put16(506, 248); put16(504, 504)
+            return node
+        }
+        func makeLeafNode(fLink: UInt32, bLink: UInt32, records: [Data]) -> Data {
+            var node = Data(count: 512)
+            func put16(_ o: Int, _ v: UInt16) { node[o] = UInt8(v >> 8); node[o + 1] = UInt8(v & 0xFF) }
+            func put32(_ o: Int, _ v: UInt32) {
+                node[o] = UInt8((v >> 24) & 0xFF); node[o + 1] = UInt8((v >> 16) & 0xFF)
+                node[o + 2] = UInt8((v >> 8) & 0xFF); node[o + 3] = UInt8(v & 0xFF)
+            }
+            put32(0, fLink); put32(4, bLink); node[8] = 0xFF; node[9] = 1
+            put16(10, UInt16(records.count))
+            var cursor = 14
+            for (i, rec) in records.enumerated() {
+                put16(512 - 2 * (i + 1), UInt16(cursor))
+                node.replaceSubrange(cursor..<(cursor + rec.count), with: rec)
+                cursor += rec.count
+            }
+            put16(512 - 2 * (records.count + 1), UInt16(cursor))
+            return node
+        }
+        func makeKey(parentID: UInt32, name: String) -> Data {
+            let nb = Array(MacRomanCodec.encodeWithReplacement(name).prefix(31))
+            var k = Data([UInt8(6 + nb.count), 0])
+            k.appendUInt32BE(parentID)
+            k.append(UInt8(nb.count))
+            k.append(contentsOf: nb)
+            if k.count % 2 != 0 { k.append(0) }
+            return k
+        }
+        let macTs = ClassicMacDate.macTimestamp(from: Date(timeIntervalSince1970: 943_920_000))
+        func makeDir(parentID: UInt32, id: UInt32, name: String, valence: UInt16, label: Int = 0) -> Data {
+            var rec = makeKey(parentID: parentID, name: name)
+            var b = Data(count: 70)
+            b[0] = 1
+            b[4] = UInt8(valence >> 8); b[5] = UInt8(valence & 0xFF)
+            for (i, byte) in id.bigEndianBytes.enumerated() { b[6 + i] = byte }
+            for (i, byte) in macTs.bigEndianBytes.enumerated() { b[10 + i] = byte; b[14 + i] = byte }
+            var fi = FinderInfo(isDirectory: true)
+            fi.finderFlags.setLabelColor(label)
+            let fiData = fi.data
+            b.replaceSubrange(22..<38, with: fiData.prefix(16))
+            b.replaceSubrange(38..<54, with: fiData.suffix(16))
+            rec.append(b)
+            return rec
+        }
+        func makeFile(parentID: UInt32, id: UInt32, name: String, type: String, creator: String, label: Int = 0,
+                      dataLen: Int, rsrcLen: Int, dataExt: (UInt16, UInt16), rsrcExt: (UInt16, UInt16)) -> Data {
+            var rec = makeKey(parentID: parentID, name: name)
+            var b = Data(count: 102)
+            b[0] = 2
+            var fi = FinderInfo(isDirectory: false)
+            fi.fileType = Utilities.FourCharCode(type)
+            fi.creator = Utilities.FourCharCode(creator)
+            fi.finderFlags = [.hasBeenInited, .hasBundle]
+            fi.finderFlags.setLabelColor(label)
+            let fiData = fi.data
+            b.replaceSubrange(4..<20, with: fiData.prefix(16))
+            b.replaceSubrange(56..<72, with: fiData.suffix(16))
+            func p32(_ o: Int, _ v: UInt32) {
+                for (i, byte) in v.bigEndianBytes.enumerated() { b[o + i] = byte }
+            }
+            p32(20, id); p32(26, UInt32(dataLen)); p32(30, UInt32(((dataLen + 511) / 512) * 512))
+            p32(36, UInt32(rsrcLen)); p32(40, UInt32(((rsrcLen + 511) / 512) * 512))
+            p32(44, macTs); p32(48, macTs)
+            b[74] = UInt8(dataExt.0 >> 8); b[75] = UInt8(dataExt.0 & 0xFF)
+            b[76] = UInt8(dataExt.1 >> 8); b[77] = UInt8(dataExt.1 & 0xFF)
+            b[86] = UInt8(rsrcExt.0 >> 8); b[87] = UInt8(rsrcExt.0 & 0xFF)
+            b[88] = UInt8(rsrcExt.1 >> 8); b[89] = UInt8(rsrcExt.1 & 0xFF)
+            rec.append(b)
+            return rec
+        }
+
+        let readmeData = Data(demoReadmeText.utf8)
+        let rsrcData = buildDemoResourceFork()
+        let appData = Data(repeating: 0x4E, count: 1024)
+        let rsrcBlocks = UInt16((rsrcData.count + 511) / 512)
+
+        writeBlocks(startBlock: 10, data: readmeData)
+        writeBlocks(startBlock: 14, data: appData)
+        writeBlocks(startBlock: 18, data: rsrcData)
+
+        // Empty Extents Overflow (block 0)
+        writeBlocks(startBlock: 0, data: makeHeaderNode(firstLeaf: 0, lastLeaf: 0, totalNodes: 1, numRecs: 0))
+
+        // Catalog B-Tree (blocks 1..3: header + 2 leaves)
+        let leaf1 = makeLeafNode(fLink: 2, bLink: 0, records: [
+            makeDir(parentID: 2, id: 16, name: "Utilities", valence: 2, label: 5),
+            makeDir(parentID: 2, id: 17, name: "Documentation", valence: 1, label: 0),
+            makeFile(parentID: 2, id: 18, name: "StuffIt Expander", type: "APPL", creator: "SITx", label: 6,
+                     dataLen: appData.count, rsrcLen: rsrcData.count, dataExt: (14, 2), rsrcExt: (18, rsrcBlocks)),
+        ])
+        let leaf2 = makeLeafNode(fLink: 0, bLink: 1, records: [
+            makeFile(parentID: 2, id: 19, name: "Read Me First", type: "TEXT", creator: "ttxt", label: 0,
+                     dataLen: readmeData.count, rsrcLen: 0, dataExt: (10, 2), rsrcExt: (0, 0)),
+            makeFile(parentID: 16, id: 20, name: "ResEdit 2.1.3", type: "APPL", creator: "RSED", label: 2,
+                     dataLen: appData.count, rsrcLen: rsrcData.count, dataExt: (14, 2), rsrcExt: (18, rsrcBlocks)),
+            makeFile(parentID: 16, id: 21, name: "Disk Copy 4.2", type: "APPL", creator: "dCpy", label: 0,
+                     dataLen: appData.count, rsrcLen: 0, dataExt: (14, 2), rsrcExt: (0, 0)),
+            makeFile(parentID: 17, id: 22, name: "Release Notes", type: "TEXT", creator: "ttxt", label: 0,
+                     dataLen: readmeData.count, rsrcLen: 0, dataExt: (10, 2), rsrcExt: (0, 0)),
+        ])
+        writeBlocks(startBlock: 1, data: makeHeaderNode(firstLeaf: 1, lastLeaf: 2, totalNodes: 3, numRecs: 7))
+        writeBlocks(startBlock: 2, data: leaf1)
+        writeBlocks(startBlock: 3, data: leaf2)
+
+        // MDB at offset 1024
+        let mdb = 1024
+        writeBE16(mdb, 0x4244)
+        writeBE32(mdb + 2, macTs); writeBE32(mdb + 6, macTs)
+        writeBE16(mdb + 12, 2); writeBE16(mdb + 18, UInt16(totalAllocBlocks))
+        writeBE32(mdb + 20, UInt32(blockSize)); writeBE16(mdb + 28, UInt16(firstAllocSector))
+        writeBE32(mdb + 30, 30); writeBE16(mdb + 34, 38)
+        let vn = Array("StuffIt Expander 5.5".utf8)
+        img[mdb + 36] = UInt8(vn.count)
+        for (i, b) in vn.enumerated() { img[mdb + 37 + i] = b }
+        writeBE32(mdb + 130, 512); writeBE16(mdb + 134, 0); writeBE16(mdb + 136, 1)
+        writeBE32(mdb + 146, 1536); writeBE16(mdb + 150, 1); writeBE16(mdb + 152, 3)
+
+        // Wrap in Disk Copy 4.2 header
+        var dc42 = Data(count: 84)
+        dc42[0] = UInt8(vn.count)
+        for (i, b) in vn.enumerated() { dc42[1 + i] = b }
+        for (i, b) in UInt32(img.count).bigEndianBytes.enumerated() { dc42[64 + i] = b }
+        for (i, b) in ClassicMacCRC.diskCopy42Checksum(img).bigEndianBytes.enumerated() { dc42[72 + i] = b }
+        dc42[80] = 0x03; dc42[81] = 0x22; dc42[82] = 0x01; dc42[83] = 0x00
+        return dc42 + img
+    }
+
+    private static func runArchivesCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(10)
+        appState.stopDiscovery()
+        appState.showChooser = false
+        appState.showToolbar = false
+
+        // 1. Read-Only HFS Disk Image Browser (List View with expanded folder + Type/Creator + Resource Fork icon)
+        let dc42Data = buildDemoDiskCopy42Image()
+        if let volume = try? HFSVolume.parse(dc42Data) {
+            appState.openDiskImage(
+                volume: volume,
+                sourceName: "stuffit_expander_5.5.img",
+                sourceLocation: "Quadra 800 — Macintosh HD"
+            )
+            if let diskSession = appState.diskImageSessions.first {
+                diskSession.viewMode = .list
+                if let utilDir = diskSession.items.first(where: { $0.name == "Utilities" }) {
+                    diskSession.toggleFolderExpanded(utilDir)
+                }
+                if let expApp = diskSession.items.first(where: { $0.name == "StuffIt Expander" }) {
+                    diskSession.selectedNodeIDs = [expApp.nodeID]
+                }
+                SetWindowFocus.now("###diskimage_\(diskSession.id)")
+                await waitFrames(450)
+                await snap("01-hfs-disk-image-list.png", in: outputDir, focusedOnly: true)
+
+                // 2. Icon View of the same HFS Disk Image
+                diskSession.viewMode = .icon
+                await waitFrames(350)
+                await snap("02-hfs-disk-image-icons.png", in: outputDir, focusedOnly: true)
+
+                diskSession.isOpen = false
+                await waitFrames(150)
+            }
+        }
+
+        // 3. Platinum Finder window with Classic Mac archive files & Context Menu open
+        let baseDate = Date(timeIntervalSince1970: 943_920_000)
+        let archiveItems: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Applications", isDir: true, label: 5, loc: (24, 18), offspring: 8, modDate: baseDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "MacTCP_2.0.6.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (132, 18), dataLen: 184_320, rsrcLen: 4096, modDate: baseDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "ResEdit_2.1.3.hqx", isDir: false, type: "TEXT", creator: "BnHq", label: 0, loc: (240, 18), dataLen: 612_400, rsrcLen: 0, modDate: baseDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "System_7.5.3.bin", isDir: false, type: "mBIN", creator: "MACS", label: 0, loc: (348, 18), dataLen: 1_474_688, rsrcLen: 0, modDate: baseDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "StuffIt_5.5.img", isDir: false, type: "dImg", creator: "dCpy", label: 6, loc: (24, 108), dataLen: 1_474_644, rsrcLen: 0, modDate: baseDate),
+            makeDemoItem(nodeID: 15, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (132, 108), dataLen: 4096, rsrcLen: 1837, modDate: baseDate),
+        ]
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Quadra 800",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 2_147_483_648
+        volInfo.freeBytes = 1_932_735_283
+        session.volumeInfo = volInfo
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 80, left: 80, bottom: 440, right: 640)
+        session.directoryFinderInfo = dirFI
+        session.items = archiveItems
+        session.rebuildListRows()
+        session.viewMode = .icon
+        session.selectedNodeIDs = [11] // MacTCP_2.0.6.sit
+        appState.browserSessions = [session]
+        SetWindowFocus.now("###browser_\(session.id)")
+        await waitFrames(300)
+        session.demoOpenContextMenuNodeID = 11
+        await waitFrames(300)
+        await snap("03-finder-archive-context-menu.png", in: outputDir, focusedOnly: true)
+        session.isOpen = false
+        appState.browserSessions = []
+        await waitFrames(150)
+
+        // 4. Settings -> Finder tab showing Classic Mac Archives auto-decode checkbox
+        appState.openFinderIntegrationWindow()
+        await waitFrames(350)
+        await snap("04-settings-finder-archives.png", in: outputDir, focusedOnly: true)
+        appState.showSettings = false
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
     }
 }
