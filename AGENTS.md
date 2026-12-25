@@ -31,6 +31,20 @@ Quick reference for which spec to consult:
 - **NTLM auth**: `Documentation/[MS-NLMP].txt`
 - **DCE/RPC**: `Documentation/[MS-RPCE].txt`
 
+### Protocol & Codec Documentation - Extensive Spec Citations at All Levels
+**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, SMB, NTLM, SPNEGO, DCE/RPC, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, `[MS-SMB2]`/`[MS-NLMP]` section, Netatalk/CAP/TashTalk reference, or Apple Technical Note).
+
+Documentation is mandatory at **all three levels**:
+1. **Top-level types** (`struct`, `class`, `actor`, `enum`, `protocol`): `///` doc comments explaining the type's role in the protocol, wire layout or state model, and exact spec citation(s).
+2. **Functions, methods, and properties**: `///` doc comments covering semantics, wire encoding/decoding rules, invariants, error/edge conditions, and exact spec section(s).
+3. **Inline comments inside function bodies**: explanatory comments immediately above non-trivial logic blocks, byte offsets, bitmasks/flags, state transitions, timers/retransmissions, sequence arithmetic, and Classic Mac OS / vendor interop quirks, citing the specific spec rule or quirk.
+
+### Code Quality - Use Real Parsers for Structured Formats (No Fragile Regex Hacks)
+**IMPORTANT**: Do not parse, rewrite, or sanitize structured formats with chains of regular expressions.
+1. **NEVER** use regex chains to parse, rewrite, or sanitize structured or grammar-defined formats — including HTML, XML, CSS, URLs, HTTP headers, MIME, JSON, SQL, or binary/text wire protocols.
+2. **ALWAYS** use a real, spec-compliant parser or tokenizer (a vetted Swift package or a proper lexer, state machine, or DOM parser).
+3. **Regexes are acceptable ONLY** for trivial, bounded lexical patterns (e.g., matching a fixed token or validating a simple identifier), never for nested or grammar-defined formats.
+
 ### Xcode Project Changes - NEVER Edit .xcodeproj Directly
 **IMPORTANT**: The Xcode project is generated from `project.yml` using XcodeGen.
 1. **NEVER** edit `AfterTalk.xcodeproj/project.pbxproj` directly
