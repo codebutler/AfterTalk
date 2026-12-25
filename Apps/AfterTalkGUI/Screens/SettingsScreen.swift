@@ -11,6 +11,8 @@
 import Foundation
 import SwiftImGui
 import CImGui
+import AFPServer
+import AppleTalkP2P
 
 @MainActor
 struct SettingsScreen: Screen {
@@ -197,7 +199,109 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
-        PlatinumGroupBox("AURP Tunnels", width: tabInnerWidth) { [self] in
+        let p2p = appState.p2pService
+        let p2pSnap = p2p.snapshot
+        PlatinumGroupBox("Peer-to-Peer", width: tabInnerWidth) { [self] in
+            let currentP2PEnabled = p2pSnap.isRunning || p2p.isEnabled
+            let p2pEnableBinding = Binding<Bool>(
+                get: { currentP2PEnabled },
+                set: { on in
+                    guard on != currentP2PEnabled else { return }
+                    if on { p2p.start() } else { p2p.stop() }
+                }
+            )
+            Checkbox("Enable Peer-to-Peer Networking", value: p2pEnableBinding)
+            Caption("ID \(p2pSnap.fingerprint) · \(p2pSnap.visibility.displayLabel) · \(PlatinumForm.plural(p2pSnap.trustedPeers.count, "trusted peer"))", wrapped: true)
+
+            Spacing()
+            Button("Manage Peers...", size: ImVec2(128, 0)) { [self] in
+                appState.openPeersWindow(tab: 0)
+            }
+            SameLine(spacing: 8)
+            Button("Copy Peer Code", size: ImVec2(124, 0)) {
+                p2p.copyMyPeerCode()
+            }
+            SameLine(spacing: 8)
+            Button("Export ID...", size: ImVec2(92, 0)) {
+                p2p.beginExportIdentity()
+            }
+            SameLine(spacing: 8)
+            Button("Import ID...", size: ImVec2(92, 0)) {
+                p2p.beginImportIdentity()
+            }
+
+            Spacing()
+            let turnHostBinding = Binding<String>(
+                get: { p2p.turnHost },
+                set: { val in
+                    guard val != p2p.turnHost else { return }
+                    p2p.turnHost = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            let relayOnlyBinding = Binding<Bool>(
+                get: { p2p.turnRelayOnly },
+                set: { val in
+                    guard val != p2p.turnRelayOnly else { return }
+                    p2p.turnRelayOnly = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            Text("TURN Relay:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(max(120, fieldWidth - 110))
+            InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
+            SameLine(spacing: 8)
+            Checkbox("Relay Only", value: relayOnlyBinding)
+        }
+
+        Spacing()
+
+        let routerSvc = appState.routerService
+        PlatinumGroupBox("AppleTalk Router", width: tabInnerWidth) { [self] in
+            if routerSvc.isRunning {
+                let snap = routerSvc.snapshot
+                Text("Status: Running")
+                Caption("\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded)")
+            } else if routerSvc.isStarting {
+                Text("Status: Starting...")
+                Caption("Opening configured router ports...")
+            } else {
+                Text("Status: Off")
+                Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP ports into one AppleTalk internet.", wrapped: true)
+            }
+
+            Spacing()
+            let toggleW: Float = 84
+            let cfgW: Float = 148
+            if routerSvc.isRunning {
+                Button("Stop", size: ImVec2(toggleW, 0)) {
+                    routerSvc.stop()
+                }
+            } else if routerSvc.isStarting {
+                Button("Cancel", size: ImVec2(toggleW, 0)) {
+                    routerSvc.stop()
+                }
+            } else {
+                Button("Start", size: ImVec2(toggleW, 0)) { [self] in
+                    routerSvc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                    routerSvc.start()
+                }
+            }
+            SameLine(spacing: 8)
+            Button("Configure Router...", size: ImVec2(cfgW, 0)) { [self] in
+                appState.openAppleTalkRouterWindow()
+            }
+        }
+
+        Spacing()
+
+        renderCollapsibleSection(
+            id: "at_sec_aurp",
+            title: "AURP Tunnels",
+            isOpen: appState.showAppleTalkAURPSection,
+            onToggle: { appState.showAppleTalkAURPSection.toggle() }
+        ) { [self] in
             Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers.", wrapped: true)
             ClassicSoftwareLinks(
                 prefix: "Classic Mac software:",
@@ -247,46 +351,12 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
-        let routerSvc = appState.routerService
-        PlatinumGroupBox("AppleTalk Router", width: tabInnerWidth) { [self] in
-            if routerSvc.isRunning {
-                let snap = routerSvc.snapshot
-                Text("Status: Running")
-                Caption("\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded)")
-            } else if routerSvc.isStarting {
-                Text("Status: Starting...")
-                Caption("Opening configured router ports...")
-            } else {
-                Text("Status: Off")
-                Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP ports into one AppleTalk internet.", wrapped: true)
-            }
-
-            Spacing()
-            let toggleW: Float = 84
-            let cfgW: Float = 148
-            if routerSvc.isRunning {
-                Button("Stop", size: ImVec2(toggleW, 0)) { [self] in
-                    routerSvc.stop()
-                }
-            } else if routerSvc.isStarting {
-                Button("Cancel", size: ImVec2(toggleW, 0)) { [self] in
-                    routerSvc.stop()
-                }
-            } else {
-                Button("Start", size: ImVec2(toggleW, 0)) { [self] in
-                    routerSvc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
-                    routerSvc.start()
-                }
-            }
-            SameLine(spacing: 8)
-            Button("Configure Router...", size: ImVec2(cfgW, 0)) { [self] in
-                appState.openAppleTalkRouterWindow()
-            }
-        }
-
-        Spacing()
-
-        PlatinumGroupBox("Advanced", width: tabInnerWidth) { [self] in
+        renderCollapsibleSection(
+            id: "at_sec_advanced",
+            title: "Advanced",
+            isOpen: appState.showAppleTalkAdvancedSection,
+            onToggle: { appState.showAppleTalkAdvancedSection.toggle() }
+        ) { [self] in
             let accessBinding = Binding<Int32>(
                 get: { appState.networkAccessMode },
                 set: { newValue in
@@ -327,6 +397,29 @@ struct SettingsScreen: Screen {
                 Text("Enter 1–254")
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
                     .alignTextToFramePadding()
+            }
+        }
+    }
+
+    /// Classic Mac OS 9 Remote Access–style collapsible disclosure section:
+    /// Lavender disclosure triangle + Charcoal title, opening an etched Platinum frame cleanly underneath when expanded.
+    @UIBuilder private func renderCollapsibleSection(
+        id: String,
+        title: String,
+        isOpen: Bool,
+        onToggle: @escaping () -> Void,
+        @UIBuilder content: @escaping () -> Void
+    ) -> Void {
+        DisclosureTriangle("\(id)_tri", isOpen: isOpen, size: 14, onToggle: onToggle)
+        SameLine(spacing: 6)
+        TapArea("##\(id)_lbl", size: ImVec2(tabInnerWidth - 22, 16)) {
+            Text(title)
+        }
+        .onTap(onToggle)
+
+        if isOpen {
+            PlatinumGroupBox("", width: tabInnerWidth) {
+                content()
             }
         }
     }
@@ -540,22 +633,84 @@ struct SettingsScreen: Screen {
         Spacing()
 
         PlatinumGroupBox("Shared Folders", width: tabInnerWidth) { [self] in
-            Child("##shared_folders", size: ImVec2(boxInnerWidth, 84),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                if sharing.volumes.isEmpty {
-                    TextDisabled("No folders added. Click Add... to share a folder.")
-                } else {
-                    ListFontScope { [self] in
-                        SelectableList(count: sharing.volumes.count, selection: sharing.$selectedVolumeIndex) { [self] i in
+            ListFontScope { [self] in
+                Table(
+                    "##shared_folders_table",
+                    columns: 3,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(boxInnerWidth, 108)
+                ) { [self] in
+                    TableSetupColumn("Folder", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
+                    TableSetupColumn("P2P Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    if sharing.volumes.isEmpty {
+                        TableNextRow()
+                        TableNextColumn()
+                        TextDisabled("No folders added. Click Add... to share a folder.")
+                        TableNextColumn()
+                        TableNextColumn()
+                    } else {
+                        ForEachIndex(0..<sharing.volumes.count) { i in
                             let v = sharing.volumes[i]
-                            Image(textureID: SystemIconTextures.shared.folder16, size: ImVec2(16, 16))
-                            SameLine(spacing: 6)
-                            Text(v.name).tooltip(v.path)
+                            let isSel = (sharing.selectedVolumeIndex == Int32(i))
+                            let textCol = UI.platinumRowTextColor(selected: isSel)
+                            let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
+                            let shortAudience: String = {
+                                switch v.p2pAudience {
+                                case .localLANOnly: return "LAN Only"
+                                case .trustedReadOnly: return "Read-Only"
+                                case .trustedReadWrite: return "Read & Write"
+                                case .publicReadOnly: return "Public"
+                                }
+                            }()
+                            let p2pSummary = overrideCount > 0
+                                ? "\(shortAudience) · +\(overrideCount)"
+                                : shortAudience
+
+                            TableNextRow()
+                            if isSel {
+                                TableSetBgColor(
+                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                    color: UI.platinumRowHighlightU32()
+                                )
+                            }
+                            TableNextColumn()
+                            Image(textureID: SystemIconTextures.shared.folder16, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            Selectable(
+                                "\(v.name)##share_vol_\(i)",
+                                selected: .constant(isSel),
+                                flags: ImGuiSelectableFlags(
+                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                    ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                    ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                                )
+                            ) {
+                                sharing.selectedVolumeIndex = Int32(i)
+                            }
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            .onDoubleClicked {
+                                sharing.selectedVolumeIndex = Int32(i)
+                                appState.p2pService.showFolderEditModal = true
+                            }
+
+                            TableNextColumn()
+                            Text(v.path)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(p2pSummary)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                         }
                     }
                 }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
 
             Spacing()
 
@@ -579,28 +734,14 @@ struct SettingsScreen: Screen {
                     }
                 }
             }
-
-            Spacing()
-
-            BeginDisabled(sharing.isRunning || sharing.isStarting || !hasSelectedVolume) { [self] in
-                let volNameBinding = Binding<String>(
-                    get: {
-                        let idx = Int(sharing.selectedVolumeIndex)
-                        guard idx >= 0 && idx < sharing.volumes.count else { return "" }
-                        return sharing.volumes[idx].name
-                    },
-                    set: { newValue in
-                        let idx = Int(sharing.selectedVolumeIndex)
-                        guard idx >= 0 && idx < sharing.volumes.count else { return }
-                        sharing.volumes[idx].name = newValue
-                        sharing.persistConfig()
-                    }
-                )
-                Text("Volume Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldWidth)
-                InputTextWithHint("##fs_vol_name", hint: "(select a folder above)", text: volNameBinding)
+            SameLine(spacing: 8)
+            BeginDisabled(!hasSelectedVolume) { [self] in
+                Button("Edit...", size: ImVec2(76, 0)) { [self] in
+                    appState.p2pService.showFolderEditModal = true
+                }
             }
+
+            renderFolderEditModal()
         }
 
         Spacing()
@@ -1407,6 +1548,130 @@ struct SettingsScreen: Screen {
     }
 
     // MARK: - Helpers
+
+    @UIBuilder private func renderFolderEditModal() -> Void {
+        let p2p = appState.p2pService
+        OpenPopupTrigger("Shared Folder###fs_folder_edit_modal", trigger: p2p.$showFolderEditModal)
+        let modalFlags = ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )
+        PopupModal("Shared Folder###fs_folder_edit_modal", flags: modalFlags) { [self] in
+            if hasSelectedVolume {
+                let idx = Int(sharing.selectedVolumeIndex)
+                let vol = sharing.volumes[idx]
+                let modalW: Float = 420
+                let lblX = PlatinumForm.labelColumnX(
+                    labels: ["Volume Name:", "Path:", "P2P Access:"],
+                    startX: PlatinumForm.windowPadX,
+                    gap: 10
+                )
+                let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+
+                let volNameBinding = Binding<String>(
+                    get: { sharing.volumes[idx].name },
+                    set: { val in
+                        guard val != sharing.volumes[idx].name else { return }
+                        sharing.volumes[idx].name = val
+                        sharing.persistConfig()
+                    }
+                )
+                let audienceBinding = Binding<Int32>(
+                    get: { Int32(AFPP2PAudience.allCases.firstIndex(of: sharing.volumes[idx].p2pAudience) ?? 0) },
+                    set: { newVal in
+                        let all = AFPP2PAudience.allCases
+                        guard newVal >= 0 && Int(newVal) < all.count,
+                              all[Int(newVal)] != sharing.volumes[idx].p2pAudience else { return }
+                        sharing.volumes[idx].p2pAudience = all[Int(newVal)]
+                        sharing.persistConfig()
+                    }
+                )
+
+                BeginDisabled(sharing.isRunning || sharing.isStarting) { [self] in
+                    Text("Volume Name:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: lblX)
+                    SetNextItemWidth(fldW)
+                    InputText("##fs_modal_vol_name", text: volNameBinding)
+                }
+
+                Text("Path:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                Text(vol.path).alignTextToFramePadding()
+
+                Text("P2P Access:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                Combo(
+                    "##fs_modal_p2p_audience",
+                    currentItem: audienceBinding,
+                    items: AFPP2PAudience.allCases.map(\.displayLabel)
+                )
+                .itemWidth(fldW)
+
+                Spacing()
+                let peers = p2p.snapshot.trustedPeers
+                PlatinumGroupBox("Peer Overrides", width: modalW) {
+                    if peers.isEmpty {
+                        TextDisabled("No trusted peers yet. Add peers in the Peers window.")
+                    } else {
+                        let innerW = modalW - 20
+                        let comboW: Float = 144
+                        let comboX = innerW - comboW
+                        ForEachIndex(0..<peers.count) { pi in
+                            let peer = peers[pi]
+                            let current = peer.shareOverrides[vol.name]
+                            let preview = current?.displayLabel ?? "Default"
+                            let peerIcon = SystemIconTextures.shared.peer16
+                            Canvas(width: 14, height: 22) { dl, rect in
+                                dl.pointee.AddImage(
+                                    ImTextureRef(peerIcon),
+                                    ImVec2(rect.minX, rect.minY + 4),
+                                    ImVec2(rect.minX + 14, rect.minY + 18),
+                                    ImVec2(0, 0),
+                                    ImVec2(1, 1),
+                                    0xFFFFFFFF
+                                )
+                            }
+                            SameLine(spacing: 6)
+                            Text(peer.displayName).alignTextToFramePadding()
+                            SameLine(offsetFromStartX: comboX)
+                            SetNextItemWidth(comboW)
+                            Combo("##fs_peer_ov_\(pi)", previewValue: preview) {
+                                Selectable("Default", selected: .constant(current == nil)) {
+                                    p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: nil)
+                                }
+                                Separator()
+                                ForEachIndex(AFPShareAccessLevel.allCases.indices) { li in
+                                    let lvl = AFPShareAccessLevel.allCases[li]
+                                    Selectable(lvl.displayLabel, selected: .constant(current == lvl)) {
+                                        p2p.setShareOverride(peerID: peer.peerID, shareName: vol.name, level: lvl)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacing()
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Done", minWidth: 84, isDefault: true) {
+                            p2p.showFolderEditModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ],
+                    width: modalW
+                )
+            } else {
+                TextDisabled("Select a shared folder first.")
+                Spacing()
+                Button("Done", size: ImVec2(84, 0)) {
+                    p2p.showFolderEditModal = false
+                    CloseCurrentPopup.now()
+                }
+                .isDefault(true)
+            }
+        }
+    }
 
     private var hasSelectedVolume: Bool {
         sharing.selectedVolumeIndex >= 0 && sharing.selectedVolumeIndex < Int32(sharing.volumes.count)

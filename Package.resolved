@@ -1,5 +1,5 @@
 {
-  "originHash" : "c5cc76e22f557518cbc25b3c8f873426a40327ec7f7c9511d3a437eba4557948",
+  "originHash" : "40fe3928f6564bc0be6551ad15befa4e4b8a8d080d1507fea764228a6f644e95",
   "pins" : [
     {
       "identity" : "linenoise-swift",
@@ -26,6 +26,15 @@
       "state" : {
         "revision" : "c5d11a805e765f52ba34ec7284bd4fcd6ba68615",
         "version" : "1.7.0"
+      }
+    },
+    {
+      "identity" : "swift-asn1",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-asn1.git",
+      "state" : {
+        "revision" : "298eca20ac3bff311aea140d21ee221f1cc04460",
+        "version" : "1.8.1"
       }
     },
     {
@@ -56,6 +65,15 @@
       }
     },
     {
+      "identity" : "swift-crypto",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-crypto",
+      "state" : {
+        "revision" : "95ba0316a9b733e92bb6b071255ff46263bbe7dc",
+        "version" : "3.15.1"
+      }
+    },
+    {
       "identity" : "swift-log",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-log",
@@ -71,6 +89,15 @@
       "state" : {
         "revision" : "e3d5c560e0a6bfa391a00e857aa28ad52a41fe8d",
         "version" : "2.92.1"
+      }
+    },
+    {
+      "identity" : "swift-nio-ssl",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-nio-ssl",
+      "state" : {
+        "revision" : "3f337058ccd7243c4cac7911477d8ad4c598d4da",
+        "version" : "2.37.0"
       }
     },
     {

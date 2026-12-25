@@ -341,6 +341,7 @@ public struct PlatinumBevelButton: UIComponent {
     private let iconSize: Float
     private let buttonSize: ImVec2
     private let toggled: Bool
+    private let badgeCount: Int
     private let hasPopupArrow: Bool
     private let tooltip: String?
     private let action: (() -> Void)?
@@ -352,6 +353,7 @@ public struct PlatinumBevelButton: UIComponent {
         iconSize: Float = 32,
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
+        badgeCount: Int = 0,
         hasPopupArrow: Bool = false,
         tooltip: String? = nil,
         action: (() -> Void)? = nil
@@ -361,6 +363,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.iconSize = iconSize
         self.buttonSize = size
         self.toggled = toggled
+        self.badgeCount = badgeCount
         self.hasPopupArrow = hasPopupArrow
         self.tooltip = tooltip
         self.action = action
@@ -373,6 +376,7 @@ public struct PlatinumBevelButton: UIComponent {
         iconSize: Float = 32,
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
+        badgeCount: Int = 0,
         tooltip: String? = nil,
         @UIBuilder menu: @escaping () -> Void
     ) {
@@ -381,6 +385,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.iconSize = iconSize
         self.buttonSize = size
         self.toggled = toggled
+        self.badgeCount = badgeCount
         self.hasPopupArrow = true
         self.tooltip = tooltip
         self.action = nil
@@ -451,6 +456,12 @@ public struct PlatinumBevelButton: UIComponent {
                 let ay = b - 9
                 platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, isPressed && winActive)
             }
+
+            // Classic Mac OS 9 sharp-cornered pixel badge (3x5 bitmap digits, 1px black border + drop shadow)
+            if badgeCount > 0 {
+                let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
+                Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(r) - 3, topEdge: Float(t) + 3, active: winActive)
+            }
         }
 
         if let tooltip, hovered && !popupOpen {
@@ -477,6 +488,72 @@ public struct PlatinumBevelButton: UIComponent {
                     ImGui.EndPopup()
                 }
             }
+        }
+    }
+
+    /// Tiny, sharp-cornered Classic Mac OS 9 pixel-art corner badge with crisp 3x5 bitmap digits.
+    private static func drawClassicPixelBadge(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        label: String,
+        rightEdge: Float,
+        topEdge: Float,
+        active: Bool
+    ) {
+        let glyphs: [Character: [UInt8]] = [
+            "0": [0b111, 0b101, 0b101, 0b101, 0b111],
+            "1": [0b010, 0b110, 0b010, 0b010, 0b111],
+            "2": [0b111, 0b001, 0b111, 0b100, 0b111],
+            "3": [0b111, 0b001, 0b111, 0b001, 0b111],
+            "4": [0b101, 0b101, 0b111, 0b001, 0b001],
+            "5": [0b111, 0b100, 0b111, 0b001, 0b111],
+            "6": [0b111, 0b100, 0b111, 0b101, 0b111],
+            "7": [0b111, 0b001, 0b010, 0b010, 0b010],
+            "8": [0b111, 0b101, 0b111, 0b101, 0b111],
+            "9": [0b111, 0b101, 0b111, 0b001, 0b111],
+            "+": [0b000, 0b010, 0b111, 0b010, 0b000],
+        ]
+        let chars = Array(label)
+        let textW = Float(chars.count * 3 + max(0, chars.count - 1))
+        let w = max(9.0, textW + 6.0)
+        let h: Float = 9.0
+        let x2 = rightEdge.rounded()
+        let y1 = topEdge.rounded()
+        let x1 = x2 - w
+        let y2 = y1 + h
+
+        let shadowCol: ImU32 = active ? 0x66000000 : 0x33000000
+        let borderCol: ImU32 = active ? 0xFF000000 : 0xFF666666
+        let fillCol: ImU32   = active ? 0xFF2222CC : 0xFF888899 // Classic Mac OS red (ABGR)
+        let hiCol: ImU32     = active ? 0xFF6666EE : 0xFFAAAABB // 1px top/left highlight
+        let loCol: ImU32     = active ? 0xFF111188 : 0xFF666677 // 1px bottom/right shade
+        let fgCol: ImU32     = active ? 0xFFFFFFFF : 0xFFEEEEEE
+
+        // 1px hard Classic Mac drop shadow
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 + 1, y2 + 1), shadowCol, 0, 0)
+        // Sharp 1px black outer frame
+        dl.pointee.AddRectFilled(ImVec2(x1, y1), ImVec2(x2, y2), borderCol, 0, 0)
+        // Interior fill + subtle 1px Platinum bevel
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 - 1, y2 - 1), fillCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 - 1, y1 + 2), hiCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x1 + 2, y2 - 1), hiCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y2 - 2), ImVec2(x2 - 1, y2 - 1), loCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x2 - 2, y1 + 1), ImVec2(x2 - 1, y2 - 1), loCol, 0, 0)
+
+        // Crisp 3x5 bitmap digits centered inside the tag
+        var cx = (x1 + (w - textW) * 0.5).rounded()
+        let cy = (y1 + (h - 5.0) * 0.5).rounded()
+        for ch in chars {
+            if let rows = glyphs[ch] {
+                for ry in 0..<5 {
+                    let bits = rows[ry]
+                    for rx in 0..<3 where (bits & (1 << (2 - rx))) != 0 {
+                        let px = cx + Float(rx)
+                        let py = cy + Float(ry)
+                        dl.pointee.AddRectFilled(ImVec2(px, py), ImVec2(px + 1, py + 1), fgCol, 0, 0)
+                    }
+                }
+            }
+            cx += 4
         }
     }
 }

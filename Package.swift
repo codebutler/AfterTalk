@@ -12,6 +12,8 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/andybest/linenoise-swift", from: "0.0.3"),
     .package(url: "https://github.com/apple/swift-log", from: "1.5.0"),
     .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
+    .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.29.0"),
+    .package(url: "https://github.com/apple/swift-crypto", from: "3.10.0"),
     // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
     .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
 ]
@@ -62,6 +64,25 @@ var packageTargets: [Target] = [
             .product(name: "Logging", package: "swift-log"),
         ],
         path: "Libraries/AppleTalkRouter"
+    ),
+
+    // Serverless P2P Trusted Peers (Trystero/Nostr signaling + encrypted UDP hole-punching)
+    .target(
+        name: "AppleTalkP2P",
+        dependencies: [
+            "AppleTalkCore",
+            "AppleTalkRouter",
+            "AFPServer",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/AppleTalkP2P"
     ),
 
     // PAP (Printer Access Protocol), RFC 1179 LPR, and PostScript DSC 2.0 client/server
@@ -209,6 +230,7 @@ var packageTargets: [Target] = [
             "AFPFuse",
             "AppleTalkCore",
             "AppleTalkRouter",
+            "AppleTalkP2P",
             "MacIPGateway",
             "PAPProtocol",
             "TimeServer",
@@ -302,6 +324,15 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/AppleTalkRouterTests"
     ),
+    .testTarget(
+        name: "AppleTalkP2PTests",
+        dependencies: [
+            "AppleTalkP2P", "AppleTalkRouter", "AppleTalkCore", "AFPProtocol", "AFPServer", "AFPSession", "Utilities", "Shared",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/AppleTalkP2PTests"
+    ),
 ]
 
 #if os(macOS)
@@ -333,6 +364,7 @@ if enableGUI {
                 "AfterTalkClient",
                 "AppleTalkCore",
                 "AppleTalkRouter",
+                "AppleTalkP2P",
                 "MacIPGateway",
                 "PAPProtocol",
                 "TimeServer",
@@ -419,6 +451,11 @@ let package = Package(
         .library(
             name: "AppleTalkRouter",
             targets: ["AppleTalkRouter"]
+        ),
+        // Serverless P2P Trusted Peers
+        .library(
+            name: "AppleTalkP2P",
+            targets: ["AppleTalkP2P"]
         ),
         // PAP (Printer Access Protocol) + PostScript DSC 2.0
         .library(

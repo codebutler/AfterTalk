@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AfterTalk P2P — Serverless AppleTalk over Trystero</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="platinum-window">
+    <header class="titlebar">
+      <span class="titlebar-stripes"></span>
+      <h1>AfterTalk P2P — Trusted Peers (Web)</h1>
+      <span class="titlebar-stripes"></span>
+    </header>
+
+    <section class="window-body">
+      <div class="identity-bar">
+        <div>
+          <strong>Identity:</strong> <code id="fingerprint">generating...</code>
+          <span class="badge" id="relay-status">Relays: 0</span>
+        </div>
+        <div class="btn-row">
+          <button id="copy-code-btn">Copy Peer Code</button>
+          <select id="visibility-select">
+            <option value="unlisted">Visibility: Unlisted</option>
+            <option value="discoverable">Visibility: Discoverable</option>
+            <option value="public">Visibility: Public</option>
+          </select>
+        </div>
+      </div>
+
+      <nav class="tabs">
+        <button class="tab active" data-tab="trusted">Trusted</button>
+        <button class="tab" data-tab="requests">Requests <span id="req-count"></span></button>
+        <button class="tab" data-tab="directory">Directory <span id="dir-count"></span></button>
+      </nav>
+
+      <section id="tab-trusted" class="tab-panel active">
+        <table class="platinum-table">
+          <thead>
+            <tr><th>Peer</th><th>Zone</th><th>Status</th><th>Action</th></tr>
+          </thead>
+          <tbody id="trusted-body">
+            <tr><td colspan="4" class="muted">No trusted peers connected yet.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="tab-requests" class="tab-panel">
+        <div id="requests-list" class="muted">No pending trust requests.</div>
+      </section>
+
+      <section id="tab-directory" class="tab-panel">
+        <table class="platinum-table">
+          <thead>
+            <tr><th>Peer</th><th>Zone</th><th>Access</th><th>Action</th></tr>
+          </thead>
+          <tbody id="directory-body">
+            <tr><td colspan="4" class="muted">Listening on aftertalk.directory.v1...</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <footer class="footer-bar">
+        <input id="peer-code-input" type="text" placeholder="Paste Peer Code (aft1...) or Invite Link..." />
+        <button id="add-peer-btn" class="default-btn">Send Request</button>
+      </footer>
+      <pre id="event-log" class="log-box"></pre>
+    </section>
+  </main>
+  <script type="module" src="p2p-client.js"></script>
+</body>
+</html>

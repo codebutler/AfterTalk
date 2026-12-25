@@ -10,17 +10,28 @@ import Foundation
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
+import AppleTalkP2P
 import SwiftImGui
 
 struct SharedVolumeConfig: Identifiable, Codable, Equatable {
     let id: UUID
     var name: String
     var path: String
+    var p2pAudience: AFPP2PAudience
 
-    init(id: UUID = UUID(), name: String, path: String) {
+    init(id: UUID = UUID(), name: String, path: String, p2pAudience: AFPP2PAudience = .localLANOnly) {
         self.id = id
         self.name = name
         self.path = path
+        self.p2pAudience = p2pAudience
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        path = try c.decode(String.self, forKey: .path)
+        p2pAudience = try c.decodeIfPresent(AFPP2PAudience.self, forKey: .p2pAudience) ?? .localLANOnly
     }
 }
 
@@ -75,6 +86,8 @@ final class FileSharingService {
 
     private var serverCore: AFPServerCore?
     private var serverTask: Task<Void, Never>?
+    var onServerStateChanged: ((AFPServerCore?) -> Void)?
+    var p2pManagerProvider: (() -> P2PManager?)?
 
     init() {
         loadPersistedConfig()
@@ -205,7 +218,7 @@ final class FileSharingService {
 
         persistConfig()
 
-        let config = AFPServerConfig(
+        var config = AFPServerConfig(
             serverName: name,
             interface: interfaceName,
             localNode: node,
@@ -217,6 +230,20 @@ final class FileSharingService {
             allowGuest: allowGuest,
             users: users
         )
+        var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
+        for (idx, vol) in volumes.enumerated() {
+            let vid = UInt16(idx + 1)
+            config.volumeAccess[vid] = AFPVolumeAccess(
+                guestAllowed: allowGuest,
+                guestReadOnly: readOnly,
+                p2pAudience: vol.p2pAudience
+            )
+            volMetaByID[vid] = (vol.name, vol.p2pAudience, readOnly)
+        }
+        if let mgr = p2pManagerProvider?() {
+            let meta = volMetaByID
+            config.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in meta[vid] }
+        }
 
         isStarting = true
         let ifaceLabel = useAppleTalk ? NetworkInterfaceDisplay.shortLabel(for: interfaceName) : "TCP/IP"
@@ -244,6 +271,7 @@ final class FileSharingService {
                     }
                 }
                 self.serverCore = core
+                self.onServerStateChanged?(core)
                 self.isStarting = false
                 self.isRunning = true
                 self.startedAt = Date()
@@ -273,6 +301,7 @@ final class FileSharingService {
             }
 
             self.serverCore = nil
+            self.onServerStateChanged?(nil)
             self.isStarting = false
             self.isRunning = false
             self.startedAt = nil

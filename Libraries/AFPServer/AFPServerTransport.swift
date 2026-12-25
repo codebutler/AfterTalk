@@ -44,6 +44,28 @@ public struct AFPServerResponse: Sendable {
     }
 }
 
+/// Verified transport origin of an inbound AFP session, enabling password-free
+/// per-peer share ACLs and peer attribution in Activity monitors.
+public enum AFPSessionOrigin: Sendable, Equatable {
+    case localLAN
+    case p2pTrusted(peerID: String, displayName: String)
+    case p2pPublicGuest(peerID: String, displayName: String)
+
+    public var peerID: String? {
+        switch self {
+        case .localLAN: return nil
+        case .p2pTrusted(let id, _), .p2pPublicGuest(let id, _): return id
+        }
+    }
+
+    public var peerDisplayName: String? {
+        switch self {
+        case .localLAN: return nil
+        case .p2pTrusted(_, let name), .p2pPublicGuest(_, let name): return name
+        }
+    }
+}
+
 /// Protocol for a single client session from the transport's perspective
 public protocol AFPServerSession: Sendable {
     /// Unique session ID assigned by the transport
@@ -51,6 +73,9 @@ public protocol AFPServerSession: Sendable {
 
     /// Description of the client (address, etc.)
     var clientDescription: String { get }
+
+    /// Verified transport origin (local LAN vs P2P Trusted Peer vs P2P Public Guest).
+    var sessionOrigin: AFPSessionOrigin { get }
 
     /// Receive the next AFP command from the client
     /// Blocks until a command is received or the session is closed
@@ -86,6 +111,7 @@ public protocol AFPServerSession: Sendable {
 extension AFPServerSession {
     public func beginDrain(reply: Int32) async {}
     public var workstationAddress: AppleTalkAddress? { nil }
+    public var sessionOrigin: AFPSessionOrigin { .localLAN }
     public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
 }
 

@@ -69,6 +69,13 @@ public struct AFPServerConfig: Sendable {
     /// allowed, read/write as the volume says, no volume password.
     public var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
 
+    /// Optional dynamic per-session volume access resolver evaluated live on each
+    /// FPGetSrvrParms / FPOpenVol / write check so P2P peer ACL edits take effect immediately.
+    public var dynamicAccessResolver: (@Sendable (UInt16, AFPSessionOrigin, String?, Bool) -> AFPShareAccessLevel?)?
+    /// Optional dynamic origin resolver mapping an ASP workstation address (e.g. a P2P peer's
+    /// virtual or remapped AppleTalk network) to `.p2pTrusted` or `.p2pPublicGuest`.
+    public var sessionOriginResolver: (@Sendable (AppleTalkAddress?) -> AFPSessionOrigin)?
+
     public func access(for volumeID: UInt16) -> AFPVolumeAccess {
         volumeAccess[volumeID] ?? AFPVolumeAccess()
     }
@@ -125,19 +132,116 @@ public struct AFPServerConfig: Sendable {
     }
 }
 
+/// Effective access level for a shared folder for a given session/peer/user.
+public enum AFPShareAccessLevel: String, Codable, CaseIterable, Sendable {
+    /// Omitted from FPGetSrvrParms and refused in FPOpenVol.
+    case hidden = "hidden"
+    /// Visible and browsable; writes, deletes, and renames are refused.
+    case readOnly = "read_only"
+    /// Full read/write access (unless the underlying volume itself is read-only).
+    case readWrite = "read_write"
+
+    public var displayLabel: String {
+        switch self {
+        case .hidden: return "Hidden"
+        case .readOnly: return "Read-Only"
+        case .readWrite: return "Read & Write"
+        }
+    }
+}
+
+/// Default P2P audience for a shared folder (overridable per Trusted Peer).
+public enum AFPP2PAudience: String, Codable, CaseIterable, Sendable {
+    case localLANOnly = "local_only"
+    case trustedReadOnly = "trusted_ro"
+    case trustedReadWrite = "trusted_rw"
+    case publicReadOnly = "public_ro"
+
+    public var displayLabel: String {
+        switch self {
+        case .localLANOnly: return "Local LAN only"
+        case .trustedReadOnly: return "Trusted Peers (Read-Only)"
+        case .trustedReadWrite: return "Trusted Peers (Read & Write)"
+        case .publicReadOnly: return "Public & Trusted (Read-Only)"
+        }
+    }
+}
+
 /// Who may open a volume, and how.
 public struct AFPVolumeAccess: Sendable, Equatable {
-    /// Guests may open the volume.
+    /// Guests may open the volume (on local LAN).
     public var guestAllowed: Bool
-    /// Guests may open it, but not change it.
+    /// Guests may open it, but not change it (on local LAN).
     public var guestReadOnly: Bool
     /// The volume password (FPOpenVol; at most 8 bytes, compared exactly).
     public var password: [UInt8]?
+    /// Default P2P audience when no per-peer override is configured.
+    public var p2pAudience: AFPP2PAudience
+    /// Per-peer overrides keyed by Ed25519 peerID (hex pubKey).
+    public var peerOverrides: [String: AFPShareAccessLevel]
+    /// Per-user overrides keyed by lowercase AFP username.
+    public var userOverrides: [String: AFPShareAccessLevel]
 
-    public init(guestAllowed: Bool = true, guestReadOnly: Bool = false, password: [UInt8]? = nil) {
+    public init(
+        guestAllowed: Bool = true,
+        guestReadOnly: Bool = false,
+        password: [UInt8]? = nil,
+        p2pAudience: AFPP2PAudience = .localLANOnly,
+        peerOverrides: [String: AFPShareAccessLevel] = [:],
+        userOverrides: [String: AFPShareAccessLevel] = [:]
+    ) {
         self.guestAllowed = guestAllowed
         self.guestReadOnly = guestReadOnly
         self.password = password.map { Array($0.prefix(8)) }
+        self.p2pAudience = p2pAudience
+        self.peerOverrides = peerOverrides
+        self.userOverrides = userOverrides
+    }
+
+    /// Resolve effective access for a session on this volume.
+    public func effectiveAccess(
+        origin: AFPSessionOrigin,
+        username: String?,
+        isGuest: Bool,
+        volumeReadOnly: Bool
+    ) -> AFPShareAccessLevel {
+        let base: AFPShareAccessLevel
+        switch origin {
+        case .localLAN:
+            if !isGuest, let name = username?.lowercased(), let override = userOverrides[name] {
+                base = override
+            } else if isGuest {
+                if !guestAllowed {
+                    return .hidden
+                }
+                base = guestReadOnly ? .readOnly : .readWrite
+            } else {
+                base = .readWrite
+            }
+
+        case .p2pTrusted(let peerID, _):
+            if let override = peerOverrides[peerID] {
+                base = override
+            } else {
+                switch p2pAudience {
+                case .localLANOnly: base = .hidden
+                case .trustedReadOnly, .publicReadOnly: base = .readOnly
+                case .trustedReadWrite: base = .readWrite
+                }
+            }
+
+        case .p2pPublicGuest(let peerID, _):
+            if let override = peerOverrides[peerID] {
+                base = override == .readWrite ? .readOnly : override
+            } else {
+                base = (p2pAudience == .publicReadOnly) ? .readOnly : .hidden
+            }
+        }
+
+        if base == .readWrite && volumeReadOnly {
+            return .readOnly
+        }
+        return base
     }
 }
 

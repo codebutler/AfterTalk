@@ -1,0 +1,269 @@
+// NetworkNumberRemapper.swift
+// AppleTalkP2P
+//
+// RFC 1504-style automatic AppleTalk Network Number Remapping for P2P Router Ports.
+// When two bridged friends both advertise colliding local LAN ranges (e.g. 100-105),
+// transparently allocates a free alias range and rewrites DDP headers + NBP tuples
+// on ingress and egress so Chooser, Zones, AFP, and PAP work with zero coordination.
+
+#if !os(WASI)
+
+import Foundation
+import AppleTalkCore
+
+/// Bidirectional network-number mapping for a single remote range.
+public struct NetworkRangeAlias: Equatable, Sendable {
+    public let remoteRange: AppleTalkNetworkRange
+    public let localAliasRange: AppleTalkNetworkRange
+
+    public var isIdentity: Bool { remoteRange == localAliasRange }
+
+    public init(remoteRange: AppleTalkNetworkRange, localAliasRange: AppleTalkNetworkRange) {
+        self.remoteRange = remoteRange
+        self.localAliasRange = localAliasRange
+    }
+
+    /// Map a remote network number into our local alias range (returns nil if outside `remoteRange`).
+    public func toLocal(_ net: UInt16) -> UInt16? {
+        guard remoteRange.contains(net) else { return nil }
+        return localAliasRange.start &+ (net &- remoteRange.start)
+    }
+
+    /// Map a local alias network number back to the remote peer's real network number.
+    public func toRemote(_ net: UInt16) -> UInt16? {
+        guard localAliasRange.contains(net) else { return nil }
+        return remoteRange.start &+ (net &- localAliasRange.start)
+    }
+}
+
+/// Manages collision-free alias ranges for a `P2PRouterPort` and rewrites DDP + NBP packets.
+public final class NetworkNumberRemapper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var aliases: [NetworkRangeAlias] = []
+
+    /// Alias allocation pool (avoids common low LAN ranges 1-9999 and startup range 65280-65534).
+    public static let aliasPoolStart: UInt16 = 40000
+    public static let aliasPoolEnd: UInt16 = 64999
+
+    public init() {}
+
+    public var activeAliases: [NetworkRangeAlias] {
+        lock.withLock { aliases }
+    }
+
+    /// Update mappings for a remote peer's advertised ranges given the set of currently
+    /// occupied ranges on other router ports. Non-colliding ranges map 1:1 (identity).
+    @discardableResult
+    public func updateMappings(
+        remoteRanges: [AppleTalkNetworkRange],
+        occupiedRanges: [AppleTalkNetworkRange]
+    ) -> [NetworkRangeAlias] {
+        lock.withLock {
+            var claimed = occupiedRanges
+            var nextAliases: [NetworkRangeAlias] = []
+
+            for remote in remoteRanges {
+                // Keep existing mapping if still valid and non-overlapping
+                if let existing = aliases.first(where: { $0.remoteRange == remote }),
+                   !overlapsAny(existing.localAliasRange, in: claimed) {
+                    nextAliases.append(existing)
+                    claimed.append(existing.localAliasRange)
+                    continue
+                }
+
+                // Prefer identity mapping if no collision
+                if !overlapsAny(remote, in: claimed) {
+                    let alias = NetworkRangeAlias(remoteRange: remote, localAliasRange: remote)
+                    nextAliases.append(alias)
+                    claimed.append(remote)
+                    continue
+                }
+
+                // Collision detected -> allocate a conflict-free alias range of identical width!
+                let width = remote.end - remote.start
+                if let allocated = allocateFreeRange(width: width, avoiding: claimed) {
+                    let alias = NetworkRangeAlias(remoteRange: remote, localAliasRange: allocated)
+                    nextAliases.append(alias)
+                    claimed.append(allocated)
+                } else {
+                    // Exhausted fallback (extremely unlikely)
+                    let alias = NetworkRangeAlias(remoteRange: remote, localAliasRange: remote)
+                    nextAliases.append(alias)
+                    claimed.append(remote)
+                }
+            }
+
+            aliases = nextAliases
+            return nextAliases
+        }
+    }
+
+    public func localRange(forRemote remote: AppleTalkNetworkRange) -> AppleTalkNetworkRange {
+        lock.withLock {
+            aliases.first(where: { $0.remoteRange == remote })?.localAliasRange ?? remote
+        }
+    }
+
+    /// Rewrite an inbound DDP datagram from the remote peer (`remoteRange -> localAliasRange`).
+    public func rewriteIngress(_ datagram: DDPDatagram) -> DDPDatagram {
+        let current = lock.withLock { aliases.filter { !$0.isIdentity } }
+        guard !current.isEmpty else { return datagram }
+
+        var changed = false
+        var src = datagram.source
+        var dst = datagram.destination
+        for alias in current {
+            if let mapped = alias.toLocal(src.network) {
+                src = AppleTalkAddress(network: mapped, node: src.node, socket: src.socket)
+                changed = true
+            }
+            if let mapped = alias.toLocal(dst.network) {
+                dst = AppleTalkAddress(network: mapped, node: dst.node, socket: dst.socket)
+                changed = true
+            }
+        }
+
+        var payload = datagram.payload
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            if let rewritten = rewriteNBPTuples(payload, mapNet: { net in
+                for alias in current {
+                    if let mapped = alias.toLocal(net) { return mapped }
+                }
+                return nil
+            }) {
+                payload = rewritten
+                changed = true
+            }
+        }
+
+        guard changed else { return datagram }
+        return rebuildDatagram(datagram, source: src, destination: dst, payload: payload)
+    }
+
+    /// Rewrite an outbound DDP datagram heading to the remote peer (`localAliasRange -> remoteRange`).
+    public func rewriteEgress(_ datagram: DDPDatagram) -> DDPDatagram {
+        let current = lock.withLock { aliases.filter { !$0.isIdentity } }
+        guard !current.isEmpty else { return datagram }
+
+        var changed = false
+        var src = datagram.source
+        var dst = datagram.destination
+        for alias in current {
+            if let mapped = alias.toRemote(src.network) {
+                src = AppleTalkAddress(network: mapped, node: src.node, socket: src.socket)
+                changed = true
+            }
+            if let mapped = alias.toRemote(dst.network) {
+                dst = AppleTalkAddress(network: mapped, node: dst.node, socket: dst.socket)
+                changed = true
+            }
+        }
+
+        var payload = datagram.payload
+        if datagram.protocolType == DDPConstants.protocolNBP {
+            if let rewritten = rewriteNBPTuples(payload, mapNet: { net in
+                for alias in current {
+                    if let mapped = alias.toRemote(net) { return mapped }
+                }
+                return nil
+            }) {
+                payload = rewritten
+                changed = true
+            }
+        }
+
+        guard changed else { return datagram }
+        return rebuildDatagram(datagram, source: src, destination: dst, payload: payload)
+    }
+
+    // MARK: - Helpers
+
+    private func overlapsAny(_ candidate: AppleTalkNetworkRange, in occupied: [AppleTalkNetworkRange]) -> Bool {
+        occupied.contains { existing in
+            candidate.start <= existing.end && existing.start <= candidate.end
+        }
+    }
+
+    private func allocateFreeRange(width: UInt16, avoiding occupied: [AppleTalkNetworkRange]) -> AppleTalkNetworkRange? {
+        guard UInt32(Self.aliasPoolStart) + UInt32(width) <= UInt32(Self.aliasPoolEnd) else { return nil }
+        var start = Self.aliasPoolStart
+        while UInt32(start) + UInt32(width) <= UInt32(Self.aliasPoolEnd) {
+            let candidate = AppleTalkNetworkRange(start: start, end: start + width)
+            if !overlapsAny(candidate, in: occupied) {
+                return candidate
+            }
+            // Jump past the conflicting range's end
+            if let blocker = occupied.first(where: { candidate.start <= $0.end && $0.start <= candidate.end }) {
+                if blocker.end >= Self.aliasPoolEnd { break }
+                start = max(start &+ 1, blocker.end &+ 1)
+            } else {
+                start &+= 1
+            }
+        }
+        return nil
+    }
+
+    private func rebuildDatagram(
+        _ original: DDPDatagram,
+        source: AppleTalkAddress,
+        destination: AppleTalkAddress,
+        payload: Data
+    ) -> DDPDatagram {
+        // Recompute DDP checksum if the original packet carried a non-zero checksum
+        let checksum: UInt16
+        if original.checksum != 0 {
+            let wire = DDPHelper.buildLongHeader(
+                destination: destination,
+                source: source,
+                protocolType: original.protocolType,
+                payload: payload,
+                hopCount: original.hopCount,
+                checksum: 0
+            )
+            checksum = DDPHelper.computeChecksum(forLongPacket: wire)
+        } else {
+            checksum = 0
+        }
+        return DDPDatagram(
+            source: source,
+            destination: destination,
+            protocolType: original.protocolType,
+            payload: payload,
+            hopCount: original.hopCount,
+            checksum: checksum,
+            isShortHeader: false
+        )
+    }
+
+    /// Rewrite 2-byte network numbers inside every NBP tuple (`BrRq`, `LkUp`, `LkUp-Reply`, `FwdReq`).
+    /// NBP header: byte 0 = `(func << 4) | tupleCount`, byte 1 = `nbpID`, followed by `tupleCount` tuples:
+    /// `[netHi, netLo, node, socket, enumerator, objLen, obj..., typeLen, type..., zoneLen, zone...]`.
+    private func rewriteNBPTuples(_ payload: Data, mapNet: (UInt16) -> UInt16?) -> Data? {
+        guard payload.count >= 2 else { return nil }
+        let tupleCount = Int(payload[payload.startIndex] & 0x0F)
+        guard tupleCount > 0 else { return nil }
+
+        var bytes = Array(payload)
+        var offset = 2
+        var modified = false
+
+        for _ in 0..<tupleCount {
+            guard offset + 5 <= bytes.count else { break }
+            let net = (UInt16(bytes[offset]) << 8) | UInt16(bytes[offset + 1])
+            if let mapped = mapNet(net) {
+                bytes[offset] = UInt8(mapped >> 8)
+                bytes[offset + 1] = UInt8(mapped & 0xFF)
+                modified = true
+            }
+            offset += 5 // net(2) + node(1) + socket(1) + enumerator(1)
+            for _ in 0..<3 {
+                guard offset < bytes.count else { break }
+                let len = Int(bytes[offset])
+                offset += 1 + len
+            }
+        }
+        return modified ? Data(bytes) : nil
+    }
+}
+
+#endif

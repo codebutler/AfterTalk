@@ -63,6 +63,12 @@ grep -i "error\|fail\|timeout" /tmp/test.log
 2. **MUST** upload and embed the actual screenshots directly in the GitHub PR description using `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit <num> --attach '<path>#<alt text>'`) — do NOT leave text-only notes or local `/tmp/...` paths.
 3. Non-UI PRs must explicitly note `Screenshots: N/A (no UI changes)` in the PR description.
 
+### README & Documentation - ALWAYS Keep `README.md` Up to Date
+**IMPORTANT**: Every PR that adds or modifies user-facing features, CLI commands/flags, transports, protocols, GUI screens/dialogs, platforms, or library targets:
+1. **MUST** update `README.md` in the same PR (Overview / Key Capabilities, CLI examples, Supported Features, and Project Structure).
+2. **MUST** verify every CLI command and flag documented in `README.md` matches the actual `ArgumentParser` definitions in `Apps/AfterTalkCLI/`.
+3. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible surface change) do not need `README.md` edits.
+
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):
 

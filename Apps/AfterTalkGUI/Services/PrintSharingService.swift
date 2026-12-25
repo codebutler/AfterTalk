@@ -109,6 +109,7 @@ final class PrintSharingService {
     private var server: PAPServer?
     private var lprServer: LPRServer?
     private var serverTask: Task<Void, Never>?
+    var peerNameResolver: (@Sendable (AppleTalkAddress) async -> String?)?
 
     init() {
         let defaultDir = FileManager.default.homeDirectoryForCurrentUser
@@ -277,6 +278,7 @@ final class PrintSharingService {
 
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let resolver = self.peerNameResolver
 
             var activePAP: PAPServer?
             var activeLPR: LPRServer?
@@ -341,7 +343,8 @@ final class PrintSharingService {
                         configuration: papConfig,
                         onJobReceived: { [weak self] job in
                             let title = job.metadata.title ?? "Untitled"
-                            let from = "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                            let peerName = await resolver?(job.sourceAddress)
+                            let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
                             let record: ReceivedPrintJobRecord
                             do {
                                 let result = try PrintOutputBackend.process(job: job, mode: outputMode)

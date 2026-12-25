@@ -102,15 +102,43 @@ public actor AFPSessionHandler {
         )
     }
 
+    /// Resolved origin for this session (explicit transport origin or dynamic P2P network lookup).
+    var resolvedSessionOrigin: AFPSessionOrigin {
+        let explicit = session.sessionOrigin
+        if explicit != .localLAN { return explicit }
+        if let resolver = config.sessionOriginResolver {
+            return resolver(session.workstationAddress)
+        }
+        return .localLAN
+    }
+
     /// What the host sees of this session.
     func snapshot() -> AFPServerSessionInfo {
-        AFPServerSessionInfo(
+        let origin = resolvedSessionOrigin
+        return AFPServerSessionInfo(
             id: id, aspSessionID: session.sessionID, client: session.workstationAddress,
-            clientDescription: session.clientDescription,
-            userName: isLoggedIn ? (username ?? "") : "", isLoggedIn: isLoggedIn, isGuest: isLoggedIn && isGuest,
+            clientDescription: origin.peerDisplayName ?? session.clientDescription,
+            peerID: origin.peerID,
+            peerDisplayName: origin.peerDisplayName,
+            userName: isLoggedIn ? (username ?? origin.peerDisplayName ?? "") : "",
+            isLoggedIn: isLoggedIn, isGuest: isLoggedIn && isGuest,
             openForks: openForks.count,
             openVolumes: openVolumes.sorted { $0.key < $1.key }.map(\.value.name),
             connectedSince: connectedSince
+        )
+    }
+
+    /// Effective per-session access level for `volume` (honors P2P peer ACLs, local user ACLs, and guest rules).
+    func effectiveAccess(for volume: AFPServerVolume) -> AFPShareAccessLevel {
+        let origin = resolvedSessionOrigin
+        if let dynamic = config.dynamicAccessResolver?(volume.volumeID, origin, username, isGuest) {
+            return (dynamic == .readWrite && volume.isReadOnly) ? .readOnly : dynamic
+        }
+        return config.access(for: volume.volumeID).effectiveAccess(
+            origin: origin,
+            username: username,
+            isGuest: isGuest,
+            volumeReadOnly: volume.isReadOnly
         )
     }
 
@@ -396,8 +424,20 @@ public actor AFPSessionHandler {
         let timestamp = UInt32(bitPattern: Int32(now.timeIntervalSince1970 - afpEpoch))
         response.append(contentsOf: timestamp.bigEndianBytes)
 
-        // Volume count (one byte: at most 255 volumes are listed)
-        let listed = volumes.prefix(Int(UInt8.max))
+        // Volume count (one byte: at most 255 volumes are listed, filtered by per-peer/per-user visibility)
+        let visibleVolumes = volumes.filter { volume in
+            if case .localLAN = resolvedSessionOrigin {
+                // Local LAN preserves classic AFP behavior: all volumes listed in FPGetSrvrParms
+                // unless explicitly hidden via userOverrides.
+                if !isGuest, let name = username?.lowercased(),
+                   config.access(for: volume.volumeID).userOverrides[name] == .hidden {
+                    return false
+                }
+                return true
+            }
+            return effectiveAccess(for: volume) != .hidden
+        }
+        let listed = visibleVolumes.prefix(Int(UInt8.max))
         response.append(UInt8(listed.count))
 
         // Volume list
@@ -441,8 +481,13 @@ public actor AFPSessionHandler {
                 return .error(AFPServerResultCode.objectNotFound.rawValue)
             }
             let access = config.access(for: volume.volumeID)
-            if isGuest && !access.guestAllowed {
+            if effectiveAccess(for: volume) == .hidden {
                 return .error(AFPServerResultCode.accessDenied.rawValue)
+            }
+            if isGuest && !access.guestAllowed {
+                if case .localLAN = resolvedSessionOrigin {
+                    return .error(AFPServerResultCode.accessDenied.rawValue)
+                }
             }
             if let required = access.password {
                 guard let password, Self.constantTimeEqual(Self.paddedPassword(required), password) else {

@@ -161,7 +161,7 @@ struct AppleTalkRouterScreen: Screen {
                         Text(draft.kind.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
-                        Text(draft.kind == .aurp ? "Peer" : draft.seedMode.displayName)
+                        Text(draft.kind.isExterior ? "Peer" : draft.seedMode.displayName)
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                         TableNextColumn()
@@ -239,12 +239,12 @@ struct AppleTalkRouterScreen: Screen {
 
         PlatinumGroupBox("Port Settings", width: boxWidth) { [self] in
             BeginDisabled(!editable) { [self] in
-                // Row 1: Type + Mode
+                // Row 1: Type + Mode (P2P ports are managed dynamically by Trusted Peers)
+                let editableKinds: [RouterPortKind] = [.etherTalk, .ltoUDP, .aurp]
                 let kindIndex = Binding<Int32>(
-                    get: { Int32(RouterPortKind.allCases.firstIndex(of: router.ports[index].kind) ?? 0) },
+                    get: { Int32(editableKinds.firstIndex(of: router.ports[index].kind) ?? 0) },
                     set: { newVal in
-                        let all = RouterPortKind.allCases
-                        let picked = all[max(0, min(Int(newVal), all.count - 1))]
+                        let picked = editableKinds[max(0, min(Int(newVal), editableKinds.count - 1))]
                         router.updatePort(at: index) { p in
                             p.kind = picked
                             switch picked {
@@ -260,20 +260,26 @@ struct AppleTalkRouterScreen: Screen {
                                     p.interface = ""
                                 }
                                 p.seedMode = .nonSeed
+                            case .p2p:
+                                p.seedMode = .nonSeed
                             }
                         }
                     }
                 )
                 Text("Type:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)
-                Combo(
-                    "##rport_kind",
-                    currentItem: kindIndex,
-                    items: RouterPortKind.allCases.map(\.displayName)
-                )
-                .itemWidth(176)
+                if draft.kind == .p2p {
+                    Text(draft.kind.displayName).alignTextToFramePadding()
+                } else {
+                    Combo(
+                        "##rport_kind",
+                        currentItem: kindIndex,
+                        items: editableKinds.map(\.displayName)
+                    )
+                    .itemWidth(176)
+                }
 
-                if draft.kind != .aurp {
+                if !draft.kind.isExterior {
                     SameLine(spacing: 16)
                     Text("Mode:").alignTextToFramePadding()
                     SameLine(spacing: 8)
@@ -338,10 +344,15 @@ struct AppleTalkRouterScreen: Screen {
                     )
                     SetNextItemWidth(64)
                     InputText("##rport_aurp_lport", text: localPortBinding)
+
+                case .p2p:
+                    Text("Peer:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    Text("Managed automatically by Trusted Peers.").alignTextToFramePadding()
                 }
 
                 // Row 3 & 4: Network Range + Zones (only when seeding/soft-seeding EtherTalk or LToUDP)
-                if draft.kind != .aurp && draft.seedMode != .nonSeed {
+                if !draft.kind.isExterior && draft.seedMode != .nonSeed {
                     let startBinding = Binding<String>(
                         get: { router.ports[index].rangeStart },
                         set: { val in

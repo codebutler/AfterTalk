@@ -56,6 +56,9 @@ struct AfterTalkScene: Scene {
         if state.showAppleTalkRouter {
             AppleTalkRouterScreen(appState: state).render()
         }
+        if state.showPeers {
+            PeersScreen(appState: state).render()
+        }
         if state.showHelperMonitor {
             HelperMonitorScreen(appState: state).render()
             if !state.showHelperMonitor {
@@ -237,6 +240,18 @@ MainActor.assumeIsolated {
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
             if !appState.showWidgetGallery && !isCapturing && appState.showChooser {
                 appState.autoStartDiscoveryIfNeeded()
+            }
+            if !isCapturing {
+                appState.routerService.onRouterStateChanged = { [weak appState] router in
+                    appState?.p2pService.attachRouter(router)
+                }
+                appState.fileSharingService.onServerStateChanged = { [weak appState] core in
+                    appState?.p2pService.attachAFPServer(core)
+                }
+                appState.fileSharingService.p2pManagerProvider = { [weak appState] in
+                    appState?.p2pService.manager
+                }
+                appState.p2pService.startIfEnabled()
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },
@@ -639,6 +654,18 @@ MainActor.assumeIsolated {
             let isCapturing = ProcessInfo.processInfo.environment["AFTERTALK_CAPTURE_DIR"]?.isEmpty == false
             if !appState.showWidgetGallery && !isCapturing && appState.showChooser {
                 appState.autoStartDiscoveryIfNeeded()
+            }
+            if !isCapturing {
+                appState.routerService.onRouterStateChanged = { [weak appState] router in
+                    appState?.p2pService.attachRouter(router)
+                }
+                appState.fileSharingService.onServerStateChanged = { [weak appState] core in
+                    appState?.p2pService.attachAFPServer(core)
+                }
+                appState.fileSharingService.p2pManagerProvider = { [weak appState] in
+                    appState?.p2pService.manager
+                }
+                appState.p2pService.startIfEnabled()
             }
             ScreenshotCapture.startIfRequested(appState: appState)
         },

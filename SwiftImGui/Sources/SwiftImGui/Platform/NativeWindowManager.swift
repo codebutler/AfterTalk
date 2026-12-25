@@ -968,6 +968,11 @@ public final class NativeWindowManager {
         activePopups.removeAll()
     }
 
+    /// Dismisses all open native modal dialogs (used by automated UI test/capture drivers).
+    public func dismissAllModals() {
+        openModals.removeAll()
+    }
+
     /// Returns true if any non-tooltip menu/combo popup is currently open.
     public var hasOpenMenuOrComboPopup: Bool {
         !activePopups.isEmpty

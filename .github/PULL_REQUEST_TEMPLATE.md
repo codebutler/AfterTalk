@@ -12,4 +12,5 @@ For non-UI PRs, write: Screenshots: N/A (no UI changes).
 ## Verification
 - [ ] `swift build` and `swift test` pass
 - [ ] Xcode project regenerated (`xcodegen generate`) and built if `project.yml` changed
+- [ ] `README.md` updated (if user-facing features, CLI commands, transports, or screens changed)
 - [ ] Visually inspected screenshots (if UI changed)

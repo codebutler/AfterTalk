@@ -19,13 +19,97 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
     case ltoUDP = "ltoudp"
     /// RFC 1504 AURP exterior-router tunnel (UDP 387).
     case aurp = "aurp"
+    /// Encrypted P2P Trusted Peer tunnel (WebRTC / STUN-UDP over Trystero/Nostr).
+    case p2p = "p2p"
 
     public var displayName: String {
         switch self {
         case .etherTalk: return "EtherTalk"
         case .ltoUDP: return "LocalTalk over UDP"
         case .aurp: return "AURP"
+        case .p2p: return "Peer-to-Peer"
         }
+    }
+
+    /// True for exterior routing ports (AURP, P2P) that sync routes/zones via
+    /// exterior events rather than local-cable RTMP/ZIP seeding.
+    public var isExterior: Bool {
+        self == .aurp || self == .p2p
+    }
+}
+
+/// Wire-level forwarding and zone-export policy for a router port.
+/// Used to isolate P2P Trusted Peers and Public Guests cleanly at the router layer.
+public struct PortForwardingPolicy: Equatable, Codable, Sendable {
+    /// When false (safe default for P2P), prevents transitive forwarding between
+    /// two exterior/P2P ports (Peer A <-> Peer B). Set true for opt-in Hub Mode.
+    public var allowPeerToPeerTransit: Bool
+    /// When false, prevents forwarding between this port and local physical LAN ports.
+    public var allowLocalLANBridge: Bool
+    /// Whether this port may reach local AppleShare (AFP/ASP) services.
+    public var allowAppleShare: Bool
+    /// Whether this port may reach local Virtual LaserWriter (PAP) services.
+    public var allowPrinting: Bool
+    /// Whether this port belongs to an untrusted Public Guest peer.
+    public var isPublicGuest: Bool
+    /// Optional zone allowlist exported to / reachable from this port (case-insensitive).
+    public var allowedZones: [String]?
+
+    public static let unrestricted = PortForwardingPolicy()
+
+    public init(
+        allowPeerToPeerTransit: Bool = true,
+        allowLocalLANBridge: Bool = true,
+        allowAppleShare: Bool = true,
+        allowPrinting: Bool = true,
+        isPublicGuest: Bool = false,
+        allowedZones: [String]? = nil
+    ) {
+        self.allowPeerToPeerTransit = allowPeerToPeerTransit
+        self.allowLocalLANBridge = allowLocalLANBridge
+        self.allowAppleShare = allowAppleShare
+        self.allowPrinting = allowPrinting
+        self.isPublicGuest = isPublicGuest
+        self.allowedZones = allowedZones
+    }
+
+    /// Safe default policy for a Trusted Peer (no Peer A <-> Peer B transit).
+    public static func trustedPeer(
+        allowAppleShare: Bool = true,
+        allowPrinting: Bool = false,
+        allowLocalLANBridge: Bool = false,
+        allowPeerToPeerTransit: Bool = false,
+        allowedZones: [String]? = nil
+    ) -> PortForwardingPolicy {
+        PortForwardingPolicy(
+            allowPeerToPeerTransit: allowPeerToPeerTransit,
+            allowLocalLANBridge: allowLocalLANBridge,
+            allowAppleShare: allowAppleShare,
+            allowPrinting: allowPrinting,
+            isPublicGuest: false,
+            allowedZones: allowedZones
+        )
+    }
+
+    /// Restricted policy for an untrusted Public Guest peer.
+    public static func publicGuest(
+        allowAppleShare: Bool = true,
+        allowPrinting: Bool = false,
+        allowedZones: [String]? = nil
+    ) -> PortForwardingPolicy {
+        PortForwardingPolicy(
+            allowPeerToPeerTransit: false,
+            allowLocalLANBridge: false,
+            allowAppleShare: allowAppleShare,
+            allowPrinting: allowPrinting,
+            isPublicGuest: true,
+            allowedZones: allowedZones
+        )
+    }
+
+    public func allowsZone(_ zone: String) -> Bool {
+        guard let allowedZones else { return true }
+        return allowedZones.contains { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) }
     }
 }
 
@@ -90,8 +174,12 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     public var preferredNode: UInt8?
     /// Local UDP port for AURP peering (default 387).
     public var localPort: UInt16
+    /// Passive-only listener mode for DHCP-friendly LAN AURP (e.g., BlueSCSI Wi-Fi AIR 3.0).
+    public var passiveOnly: Bool
+    /// Wire-level forwarding and zone-export policy.
+    public var forwardingPolicy: PortForwardingPolicy
 
-    /// Whether this port uses Phase 2 extended addressing (EtherTalk, AURP) or
+    /// Whether this port uses Phase 2 extended addressing (EtherTalk, AURP, P2P) or
     /// non-extended LocalTalk addressing (LToUDP).
     public var isExtended: Bool {
         kind != .ltoUDP
@@ -116,7 +204,9 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         zones: [String] = [],
         defaultZone: String? = nil,
         preferredNode: UInt8? = nil,
-        localPort: UInt16 = AURPConstants.defaultPort
+        localPort: UInt16 = AURPConstants.defaultPort,
+        passiveOnly: Bool = false,
+        forwardingPolicy: PortForwardingPolicy = .unrestricted
     ) {
         self.id = id ?? "\(kind.rawValue):\(interface)"
         self.kind = kind
@@ -127,11 +217,13 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.defaultZone = defaultZone ?? zones.first
         self.preferredNode = preferredNode
         self.localPort = localPort
+        self.passiveOnly = passiveOnly
+        self.forwardingPolicy = forwardingPolicy
     }
 
     /// Validate a single port configuration.
     public func validate() throws {
-        if kind == .aurp {
+        if kind.isExterior {
             return
         }
         switch seedMode {

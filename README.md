@@ -10,24 +10,28 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Multi-server, multi-volume spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour), Get Info, ResEdit-style Resource Browser, and Settings (AppleTalk, Finder, AppleShare, Printing, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls
+- **Classic Mac OS 9 Platinum GUI (`AfterTalkGUI`)** - Native multi-window spatial Finder, Chooser (AppleShare, LaserWriter, Devices, AppleTalk Zones, Bonjour), Peers, AppleTalk Router, Packet Monitor, Get Info, ResEdit-style Resource Browser, and Settings (AppleTalk, Finder, AppleShare, Printing, MacIP, Appearance) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Serverless P2P Trusted Peers (`Libraries/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and STUN/UDP hole-punching (with optional TURN relay). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
+- **Built-in Phase 2 AppleTalk Internet Router (`Libraries/AppleTalkRouter`, `aft router`)** - Seed, Soft-Seed, and Non-Seed routing bridging EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet with live RTMP routes, ZIP zones, and default-off peer transit isolation
+- **MacIP Gateway (`Libraries/MacIPGateway`, `aft macip`)** - IP-over-AppleTalk (`IPGATEWAY`, DDP type 22) with userspace TCP/UDP/ICMP NAT giving Classic Macs (MacTCP / Open Transport) modern Internet access over AppleTalk
+- **Live AppleTalk Packet Inspector (`aft talk sniff`, `AppleTalk Tools → Packet Monitor`)** - Real-time protocol dissector (AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, ADSP) with filtering and side-by-side hex/ASCII dump across EtherTalk, LToUDP, and AURP
 - **Modern & Vintage Transports** - TCP/IP (DSI, port 548), native EtherTalk (BPF / `AF_PACKET`), zero-privilege LocalTalk over UDP (**LToUDP**, `239.192.76.84:1954`), and **AURP** (RFC 1504 over UDP port 387 for Apple Internet Router, `jrouter`, and GlobalTalk)
 - **AppleTalk Zones & Routing** - Full Phase 2 RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` routed zone browsing across multi-zone AppleTalk internets
-- **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, and AFP-over-TCP (DSI, port 548) simultaneously, with Bonjour (`_afpovertcp._tcp`) discovery and advertisement
+- **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) discovery/advertisement and per-folder P2P access controls
 - **AppleTalk Printing (PAP / LaserWriter)** - Discover LaserWriters, query live status, print PostScript/PDF/text files, or run a Virtual PostScript LaserWriter spooler (PDF, PostScript, or CUPS forwarding) in both `aft print` and Settings → Printing
-- **WebAssembly / WASI Embed (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module for browser/WASM runtimes
+- **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency)
 
 ## AfterTalkGUI (Classic Mac OS 9 Platinum Finder)
 
-Build and launch the Platinum Finder/Chooser GUI on macOS (Metal) or Linux (SDL3 + OpenGL 3.3):
+Build and launch the native multi-window Platinum Finder/Chooser GUI on macOS (Metal) or Linux (SDL3 + OpenGL 3.3, native Wayland & X11):
 
 ```bash
 swift run AfterTalkGUI
 ```
 
-On Linux, install SDL3 (`sdl3.pc` via `pkg-config`), OpenGL 3.3, and `libpng-dev`. `Package.swift` automatically enables `AfterTalkGUI` on Linux when `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set).
+On Linux, install SDL3 (`sdl3.pc` via `pkg-config`), OpenGL 3.3, and `libpng-dev`. `Package.swift` automatically enables `AfterTalkGUI` on Linux when `sdl3.pc` is detected (or when `AFTERTALK_ENABLE_LINUX_GUI=1` is set). Under native Wayland (`SDL_VIDEODRIVER=wayland`), each AfterTalk window is an independent `xdg_shell` toplevel with overflowing `xdg_popup` menus and automatic floating hints for fixed-size toolbars and dialogs on tiling compositors (Sway, Hyprland, Omarchy).
 
 ![AfterTalkGUI running natively on Linux (XFCE4, SDL3 + OpenGL 3.3) connected over AF_PACKET EtherTalk to Mac OS 8.1 under QEMU](docs/screenshots/aftertalk-linux.png)
 
@@ -89,6 +93,77 @@ aft talk discover --aurp router.example.com --zone "GlobalTalk"
 aft talk resolve --interface vmenet0 65280.226.254
 aft talk resolve --interface vmenet0 Mac9
 ```
+
+**Inspect live AppleTalk traffic** (real-time packet sniffer & dissector):
+```bash
+aft talk sniff --interface vmenet0
+aft talk sniff --interface vmenet0 --filter nbp,asp,zip --hex
+aft talk sniff --ltoudp --count 50
+aft talk sniff --aurp router.example.com
+```
+
+### Serverless P2P Trusted Peers (`aft p2p`)
+
+Connect AfterTalk instances and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent Ed25519/X25519 identities, Trystero/Nostr signaling, forward-secret UDP hole-punching, and automatic network-range collision remapping:
+
+```bash
+# Show your persistent Peer Code (aft1...), URI, and short fingerprint
+aft p2p id
+
+# Create a single-use 7-day auto-approve invite link with preset permissions
+aft p2p invite --apple-share --printing --bridge
+
+# Send a signed Trust Request to a friend's Peer Code or Invite URI
+aft p2p trust aft1... --note "Hey from 68kMLA!"
+
+# Review status, approve pending requests, revoke, or block peers
+aft p2p status
+aft p2p approve A7F2-91C4 --printing --bridge
+aft p2p revoke A7F2-91C4
+aft p2p block A7F2-91C4
+
+# Browse live online peers advertising on the public Directory
+aft p2p directory
+
+# Run the P2P Trusted Peers daemon
+aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
+
+# Encrypted passphrase-protected identity backup & restore
+aft p2p export --out ~/aftertalk-id.aftkey --passphrase "<passphrase>"
+aft p2p import ~/aftertalk-id.aftkey --passphrase "<passphrase>"
+```
+
+In `AfterTalkGUI`, open the **Peers** window from the floating toolbar to manage **Trusted** peers, verify full 64-character public key fingerprints on **Requests**, browse **Directory**, generate invite links, and configure per-folder P2P permissions in **Settings → AppleShare**. A zero-backend static web client is also included in `Embed/web/`.
+
+### Built-in AppleTalk Router (`aft router`)
+
+Bridge EtherTalk, LocalTalk over UDP (LToUDP), AURP (RFC 1504), and dynamic Peer-to-Peer ports into one Phase 2 multi-zone AppleTalk internet:
+
+```bash
+# Seed EtherTalk (nets 100–105, zones Engineering & QA) + bridge LToUDP (net 200)
+aft router start \
+  --port vmenet0:100-105:Engineering,QA \
+  --port ltoudp:200-200:LocalTalk
+
+# Soft-seed or non-seed Ethernet + connect an AURP exterior router peer (UDP 387)
+aft router start \
+  --port en0:softseed:100-105:Engineering \
+  --aurp-peer air.globaltalk.example:387
+```
+
+In `AfterTalkGUI`, manage ports, live RTMP routing tables, and ZIP zones in **AppleTalk Router** (from the toolbar Utilities menu or **Settings → AppleTalk**).
+
+### MacIP Gateway (`aft macip`)
+
+Provide IPv4/Internet connectivity to Classic Macs running MacTCP or Open Transport over AppleTalk (`IPGATEWAY`, DDP type 22 + userspace NAT):
+
+```bash
+# Start MacIP Gateway on EtherTalk or LocalTalk over UDP
+aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
+aft macip start --interface ltoudp --name "AfterTalk MacIP"
+```
+
+In `AfterTalkGUI`, configure the MacIP Gateway and monitor active client IP leases in **Settings → MacIP**.
 
 ### AppleTalk Printing (`aft print`)
 
@@ -219,9 +294,12 @@ When connected to an AFP server, the following commands are available:
 - **TCP/DSI** - AFP over TCP/IP (port 548) client & server, with Bonjour (`_afpovertcp._tcp`) discovery and advertisement
 - **EtherTalk** - Native AppleTalk Phase 2 over Ethernet via BPF (macOS) / `AF_PACKET` (Linux)
 - **LToUDP** - Zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`) for Mini vMac, Snow, and TashRouter
-- **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk
-- **AppleTalk Zones** - RTMP, ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
+- **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs)
+- **Serverless P2P (Trystero/Nostr)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over UDP hole-punching / optional TURN relay, with automatic network-number collision remapping (`40000–64999`)
+- **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
+- **MacIP (`IPGATEWAY`)** - IP-over-AppleTalk (DDP type 22) gateway with userspace TCP/UDP/ICMP NAT for MacTCP & Open Transport
 - **PAP (Printer Access Protocol)** - LaserWriter client (`OpenConn`, `SendData`, `SendStatus`, PostScript DSC) and Virtual LaserWriter server
+- **Packet Dissector** - Live inspection of AARP, DDP, RTMP, ZIP, NBP, ATP, ASP, AFP, PAP, AEP, and ADSP packets in CLI and GUI
 
 ### File Operations
 - Browse directories across multi-volume, multi-server sessions
@@ -253,23 +331,26 @@ mount -F -t aft "aft://<username>@192.168.1.100:548/" /tmp/afpmount
 AfterTalk/
 ├── Apps/
 │   ├── AfterTalk/           # SwiftUI FSKit host app
-│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print)
+│   ├── AfterTalkCLI/        # CLI tool (aft: talk, afp, print, macip, router, p2p)
 │   ├── AfterTalkFS/         # FSKit extension
 │   ├── AfterTalkGUI/        # Classic Mac OS 9 Platinum Finder/Chooser GUI
 │   └── AfterTalkHelper/     # XPC helper daemon
 ├── Libraries/
 │   ├── AFPProtocol/         # AFP 2.x/3.x client, DSI, & AppleTalk ASP transport
 │   ├── AFPFuse/             # Pure-Swift Linux FUSE 3 filesystem & /dev/fuse mount driver
-│   ├── AFPServer/           # AFP 2.x file server (ASP/EtherTalk, LToUDP, & TCP/DSI)
+│   ├── AFPServer/           # AFP 2.x file server (ASP/EtherTalk, LToUDP, TCP/DSI, & P2P ACLs)
 │   ├── AFPSession/          # High-level AFP session management
 │   ├── AfterTalkClient/     # Shared client services (browser tree, transfers, Keychain store)
-│   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/LToUDP/AURP
+│   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/LToUDP/AURP & packet dissector
+│   ├── AppleTalkP2P/        # Serverless P2P Trusted Peers (Trystero/Nostr, hole-punching, remapper)
+│   ├── AppleTalkRouter/     # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP, P2P)
+│   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)
 │   ├── Shared/              # Common networking types
 │   └── Utilities/           # MacRoman, AppleDouble, resource fork & icon parsers
-├── Embed/                   # WebAssembly (WASI) embeddable AppleTalk/AFP station
-├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF wrapper
-├── Tests/                   # Unit & loopback protocol tests
+├── Embed/                   # WebAssembly (WASI) embeddable station & static browser P2P client (web/)
+├── SwiftImGui/              # Declarative Dear ImGui + Mac OS 9 Platinum CDEF/WDEF & native multi-window
+├── Tests/                   # Unit, loopback, & live P2P protocol tests
 └── Documentation/           # Protocol specs & Platinum widget comparisons
 ```
 

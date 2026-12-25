@@ -10,6 +10,7 @@
 
 import SwiftImGui
 import CImGui
+import AppleTalkP2P
 
 @MainActor
 struct ToolbarScreen: Screen {
@@ -160,7 +161,48 @@ struct ToolbarScreen: Screen {
 
             SameLine(spacing: 0)
 
-            // 4. Network Utilities & Settings
+            // 4. Peers (Serverless P2P Trusted Peers + pending-request badge)
+            let p2p = appState.p2pService
+            let p2pSnap = p2p.snapshot
+            let pendingCount = p2pSnap.pendingRequestCount
+            let peersTooltip: String = {
+                if pendingCount > 0 {
+                    return "Peers (\(PlatinumForm.plural(pendingCount, "Pending Request")))"
+                }
+                if p2pSnap.isRunning {
+                    return "Peers (\(PlatinumForm.plural(p2pSnap.onlineTrustedCount, "Online")))"
+                }
+                return "Peers"
+            }()
+            PlatinumBevelButton(
+                "tb_peers",
+                icon: icons.peers32,
+                size: btnSize,
+                toggled: appState.showPeers || p2pSnap.isRunning,
+                badgeCount: pendingCount,
+                tooltip: peersTooltip
+            ) { [self] in
+                MenuItem("Open Peers...") {
+                    appState.openPeersWindow(tab: 0)
+                }
+                if pendingCount > 0 {
+                    MenuItem("Pending Requests (\(pendingCount))...") {
+                        appState.openPeersWindow(tab: 1)
+                    }
+                }
+                Separator()
+                MenuItem("Copy My Peer Code") {
+                    p2p.copyMyPeerCode()
+                }
+                MenuItem("Create Invite Link...") {
+                    appState.openPeersWindow(tab: 0)
+                    p2p.openCreateInviteModal()
+                }
+            }
+
+            SameLine(spacing: 0)
+
+            // 5. Network Utilities & Settings
             let router = appState.routerService
             PlatinumBevelButton(
                 "tb_utilities",
