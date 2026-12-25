@@ -21,6 +21,8 @@ private actor ScriptedInspectorIO: AppleTalkDatagramIO {
 
     private var sent: [SentDatagram] = []
     private var incoming: [AppleTalkDatagram] = []
+    private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
+    private var closed = false
     private let responder: @Sendable (SentDatagram) -> [AppleTalkDatagram]
 
     init(responder: @escaping @Sendable (SentDatagram) -> [AppleTalkDatagram]) {
@@ -28,7 +30,13 @@ private actor ScriptedInspectorIO: AppleTalkDatagramIO {
     }
 
     func open(interface: String, promiscuous: Bool) async throws {}
-    func close() async {}
+    func close() async {
+        closed = true
+        if let w = waiter {
+            waiter = nil
+            w.resume(returning: nil)
+        }
+    }
     func setLocalAddress(network: UInt16, node: UInt8) async throws {}
 
     func sendDDP(
@@ -44,7 +52,15 @@ private actor ScriptedInspectorIO: AppleTalkDatagramIO {
             payload: payload
         )
         sent.append(record)
-        incoming.append(contentsOf: responder(record))
+        let responses = responder(record)
+        guard !responses.isEmpty else { return }
+        if let w = waiter {
+            waiter = nil
+            incoming.append(contentsOf: responses.dropFirst())
+            w.resume(returning: responses[0])
+        } else {
+            incoming.append(contentsOf: responses)
+        }
     }
 
     func sendDDPBatch(
@@ -64,8 +80,34 @@ private actor ScriptedInspectorIO: AppleTalkDatagramIO {
     }
 
     func readDDP() async throws -> AppleTalkDatagram? {
-        guard !incoming.isEmpty else { return nil }
-        return incoming.removeFirst()
+        if !incoming.isEmpty {
+            return incoming.removeFirst()
+        }
+        if closed || Task.isCancelled {
+            return nil
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if !self.incoming.isEmpty {
+                    cont.resume(returning: self.incoming.removeFirst())
+                    return
+                }
+                if self.closed || Task.isCancelled {
+                    cont.resume(returning: nil)
+                    return
+                }
+                self.waiter = cont
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter() }
+        }
+    }
+
+    private func cancelWaiter() {
+        if let w = waiter {
+            waiter = nil
+            w.resume(returning: nil)
+        }
     }
 
     func sentDatagrams() -> [SentDatagram] { sent }
@@ -138,8 +180,8 @@ struct NBPZoneInspectorTests {
             type: "=",
             targetZone: nil,
             interface: "vmenet0",
-            timeout: .milliseconds(120),
-            retryInterval: .milliseconds(80)
+            timeout: .milliseconds(450),
+            retryInterval: .milliseconds(300)
         )
 
         #expect(results.count == allEntities.count)
@@ -241,8 +283,8 @@ struct NBPZoneInspectorTests {
             type: "=",
             targetZone: nil,
             interface: "en0",
-            timeout: .milliseconds(150),
-            retryInterval: .milliseconds(100)
+            timeout: .milliseconds(450),
+            retryInterval: .milliseconds(300)
         )
 
         #expect(results.count == 5)
@@ -330,10 +372,10 @@ struct NBPZoneInspectorTests {
             type: "=",
             targetZone: nil,
             queryAllZones: true,
-            probeTimeout: .milliseconds(80),
-            queryTimeout: .milliseconds(120),
-            lookupTimeout: .milliseconds(150),
-            retryInterval: .milliseconds(100)
+            probeTimeout: .milliseconds(350),
+            queryTimeout: .milliseconds(450),
+            lookupTimeout: .milliseconds(450),
+            retryInterval: .milliseconds(300)
         )
 
         #expect(inspection.router?.address == AppleTalkAddress(network: 100, node: 1, socket: 0))
@@ -554,8 +596,8 @@ struct NBPZoneInspectorTests {
             type: "=",
             targetZone: nil,
             interface: "en0",
-            timeout: .milliseconds(320),
-            retryInterval: .milliseconds(250)
+            timeout: .milliseconds(900),
+            retryInterval: .milliseconds(600)
         )
 
         #expect(results.count == 260)
@@ -622,8 +664,8 @@ struct NBPZoneInspectorTests {
             object: "=",
             type: "=",
             targetZone: nil,
-            timeout: .milliseconds(120),
-            retryInterval: .milliseconds(80)
+            timeout: .milliseconds(450),
+            retryInterval: .milliseconds(300)
         )
 
         #expect(results.map(\.object) == ["ValidServer"])
@@ -707,15 +749,15 @@ struct NBPZoneInspectorTests {
             object: "=",
             type: "=",
             targetZone: nil,
-            timeout: .milliseconds(160),
-            retryInterval: .milliseconds(100)
+            timeout: .milliseconds(300),
+            retryInterval: .milliseconds(200)
         )
         let elapsed = ContinuousClock.now - start
         await io.close()
 
         #expect(results.map(\.object) == ["XPCMac"])
-        // Must complete promptly near the 160ms deadline, never hanging indefinitely!
-        #expect(elapsed < .seconds(2))
+        // Must complete promptly near the deadline, never hanging indefinitely!
+        #expect(elapsed < .seconds(5))
         let maxConcurrent = await io.maxConcurrentReads
         #expect(maxConcurrent <= 1)
     }

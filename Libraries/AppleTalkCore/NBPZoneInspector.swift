@@ -562,8 +562,10 @@ internal actor AppleTalkDatagramInbox {
     private let io: any AppleTalkDatagramIO
     private var buffer: [AppleTalkDatagram] = []
     private var waiter: CheckedContinuation<AppleTalkDatagram?, Never>?
+    private var waiterTimerTask: Task<Void, Never>?
     private var waiterGen: UInt64 = 0
     private var readTask: Task<Void, Never>?
+    private var idleSleepTask: Task<Void, Never>?
     private var isStopped = false
 
     /// Create an inbox backed by `io`. Call `start()` before awaiting `next(until:)`.
@@ -571,30 +573,57 @@ internal actor AppleTalkDatagramInbox {
         self.io = io
     }
 
-    /// Spawn the single background `io.readDDP()` pump if not already started.
-    func start() {
+    /// Spawn the single background `io.readDDP()` pump and wait until the reader task
+    /// has begun executing so immediate sends never race a cold-start task queue.
+    func start() async {
         guard readTask == nil, !isStopped else { return }
         let io = self.io
-        readTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    if let datagram = try await io.readDDP() {
-                        await self?.push(datagram)
-                    } else {
-                        // Avoid busy-spinning on non-blocking or mock IOs that return nil immediately.
-                        try? await Task.sleep(for: .milliseconds(1))
+        await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+            readTask = Task(priority: .userInitiated) { [weak self] in
+                started.resume()
+                while !Task.isCancelled {
+                    do {
+                        if let datagram = try await io.readDDP() {
+                            await self?.push(datagram)
+                        } else {
+                            // Avoid busy-spinning on non-blocking IOs that return nil immediately;
+                            // wakeReader() cancels this sleep as soon as new probes are transmitted.
+                            await self?.sleepBrieflyWhenIdle()
+                        }
+                    } catch {
+                        await self?.stop()
+                        return
                     }
-                } catch {
-                    await self?.stop()
-                    return
                 }
             }
         }
     }
 
-    /// Stop the background reader and wake any blocked waiter with `nil`.
+    /// Cancel any idle polling sleep inside the reader pump (called right after sending probes).
+    func wakeReader() {
+        idleSleepTask?.cancel()
+        idleSleepTask = nil
+    }
+
+    private func sleepBrieflyWhenIdle() async {
+        guard !isStopped, !Task.isCancelled else { return }
+        let sleeper = Task<Void, Never> {
+            _ = try? await Task.sleep(for: .milliseconds(1))
+        }
+        idleSleepTask = sleeper
+        await sleeper.value
+        if idleSleepTask == sleeper {
+            idleSleepTask = nil
+        }
+    }
+
+    /// Stop the background reader, cancel pending timers, and wake any blocked waiter with `nil`.
     func stop() {
         isStopped = true
+        idleSleepTask?.cancel()
+        idleSleepTask = nil
+        waiterTimerTask?.cancel()
+        waiterTimerTask = nil
         readTask?.cancel()
         readTask = nil
         if let w = waiter {
@@ -603,17 +632,28 @@ internal actor AppleTalkDatagramInbox {
         }
     }
 
+    /// Drain all datagrams currently buffered without waiting on the underlying transport.
+    func drainBuffered() -> [AppleTalkDatagram] {
+        guard !buffer.isEmpty else { return [] }
+        let drained = buffer
+        buffer.removeAll(keepingCapacity: true)
+        return drained
+    }
+
     private func push(_ datagram: AppleTalkDatagram) {
         guard !isStopped else { return }
         if let w = waiter {
             waiter = nil
+            waiterTimerTask?.cancel()
+            waiterTimerTask = nil
             w.resume(returning: datagram)
-        } else if buffer.count < 1024 {
+        } else if buffer.count < 4096 {
             buffer.append(datagram)
         }
     }
 
     /// Pop the next received datagram before `deadline`, returning `nil` on timeout, stop, or cancellation.
+    /// Always drains already-buffered datagrams immediately even if `ContinuousClock.now >= deadline`.
     func next(until deadline: ContinuousClock.Instant) async -> AppleTalkDatagram? {
         if !buffer.isEmpty {
             return buffer.removeFirst()
@@ -635,8 +675,10 @@ internal actor AppleTalkDatagramInbox {
                     return
                 }
                 self.waiter = cont
-                Task { [weak self] in
+                self.waiterTimerTask?.cancel()
+                self.waiterTimerTask = Task { [weak self] in
                     try? await Task.sleep(until: deadline, clock: .continuous)
+                    guard !Task.isCancelled else { return }
                     await self?.expireWaiter(generation: gen)
                 }
             }
@@ -647,9 +689,15 @@ internal actor AppleTalkDatagramInbox {
 
     private func expireWaiter(generation: UInt64) {
         guard generation == waiterGen else { return }
+        waiterTimerTask?.cancel()
+        waiterTimerTask = nil
         if let w = waiter {
             waiter = nil
-            w.resume(returning: nil)
+            if !buffer.isEmpty {
+                w.resume(returning: buffer.removeFirst())
+            } else {
+                w.resume(returning: nil)
+            }
         }
     }
 }
@@ -847,8 +895,60 @@ extension AppleTalkZoneDiscovery {
                 zoneByID[probe.nbpID] = probe.zone
             }
 
-            let batchDeadline = ContinuousClock.now + perBatchTimeout
-            var lastSend = ContinuousClock.now - retryInterval
+            func processDatagram(_ datagram: AppleTalkDatagram) {
+                // Verify DDP protocol type, local destination socket, and local node/network
+                // so promiscuous captures (LocalAppleTalkService) never admit other nodes' replies.
+                guard datagram.protocolType == DDPConstants.protocolNBP,
+                      datagram.destinationSocket == replySocket,
+                      isAddressedToLocalNode(datagram, localAddress: localAddress),
+                      datagram.payload.count >= 2 else {
+                    return
+                }
+
+                // Byte 0 high nibble must be 3 (LkUp-Reply); byte 1 is echoed NBP ID (Ch. 7 Fig. 7-1).
+                let base = datagram.payload.startIndex
+                guard (datagram.payload[base] >> 4) == NBPConstants.lookupReply else { return }
+                let replyID = datagram.payload[base + 1]
+                guard let queriedZone = zoneByID[replyID] else { return }
+
+                let tuples = NBPParser.parseLookupReply(datagram.payload)
+                for tuple in tuples {
+                    // Guard against non-conforming responders ignoring object/type wildcards.
+                    guard AppleTalkNameCodec.matchesNBPField(pattern: cleanObj, value: tuple.object),
+                          AppleTalkNameCodec.matchesNBPField(pattern: cleanType, value: tuple.type) else {
+                        continue
+                    }
+                    let entity = NBPZoneEntity(
+                        tuple: tuple,
+                        resolvedZone: queriedZone,
+                        interface: interface
+                    )
+                    let normObj = AppleTalkNameCodec.normalizedBytes(entity.object)
+                    let normType = AppleTalkNameCodec.normalizedBytes(entity.type)
+                    let normZone = AppleTalkNameCodec.normalizedBytes(entity.zone)
+                    let dedupeKey = "\(entity.network).\(entity.node).\(entity.socket)|\(normObj)|\(normType)|\(normZone)"
+                    if seenKeys.insert(dedupeKey).inserted {
+                        results.append(entity)
+                    }
+                }
+            }
+
+            // Send initial probe burst for this batch before starting the reply collection timer,
+            // so sending large batches (up to 255 zones) never consumes the reply window.
+            for probe in batch {
+                for dest in probe.destinations {
+                    try await io.sendDDP(
+                        destination: dest,
+                        sourceSocket: replySocket,
+                        protocolType: DDPConstants.protocolNBP,
+                        payload: probe.packet
+                    )
+                }
+            }
+            await inbox?.wakeReader()
+
+            var lastSend = ContinuousClock.now
+            let batchDeadline = lastSend + perBatchTimeout
 
             while !Task.isCancelled && ContinuousClock.now < batchDeadline {
                 if ContinuousClock.now - lastSend >= retryInterval {
@@ -862,48 +962,23 @@ extension AppleTalkZoneDiscovery {
                             )
                         }
                     }
+                    await inbox?.wakeReader()
                     lastSend = ContinuousClock.now
                 }
 
                 let stepDeadline = min(batchDeadline, lastSend + retryInterval)
                 if let datagram = try await readDatagram(from: io, inbox: inbox, until: stepDeadline) {
-                    // Verify DDP protocol type, local destination socket, and local node/network
-                    // so promiscuous captures (LocalAppleTalkService) never admit other nodes' replies.
-                    guard datagram.protocolType == DDPConstants.protocolNBP,
-                          datagram.destinationSocket == replySocket,
-                          isAddressedToLocalNode(datagram, localAddress: localAddress),
-                          datagram.payload.count >= 2 else {
-                        continue
-                    }
-
-                    // Byte 0 high nibble must be 3 (LkUp-Reply); byte 1 is echoed NBP ID (Ch. 7 Fig. 7-1).
-                    let base = datagram.payload.startIndex
-                    guard (datagram.payload[base] >> 4) == NBPConstants.lookupReply else { continue }
-                    let replyID = datagram.payload[base + 1]
-                    guard let queriedZone = zoneByID[replyID] else { continue }
-
-                    let tuples = NBPParser.parseLookupReply(datagram.payload)
-                    for tuple in tuples {
-                        // Guard against non-conforming responders ignoring object/type wildcards.
-                        guard AppleTalkNameCodec.matchesNBPField(pattern: cleanObj, value: tuple.object),
-                              AppleTalkNameCodec.matchesNBPField(pattern: cleanType, value: tuple.type) else {
-                            continue
-                        }
-                        let entity = NBPZoneEntity(
-                            tuple: tuple,
-                            resolvedZone: queriedZone,
-                            interface: interface
-                        )
-                        let normObj = AppleTalkNameCodec.normalizedBytes(entity.object)
-                        let normType = AppleTalkNameCodec.normalizedBytes(entity.type)
-                        let normZone = AppleTalkNameCodec.normalizedBytes(entity.zone)
-                        let dedupeKey = "\(entity.network).\(entity.node).\(entity.socket)|\(normObj)|\(normType)|\(normZone)"
-                        if seenKeys.insert(dedupeKey).inserted {
-                            results.append(entity)
-                        }
-                    }
+                    processDatagram(datagram)
                 } else if ContinuousClock.now < stepDeadline {
                     try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+
+            // Drain any replies already queued in the inbox even if the batch deadline elapsed
+            // during heavy scheduler load.
+            if let inbox {
+                for datagram in await inbox.drainBuffered() {
+                    processDatagram(datagram)
                 }
             }
         }
