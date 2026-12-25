@@ -190,13 +190,18 @@ struct ResourceViewerDialog: Screen {
                 let p0 = ImVec2(rect.minX, rect.minY)
                 let p1 = ImVec2(rect.maxX, rect.maxY)
 
-                // Subtle recessed surface with crisp Platinum bevel border
-                dl.pointee.AddRectFilled(p0, p1, IM_COL32(0xF6, 0xF6, 0xFA, 255), 0, 0)
-                dl.pointee.AddRect(p0, p1, IM_COL32(0x88, 0x88, 0x88, 255), 0, 0, 1.0)
-                dl.pointee.AddLine(
+                // Authentic Mac OS 9 Platinum recessed #FFFFFF beveled well
+                dl.pointee.AddRectFilled(p0, p1, IM_COL32(0xFF, 0xFF, 0xFF, 255), 0, 0)
+                // Outer shadow (top/left) & highlight (bottom/right)
+                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.maxX - 1, rect.minY), IM_COL32(0x88, 0x88, 0x88, 255), 1.0)
+                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.minX, rect.maxY - 1), IM_COL32(0x88, 0x88, 0x88, 255), 1.0)
+                dl.pointee.AddLine(ImVec2(rect.minX, rect.maxY - 1), ImVec2(rect.maxX, rect.maxY - 1), IM_COL32(0xDD, 0xDD, 0xDD, 255), 1.0)
+                dl.pointee.AddLine(ImVec2(rect.maxX - 1, rect.minY), ImVec2(rect.maxX - 1, rect.maxY), IM_COL32(0xDD, 0xDD, 0xDD, 255), 1.0)
+                // Inner 1px black frame matching Platinum text/list wells
+                dl.pointee.AddRect(
                     ImVec2(rect.minX + 1, rect.minY + 1),
-                    ImVec2(rect.maxX - 1, rect.minY + 1),
-                    IM_COL32(0xBB, 0xBB, 0xBB, 255), 1.0
+                    ImVec2(rect.maxX - 1, rect.maxY - 1),
+                    IM_COL32(0x00, 0x00, 0x00, 255), 0, 0, 1.0
                 )
 
                 // Center zero-amplitude baseline
@@ -204,7 +209,7 @@ struct ResourceViewerDialog: Screen {
                 dl.pointee.AddLine(
                     ImVec2(rect.minX + 4, midY),
                     ImVec2(rect.maxX - 4, midY),
-                    IM_COL32(0xCC, 0xCC, 0xD4, 255), 1.0
+                    IM_COL32(0xCC, 0xCC, 0xCC, 255), 1.0
                 )
 
                 // Waveform vertical bars
@@ -330,7 +335,7 @@ struct ResourceViewerDialog: Screen {
                         Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(drawW, drawH))
                     }
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0.95, 0.95, 0.95, 1.0))
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             }
         }
     }

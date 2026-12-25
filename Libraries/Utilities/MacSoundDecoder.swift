@@ -2,10 +2,16 @@
 // Utilities
 //
 // Pure-Swift, cross-platform (macOS / Linux / WASI) decoder for Classic Macintosh
-// Sound Manager 'snd ' resources (Format 1 & Format 2):
-// - stdSH (standard 8-bit unsigned PCM)
-// - extSH (extended 8-bit unsigned / 16-bit big-endian signed PCM, mono & stereo)
-// - cmpSH (NONE / raw / twos / sowt / MAC3 MACE 3:1 / MAC6 MACE 6:1 / ima4 / ulaw / alaw)
+// Sound Manager 'snd ' resources (Format 1 & Format 2).
+//
+// Authoritative specifications:
+// - Inside Macintosh: Sound (Apple Computer, 1994), Chapter 2 "Sound Manager":
+//   - "Sound Resources" (Format 1 and Format 2 'snd ' resource layouts)
+//   - "Sound Commands" (soundCmd = 80, bufferCmd = 81, dataOffsetFlag = 0x8000)
+//   - "Sound Headers" (SoundHeader / stdSH, ExtSoundHeader / extSH, CmpSoundHeader / cmpSH)
+// - Inside Macintosh: Sound, Chapter 5 "Sound Components" (MACE 3:1 / 6:1, IMA 4:1 ADPCM)
+// - Microsoft & IBM "Multimedia Programming Interface and Data Specifications 1.0" (1991)
+//   for RIFF WAVE PCM serialization.
 
 #if os(WASI)
 import FoundationEssentials
@@ -13,45 +19,60 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Sound Manager sound header encoding kind.
+/// Sound Manager sampled-sound header encoding option (`encode` byte at offset `+20` of
+/// `SoundHeader` / `ExtSoundHeader` / `CmpSoundHeader`).
+///
+/// Reference: *Inside Macintosh: Sound*, Chapter 2 ("Sound Manager"), "Sound Headers":
+/// - `stdSH` (`0x00`): Standard 22-byte header for monophonic 8-bit unsigned PCM.
+/// - `extSH` (`0xFF`): Extended 64-byte header for multi-channel / 16-bit uncompressed PCM.
+/// - `cmpSH` (`0xFE`): Compressed 64-byte header for MACE, IMA 4:1 ADPCM, G.711, or FourCC PCM.
 public enum MacSoundHeaderKind: String, Sendable, Equatable {
+    /// Standard sound header (`encode == 0x00`, `stdSH`).
     case standard = "stdSH"
+    /// Extended sound header (`encode == 0xFF`, `extSH`).
     case extended = "extSH"
+    /// Compressed sound header (`encode == 0xFE`, `cmpSH`).
     case compressed = "cmpSH"
 }
 
-/// Decoded Macintosh 'snd ' audio asset with normalized float samples,
-/// 16-bit signed PCM, metadata, WAV serialization, and waveform peak extraction.
+/// Decoded Classic Macintosh `'snd '` audio resource containing normalized floating-point samples,
+/// 16-bit signed PCM frames, original Sound Manager metadata, RIFF WAVE serialization,
+/// and waveform peak envelope extraction.
+///
+/// Reference: *Inside Macintosh: Sound*, Chapter 2 ("Sound Manager"), "Sound Resources" and
+/// "Sound Headers".
 public struct DecodedMacSound: Sendable, Equatable {
-    /// Sound resource format (1 = standard Sound Manager, 2 = HyperCard/sampled).
+    /// Sound resource format (`1` = standard Sound Manager format 1; `2` = HyperCard format 2).
     public let format: Int
-    /// Sound header variant (stdSH, extSH, cmpSH).
+    /// Sound header variant decoded from the `encode` byte (`stdSH`, `extSH`, or `cmpSH`).
     public let headerKind: MacSoundHeaderKind
-    /// Human-readable original encoding label (e.g. "8-bit Unsigned PCM", "MACE 3:1").
+    /// Human-readable description of the source sample encoding (e.g. `"8-bit Unsigned PCM"`, `"MACE 3:1"`).
     public let encoding: String
-    /// Sample rate in Hz (decoded from 16.16 fixed-point or 80-bit AIFF extended float).
+    /// Effective sample rate in Hz, decoded from the header's unsigned 16.16 `Fixed` `sampleRate`
+    /// (or 80-bit IEEE 754 extended `AIFFSampleRate` when the 16.16 field is zero).
     public let sampleRate: Double
-    /// Number of audio channels (1 = mono, 2 = stereo).
+    /// Number of interleaved audio channels (`1` = mono, `2` = stereo).
     public let channels: Int
-    /// Original bit depth per sample (e.g. 8 or 16).
+    /// Original bit depth per sample recorded in the Sound Manager header (`8` or `16`).
     public let bitsPerSample: Int
     /// Number of decoded PCM sample frames per channel.
     public let frameCount: Int
-    /// Loop start frame offset from SoundHeader.
+    /// Loop start frame offset from `SoundHeader.loopStart` (offset `+12`).
     public let loopStart: UInt32
-    /// Loop end frame offset from SoundHeader.
+    /// Loop end frame offset from `SoundHeader.loopEnd` (offset `+16`).
     public let loopEnd: UInt32
-    /// Interleaved normalized samples in [-1.0, 1.0].
+    /// Interleaved normalized audio samples in `[-1.0, 1.0]` (`frameCount * channels` elements).
     public let samples: [Float]
-    /// Interleaved 16-bit signed PCM samples ready for WAV export and playback.
+    /// Interleaved 16-bit signed linear PCM samples (`frameCount * channels` elements).
     public let pcm16: [Int16]
 
-    /// Audio duration in seconds.
+    /// Playback duration in seconds (`Double(frameCount) / sampleRate`), or `0` if empty.
     public var duration: Double {
         guard sampleRate > 0, frameCount > 0 else { return 0 }
         return Double(frameCount) / sampleRate
     }
 
+    /// Creates a decoded Classic Macintosh sound value.
     public init(
         format: Int,
         headerKind: MacSoundHeaderKind,
@@ -78,7 +99,13 @@ public struct DecodedMacSound: Sendable, Equatable {
         self.pcm16 = pcm16
     }
 
-    /// Encode decoded audio as a standard 16-bit signed little-endian RIFF WAVE file.
+    /// Serializes the decoded audio as a standard 16-bit signed little-endian RIFF WAVE file.
+    ///
+    /// Binary layout per Microsoft/IBM *Multimedia Programming Interface and Data Specifications 1.0*:
+    /// - 12-byte `RIFF` header (`"RIFF"`, `chunkSize = 36 + dataSize`, `"WAVE"`)
+    /// - 24-byte `fmt ` chunk (`audioFormat = 1` linear PCM, `numChannels`, `sampleRate`,
+    ///   `byteRate`, `blockAlign`, `bitsPerSample = 16`)
+    /// - 8-byte `data` chunk header + interleaved little-endian `Int16` sample payload.
     public func wavData() -> Data {
         let ch = UInt16(max(1, min(channels, 8)))
         let sr = UInt32(max(1000, min(192_000, Int(sampleRate.rounded()))))
@@ -86,24 +113,24 @@ public struct DecodedMacSound: Sendable, Equatable {
         let blockAlign = ch * (bits / 8)
         let byteRate = sr * UInt32(blockAlign)
         let dataByteCount = UInt32(pcm16.count * 2)
+        // RIFF payload size = 4 ("WAVE") + 24 ("fmt " chunk) + 8 ("data" header) + sample bytes.
         let riffChunkSize = 36 + dataByteCount
 
         var out = Data(capacity: 44 + Int(dataByteCount))
-        // "RIFF"
+        // RIFF container chunk header ("RIFF" + LE32 size + "WAVE" form type).
         out.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
         appendLE32(&out, riffChunkSize)
-        // "WAVE"
         out.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
-        // "fmt "
+        // PCM format subchunk ("fmt ", size 16, format tag 1 = WAVE_FORMAT_PCM).
         out.append(contentsOf: [0x66, 0x6D, 0x74, 0x20])
-        appendLE32(&out, 16)          // PCM fmt chunk size
-        appendLE16(&out, 1)           // PCM audio format
+        appendLE32(&out, 16)
+        appendLE16(&out, 1)
         appendLE16(&out, ch)
         appendLE32(&out, sr)
         appendLE32(&out, byteRate)
         appendLE16(&out, blockAlign)
         appendLE16(&out, bits)
-        // "data"
+        // Sample data subchunk ("data" + LE32 byte length + LE16 interleaved samples).
         out.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
         appendLE32(&out, dataByteCount)
 
@@ -115,7 +142,11 @@ public struct DecodedMacSound: Sendable, Equatable {
         return out
     }
 
-    /// Downsample mono-mixed waveform into `bucketCount` (min, max) peak pairs for UI rendering.
+    /// Downsamples the mono-mixed waveform into `bucketCount` `(min, max)` amplitude peak pairs
+    /// suitable for classic oscilloscope / waveform preview rendering.
+    ///
+    /// - Parameter bucketCount: Desired number of horizontal display columns.
+    /// - Returns: Array of `(min, max)` peak pairs in `[-1.0, 1.0]`, or empty if no frames exist.
     public func waveformPeaks(bucketCount: Int) -> [(min: Float, max: Float)] {
         guard bucketCount > 0, frameCount > 0, channels > 0 else { return [] }
         let count = min(bucketCount, max(1, frameCount))
@@ -144,11 +175,13 @@ public struct DecodedMacSound: Sendable, Equatable {
         return buckets
     }
 
+    /// Appends a little-endian 16-bit unsigned integer (RIFF WAVE byte order).
     private func appendLE16(_ data: inout Data, _ v: UInt16) {
         data.append(UInt8(v & 0xFF))
         data.append(UInt8((v >> 8) & 0xFF))
     }
 
+    /// Appends a little-endian 32-bit unsigned integer (RIFF WAVE byte order).
     private func appendLE32(_ data: inout Data, _ v: UInt32) {
         data.append(UInt8(v & 0xFF))
         data.append(UInt8((v >> 8) & 0xFF))
@@ -157,30 +190,60 @@ public struct DecodedMacSound: Sendable, Equatable {
     }
 }
 
-/// Decoder for Classic Macintosh Sound Manager 'snd ' resources.
+/// Binary state-machine parser and codec for Classic Macintosh Sound Manager `'snd '` resources.
+///
+/// Supports both Format 1 and Format 2 resources as documented in *Inside Macintosh: Sound*,
+/// Chapter 2 ("Sound Manager"), "Sound Resources":
+///
+/// - **Format 1 (`0x0001`)**:
+///   - `UInt16` format (`1`)
+///   - `UInt16` `numDataFormats` followed by `numDataFormats` 6-byte synthesizer/data-format
+///     records (`UInt16 dataFormatID` + `UInt32 initOption`)
+///   - `UInt16` `numCommands` followed by `numCommands` 8-byte `SndCommand` records
+///     (`UInt16 cmd`, `Int16 param1`, `Int32 param2`)
+/// - **Format 2 (`0x0002`, HyperCard / sampled sound)**:
+///   - `UInt16` format (`2`)
+///   - `UInt16` `refCount`
+///   - `UInt16` `numCommands` followed by 8-byte `SndCommand` records
+///
+/// When a `SndCommand` has `dataOffsetFlag` (`0x8000`) set and command number `bufferCmd` (`81`)
+/// or `soundCmd` (`80`), `param2` specifies the byte offset from the beginning of the `'snd '`
+/// resource to its `SoundHeader`, `ExtSoundHeader`, or `CmpSoundHeader`.
 public enum MacSoundDecoder {
-    /// Maximum decoded frames per channel to prevent runaway allocations from corrupt resources (10 minutes at 48 kHz).
+    /// Upper bound on decoded frames per channel to prevent runaway allocations from corrupt
+    /// resource headers (10 minutes at 48 kHz = 28,800,000 frames).
     public static let maxDecodedFrames: Int = 48_000 * 600
 
+    /// Bit 15 of `SndCommand.cmd` indicating `param2` is a resource-relative byte offset
+    /// (*Inside Macintosh: Sound*, Chapter 2, "Sound Commands").
     private static let dataOffsetFlag: UInt16 = 0x8000
+    /// `soundCmd` (`80`): installs a sampled sound header as the active instrument voice.
     private static let soundCmd: UInt16 = 80
+    /// `bufferCmd` (`81`): plays the sampled sound buffer described by the header at `param2`.
     private static let bufferCmd: UInt16 = 81
 
-    /// Decode a raw 'snd ' resource payload (Format 1 or Format 2).
+    /// Decodes a raw Classic Macintosh `'snd '` resource payload (Format 1 or Format 2).
+    ///
+    /// - Parameter data: Raw resource bytes from a resource fork `'snd '` entry.
+    /// - Returns: A decoded `DecodedMacSound`, or `nil` if the header is invalid, truncated,
+    ///   or uses an unsupported compression FourCC.
     public static func decode(_ data: Data) -> DecodedMacSound? {
+        // Minimum header is 6 bytes: format (2) + numDataFormats/refCount (2) + numCommands (2).
         guard data.count >= 6 else { return nil }
 
         let format = Int(data.readUInt16(at: 0))
         var offset = 2
 
         if format == 1 {
-            // Format 1: numDataFormats (2) + numDataFormats * 6-byte records
+            // Format 1 ('snd '): skip N 6-byte synthesizer/data-format records
+            // (Inside Macintosh: Sound, Chapter 2, Figure 2-20 "Format 1 'snd ' Resource").
             let numDataFormats = Int(data.readUInt16(at: offset))
             offset += 2
             guard numDataFormats <= 64, offset + numDataFormats * 6 <= data.count else { return nil }
             offset += numDataFormats * 6
         } else if format == 2 {
-            // Format 2 (HyperCard): refCount (2)
+            // Format 2 ('snd '): 2-byte reference count reserved for HyperCard
+            // (Inside Macintosh: Sound, Chapter 2, Figure 2-21 "Format 2 'snd ' Resource").
             offset += 2
         } else {
             return nil
@@ -191,6 +254,8 @@ public enum MacSoundDecoder {
         offset += 2
         guard numCommands <= 2048, offset + numCommands * 8 <= data.count else { return nil }
 
+        // Scan 8-byte SndCommand records for the first bufferCmd (81) or soundCmd (80)
+        // carrying dataOffsetFlag (0x8000), whose param2 holds the byte offset to the SoundHeader.
         var soundHeaderOffset: Int?
         for _ in 0..<numCommands {
             let cmd = data.readUInt16(at: offset)
@@ -207,7 +272,8 @@ public enum MacSoundDecoder {
             }
         }
 
-        // Fallback: some Format 2 resources omit bufferCmd and place SoundHeader right after command table
+        // Classic Mac quirk: some HyperCard Format 2 resources omit an explicit bufferCmd
+        // and place the SoundHeader immediately after the command table.
         let headerOffset: Int
         if let found = soundHeaderOffset {
             headerOffset = found
@@ -222,6 +288,17 @@ public enum MacSoundDecoder {
 
     // MARK: - SoundHeader Parsing
 
+    /// Parses the union header (`SoundHeader`, `ExtSoundHeader`, or `CmpSoundHeader`) at
+    /// `headerOffset`, dispatching on the `encode` byte at `headerOffset + 20`.
+    ///
+    /// Reference: *Inside Macintosh: Sound*, Chapter 2 ("Sound Manager"), "Sound Headers":
+    /// - `+0..+3`: `samplePtr` (`0` = samples immediately follow the header)
+    /// - `+4..+7`: `length` (for `stdSH`) or `numChannels` (for `extSH`/`cmpSH`)
+    /// - `+8..+11`: `sampleRate` (unsigned 16.16 `Fixed`, e.g. `0x56EE8BA3` = 22254.545 Hz)
+    /// - `+12..+15`: `loopStart`
+    /// - `+16..+19`: `loopEnd`
+    /// - `+20`: `encode` (`0x00` = `stdSH`, `0xFF` = `extSH`, `0xFE` = `cmpSH`)
+    /// - `+21`: `baseFrequency` (MIDI key number, typically `60` = middle C)
     private static func decodeSoundHeader(_ data: Data, format: Int, headerOffset: Int) -> DecodedMacSound? {
         guard headerOffset >= 0, headerOffset + 22 <= data.count else { return nil }
 
@@ -231,11 +308,14 @@ public enum MacSoundDecoder {
         let loopEnd = data.readUInt32(at: headerOffset + 16)
         guard let encodeByte = data.byte(at: headerOffset + 20) else { return nil }
 
+        // Unsigned 16.16 Fixed sample rate: divide raw UInt32 by 2^16 (65536.0).
+        // Classic Mac hardware native rate 0x56EE8BA3 -> 22254.54545... Hz.
         let fixedRate = Double(rawSampleRate) / 65536.0
 
         switch encodeByte {
         case 0x00:
-            // stdSH — Standard Sound Header (22 bytes, mono 8-bit unsigned PCM)
+            // stdSH (SoundHeader): 22-byte header followed immediately by 8-bit unsigned PCM
+            // samples where 0x80 represents zero amplitude (Inside Macintosh: Sound, Ch. 2).
             let sampleStart = headerOffset + 22
             let available = max(0, data.count - sampleStart)
             let sampleCount = min(Int(lengthOrChannels), min(available, maxDecodedFrames))
@@ -245,6 +325,7 @@ public enum MacSoundDecoder {
             var floats = [Float](repeating: 0, count: sampleCount)
             for i in 0..<sampleCount {
                 let u = data.byte(at: sampleStart + i) ?? 0x80
+                // Convert 8-bit offset binary [0..255] to signed 16-bit PCM [-32768..32512].
                 let s16 = Int16(Int(u) - 128) << 8
                 pcm16[i] = s16
                 floats[i] = Float(Int(u) - 128) / 128.0
@@ -265,7 +346,9 @@ public enum MacSoundDecoder {
             )
 
         case 0xFF:
-            // extSH — Extended Sound Header (64 bytes)
+            // extSH (ExtSoundHeader): 64-byte extended header (Inside Macintosh: Sound, Ch. 2).
+            // +22: numFrames (UInt32), +26..+35: AIFFSampleRate (80-bit extended),
+            // +48: sampleSize (UInt16, 8 or 16), +64: interleaved sampleArea.
             guard headerOffset + 64 <= data.count else { return nil }
             let channels = max(1, min(Int(lengthOrChannels), 2))
             let numFrames = Int(data.readUInt32(at: headerOffset + 22))
@@ -286,12 +369,14 @@ public enum MacSoundDecoder {
             var floats = [Float](repeating: 0, count: totalSamples)
 
             if bits == 16 {
+                // Sound Manager 16-bit extSH samples are two's-complement big-endian signed Int16.
                 for i in 0..<totalSamples {
                     let s16 = Int16(bitPattern: data.readUInt16(at: sampleStart + i * 2))
                     pcm16[i] = s16
                     floats[i] = Float(s16) / 32768.0
                 }
             } else {
+                // Sound Manager 8-bit extSH samples are unsigned offset binary (0x80 = silence).
                 for i in 0..<totalSamples {
                     let u = data.byte(at: sampleStart + i) ?? 0x80
                     let s16 = Int16(Int(u) - 128) << 8
@@ -316,7 +401,10 @@ public enum MacSoundDecoder {
             )
 
         case 0xFE:
-            // cmpSH — Compressed Sound Header (64 bytes)
+            // cmpSH (CmpSoundHeader): 64-byte compressed header (Inside Macintosh: Sound, Ch. 2).
+            // +22: numFrames (packet count), +26..+35: AIFFSampleRate, +40: format (FourCharCode),
+            // +56: compressionID (Int16: 0=none, 3=MACE3, 4=MACE6, -2=fixedCompression),
+            // +62: sampleSize (uncompressed bit depth), +64: compressed packet stream.
             guard headerOffset + 64 <= data.count else { return nil }
             let channels = max(1, min(Int(lengthOrChannels), 2))
             let numPackets = Int(data.readUInt32(at: headerOffset + 22))
@@ -348,6 +436,11 @@ public enum MacSoundDecoder {
 
     // MARK: - Compressed Formats (cmpSH)
 
+    /// Dispatches a `CmpSoundHeader` payload by its FourCC `format` field (Sound Manager 3.x)
+    /// or legacy `compressionID` (`0` = uncompressed, `3` = MACE 3:1, `4` = MACE 6:1).
+    ///
+    /// Reference: *Inside Macintosh: Sound*, Chapter 2 ("Compression IDs") & Chapter 5
+    /// ("Sound Components").
     private static func decodeCompressed(
         payload: Data,
         format: Int,
@@ -360,7 +453,9 @@ public enum MacSoundDecoder {
         loopStart: UInt32,
         loopEnd: UInt32
     ) -> DecodedMacSound? {
-        // Resolve effective codec from formatCode first, then legacy compressionID
+        // Sound Manager 3.x stores the codec FourCC at offset +40 ('MAC3', 'MAC6', 'ima4',
+        // 'twos', 'sowt', 'raw ', 'NONE', 'ulaw', 'alaw'); older System 7 resources leave +40
+        // zeroed and identify MACE via compressionID (threeToOne = 3, sixToOne = 4).
         let codeStr = formatCode.value != 0 ? formatCode.stringValue : ""
 
         let effectiveCodec: String
@@ -407,6 +502,7 @@ public enum MacSoundDecoder {
             )
 
         case "twos":
+            // Two's-complement big-endian signed PCM (16-bit default or 8-bit signed).
             let bits = (sampleSize == 8) ? 8 : 16
             let bytesPerFrame = channels * (bits / 8)
             let maxFrames = bytesPerFrame > 0 ? payload.count / bytesPerFrame : 0
@@ -437,6 +533,7 @@ public enum MacSoundDecoder {
             )
 
         case "sowt":
+            // Two's-complement little-endian 16-bit signed PCM ("twos" reversed).
             let bytesPerFrame = channels * 2
             let maxFrames = bytesPerFrame > 0 ? payload.count / bytesPerFrame : 0
             let frames = min(numPackets > 0 ? numPackets : maxFrames, min(maxFrames, maxDecodedFrames))
@@ -533,18 +630,30 @@ public enum MacSoundDecoder {
 
     // MARK: - MACE 3:1 & MACE 6:1 Decoder
 
+    /// Per-channel adaptive predictor state for Macintosh Audio Compression and Expansion (MACE).
+    ///
+    /// Reference: Apple MACE 3:1 / 6:1 algorithm (*Inside Macintosh: Sound*, Chapter 2 "MACE";
+    /// public reference behavior in FFmpeg `libavcodec/mace.c`).
     private struct MACEChannelState {
+        /// Adaptive quantization table index (`0...0x7FF`; `(index & 0x7F0) >> 4` selects row `0...127`).
         var index: Int = 0
+        /// Adaptive pole-filter scaling factor (used by MACE 6:1).
         var factor: Int = 0
+        /// Two-samples-ago history value for MACE 6:1 1-to-2 interpolation.
         var prev2: Int = 0
+        /// Previous reconstructed sample for MACE 6:1 interpolation and sign adaptation.
         var previous: Int = 0
+        /// Integrated recursive feedback level.
         var level: Int = 0
     }
 
+    /// MACE 3-bit code index adaptation delta table (`MACEtab1`, symmetric around midpoint).
     private static let maceTab1: [Int] = [-13, 8, 76, 222, 222, 76, 8, -13]
+    /// MACE 2-bit code index adaptation delta table (`MACEtab3`, symmetric around midpoint).
     private static let maceTab3: [Int] = [-18, 140, 140, -18]
 
-    /// Base 16-row MACE 3-bit quantization table expanded to 128 rows via standard MACE exponential step.
+    /// 128-row MACE 3-bit dequantization step table (`MACEtab2`, 4 positive magnitudes per row;
+    /// each 16-row octave doubles the previous octave, saturated at `Int16.max`).
     private static let maceTab2: [[Int]] = {
         let base: [[Int]] = [
             [37, 116, 206, 330], [39, 121, 216, 346], [41, 127, 225, 361], [42, 132, 235, 377],
@@ -561,7 +670,7 @@ public enum MacSoundDecoder {
         return rows
     }()
 
-    /// Base 16-row MACE 2-bit quantization table expanded to 128 rows.
+    /// 128-row MACE 2-bit dequantization step table (`MACEtab4`, 2 positive magnitudes per row).
     private static let maceTab4: [[Int]] = {
         let base: [[Int]] = [
             [64, 216], [67, 226], [70, 237], [73, 248],
@@ -578,12 +687,16 @@ public enum MacSoundDecoder {
         return rows
     }()
 
+    /// Clips an accumulated MACE sample matching Apple's original binary decoder quirk
+    /// (clamping `< -32768` to `-32767` rather than `-32768`).
     private static func maceBrokenClipInt16(_ n: Int) -> Int {
         if n > 32767 { return 32767 }
         if n < -32768 { return -32767 }
         return n
     }
 
+    /// Replicates the high byte into the low byte (`QT_8S_2_16S`) so 8-bit MACE output spans
+    /// the full signed 16-bit PCM range cleanly.
     private static func qt8To16(_ x: Int) -> Int16 {
         let clamped = max(-32768, min(32767, x))
         let u = UInt16(bitPattern: Int16(clamped))
@@ -591,12 +704,15 @@ public enum MacSoundDecoder {
         return Int16(bitPattern: replicated)
     }
 
+    /// Looks up the signed quantization delta for `val` using table symmetry and adapts
+    /// `state.index` with a leaky decay term (`index >> 5`).
     private static func maceReadTable(_ state: inout MACEChannelState, val: Int, is2Bit: Bool) -> Int {
         let row = (state.index & 0x7F0) >> 4
         let stride = is2Bit ? 2 : 4
         let table = is2Bit ? maceTab4 : maceTab2
         let stepTable = is2Bit ? maceTab3 : maceTab1
 
+        // Lower half of codes maps to positive magnitudes; upper half mirrors negatively via (-1 - mag).
         let current: Int
         if val < stride {
             current = table[row][val]
@@ -610,15 +726,20 @@ public enum MacSoundDecoder {
         return current
     }
 
+    /// Decodes a single MACE 3:1 code into one 16-bit PCM sample using a fixed 7/8 leaky integrator.
     private static func chomp3(_ state: inout MACEChannelState, val: Int, is2Bit: Bool) -> Int16 {
         var current = maceReadTable(&state, val: val, is2Bit: is2Bit)
         current = maceBrokenClipInt16(current + state.level)
+        // First-order leaky integrator: level = current * 7/8.
         state.level = current - (current >> 3)
         return qt8To16(current)
     }
 
+    /// Decodes a single MACE 6:1 code into two interpolated 16-bit PCM samples using adaptive
+    /// sign-correlation gain (`state.factor`) and 3-tap quadratic/linear interpolation.
     private static func chomp6(_ state: inout MACEChannelState, val: Int, is2Bit: Bool) -> (Int16, Int16) {
         var current = maceReadTable(&state, val: val, is2Bit: is2Bit)
+        // Increase adaptation factor when successive deltas share sign; decrease on sign flip.
         if (state.previous ^ current) >= 0 {
             state.factor = min(state.factor + 506, 32767)
         } else {
@@ -632,6 +753,7 @@ public enum MacSoundDecoder {
         state.level = (current * state.factor) >> 15
         current >>= 1
 
+        // Synthesize two output samples from (prev2, previous, current).
         let out0 = qt8To16(state.previous + state.prev2 - ((state.prev2 - current) >> 2))
         let out1 = qt8To16(state.previous + current + ((state.prev2 - current) >> 2))
         state.prev2 = state.previous
@@ -639,14 +761,19 @@ public enum MacSoundDecoder {
         return (out0, out1)
     }
 
+    /// Decodes a MACE 3:1 (`MAC3`) or MACE 6:1 (`MAC6`) packet stream into interleaved PCM.
+    ///
+    /// Packet geometry (*Inside Macintosh: Sound*, Chapter 2, "MACE"):
+    /// - Every input byte packs 3 variable-width codes: bits `[7..5]` (3-bit), `[4..3]` (2-bit), `[2..0]` (3-bit).
+    /// - **MACE 3:1**: 2 bytes per channel per packet -> 6 output sample frames per packet.
+    /// - **MACE 6:1**: 1 byte per channel per packet -> 6 output sample frames per packet (each code yields 2 samples).
+    /// - Stereo streams interleave complete per-channel packets `[ch0 packet, ch1 packet]`.
     private static func decodeMACE(
         payload: Data,
         channels: Int,
         numPackets: Int,
         isMACE6: Bool
     ) -> ([Int16], [Float], Int) {
-        // MACE3: 2 bytes per channel -> 6 frames per packet
-        // MACE6: 1 byte per channel -> 6 frames per packet
         let bytesPerChannelPerPacket = isMACE6 ? 1 : 2
         let packetByteStride = bytesPerChannelPerPacket * channels
         guard packetByteStride > 0 else { return ([], [], 0) }
@@ -666,6 +793,7 @@ public enum MacSoundDecoder {
             for ch in 0..<channels {
                 var outSamples = [Int16](repeating: 0, count: 6)
                 if isMACE6 {
+                    // 1 byte -> 3 codes (3-bit, 2-bit, 3-bit) -> 6 interpolated samples.
                     let b = Int(payload.byte(at: srcOffset) ?? 0)
                     srcOffset += 1
                     let (s0, s1) = chomp6(&states[ch], val: (b >> 5) & 7, is2Bit: false)
@@ -673,6 +801,7 @@ public enum MacSoundDecoder {
                     let (s4, s5) = chomp6(&states[ch], val: b & 7, is2Bit: false)
                     outSamples = [s0, s1, s2, s3, s4, s5]
                 } else {
+                    // 2 bytes -> 6 codes (3-bit, 2-bit, 3-bit each) -> 6 direct samples.
                     let b0 = Int(payload.byte(at: srcOffset) ?? 0)
                     let b1 = Int(payload.byte(at: srcOffset + 1) ?? 0)
                     srcOffset += 2
@@ -696,7 +825,9 @@ public enum MacSoundDecoder {
 
     // MARK: - Apple IMA 4:1 ADPCM Decoder
 
+    /// Standard IMA ADPCM step-index adjustment table indexed by the 3 magnitude bits of each nibble.
     private static let imaIndexTable: [Int] = [-1, -1, -1, -1, 2, 4, 6, 8]
+    /// Standard 89-entry IMA ADPCM quantizer step-size table.
     private static let imaStepTable: [Int] = [
         7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
         34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
@@ -706,6 +837,13 @@ public enum MacSoundDecoder {
         15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
     ]
 
+    /// Decodes Apple QuickTime / Sound Manager 3.x IMA 4:1 ADPCM (`ima4`) packets.
+    ///
+    /// Packet format (Apple Technical Note / QuickTime File Format `ima4`):
+    /// - 34 bytes per channel per packet, expanding to 64 16-bit signed PCM frames.
+    /// - Bytes `0..1` (big-endian `UInt16`): upper 9 bits (`header & 0xFF80`) form the signed
+    ///   16-bit initial predictor; lower 7 bits (`header & 0x007F`) form the initial `stepIndex` (`0...88`).
+    /// - Bytes `2..33`: 32 bytes containing 64 4-bit ADPCM nibbles (low nibble first, then high nibble).
     private static func decodeIMA4(payload: Data, channels: Int, numPackets: Int) -> ([Int16], [Float], Int) {
         let bytesPerPacket = 34 * channels
         guard bytesPerPacket > 0 else { return ([], [], 0) }
@@ -722,6 +860,7 @@ public enum MacSoundDecoder {
         for p in 0..<packets {
             let baseFrame = p * 64
             for ch in 0..<channels {
+                // 2-byte big-endian IMA4 packet preamble: [9-bit signed predictor | 7-bit stepIndex].
                 let header = payload.readUInt16(at: srcOffset)
                 var stepIndex = max(0, min(88, Int(header & 0x007F)))
                 var predictor = Int(Int16(bitPattern: header & 0xFF80))
@@ -730,6 +869,7 @@ public enum MacSoundDecoder {
                 for byteIdx in 0..<32 {
                     let b = Int(payload.byte(at: srcOffset) ?? 0)
                     srcOffset += 1
+                    // Low nibble encodes the earlier sample, high nibble encodes the next sample.
                     let nibbles = (b & 0x0F, (b >> 4) & 0x0F)
 
                     for nIdx in 0..<2 {
@@ -762,6 +902,7 @@ public enum MacSoundDecoder {
 
     // MARK: - G.711 u-Law & A-Law
 
+    /// Expands a single ITU-T G.711 µ-law (`ulaw`) compressed byte to linear 16-bit signed PCM.
     private static func decodeMuLaw(_ byte: UInt8) -> Int16 {
         let u = ~byte
         let sign = (u & 0x80) != 0
@@ -772,6 +913,7 @@ public enum MacSoundDecoder {
         return Int16(max(-32768, min(32767, signed)))
     }
 
+    /// Expands a single ITU-T G.711 A-law (`alaw`) compressed byte to linear 16-bit signed PCM.
     private static func decodeALaw(_ byte: UInt8) -> Int16 {
         let a = byte ^ 0x55
         let sign = (a & 0x80) != 0
@@ -788,6 +930,11 @@ public enum MacSoundDecoder {
 
     // MARK: - 80-bit IEEE 754 Extended Float (AIFF Sample Rate)
 
+    /// Parses a big-endian 80-bit IEEE 754 extended-precision floating-point sample rate
+    /// (`AIFFSampleRate` at offset `+26` of `ExtSoundHeader` / `CmpSoundHeader`).
+    ///
+    /// Layout: 1-bit sign + 15-bit biased exponent (`bias = 16383`) + 64-bit explicit-integer
+    /// significand (Motorola 68881 / SANE `extended80` format).
     private static func parseExtended80(_ data: Data, at offset: Int) -> Double {
         guard offset >= 0, offset + 10 <= data.count else { return 0 }
         let expWord = data.readUInt16(at: offset)
@@ -798,11 +945,13 @@ public enum MacSoundDecoder {
         if exponent == 0 && hiMant == 0 && loMant == 0 { return 0 }
         if exponent == 0x7FFF { return 0 }
         let mantissa = Double(hiMant) * 4294967296.0 + Double(loMant)
+        // Explicit integer bit is bit 63, so true scale is 2^(exponent - 16383 - 63).
         let expPower = exponent - 16383 - 63
         let value = sign * mantissa * pow2(expPower)
         return value.isFinite && value > 0 ? value : 0
     }
 
+    /// Computes `2^exp` via pure-Swift exponentiation by squaring (WASI-safe without `libm`).
     private static func pow2(_ exp: Int) -> Double {
         if exp == 0 { return 1.0 }
         var result = 1.0
