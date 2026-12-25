@@ -58,6 +58,18 @@ final class CLIState: @unchecked Sendable {
         get async { await session.currentPathString }
     }
 
+    var serverMessages: [AFPServerNotice] {
+        get async { await session.serverMessages }
+    }
+
+    var activeShutdown: AFPShutdownState? {
+        get async { await session.activeShutdown }
+    }
+
+    func serverEvents() async -> AsyncStream<AFPServerNotice> {
+        await session.serverEvents()
+    }
+
     // MARK: - Connection (delegate to session)
 
     func connect() async throws {

@@ -23,6 +23,7 @@ enum AFPCommand: UInt8 {
     case logout = 20
     case getServerParams = 16
     case getServerInfo = 15
+    case getServerMessage = 38
     case changePassword = 36
     case loginExt = 63
 
@@ -382,6 +383,19 @@ extension AFPCommandBuilder {
     /// FPGetSrvrParms - Get list of volumes
     static func getServerParams() -> Data {
         let cmd = AFPCommandBuilder(command: .getServerParams)
+        return cmd.build()
+    }
+
+    /// FPGetSrvrMsg (0x26) - Fetch login greeting or live server message.
+    ///
+    /// Wire layout (6 bytes): CommandCode (0x26), Pad (0x00), MessageType (BE16), MessageBitmap (BE16).
+    public static func getServerMessage(
+        type: AFPServerMessageType,
+        bitmap: AFPServerMessageBitmap = [.message]
+    ) -> Data {
+        var cmd = AFPCommandBuilder(command: .getServerMessage)
+        cmd.writeUInt16(type.rawValue)
+        cmd.writeUInt16(bitmap.rawValue)
         return cmd.build()
     }
 
@@ -792,5 +806,82 @@ extension AFPCommandBuilder {
     /// Parse FPGetIconInfo response - returns icon metadata
     public static func parseGetIconInfo(data: Data) throws -> IconInfo {
         return try AFPBinaryDecoder.parseGetIconInfo(data)
+    }
+
+    /// Parse FPGetSrvrMsg (0x26) reply.
+    ///
+    /// Reply layout:
+    /// - Bytes 0..1: `MessageType` (BE16: 0 = login, 1 = server)
+    /// - Bytes 2..3: `MessageBitmap` (BE16: bit 0 = message present, bit 1 = UTF-8)
+    /// - Bytes 4...: If bit 0 set:
+    ///   - Bit 1 clear (AFP 2.1/2.2 MacRoman): 1-byte length + MacRoman bytes
+    ///   - Bit 1 set (AFP 3.0+ UTF-8): 2-byte big-endian length + UTF-8 bytes
+    public static func parseServerMessage(data: Data) throws -> AFPServerMessageReply {
+        guard data.count >= 4 else {
+            throw AFPError.protocolError("FPGetSrvrMsg reply too short (\(data.count) bytes, need at least 4)")
+        }
+        let base = data.startIndex
+        let rawType = UInt16(data[base]) << 8 | UInt16(data[base + 1])
+        guard let msgType = AFPServerMessageType(rawValue: rawType) else {
+            throw AFPError.protocolError("FPGetSrvrMsg reply has invalid MessageType \(rawType)")
+        }
+        let rawBitmap = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
+        let bitmap = AFPServerMessageBitmap(rawValue: rawBitmap)
+
+        guard bitmap.contains(.message) else {
+            return AFPServerMessageReply(type: msgType, bitmap: bitmap, message: "", rawBytes: Data())
+        }
+
+        let offset = base + 4
+        let rawBytes: Data
+        let decoded: String
+
+        if bitmap.contains(.utf8Message) {
+            guard data.count >= 6 else {
+                throw AFPError.protocolError("FPGetSrvrMsg UTF-8 reply truncated (missing 2-byte length)")
+            }
+            let length = Int(UInt16(data[offset]) << 8 | UInt16(data[offset + 1]))
+            let payloadStart = offset + 2
+            guard data.endIndex - payloadStart >= length else {
+                throw AFPError.protocolError("FPGetSrvrMsg UTF-8 reply truncated (expected \(length) bytes, got \(data.endIndex - payloadStart))")
+            }
+            rawBytes = Data(data[payloadStart..<(payloadStart + length)])
+            decoded = String(decoding: rawBytes, as: UTF8.self)
+        } else {
+            guard data.count >= 5 else {
+                throw AFPError.protocolError("FPGetSrvrMsg MacRoman reply truncated (missing 1-byte length)")
+            }
+            let length = Int(data[offset])
+            let payloadStart = offset + 1
+            guard data.endIndex - payloadStart >= length else {
+                throw AFPError.protocolError("FPGetSrvrMsg MacRoman reply truncated (expected \(length) bytes, got \(data.endIndex - payloadStart))")
+            }
+            rawBytes = Data(data[payloadStart..<(payloadStart + length)])
+            decoded = MacRomanCodec.decode(rawBytes) ?? String(decoding: rawBytes, as: UTF8.self)
+        }
+
+        // Classic Mac OS AppleShare servers separate lines with CR (\r); normalize CRLF/CR to LF.
+        // Pure-Swift scalar pass so WASI (FoundationEssentials, no NSString bridging) compiles cleanly.
+        var normalized = ""
+        normalized.reserveCapacity(decoded.count)
+        var prevWasCR = false
+        for scalar in decoded.unicodeScalars {
+            if scalar == "\r" {
+                normalized.append("\n")
+                prevWasCR = true
+            } else if scalar == "\n" && prevWasCR {
+                prevWasCR = false
+            } else {
+                normalized.unicodeScalars.append(scalar)
+                prevWasCR = false
+            }
+        }
+
+        return AFPServerMessageReply(
+            type: msgType,
+            bitmap: bitmap,
+            message: normalized,
+            rawBytes: rawBytes
+        )
     }
 }

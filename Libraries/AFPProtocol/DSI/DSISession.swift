@@ -70,11 +70,11 @@ public actor DSISession: AFPTransport {
     // Background tasks
     private var tickleTask: Task<Void, Never>?
     private var recvTask: Task<Void, Never>?
-    private var attentionHandler: (@Sendable (UInt16) -> Void)?
+    private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
 
     /// Register a callback invoked when the server sends a `DSIAttention` packet.
-    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) {
-        attentionHandler = handler
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {
+        attentionHandlers.append(handler)
     }
 
     // Request serialization - Mac OS 9 AFP server doesn't handle pipelining well
@@ -469,9 +469,15 @@ public actor DSISession: AFPTransport {
     }
 
     private func handleAttention(payload: Data) {
+        guard payload.count >= 2 else {
+            logger.warning("Ignoring truncated DSIAttention payload (\(payload.count) bytes)")
+            return
+        }
         // Parse attention flags using the response parser
         let flags = DSIResponseParser.parseAttentionFlags(payload)
-        attentionHandler?(flags.rawValue)
+        for handler in attentionHandlers {
+            handler(flags.rawValue)
+        }
 
         // Log each flag condition
         for description in DSIResponseParser.describeAttentionFlags(flags) {

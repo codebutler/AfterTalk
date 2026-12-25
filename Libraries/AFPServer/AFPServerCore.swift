@@ -68,6 +68,7 @@ public enum AFPServerSessionEvent: Sendable, Equatable {
 final class AFPServerSharedState: @unchecked Sendable {
     private let lock = ServerLock()
     private var message = ""
+    private var loginGreeting = ""
     private var goingDown = false
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
     let loginThrottle = AFPLoginThrottle()
@@ -86,6 +87,11 @@ final class AFPServerSharedState: @unchecked Sendable {
     var serverMessage: String {
         get { lock.withLock { message } }
         set { lock.withLock { message = newValue } }
+    }
+
+    var loginMessage: String {
+        get { lock.withLock { loginGreeting } }
+        set { lock.withLock { loginGreeting = newValue } }
     }
 
     var isGoingDown: Bool {
@@ -174,6 +180,7 @@ public actor AFPServerCore {
         self.config = config
         self.volumes = volumes
         self.serverSignature = Self.makeServerSignature(name: config.serverName)
+        self.shared.loginMessage = config.loginMessage
 
         if config.enableAppleTalk {
             self.aspTransport = try await ASPServer(
@@ -249,8 +256,16 @@ public actor AFPServerCore {
         return result
     }
 
-    /// The server message clients read with FPGetSrvrMsg.
+    /// The server message clients read with FPGetSrvrMsg (type 1).
     public var serverMessage: String { shared.serverMessage }
+
+    /// The login greeting clients read with FPGetSrvrMsg (type 0).
+    public var loginMessage: String { shared.loginMessage }
+
+    /// Update the login greeting returned by `FPGetSrvrMsg(type: .login)`.
+    public func setLoginMessage(_ message: String) {
+        shared.loginMessage = message
+    }
 
     /// Set the server message and tell every logged-in client one is
     /// available (attention code: Server Message). An empty message clears

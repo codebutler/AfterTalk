@@ -168,10 +168,20 @@ struct AFPCommand: AsyncParsableCommand {
             // Connect
             if !nonInteractive { print("Connecting to \(host):\(port)...") }
             try await state.connect()
+            let connectedServerName = await state.serverName
             if !nonInteractive {
-                print("Connected to \((await state.serverName).sanitizedForDisplay())")
+                print("Connected to \(connectedServerName.sanitizedForDisplay())")
                 if readOnly {
                     print("(Read-only mode)")
+                }
+            }
+
+            // Stream login greetings, live server messages, and shutdown warnings to stderr
+            // so stdout remains clean and script-safe.
+            let eventStream = await state.serverEvents()
+            let serverEventTask = Task {
+                for await notice in eventStream {
+                    Self.emitServerNoticeToStderr(notice, serverName: connectedServerName)
                 }
             }
 
@@ -187,6 +197,7 @@ struct AFPCommand: AsyncParsableCommand {
                     if passwordStdin {
                         guard let stdinPass = TerminalHelpers.readPasswordFromStdin() else {
                             await state.disconnect()
+                            serverEventTask.cancel()
                             throw ValidationError("Failed to read password from stdin")
                         }
                         password = stdinPass
@@ -199,6 +210,7 @@ struct AFPCommand: AsyncParsableCommand {
                         print("Password: ", terminator: "")
                         guard let prompted = TerminalHelpers.readPassword() else {
                             await state.disconnect()
+                            serverEventTask.cancel()
                             return
                         }
                         password = prompted
@@ -216,6 +228,7 @@ struct AFPCommand: AsyncParsableCommand {
                 if volumes.isEmpty {
                     print("No volumes available.")
                     await state.disconnect()
+                    await serverEventTask.value
                     return
                 }
 
@@ -226,6 +239,7 @@ struct AFPCommand: AsyncParsableCommand {
                         print("\(vol.name)\(passwordIndicator)")
                     }
                     await state.disconnect()
+                    await serverEventTask.value
                     return
                 }
 
@@ -237,6 +251,7 @@ struct AFPCommand: AsyncParsableCommand {
                         print("Volume not found: \(vol)")
                         print("Available volumes: \(volumes.map { $0.name }.joined(separator: ", "))")
                         await state.disconnect()
+                        await serverEventTask.value
                         return
                     }
                     selectedVolumeName = vol
@@ -251,6 +266,7 @@ struct AFPCommand: AsyncParsableCommand {
                         print("  \(vol.name)")
                     }
                     await state.disconnect()
+                    await serverEventTask.value
                     return
                 } else {
                     // Interactive volume selection
@@ -272,6 +288,7 @@ struct AFPCommand: AsyncParsableCommand {
                 if !nonInteractive { print("Volume opened.\n") }
             } catch {
                 await state.disconnect()
+                await serverEventTask.value
                 throw error
             }
 
@@ -282,10 +299,12 @@ struct AFPCommand: AsyncParsableCommand {
                 } catch {
                     print("Error: \(error.localizedDescription)")
                     await state.disconnect()
+                    await serverEventTask.value
                     // In command mode, any error is fatal
                     Self.exit(withError: ExitCode(1))
                 }
                 await state.disconnect()
+                await serverEventTask.value
                 return
             }
 
@@ -361,7 +380,18 @@ struct AFPCommand: AsyncParsableCommand {
             // Disconnect
             print("\nDisconnecting...")
             await state.disconnect()
+            await serverEventTask.value
             print("Goodbye.")
+        }
+
+        private static func emitServerNoticeToStderr(_ notice: AFPServerNotice, serverName: String) {
+            let safeServer = serverName.sanitizedForDisplay()
+            let sanitizedLines = notice.summaryText
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { String($0).sanitizedForDisplay() }
+                .joined(separator: "\n")
+            let line = "[AFP \(notice.categoryLabel) — \(safeServer)] \(sanitizedLines)\n"
+            FileHandle.standardError.write(Data(line.utf8))
         }
     }
 

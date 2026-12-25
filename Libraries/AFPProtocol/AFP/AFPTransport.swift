@@ -15,10 +15,14 @@ public protocol AFPTransport: Sendable {
     func openSession() async throws
     func sendAFPCommand(_ commandData: Data) async throws -> Data
     func sendAFPWrite(_ commandData: Data, writeData: Data) async throws -> Data
+    /// Register a callback invoked with the 16-bit AFP attention code whenever
+    /// the server sends an ASP Attention (`SPFunction = 8`) or `DSIAttention` (command `8`).
+    func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async
 }
 
 public extension AFPTransport {
     var maximumWriteSize: Int { 4096 }
+    func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {}
 }
 
 public actor DSITransport: AFPTransport {

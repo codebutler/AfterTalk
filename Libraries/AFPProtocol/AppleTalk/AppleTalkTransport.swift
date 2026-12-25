@@ -61,12 +61,15 @@ public actor AppleTalkTransport: AFPTransport {
         )
     }
 
-    private var attentionHandler: (@Sendable (UInt16) -> Void)?
+    private var attentionHandlers: [@Sendable (UInt16) -> Void] = []
 
     /// Called with the AFP attention code of each ASP Attention the server
-    /// sends on our session (once per attention). Set it before `connect()`.
-    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) {
-        attentionHandler = handler
+    /// sends on our session (once per attention). Safe to set before or after `connect()`.
+    public func onAttention(_ handler: @escaping @Sendable (UInt16) -> Void) async {
+        attentionHandlers.append(handler)
+        if let dispatcher {
+            await dispatcher.onAttention(handler)
+        }
     }
 
     /// Called once if the open session ends without `disconnect()`: the
@@ -200,7 +203,7 @@ public actor AppleTalkTransport: AFPTransport {
         await dispatcher.registerBackgroundHandler(TickleHandler())
         await dispatcher.registerBackgroundHandler(CloseSessionHandler())
         await dispatcher.registerBackgroundHandler(AttentionHandler())
-        if let attention = attentionHandler {
+        for attention in attentionHandlers {
             await dispatcher.onAttention(attention)
         }
 

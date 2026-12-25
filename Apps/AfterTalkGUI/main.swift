@@ -109,6 +109,14 @@ struct AfterTalkScene: Scene {
         }
         state.getInfoWindows.removeAll { !$0.isOpen }
 
+        // Render all open Connection & Volume Info windows
+        for entry in state.connectionInfoWindows {
+            if entry.isOpen {
+                ConnectionInfoDialog(entry: entry, appState: state).render()
+            }
+        }
+        state.connectionInfoWindows.removeAll { !$0.isOpen }
+
         // Global dialogs (shown on top of any screen)
         ServerAddressDialog(state: state).render()
         if state.loginServer == nil {
@@ -310,11 +318,20 @@ MainActor.assumeIsolated {
             NativeMenuItem("Open Enclosing Folder", shortcut: upArrowShortcut, isEnabled: canOpenParent) {
                 appState.focusedSession?.openEnclosingFolder(appState: appState)
             }
-            NativeMenuItem("Get Info", shortcut: "i", isEnabled: hasSelection) {
+            NativeMenuItem("Get Info", shortcut: "i", isEnabled: hasBrowser) {
                 if let session = appState.focusedSession {
-                    for item in session.selectedItems {
-                        appState.openGetInfo(item: item, session: session)
+                    if session.selectedItems.isEmpty {
+                        appState.openConnectionInfo(for: session)
+                    } else {
+                        for item in session.selectedItems {
+                            appState.openGetInfo(item: item, session: session)
+                        }
                     }
+                }
+            }
+            NativeMenuItem("Connection Info...", isEnabled: hasBrowser) {
+                if let session = appState.focusedSession {
+                    appState.openConnectionInfo(for: session)
                 }
             }
             NativeMenuItem("Duplicate", shortcut: "d", isEnabled: {

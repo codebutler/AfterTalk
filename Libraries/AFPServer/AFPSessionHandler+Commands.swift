@@ -455,7 +455,7 @@ extension AFPSessionHandler {
         var response = Data(type.bigEndianBytes)
         response.append(contentsOf: bitmap.bigEndianBytes)
         if bitmap & 0x0001 != 0 {
-            let text = type == 1 ? shared.serverMessage : ""
+            let text = type == 1 ? shared.serverMessage : shared.loginMessage
             let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(199)
             response.append(UInt8(bytes.count))
             response.append(bytes)

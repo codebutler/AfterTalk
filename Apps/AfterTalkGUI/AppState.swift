@@ -201,6 +201,7 @@ enum FocusedWindowKind {
     case textViewer(BrowserSession)
     case resourceViewer(BrowserSession)
     case getInfo(GetInfoEntry)
+    case connectionInfo(ConnectionInfoEntry)
     case errorAlert
     case widgetGallery
     case settings
@@ -352,9 +353,10 @@ final class AppState {
 
     @State var browserSessions: [BrowserSession] = []
 
-    // MARK: - Get Info Windows
+    // MARK: - Get Info & Connection Info Windows
 
     var getInfoWindows: [GetInfoEntry] = []
+    var connectionInfoWindows: [ConnectionInfoEntry] = []
 
     /// Clipboard & drag state
     var fileClipboard: FileClipboard?
@@ -368,6 +370,8 @@ final class AppState {
 
     private var managedClients: [ObjectIdentifier: AFPClient] = [:]
     private var clientContexts: [ObjectIdentifier: ClientConnectionContext] = [:]
+    var clientNoticeStates: [ObjectIdentifier: ClientNoticeState] = [:]
+    private var clientEventTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var connectTask: Task<Void, Never>?
     private var openVolumeTask: Task<Void, Never>?
     private var printerStatusTask: Task<Void, Never>?
@@ -862,6 +866,72 @@ final class AppState {
         getInfoWindows.append(GetInfoEntry(item: item, session: session))
     }
 
+    /// Return (or lazily create) the shared `ClientNoticeState` for an `AFPClient`.
+    func noticeState(for client: AFPClient, serverName: String = "") -> ClientNoticeState {
+        let key = ObjectIdentifier(client)
+        if let existing = clientNoticeStates[key] {
+            if existing.serverName.isEmpty && !serverName.isEmpty {
+                existing.serverName = serverName
+            }
+            return existing
+        }
+        let created = ClientNoticeState(serverName: serverName)
+        clientNoticeStates[key] = created
+        return created
+    }
+
+    /// Open (or focus) the Volume & Connection Info window for `session`, showing
+    /// connection metadata and the recorded server message history.
+    func openConnectionInfo(for session: BrowserSession) {
+        if let existing = connectionInfoWindows.first(where: {
+            $0.isOpen
+                && ObjectIdentifier($0.session.client) == ObjectIdentifier(session.client)
+                && $0.session.volumeID == session.volumeID
+        }) {
+            SetWindowFocus.now("###conninfo_\(existing.windowID)")
+            return
+        }
+        let notices = noticeState(for: session.client, serverName: session.serverName)
+        let entry = ConnectionInfoEntry(session: session, noticeState: notices)
+        connectionInfoWindows.append(entry)
+    }
+
+    /// Begin streaming live server messages & attention notices from `client` into
+    /// `ClientNoticeState`, firing a background OS notification when `AfterTalkGUI`
+    /// is inactive and a live broadcast or shutdown warning arrives.
+    func startListeningForServerEvents(
+        client: AFPClient,
+        serverName: String,
+        machineType: String = "",
+        afpVersionString: String = ""
+    ) {
+        let clientID = ObjectIdentifier(client)
+        let notices = noticeState(for: client, serverName: serverName)
+        notices.serverName = serverName
+        if !machineType.isEmpty { notices.machineType = machineType }
+        if !afpVersionString.isEmpty { notices.afpVersionString = afpVersionString }
+
+        clientEventTasks[clientID]?.cancel()
+        clientEventTasks[clientID] = Task { @MainActor [weak self] in
+            // Ingest any messages already fetched during login (e.g. login greeting).
+            let existing = await client.serverMessages
+            for notice in existing {
+                notices.record(notice)
+            }
+
+            let stream = await client.serverEvents()
+            for await notice in stream {
+                guard !Task.isCancelled else { break }
+                let isNew = notices.record(notice)
+                if isNew && notice.isLiveAttention {
+                    let title = "\(notice.categoryLabel) — \(notices.serverName)"
+                    PlatformBridge.postBackgroundNotification(title: title, body: notice.summaryText)
+                }
+            }
+            self?.clientEventTasks.removeValue(forKey: clientID)
+        }
+    }
+
     // MARK: - Focus Tracking (for global menu bar & Cmd+W)
 
     /// Returns the focused browser session ONLY when a Finder browser window is actually focused.
@@ -892,6 +962,7 @@ final class AppState {
     var hasAnyVisibleWindow: Bool {
         showToolbar || showChooser || hasOpenBrowser || loginServer != nil || volumeSelectState != nil
             || hasAnyUtilityWindowOpen || getInfoWindows.contains(where: \.isOpen)
+            || connectionInfoWindows.contains(where: \.isOpen)
     }
 
     /// Close whichever window is currently focused
@@ -912,6 +983,9 @@ final class AppState {
         case .getInfo(let entry):
             entry.isOpen = false
             _focusedGetInfo = nil
+            _focusedWindow = nil
+        case .connectionInfo(let entry):
+            entry.isOpen = false
             _focusedWindow = nil
         case .browser(let session):
             session.isOpen = false
@@ -1580,6 +1654,7 @@ final class AppState {
                     ? reportedName
                     : selection.name
                 let machineType = await client.machineType
+                let afpVersionStr = await client.afpVersion.rawValue
 
                 let matchingSaved = savedServerStore.servers.first(where: { s in
                     self.matchesSavedServer(s, selection: selection)
@@ -1614,6 +1689,12 @@ final class AppState {
                     password: currentPassword,
                     isGuest: currentLoginMode == 0,
                     savePassword: currentSavePassword
+                )
+                startListeningForServerEvents(
+                    client: client,
+                    serverName: resolvedServerName,
+                    machineType: machineType,
+                    afpVersionString: afpVersionStr
                 )
                 loginServer = nil
                 volumeSelectState = VolumeSelectState(
@@ -1759,6 +1840,9 @@ final class AppState {
             for entry in getInfoWindows where entry.session === session {
                 entry.isOpen = false
             }
+            for entry in connectionInfoWindows where entry.session === session {
+                entry.isOpen = false
+            }
             if _focusedSession === session {
                 _focusedSession = nil
             }
@@ -1784,6 +1868,8 @@ final class AppState {
             ObjectIdentifier($0.client) == clientID
         } ?? false
         if !usedByBrowser && !usedByVolumeSelect {
+            clientEventTasks.removeValue(forKey: clientID)?.cancel()
+            clientNoticeStates.removeValue(forKey: clientID)
             managedClients.removeValue(forKey: clientID)
             clientContexts.removeValue(forKey: clientID)
             if let clip = fileClipboard, ObjectIdentifier(clip.client) == clientID {
@@ -1909,8 +1995,14 @@ final class AppState {
         }
         let clientsToClose = Array(managedClients.values)
 
+        for task in clientEventTasks.values {
+            task.cancel()
+        }
+        clientEventTasks = [:]
+        clientNoticeStates = [:]
         browserSessions = []
         getInfoWindows = []
+        connectionInfoWindows = []
         volumeSelectState = nil
         loginServer = nil
         managedClients = [:]

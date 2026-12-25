@@ -28,6 +28,14 @@ public actor AFPClient {
     /// Read-only mode: when true, write operations throw AFPError.readOnlyMode
     public private(set) var readOnly: Bool = false
 
+    /// History of server messages and attention notices received on this session (most recent last).
+    public private(set) var serverMessages: [AFPServerNotice] = []
+    /// Currently active server shutdown or crash notice, if any.
+    public private(set) var activeShutdown: AFPShutdownState?
+    private var eventContinuations: [UUID: AsyncStream<AFPServerNotice>.Continuation] = [:]
+    private var attentionWired = false
+    private static let maxStoredMessages = 50
+
     // Volume tracking
     private var openVolumes: [UInt16: AFPVolumeInfo] = [:]
 
@@ -87,6 +95,18 @@ public actor AFPClient {
     /// Connect to the AFP server
     public func connect() async throws {
         logger.info("Connecting to AFP server...")
+        activeShutdown = nil
+
+        // Wire transport attention notifications once before connecting so no early
+        // ASP/DSI attention packet can be missed (and reconnects do not duplicate handlers).
+        if !attentionWired {
+            attentionWired = true
+            await transport.onAttention { [weak self] rawCode in
+                Task {
+                    await self?.handleAttention(rawCode: rawCode)
+                }
+            }
+        }
 
         // Step 1: Establish connection and get server info
         try await transport.connect()
@@ -127,6 +147,10 @@ public actor AFPClient {
 
     /// Disconnect from the server
     public func disconnect() async {
+        await disconnectInternal(keepEventStreams: false)
+    }
+
+    private func disconnectInternal(keepEventStreams: Bool) async {
         logger.info("Disconnecting from AFP server...")
 
         // Clear local state immediately - don't try to send close commands
@@ -134,6 +158,13 @@ public actor AFPClient {
         openForks.removeAll()
         openVolumes.removeAll()
         isLoggedIn = false
+        if !keepEventStreams {
+            let continuations = eventContinuations.values
+            eventContinuations.removeAll()
+            for continuation in continuations {
+                continuation.finish()
+            }
+        }
 
         // DSI disconnect will send close session packet (fire-and-forget)
         await transport.disconnect()
@@ -148,7 +179,7 @@ public actor AFPClient {
 
         let task = Task<Void, Error> {
             logger.info("AFPClient.reconnect: starting")
-            await self.disconnect()
+            await self.disconnectInternal(keepEventStreams: true)
             try await self.connect()
             if isGuest {
                 try await self.loginGuest()
@@ -185,6 +216,153 @@ public actor AFPClient {
         return serverInfo?.uamList ?? []
     }
 
+    /// The negotiated AFP protocol version.
+    public var afpVersion: AFPVersion {
+        negotiatedVersion
+    }
+
+    /// True if the server negotiated AFP 2.1+ and advertised `SupportsServerMessages` (flag bit 3).
+    public var supportsServerMessages: Bool {
+        negotiatedVersion >= .afp21 && (serverInfo?.serverFlags.contains(.supportsServerMessages) ?? false)
+    }
+
+    // MARK: - Server Messages & Attention Events
+
+    /// Subscribe to a live stream of server messages, login greetings, and shutdown notices.
+    public func serverEvents() -> AsyncStream<AFPServerNotice> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            self.eventContinuations[id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeEventContinuation(id) }
+            }
+        }
+    }
+
+    private func removeEventContinuation(_ id: UUID) {
+        eventContinuations.removeValue(forKey: id)
+    }
+
+    /// Fetch the login greeting (`type: .login`) or current server message (`type: .server`)
+    /// using `FPGetSrvrMsg` (command `0x26`).
+    ///
+    /// On AFP 3.0+, requests UTF-8 (`bitmap = 0x0003`) and gracefully falls back to MacRoman
+    /// (`bitmap = 0x0001`) if the server replies with `kFPBitmapErr` (`-5004`).
+    public func getServerMessage(type: AFPServerMessageType) async throws -> String {
+        guard isLoggedIn else {
+            throw AFPError.notConnected
+        }
+        if negotiatedVersion >= .afp30 {
+            do {
+                let cmd = AFPCommandBuilder.getServerMessage(type: type, bitmap: [.message, .utf8Message])
+                let response = try await transport.sendAFPCommand(cmd)
+                return try AFPCommandBuilder.parseServerMessage(data: response).message
+            } catch AFPError.afpError(let code, _) where code == AFPResultCode.bitmapErr.rawValue {
+                logger.debug("Server rejected UTF-8 FPGetSrvrMsg bitmap; falling back to MacRoman")
+            }
+        }
+        let cmd = AFPCommandBuilder.getServerMessage(type: type, bitmap: [.message])
+        let response = try await transport.sendAFPCommand(cmd)
+        return try AFPCommandBuilder.parseServerMessage(data: response).message
+    }
+
+    /// Stdlib-only trim so WASI (`FoundationEssentials`, no `CharacterSet`) compiles cleanly.
+    private static func trimWhitespaceAndNewlines(_ s: String) -> String {
+        let scalars = s.unicodeScalars
+        guard let start = scalars.firstIndex(where: { !$0.properties.isWhitespace }) else { return "" }
+        var end = scalars.endIndex
+        while end > start {
+            let prev = scalars.index(before: end)
+            if !scalars[prev].properties.isWhitespace { break }
+            end = prev
+        }
+        return String(scalars[start..<end])
+    }
+
+    /// Automatically retrieve `kLoginMessage` (`type: .login`) after authentication when supported.
+    /// Errors (such as `callNotSupported` or `bitmapErr`) are swallowed so login never fails.
+    private func fetchLoginMessageIfSupported() async {
+        guard supportsServerMessages else { return }
+        do {
+            let text = try await getServerMessage(type: .login)
+            let trimmed = Self.trimWhitespaceAndNewlines(text)
+            guard !trimmed.isEmpty else { return }
+            let notice = AFPServerNotice(kind: .loginMessage(trimmed), receivedAt: Date(), attentionCode: nil)
+            recordNotice(notice)
+        } catch {
+            logger.debug("FPGetSrvrMsg(login) unavailable or empty: \(error)")
+        }
+    }
+
+    /// Handle an asynchronous 16-bit attention code delivered by ASP or DSI.
+    internal func handleAttention(rawCode: UInt16) async {
+        let code = AFPAttentionCode(rawValue: rawCode)
+        let now = Date()
+
+        var fetchedMessage: String?
+        if code.hasServerMessage && isLoggedIn {
+            do {
+                let msg = try await getServerMessage(type: .server)
+                let trimmed = Self.trimWhitespaceAndNewlines(msg)
+                if !trimmed.isEmpty {
+                    fetchedMessage = trimmed
+                }
+            } catch {
+                logger.debug("FPGetSrvrMsg(server) failed after attention 0x\(String(rawCode, radix: 16)): \(error)")
+            }
+        }
+
+        if code.isServerCrash {
+            activeShutdown = AFPShutdownState(
+                minutesRemaining: 0,
+                isUserDisconnect: code.isDisconnect,
+                isServerCrash: true,
+                message: fetchedMessage,
+                receivedAt: now
+            )
+            recordNotice(AFPServerNotice(kind: .serverCrash, receivedAt: now, attentionCode: code))
+        } else if code.isShutdown {
+            if code.isShutdownCancelled {
+                activeShutdown = nil
+                recordNotice(AFPServerNotice(
+                    kind: .shutdownCancelled(isUserDisconnect: code.isDisconnect, message: fetchedMessage),
+                    receivedAt: now,
+                    attentionCode: code
+                ))
+            } else {
+                let minutes = code.shutdownMinutes ?? 0
+                activeShutdown = AFPShutdownState(
+                    minutesRemaining: minutes,
+                    isUserDisconnect: code.isDisconnect,
+                    isServerCrash: false,
+                    message: fetchedMessage,
+                    receivedAt: now
+                )
+                recordNotice(AFPServerNotice(
+                    kind: .shutdownWarning(minutes: minutes, isUserDisconnect: code.isDisconnect, message: fetchedMessage),
+                    receivedAt: now,
+                    attentionCode: code
+                ))
+            }
+        } else if code.hasServerMessage {
+            if let text = fetchedMessage {
+                recordNotice(AFPServerNotice(kind: .serverMessage(text), receivedAt: now, attentionCode: code))
+            }
+        } else if rawCode != 0 {
+            recordNotice(AFPServerNotice(kind: .attention(code), receivedAt: now, attentionCode: code))
+        }
+    }
+
+    private func recordNotice(_ notice: AFPServerNotice) {
+        serverMessages.append(notice)
+        if serverMessages.count > Self.maxStoredMessages {
+            serverMessages.removeFirst(serverMessages.count - Self.maxStoredMessages)
+        }
+        for continuation in eventContinuations.values {
+            continuation.yield(notice)
+        }
+    }
+
     // MARK: - Authentication
 
     /// Check if server supports a UAM (uses pure logic from AFPVersionNegotiator)
@@ -212,6 +390,7 @@ public actor AFPClient {
 
         isLoggedIn = true
         logger.info("Logged in as guest")
+        await fetchLoginMessageIfSupported()
     }
 
     /// Login with username and password.
@@ -222,22 +401,27 @@ public actor AFPClient {
 
         if let uamName = getMatchingUAM("DHX2") {
             try await loginDHX2(username: username, password: password, uamName: uamName)
+            await fetchLoginMessageIfSupported()
             return
         }
         if let uamName = getMatchingUAM("DHCAST128") {
             try await loginDHCAST128(username: username, password: password, uamName: uamName)
+            await fetchLoginMessageIfSupported()
             return
         }
         if let uamName = getMatchingUAM("2-Way Randnum exchange") {
             try await loginTwoWayRandNum(username: username, password: password, uamName: uamName)
+            await fetchLoginMessageIfSupported()
             return
         }
         if let uamName = getMatchingUAM("Randnum Exchange") {
             try await loginRandNum(username: username, password: password, uamName: uamName)
+            await fetchLoginMessageIfSupported()
             return
         }
         if let uamName = getMatchingUAM("Cleartxt Passwrd") {
             try await loginCleartext(username: username, password: password, uamName: uamName)
+            await fetchLoginMessageIfSupported()
             return
         }
 
@@ -620,6 +804,7 @@ public actor AFPClient {
         }
         isLoggedIn = true
         logger.info("Logged in (\(method.uamName))")
+        await fetchLoginMessageIfSupported()
     }
 
     // MARK: - Volume Operations

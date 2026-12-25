@@ -374,11 +374,12 @@ public enum AFPWire {
         return block.bytes
     }
 
-    /// FPGetSrvrMsg for the server message string (type 1, bitmap 1).
-    public static func getServerMessage() -> [UInt8] {
+    /// FPGetSrvrMsg (0x26): defaults to server message (type 1, bitmap 1).
+    /// Pass `type: 0` for the login greeting, or `bitmap: 0x0003` for AFP 3.0+ UTF-8.
+    public static func getServerMessage(type: UInt16 = 1, bitmap: UInt16 = 1) -> [UInt8] {
         var block = Block(0x26)
-        block.u16(1)
-        block.u16(1)
+        block.u16(type)
+        block.u16(bitmap)
         return block.bytes
     }
 
@@ -536,13 +537,20 @@ public enum AFPWire {
         return try c.i32()
     }
 
-    /// FPGetSrvrMsg's reply: type, bitmap, the message as raw MacRoman.
+    /// FPGetSrvrMsg's reply: type, bitmap, the message as raw bytes (supports
+    /// both AFP 2.1 1-byte MacRoman Pascal string and AFP 3.0+ 2-byte UTF-8).
     public static func parseServerMessage(_ reply: [UInt8]) throws -> [UInt8] {
         var c = Cursor(reply, from: 0, to: reply.count)
         _ = try c.u16()
-        guard try c.u16() & 0x0001 != 0 else { return [] }
-        let length = Int(try c.u8())
+        let bitmap = try c.u16()
+        guard bitmap & 0x0001 != 0 else { return [] }
+        let length: Int = (bitmap & 0x0002 != 0) ? Int(try c.u16()) : Int(try c.u8())
         return try c.take(length)
+    }
+
+    /// Parse FPGetSrvrMsg reply into a typed `AFPServerMessageReply`.
+    public static func parseServerMessageReply(_ reply: [UInt8]) throws -> AFPServerMessageReply {
+        try AFPCommandBuilder.parseServerMessage(data: Data(reply))
     }
 
     /// The Randnum challenge FPLogin answers with AuthContinue: the ID and

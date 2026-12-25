@@ -43,6 +43,8 @@ enum ScreenshotCapture {
         Task { @MainActor in
             if ProcessInfo.processInfo.environment["AFTERTALK_P2P_CAPTURE"] == "1" {
                 await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
+                await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
@@ -63,6 +65,97 @@ enum ScreenshotCapture {
                 await runCaptureSequence(appState: appState, outputDir: outputDir)
             }
         }
+    }
+
+    /// Capture visual QA screenshots of non-intrusive inline Platinum AFP server
+    /// message banners, shutdown countdown warning banner, and Connection & Volume Info history.
+    private static func runServerMessagesCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.discoveryError = ""
+        appState.showToolbar = false
+        appState.showChooser = false
+
+        let baseDate = Date(timeIntervalSince1970: 1_728_246_480)
+        let demoItems: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Applications", isDir: true, label: 5, loc: (24, 18), offspring: 12, modDate: baseDate),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "Documents", isDir: true, label: 7, loc: (132, 18), offspring: 4, modDate: baseDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "System Folder", isDir: true, label: 0, loc: (240, 18), offspring: 24, modDate: baseDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "Utilities", isDir: true, label: 2, loc: (348, 18), offspring: 8, modDate: baseDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "Read Me First", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (24, 102), dataLen: 1120, modDate: baseDate),
+            makeDemoItem(nodeID: 15, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (132, 102), dataLen: 4096, rsrcLen: 1837, modDate: baseDate),
+            makeDemoItem(nodeID: 16, parentID: 2, name: "Backup Archive.sit", isDir: false, type: "SITD", creator: "SIT!", label: 6, loc: (240, 102), dataLen: 842_240, modDate: baseDate),
+        ]
+
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Quadra 800",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 2_147_483_648
+        volInfo.freeBytes = 1_610_612_736
+        session.volumeInfo = volInfo
+
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 80, left: 80, bottom: 440, right: 660)
+        session.directoryFinderInfo = dirFI
+        session.items = demoItems
+        session.rebuildListRows()
+        session.viewMode = .icon
+        session.selectedNodeIDs = [15]
+
+        let notices = appState.noticeState(for: client, serverName: "Quadra 800")
+        notices.machineType = "Macintosh Quadra 800"
+        notices.afpVersionString = "AFP 2.2"
+
+        appState.browserSessions = [session]
+        SetWindowFocus.now("###browser_\(session.id)")
+
+        // 1. Login greeting / info banner
+        notices.record(AFPServerNotice(
+            kind: .loginMessage("Welcome to Quadra 800 AppleShare! Nightly backups run at 11:00 PM."),
+            receivedAt: Date().addingTimeInterval(-180)
+        ))
+        await waitFrames(350)
+        await snap("01-finder-login-greeting-banner.png", in: outputDir, focusedOnly: true)
+
+        // 2. Shutdown warning banner (dismiss info banner first to show standalone shutdown banner)
+        notices.dismissInfoBanner()
+        notices.record(AFPServerNotice(
+            kind: .shutdownWarning(
+                minutes: 5,
+                isUserDisconnect: false,
+                message: "Scheduled SCSI disk maintenance. Please save open documents."
+            ),
+            receivedAt: Date(),
+            attentionCode: AFPAttentionCode(rawValue: 0xA005)
+        ))
+        await waitFrames(350)
+        await snap("02-finder-shutdown-banner.png", in: outputDir, focusedOnly: true)
+
+        // 3. Both shutdown warning + live broadcast message stacked cleanly in List View
+        session.viewMode = .list
+        notices.record(AFPServerNotice(
+            kind: .serverMessage("Please copy any urgent files to PowerMac G4 before shutdown."),
+            receivedAt: Date().addingTimeInterval(5),
+            attentionCode: AFPAttentionCode(rawValue: 0x2000)
+        ))
+        await waitFrames(350)
+        await snap("03-finder-stacked-banners-list.png", in: outputDir, focusedOnly: true)
+
+        // 4. Connection & Volume Info window showing full Server Messages history (including dismissed greeting)
+        appState.openConnectionInfo(for: session)
+        await waitFrames(350)
+        await snap("04-connection-info-message-history.png", in: outputDir, focusedOnly: true)
+
+        PlatformBridge.exitProcess(0)
     }
 
     /// Populates a live multi-window demo desktop (Finder resizable + Chooser/Get Info/Toolbar fixed-size
