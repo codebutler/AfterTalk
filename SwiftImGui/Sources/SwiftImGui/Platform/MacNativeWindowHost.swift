@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Metal
-import MetalKit
+import QuartzCore
 import UniformTypeIdentifiers
 import CImGui
 
@@ -24,25 +24,86 @@ final class PlatinumNSWindow: NSWindow {
     }
 }
 
+// MARK: - Layer-Backed CAMetalLayer View
+
+/// Layer-backed `NSView` owning a `CAMetalLayer` directly (matching upstream Dear ImGui's
+/// Metal multi-viewport backend). Acquiring drawables via `metalLayer.nextDrawable()` only
+/// on presentation avoids `MTKView`'s cached `currentDrawable` staying stuck at the
+/// pre-settle window size when driven outside `-[MTKView draw]`.
+@MainActor
+final class PlatinumMetalView: NSView {
+    let metalLayer: CAMetalLayer
+
+    init(frame: NSRect, device: MTLDevice) {
+        let layer = CAMetalLayer()
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = true
+        layer.displaySyncEnabled = false
+        layer.isOpaque = true
+        self.metalLayer = layer
+        super.init(frame: frame)
+        self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .duringViewResize
+        syncMetalLayerSize()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func makeBackingLayer() -> CALayer {
+        metalLayer
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncMetalLayerSize()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncMetalLayerSize()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncMetalLayerSize()
+    }
+
+    func syncMetalLayerSize() {
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
+        if metalLayer.contentsScale != scale {
+            metalLayer.contentsScale = scale
+        }
+        let targetW = max(1.0, (bounds.size.width * scale).rounded())
+        let targetH = max(1.0, (bounds.size.height * scale).rounded())
+        let wantSize = CGSize(width: targetW, height: targetH)
+        if metalLayer.drawableSize != wantSize {
+            metalLayer.drawableSize = wantSize
+        }
+    }
+}
+
 // MARK: - macOS Window Handle
 
 @MainActor
 final class MacNativeWindowHandle: NativeWindowHandle {
     let window: PlatinumNSWindow
-    let mtkView: MTKView
+    let metalView: PlatinumMetalView
     let windowDelegate: MacWindowDelegate
+    let renderPassDescriptor = MTLRenderPassDescriptor()
     var constraints: WindowSizeConstraints
     var isModalWindow: Bool
     var isPaletteWindow: Bool
-    var currentRenderPassDescriptor: MTLRenderPassDescriptor?
-    var currentDrawable: CAMetalDrawable?
+    var hasPresentedFirstFrame: Bool = false
 
     init(
         key: String,
         title: String,
         imguiContext: OpaquePointer,
         window: PlatinumNSWindow,
-        mtkView: MTKView,
+        metalView: PlatinumMetalView,
         windowDelegate: MacWindowDelegate,
         initialSize: ImVec2,
         constraints: WindowSizeConstraints,
@@ -53,7 +114,7 @@ final class MacNativeWindowHandle: NativeWindowHandle {
         parentKey: String?
     ) {
         self.window = window
-        self.mtkView = mtkView
+        self.metalView = metalView
         self.windowDelegate = windowDelegate
         self.constraints = constraints
         self.isModalWindow = isModal
@@ -100,6 +161,7 @@ final class MacWindowDelegate: NSObject, NSWindowDelegate {
               let handle = host?.handle(forKey: windowKey) else { return }
         let bounds = window.contentView?.bounds.size ?? window.frame.size
         handle.currentSize = ImVec2(Float(bounds.width), Float(bounds.height))
+        handle.metalView.syncMetalLayerSize()
         window.invalidateShadow()
     }
 }
@@ -108,8 +170,8 @@ final class MacWindowDelegate: NSObject, NSWindowDelegate {
 
 /// Native macOS AppKit + Metal multi-window host.
 /// Each top-level Platinum window and overflowing child popup owns a real borderless `NSWindow`
-/// with native macOS shadow, an `MTKView`, and its own `ImGuiContext` sharing one `ImFontAtlas`
-/// and one `MTLDevice` / `MTLCommandQueue`.
+/// with native macOS shadow, a `CAMetalLayer`-backed view, and its own `ImGuiContext` sharing
+/// one `ImFontAtlas` and one `MTLDevice` / `MTLCommandQueue`.
 @MainActor
 final class MacNativeWindowHost: NativeWindowHost {
     let device: MTLDevice
@@ -265,14 +327,10 @@ final class MacNativeWindowHost: NativeWindowHost {
             window.level = .floating
         }
 
-        let mtkView = MTKView(frame: NSRect(origin: .zero, size: rect.size), device: device)
-        mtkView.colorPixelFormat = .bgra8Unorm
-        mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        mtkView.isPaused = true
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.autoResizeDrawable = true
-        mtkView.autoresizingMask = [.width, .height]
-        window.contentView = mtkView
+        let metalView = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
+        metalView.autoresizingMask = [.width, .height]
+        window.contentView = metalView
+        metalView.syncMetalLayerSize()
 
         let delegate = MacWindowDelegate(host: self, windowKey: key)
         window.delegate = delegate
@@ -291,7 +349,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         }
 
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(mtkView).toOpaque())
+        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(metalView).toOpaque())
         ImGui.SetCurrentContext(prevCtx)
 
         let handle = MacNativeWindowHandle(
@@ -299,7 +357,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             title: title,
             imguiContext: ctx,
             window: window,
-            mtkView: mtkView,
+            metalView: metalView,
             windowDelegate: delegate,
             initialSize: initialSize,
             constraints: constraints,
@@ -311,7 +369,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         )
 
         handlesByKey[key] = handle
-        handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(mtkView).toOpaque())] = handle
+        handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
         return handle
     }
 
@@ -342,14 +400,10 @@ final class MacNativeWindowHost: NativeWindowHost {
         window.ignoresMouseEvents = isTooltip
         window.level = .popUpMenu
 
-        let mtkView = MTKView(frame: NSRect(origin: .zero, size: rect.size), device: device)
-        mtkView.colorPixelFormat = .bgra8Unorm
-        mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        mtkView.isPaused = true
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.autoResizeDrawable = true
-        mtkView.autoresizingMask = [.width, .height]
-        window.contentView = mtkView
+        let metalView = PlatinumMetalView(frame: NSRect(origin: .zero, size: rect.size), device: device)
+        metalView.autoresizingMask = [.width, .height]
+        window.contentView = metalView
+        metalView.syncMetalLayerSize()
 
         let delegate = MacWindowDelegate(host: self, windowKey: key)
         window.delegate = delegate
@@ -367,7 +421,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         }
 
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
-        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(mtkView).toOpaque())
+        ImGui_ImplOSX_Bridge_Init(Unmanaged.passUnretained(metalView).toOpaque())
         ImGui.SetCurrentContext(prevCtx)
 
         let constraints = WindowSizeConstraints.compute(
@@ -380,7 +434,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             title: "",
             imguiContext: ctx,
             window: window,
-            mtkView: mtkView,
+            metalView: metalView,
             windowDelegate: delegate,
             initialSize: initialSize,
             constraints: constraints,
@@ -392,7 +446,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         )
 
         handlesByKey[key] = handle
-        handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(mtkView).toOpaque())] = handle
+        handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
         return handle
     }
 
@@ -400,7 +454,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         guard let mac = handle as? MacNativeWindowHandle else { return }
 
         handlesByKey.removeValue(forKey: mac.key)
-        handlesByViewPtr.removeValue(forKey: UnsafeRawPointer(Unmanaged.passUnretained(mac.mtkView).toOpaque()))
+        handlesByViewPtr.removeValue(forKey: UnsafeRawPointer(Unmanaged.passUnretained(mac.metalView).toOpaque()))
         if focusedWindowKey == mac.key {
             focusedWindowKey = nil
         }
@@ -428,33 +482,46 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     func beginWindowFrame(_ handle: NativeWindowHandle) -> Bool {
         guard let mac = handle as? MacNativeWindowHandle else { return false }
-        let bounds = mac.mtkView.bounds.size
+        let bounds = mac.metalView.bounds.size
         if bounds.width > 0, bounds.height > 0 {
             mac.currentSize = ImVec2(Float(bounds.width), Float(bounds.height))
         }
 
-        let rpd = mac.mtkView.currentRenderPassDescriptor ?? makeFallbackRenderPassDescriptor()
-        guard let rpd else { return false }
-        mac.currentRenderPassDescriptor = rpd
-        mac.currentDrawable = mac.mtkView.currentDrawable
+        // Only pass a format-compatible descriptor to ImGui_ImplMetal_NewFrame here;
+        // acquire CAMetalDrawable exclusively in endWindowFrameAndPresent() so settle
+        // pre-passes never acquire or cache a drawable at the pre-resize dimensions.
+        guard let rpd = makePipelineRenderPassDescriptor() else { return false }
 
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(rpd).toOpaque())
-        ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(mac.mtkView).toOpaque())
+        ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(mac.metalView).toOpaque())
         return true
     }
 
     func endWindowFrameAndPresent(_ handle: NativeWindowHandle) {
         guard let mac = handle as? MacNativeWindowHandle else { return }
-        defer {
-            mac.currentRenderPassDescriptor = nil
-            mac.currentDrawable = nil
+
+        // Always render the first frame before showWindow() to avoid an initial black flash.
+        // Afterwards, skip completely occluded windows so nextDrawable() never stalls ~1s.
+        if mac.hasPresentedFirstFrame && !mac.window.occlusionState.contains(.visible) {
+            return
         }
 
-        guard let rpd = mac.currentRenderPassDescriptor,
-              let drawable = mac.currentDrawable,
-              let drawData = ImGui.GetDrawData(),
-              let cmdBuf = commandQueue.makeCommandBuffer(),
-              let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+        mac.metalView.syncMetalLayerSize()
+
+        guard let drawData = ImGui.GetDrawData(),
+              drawData.pointee.CmdListsCount > 0,
+              let drawable = mac.metalView.metalLayer.nextDrawable(),
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
+            return
+        }
+
+        let rpd = mac.renderPassDescriptor
+        rpd.colorAttachments[0].texture = drawable.texture
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.colorAttachments[0].storeAction = .store
+        rpd.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+        guard let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
             return
         }
 
@@ -466,6 +533,7 @@ final class MacNativeWindowHost: NativeWindowHost {
         encoder.endEncoding()
         cmdBuf.present(drawable)
         cmdBuf.commit()
+        mac.hasPresentedFirstFrame = true
     }
 
     func updateWindowMetadata(
@@ -511,9 +579,8 @@ final class MacNativeWindowHost: NativeWindowHost {
 
         mac.currentSize = ImVec2(targetW, targetH)
         mac.window.setFrame(frame, display: true)
-        mac.mtkView.frame = NSRect(origin: .zero, size: frame.size)
-        let scale = mac.window.backingScaleFactor
-        mac.mtkView.drawableSize = CGSize(width: frame.size.width * scale, height: frame.size.height * scale)
+        mac.metalView.frame = NSRect(origin: .zero, size: frame.size)
+        mac.metalView.syncMetalLayerSize()
         mac.window.invalidateShadow()
     }
 
@@ -524,9 +591,8 @@ final class MacNativeWindowHost: NativeWindowHost {
         let rect = computePopupRect(parentKey: parentKey, relativeAnchor: relativeAnchor, size: ImVec2(targetW, targetH))
         mac.currentSize = ImVec2(targetW, targetH)
         mac.window.setFrame(rect, display: true)
-        mac.mtkView.frame = NSRect(origin: .zero, size: rect.size)
-        let scale = mac.window.backingScaleFactor
-        mac.mtkView.drawableSize = CGSize(width: rect.size.width * scale, height: rect.size.height * scale)
+        mac.metalView.frame = NSRect(origin: .zero, size: rect.size)
+        mac.metalView.syncMetalLayerSize()
         mac.window.invalidateShadow()
     }
 
@@ -632,7 +698,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             return true
         }
 
-        let view = handle.mtkView
+        let view = handle.metalView
         let pt = view.convert(event.locationInWindow, from: nil)
         let lx = Float(pt.x)
         let ly = Float(view.isFlipped ? pt.y : view.bounds.height - pt.y)
@@ -692,26 +758,25 @@ final class MacNativeWindowHost: NativeWindowHost {
             let newFrame = NSRect(x: startFrame.origin.x, y: topLeftY - newH, width: newW, height: newH)
             window.setFrame(newFrame, display: true)
             handle.currentSize = ImVec2(Float(newW), Float(newH))
-            let scale = window.backingScaleFactor
-            handle.mtkView.frame = NSRect(origin: .zero, size: newFrame.size)
-            handle.mtkView.drawableSize = CGSize(width: newW * scale, height: newH * scale)
+            handle.metalView.frame = NSRect(origin: .zero, size: newFrame.size)
+            handle.metalView.syncMetalLayerSize()
             window.invalidateShadow()
         }
     }
 
-    // MARK: - Fallback Offscreen RenderPassDescriptor
+    // MARK: - Pipeline Format RenderPassDescriptor
 
-    private var cachedFallbackTexture: MTLTexture?
+    private var cachedPipelineTexture: MTLTexture?
 
-    private func makeFallbackRenderPassDescriptor() -> MTLRenderPassDescriptor? {
-        if cachedFallbackTexture == nil {
+    private func makePipelineRenderPassDescriptor() -> MTLRenderPassDescriptor? {
+        if cachedPipelineTexture == nil {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false
             )
             desc.usage = .renderTarget
-            cachedFallbackTexture = device.makeTexture(descriptor: desc)
+            cachedPipelineTexture = device.makeTexture(descriptor: desc)
         }
-        guard let tex = cachedFallbackTexture else { return nil }
+        guard let tex = cachedPipelineTexture else { return nil }
         let rpd = MTLRenderPassDescriptor()
         rpd.colorAttachments[0].texture = tex
         rpd.colorAttachments[0].loadAction = .dontCare
