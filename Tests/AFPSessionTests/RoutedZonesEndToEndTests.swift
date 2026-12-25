@@ -61,17 +61,18 @@ private final class SimulatedAppleTalkRouter: @unchecked Sendable {
         let srcMac = Array(frame[(frame.startIndex + 6)..<(frame.startIndex + 12)])
         let ingress = port(index)
 
-        // 1. Handle AARP (learn station MACs and answer Requests for this router port)
+        // 1. Handle AARP (learn station MACs from requests/responses and defend router port against requests & probes)
         if !parsed.isAppleTalk {
             guard let aarp = AARPHelper.parse(parsed.payload) else { return }
             let srcNet = UInt16(aarp.sourceProto[1]) << 8 | UInt16(aarp.sourceProto[2])
             let srcNode = aarp.sourceProto[3]
-            if srcNode != 0 && srcNode != 0xFF {
+            if aarp.function != 3 && srcNode != 0 && srcNode != 0xFF {
                 lock.withLock {
                     macTable[AppleTalkAddress(network: srcNet, node: srcNode, socket: 0)] = (index, srcMac)
                 }
             }
-            if aarp.function == 1 && aarp.targetProto == ingress.proto {
+            // Defend router port against both AARP Request (1) and AARP Probe (3)
+            if (aarp.function == 1 || aarp.function == 3) && aarp.targetProto == ingress.proto {
                 let resp = AARPHelper.buildResponse(
                     sourceMac: MacAddress(bytes: ingress.mac),
                     sourceProto: ingress.proto,
@@ -321,7 +322,7 @@ struct RoutedZonesEndToEndTests {
         let transport = AppleTalkTransport(
             interface: "lanEng",
             serverSLS: AppleTalkAddress(network: remote.network, node: remote.node, socket: remote.socket),
-            localNode: 1,
+            localNode: 42,
             ioFactory: { LocalAppleTalkService(device: afpClientDev, mac: afpClientMac) }
         )
         let client = AFPClient(transport: transport)
