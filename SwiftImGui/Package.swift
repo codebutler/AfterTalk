@@ -10,6 +10,7 @@ let cimguiCoreSources: [String] = [
     "platinum_quickdraw.cpp",
     "platinum_cdef.cpp",
     "platinum_wdef.cpp",
+    "platinum_widgets.cpp",
 ]
 
 #if os(macOS)
