@@ -20,6 +20,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **AFP Client & Server** - Browse and share folders over EtherTalk/ASP, LToUDP/ASP, AFP-over-TCP (DSI, port 548), and P2P Trusted Peers simultaneously, with Bonjour (`_afpovertcp._tcp`) and SLPv1/SLPv2 (UDP 427, RFC 2165/2608 for Mac OS 8.5–9 Network Browser) discovery/advertisement, per-folder P2P access controls, and client-side `FPGetSrvrMsg` / ASP & DSI Attention server messages and shutdown warnings
 - **AppleTalk Printing (PAP / LaserWriter)** - Discover LaserWriters, query live status, print PostScript/PDF/text files, or run a Virtual PostScript LaserWriter spooler (PDF, PostScript, or CUPS forwarding) in both `aft print` and Settings → Printing
 - **WebAssembly / WASI Embed & Browser P2P Client (`Embed/`)** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend static browser P2P client (`Embed/web/`) pairing `trystero/nostr` with WASM
+- **Classic Mac Archives & HFS Disk Images (`Libraries/ClassicMacArchives`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Libraries/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and `AfterTalkGUI` (zero `libfuse3-dev` dependency)
 
@@ -311,6 +312,7 @@ When connected to an AFP server, the following commands are available:
 - Read/write data and resource forks with progress display
 - Create/delete files and folders, rename, move, and copy
 - Resource fork and FinderInfo preservation (AppleDouble / extended attributes)
+- Classic Mac archive & disk image workflows: auto-decode `.bin`/`.hqx` on upload, extract `.sit` archives, export any AFP file as MacBinary III (`.bin`), and browse `.dsk`/`.img`/`.smi` HFS disk images directly in Platinum Finder
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
@@ -350,6 +352,7 @@ AfterTalk/
 │   ├── AppleTalkCore/       # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/LToUDP/AURP & packet dissector
 │   ├── AppleTalkP2P/        # Serverless P2P Trusted Peers (Trystero/Nostr, hole-punching, remapper)
 │   ├── AppleTalkRouter/     # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, AURP, P2P)
+│   ├── ClassicMacArchives/  # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
 │   ├── MacIPGateway/        # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── PAPProtocol/         # AppleTalk Printing (PAP client, virtual LaserWriter server, DSC)
 │   ├── Shared/              # Common networking types

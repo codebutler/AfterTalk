@@ -95,6 +95,7 @@ targets:
           - "-lAppleTalkCore"
           - "-lAppleTalkRouter"
           - "-lAppleTalkP2P"
+          - "-lClassicMacArchives"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
           - "-lTimeServer"
@@ -113,6 +114,7 @@ targets:
       - target: AppleTalkCore
       - target: AppleTalkRouter
       - target: AppleTalkP2P
+      - target: ClassicMacArchives
       - target: MacIPGateway
       - target: PAPProtocol
       - target: TimeServer
@@ -635,6 +637,20 @@ targets:
       - package: swift-binary-parsing
         product: BinaryParsing
 
+  ClassicMacArchives:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/ClassicMacArchives
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: ClassicMacArchives
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: Utilities
+
   Shared:
     type: library.static
     platform: macOS
@@ -718,6 +734,7 @@ schemes:
         AFPProtocol: all
         AppleTalkRouter: all
         AppleTalkP2P: all
+        ClassicMacArchives: all
         MacIPGateway: all
         PAPProtocol: all
         TimeServer: all

@@ -9,6 +9,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import AppleTalkCore
+import ClassicMacArchives
 #if os(macOS)
 import AppKit
 #endif
@@ -105,6 +106,18 @@ struct AfterTalkScene: Scene {
             state.handleClosedSessions(closedSessions)
         }
 
+        // Render all open read-only HFS Disk Image browser windows
+        for diskSession in state.diskImageSessions {
+            if diskSession.isOpen {
+                DiskImageBrowserScreen(session: diskSession, appState: state).render()
+            }
+        }
+        let closedDiskImages = state.diskImageSessions.filter { !$0.isOpen }
+        if !closedDiskImages.isEmpty {
+            state.diskImageSessions.removeAll { !$0.isOpen }
+            state.handleClosedDiskImages(closedDiskImages)
+        }
+
         // Render all open Get Info windows
         for entry in state.getInfoWindows {
             if entry.isOpen {
@@ -163,10 +176,14 @@ MainActor.assumeIsolated {
     let statusBar = StatusBarController(appState: appState)
     let scene = AfterTalkScene(state: appState)
 
-    // Wire OS Finder file drag-and-drop -> upload into focused browser window
+    // Wire OS Finder file drag-and-drop -> upload into focused browser window (with optional auto-decode)
+    // or open dropped HFS disk images (.dsk/.img/.smi) directly in Platinum Finder.
     Application.onDropFile = { url in
-        guard let session = appState.focusedSession else { return }
-        session.uploadURLs([url])
+        if let session = appState.focusedSession {
+            session.uploadURLs([url], autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
+        } else if ClassicMacArchiveFormat.detect(filename: url.lastPathComponent) == .diskImage {
+            appState.openLocalDiskImage(url: url)
+        }
     }
 
     // Reopen Chooser when the Dock icon is clicked and no AfterTalk windows are visible
@@ -205,6 +222,9 @@ MainActor.assumeIsolated {
 
     // Menu enablement predicates (strictly scoped to focused browser)
     let hasBrowser: () -> Bool = { appState.focusedSession != nil }
+    let hasAnyFinderWindow: () -> Bool = {
+        appState.focusedSession != nil || appState.focusedDiskImageSession != nil
+    }
     let hasSelection: () -> Bool = { !(appState.focusedSession?.selectedItems.isEmpty ?? true) }
     let hasSingleSelection: () -> Bool = { appState.focusedSession?.selectedItems.count == 1 }
     let hasSingleFileSelection: () -> Bool = {
@@ -287,6 +307,18 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Server Address...", shortcut: "k", modifiers: [.command, .shift]) {
                 appState.openServerAddressModal()
+            }
+            NativeMenuItem("Open Disk Image...") {
+                let urls = PlatformBridge.chooseOpenURLs(
+                    title: "Open Classic Mac Disk Image",
+                    prompt: "Open",
+                    canChooseFiles: true,
+                    canChooseDirectories: false,
+                    allowsMultipleSelection: false
+                )
+                if let url = urls.first {
+                    appState.openLocalDiskImage(url: url)
+                }
             }
             NativeMenu("Saved Servers") {
                 NativeMenuDynamic {
@@ -386,7 +418,17 @@ MainActor.assumeIsolated {
                 panel.allowsMultipleSelection = true
                 panel.prompt = "Upload"
                 if panel.runModal() == .OK, !panel.urls.isEmpty {
-                    session.uploadURLs(panel.urls)
+                    session.uploadURLs(panel.urls, autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
+                }
+            }
+            NativeMenuItem("Export as MacBinary (.bin)...", isEnabled: {
+                hasSingleFileSelection() && appState.focusedSession?.isTransferring == false
+            }) {
+                guard let session = appState.focusedSession,
+                      let item = session.selectedItem,
+                      !item.isDirectory else { return }
+                if let url = PlatformBridge.chooseSaveURL(title: "Export as MacBinary", defaultName: "\(item.name).bin") {
+                    session.exportAsMacBinary(item, to: url)
                 }
             }
             NativeMenuSeparator()
@@ -451,38 +493,64 @@ MainActor.assumeIsolated {
             }
         }
         NativeMenu("View") {
-            NativeMenuItem("as Icons", isEnabled: hasBrowser,
-                           isChecked: { appState.focusedSession?.viewMode == .icon }) {
+            NativeMenuItem("as Icons", isEnabled: hasAnyFinderWindow,
+                           isChecked: {
+                appState.focusedSession?.viewMode == .icon || appState.focusedDiskImageSession?.viewMode == .icon
+            }) {
                 appState.focusedSession?.viewMode = .icon
+                appState.focusedDiskImageSession?.viewMode = .icon
             }
-            NativeMenuItem("as List", isEnabled: hasBrowser,
-                           isChecked: { appState.focusedSession?.viewMode == .list }) {
+            NativeMenuItem("as List", isEnabled: hasAnyFinderWindow,
+                           isChecked: {
+                appState.focusedSession?.viewMode == .list || appState.focusedDiskImageSession?.viewMode == .list
+            }) {
                 appState.focusedSession?.viewMode = .list
+                appState.focusedDiskImageSession?.viewMode = .list
             }
             NativeMenuSeparator()
-            NativeMenuItem("by Name", isEnabled: hasBrowser,
-                           isChecked: { appState.focusedSession?.sortColumn == .name }) {
+            NativeMenuItem("by Name", isEnabled: hasAnyFinderWindow,
+                           isChecked: {
+                appState.focusedSession?.sortColumn == .name || appState.focusedDiskImageSession?.sortColumn == .name
+            }) {
                 appState.focusedSession?.sortColumn = .name
                 appState.focusedSession?.sortAscending = true
                 appState.focusedSession?.resort()
+                appState.focusedDiskImageSession?.sortColumn = .name
+                appState.focusedDiskImageSession?.sortAscending = true
+                appState.focusedDiskImageSession?.resort()
             }
-            NativeMenuItem("by Size", isEnabled: hasBrowser,
-                           isChecked: { appState.focusedSession?.sortColumn == .size }) {
+            NativeMenuItem("by Size", isEnabled: hasAnyFinderWindow,
+                           isChecked: {
+                appState.focusedSession?.sortColumn == .size || appState.focusedDiskImageSession?.sortColumn == .size
+            }) {
                 appState.focusedSession?.sortColumn = .size
                 appState.focusedSession?.sortAscending = false
                 appState.focusedSession?.resort()
+                appState.focusedDiskImageSession?.sortColumn = .size
+                appState.focusedDiskImageSession?.sortAscending = false
+                appState.focusedDiskImageSession?.resort()
             }
-            NativeMenuItem("by Kind", isEnabled: hasBrowser,
-                           isChecked: { appState.focusedSession?.sortColumn == .kind }) {
+            NativeMenuItem("by Kind", isEnabled: hasAnyFinderWindow,
+                           isChecked: {
+                appState.focusedSession?.sortColumn == .kind || appState.focusedDiskImageSession?.sortColumn == .kind
+            }) {
                 appState.focusedSession?.sortColumn = .kind
                 appState.focusedSession?.sortAscending = true
                 appState.focusedSession?.resort()
+                appState.focusedDiskImageSession?.sortColumn = .kind
+                appState.focusedDiskImageSession?.sortAscending = true
+                appState.focusedDiskImageSession?.resort()
             }
-            NativeMenuItem("by Date", isEnabled: hasBrowser,
-                           isChecked: { appState.focusedSession?.sortColumn == .date }) {
+            NativeMenuItem("by Date", isEnabled: hasAnyFinderWindow,
+                           isChecked: {
+                appState.focusedSession?.sortColumn == .date || appState.focusedDiskImageSession?.sortColumn == .date
+            }) {
                 appState.focusedSession?.sortColumn = .date
                 appState.focusedSession?.sortAscending = false
                 appState.focusedSession?.resort()
+                appState.focusedDiskImageSession?.sortColumn = .date
+                appState.focusedDiskImageSession?.sortAscending = false
+                appState.focusedDiskImageSession?.resort()
             }
             NativeMenuSeparator()
             NativeMenuItem("Clean Up", isEnabled: {
@@ -663,6 +731,30 @@ MainActor.assumeIsolated {
                             return false
                         }) {
                             SetWindowFocus.now("###rsrcviewer_\(session.id)")
+                        }
+                    }
+                }
+                for diskSession in appState.diskImageSessions where diskSession.isOpen {
+                    NativeMenuItem("\(diskSession.windowTitle) (Disk Image)", isChecked: {
+                        if case .diskImage(let s) = appState._focusedWindow { return s === diskSession }
+                        return false
+                    }) {
+                        SetWindowFocus.now("###diskimage_\(diskSession.id)")
+                    }
+                    if diskSession.showContentViewer {
+                        NativeMenuItem("\(diskSession.contentViewerFileName) — Contents", isChecked: {
+                            if case .diskImageContentViewer(let s) = appState._focusedWindow { return s === diskSession }
+                            return false
+                        }) {
+                            SetWindowFocus.now("###dimg_text_\(diskSession.id)")
+                        }
+                    }
+                    if diskSession.showResourceViewer {
+                        NativeMenuItem("\(diskSession.resourceViewerFileName) — Resources", isChecked: {
+                            if case .diskImageResourceViewer(let s) = appState._focusedWindow { return s === diskSession }
+                            return false
+                        }) {
+                            SetWindowFocus.now("###dimg_rsrc_\(diskSession.id)")
                         }
                     }
                 }

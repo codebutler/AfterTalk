@@ -6,6 +6,7 @@
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import ClassicMacArchives
 import Foundation
 
 @MainActor
@@ -64,6 +65,18 @@ struct FileBrowserScreen: Screen {
                 NewFolderDialog(session: session)
                 RenameDialog(session: session)
                 DeleteConfirmDialog(session: session)
+
+                if let demoNodeID = session.demoOpenContextMenuNodeID {
+                    let _ = {
+                        session.demoOpenContextMenuNodeID = nil
+                        OpenPopup.now("##browser_demo_ctx_\(demoNodeID)")
+                    }()
+                }
+                if let demoItem = session.items.first(where: { session.selectedNodeIDs.contains($0.nodeID) }) {
+                    Popup("##browser_demo_ctx_\(demoItem.nodeID)") { [self] in
+                        fileContextMenuItems(item: demoItem)
+                    }
+                }
             }
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
 
@@ -390,6 +403,13 @@ struct FileBrowserScreen: Screen {
     private func openItem(_ item: AFPFileInfo) {
         if item.isDirectory {
             if let appState { session.openFolderInNewWindow(item, appState: appState) }
+        } else if let appState,
+                  ClassicMacArchiveFormat.detect(
+                      filename: item.name,
+                      fileType: item.finderInfo?.fileType,
+                      creator: item.finderInfo?.creator
+                  ) == .diskImage {
+            session.openDiskImageItem(item, appState: appState)
         } else {
             session.openContentViewer(for: item)
         }
@@ -470,9 +490,53 @@ struct FileBrowserScreen: Screen {
             if item.isDirectory {
                 MenuItem("Open") { [self] in openItem(item) }
             } else {
+                let archiveFormat = ClassicMacArchiveFormat.detect(
+                    filename: item.name,
+                    fileType: item.finderInfo?.fileType,
+                    creator: item.finderInfo?.creator
+                )
                 MenuItem("Open") { [self] in openItem(item) }
                 MenuItem("View Resources", enabled: item.resourceForkLength > 0) { [self] in
                     session.openResourceViewer(for: item)
+                }
+                if archiveFormat == .macBinary || archiveFormat == .binHex {
+                    MenuItem("Decode MacBinary/BinHex...", enabled: !session.isTransferring) { [self] in
+                        if session.isReadOnly {
+                            if let dirURL = PlatformBridge.chooseOpenURLs(
+                                title: "Decode Archive Into Folder",
+                                prompt: "Decode Here",
+                                canChooseFiles: false,
+                                canChooseDirectories: true,
+                                allowsMultipleSelection: false
+                            ).first {
+                                session.decodeArchiveItem(item, toLocalDirectory: dirURL)
+                            }
+                        } else {
+                            session.decodeArchiveItem(item)
+                        }
+                    }
+                } else if archiveFormat == .stuffIt {
+                    MenuItem("Extract StuffIt Archive...", enabled: !session.isTransferring) { [self] in
+                        if session.isReadOnly {
+                            if let dirURL = PlatformBridge.chooseOpenURLs(
+                                title: "Extract StuffIt Archive",
+                                prompt: "Extract Here",
+                                canChooseFiles: false,
+                                canChooseDirectories: true,
+                                allowsMultipleSelection: false
+                            ).first {
+                                session.extractStuffItItem(item, toLocalDirectory: dirURL)
+                            }
+                        } else {
+                            session.extractStuffItItem(item)
+                        }
+                    }
+                } else if archiveFormat == .diskImage {
+                    MenuItem("Browse Disk Image...", enabled: !session.isTransferring) { [self] in
+                        if let appState {
+                            session.openDiskImageItem(item, appState: appState)
+                        }
+                    }
                 }
             }
         }
@@ -480,6 +544,13 @@ struct FileBrowserScreen: Screen {
         MenuItem(isMulti ? "Download \(selected.count) Items..." : (item.isDirectory ? "Download Folder..." : "Download..."),
                  enabled: !session.isTransferring) { [self] in
             triggerDownload(items: selected)
+        }
+        if !isMulti && !item.isDirectory {
+            MenuItem("Export as MacBinary (.bin)...", enabled: !session.isTransferring) { [self] in
+                if let url = PlatformBridge.chooseSaveURL(title: "Export as MacBinary", defaultName: "\(item.name).bin") {
+                    session.exportAsMacBinary(item, to: url)
+                }
+            }
         }
         MenuItem(isMulti ? "Duplicate \(selected.count) Items" : "Duplicate",
                  enabled: !session.isTransferring) { [self] in
@@ -515,7 +586,7 @@ struct FileBrowserScreen: Screen {
                 allowsMultipleSelection: true
             )
             if !urls.isEmpty {
-                session.uploadURLs(urls)
+                session.uploadURLs(urls, autoDecodeArchives: appState?.autoDecodeArchivesOnUpload ?? true)
             }
         }
         Separator()

@@ -9,6 +9,7 @@ import Foundation
 import SwiftImGui
 import AFPProtocol
 import AppleTalkCore
+import ClassicMacArchives
 import PAPProtocol
 import Shared
 
@@ -203,6 +204,9 @@ enum FocusedWindowKind {
     case login
     case volumeSelect
     case browser(BrowserSession)
+    case diskImage(DiskImageSession)
+    case diskImageContentViewer(DiskImageSession)
+    case diskImageResourceViewer(DiskImageSession)
     case textViewer(BrowserSession)
     case resourceViewer(BrowserSession)
     case getInfo(GetInfoEntry)
@@ -248,6 +252,7 @@ final class AppState {
     private static let addressTransportDefaultsKey = "AfterTalkGUI.ServerAddressTransport"
     private static let enableLToUDPDefaultsKey = "AfterTalkGUI.EnableLToUDP"
     private static let aurpPeersDefaultsKey = "AfterTalkGUI.AURPPeers"
+    private static let autoDecodeArchivesDefaultsKey = "AfterTalkGUI.AutoDecodeArchivesOnUpload"
 
     // MARK: - Window Visibility State
 
@@ -322,6 +327,7 @@ final class AppState {
     @State var selectedAURPPeerIndex: Int32 = -1
     @State var globalLocalNode: String = "1"
     @State var currentSchemeIndex: Int = 10  // Default: Lavender (index 10 in platinumSchemes)
+    @State var autoDecodeArchivesOnUpload: Bool = true
 
     // MARK: - Chooser State
 
@@ -365,6 +371,7 @@ final class AppState {
     // MARK: - Browser State
 
     @State var browserSessions: [BrowserSession] = []
+    @State var diskImageSessions: [DiskImageSession] = []
 
     // MARK: - Get Info & Connection Info Windows
 
@@ -431,6 +438,9 @@ final class AppState {
            let tx = ServerAddressTransport(rawValue: Int32(storedTx)) {
             addressDraftTransport = tx.rawValue
         }
+        if defaults.object(forKey: Self.autoDecodeArchivesDefaultsKey) != nil {
+            autoDecodeArchivesOnUpload = defaults.bool(forKey: Self.autoDecodeArchivesDefaultsKey)
+        }
 
         nbpBrowser.onUpdate = { [weak self] in
             guard let self else { return }
@@ -488,6 +498,50 @@ final class AppState {
 
     func persistAddressDraftTransport() {
         UserDefaults.standard.set(Int(addressDraftTransport), forKey: Self.addressTransportDefaultsKey)
+    }
+
+    func setAutoDecodeArchivesOnUpload(_ enabled: Bool) {
+        autoDecodeArchivesOnUpload = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoDecodeArchivesDefaultsKey)
+    }
+
+    // MARK: - HFS Disk Image Browsing
+
+    func openDiskImage(volume: HFSVolume, sourceName: String, sourceLocation: String) {
+        let session = DiskImageSession(
+            volume: volume,
+            sourceName: sourceName,
+            sourceLocation: sourceLocation
+        )
+        session.onError = { [weak self] msg in
+            self?.showError(title: "Disk Image Error", message: msg)
+        }
+        diskImageSessions.append(session)
+        SetWindowFocus.now("###diskimage_\(session.id)")
+    }
+
+    func openLocalDiskImage(url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            let volume = try HFSVolume.parse(data)
+            openDiskImage(volume: volume, sourceName: url.lastPathComponent, sourceLocation: url.deletingLastPathComponent().path)
+        } catch {
+            showError(title: "Could Not Open Disk Image \"\(url.lastPathComponent)\"", message: error.localizedDescription)
+        }
+    }
+
+    func handleClosedDiskImages(_ closed: [DiskImageSession]) {
+        for session in closed {
+            switch _focusedWindow {
+            case .diskImage(let focused) where focused === session,
+                 .diskImageContentViewer(let focused) where focused === session,
+                 .diskImageResourceViewer(let focused) where focused === session:
+                _focusedWindow = nil
+            default:
+                break
+            }
+            session.close()
+        }
     }
 
     /// Resolve whether to route a connection or discovery socket through AfterTalkHelper (XPC).
@@ -1029,6 +1083,13 @@ final class AppState {
         return nil
     }
 
+    var focusedDiskImageSession: DiskImageSession? {
+        if case .diskImage(let s) = _focusedWindow, s.isOpen {
+            return s
+        }
+        return nil
+    }
+
     /// Returns the focused browser session or the first open browser (for explicit "Use Current Server" actions).
     var activeBrowserSession: BrowserSession? {
         if let s = focusedSession { return s }
@@ -1041,7 +1102,7 @@ final class AppState {
     var _focusedWindow: FocusedWindowKind?
 
     var hasOpenBrowser: Bool {
-        browserSessions.contains(where: { $0.isOpen })
+        browserSessions.contains(where: { $0.isOpen }) || diskImageSessions.contains(where: { $0.isOpen })
     }
 
     var hasAnyVisibleWindow: Bool {
@@ -1076,6 +1137,15 @@ final class AppState {
             session.isOpen = false
             if _focusedSession === session { _focusedSession = nil }
             _focusedWindow = nil
+        case .diskImage(let session):
+            session.isOpen = false
+            _focusedWindow = nil
+        case .diskImageContentViewer(let session):
+            session.closeContentViewer()
+            _focusedWindow = session.isOpen ? .diskImage(session) : nil
+        case .diskImageResourceViewer(let session):
+            session.closeResourceViewer()
+            _focusedWindow = session.isOpen ? .diskImage(session) : nil
         case .volumeSelect:
             dismissVolumeSelect()
             _focusedWindow = nil
@@ -2112,6 +2182,10 @@ final class AppState {
         }
         clientEventTasks = [:]
         clientNoticeStates = [:]
+        for d in diskImageSessions {
+            d.close()
+        }
+        diskImageSessions = []
         browserSessions = []
         getInfoWindows = []
         connectionInfoWindows = []
