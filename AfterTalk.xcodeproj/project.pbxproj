@@ -181,6 +181,7 @@
 		9EF1C07C758793024EA3F3BB /* NIODSIFrameTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D247FC803142291CAF63012 /* NIODSIFrameTransport.swift */; };
 		9F3D4F5F4D47E04B7AEF558A /* BinaryParsing in Frameworks */ = {isa = PBXBuildFile; productRef = 78A67E344A943666CD105901 /* BinaryParsing */; };
 		9FC5771DCFA36EE4E66CFBC3 /* SavedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE800A7703D3295BD329613B /* SavedServer.swift */; };
+		9FD50517884C885BBFC3CAEC /* LPRProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E27F5E539BEA9AEF840E000 /* LPRProtocol.swift */; };
 		A02051559072D5D50DEAB928 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = D262EB646EFFA0C6A05E93A3 /* main.swift */; };
 		A0301083213B060E6D2AAADE /* AppleTalkIOAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA83D28D121F9BE962AEE7AD /* AppleTalkIOAdapter.swift */; };
 		A068B440BE35E62A9F0CAD3F /* ZoneInformationTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B8A26064F5E61047744DA5 /* ZoneInformationTable.swift */; };
@@ -280,6 +281,7 @@
 		FCEE70C99A4DEAB86A13C091 /* AfterTalkDDPProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5739D405A6718E8F757CF679 /* AfterTalkDDPProtocol.swift */; };
 		FD692F92CF7383FDFA7B4C75 /* Icon.swift in Sources */ = {isa = PBXBuildFile; fileRef = C773B15123C1BB6B49C7EF3C /* Icon.swift */; };
 		FE85460019CF88EFC62CD009 /* AfterTalkHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A5D500D2AEA40436292D581 /* AfterTalkHelper.swift */; };
+		FF071136156B5302CAA46B93 /* LPRServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CB78DED468218C158E24E4B /* LPRServer.swift */; };
 		FFF953DA085455A724C6231B /* AFPVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC826D21D6D6659932EA1CEE /* AFPVolume.swift */; };
 /* End PBXBuildFile section */
 
@@ -632,6 +634,7 @@
 		1A83FC097AFADE2072B27FEB /* DSIHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSIHeader.swift; sourceTree = "<group>"; };
 		1BDEF2A9B021490390FCA758 /* AppleTalkIOError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkIOError.swift; sourceTree = "<group>"; };
 		1E00FE9E69DA4E99079D18BB /* RouterConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterConfiguration.swift; sourceTree = "<group>"; };
+		1E27F5E539BEA9AEF840E000 /* LPRProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LPRProtocol.swift; sourceTree = "<group>"; };
 		21033DF5251452EBEA724A29 /* RouterPort.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterPort.swift; sourceTree = "<group>"; };
 		2417E75B38D5C6B38092BAC2 /* AFPSessionHandler+Commands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AFPSessionHandler+Commands.swift"; sourceTree = "<group>"; };
 		241F0FC6D278F752D9EEB633 /* XPCDDPDatagramIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCDDPDatagramIO.swift; sourceTree = "<group>"; };
@@ -736,6 +739,7 @@
 		8C1CDF2F532A1E85D99A0C4D /* MacRomanParsing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRomanParsing.swift; sourceTree = "<group>"; };
 		8C9B8DB62A4959D5E927A21B /* NetworkTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkTransport.swift; sourceTree = "<group>"; };
 		8CA565E208046C12420FB500 /* AFPBinaryEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPBinaryEncoder.swift; sourceTree = "<group>"; };
+		8CB78DED468218C158E24E4B /* LPRServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LPRServer.swift; sourceTree = "<group>"; };
 		8CCAD987293BEE65991D6512 /* RawEthernetIO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RawEthernetIO.swift; sourceTree = "<group>"; };
 		8D6BEC7DBB1483174F28C4A0 /* FSKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FSKit.framework; path = System/Library/Frameworks/FSKit.framework; sourceTree = SDKROOT; };
 		8DB3BCA0FF27BFE97A645230 /* AppleDouble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleDouble.swift; sourceTree = "<group>"; };
@@ -1328,6 +1332,8 @@
 		C0F2F765178DE5676FA44CAF /* PAPProtocol */ = {
 			isa = PBXGroup;
 			children = (
+				1E27F5E539BEA9AEF840E000 /* LPRProtocol.swift */,
+				8CB78DED468218C158E24E4B /* LPRServer.swift */,
 				28E2651EF79BDC3B27A91D51 /* PAPClient.swift */,
 				313159BEAF174EAB622930EB /* PAPServer.swift */,
 				4D46E84649FD9F3289A2ACDD /* PAPWire.swift */,
@@ -1794,10 +1800,14 @@
 				751327084C1D344CDF7D1893 /* PBXTargetDependency */,
 				8522A86C3F0CE7A6389E562B /* PBXTargetDependency */,
 				6CAE1D07F8F150BE2CB923FF /* PBXTargetDependency */,
+				0A5AAD904B0C09C86AFD85ED /* PBXTargetDependency */,
+				CBFDDCDD0654242B175FCC33 /* PBXTargetDependency */,
 			);
 			name = PAPProtocol;
 			packageProductDependencies = (
 				2572C4A8C60E36E9E9C624BB /* Logging */,
+				05552E2B93C6FD6B3FA0E698 /* NIOCore */,
+				F9BC89E4DD2E7BC6646E5214 /* NIOPosix */,
 			);
 			productName = PAPProtocol;
 			productReference = 1041037EC9920A4AD09ECE89 /* libPAPProtocol.a */;
@@ -2068,6 +2078,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9FD50517884C885BBFC3CAEC /* LPRProtocol.swift in Sources */,
+				FF071136156B5302CAA46B93 /* LPRServer.swift in Sources */,
 				86DA9F9BB1D0BA360A281845 /* PAPClient.swift in Sources */,
 				07AB459BB44A89F26BB5C70D /* PAPServer.swift in Sources */,
 				76E5FA89773F70568B12F074 /* PAPWire.swift in Sources */,
@@ -2398,6 +2410,10 @@
 			isa = PBXTargetDependency;
 			productRef = 1FD38CB8A15105E3B6A348BF /* Logging */;
 		};
+		0A5AAD904B0C09C86AFD85ED /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = 05552E2B93C6FD6B3FA0E698 /* NIOCore */;
+		};
 		0BF1FFF7A13024CB9AC70DC4 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 81BE5EC815F4E1FBC828E699 /* AfterTalkFS */;
@@ -2615,6 +2631,10 @@
 		CA1B63204308A54BCC8E7409 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			productRef = 552141DA66F00A25C94BA455 /* Logging */;
+		};
+		CBFDDCDD0654242B175FCC33 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = F9BC89E4DD2E7BC6646E5214 /* NIOPosix */;
 		};
 		CE95B0E233DA0A956AEF9D8A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -3788,6 +3808,11 @@
 			package = 5D25C59DEB35B59A378EE27B /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOPosix;
 		};
+		05552E2B93C6FD6B3FA0E698 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5D25C59DEB35B59A378EE27B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
 		0A82199D250E37CE5A578AF4 /* BinaryParsing */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4E316815B9BCD87F1E67A5E /* XCRemoteSwiftPackageReference "swift-binary-parsing" */;
@@ -3941,6 +3966,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5D25C59DEB35B59A378EE27B /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOConcurrencyHelpers;
+		};
+		F9BC89E4DD2E7BC6646E5214 /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5D25C59DEB35B59A378EE27B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
 		};
 		F9EC116D8CA24EA6AEBC0C21 /* NIOCore */ = {
 			isa = XCSwiftPackageProductDependency;

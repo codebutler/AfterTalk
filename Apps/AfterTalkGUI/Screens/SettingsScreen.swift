@@ -677,7 +677,7 @@ struct SettingsScreen: Screen {
                 if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual LaserWriter is off." {
                     Caption(printing.statusMessage)
                 } else {
-                    Caption("Accepts PostScript print jobs from Classic Macs over PAP.")
+                    Caption("Accepts PostScript print jobs from Classic Macs over PAP or LPR.")
                 }
             }
         }
@@ -705,7 +705,7 @@ struct SettingsScreen: Screen {
                 printing.stop()
             }
         } else {
-            let canStart = !printInterfaces.isEmpty && printing.currentOutputMode != nil
+            let canStart = (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
             BeginDisabled(!canStart) { [self] in
                 Button("Start", size: ImVec2(startBtnW, 0)) { [self] in
                     printing.start(
@@ -745,6 +745,33 @@ struct SettingsScreen: Screen {
                     selectedBSDName: ifaceBinding,
                     width: fieldWidth
                 )
+
+                Spacing()
+                let lprBinding = Binding<Bool>(
+                    get: { printing.enableLPR },
+                    set: { printing.enableLPR = $0; printing.persistConfig() }
+                )
+                let lprPortBinding = Binding<String>(
+                    get: { printing.lprPort },
+                    set: { printing.lprPort = String($0.filter(\.isNumber).prefix(5)); printing.persistConfig() }
+                )
+                Checkbox("Enable LPR (TCP/IP)", value: lprBinding)
+                if printing.enableLPR {
+                    SameLine(spacing: 14)
+                    Text("Port:").alignTextToFramePadding()
+                    SameLine(spacing: 6)
+                    SetNextItemWidth(64)
+                    InputText("##pap_lpr_port", text: lprPortBinding)
+                }
+            }
+            if printing.isRunning && !printing.boundLPRAddress.isEmpty {
+                Caption("LPR active at \(printing.boundLPRAddress) (Mac OS 8.1–9 Desktop Printer Utility)")
+            } else if printing.enableLPR {
+                if let port = printing.parsedLPRPort, port < 1024 {
+                    Caption("Port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
+                } else {
+                    Caption("Accepts RFC 1179 LPR jobs from Mac OS 8.1–9 Desktop Printer Utility.", wrapped: true)
+                }
             }
         }
 
@@ -844,8 +871,15 @@ struct SettingsScreen: Screen {
                             let job = printing.receivedJobs[i]
                             Image(textureID: SystemIconTextures.shared.document16, size: ImVec2(16, 16))
                             SameLine(spacing: 6)
-                            Text("\(job.title)  —  \(job.format) (\(job.fromAddress))")
-                                .tooltip(job.detail)
+                            if job.transport == .lpr {
+                                let source = job.userHost ?? job.fromAddress
+                                let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
+                                Text("\(job.title)  —  \(job.format) · LPR (\(source), \(queueName))")
+                                    .tooltip("Transport: LPR · Queue: \(queueName) · From: \(source)\n\(job.detail)")
+                            } else {
+                                Text("\(job.title)  —  \(job.format) · PAP (\(job.fromAddress))")
+                                    .tooltip("Transport: PAP · From: \(job.fromAddress)\n\(job.detail)")
+                            }
                         }
                         .onDoubleClick { [self] i in
                             guard i >= 0, i < printing.receivedJobs.count else { return }

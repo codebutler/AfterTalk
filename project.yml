@@ -417,6 +417,10 @@ targets:
       - target: Utilities
       - package: swift-log
         product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
 
   MacIPGateway:
     type: library.static
