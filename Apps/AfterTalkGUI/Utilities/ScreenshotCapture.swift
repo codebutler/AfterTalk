@@ -889,7 +889,7 @@ enum ScreenshotCapture {
             await snap("10-error-alert.png", in: outputDir, focusedOnly: true)
             appState.showErrorAlert = false
 
-            // 11. Server Address standalone dialog (TCP/IP default)
+            // 11. Server Address standalone dialog (TCP/IP, LToUDP, and AURP modes)
             appState.browserSessions = []
             appState.showChooser = false
             appState.addressDraftTransport = ServerAddressTransport.tcp.rawValue
@@ -898,9 +898,28 @@ enum ScreenshotCapture {
             appState.openServerAddressModal()
             await waitFrames(350)
             await snap("11-server-address.png", in: outputDir, focusedOnly: true)
+
+            appState.addressDraftTransport = ServerAddressTransport.ltoUDP.rawValue
+            appState.addressDraftLToUDPGroup = LToUDPConstants.defaultMulticastGroup
+            appState.addressDraftLToUDPPort = "\(LToUDPConstants.defaultPort)"
+            appState.addressDraftLToUDPTarget = "0.226.251"
+            await waitFrames(250)
+            await snap("11b-server-address-ltoudp.png", in: outputDir, focusedOnly: true)
+
+            appState.addressDraftTransport = ServerAddressTransport.aurp.rawValue
+            appState.addressDraftAURPPeer = "air.globaltalk.example"
+            appState.addressDraftAURPTarget = "200.42.251"
+            await waitFrames(250)
+            await snap("11c-server-address-aurp.png", in: outputDir, focusedOnly: true)
             appState.showServerAddressModal = false
 
-            // 12. Settings — AppleTalk tab
+            // 12. Settings — AppleTalk tab (with LToUDP enabled + sample AURP peers)
+            let savedAURPPeers = appState.aurpPeers
+            let savedAURPIndex = appState.selectedAURPPeerIndex
+            let savedLToUDP = appState.enableLToUDP
+            appState.enableLToUDP = true
+            appState.aurpPeers = ["air.globaltalk.example", "192.168.1.50:387"]
+            appState.selectedAURPPeerIndex = 0
             appState.selectedSettingsTab = 0
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
@@ -915,8 +934,11 @@ enum ScreenshotCapture {
             await waitFrames(150)
             appState.showSettings = false
 
-            // 13. Settings — AppleShare tab (Setup)
+            // 13. Settings — AppleShare tab (Setup, with TCP/IP port 548 enabled)
+            let savedEnableTCP = appState.fileSharingService.enableTCP
             appState.fileSharingService.serverName = "Eric's Mac"
+            appState.fileSharingService.enableTCP = true
+            appState.fileSharingService.tcpPort = "548"
             appState.fileSharingService.volumes = [
                 SharedVolumeConfig(name: "Macintosh Files", path: "/Users/eric/Shared/Macintosh Files"),
                 SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software")
@@ -933,7 +955,8 @@ enum ScreenshotCapture {
             appState.fileSharingService.isRunning = true
             appState.fileSharingService.boundInterface = "vmenet0"
             appState.fileSharingService.boundAddress = "65280.1:250"
-            appState.fileSharingService.statusMessage = "Sharing 'Eric's Mac' on Virtual Network (vmenet0) (65280.1:250)"
+            appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
+            appState.fileSharingService.statusMessage = "Sharing 'Eric's Mac' on Virtual Network (vmenet0) (65280.1:250) + TCP 192.168.1.42:548"
             appState.fileSharingService.startedAt = Date().addingTimeInterval(-5400)
             appState.fileSharingService.connectedSessions = [
                 AFPServerSessionInfo(
@@ -961,19 +984,32 @@ enum ScreenshotCapture {
             appState.fileSharingService.isRunning = false
             appState.fileSharingService.boundInterface = ""
             appState.fileSharingService.boundAddress = ""
+            appState.fileSharingService.boundTCPAddress = ""
+            appState.fileSharingService.enableTCP = savedEnableTCP
             appState.fileSharingService.connectedSessions = []
             appState.fileSharingService.connectedClients = 0
             appState.showAppleShareActivity = false
 
-            // 15. Settings — Finder tab
-            appState.selectedSettingsTab = 1
+            // 14. Settings — Printing tab (Virtual LaserWriter with LToUDP selected)
+            let savedPrintIface = appState.printSharingService.selectedInterface
+            appState.printSharingService.selectedInterface = LToUDPConstants.interfaceString()
+            appState.selectedSettingsTab = 3
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("14-printing-settings.png", in: outputDir, focusedOnly: true)
+            appState.printSharingService.selectedInterface = savedPrintIface
+            appState.aurpPeers = savedAURPPeers
+            appState.selectedAURPPeerIndex = savedAURPIndex
+            appState.enableLToUDP = savedLToUDP
+
+            // 15. Settings — Finder tab
+            appState.selectedSettingsTab = 1
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 3
+            appState.selectedSettingsTab = 4
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false
