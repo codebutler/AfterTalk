@@ -588,6 +588,80 @@ void PlatinumPopComboPopupStyle(void)
     ImGui::PopStyleColor(3);
 }
 
+extern "C" bool CImGui_RenderComboButton(
+    const char* label,
+    const char* previewValue,
+    ImGuiComboFlags flags,
+    bool popupOpen,
+    ImVec2* outMin,
+    ImVec2* outMax)
+{
+    ImGuiContext& g = *GImGui;
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (!window || window->SkipItems)
+        return false;
+
+    const ImGuiStyle& style = g.Style;
+    const ImGuiID id = window->GetID(label);
+    const float arrow_size = (flags & ImGuiComboFlags_NoArrowButton) ? 0.0f : ImGui::GetFrameHeight();
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, label_end, false);
+    const float preview_width = ((flags & ImGuiComboFlags_WidthFitPreview) && (previewValue != NULL))
+        ? ImGui::CalcTextSize(previewValue, NULL, false).x : 0.0f;
+    const float w = (flags & ImGuiComboFlags_NoPreview)
+        ? arrow_size
+        : ((flags & ImGuiComboFlags_WidthFitPreview)
+            ? (arrow_size + preview_width + style.FramePadding.x * 2.0f)
+            : ImGui::CalcItemWidth());
+
+    const ImRect bb(window->DC.CursorPos, ImVec2(window->DC.CursorPos.x + w, window->DC.CursorPos.y + label_size.y + style.FramePadding.y * 2.0f));
+    const ImRect total_bb(bb.Min, ImVec2(bb.Max.x + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f), bb.Max.y));
+    ImGui::ItemSize(total_bb, style.FramePadding.y);
+    if (!ImGui::ItemAdd(total_bb, id, &bb))
+        return false;
+
+    bool hovered = false, held = false;
+    bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+
+    if (outMin) *outMin = bb.Min;
+    if (outMax) *outMax = bb.Max;
+
+    const float value_x2 = ImMax(bb.Min.x, bb.Max.x - arrow_size);
+    ImGui::RenderNavCursor(bb, id);
+    PlatinumRenderComboButton(window, bb, value_x2, label, label_size, previewValue, flags, popupOpen);
+    return pressed;
+}
+
+extern "C" bool CImGui_BeginNativeComboPopup(const char* name, float minWidth, float maxHeight)
+{
+    ImGuiContext& g = *GImGui;
+    PlatinumPushComboPopupStyle();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(minWidth, 0.0f), ImVec2(FLT_MAX, maxHeight));
+    ImGuiWindowFlags window_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
+    bool open = ImGui::Begin(name, NULL, window_flags);
+    PlatinumPopComboPopupStyle();
+    if (open)
+    {
+        ImGui::PushFont(ImGui::GetDefaultFont());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
+    }
+    else
+    {
+        ImGui::End();
+    }
+    return open;
+}
+
+extern "C" void CImGui_EndNativeComboPopup(void)
+{
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::End();
+}
+
 void PlatinumRenderSlider(
     ImGuiWindow* window,
     const ImRect& frame_bb,

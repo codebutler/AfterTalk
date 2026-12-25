@@ -6,7 +6,12 @@ extension UIComponent {
         modifier(
             after: {
                 if ImGui.IsItemHovered(0) {
-                    if ImGui.BeginTooltip() {
+                    if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                        let mouse = ImGui.GetMousePos()
+                        NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(mouse.x + 12, mouse.y + 18)) {
+                            ImGui.TextUnformatted(text, nil)
+                        }
+                    } else if ImGui.BeginTooltip() {
                         ImGui.TextUnformatted(text, nil)
                         ImGui.EndTooltip()
                     }
@@ -20,7 +25,10 @@ extension UIComponent {
         modifier(
             after: {
                 if ImGui.IsItemHovered(0) {
-                    if ImGui.BeginTooltip() {
+                    if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                        let mouse = ImGui.GetMousePos()
+                        NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(mouse.x + 12, mouse.y + 18), content: content)
+                    } else if ImGui.BeginTooltip() {
                         content()
                         ImGui.EndTooltip()
                     }
@@ -33,7 +41,15 @@ extension UIComponent {
     public func contextMenu(@UIBuilder content: @escaping () -> Void) -> ModifiedComponent {
         modifier(
             after: {
-                if ImGui.BeginPopupContextItem() {
+                if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                    let popupKey = "##ctx_item_\(ImGui.GetItemID())"
+                    if ImGui.IsItemHovered(0) && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
+                        NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+                    }
+                    if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
+                        NativeWindowManager.shared.enqueueMenuPopup(id: popupKey, content: content)
+                    }
+                } else if ImGui.BeginPopupContextItem() {
                     content()
                     ImGui.EndPopup()
                 }

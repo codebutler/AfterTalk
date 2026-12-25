@@ -23,7 +23,6 @@ struct AppleShareActivityScreen: Screen {
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
-        ImGuiWindowFlags_NoDocking.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue |
         ImGuiWindowFlags_AlwaysAutoResize.rawValue

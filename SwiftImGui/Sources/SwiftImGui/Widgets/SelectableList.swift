@@ -165,7 +165,18 @@ public struct SelectableList: UIComponent {
                 }
 
                 if !disabled, let rowContextMenu = _rowContextMenu {
-                    if ImGui.BeginPopupContextItem(nil, ImGuiPopupFlags(ImGuiPopupFlags_MouseButtonRight.rawValue)) {
+                    if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
+                        let popupKey = "##sellist_\(ImGui.GetItemID())_row_\(i)"
+                        if itemHovered && ImGui.IsMouseReleased(ImGuiMouseButton(ImGuiMouseButton_Right.rawValue)) {
+                            selection.value = Int32(i)
+                            NativeWindowManager.shared.openPopup(id: popupKey, anchor: ImGui.GetMousePos())
+                        }
+                        if NativeWindowManager.shared.isPopupOpen(id: popupKey) {
+                            NativeWindowManager.shared.enqueueMenuPopup(id: popupKey) {
+                                rowContextMenu(i)
+                            }
+                        }
+                    } else if ImGui.BeginPopupContextItem(nil, ImGuiPopupFlags(ImGuiPopupFlags_MouseButtonRight.rawValue)) {
                         rowContextMenu(i)
                         ImGui.EndPopup()
                     }

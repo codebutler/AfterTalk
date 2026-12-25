@@ -87,7 +87,6 @@ struct GetInfoDialog: Screen {
                contentSize: ImVec2(contentWidth, 0),
                flags: ImGuiWindowFlags(
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
-            | ImGuiWindowFlags_NoDocking.rawValue
             | ImGuiWindowFlags_NoScrollbar.rawValue
             | ImGuiWindowFlags_NoResize.rawValue
         )) { [self] in

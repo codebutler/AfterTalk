@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import SwiftImGui
 
@@ -17,8 +18,7 @@ private func withHeadlessImGuiContext(
         ImGui.DestroyContext(ctx)
     }
 
-    // Single-viewport headless mode with on-demand CPU font rasterization.
-    ImGuiBootstrap.setViewportsEnabled(false)
+    // Single-window headless mode with on-demand CPU font rasterization.
     let io = ImGui.GetIO()
     io.pointee.DisplaySize = displaySize
     io.pointee.DeltaTime = 1.0 / 60.0
@@ -222,12 +222,6 @@ struct HeadlessImGuiTests {
             // Default vector font was loaded
             #expect(ImGuiBootstrap.loadedFontCount >= 1)
 
-            // Viewports helper toggles cleanly
-            ImGuiBootstrap.setViewportsEnabled(true)
-            #expect(ImGuiBootstrap.isViewportsEnabled == true)
-            ImGuiBootstrap.setViewportsEnabled(false)
-            #expect(ImGuiBootstrap.isViewportsEnabled == false)
-
             // Default Lavender accent (#333366)
             var r: UInt8 = 0
             var g: UInt8 = 0
@@ -345,5 +339,495 @@ struct HeadlessImGuiTests {
 
         #expect(tracker.focusedWindowName == "AfterTalk###toolbar")
         #expect(tracker.lastNonPaletteWindowName == "Macintosh HD###browser_1")
+    }
+}
+
+// MARK: - Native Multi-Window Geometry, Constraints & Lifecycle Tests
+
+@Suite("Native Multi-Window Geometry & Constraints")
+struct NativeMultiWindowGeometryTests {
+    @Test("NativeWindowIdentity parses ### stable IDs, ## suffixes, and plain titles")
+    func windowIdentityParsing() {
+        let browser = NativeWindowIdentity.parse("Macintosh HD###browser_1")
+        #expect(browser.title == "Macintosh HD")
+        #expect(browser.key == "###browser_1")
+
+        let renamed = NativeWindowIdentity.parse("Macintosh HD — Mac9###browser_1")
+        #expect(renamed.title == "Macintosh HD — Mac9")
+        #expect(renamed.key == "###browser_1")
+        #expect(browser.key == renamed.key)
+
+        let idOnly = NativeWindowIdentity.parse("###settings")
+        #expect(idOnly.title == "")
+        #expect(idOnly.key == "###settings")
+
+        let withSuffix = NativeWindowIdentity.parse("Alert##dup")
+        #expect(withSuffix.title == "Alert")
+        #expect(withSuffix.key == "Alert##dup")
+
+        let plain = NativeWindowIdentity.parse("Chooser")
+        #expect(plain.title == "Chooser")
+        #expect(plain.key == "Chooser")
+    }
+
+    @Test("PlatinumHitTest classifies titlebar, close box, collapse box, grow box, and normal areas")
+    func platinumHitTestRegions() {
+        let activeResizable = PlatinumHitTest.Metrics(
+            windowWidth: 500,
+            windowHeight: 320,
+            titleBarHeight: 19,
+            hasTitleBar: true,
+            hasCloseButton: true,
+            hasCollapseButton: true,
+            isResizable: true,
+            isCollapsed: false,
+            isActive: true
+        )
+
+        // Close box at left=4..17, y=4..17
+        #expect(PlatinumHitTest.classify(x: 10, y: 10, metrics: activeResizable) == .closeBox)
+        // Collapse box at right - 18 = 482..495, y=4..17
+        #expect(PlatinumHitTest.classify(x: 488, y: 10, metrics: activeResizable) == .collapseBox)
+        // Center of titlebar -> draggable titleBar
+        #expect(PlatinumHitTest.classify(x: 250, y: 10, metrics: activeResizable) == .titleBar)
+        // Bottom-right 22x22 grow box (478..500, 298..320)
+        #expect(PlatinumHitTest.classify(x: 490, y: 310, metrics: activeResizable) == .growBox)
+        // Interior client area
+        #expect(PlatinumHitTest.classify(x: 200, y: 150, metrics: activeResizable) == .normal)
+
+        // Inactive windows hide close/collapse boxes so titlebar clicks focus & drag
+        var inactive = activeResizable
+        inactive.isActive = false
+        #expect(PlatinumHitTest.classify(x: 10, y: 10, metrics: inactive) == .titleBar)
+        #expect(PlatinumHitTest.classify(x: 488, y: 10, metrics: inactive) == .titleBar)
+
+        // Fixed-size (NoResize) windows never hit-test growBox
+        var fixed = activeResizable
+        fixed.isResizable = false
+        #expect(PlatinumHitTest.classify(x: 490, y: 310, metrics: fixed) == .normal)
+
+        // Collapsed WindowShade windows never hit-test growBox (bottom-right stays collapseBox / titleBar)
+        var collapsed = activeResizable
+        collapsed.windowHeight = 22
+        collapsed.isCollapsed = true
+        #expect(PlatinumHitTest.classify(x: 490, y: 18, metrics: collapsed) == .collapseBox)
+        #expect(PlatinumHitTest.classify(x: 490, y: 20, metrics: collapsed) == .normal)
+        #expect(PlatinumHitTest.classify(x: 250, y: 10, metrics: collapsed) == .titleBar)
+    }
+
+    @Test("WindowSizeConstraints locks min == max for fixed-size and collapsed windows (tiling WM auto-float)")
+    func sizeConstraintsAutoFloat() {
+        // Fixed-size dialog -> resizable=false and min == max
+        let fixed = WindowSizeConstraints.compute(
+            isResizable: false,
+            currentWidth: 440,
+            currentHeight: 280
+        )
+        #expect(fixed.resizable == false)
+        #expect(fixed.minWidth == 440 && fixed.maxWidth == 440)
+        #expect(fixed.minHeight == 280 && fixed.maxHeight == 280)
+
+        // Collapsed WindowShade resizable window -> locks min == max at collapsed bar height
+        let collapsed = WindowSizeConstraints.compute(
+            isResizable: true,
+            currentWidth: 580,
+            currentHeight: 360,
+            isCollapsed: true,
+            collapsedHeight: 22
+        )
+        #expect(collapsed.resizable == false)
+        #expect(collapsed.minWidth == 580 && collapsed.maxWidth == 580)
+        #expect(collapsed.minHeight == 22 && collapsed.maxHeight == 22)
+
+        // Expanded resizable window -> standard resizable with sensible defaults
+        let resizableDefault = WindowSizeConstraints.compute(
+            isResizable: true,
+            currentWidth: 580,
+            currentHeight: 360
+        )
+        #expect(resizableDefault.resizable == true)
+        #expect(resizableDefault.minWidth == 280 && resizableDefault.minHeight == 200)
+        #expect(resizableDefault.maxWidth == 0 && resizableDefault.maxHeight == 0)
+
+        // Custom min/max constraints
+        let resizableCustom = WindowSizeConstraints.compute(
+            isResizable: true,
+            currentWidth: 520,
+            currentHeight: 310,
+            requestedMin: (width: 440, height: 240),
+            requestedMax: (width: 1200, height: 900)
+        )
+        #expect(resizableCustom.resizable == true)
+        #expect(resizableCustom.minWidth == 440 && resizableCustom.minHeight == 240)
+        #expect(resizableCustom.maxWidth == 1200 && resizableCustom.maxHeight == 900)
+    }
+
+    @Test("WindowShadeGeometry preserves top-edge anchor on macOS and resizes height directly on Linux")
+    func windowShadeTransitionMath() {
+        // macOS (yGrowsUp == true): collapsing 360 -> 22 keeps topEdge (200 + 360 = 560) anchored
+        let macCollapse = WindowShadeGeometry.transition(
+            currentOriginY: 200,
+            currentHeight: 360,
+            expandedHeight: 360,
+            collapsedHeight: 22,
+            collapsing: true,
+            yGrowsUp: true
+        )
+        #expect(macCollapse.height == 22)
+        #expect(macCollapse.originY == 538)
+        #expect(macCollapse.originY + macCollapse.height == 560)
+
+        // macOS uncollapse round-trips cleanly back to (200, 360)
+        let macExpand = WindowShadeGeometry.transition(
+            currentOriginY: macCollapse.originY,
+            currentHeight: macCollapse.height,
+            expandedHeight: 360,
+            collapsedHeight: 22,
+            collapsing: false,
+            yGrowsUp: true
+        )
+        #expect(macExpand.originY == 200)
+        #expect(macExpand.height == 360)
+
+        // Linux (yGrowsUp == false): top origin stays fixed, height changes directly
+        let linuxCollapse = WindowShadeGeometry.transition(
+            currentOriginY: 120,
+            currentHeight: 360,
+            expandedHeight: 360,
+            collapsedHeight: 22,
+            collapsing: true,
+            yGrowsUp: false
+        )
+        #expect(linuxCollapse.originY == 120)
+        #expect(linuxCollapse.height == 22)
+
+        let linuxExpand = WindowShadeGeometry.transition(
+            currentOriginY: linuxCollapse.originY,
+            currentHeight: linuxCollapse.height,
+            expandedHeight: 360,
+            collapsedHeight: 22,
+            collapsing: false,
+            yGrowsUp: false
+        )
+        #expect(linuxExpand.originY == 120)
+        #expect(linuxExpand.height == 360)
+    }
+
+    @Test("NativePopupPlacement clamps overflowing menus inside screen bounds")
+    func popupPlacementClamping() {
+        let normal = NativePopupPlacement.computeScreenPosition(
+            parentOriginX: 100, parentOriginY: 100,
+            relativeAnchorX: 8, relativeAnchorY: 60,
+            popupWidth: 200, popupHeight: 150,
+            screenMinX: 0, screenMinY: 25, screenMaxX: 1440, screenMaxY: 900
+        )
+        #expect(normal.x == 108 && normal.y == 160)
+
+        let clamped = NativePopupPlacement.computeScreenPosition(
+            parentOriginX: 1320, parentOriginY: 800,
+            relativeAnchorX: 10, relativeAnchorY: 50,
+            popupWidth: 220, popupHeight: 180,
+            screenMinX: 0, screenMinY: 25, screenMaxX: 1440, screenMaxY: 900
+        )
+        #expect(clamped.x == 1220) // 1440 - 220
+        #expect(clamped.y == 720)  // 900 - 180
+    }
+}
+
+@MainActor
+private final class MockNativeWindowHost: NativeWindowHost {
+    var dpiScale: Float = 1.0
+    var isAppActive: Bool = true
+    var focusedWindowKey: String?
+
+    var createdKeys: [String] = []
+    var destroyedKeys: [String] = []
+    var resizedEvents: [(key: String, size: ImVec2)] = []
+    var lastConstraintsByKey: [String: WindowSizeConstraints] = [:]
+    var lastModalParentByKey: [String: String?] = [:]
+    var popupParentsByKey: [String: String] = [:]
+
+    func createWindow(
+        key: String,
+        title: String,
+        initialSize: ImVec2,
+        initialPosition: ImVec2?,
+        constraints: WindowSizeConstraints,
+        isPalette: Bool,
+        isModal: Bool,
+        parentKey: String?,
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
+        iniFilename: UnsafePointer<CChar>?
+    ) -> NativeWindowHandle? {
+        let prev = ImGui.GetCurrentContext()
+        guard let ctx = ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: false,
+            sharedFontAtlas: sharedFontAtlas,
+            nativeWindowMode: true,
+            iniFilename: iniFilename
+        ) else {
+            ImGui.SetCurrentContext(prev)
+            return nil
+        }
+        let io = ImGui.GetIO()
+        io.pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        io.pointee.DisplaySize = initialSize
+        io.pointee.DeltaTime = 1.0 / 60.0
+        ImGui.SetCurrentContext(prev)
+
+        let handle = NativeWindowHandle(
+            key: key,
+            title: title,
+            imguiContext: ctx,
+            initialSize: initialSize,
+            isPopup: false,
+            isTooltip: false,
+            parentKey: parentKey
+        )
+        createdKeys.append(key)
+        lastConstraintsByKey[key] = constraints
+        if isModal {
+            lastModalParentByKey[key] = parentKey
+        }
+        return handle
+    }
+
+    func createPopupWindow(
+        key: String,
+        parentKey: String,
+        relativeAnchor: ImVec2,
+        initialSize: ImVec2,
+        isTooltip: Bool,
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
+    ) -> NativeWindowHandle? {
+        let prev = ImGui.GetCurrentContext()
+        guard let ctx = ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: false,
+            sharedFontAtlas: sharedFontAtlas,
+            nativeWindowMode: true,
+            iniFilename: nil
+        ) else {
+            ImGui.SetCurrentContext(prev)
+            return nil
+        }
+        let io = ImGui.GetIO()
+        io.pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        io.pointee.DisplaySize = initialSize
+        io.pointee.DeltaTime = 1.0 / 60.0
+        ImGui.SetCurrentContext(prev)
+
+        let handle = NativeWindowHandle(
+            key: key,
+            title: "",
+            imguiContext: ctx,
+            initialSize: initialSize,
+            isPopup: true,
+            isTooltip: isTooltip,
+            parentKey: parentKey
+        )
+        createdKeys.append(key)
+        popupParentsByKey[key] = parentKey
+        return handle
+    }
+
+    func destroyWindow(_ handle: NativeWindowHandle) {
+        destroyedKeys.append(handle.key)
+        let prev = ImGui.GetCurrentContext()
+        ImGui.DestroyContext(handle.imguiContext)
+        if prev != handle.imguiContext {
+            ImGui.SetCurrentContext(prev)
+        } else {
+            ImGui.SetCurrentContext(nil)
+        }
+    }
+
+    func beginWindowFrame(_ handle: NativeWindowHandle) -> Bool {
+        let io = ImGui.GetIO()
+        io.pointee.DisplaySize = handle.currentSize
+        io.pointee.DeltaTime = 1.0 / 60.0
+        return true
+    }
+
+    func endWindowFrameAndPresent(_ handle: NativeWindowHandle) {}
+
+    func updateWindowMetadata(
+        _ handle: NativeWindowHandle,
+        title: String,
+        constraints: WindowSizeConstraints,
+        hitTestMetrics: PlatinumHitTest.Metrics,
+        isModal: Bool,
+        parentKey: String?
+    ) {
+        handle.title = title
+        handle.hitTestMetrics = hitTestMetrics
+        lastConstraintsByKey[handle.key] = constraints
+    }
+
+    func resizeWindow(_ handle: NativeWindowHandle, size: ImVec2, keepTopAnchored: Bool) {
+        handle.currentSize = size
+        resizedEvents.append((handle.key, size))
+    }
+
+    func repositionPopup(_ handle: NativeWindowHandle, parentKey: String, relativeAnchor: ImVec2, size: ImVec2) {
+        handle.currentSize = size
+    }
+
+    func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
+        handle.isVisible = true
+        if focus && !handle.isTooltip {
+            focusedWindowKey = handle.key
+        }
+    }
+
+    func focusWindow(_ handle: NativeWindowHandle) {
+        focusedWindowKey = handle.key
+    }
+
+    func setWindowPosition(_ handle: NativeWindowHandle, x: Float, y: Float) {
+        handle.preferredPosition = ImVec2(x, y)
+    }
+
+    func bringAllToFront() {}
+
+    func captureSnapshot(handles: [NativeWindowHandle], focusedKey: String?, focusedOnly: Bool, to url: URL) {}
+}
+
+@Suite("NativeWindowManager Headless Multi-Window Lifecycle", .serialized)
+@MainActor
+struct NativeWindowManagerLifecycleTests {
+    @Test("Manages per-window contexts with shared ImFontAtlas, dynamic open/close, WindowShade, and child popups")
+    func multiWindowLifecycleAndPopups() {
+        guard let sharedAtlas = CImGui_CreateSharedFontAtlas(),
+              let rootCtx = ImGuiBootstrap.configureContext(
+                dpiScale: 1.0,
+                showsMainWindow: false,
+                sharedFontAtlas: sharedAtlas,
+                nativeWindowMode: true
+              ) else {
+            Issue.record("Failed to create shared atlas or root ImGuiContext")
+            return
+        }
+        ImGui.GetIO().pointee.BackendFlags |= Int32(ImGuiBackendFlags_RendererHasTextures.rawValue)
+        CImGui_LoadDefaultVectorFont(13.0)
+
+        let host = MockNativeWindowHost()
+        let mgr = NativeWindowManager.shared
+        mgr.start(host: host, rootContext: rootCtx, sharedFontAtlas: sharedAtlas)
+        defer {
+            mgr.stop()
+            ImGui.DestroyContext(rootCtx)
+            CImGui_DestroySharedFontAtlas(sharedAtlas)
+        }
+
+        var showChooser = true
+        var showFinder = true
+        var openToolbarPopup = false
+        var showDeleteModal = false
+
+        func stepFrame() {
+            ImGuiBootstrap.prepareFrame()
+            mgr.beginFrame()
+
+            UIBuilder.render {
+                Window("AfterTalk###toolbar",
+                       isPalette: true,
+                       flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_NoCollapse.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                    if openToolbarPopup {
+                        OpenPopup("##tb_menu")
+                        let _ = { openToolbarPopup = false }()
+                    }
+                    Button("Chooser") {}
+                    Popup("##tb_menu") {
+                        MenuItem("Chooser...") {}
+                        MenuItem("Server Address...") {}
+                    }
+                }
+
+                if showChooser {
+                    Window("Chooser###chooser",
+                           size: ImVec2(480, 320),
+                           flags: ImGuiWindowFlags(ImGuiWindowFlags_NoResize.rawValue)) {
+                        Text("Select a file server:")
+                    }
+                }
+
+                if showFinder {
+                    Window("Macintosh HD###browser_1",
+                           size: ImVec2(580, 360),
+                           sizeCondition: .firstUseEver) {
+                        Text("8 items")
+                        OpenPopupTrigger("Delete", trigger: Binding(get: { showDeleteModal }, set: { showDeleteModal = $0 }))
+                        PopupModal("Delete", size: ImVec2(320, 0), flags: Int32(ImGuiWindowFlags_NoResize.rawValue | ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                            Text("Confirm delete?")
+                            Button("Cancel") { CloseCurrentPopup.now() }
+                        }
+                    }
+                }
+            }
+
+            WindowFocusTracker.shared.endFrame()
+            mgr.endFrame()
+        }
+
+        // Frame 1: 3 distinct native OS windows created with separate ImGuiContexts
+        stepFrame()
+        #expect(mgr.activeWindowCount == 3)
+        #expect(host.createdKeys.contains("###toolbar"))
+        #expect(host.createdKeys.contains("###chooser"))
+        #expect(host.createdKeys.contains("###browser_1"))
+
+        // Fixed-size Chooser has min == max constraints; Resizable Finder has resizable == true
+        let chooserConstraints = host.lastConstraintsByKey["###chooser"]
+        #expect(chooserConstraints?.resizable == false)
+        #expect(chooserConstraints?.minWidth == chooserConstraints?.maxWidth)
+        #expect(chooserConstraints?.minHeight == chooserConstraints?.maxHeight)
+
+        let finderConstraints = host.lastConstraintsByKey["###browser_1"]
+        #expect(finderConstraints?.resizable == true)
+
+        // Collapse Finder via WindowShade -> OS window shrinks to ~22pt bar & locks min == max
+        SetWindowCollapsed.now("Macintosh HD###browser_1", collapsed: true)
+        stepFrame()
+        let collapsedFinderConstraints = host.lastConstraintsByKey["###browser_1"]
+        #expect(collapsedFinderConstraints?.resizable == false)
+        #expect((collapsedFinderConstraints?.maxHeight ?? 999) <= 26)
+
+        // Uncollapse Finder -> restores expanded height (360) and resizable == true
+        SetWindowCollapsed.now("Macintosh HD###browser_1", collapsed: false)
+        stepFrame()
+        let expandedFinderConstraints = host.lastConstraintsByKey["###browser_1"]
+        #expect(expandedFinderConstraints?.resizable == true)
+        #expect(host.resizedEvents.last(where: { $0.key == "###browser_1" })?.size.y == 360)
+
+        // Open overflowing Toolbar dropdown popup -> creates child popup overlay parented to ###toolbar
+        openToolbarPopup = true
+        stepFrame()
+        #expect(mgr.activeOverlayCount == 1)
+        #expect(host.popupParentsByKey.values.contains("###toolbar"))
+
+        // Dismiss popup -> overlay destroyed on next frame
+        mgr.dismissAllPopups()
+        stepFrame()
+        #expect(mgr.activeOverlayCount == 0)
+
+        // Open Delete PopupModal -> creates modal overlay parented to ###browser_1
+        showDeleteModal = true
+        stepFrame()
+        #expect(mgr.activeOverlayCount == 1)
+
+        // Close Chooser dynamically -> pruned cleanly on next frame
+        showChooser = false
+        stepFrame()
+        #expect(mgr.activeWindowCount == 2)
+        #expect(host.destroyedKeys.contains("###chooser"))
+
+        // Closing Finder also cleans up its owned Delete modal
+        showFinder = false
+        stepFrame()
+        #expect(mgr.activeWindowCount == 1)
+        #expect(mgr.activeOverlayCount == 0)
+        #expect(host.destroyedKeys.contains("###browser_1"))
     }
 }

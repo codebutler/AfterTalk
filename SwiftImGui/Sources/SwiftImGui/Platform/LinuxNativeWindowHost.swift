@@ -1,0 +1,601 @@
+#if !os(macOS)
+import Foundation
+import CImGui
+import CSDL3
+
+// MARK: - Linux SDL3 Window Handle
+
+@MainActor
+final class LinuxNativeWindowHandle: NativeWindowHandle {
+    let sdlWindow: OpaquePointer
+    let windowID: SDL_WindowID
+    var constraints: WindowSizeConstraints
+    var isModalWindow: Bool
+    var isPaletteWindow: Bool
+    var isHovered: Bool = false
+
+    init(
+        key: String,
+        title: String,
+        imguiContext: OpaquePointer,
+        sdlWindow: OpaquePointer,
+        initialSize: ImVec2,
+        constraints: WindowSizeConstraints,
+        isPopup: Bool,
+        isTooltip: Bool,
+        isPalette: Bool,
+        isModal: Bool,
+        parentKey: String?
+    ) {
+        self.sdlWindow = sdlWindow
+        self.windowID = SDL_GetWindowID(sdlWindow)
+        self.constraints = constraints
+        self.isModalWindow = isModal
+        self.isPaletteWindow = isPalette
+        super.init(
+            key: key,
+            title: title,
+            imguiContext: imguiContext,
+            initialSize: initialSize,
+            isPopup: isPopup,
+            isTooltip: isTooltip,
+            parentKey: parentKey
+        )
+    }
+}
+
+/// C-callable SDL3 hit-test callback shared by all borderless Platinum windows on Linux (Wayland & X11).
+/// Returns:
+/// - `SDL_HITTEST_DRAGGABLE` for the Platinum titlebar (excluding close & collapse boxes) -> native Wayland `xdg_toplevel.move()`
+/// - `SDL_HITTEST_RESIZE_BOTTOMRIGHT` for the WDEF 64 grow box on resizable windows -> native Wayland `xdg_toplevel.resize()`
+/// - `SDL_HITTEST_NORMAL` everywhere else (so ImGui handles close/collapse buttons and widgets)
+private let linuxPlatinumHitTestCallback: SDL_HitTest = { _, areaPtr, userData in
+    guard let areaPtr, let userData else {
+        return SDL_HITTEST_NORMAL
+    }
+    let area = areaPtr.pointee
+    return MainActor.assumeIsolated {
+        let handle = Unmanaged<LinuxNativeWindowHandle>.fromOpaque(userData).takeUnretainedValue()
+        let region = PlatinumHitTest.classify(
+            x: Float(area.x),
+            y: Float(area.y),
+            metrics: handle.hitTestMetrics
+        )
+        switch region {
+        case .titleBar:
+            return SDL_HITTEST_DRAGGABLE
+        case .growBox:
+            return SDL_HITTEST_RESIZE_BOTTOMRIGHT
+        case .closeBox, .collapseBox, .normal:
+            return SDL_HITTEST_NORMAL
+        }
+    }
+}
+
+// MARK: - LinuxNativeWindowHost
+
+/// Native Linux SDL3 + OpenGL 3.3 multi-window host (Wayland `xdg_toplevel` / `xdg_popup` & X11).
+///
+/// Each top-level Platinum window owns a borderless `SDL_Window` and its own `ImGuiContext` sharing
+/// one `ImFontAtlas` and one `SDL_GLContext`. Overflowing menus, Combo dropdowns, and tooltips are
+/// backed by `SDL_CreatePopupWindow` (`xdg_popup` in parent-relative coordinates on Wayland).
+@MainActor
+final class LinuxNativeWindowHost: NativeWindowHost {
+    let bootstrapWindow: OpaquePointer
+    let sharedGLContext: SDL_GLContext
+    let dpiScale: Float
+
+    private var handlesByKey: [String: LinuxNativeWindowHandle] = [:]
+    private var handlesByWindowID: [SDL_WindowID: LinuxNativeWindowHandle] = [:]
+    private(set) var focusedWindowKey: String?
+    private(set) var hoveredWindowID: SDL_WindowID = 0
+    private(set) var hasAnyFocusedWindow: Bool = true
+
+    var isAppActive: Bool {
+        hasAnyFocusedWindow
+    }
+
+    init(bootstrapWindow: OpaquePointer, sharedGLContext: SDL_GLContext, dpiScale: Float) {
+        self.bootstrapWindow = bootstrapWindow
+        self.sharedGLContext = sharedGLContext
+        self.dpiScale = dpiScale
+    }
+
+    /// Routes an SDL3 event to the owning window's `ImGuiContext` and updates focus/resize/close/popup state.
+    /// Returns `true` if the application should quit.
+    func processEvent(_ event: inout SDL_Event) -> Bool {
+        switch event.type {
+        case SDL_EVENT_QUIT.rawValue:
+            return true
+
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED.rawValue:
+            let wid = event.window.windowID
+            if let handle = handlesByWindowID[wid] {
+                handle.pendingOSClose = true
+            }
+            return false
+
+        case SDL_EVENT_WINDOW_FOCUS_GAINED.rawValue:
+            let wid = event.window.windowID
+            if let handle = handlesByWindowID[wid] {
+                focusedWindowKey = handle.key
+                hasAnyFocusedWindow = true
+                // Dismiss menu/combo popups if focus moved to a different non-popup window.
+                if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
+                   !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
+                    NativeWindowManager.shared.dismissAllPopups()
+                }
+            }
+
+        case SDL_EVENT_WINDOW_FOCUS_LOST.rawValue:
+            let wid = event.window.windowID
+            if let handle = handlesByWindowID[wid], focusedWindowKey == handle.key {
+                focusedWindowKey = nil
+            }
+            // Refresh app-wide focus by checking whether any managed window still holds keyboard focus.
+            if let kbFocus = SDL_GetKeyboardFocus() {
+                let focusID = SDL_GetWindowID(kbFocus)
+                if let focusedHandle = handlesByWindowID[focusID] {
+                    focusedWindowKey = focusedHandle.key
+                    hasAnyFocusedWindow = true
+                } else {
+                    hasAnyFocusedWindow = false
+                }
+            } else {
+                hasAnyFocusedWindow = false
+            }
+
+        case SDL_EVENT_WINDOW_RESIZED.rawValue:
+            let wid = event.window.windowID
+            if let handle = handlesByWindowID[wid] {
+                let w = max(1, event.window.data1)
+                let h = max(1, event.window.data2)
+                handle.currentSize = ImVec2(Float(w), Float(h))
+            }
+
+        case SDL_EVENT_WINDOW_MOUSE_ENTER.rawValue:
+            let wid = event.window.windowID
+            hoveredWindowID = wid
+            if let handle = handlesByWindowID[wid] {
+                handle.isHovered = true
+            }
+
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE.rawValue:
+            let wid = event.window.windowID
+            if hoveredWindowID == wid {
+                hoveredWindowID = 0
+            }
+            if let handle = handlesByWindowID[wid] {
+                handle.isHovered = false
+            }
+
+        case SDL_EVENT_MOUSE_BUTTON_DOWN.rawValue:
+            let wid = event.button.windowID
+            if let handle = handlesByWindowID[wid] {
+                if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
+                   !NativeWindowManager.shared.isMenuOrComboPopup(windowKey: handle.key) {
+                    NativeWindowManager.shared.dismissAllPopups()
+                }
+                // Double-click in the Platinum titlebar toggles WindowShade collapse.
+                if event.button.button == UInt8(SDL_BUTTON_LEFT),
+                   event.button.clicks == 2,
+                   !handle.isPopup,
+                   handle.hitTestMetrics.hasCollapseButton {
+                    let region = PlatinumHitTest.classify(
+                        x: event.button.x,
+                        y: event.button.y,
+                        metrics: handle.hitTestMetrics
+                    )
+                    if region == .titleBar {
+                        handle.pendingCollapseToggle = true
+                        return false
+                    }
+                }
+            }
+
+        case SDL_EVENT_DROP_FILE.rawValue:
+            if let dataPtr = event.drop.data {
+                let path = String(cString: dataPtr)
+                Application.onDropFile?(URL(fileURLWithPath: path))
+            }
+
+        default:
+            break
+        }
+
+        // Dispatch the event to the target window's ImGuiContext (or all contexts for global events).
+        let targetWindowID = extractWindowID(from: event)
+        let prevCtx = ImGui.GetCurrentContext()
+        if targetWindowID != 0, let handle = handlesByWindowID[targetWindowID] {
+            ImGui.SetCurrentContext(handle.imguiContext)
+            _ = ImGui_ImplSDL3_ProcessEvent(&event)
+        } else {
+            for (_, handle) in handlesByKey {
+                ImGui.SetCurrentContext(handle.imguiContext)
+                _ = ImGui_ImplSDL3_ProcessEvent(&event)
+            }
+        }
+        ImGui.SetCurrentContext(prevCtx)
+        return false
+    }
+
+    private func extractWindowID(from event: SDL_Event) -> SDL_WindowID {
+        if CSDL3_IsWindowEvent(event.type) {
+            return event.window.windowID
+        }
+        switch event.type {
+        case SDL_EVENT_KEY_DOWN.rawValue, SDL_EVENT_KEY_UP.rawValue:
+            return event.key.windowID
+        case SDL_EVENT_TEXT_INPUT.rawValue:
+            return event.text.windowID
+        case SDL_EVENT_TEXT_EDITING.rawValue:
+            return event.edit.windowID
+        case SDL_EVENT_MOUSE_MOTION.rawValue:
+            return event.motion.windowID
+        case SDL_EVENT_MOUSE_BUTTON_DOWN.rawValue, SDL_EVENT_MOUSE_BUTTON_UP.rawValue:
+            return event.button.windowID
+        case SDL_EVENT_MOUSE_WHEEL.rawValue:
+            return event.wheel.windowID
+        default:
+            return 0
+        }
+    }
+
+    // MARK: - NativeWindowHost Implementation
+
+    func createWindow(
+        key: String,
+        title: String,
+        initialSize: ImVec2,
+        initialPosition: ImVec2?,
+        constraints: WindowSizeConstraints,
+        isPalette: Bool,
+        isModal: Bool,
+        parentKey: String?,
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>,
+        iniFilename: UnsafePointer<CChar>?
+    ) -> NativeWindowHandle? {
+        var flags: SDL_WindowFlags = CSDL3_WINDOW_OPENGL()
+            | CSDL3_WINDOW_BORDERLESS()
+            | CSDL3_WINDOW_HIDDEN()
+            | CSDL3_WINDOW_HIGH_PIXEL_DENSITY()
+
+        if constraints.resizable {
+            flags |= CSDL3_WINDOW_RESIZABLE()
+        }
+        if isPalette {
+            flags |= CSDL3_WINDOW_UTILITY()
+        }
+
+        let initW = max(1, Int32(initialSize.x.rounded()))
+        let initH = max(1, Int32(initialSize.y.rounded()))
+        guard let sdlWindow = SDL_CreateWindow(title, initW, initH, flags) else {
+            fputs("LinuxNativeWindowHost: SDL_CreateWindow failed for \(title)\n", stderr)
+            return nil
+        }
+
+        // Apply tiling WM auto-float constraints: fixed-size windows omit SDL_WINDOW_RESIZABLE
+        // AND explicitly lock min_size == max_size so Hyprland/Omarchy, Sway, i3, Niri auto-float them.
+        applySizeConstraints(sdlWindow, constraints: constraints)
+
+        // Apply parent + modal relationship for transient dialogs (`xdg_toplevel.set_parent` + `xdg-dialog-v1`).
+        if isModal, let parentKey, let parentHandle = handlesByKey[parentKey] {
+            _ = SDL_SetWindowParent(sdlWindow, parentHandle.sdlWindow)
+            _ = SDL_SetWindowModal(sdlWindow, true)
+        }
+
+        if let initialPosition {
+            _ = SDL_SetWindowPosition(sdlWindow, Int32(initialPosition.x.rounded()), Int32(initialPosition.y.rounded()))
+        }
+
+        _ = SDL_GL_MakeCurrent(sdlWindow, sharedGLContext)
+
+        let prevCtx = ImGui.GetCurrentContext()
+        guard let ctx = ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: false,
+            sharedFontAtlas: sharedFontAtlas,
+            nativeWindowMode: true,
+            iniFilename: iniFilename
+        ) else {
+            ImGui.SetCurrentContext(prevCtx)
+            SDL_DestroyWindow(sdlWindow)
+            return nil
+        }
+
+        _ = ImGui_ImplSDL3_InitForOpenGL(sdlWindow, UnsafeMutableRawPointer(sharedGLContext))
+        _ = ImGui_ImplOpenGL3_Init("#version 330")
+        ImGui.SetCurrentContext(prevCtx)
+
+        let handle = LinuxNativeWindowHandle(
+            key: key,
+            title: title,
+            imguiContext: ctx,
+            sdlWindow: sdlWindow,
+            initialSize: ImVec2(Float(initW), Float(initH)),
+            constraints: constraints,
+            isPopup: false,
+            isTooltip: false,
+            isPalette: isPalette,
+            isModal: isModal,
+            parentKey: parentKey
+        )
+
+        // Register native Wayland/X11 hit-test callback for Platinum titlebar drag & grow-box resize.
+        _ = SDL_SetWindowHitTest(sdlWindow, linuxPlatinumHitTestCallback, Unmanaged.passUnretained(handle).toOpaque())
+
+        handlesByKey[key] = handle
+        handlesByWindowID[handle.windowID] = handle
+        return handle
+    }
+
+    func createPopupWindow(
+        key: String,
+        parentKey: String,
+        relativeAnchor: ImVec2,
+        initialSize: ImVec2,
+        isTooltip: Bool,
+        sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>
+    ) -> NativeWindowHandle? {
+        guard let parentHandle = handlesByKey[parentKey] else { return nil }
+
+        let popupTypeFlag = isTooltip ? CSDL3_WINDOW_TOOLTIP() : CSDL3_WINDOW_POPUP_MENU()
+        let flags: SDL_WindowFlags = popupTypeFlag
+            | CSDL3_WINDOW_OPENGL()
+            | CSDL3_WINDOW_HIDDEN()
+            | CSDL3_WINDOW_HIGH_PIXEL_DENSITY()
+
+        let initW = max(24, Int32(initialSize.x.rounded()))
+        let initH = max(16, Int32(initialSize.y.rounded()))
+        let offsetX = Int32(relativeAnchor.x.rounded())
+        let offsetY = Int32(relativeAnchor.y.rounded())
+
+        guard let sdlWindow = SDL_CreatePopupWindow(parentHandle.sdlWindow, offsetX, offsetY, initW, initH, flags) else {
+            fputs("LinuxNativeWindowHost: SDL_CreatePopupWindow failed for \(key)\n", stderr)
+            return nil
+        }
+
+        _ = SDL_GL_MakeCurrent(sdlWindow, sharedGLContext)
+
+        let prevCtx = ImGui.GetCurrentContext()
+        guard let ctx = ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: false,
+            sharedFontAtlas: sharedFontAtlas,
+            nativeWindowMode: true,
+            iniFilename: nil
+        ) else {
+            ImGui.SetCurrentContext(prevCtx)
+            SDL_DestroyWindow(sdlWindow)
+            return nil
+        }
+
+        _ = ImGui_ImplSDL3_InitForOpenGL(sdlWindow, UnsafeMutableRawPointer(sharedGLContext))
+        _ = ImGui_ImplOpenGL3_Init("#version 330")
+        ImGui.SetCurrentContext(prevCtx)
+
+        let constraints = WindowSizeConstraints.compute(
+            isResizable: false,
+            currentWidth: Float(initW),
+            currentHeight: Float(initH)
+        )
+        let handle = LinuxNativeWindowHandle(
+            key: key,
+            title: "",
+            imguiContext: ctx,
+            sdlWindow: sdlWindow,
+            initialSize: ImVec2(Float(initW), Float(initH)),
+            constraints: constraints,
+            isPopup: true,
+            isTooltip: isTooltip,
+            isPalette: false,
+            isModal: false,
+            parentKey: parentKey
+        )
+
+        handlesByKey[key] = handle
+        handlesByWindowID[handle.windowID] = handle
+        return handle
+    }
+
+    func destroyWindow(_ handle: NativeWindowHandle) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+
+        handlesByKey.removeValue(forKey: linux.key)
+        handlesByWindowID.removeValue(forKey: linux.windowID)
+        if focusedWindowKey == linux.key {
+            focusedWindowKey = nil
+        }
+        if hoveredWindowID == linux.windowID {
+            hoveredWindowID = 0
+        }
+
+        _ = SDL_SetWindowHitTest(linux.sdlWindow, nil, nil)
+        _ = SDL_GL_MakeCurrent(linux.sdlWindow, sharedGLContext)
+
+        let prevCtx = ImGui.GetCurrentContext()
+        ImGui.SetCurrentContext(linux.imguiContext)
+        ImGui_ImplOpenGL3_Shutdown()
+        ImGui_ImplSDL3_Shutdown()
+        ImGui.DestroyContext(linux.imguiContext)
+        if prevCtx != linux.imguiContext {
+            ImGui.SetCurrentContext(prevCtx)
+        } else {
+            ImGui.SetCurrentContext(nil)
+        }
+
+        SDL_DestroyWindow(linux.sdlWindow)
+        // Re-bind shared GL context to the hidden bootstrap window so GL calls remain valid if zero windows are open.
+        _ = SDL_GL_MakeCurrent(bootstrapWindow, sharedGLContext)
+        linux.isVisible = false
+    }
+
+    func beginWindowFrame(_ handle: NativeWindowHandle) -> Bool {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return false }
+
+        var w: Int32 = 0
+        var h: Int32 = 0
+        SDL_GetWindowSize(linux.sdlWindow, &w, &h)
+        if w > 0, h > 0 {
+            linux.currentSize = ImVec2(Float(w), Float(h))
+        }
+
+        // Prevent non-hovered background windows from clobbering the OS mouse cursor.
+        let io = ImGui.GetIO()
+        if hoveredWindowID != 0 && hoveredWindowID != linux.windowID {
+            io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NoMouseCursorChange.rawValue)
+        } else {
+            io.pointee.ConfigFlags &= ~Int32(ImGuiConfigFlags_NoMouseCursorChange.rawValue)
+        }
+
+        _ = SDL_GL_MakeCurrent(linux.sdlWindow, sharedGLContext)
+        ImGui_ImplOpenGL3_NewFrame()
+        ImGui_ImplSDL3_NewFrame()
+        return true
+    }
+
+    func endWindowFrameAndPresent(_ handle: NativeWindowHandle) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+
+        _ = SDL_GL_MakeCurrent(linux.sdlWindow, sharedGLContext)
+        var pixelW: Int32 = 0
+        var pixelH: Int32 = 0
+        SDL_GetWindowSizeInPixels(linux.sdlWindow, &pixelW, &pixelH)
+        guard pixelW > 0, pixelH > 0 else { return }
+
+        glViewport(0, 0, pixelW, pixelH)
+        glClearColor(0.0, 0.0, 0.0, 0.0)
+        glClear(UInt32(GL_COLOR_BUFFER_BIT))
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui.GetDrawData())
+        _ = SDL_GL_SwapWindow(linux.sdlWindow)
+    }
+
+    func updateWindowMetadata(
+        _ handle: NativeWindowHandle,
+        title: String,
+        constraints: WindowSizeConstraints,
+        hitTestMetrics: PlatinumHitTest.Metrics,
+        isModal: Bool,
+        parentKey: String?
+    ) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        if linux.title != title {
+            linux.title = title
+            _ = SDL_SetWindowTitle(linux.sdlWindow, title)
+        }
+        if linux.constraints != constraints {
+            linux.constraints = constraints
+            applySizeConstraints(linux.sdlWindow, constraints: constraints)
+        }
+        linux.hitTestMetrics = hitTestMetrics
+        linux.isModalWindow = isModal
+        linux.parentKey = parentKey
+    }
+
+    func resizeWindow(_ handle: NativeWindowHandle, size: ImVec2, keepTopAnchored: Bool) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        let targetW = max(16, Int32(size.x.rounded()))
+        let targetH = max(16, Int32(size.y.rounded()))
+
+        // Relax min/max bounds BEFORE resizing so fixed-size (min == max) windows resize cleanly on Wayland/X11.
+        _ = SDL_SetWindowMinimumSize(linux.sdlWindow, 1, 1)
+        _ = SDL_SetWindowMaximumSize(linux.sdlWindow, 0, 0)
+        _ = SDL_SetWindowSize(linux.sdlWindow, targetW, targetH)
+        linux.currentSize = ImVec2(Float(targetW), Float(targetH))
+
+        let updatedConstraints = WindowSizeConstraints.compute(
+            isResizable: linux.constraints.resizable,
+            currentWidth: Float(targetW),
+            currentHeight: Float(targetH),
+            requestedMin: linux.constraints.resizable ? (Float(linux.constraints.minWidth), Float(linux.constraints.minHeight)) : nil,
+            requestedMax: linux.constraints.resizable && linux.constraints.maxWidth > 0
+                ? (Float(linux.constraints.maxWidth), Float(linux.constraints.maxHeight)) : nil
+        )
+        linux.constraints = updatedConstraints
+        applySizeConstraints(linux.sdlWindow, constraints: updatedConstraints)
+    }
+
+    func repositionPopup(_ handle: NativeWindowHandle, parentKey: String, relativeAnchor: ImVec2, size: ImVec2) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        let targetW = max(24, Int32(size.x.rounded()))
+        let targetH = max(16, Int32(size.y.rounded()))
+        _ = SDL_SetWindowPosition(linux.sdlWindow, Int32(relativeAnchor.x.rounded()), Int32(relativeAnchor.y.rounded()))
+        _ = SDL_SetWindowSize(linux.sdlWindow, targetW, targetH)
+        linux.currentSize = ImVec2(Float(targetW), Float(targetH))
+    }
+
+    func showWindow(_ handle: NativeWindowHandle, focus: Bool) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        _ = SDL_ShowWindow(linux.sdlWindow)
+        if focus && !linux.isTooltip {
+            _ = SDL_RaiseWindow(linux.sdlWindow)
+            focusedWindowKey = linux.key
+            hasAnyFocusedWindow = true
+        }
+        linux.isVisible = true
+    }
+
+    func focusWindow(_ handle: NativeWindowHandle) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        _ = SDL_ShowWindow(linux.sdlWindow)
+        _ = SDL_RaiseWindow(linux.sdlWindow)
+        focusedWindowKey = linux.key
+        hasAnyFocusedWindow = true
+    }
+
+    func setWindowPosition(_ handle: NativeWindowHandle, x: Float, y: Float) {
+        guard let linux = handle as? LinuxNativeWindowHandle else { return }
+        linux.preferredPosition = ImVec2(x, y)
+        // Effective on X11; Wayland compositors ignore top-level SetWindowPosition by design.
+        _ = SDL_SetWindowPosition(linux.sdlWindow, Int32(x.rounded()), Int32(y.rounded()))
+    }
+
+    func bringAllToFront() {
+        for (_, linux) in handlesByKey where linux.isVisible && !linux.isPopup {
+            _ = SDL_RaiseWindow(linux.sdlWindow)
+        }
+    }
+
+    func captureSnapshot(
+        handles: [NativeWindowHandle],
+        focusedKey: String?,
+        focusedOnly: Bool,
+        to url: URL
+    ) {
+        let visible = handles.compactMap { $0 as? LinuxNativeWindowHandle }.filter(\.isVisible)
+        let target: LinuxNativeWindowHandle? = {
+            if let focusedKey, let match = visible.first(where: { $0.key == focusedKey }) {
+                return match
+            }
+            return visible.last
+        }()
+        guard let win = target else { return }
+
+        _ = SDL_GL_MakeCurrent(win.sdlWindow, sharedGLContext)
+        var pixelW: Int32 = 0
+        var pixelH: Int32 = 0
+        SDL_GetWindowSizeInPixels(win.sdlWindow, &pixelW, &pixelH)
+        guard pixelW > 0, pixelH > 0 else { return }
+
+        var pixels = [UInt8](repeating: 0, count: Int(pixelW * pixelH * 4))
+        pixels.withUnsafeMutableBytes { ptr in
+            glReadPixels(0, 0, pixelW, pixelH, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), ptr.baseAddress)
+        }
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        pixels.withUnsafeBytes { ptr in
+            _ = CImGui_WritePNG(url.path, ptr.baseAddress, pixelW, pixelH, true)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func applySizeConstraints(_ sdlWindow: OpaquePointer, constraints: WindowSizeConstraints) {
+        _ = SDL_SetWindowResizable(sdlWindow, constraints.resizable)
+        _ = SDL_SetWindowMinimumSize(sdlWindow, constraints.minWidth, constraints.minHeight)
+        _ = SDL_SetWindowMaximumSize(sdlWindow, constraints.maxWidth, constraints.maxHeight)
+    }
+}
+#endif

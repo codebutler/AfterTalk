@@ -10,10 +10,6 @@
 //  [X] Platform: Gamepad support.
 //  [X] Platform: Mouse cursor shape and visibility (ImGuiBackendFlags_HasMouseCursors). Disable with 'io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange'.
 //  [X] Platform: IME support.
-//  [x] Platform: Multi-viewport / platform windows.
-// Missing features or Issues:
-//  [ ] Platform: Multi-viewport: Window size not correctly reported when enabling io.ConfigViewportsNoDecoration
-//  [ ] Platform: Multi-viewport: Missing ImGuiBackendFlags_HasParentViewport support. The viewport->ParentViewportID field is ignored, and therefore io.ConfigViewportsNoDefaultParent has no effect either.
 
 // You can use unmodified imgui_impl_* files in your project. See examples/ folder for examples of using this.
 // Prefer including the entire imgui/ repository into your project (either as a copy or as a submodule), and only build the backends you need.
@@ -33,12 +29,9 @@
 
 // CHANGELOG
 // (minor and older changes stripped away, please see git history for details)
-//  2026-XX-XX: Added support for multiple windows via the ImGuiPlatformIO interface.
 //  2025-09-18: Call platform_io.ClearPlatformHandlers() on shutdown.
-//  2025-07-08: [Docking] Fixed multi-viewport handling broken on 2025-06-02. (#8644, #8777)
 //  2025-06-27: Added ImGuiMouseCursor_Wait and ImGuiMouseCursor_Progress mouse cursor support.
 //  2025-06-12: ImGui_ImplOSX_HandleEvent() only process event for window containing our view. (#8644)
-//  2025-05-15: [Docking] Add Platform_GetWindowFramebufferScale() handler, to allow varying Retina display density on multiple monitors.
 //  2025-03-21: Fill gamepad inputs and set ImGuiBackendFlags_HasGamepad regardless of ImGuiConfigFlags_NavEnableGamepad being set.
 //  2025-01-20: Removed notification observer when shutting down. (#8331)
 //  2024-08-22: moved some OS/backend related function pointers from ImGuiIO to ImGuiPlatformIO:
@@ -98,6 +91,8 @@ struct ImGui_ImplOSX_Data
     NSTextInputContext*         InputContext;
     id                          Monitor;
     NSWindow*                   Window;
+    ImGuiContext*               Context;
+    bool                        HadMouseInside;
 
     ImGui_ImplOSX_Data()        { memset((void*)this, 0, sizeof(*this)); }
 };
@@ -108,9 +103,6 @@ static void                     ImGui_ImplOSX_DestroyBackendData()  { IM_DELETE(
 static inline CFTimeInterval    GetMachAbsoluteTimeInSeconds()      { return (CFTimeInterval)(double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9); }
 
 // Forward Declarations
-static void ImGui_ImplOSX_InitMultiViewportSupport();
-static void ImGui_ImplOSX_ShutdownMultiViewportSupport();
-static void ImGui_ImplOSX_UpdateMonitors();
 static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view);
 static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
 
@@ -135,14 +127,22 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
  and GLFW:
   https://github.com/glfw/glfw/blob/b55a517ae0c7b5127dffa79a64f5406021bf9076/src/cocoa_window.m#L722-L723
  */
+// SWIFTIMGUI_PATCH: Finder file-drop callback & pre-handle native chrome event hook
 static void (*g_FileDropCallback)(const char* path, void* userWindow) = nullptr;
+static bool (*g_PreHandleEventCallback)(void* nsEvent, void* nsView) = nullptr;
 
 extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow))
 {
     g_FileDropCallback = callback;
 }
 
+extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(void* nsEvent, void* nsView))
+{
+    g_PreHandleEventCallback = callback;
+}
+
 @interface KeyEventResponder: NSView<NSTextInputClient>
+@property (nonatomic, assign) ImGuiContext* imguiContext;
 @end
 
 @implementation KeyEventResponder
@@ -206,23 +206,6 @@ extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const 
     NSWindow* window = view.window;
     if (!window)
         return;
-
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-    {
-        NSRect frame = window.frame;
-        NSRect contentRect = window.contentLayoutRect;
-        if (window.styleMask & NSWindowStyleMaskFullSizeContentView) // No title bar windows should be considered.
-            contentRect = frame;
-
-        NSArray<NSScreen*>* screens = NSScreen.screens;
-        if (screens.count == 0)
-            return;
-        NSRect firstScreenFrame = screens[0].frame;
-        _imeRect = NSMakeRect(_posX, _posY, 0, 0);
-        _imeRect.origin.y = firstScreenFrame.size.height - _imeRect.size.height - _imeRect.origin.y; // Opposite of ConvertNSRect()
-    }
-    else
     {
         NSRect contentRect = [window contentRectForFrameRect:window.frame];
         NSRect rect = NSMakeRect(_posX, contentRect.size.height - _posY, 0, 0);
@@ -238,30 +221,46 @@ extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const 
 
 - (void)keyDown:(NSEvent*)event
 {
-    if (!ImGui_ImplOSX_HandleEvent(event, self))
-        [super keyDown:event];
-
-    // Call to the macOS input manager system.
+    ImGuiContext* prevCtx = ImGui::GetCurrentContext();
+    if (self.imguiContext)
+        ImGui::SetCurrentContext(self.imguiContext);
+    bool handled = ImGui_ImplOSX_HandleEvent(event, self);
+    // Call to the macOS input manager system while the owning context is active.
     [self interpretKeyEvents:@[event]];
+    ImGui::SetCurrentContext(prevCtx);
+    if (!handled)
+        [super keyDown:event];
 }
 
 - (void)keyUp:(NSEvent*)event
 {
-    if (!ImGui_ImplOSX_HandleEvent(event, self))
+    ImGuiContext* prevCtx = ImGui::GetCurrentContext();
+    if (self.imguiContext)
+        ImGui::SetCurrentContext(self.imguiContext);
+    bool handled = ImGui_ImplOSX_HandleEvent(event, self);
+    ImGui::SetCurrentContext(prevCtx);
+    if (!handled)
         [super keyUp:event];
 }
 
 - (void)insertText:(id)aString replacementRange:(NSRange)replacementRange
 {
-    ImGuiIO& io = ImGui::GetIO();
+    ImGuiContext* prevCtx = ImGui::GetCurrentContext();
+    if (self.imguiContext)
+        ImGui::SetCurrentContext(self.imguiContext);
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        ImGuiIO& io = ImGui::GetIO();
 
-    NSString* characters;
-    if ([aString isKindOfClass:[NSAttributedString class]])
-        characters = [aString string];
-    else
-        characters = (NSString*)aString;
+        NSString* characters;
+        if ([aString isKindOfClass:[NSAttributedString class]])
+            characters = [aString string];
+        else
+            characters = (NSString*)aString;
 
-    io.AddInputCharactersUTF8(characters.UTF8String);
+        io.AddInputCharactersUTF8(characters.UTF8String);
+    }
+    ImGui::SetCurrentContext(prevCtx);
 }
 
 - (BOOL)acceptsFirstResponder
@@ -319,10 +318,9 @@ extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const 
 @end
 
 @interface ImGuiObserver : NSObject
-
+@property (nonatomic, assign) ImGuiContext* imguiContext;
 - (void)onApplicationBecomeActive:(NSNotification*)aNotification;
 - (void)onApplicationBecomeInactive:(NSNotification*)aNotification;
-- (void)displaysDidChange:(NSNotification*)aNotification;
 
 @end
 
@@ -330,19 +328,30 @@ extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const 
 
 - (void)onApplicationBecomeActive:(NSNotification*)aNotification
 {
-    ImGuiIO& io = ImGui::GetIO();
-    io.AddFocusEvent(true);
+    ImGuiContext* prevCtx = ImGui::GetCurrentContext();
+    if (self.imguiContext)
+        ImGui::SetCurrentContext(self.imguiContext);
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        if (!io.NativeWindowMode)
+            io.AddFocusEvent(true);
+    }
+    ImGui::SetCurrentContext(prevCtx);
 }
 
 - (void)onApplicationBecomeInactive:(NSNotification*)aNotification
 {
-    ImGuiIO& io = ImGui::GetIO();
-    io.AddFocusEvent(false);
-}
-
-- (void)displaysDidChange:(NSNotification*)aNotification
-{
-    ImGui_ImplOSX_UpdateMonitors();
+    ImGuiContext* prevCtx = ImGui::GetCurrentContext();
+    if (self.imguiContext)
+        ImGui::SetCurrentContext(self.imguiContext);
+    if (ImGui::GetCurrentContext() != nullptr)
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        if (!io.NativeWindowMode)
+            io.AddFocusEvent(false);
+    }
+    ImGui::SetCurrentContext(prevCtx);
 }
 
 @end
@@ -499,15 +508,13 @@ bool ImGui_ImplOSX_Init(NSView* view)
     io.BackendPlatformName = "imgui_impl_osx";
     io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;           // We can honor GetMouseCursor() values (optional)
     //io.BackendFlags |= ImGuiBackendFlags_HasSetMousePos;          // We can honor io.WantSetMousePos requests (optional, rarely used)
-    io.BackendFlags |= ImGuiBackendFlags_PlatformHasViewports;      // We can create multi-viewports on the Platform side (optional)
-    io.BackendFlags |= ImGuiBackendFlags_HasMouseHoveredViewport;  // We call io.AddMouseViewportEvent() in the mouse move handler
 
+    bd->Context = ImGui::GetCurrentContext();
     bd->Observer = [ImGuiObserver new];
+    bd->Observer.imguiContext = bd->Context;
     bd->Window = view.window ?: NSApp.orderedWindows.firstObject;
     ImGuiViewport* main_viewport = ImGui::GetMainViewport();
     main_viewport->PlatformHandle = main_viewport->PlatformHandleRaw = (__bridge_retained void*)bd->Window;
-    ImGui_ImplOSX_UpdateMonitors();
-    ImGui_ImplOSX_InitMultiViewportSupport();
 
     // Load cursors. Some of them are undocumented.
     bd->MouseCursorHidden = false;
@@ -568,6 +575,7 @@ bool ImGui_ImplOSX_Init(NSView* view)
     // Add the NSTextInputClient to the view hierarchy,
     // to receive keyboard events and translate them to input text.
     bd->KeyEventResponder = [[KeyEventResponder alloc] initWithFrame:NSZeroRect];
+    bd->KeyEventResponder.imguiContext = bd->Context;
     bd->InputContext = [[NSTextInputContext alloc] initWithClient:bd->KeyEventResponder];
     [view addSubview:bd->KeyEventResponder];
     ImGui_ImplOSX_AddTrackingArea(view);
@@ -597,21 +605,34 @@ void ImGui_ImplOSX_Shutdown()
     IM_ASSERT(bd != nullptr && "No platform backend to shutdown, or already shutdown?");
 
     [[NSNotificationCenter defaultCenter] removeObserver:bd->Observer];
+    bd->Observer.imguiContext = nullptr;
     bd->Observer = nullptr;
+    if (bd->KeyEventResponder != nullptr)
+    {
+        bd->KeyEventResponder.imguiContext = nullptr;
+        [bd->KeyEventResponder removeFromSuperview];
+        bd->KeyEventResponder = nullptr;
+    }
     if (bd->Monitor != nullptr)
     {
         [NSEvent removeMonitor:bd->Monitor];
         bd->Monitor = nullptr;
     }
+    ImGuiViewport* main_viewport = ImGui::GetMainViewport();
+    if (main_viewport && main_viewport->PlatformHandle != nullptr)
+    {
+        CFBridgingRelease(main_viewport->PlatformHandle);
+        main_viewport->PlatformHandle = main_viewport->PlatformHandleRaw = nullptr;
+    }
 
-    ImGui_ImplOSX_ShutdownMultiViewportSupport();
     ImGui_ImplOSX_DestroyBackendData();
+
     ImGuiIO& io = ImGui::GetIO();
     ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
 
     io.BackendPlatformName = nullptr;
     io.BackendPlatformUserData = nullptr;
-    io.BackendFlags &= ~(ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_PlatformHasViewports);
+    io.BackendFlags &= ~(ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_HasGamepad);
     platform_io.ClearPlatformHandlers();
 }
 
@@ -620,6 +641,10 @@ static void ImGui_ImplOSX_UpdateMouseCursor()
     ImGui_ImplOSX_Data* bd = ImGui_ImplOSX_GetBackendData();
     ImGuiIO& io = ImGui::GetIO();
     if (io.ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange)
+        return;
+    // In native multi-window mode, only the window currently containing the mouse
+    // should update the shared OS cursor so background windows don't reset it to Arrow.
+    if (io.NativeWindowMode && (io.MousePos.x <= -FLT_MAX * 0.5f || io.MousePos.y <= -FLT_MAX * 0.5f))
         return;
 
     ImGuiMouseCursor imgui_cursor = ImGui::GetMouseCursor();
@@ -762,10 +787,10 @@ static ImGuiMouseSource GetMouseSource(NSEvent* event)
 static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
 {
     // Only process events from the window containing ImGui view
-    if (!ImGui::FindViewportByPlatformHandle((__bridge void*)event.window))
+    if (event.window != view.window)
         return false;
-
     ImGuiIO& io = ImGui::GetIO();
+
     if (event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeRightMouseDown || event.type == NSEventTypeOtherMouseDown)
     {
         int button = (int)[event buttonNumber];
@@ -790,49 +815,16 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
 
     if (event.type == NSEventTypeMouseMoved || event.type == NSEventTypeLeftMouseDragged || event.type == NSEventTypeRightMouseDragged || event.type == NSEventTypeOtherMouseDragged)
     {
-        NSPoint mousePoint;
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-        {
-            mousePoint = NSEvent.mouseLocation;
-            mousePoint.y = CGDisplayPixelsHigh(kCGDirectMainDisplay) - mousePoint.y; // Normalize y coordinate to top-left of main display.
-        }
+        NSPoint mousePoint = event.locationInWindow;
+        if (event.window == nil)
+            mousePoint = [[view window] convertPointFromScreen:mousePoint];
+        mousePoint = [view convertPoint:mousePoint fromView:nil];
+        if ([view isFlipped])
+            mousePoint = NSMakePoint(mousePoint.x, mousePoint.y);
         else
-        {
-            mousePoint = event.locationInWindow;
-            if (event.window == nil)
-                mousePoint = [[view window] convertPointFromScreen:mousePoint];
-            mousePoint = [view convertPoint:mousePoint fromView:nil]; // Convert to local coordinates of view
-            if ([view isFlipped])
-                mousePoint = NSMakePoint(mousePoint.x, mousePoint.y);
-            else
-                mousePoint = NSMakePoint(mousePoint.x, view.bounds.size.height - mousePoint.y);
-        }
+            mousePoint = NSMakePoint(mousePoint.x, view.bounds.size.height - mousePoint.y);
         io.AddMouseSourceEvent(GetMouseSource(event));
         io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
-
-        // Report which viewport the mouse is hovering, respecting OS z-order.
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-        {
-            ImGuiID hovered_id = 0;
-            NSPoint screenPos = NSEvent.mouseLocation;
-            NSInteger winNum = [NSWindow windowNumberAtPoint:screenPos belowWindowWithWindowNumber:0];
-            if (winNum > 0)
-            {
-                ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-                for (int i = 0; i < platform_io.Viewports.Size; i++)
-                {
-                    ImGuiViewport* vp = platform_io.Viewports[i];
-                    NSWindow* vpWin = (__bridge NSWindow*)(vp->PlatformHandleRaw);
-                    if (vpWin && [vpWin windowNumber] == winNum)
-                    {
-                        hovered_id = vp->ID;
-                        break;
-                    }
-                }
-            }
-            io.AddMouseViewportEvent(hovered_id);
-        }
-
         return io.WantCaptureMouse;
     }
 
@@ -853,34 +845,13 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
         if (event.phase == NSEventPhaseCancelled)
             return false;
 
-        // Update mouse position and viewport so ImGui routes the scroll
-        // to the correct window.  Without this, scroll events that arrive
-        // before a mouseMoved in the target viewport would be dispatched
-        // to the previously-hovered viewport.
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-        {
-            NSPoint mousePoint = NSEvent.mouseLocation;
-            mousePoint.y = CGDisplayPixelsHigh(kCGDirectMainDisplay) - mousePoint.y;
-            io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
-
-            ImGuiID hovered_id = 0;
-            NSInteger winNum = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0];
-            if (winNum > 0)
-            {
-                ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-                for (int i = 0; i < platform_io.Viewports.Size; i++)
-                {
-                    ImGuiViewport* vp = platform_io.Viewports[i];
-                    NSWindow* vpWin = (__bridge NSWindow*)(vp->PlatformHandleRaw);
-                    if (vpWin && [vpWin windowNumber] == winNum)
-                    {
-                        hovered_id = vp->ID;
-                        break;
-                    }
-                }
-            }
-            io.AddMouseViewportEvent(hovered_id);
-        }
+        // SWIFTIMGUI_PATCH: Update local mouse position on scroll so unfocused windows
+        // scroll the exact hovered region immediately without requiring a prior mouseMoved.
+        NSPoint mousePoint = event.locationInWindow;
+        mousePoint = [view convertPoint:mousePoint fromView:nil];
+        if (![view isFlipped])
+            mousePoint.y = view.bounds.size.height - mousePoint.y;
+        io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
 
         double wheel_dx = 0.0;
         double wheel_dy = 0.0;
@@ -971,383 +942,48 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
     ImGui_ImplOSX_Data* bd = ImGui_ImplOSX_GetBackendData();
     if (bd->Monitor)
         return;
+    ImGuiContext* ownerCtx = bd->Context;
+    __weak NSView* weakView = view;
     NSEventMask eventMask = 0;
     eventMask |= NSEventMaskMouseMoved | NSEventMaskScrollWheel;
     eventMask |= NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged;
     eventMask |= NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged;
     eventMask |= NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged;
     eventMask |= NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
-    __block NSWindow* dragWindow = nil;
-    __block NSPoint dragStartMouseScreen = NSZeroPoint;
-    __block NSPoint dragStartWindowOrigin = NSZeroPoint;
-
     bd->Monitor = [NSEvent addLocalMonitorForEventsMatchingMask:eventMask
                                                         handler:^NSEvent* _Nullable(NSEvent* event)
     {
-        // Ctrl+Cmd+click+drag moves the window.
-        // Consume mouseDown/mouseUp so ImGui doesn't start its own drag,
-        // but let mouseDragged through so ImGui tracks the mouse position.
-        if (event.type == NSEventTypeLeftMouseDown
-            && (event.modifierFlags & NSEventModifierFlagControl)
-            && (event.modifierFlags & NSEventModifierFlagCommand)
-            && event.window != nil
-            && ImGui::FindViewportByPlatformHandle((__bridge void*)event.window) != nullptr)
+        NSView* targetView = weakView;
+        if (!targetView || !targetView.window || !ownerCtx)
+            return event;
+
+        ImGuiContext* prevCtx = ImGui::GetCurrentContext();
+        ImGui::SetCurrentContext(ownerCtx);
+        ImGui_ImplOSX_Data* curBd = ImGui_ImplOSX_GetBackendData();
+
+        if (event.window == targetView.window)
         {
-            dragWindow = event.window;
-            dragStartMouseScreen = NSEvent.mouseLocation;
-            dragStartWindowOrigin = dragWindow.frame.origin;
-            // Activate app and window immediately (the event is consumed so
-            // AppKit won't do its normal activation processing).
-            [NSApp activateIgnoringOtherApps:YES];
-            [dragWindow makeKeyAndOrderFront:nil];
-            return nil; // consume — prevents ImGui from starting its own drag
+            if (g_PreHandleEventCallback && g_PreHandleEventCallback((__bridge void*)event, (__bridge void*)targetView))
+            {
+                ImGui::SetCurrentContext(prevCtx);
+                return nil;
+            }
+            if (event.type == NSEventTypeMouseMoved || event.type == NSEventTypeScrollWheel)
+            {
+                if (curBd) curBd->HadMouseInside = true;
+            }
+            ImGui_ImplOSX_HandleEvent(event, targetView);
+        }
+        else if (event.type == NSEventTypeMouseMoved && curBd && curBd->HadMouseInside)
+        {
+            // Mouse moved into a different window — clear hover state in this window's context.
+            curBd->HadMouseInside = false;
+            ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         }
 
-        if (dragWindow)
-        {
-            if (event.type == NSEventTypeLeftMouseDragged)
-            {
-                NSPoint mouse = NSEvent.mouseLocation;
-                NSPoint origin = dragStartWindowOrigin;
-                origin.x += mouse.x - dragStartMouseScreen.x;
-                origin.y += mouse.y - dragStartMouseScreen.y;
-                [dragWindow setFrameOrigin:origin];
-                // Tell ImGui the platform moved this window so it updates
-                // its internal viewport position via GetWindowPos.
-                ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-                for (int i = 0; i < platform_io.Viewports.Size; i++)
-                {
-                    ImGuiViewport* vp = platform_io.Viewports[i];
-                    if (vp->PlatformHandleRaw == (__bridge void*)dragWindow)
-                    {
-                        vp->PlatformRequestMove = true;
-                        break;
-                    }
-                }
-                // Fall through to ImGui for mouse position tracking
-            }
-            if (event.type == NSEventTypeLeftMouseUp)
-            {
-                dragWindow = nil;
-                return nil; // consume — no matching mouseDown was sent to ImGui
-            }
-        }
-
-        ImGui_ImplOSX_HandleEvent(event, view);
+        ImGui::SetCurrentContext(prevCtx);
         return event;
     }];
-
-}
-
-//--------------------------------------------------------------------------------------------------------
-// MULTI-VIEWPORT / PLATFORM INTERFACE SUPPORT
-// This is an _advanced_ and _optional_ feature, allowing the back-end to create and handle multiple viewports simultaneously.
-// If you are new to dear imgui or creating a new binding for dear imgui, it is recommended that you completely ignore this section first..
-//--------------------------------------------------------------------------------------------------------
-
-struct ImGui_ImplOSX_ViewportData
-{
-    NSWindow*        Window;
-    bool             WindowOwned;
-
-    ImGui_ImplOSX_ViewportData()  { WindowOwned = false; }
-    ~ImGui_ImplOSX_ViewportData() { IM_ASSERT(Window == nil); }
-};
-
-@interface ImGui_ImplOSX_Window: NSWindow
-@end
-
-@implementation ImGui_ImplOSX_Window
-
-- (BOOL)canBecomeKeyWindow
-{
-    return YES;
-}
-
-@end
-
-static void ConvertNSRect(NSRect* r)
-{
-    NSArray<NSScreen*>* screens = NSScreen.screens;
-    if (screens.count == 0)
-        return;
-    NSRect firstScreenFrame = screens[0].frame;
-    IM_ASSERT(firstScreenFrame.origin.x == 0 && firstScreenFrame.origin.y == 0);
-    r->origin.y = firstScreenFrame.size.height - r->origin.y - r->size.height;
-}
-
-static void ImGui_ImplOSX_CreateWindow(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_Data* bd = ImGui_ImplOSX_GetBackendData();
-    ImGui_ImplOSX_ViewportData* vd = IM_NEW(ImGui_ImplOSX_ViewportData)();
-    viewport->PlatformUserData = vd;
-
-    NSScreen* screen = bd->Window.screen;
-    NSRect rect = NSMakeRect(viewport->Pos.x, viewport->Pos.y, viewport->Size.x, viewport->Size.y);
-    ConvertNSRect(&rect);
-
-    NSWindowStyleMask styleMask = 0;
-    if (viewport->Flags & ImGuiViewportFlags_NoDecoration)
-        styleMask |= NSWindowStyleMaskBorderless;
-    else
-        styleMask |= NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
-
-    NSWindow* window = [[ImGui_ImplOSX_Window alloc] initWithContentRect:rect
-                                                               styleMask:styleMask
-                                                                 backing:NSBackingStoreBuffered
-                                                                   defer:YES
-                                                                  screen:screen];
-    if (viewport->Flags & ImGuiViewportFlags_TopMost)
-        [window setLevel:NSFloatingWindowLevel];
-
-    window.title = @"Untitled";
-    window.opaque = YES;
-    window.hasShadow = YES;
-
-    KeyEventResponder* view = [[KeyEventResponder alloc] initWithFrame:rect];
-    if (floor(NSAppKitVersionNumber) > NSAppKitVersionNumber10_6 && ceil(NSAppKitVersionNumber) < NSAppKitVersionNumber10_15)
-    {
-        // Benefits OpenGL renderers on macOS 10.7-10.14: deprecated in 10.14, on by default since 10.15.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        [view setWantsBestResolutionOpenGLSurface:YES];
-#pragma clang diagnostic pop
-    }
-
-    window.contentView = view;
-
-    vd->Window = window;
-    vd->WindowOwned = true;
-    viewport->PlatformRequestResize = false;
-    viewport->PlatformHandle = viewport->PlatformHandleRaw = (__bridge_retained void*)window;
-}
-
-static void ImGui_ImplOSX_DestroyWindow(ImGuiViewport* viewport)
-{
-    if (ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData)
-    {
-        NSWindow* window = vd->Window;
-        bool owned = vd->WindowOwned;
-        if (window != nil && owned)
-        {
-            window.contentView = nil;
-            window.contentViewController = nil;
-            [window orderOut:nil];
-        }
-        vd->Window = nil;
-        IM_DELETE(vd);
-        if (owned && viewport->PlatformHandle != nullptr)
-        {
-            CFBridgingRelease(viewport->PlatformHandle);
-        }
-    }
-    viewport->PlatformUserData = viewport->PlatformHandle = viewport->PlatformHandleRaw = nullptr;
-}
-
-static void ImGui_ImplOSX_ShowWindow(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    if (viewport->Flags & ImGuiViewportFlags_NoFocusOnAppearing)
-        [vd->Window orderFront:nil];
-    else
-        [vd->Window makeKeyAndOrderFront:nil];
-
-    [vd->Window setIsVisible:YES];
-}
-
-static ImVec2 ImGui_ImplOSX_GetWindowPos(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    NSWindow* window = vd->Window;
-    NSRect frame = window.frame;
-    NSRect contentRect = window.contentLayoutRect;
-    if (window.styleMask & NSWindowStyleMaskFullSizeContentView) // No title bar windows should be considered.
-        contentRect = frame;
-
-    NSArray<NSScreen*>* screens = NSScreen.screens;
-    if (screens.count == 0)
-        return ImVec2(frame.origin.x, frame.origin.y);
-    NSRect firstScreenFrame = screens[0].frame;
-    return ImVec2(frame.origin.x, firstScreenFrame.size.height - frame.origin.y - contentRect.size.height);
-}
-
-static void ImGui_ImplOSX_SetWindowPos(ImGuiViewport* viewport, ImVec2 pos)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    NSWindow* window = vd->Window;
-    NSSize size = window.frame.size;
-
-    NSRect r = NSMakeRect(pos.x, pos.y, size.width, size.height);
-    ConvertNSRect(&r);
-    [window setFrameOrigin:r.origin];
-}
-
-static ImVec2 ImGui_ImplOSX_GetWindowSize(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    NSWindow* window = vd->Window;
-    NSSize size = window.contentLayoutRect.size;
-    return ImVec2(size.width, size.height);
-}
-
-static void ImGui_ImplOSX_SetWindowSize(ImGuiViewport* viewport, ImVec2 size)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    NSWindow* window = vd->Window;
-    NSRect rect = window.frame;
-    rect.origin.y -= (size.y - rect.size.height);
-    rect.size.width = size.x;
-    rect.size.height = size.y;
-    [window setFrame:rect display:YES];
-    [window invalidateShadow];
-}
-
-static ImVec2 ImGui_ImplOSX_GetWindowFramebufferScale(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    NSWindow* window = vd->Window;
-    const float fb_scale = (float)[window backingScaleFactor];
-    return ImVec2(fb_scale, fb_scale);
-}
-
-static void ImGui_ImplOSX_SetWindowFocus(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_Data* bd = ImGui_ImplOSX_GetBackendData();
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-    [vd->Window makeKeyAndOrderFront:bd->Window];
-}
-
-static bool ImGui_ImplOSX_GetWindowFocus(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    return vd->Window.isKeyWindow;
-}
-
-static bool ImGui_ImplOSX_GetWindowMinimized(ImGuiViewport* viewport)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    return vd->Window.isMiniaturized;
-}
-
-static void ImGui_ImplOSX_SetWindowTitle(ImGuiViewport* viewport, const char* title)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-
-    NSString* nsTitle = title ? [NSString stringWithUTF8String:title] : nil;
-    vd->Window.title = nsTitle ? nsTitle : @"";
-}
-
-static void ImGui_ImplOSX_SetWindowAlpha(ImGuiViewport* viewport, float alpha)
-{
-    ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)viewport->PlatformUserData;
-    IM_ASSERT(vd->Window != 0);
-    IM_ASSERT(alpha >= 0.0f && alpha <= 1.0f);
-
-    vd->Window.alphaValue = alpha;
-}
-
-static void ImGui_ImplOSX_UpdateMonitors()
-{
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Monitors.resize(0);
-
-    NSArray<NSScreen*>* screens = NSScreen.screens;
-    if (screens.count == 0)
-        return;
-
-    NSRect firstScreenFrame = screens[0].frame;
-    IM_ASSERT(firstScreenFrame.origin.x == 0 && firstScreenFrame.origin.y == 0);
-
-    for (NSScreen* screen in screens)
-    {
-        NSRect frame = screen.frame;
-        NSRect visibleFrame = screen.visibleFrame;
-        ConvertNSRect(&frame);
-        ConvertNSRect(&visibleFrame);
-
-        ImGuiPlatformMonitor imgui_monitor;
-        imgui_monitor.MainPos = ImVec2(frame.origin.x, frame.origin.y);
-        imgui_monitor.MainSize = ImVec2(frame.size.width, frame.size.height);
-        imgui_monitor.WorkPos = ImVec2(visibleFrame.origin.x, visibleFrame.origin.y);
-        imgui_monitor.WorkSize = ImVec2(visibleFrame.size.width, visibleFrame.size.height);
-        imgui_monitor.DpiScale = 1.0f;
-        imgui_monitor.PlatformHandle = (__bridge void*)screen;
-
-        platform_io.Monitors.push_back(imgui_monitor);
-    }
-}
-
-static void ImGui_ImplOSX_InitMultiViewportSupport()
-{
-    ImGui_ImplOSX_Data* bd = ImGui_ImplOSX_GetBackendData();
-
-    // Register platform interface (will be coupled with a renderer interface)
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Platform_CreateWindow = ImGui_ImplOSX_CreateWindow;
-    platform_io.Platform_DestroyWindow = ImGui_ImplOSX_DestroyWindow;
-    platform_io.Platform_ShowWindow = ImGui_ImplOSX_ShowWindow;
-    platform_io.Platform_SetWindowPos = ImGui_ImplOSX_SetWindowPos;
-    platform_io.Platform_GetWindowPos = ImGui_ImplOSX_GetWindowPos;
-    platform_io.Platform_SetWindowSize = ImGui_ImplOSX_SetWindowSize;
-    platform_io.Platform_GetWindowSize = ImGui_ImplOSX_GetWindowSize;
-    platform_io.Platform_GetWindowFramebufferScale = ImGui_ImplOSX_GetWindowFramebufferScale;
-    platform_io.Platform_SetWindowFocus = ImGui_ImplOSX_SetWindowFocus;
-    platform_io.Platform_GetWindowFocus = ImGui_ImplOSX_GetWindowFocus;
-    platform_io.Platform_GetWindowMinimized = ImGui_ImplOSX_GetWindowMinimized;
-    platform_io.Platform_SetWindowTitle = ImGui_ImplOSX_SetWindowTitle;
-    platform_io.Platform_SetWindowAlpha = ImGui_ImplOSX_SetWindowAlpha;
-
-    // Register main window handle (which is owned by the main application, not by us)
-    ImGuiViewport* main_viewport = ImGui::GetMainViewport();
-    ImGui_ImplOSX_ViewportData* vd = IM_NEW(ImGui_ImplOSX_ViewportData)();
-    vd->Window = bd->Window;
-    vd->WindowOwned = false;
-    main_viewport->PlatformUserData = vd;
-    main_viewport->PlatformHandle = (__bridge void*)bd->Window;
-
-    [NSNotificationCenter.defaultCenter addObserver:bd->Observer
-                                           selector:@selector(displaysDidChange:)
-                                               name:NSApplicationDidChangeScreenParametersNotification
-                                             object:nil];
-}
-
-static void ImGui_ImplOSX_ShutdownMultiViewportSupport()
-{
-    ImGui_ImplOSX_Data* bd = ImGui_ImplOSX_GetBackendData();
-    [NSNotificationCenter.defaultCenter removeObserver:bd->Observer
-                                                  name:NSApplicationDidChangeScreenParametersNotification
-                                                object:nil];
-    bd->Observer = nullptr;
-    bd->Window = nullptr;
-    if (bd->Monitor != nullptr)
-    {
-        [NSEvent removeMonitor:bd->Monitor];
-        bd->Monitor = nullptr;
-    }
-    ImGuiViewport* main_viewport = ImGui::GetMainViewport();
-    if (ImGui_ImplOSX_ViewportData* vd = (ImGui_ImplOSX_ViewportData*)main_viewport->PlatformUserData)
-    {
-        vd->Window = nil;
-        IM_DELETE(vd);
-    }
-    main_viewport->PlatformUserData = nullptr;
-    ImGui::DestroyPlatformWindows();
 }
 
 //-----------------------------------------------------------------------------

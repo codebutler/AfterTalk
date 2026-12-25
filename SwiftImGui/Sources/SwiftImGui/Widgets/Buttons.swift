@@ -394,15 +394,33 @@ public struct PlatinumBevelButton: UIComponent {
         let hovered = ImGui.IsItemHovered(0)
         let popupId = "##bevel_menu_\(id)"
 
+        let isNativeMultiWindow = NativeWindowManager.shared.isEnabled
+            && NativeWindowManager.shared.currentRenderingWindowKey != nil
+        let anchor = ImVec2(pos.x, pos.y + buttonSize.y)
+
         if clicked {
             if menuContent != nil {
-                ImGui.OpenPopup(popupId, 0)
+                if isNativeMultiWindow {
+                    if NativeWindowManager.shared.isPopupOpen(id: popupId) {
+                        NativeWindowManager.shared.dismissAllPopups()
+                    } else {
+                        NativeWindowManager.shared.openPopup(id: popupId, anchor: anchor)
+                    }
+                } else {
+                    ImGui.OpenPopup(popupId, 0)
+                }
             } else {
                 action?()
             }
         }
 
-        let popupOpen = menuContent != nil && ImGui.IsPopupOpen(popupId, 0)
+        let popupOpen: Bool = {
+            guard menuContent != nil else { return false }
+            if isNativeMultiWindow {
+                return NativeWindowManager.shared.isPopupOpen(id: popupId)
+            }
+            return ImGui.IsPopupOpen(popupId, 0)
+        }()
         let isPressed = (held && hovered) || popupOpen
 
         if let dl = ImGui.GetWindowDrawList() {
@@ -436,17 +454,28 @@ public struct PlatinumBevelButton: UIComponent {
         }
 
         if let tooltip, hovered && !popupOpen {
-            if ImGui.BeginTooltip() {
+            if isNativeMultiWindow {
+                NativeWindowManager.shared.enqueueTooltip(anchor: ImVec2(pos.x, pos.y + buttonSize.y + 4)) {
+                    ImGui.TextUnformatted(tooltip, nil)
+                }
+            } else if ImGui.BeginTooltip() {
                 ImGui.TextUnformatted(tooltip, nil)
                 ImGui.EndTooltip()
             }
         }
 
         if let menuContent {
-            ImGui.SetNextWindowPos(ImVec2(pos.x, pos.y + buttonSize.y), 0, ImVec2(0, 0))
-            if ImGui.BeginPopup(popupId, 0) {
-                menuContent()
-                ImGui.EndPopup()
+            if isNativeMultiWindow {
+                if popupOpen {
+                    NativeWindowManager.shared.updatePopupAnchorIfNeeded(id: popupId, anchor: anchor)
+                    NativeWindowManager.shared.enqueueMenuPopup(id: popupId, anchor: anchor, content: menuContent)
+                }
+            } else {
+                ImGui.SetNextWindowPos(anchor, 0, ImVec2(0, 0))
+                if ImGui.BeginPopup(popupId, 0) {
+                    menuContent()
+                    ImGui.EndPopup()
+                }
             }
         }
     }

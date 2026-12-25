@@ -96,18 +96,49 @@ inline int CImGui_GetFontCount(void) {
     return ImGui::GetIO().Fonts->Fonts.Size;
 }
 
-inline void CImGui_SetViewportsEnabled(bool enabled) {
-    ImGuiIO& io = ImGui::GetIO();
-    if (enabled) {
-        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
-    } else {
-        io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
-    }
+inline ImFontAtlas* CImGui_CreateSharedFontAtlas(void) {
+    return new ImFontAtlas();
 }
 
-inline bool CImGui_IsViewportsEnabled(void) {
-    return (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+inline void CImGui_DestroySharedFontAtlas(ImFontAtlas* atlas) {
+    delete atlas;
 }
+
+inline ImGuiContext* CImGui_CreateContextWithAtlas(ImFontAtlas* sharedAtlas) {
+    return ImGui::CreateContext(sharedAtlas);
+}
+
+inline ImFontAtlas* CImGui_GetCurrentFontAtlas(void) {
+    return ImGui::GetIO().Fonts;
+}
+
+inline void CImGui_SetNativeWindowMode(bool enabled) {
+    ImGui::GetIO().NativeWindowMode = enabled;
+}
+
+inline void CImGui_SetAppFocused(bool focused) {
+    ImGui::GetIO().AppFocused = focused;
+}
+
+inline void CImGui_ClearMousePos(void) {
+    ImGui::GetIO().AddMousePosEvent(-3.402823466e+38f, -3.402823466e+38f);
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void CImGui_UpdateSharedFontAtlasNewFrame(ImFontAtlas* atlas, int frameCount, bool rendererHasTextures);
+uint32_t CImGui_GetPlatinumSchemeGeneration(void);
+void CImGui_ApplyCurrentPlatinumColorScheme(void);
+float CImGui_GetCurrentWindowTitleBarHeight(void);
+bool CImGui_IsCurrentWindowCollapsed(void);
+ImVec2 CImGui_GetCurrentWindowIdealSize(void);
+bool CImGui_RenderComboButton(const char* label, const char* previewValue, ImGuiComboFlags flags, bool popupOpen, ImVec2* outMin, ImVec2* outMax);
+bool CImGui_BeginNativeComboPopup(const char* name, float minWidth, float maxHeight);
+void CImGui_EndNativeComboPopup(void);
+#ifdef __cplusplus
+}
+#endif
 
 // Switch the current window draw list between nearest-neighbor and linear texture sampling
 // using Dear ImGui v1.93.1's standard backend sampler callbacks (no-op if backend has no callback).
@@ -148,12 +179,16 @@ inline void CImGui_SetClipboardText(const char* text) {
     ImGui::SetClipboardText(text);
 }
 
-// Register a callback for OS file drag-and-drop onto macOS viewport windows.
+// Register callbacks for OS file drag-and-drop and native chrome event interception on macOS.
 #ifdef __APPLE__
 #ifdef __cplusplus
-extern "C"
+extern "C" {
 #endif
 void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow));
+void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(void* nsEvent, void* nsView));
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 // Zero sensitive memory (e.g. password buffers) in a way the compiler will not elide.

@@ -17,7 +17,6 @@ struct MountedVolumesScreen: Screen {
     private var fskit: FSKitMountService { appState.fskitService }
 
     private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoDocking.rawValue |
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
