@@ -204,6 +204,7 @@ final class PrintSharingService {
 
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let resolver = self.peerNameResolver
             let papServer = PAPServer(
                 io: io,
                 interface: interfaceName,
@@ -211,7 +212,6 @@ final class PrintSharingService {
                 configuration: config,
                 onJobReceived: { [weak self] job in
                     let title = job.metadata.title ?? "Untitled"
-                    let resolver = await MainActor.run { self?.peerNameResolver }
                     let peerName = await resolver?(job.sourceAddress)
                     let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
                     let record: ReceivedPrintJobRecord
