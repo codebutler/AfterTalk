@@ -17,6 +17,9 @@ packages:
   swift-crypto:
     url: https://github.com/apple/swift-crypto
     from: "3.10.0"
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup
+    from: "2.7.5"
   swift-log:
     url: https://github.com/apple/swift-log
     from: "1.5.0"
@@ -95,6 +98,7 @@ targets:
           - "-lMacIPGateway"
           - "-lPAPProtocol"
           - "-lTimeServer"
+          - "-lRetroProxy"
           - "-lShared"
           - "-lUtilities"
       configs:
@@ -112,6 +116,7 @@ targets:
       - target: MacIPGateway
       - target: PAPProtocol
       - target: TimeServer
+      - target: RetroProxy
       - target: Utilities
       - target: Shared
       - sdk: FSKit.framework
@@ -133,6 +138,10 @@ targets:
         product: NIOPosix
       - package: swift-nio
         product: NIOConcurrencyHelpers
+      - package: swift-nio-ssl
+        product: NIOSSL
+      - package: SwiftSoup
+        product: SwiftSoup
       - package: swift-binary-parsing
         product: BinaryParsing
 
@@ -568,6 +577,49 @@ targets:
       - package: swift-nio
         product: NIOPosix
 
+  RetroProxy:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Libraries/RetroProxy
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: RetroProxy
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOAtomics.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIODarwin.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOLinux.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOOpenBSD.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOPosix.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps/CNIOWASI.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOWindows/include/module.modulemap"
+          - "-Xcc"
+          - "-fmodule-map-file=$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include/module.modulemap"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-atomics/Sources/_AtomicsShims/include"
+          - "-Xcc"
+          - "-I$(OBJROOT)/../../SourcePackages/checkouts/swift-nio/Sources/CNIOAtomics/include"
+    dependencies:
+      - package: swift-log
+        product: Logging
+      - package: SwiftSoup
+        product: SwiftSoup
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio-ssl
+        product: NIOSSL
   Utilities:
     type: library.static
     platform: macOS
@@ -651,6 +703,10 @@ targets:
         product: NIOPosix
       - package: swift-nio
         product: NIOConcurrencyHelpers
+      - package: swift-nio-ssl
+        product: NIOSSL
+      - package: SwiftSoup
+        product: SwiftSoup
       - package: swift-binary-parsing
         product: BinaryParsing
 
@@ -665,6 +721,7 @@ schemes:
         MacIPGateway: all
         PAPProtocol: all
         TimeServer: all
+        RetroProxy: all
         Utilities: all
         Shared: all
     run:

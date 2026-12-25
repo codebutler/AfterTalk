@@ -66,6 +66,9 @@ struct AfterTalkScene: Scene {
                 state.helperMonitor.disconnect()
             }
         }
+        if state.showRetroProxyLog {
+            RetroProxyLogScreen(appState: state).render()
+        }
 
         // Render Chooser window if open
         if state.showChooser {
@@ -183,12 +186,14 @@ MainActor.assumeIsolated {
         let runningPrint = appState.printSharingService.isRunning
         let runningMacIP = appState.macIPGatewayService.isRunning
         let runningTime = appState.timeServerService.isRunning
+        let runningProxy = appState.retroProxyService.isAnyRunning
         let runningRouter = appState.routerService.isRunning
         var activeNames: [String] = []
         if runningFile { activeNames.append("AppleShare") }
         if runningPrint { activeNames.append("Virtual LaserWriter") }
         if runningMacIP { activeNames.append("MacIP Gateway") }
         if runningTime { activeNames.append("Network Time Server") }
+        if runningProxy { activeNames.append("Retro Proxy") }
         if runningRouter { activeNames.append("AppleTalk Router") }
         let joined = activeNames.joined(separator: ", ")
         alert.messageText = "Stop \(joined) and quit AfterTalk?"
@@ -518,6 +523,12 @@ MainActor.assumeIsolated {
             NativeMenuItem("Network Time Settings...") {
                 appState.openTimeSettingsWindow()
             }
+            NativeMenuItem("Retro Proxy Settings...") {
+                appState.openRetroProxySettingsWindow()
+            }
+            NativeMenuItem("Retro Proxy Log...") {
+                appState.openRetroProxyLogWindow()
+            }
             NativeMenuSeparator()
             NativeMenuItem("AppleTalk Tools...") {
                 appState.openAppleTalkToolsWindow()
@@ -613,6 +624,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.appleTalkRouter)
+                    }
+                }
+                if appState.showRetroProxyLog {
+                    NativeMenuItem("Retro Proxy Log", isChecked: {
+                        if case .retroProxyLog = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
                     }
                 }
                 if appState.showHelperMonitor {

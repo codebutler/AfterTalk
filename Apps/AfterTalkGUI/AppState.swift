@@ -211,6 +211,7 @@ enum FocusedWindowKind {
     case appleTalkRouter
     case helperMonitor
     case peers
+    case retroProxyLog
 }
 
 /// Stable ImGui window IDs so renaming visible titles never breaks focus routing
@@ -227,6 +228,7 @@ enum AfterTalkWindowID {
     static let appleTalkRouter = "###appletalk_router"
     static let helperMonitor = "###helper_monitor"
     static let peers = "###peers"
+    static let retroProxyLog = "###retro_proxy_log"
 }
 
 /// Main application state container
@@ -259,6 +261,7 @@ final class AppState {
     @State var showAppleTalkRouter: Bool = false
     @State var showHelperMonitor: Bool = false
     @State var showPeers: Bool = false
+    @State var showRetroProxyLog: Bool = false
 
     /// Server Address modal trigger (opened from Chooser's "Server Address..." button)
     @State var showServerAddressModal: Bool = false
@@ -290,6 +293,7 @@ final class AppState {
     let printSharingService = PrintSharingService()
     let macIPGatewayService = MacIPGatewayService()
     let timeServerService = TimeServerService()
+    let retroProxyService = RetroProxyService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
     let pingService = AppleTalkPingService()
@@ -508,7 +512,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || routerService.isRunning
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
     }
 
     // MARK: - Unified Chooser Server List
@@ -1036,6 +1040,9 @@ final class AppState {
         case .peers:
             showPeers = false
             _focusedWindow = nil
+        case .retroProxyLog:
+            showRetroProxyLog = false
+            _focusedWindow = nil
         case nil:
             if let entry = _focusedGetInfo {
                 entry.isOpen = false
@@ -1053,7 +1060,7 @@ final class AppState {
 
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSettings || showAppleShareActivity
-            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter || showHelperMonitor
+            || showMountedVolumes || showAppleTalkTools || showAppleTalkRouter || showHelperMonitor || showRetroProxyLog
     }
 
     /// Show (or bring to front) the floating AfterTalk Toolbar palette.
@@ -1116,6 +1123,14 @@ final class AppState {
         openSettingsWindow(tab: 5)
     }
 
+    func openRetroProxySettingsWindow() {
+        openSettingsWindow(tab: 6)
+    }
+
+    func openRetroProxyLogWindow() {
+        showRetroProxyLog = true
+        SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+    }
     func openAppleShareActivityWindow() {
         showAppleShareActivity = true
         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
@@ -1974,6 +1989,7 @@ final class AppState {
         printSharingService.stop()
         macIPGatewayService.stop()
         timeServerService.stop()
+        retroProxyService.stopAll()
         routerService.stop()
         p2pService.stop()
         fskitService.stopAllManagedMounts()
