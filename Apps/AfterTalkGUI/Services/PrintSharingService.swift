@@ -30,7 +30,7 @@ enum PrintDestinationKind: Int32, CaseIterable {
     var label: String {
         switch self {
         case .savePDF: return "Save as PDF"
-        case .savePostScript: return "Save PostScript (.ps)"
+        case .savePostScript: return "Save as PostScript"
         case .cupsPrinter: return "Forward to CUPS Printer"
         }
     }

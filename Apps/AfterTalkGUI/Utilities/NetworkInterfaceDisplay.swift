@@ -59,7 +59,7 @@ enum NetworkInterfaceDisplay {
     static func label(for bsdName: String) -> String {
         guard !bsdName.isEmpty && bsdName != "(none)" else { return "No Interface" }
         if bsdName.lowercased().hasPrefix("ltoudp://") {
-            return "LocalTalk (LToUDP)"
+            return "LocalTalk over UDP"
         }
         if bsdName.lowercased().hasPrefix("aurp://") {
             let host = String(bsdName.dropFirst("aurp://".count))

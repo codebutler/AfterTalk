@@ -125,7 +125,7 @@ struct SettingsScreen: Screen {
                 set: { appState.setEnableLToUDP($0) }
             )
             Spacing()
-            Checkbox("Enable LocalTalk over UDP (239.192.76.84:1954)", value: ltoUDPBinding)
+            Checkbox("Enable LocalTalk over UDP", value: ltoUDPBinding)
             Caption("Discovers Mini vMac, Snow, and TashRouter Macs with no Helper required.", wrapped: true)
 
             let statuses = appState.nbpBrowser.interfaceStatuses
@@ -192,8 +192,8 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
-        PlatinumGroupBox("AURP Tunnels (RFC 1504)", width: tabInnerWidth) { [self] in
-            Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers (UDP 387).", wrapped: true)
+        PlatinumGroupBox("AURP Tunnels", width: tabInnerWidth) { [self] in
+            Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers.", wrapped: true)
             Spacing()
             Child("##aurp_peers_list", size: ImVec2(boxInnerWidth, 64),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
@@ -467,7 +467,7 @@ struct SettingsScreen: Screen {
                     get: { sharing.tcpPort },
                     set: { sharing.tcpPort = String($0.filter(\.isNumber).prefix(5)); sharing.persistConfig() }
                 )
-                Checkbox("Enable TCP/IP (port 548)", value: tcpBinding)
+                Checkbox("Enable TCP/IP", value: tcpBinding)
                 if sharing.enableTCP {
                     SameLine(spacing: 14)
                     Text("Port:").alignTextToFramePadding()
