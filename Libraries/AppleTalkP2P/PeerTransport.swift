@@ -848,13 +848,8 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let cur = ptr {
             let flags = Int32(cur.pointee.ifa_flags)
-            #if canImport(Glibc)
-            let upFlag = Int32(IFF_UP.rawValue)
-            let loopFlag = Int32(IFF_LOOPBACK.rawValue)
-            #else
-            let upFlag = IFF_UP
-            let loopFlag = IFF_LOOPBACK
-            #endif
+            let upFlag = Int32(IFF_UP)
+            let loopFlag = Int32(IFF_LOOPBACK)
             if (flags & upFlag) != 0 && (flags & loopFlag) == 0,
                let addr = cur.pointee.ifa_addr,
                addr.pointee.sa_family == sa_family_t(AF_INET) {
