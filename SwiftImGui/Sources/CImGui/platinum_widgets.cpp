@@ -1,0 +1,681 @@
+// platinum_widgets.cpp
+// CImGui
+//
+// Mac OS 9 Platinum CDEF widget & WDEF titlebar glyph hooks called from imgui_widgets.cpp.
+// Extracted out of vendored imgui_widgets.cpp so upstream Dear ImGui upgrades stay surgical.
+
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "include/platinum_hooks.h"
+#include "include/platinum_cdef.h"
+#include "include/CImGui.h"
+
+// Shared glyph renderer for 4bpp nibble-indexed bitmaps (checkboxes & radio buttons)
+static void PlatinumRenderGlyph(
+    ImDrawList* dl,
+    ImVec2 pos,
+    float scale,
+    const uint8_t* data,
+    int w,
+    int h,
+    bool is4bppLinear = true,
+    bool dimmed = false)
+{
+    for (int y = 0; y < h; y++)
+    {
+        for (int x = 0; x < w; x++)
+        {
+            uint8_t val = data[y * w + x];
+            if (val == 15 && is4bppLinear)
+                continue; // 0xF = transparent
+            uint8_t gray = is4bppLinear ? (val * 0x11) : val;
+            if (dimmed)
+                gray = (uint8_t)(0x77 + ((int)gray * (0xDD - 0x77)) / 255);
+            ImU32 col = IM_COL32(gray, gray, gray, 0xFF);
+            float px = pos.x + x * scale;
+            float py = pos.y + y * scale;
+            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + scale, py + scale), col);
+        }
+    }
+}
+
+// Shared WDEF 64 13x13 titlebar widget glyph renderer (Close & Collapse boxes)
+static void PlatinumRenderTitlebarGlyph(
+    ImGuiWindow* window,
+    const ImRect& bb,
+    ImGuiID id,
+    bool depressed,
+    const uint8_t glyph_inactive[13][13],
+    const uint8_t glyph_active[13][13])
+{
+    ImGui::RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
+
+    const float gx = bb.Min.x;
+    const float gy = bb.Min.y;
+    const float scale = bb.GetWidth() / 13.0f;
+
+    static const ImU32 clut_inactive[9] = {
+        IM_COL32(0xFF, 0xFF, 0xFF, 0xFF),  // 0x0
+        IM_COL32(0xCC, 0xCC, 0xCC, 0xFF),  // 0x1
+        IM_COL32(0x99, 0x99, 0x99, 0xFF),  // 0x2
+        IM_COL32(0xEE, 0xEE, 0xEE, 0xFF),  // 0x3
+        IM_COL32(0xDD, 0xDD, 0xDD, 0xFF),  // 0x4
+        IM_COL32(0xBB, 0xBB, 0xBB, 0xFF),  // 0x5
+        IM_COL32(0xAA, 0xAA, 0xAA, 0xFF),  // 0x6
+        IM_COL32(0x88, 0x88, 0x88, 0xFF),  // 0x7
+        IM_COL32(0x22, 0x22, 0x22, 0xFF),  // 0x8
+    };
+
+    static const ImU32 clut_active[11] = {
+        IM_COL32(0xFF, 0xFF, 0xFF, 0xFF),  // 0x0
+        IM_COL32(0xCC, 0xCC, 0xCC, 0xFF),  // 0x1
+        IM_COL32(0x99, 0x99, 0x99, 0xFF),  // 0x2
+        IM_COL32(0x66, 0x66, 0x66, 0xFF),  // 0x3
+        IM_COL32(0xBB, 0xBB, 0xBB, 0xFF),  // 0x4
+        IM_COL32(0xAA, 0xAA, 0xAA, 0xFF),  // 0x5
+        IM_COL32(0x88, 0x88, 0x88, 0xFF),  // 0x6
+        IM_COL32(0x77, 0x77, 0x77, 0xFF),  // 0x7
+        IM_COL32(0x55, 0x55, 0x55, 0xFF),  // 0x8
+        IM_COL32(0x44, 0x44, 0x44, 0xFF),  // 0x9
+        IM_COL32(0x22, 0x22, 0x22, 0xFF),  // 0xA
+    };
+
+    const uint8_t (*glyph)[13] = depressed ? glyph_active : glyph_inactive;
+    const ImU32* clut = depressed ? clut_active : clut_inactive;
+
+    for (int y = 0; y < 13; y++)
+    {
+        for (int x = 0; x < 13; x++)
+        {
+            uint8_t idx = glyph[y][x];
+            ImU32 col = clut[idx];
+            float px = gx + x * scale;
+            float py = gy + y * scale;
+            window->DrawList->AddRectFilled(ImVec2(px, py), ImVec2(px + scale, py + scale), col);
+        }
+    }
+}
+
+void PlatinumRenderCloseButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed)
+{
+    // WDEF 64 Widget index 0 = Close (actual pixel data from wdef_64.bin)
+    static const uint8_t glyph_inactive[13][13] = {
+        {0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x1},
+        {0x7, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x0},
+        {0x7, 0x8, 0x0, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x2, 0x2, 0x6, 0x6, 0x5, 0x5, 0x1, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x2, 0x6, 0x6, 0x5, 0x5, 0x1, 0x1, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x6, 0x6, 0x5, 0x5, 0x1, 0x1, 0x4, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x6, 0x5, 0x5, 0x1, 0x1, 0x4, 0x4, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x5, 0x5, 0x1, 0x1, 0x4, 0x4, 0x3, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x5, 0x1, 0x1, 0x4, 0x4, 0x3, 0x3, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x1, 0x1, 0x4, 0x4, 0x3, 0x3, 0x0, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x0},
+        {0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
+    };
+    static const uint8_t glyph_active[13][13] = {
+        {0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x1},
+        {0x6, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0x0},
+        {0x6, 0xA, 0x9, 0x9, 0x8, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0xA, 0x0},
+        {0x6, 0xA, 0x9, 0x8, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0xA, 0x0},
+        {0x6, 0xA, 0x8, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0x2, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0x2, 0x2, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x3, 0x7, 0x7, 0x6, 0x6, 0x2, 0x2, 0x5, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x7, 0x7, 0x6, 0x6, 0x2, 0x2, 0x5, 0x5, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x7, 0x6, 0x6, 0x2, 0x2, 0x5, 0x5, 0x4, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x6, 0x6, 0x2, 0x2, 0x2, 0x2, 0x2, 0x2, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0x0},
+        {0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
+    };
+    PlatinumRenderTitlebarGlyph(window, bb, id, depressed, glyph_inactive, glyph_active);
+}
+
+void PlatinumRenderCollapseButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed)
+{
+    // WDEF 64 Widget index 2 = Collapse / WindowShade (actual pixel data from wdef_64.bin)
+    static const uint8_t glyph_inactive[13][13] = {
+        {0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x1},
+        {0x7, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x0},
+        {0x7, 0x8, 0x0, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x2, 0x2, 0x6, 0x6, 0x5, 0x5, 0x1, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x2, 0x6, 0x6, 0x5, 0x5, 0x1, 0x1, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x6, 0x5, 0x5, 0x1, 0x1, 0x4, 0x4, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x5, 0x1, 0x1, 0x4, 0x4, 0x3, 0x3, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x1, 0x1, 0x4, 0x4, 0x3, 0x3, 0x0, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x1, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x7, 0x8, 0x0},
+        {0x7, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x8, 0x0},
+        {0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
+    };
+    static const uint8_t glyph_active[13][13] = {
+        {0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x6, 0x1},
+        {0x6, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0x0},
+        {0x6, 0xA, 0x9, 0x9, 0x8, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0xA, 0x0},
+        {0x6, 0xA, 0x9, 0x8, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0xA, 0x0},
+        {0x6, 0xA, 0x8, 0x8, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0x0},
+        {0x6, 0xA, 0x3, 0x3, 0x7, 0x7, 0x6, 0x6, 0x2, 0x2, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0x0},
+        {0x6, 0xA, 0x7, 0x7, 0x6, 0x6, 0x2, 0x2, 0x5, 0x5, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x7, 0x6, 0x6, 0x2, 0x2, 0x5, 0x5, 0x4, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0x6, 0x6, 0x2, 0x2, 0x2, 0x2, 0x2, 0x2, 0x2, 0xA, 0x0},
+        {0x6, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0xA, 0x0},
+        {0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
+    };
+    PlatinumRenderTitlebarGlyph(window, bb, id, depressed, glyph_inactive, glyph_active);
+}
+
+void PlatinumRenderPushButton(
+    ImGuiWindow* window,
+    const ImRect& bb,
+    const char* label,
+    const ImVec2& label_size,
+    bool hovered,
+    bool held,
+    bool is_default_btn)
+{
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+    const bool btn_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
+    platinum_draw_push_button(
+        window->DrawList,
+        (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y,
+        btn_active, (held && hovered), is_default_btn);
+
+    ImGui::PushStyleColor(
+        ImGuiCol_Text,
+        !btn_active ? ImVec4(0.53f, 0.53f, 0.53f, 1.0f) :
+        (held && hovered) ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    ImGui::RenderTextClipped(
+        bb.Min + style.FramePadding,
+        bb.Max - style.FramePadding,
+        label, NULL, &label_size, style.ButtonTextAlign, &bb);
+    ImGui::PopStyleColor();
+}
+
+void PlatinumScrollbarAdjustTrack(ImRect& bb, ImGuiAxis axis)
+{
+    const float arrow_sz = 16.0f;
+    if (axis == ImGuiAxis_Y)
+        bb.Max.y -= arrow_sz * 2.0f;
+    else
+        bb.Max.x -= arrow_sz * 2.0f;
+}
+
+void PlatinumScrollbarBeginArrowCheck(
+    ImGuiAxis axis,
+    const ImRect& bb_frame,
+    bool held,
+    bool& out_arrow_held,
+    bool& out_started_on_arrow,
+    int& out_arrow_dir)
+{
+    ImGuiContext& g = *GImGui;
+    // Only one scrollbar can be active at a time
+    static int platinum_initial_arrow = 0; // 0=none, 1=up/left, 2=down/right
+    out_arrow_held = false;
+    out_arrow_dir = 0;
+
+    if (held)
+    {
+        const float mouse_v = g.IO.MousePos[axis];
+        const float sb_end = bb_frame.Max[axis];
+        const float arrow_sz = 16.0f;
+
+        if (g.ActiveIdIsJustActivated)
+        {
+            if (mouse_v >= sb_end - arrow_sz * 2.0f)
+                platinum_initial_arrow = (mouse_v < sb_end - arrow_sz) ? 1 : 2;
+            else
+                platinum_initial_arrow = 0;
+        }
+
+        if (platinum_initial_arrow != 0 && mouse_v >= sb_end - arrow_sz * 2.0f)
+        {
+            int current_arrow = (mouse_v < sb_end - arrow_sz) ? 1 : 2;
+            if (current_arrow == platinum_initial_arrow)
+            {
+                out_arrow_held = true;
+                out_arrow_dir = current_arrow;
+            }
+        }
+    }
+
+    out_started_on_arrow = (platinum_initial_arrow != 0);
+}
+
+void PlatinumScrollbarApplyArrowScroll(
+    bool arrow_held,
+    int arrow_dir,
+    bool allow_interaction,
+    float grab_h_norm,
+    ImS64* p_scroll_v,
+    ImS64 scroll_max,
+    float scrollbar_size_v,
+    float grab_h_pixels,
+    float& scroll_ratio,
+    float& grab_v_norm)
+{
+    if (!arrow_held || !allow_interaction || grab_h_norm >= 1.0f)
+        return;
+
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_Repeat))
+    {
+        const ImS64 line_scroll = 20;
+        if (arrow_dir == 1)
+            *p_scroll_v = ImMax(*p_scroll_v - line_scroll, (ImS64)0);
+        else
+            *p_scroll_v = ImMin(*p_scroll_v + line_scroll, scroll_max);
+    }
+    scroll_ratio = ImSaturate((float)*p_scroll_v / (float)scroll_max);
+    grab_v_norm = scroll_ratio * (scrollbar_size_v - grab_h_pixels) / scrollbar_size_v;
+}
+
+void PlatinumRenderScrollbar(
+    ImGuiWindow* window,
+    ImGuiAxis axis,
+    const ImRect& bb,
+    const ImRect& bb_frame,
+    const ImRect& grab_rect,
+    float grab_h_norm,
+    bool held,
+    int arrow_pressed)
+{
+    const bool window_focused = PlatinumIsWindowActive();
+    const bool scrollbar_active = window_focused && (grab_h_norm < 1.0f);
+
+    float grab_min_norm = 0.0f;
+    float grab_max_norm = 0.0f;
+    if (axis == ImGuiAxis_Y)
+    {
+        float track_range = bb.Max.y - bb.Min.y;
+        if (track_range > 0.0f)
+        {
+            grab_min_norm = ImClamp((grab_rect.Min.y - bb.Min.y) / track_range, 0.0f, 1.0f);
+            grab_max_norm = ImClamp((grab_rect.Max.y - bb.Min.y) / track_range, 0.0f, 1.0f);
+        }
+    }
+    else
+    {
+        float track_range = bb.Max.x - bb.Min.x;
+        if (track_range > 0.0f)
+        {
+            grab_min_norm = ImClamp((grab_rect.Min.x - bb.Min.x) / track_range, 0.0f, 1.0f);
+            grab_max_norm = ImClamp((grab_rect.Max.x - bb.Min.x) / track_range, 0.0f, 1.0f);
+        }
+    }
+
+    int sb_left = (int)bb_frame.Min.x;
+    int sb_top = (int)bb_frame.Min.y;
+    int sb_right = (int)bb_frame.Max.x;
+    int sb_bottom = (int)bb_frame.Max.y;
+    bool flush_child = (window->Flags & ImGuiWindowFlags_ChildWindow) != 0 && window->WindowBorderSize == 0.0f;
+    if (axis == ImGuiAxis_Y)
+    {
+        if (flush_child) sb_top -= 1;
+        sb_right += 1;
+        if (window->ScrollbarX) sb_bottom += 1;
+    }
+    else
+    {
+        if (flush_child) sb_left -= 1;
+        if (window->ScrollbarY) sb_right += 1;
+        sb_bottom += 1;
+    }
+
+    if (flush_child)
+        window->DrawList->PushClipRect(ImVec2((float)sb_left, (float)sb_top), ImVec2((float)sb_right, (float)sb_bottom), false);
+    platinum_draw_scrollbar(
+        window->DrawList,
+        sb_left, sb_top, sb_right, sb_bottom,
+        (axis == ImGuiAxis_Y) ? 0 : 1,
+        grab_min_norm, grab_max_norm,
+        scrollbar_active, held, arrow_pressed, window_focused);
+    if (flush_child)
+        window->DrawList->PopClipRect();
+}
+
+void PlatinumRenderCheckbox(
+    ImGuiWindow* window,
+    const ImRect& check_bb,
+    float square_sz,
+    const char* label,
+    const ImVec2& label_size,
+    bool checked,
+    bool mixed_value)
+{
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+
+    // 12x12 4bpp checkbox glyphs (CDEF 23 variant 1) — nibble N -> gray N*0x11, 15 = transparent
+    static const uint8_t cb_unchecked[12][12] = {
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        { 0,15,15,15,15,15,15,15,15,15,13, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,13, 8, 8, 8, 8, 8, 8, 8, 8, 8, 0},
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+    static const uint8_t cb_checked[12][12] = {
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        { 0,15,15,15,15,15,15,15,15,15,13, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 0, 0},
+        { 0,15,13,13,13,13,13,13,13, 0, 0, 0},
+        { 0,15,13,13,13,13,13,13, 0, 0, 5, 0},
+        { 0,15, 0, 0,13,13,13, 0, 0, 7, 7, 0},
+        { 0,15,13, 0, 0,13, 0, 0, 7,10, 8, 0},
+        { 0,15,13,10, 0, 0, 0, 7,10,13, 8, 0},
+        { 0,15,13,13,10, 0, 7,10,13,13, 8, 0},
+        { 0,15,13,13,13, 7,10,13,13,13, 8, 0},
+        { 0,13, 8, 8, 8, 8, 8, 8, 8, 8, 8, 0},
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+    static const uint8_t cb_mixed[12][12] = {
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        { 0,15,15,15,15,15,15,15,15,15,13, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13, 0, 0, 0, 0, 0, 0,10, 8, 0},
+        { 0,15,13, 0, 0, 0, 0, 0, 0,10, 8, 0},
+        { 0,15,13,13,10,10,10,10,10,10, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,15,13,13,13,13,13,13,13,13, 8, 0},
+        { 0,13, 8, 8, 8, 8, 8, 8, 8, 8, 8, 0},
+        { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+
+    const uint8_t* glyph = &cb_unchecked[0][0];
+    if (checked) glyph = &cb_checked[0][0];
+    if (mixed_value) glyph = &cb_mixed[0][0];
+
+    const bool cb_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
+    const float native_sz = 12.0f;
+    const float offset_x = (square_sz - native_sz) * 0.5f;
+    const float offset_y = (square_sz - native_sz) * 0.5f;
+    PlatinumRenderGlyph(
+        window->DrawList,
+        ImVec2(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y),
+        1.0f, glyph, 12, 12, true, !cb_active);
+
+    if (label_size.x > 0.0f)
+    {
+        if (!cb_active) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x77, 0x77, 0x77, 255));
+        ImGui::RenderText(
+            ImVec2(check_bb.Min.x + native_sz + style.ItemInnerSpacing.x + offset_x, check_bb.Min.y + style.FramePadding.y),
+            label);
+        if (!cb_active) ImGui::PopStyleColor();
+    }
+}
+
+void PlatinumRenderRadioButton(
+    ImGuiWindow* window,
+    const ImRect& check_bb,
+    float square_sz,
+    const char* label,
+    const ImVec2& label_size,
+    bool active)
+{
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+
+    // 12x12 4bpp radio button glyphs (CDEF 23 variant 2)
+    static const uint8_t rb_unsel[12][12] = {
+        {15,15,15,15, 4, 0, 0, 4,15,15,15,15},
+        {15,15, 0, 5,13,13,13,11, 4, 0,15,15},
+        {15, 0,11,13,14,15,15,15,13, 8, 0,15},
+        {15, 5,13,14,15,15,14,14,13,11, 4,15},
+        { 4,13,14,15,15,14,14,13,13,11, 8, 4},
+        { 0,13,15,15,14,14,13,13,11,11, 8, 0},
+        { 0,13,15,14,14,13,13,11,11,10, 8, 0},
+        { 4,11,15,14,13,13,11,11,10,10, 8, 4},
+        {15, 5,13,13,13,11,11,10,10, 8, 4,15},
+        {15, 0, 8,11,11,11,10,10, 8, 8, 0,15},
+        {15,15, 0, 5, 8, 8, 8, 8, 4, 0,15,15},
+        {15,15,15,15, 4, 0, 0, 4,15,15,15,15},
+    };
+    static const uint8_t rb_sel[12][12] = {
+        {15,15,15,15, 2, 0, 0, 2,15,15,15,15},
+        {15,15, 2, 0, 4, 5, 5, 5, 4, 0,15,15},
+        {15, 2, 4, 5, 7, 7, 7, 8, 8, 9, 0,15},
+        {15, 0, 5, 7, 0, 0, 0, 0, 9, 9, 4,15},
+        { 2, 4, 7, 0, 0, 0, 0, 0, 0, 9,11, 4},
+        { 0, 5, 7, 0, 0, 0, 0, 0, 0,11,11, 0},
+        { 0, 5, 7, 0, 0, 0, 0, 0, 0,11,13, 0},
+        { 2, 5, 8, 0, 0, 0, 0, 0, 0,13,15, 4},
+        {15, 2, 8, 9, 0, 0, 0, 0,13,15, 4,15},
+        {15, 2, 9, 9, 9,11,11,13,15,15, 0,15},
+        {15,15, 2, 4,11,11,13,15, 4, 0,15,15},
+        {15,15,15,15, 4, 0, 0, 4,15,15,15,15},
+    };
+
+    const bool rb_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
+    const uint8_t* glyph = active ? &rb_sel[0][0] : &rb_unsel[0][0];
+    const float native_sz = 12.0f;
+    const float offset_x = (square_sz - native_sz) * 0.5f;
+    const float offset_y = (square_sz - native_sz) * 0.5f;
+    const ImVec2 glyph_pos(check_bb.Min.x + offset_x, check_bb.Min.y + offset_y);
+    PlatinumRenderGlyph(window->DrawList, glyph_pos, 1.0f, glyph, 12, 12, true, !rb_active);
+
+    if (label_size.x > 0.0f)
+    {
+        if (!rb_active) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x77, 0x77, 0x77, 255));
+        ImGui::RenderText(
+            ImVec2(glyph_pos.x + native_sz + style.ItemInnerSpacing.x + 2.0f, check_bb.Min.y + style.FramePadding.y),
+            label);
+        if (!rb_active) ImGui::PopStyleColor();
+    }
+}
+
+void PlatinumRenderProgressBar(
+    ImGuiWindow* window,
+    const ImRect& bb,
+    float fraction,
+    bool is_indeterminate,
+    const char* overlay)
+{
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+
+    int val = is_indeterminate ? 0 : (int)(ImClamp(fraction, 0.0f, 1.0f) * 100);
+    int anim_frame = (int)(ImGui::GetTime() * 10.0) % 4;
+    platinum_draw_progress_bar(
+        window->DrawList,
+        (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y,
+        val, 100, 0, is_indeterminate, PlatinumIsWindowActive(), anim_frame);
+
+    char overlay_buf[32];
+    if (!is_indeterminate || overlay != NULL)
+    {
+        if (!overlay)
+        {
+            ImFormatString(overlay_buf, IM_COUNTOF(overlay_buf), "%.0f%%", fraction * 100 + 0.01f);
+            overlay = overlay_buf;
+        }
+        ImVec2 overlay_size = ImGui::CalcTextSize(overlay, NULL);
+        if (overlay_size.x > 0.0f)
+        {
+            float text_x = (bb.Min.x + bb.Max.x - overlay_size.x) * 0.5f;
+            ImGui::RenderTextClipped(
+                ImVec2(ImClamp(text_x, bb.Min.x, bb.Max.x - overlay_size.x - style.ItemInnerSpacing.x), bb.Min.y),
+                bb.Max, overlay, NULL, &overlay_size, ImVec2(0.0f, 0.5f), &bb);
+        }
+    }
+}
+
+void PlatinumRenderMenuSeparator(ImGuiWindow* window)
+{
+    const float x1 = window->Pos.x + 2.0f;
+    const float x2 = window->Pos.x + window->Size.x - 2.0f;
+    const float sep_h = 6.0f;
+    const ImRect bb(ImVec2(x1, window->DC.CursorPos.y), ImVec2(x2, window->DC.CursorPos.y + sep_h));
+    ImGui::ItemSize(ImVec2(0.0f, sep_h));
+    if (ImGui::ItemAdd(bb, 0))
+    {
+        const float y = IM_TRUNC(bb.Min.y + 2.0f);
+        window->DrawList->AddRectFilled(ImVec2(x1, y), ImVec2(x2, y + 1.0f), IM_COL32(0xAA, 0xAA, 0xAA, 255));
+        window->DrawList->AddRectFilled(ImVec2(x1, y + 1.0f), ImVec2(x2, y + 2.0f), IM_COL32(0xFF, 0xFF, 0xFF, 255));
+    }
+}
+
+void PlatinumRenderSeparator(ImGuiWindow* window, const ImRect& bb)
+{
+    platinum_draw_separator(
+        window->DrawList,
+        (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y, true);
+}
+
+void PlatinumRenderComboButton(
+    ImGuiWindow* window,
+    const ImRect& bb,
+    float value_x2,
+    const char* label,
+    const ImVec2& label_size,
+    const char* preview_value,
+    ImGuiComboFlags flags,
+    bool popup_open)
+{
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+
+    bool combo_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled) && PlatinumIsWindowActive();
+    platinum_draw_popup_button(
+        window->DrawList,
+        (int)bb.Min.x, (int)bb.Min.y, (int)bb.Max.x, (int)bb.Max.y,
+        combo_active, popup_open);
+
+    ImVec4 text_col = !combo_active ? ImVec4(0.53f, 0.53f, 0.53f, 1.0f) :
+                      popup_open ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+    if (preview_value != NULL && !(flags & ImGuiComboFlags_NoPreview))
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, text_col);
+        const float combo_pad_x = ImMax(style.FramePadding.x, 8.0f);
+        ImGui::RenderTextClipped(
+            ImVec2(bb.Min.x + combo_pad_x, bb.Min.y + style.FramePadding.y),
+            ImVec2(value_x2 - 2.0f, bb.Max.y),
+            preview_value, NULL, NULL);
+        ImGui::PopStyleColor();
+    }
+    if (label_size.x > 0.0f)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, !combo_active ? ImVec4(0.53f, 0.53f, 0.53f, 1.0f) : ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        ImGui::RenderText(ImVec2(bb.Max.x + style.ItemInnerSpacing.x, bb.Min.y + style.FramePadding.y), label);
+        ImGui::PopStyleColor();
+    }
+}
+
+void PlatinumPushComboPopupStyle(void)
+{
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.87f, 0.87f, 0.87f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 3.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+}
+
+void PlatinumPopComboPopupStyle(void)
+{
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(3);
+}
+
+void PlatinumRenderSlider(
+    ImGuiWindow* window,
+    const ImRect& frame_bb,
+    const ImRect& grab_bb,
+    bool is_active_id,
+    bool horizontal)
+{
+    ImGuiContext& g = *GImGui;
+    const bool slider_active = !(g.CurrentItemFlags & ImGuiItemFlags_Disabled);
+    float value_norm = 0.0f;
+    if (horizontal)
+    {
+        float grab_center = grab_bb.Min.x + (grab_bb.Max.x - grab_bb.Min.x) * 0.5f;
+        float range = frame_bb.Max.x - frame_bb.Min.x;
+        value_norm = (range > 0.0f) ? (grab_center - frame_bb.Min.x) / range : 0.0f;
+    }
+    else
+    {
+        float grab_center = grab_bb.Min.y + (grab_bb.Max.y - grab_bb.Min.y) * 0.5f;
+        float range = frame_bb.Max.y - frame_bb.Min.y;
+        value_norm = (range > 0.0f) ? 1.0f - (grab_center - frame_bb.Min.y) / range : 0.0f;
+    }
+    value_norm = ImClamp(value_norm, 0.0f, 1.0f);
+
+    platinum_draw_slider(
+        window->DrawList,
+        (int)frame_bb.Min.x, (int)frame_bb.Min.y, (int)frame_bb.Max.x, (int)frame_bb.Max.y,
+        value_norm, slider_active && PlatinumIsWindowActive(), is_active_id, horizontal, 0);
+}
+
+void PlatinumRenderDisclosureTriangle(
+    ImGuiWindow* window,
+    const ImVec2& pos,
+    float size,
+    bool is_open,
+    bool depressed)
+{
+    platinum_draw_disclosure_triangle(
+        window->DrawList,
+        (int)pos.x, (int)pos.y,
+        (int)(pos.x + size), (int)(pos.y + size),
+        is_open, PlatinumIsWindowActive(), depressed);
+}
+
+void PlatinumRenderSelectableText(
+    ImGuiWindow* window,
+    const ImVec2& pos,
+    const ImVec2& size,
+    const ImRect& bb,
+    const char* label,
+    const char* label_end,
+    const ImVec2& label_size,
+    bool is_platinum_combo_item,
+    bool selected,
+    bool show_highlight_text,
+    bool disabled,
+    bool sel_win_active)
+{
+    ImGuiContext& g = *GImGui;
+    const ImGuiStyle& style = g.Style;
+
+    const bool platinum_invert = !disabled && show_highlight_text && sel_win_active;
+    const bool platinum_inactive_sel = !disabled && show_highlight_text && !sel_win_active;
+    if (platinum_invert)
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+    else if (platinum_inactive_sel)
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0x44, 0x44, 0x44, 255));
+
+    if (is_platinum_combo_item)
+    {
+        if (selected)
+        {
+            const float check_sz = g.FontSize * 0.62f;
+            const ImVec2 check_pos(window->Pos.x + 5.0f, pos.y + IM_TRUNC((size.y - check_sz) * 0.5f));
+            ImGui::RenderCheckMark(window->DrawList, check_pos, ImGui::GetColorU32(ImGuiCol_Text), check_sz);
+        }
+        const ImVec2 text_min(window->Pos.x + 20.0f, pos.y + IM_TRUNC((size.y - label_size.y) * 0.5f));
+        const ImVec2 text_max(bb.Max.x - 10.0f, pos.y + size.y);
+        ImGui::RenderTextClipped(text_min, text_max, label, label_end, &label_size, style.SelectableTextAlign, &bb);
+    }
+    else
+    {
+        ImGui::RenderTextClipped(
+            pos,
+            ImVec2(ImMin(pos.x + size.x, window->WorkRect.Max.x), pos.y + size.y),
+            label, label_end, &label_size, style.SelectableTextAlign, &bb);
+    }
+
+    if (platinum_invert || platinum_inactive_sel)
+        ImGui::PopStyleColor();
+}

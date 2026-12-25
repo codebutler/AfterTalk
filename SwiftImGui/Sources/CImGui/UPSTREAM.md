@@ -6,9 +6,10 @@
 
 ## Our Custom Files (Not From Upstream)
 - `include/CImGui.h` — Swift C++ interop helpers & cross-platform texture/clipboard/shortcut wrappers
-- `include/platinum_hooks.h` — Shared WDEF 64 hook interface called from `imgui.cpp` / `imgui_widgets.cpp`
+- `include/platinum_hooks.h` — Shared WDEF 64 & widget hook interface called from `imgui.cpp` / `imgui_widgets.cpp`
 - `include/platinum_cdef.h` — Classic Mac OS 9 Platinum CDEF renderer declarations
 - `platinum_wdef.cpp` — Extracted WDEF 64 outer frame, grow box, and Platinum global theme state
+- `platinum_widgets.cpp` — Extracted Platinum widget & titlebar glyph hooks called from `imgui_widgets.cpp`
 - `platinum_cdef.cpp` — Classic Mac OS 9 Platinum CDEF widget renderers
 - `platinum_quickdraw.cpp` — QuickDraw-style pixel primitives for Platinum CDEFs
 - `backends/imgui_impl_metal_bridge.mm` — Objective-C++ bridge for Metal + Cocoa (macOS)

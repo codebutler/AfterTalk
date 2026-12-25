@@ -32,4 +32,26 @@ void PlatinumRenderGrowBoxCorner(ImDrawList* dl, float sep_x, float sep_y, float
 // Consumes and resets the one-shot Platinum default-button flag set by PlatinumSetNextButtonDefault().
 bool PlatinumConsumeNextButtonDefault(void);
 
+// Platinum widget rendering & behavior hooks called from vendored imgui_widgets.cpp
+void PlatinumRenderCloseButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed);
+void PlatinumRenderCollapseButton(ImGuiWindow* window, const ImRect& bb, ImGuiID id, bool depressed);
+void PlatinumRenderPushButton(ImGuiWindow* window, const ImRect& bb, const char* label, const ImVec2& label_size, bool hovered, bool held, bool is_default_btn);
+
+void PlatinumScrollbarAdjustTrack(ImRect& bb, ImGuiAxis axis);
+void PlatinumScrollbarBeginArrowCheck(ImGuiAxis axis, const ImRect& bb_frame, bool held, bool& out_arrow_held, bool& out_started_on_arrow, int& out_arrow_dir);
+void PlatinumScrollbarApplyArrowScroll(bool arrow_held, int arrow_dir, bool allow_interaction, float grab_h_norm, ImS64* p_scroll_v, ImS64 scroll_max, float scrollbar_size_v, float grab_h_pixels, float& scroll_ratio, float& grab_v_norm);
+void PlatinumRenderScrollbar(ImGuiWindow* window, ImGuiAxis axis, const ImRect& bb, const ImRect& bb_frame, const ImRect& grab_rect, float grab_h_norm, bool held, int arrow_pressed);
+
+void PlatinumRenderCheckbox(ImGuiWindow* window, const ImRect& check_bb, float square_sz, const char* label, const ImVec2& label_size, bool checked, bool mixed_value);
+void PlatinumRenderRadioButton(ImGuiWindow* window, const ImRect& check_bb, float square_sz, const char* label, const ImVec2& label_size, bool active);
+void PlatinumRenderProgressBar(ImGuiWindow* window, const ImRect& bb, float fraction, bool is_indeterminate, const char* overlay);
+void PlatinumRenderMenuSeparator(ImGuiWindow* window);
+void PlatinumRenderSeparator(ImGuiWindow* window, const ImRect& bb);
+void PlatinumRenderComboButton(ImGuiWindow* window, const ImRect& bb, float value_x2, const char* label, const ImVec2& label_size, const char* preview_value, ImGuiComboFlags flags, bool popup_open);
+void PlatinumPushComboPopupStyle(void);
+void PlatinumPopComboPopupStyle(void);
+void PlatinumRenderSlider(ImGuiWindow* window, const ImRect& frame_bb, const ImRect& grab_bb, bool is_active_id, bool horizontal);
+void PlatinumRenderDisclosureTriangle(ImGuiWindow* window, const ImVec2& pos, float size, bool is_open, bool depressed);
+void PlatinumRenderSelectableText(ImGuiWindow* window, const ImVec2& pos, const ImVec2& size, const ImRect& bb, const char* label, const char* label_end, const ImVec2& label_size, bool is_platinum_combo_item, bool selected, bool show_highlight_text, bool disabled, bool sel_win_active);
+
 #endif /* PLATINUM_HOOKS_H */
