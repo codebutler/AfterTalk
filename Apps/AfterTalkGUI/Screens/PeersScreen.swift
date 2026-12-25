@@ -429,24 +429,39 @@ struct PeersScreen: Screen {
                         let card = filtered[i]
                         let isTrusted = snap.trustedPeers.contains { $0.peerID == card.peerID }
                         let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
-                        TableNextRow()
+                        TableNextRow(minRowHeight: 24)
 
                         TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(card.displayName).tooltip("ID \(card.fingerprint)\(card.note.isEmpty ? "" : "\n\(card.note)")")
+                        let peerIcon = SystemIconTextures.shared.peer16
+                        Canvas(width: 14, height: 22) { dl, rect in
+                            let iy = (rect.minY + (rect.size.y - 14) * 0.5).rounded()
+                            dl.pointee.AddImage(
+                                ImTextureRef(peerIcon),
+                                ImVec2(rect.minX, iy),
+                                ImVec2(rect.minX + 14, iy + 14),
+                                ImVec2(0, 0),
+                                ImVec2(1, 1),
+                                0xFFFFFFFF
+                            )
+                        }
+                        SameLine(spacing: 6)
+                        Text(card.displayName)
+                            .alignTextToFramePadding()
+                            .tooltip("ID \(card.fingerprint)\(card.note.isEmpty ? "" : "\n\(card.note)")")
 
                         TableNextColumn()
                         Text(card.zoneName.isEmpty ? "—" : card.zoneName)
+                            .alignTextToFramePadding()
 
                         TableNextColumn()
                         Text(card.isPublicOpen ? "Public" : "Approval")
+                            .alignTextToFramePadding()
 
                         TableNextColumn()
                         if isTrusted {
-                            TextDisabled("Trusted")
+                            TextDisabled("Trusted").alignTextToFramePadding()
                         } else if isPending {
-                            TextDisabled("Requested")
+                            TextDisabled("Requested").alignTextToFramePadding()
                         } else {
                             let label = card.isPublicOpen ? "Connect##dir_\(i)" : "Request##dir_\(i)"
                             Button(label, size: ImVec2(96, 0)) { [self] in

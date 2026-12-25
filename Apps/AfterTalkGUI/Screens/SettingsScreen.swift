@@ -196,6 +196,64 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
+        let p2p = appState.p2pService
+        let p2pSnap = p2p.snapshot
+        PlatinumGroupBox("Peer-to-Peer", width: tabInnerWidth) { [self] in
+            let currentP2PEnabled = p2pSnap.isRunning || p2p.isEnabled
+            let p2pEnableBinding = Binding<Bool>(
+                get: { currentP2PEnabled },
+                set: { on in
+                    guard on != currentP2PEnabled else { return }
+                    if on { p2p.start() } else { p2p.stop() }
+                }
+            )
+            Checkbox("Enable Peer-to-Peer Networking", value: p2pEnableBinding)
+            Caption("ID \(p2pSnap.fingerprint) · \(p2pSnap.visibility.displayLabel) · \(PlatinumForm.plural(p2pSnap.trustedPeers.count, "trusted peer"))", wrapped: true)
+
+            Spacing()
+            Button("Manage Peers...", size: ImVec2(128, 0)) { [self] in
+                appState.openPeersWindow(tab: 0)
+            }
+            SameLine(spacing: 8)
+            Button("Copy Peer Code", size: ImVec2(124, 0)) {
+                p2p.copyMyPeerCode()
+            }
+            SameLine(spacing: 8)
+            Button("Export ID...", size: ImVec2(92, 0)) {
+                p2p.beginExportIdentity()
+            }
+            SameLine(spacing: 8)
+            Button("Import ID...", size: ImVec2(92, 0)) {
+                p2p.beginImportIdentity()
+            }
+
+            Spacing()
+            let turnHostBinding = Binding<String>(
+                get: { p2p.turnHost },
+                set: { val in
+                    guard val != p2p.turnHost else { return }
+                    p2p.turnHost = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            let relayOnlyBinding = Binding<Bool>(
+                get: { p2p.turnRelayOnly },
+                set: { val in
+                    guard val != p2p.turnRelayOnly else { return }
+                    p2p.turnRelayOnly = val
+                    p2p.applySettingsChanges()
+                }
+            )
+            Text("TURN Relay:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            SetNextItemWidth(max(120, fieldWidth - 110))
+            InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
+            SameLine(spacing: 8)
+            Checkbox("Relay Only", value: relayOnlyBinding)
+        }
+
+        Spacing()
+
         PlatinumGroupBox("AURP Tunnels", width: tabInnerWidth) { [self] in
             Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers.", wrapped: true)
             ClassicSoftwareLinks(
@@ -281,64 +339,6 @@ struct SettingsScreen: Screen {
             Button("Configure Router...", size: ImVec2(cfgW, 0)) { [self] in
                 appState.openAppleTalkRouterWindow()
             }
-        }
-
-        Spacing()
-
-        let p2p = appState.p2pService
-        let p2pSnap = p2p.snapshot
-        PlatinumGroupBox("Peer-to-Peer", width: tabInnerWidth) { [self] in
-            let currentP2PEnabled = p2pSnap.isRunning || p2p.isEnabled
-            let p2pEnableBinding = Binding<Bool>(
-                get: { currentP2PEnabled },
-                set: { on in
-                    guard on != currentP2PEnabled else { return }
-                    if on { p2p.start() } else { p2p.stop() }
-                }
-            )
-            Checkbox("Enable Peer-to-Peer Networking", value: p2pEnableBinding)
-            Caption("ID \(p2pSnap.fingerprint) · \(p2pSnap.visibility.displayLabel) · \(PlatinumForm.plural(p2pSnap.trustedPeers.count, "trusted peer"))", wrapped: true)
-
-            Spacing()
-            Button("Manage Peers...", size: ImVec2(128, 0)) { [self] in
-                appState.openPeersWindow(tab: 0)
-            }
-            SameLine(spacing: 8)
-            Button("Copy Peer Code", size: ImVec2(124, 0)) {
-                p2p.copyMyPeerCode()
-            }
-            SameLine(spacing: 8)
-            Button("Export ID...", size: ImVec2(92, 0)) {
-                p2p.beginExportIdentity()
-            }
-            SameLine(spacing: 8)
-            Button("Import ID...", size: ImVec2(92, 0)) {
-                p2p.beginImportIdentity()
-            }
-
-            Spacing()
-            let turnHostBinding = Binding<String>(
-                get: { p2p.turnHost },
-                set: { val in
-                    guard val != p2p.turnHost else { return }
-                    p2p.turnHost = val
-                    p2p.applySettingsChanges()
-                }
-            )
-            let relayOnlyBinding = Binding<Bool>(
-                get: { p2p.turnRelayOnly },
-                set: { val in
-                    guard val != p2p.turnRelayOnly else { return }
-                    p2p.turnRelayOnly = val
-                    p2p.applySettingsChanges()
-                }
-            )
-            Text("TURN Relay:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: labelColX)
-            SetNextItemWidth(max(120, fieldWidth - 110))
-            InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
-            SameLine(spacing: 8)
-            Checkbox("Relay Only", value: relayOnlyBinding)
         }
 
         Spacing()
