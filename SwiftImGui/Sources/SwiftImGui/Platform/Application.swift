@@ -89,24 +89,14 @@ public final class Application {
             return
         }
 
-        // Create ImGui context
-        _ = ImGui.CreateContext(nil)
-        let io = ImGui.GetIO()
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
-        io.pointee.ConfigWindowsMoveFromTitleBarOnly = true
-        // Viewport windows are borderless — ImGui draws its own title bar.
-
-        // Use a stable absolute path for imgui.ini so window positions are
-        // restored regardless of the working directory at launch time.
-        let iniPath = Self.iniFilePath()
-        io.pointee.IniFilename = iniPath
-
-        // When the main window is not shown, force every ImGui window into
-        // its own OS-level viewport.
-        if !showsMainWindow {
-            io.pointee.ConfigViewportsNoAutoMerge = true
-        }
+        // Scale UI for Retina displays. Load fonts at native pixel size for
+        // crisp text, then set FontScaleDpi so ImGui maps back to logical points.
+        let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
+        ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: showsMainWindow,
+            iniFilename: Self.iniFilePath()
+        )
 
         // Create the main window + MTKView (or a bare NSView when windowless)
         let window: NSWindow?
@@ -165,95 +155,6 @@ public final class Application {
             window = offscreen
             mtkView = nil
         }
-
-        // Scale UI for Retina displays. Load fonts at native pixel size for
-        // crisp text, then set FontScaleDpi so ImGui maps back to logical points.
-        // All style dimensions below are in logical points (no ScaleAllSizes double-scaling).
-        let dpiScale = Float(NSScreen.main?.backingScaleFactor ?? 1.0)
-        let style = ImGui.GetStyle()
-        style.pointee.FontScaleDpi = 1.0 / dpiScale
-
-        // Classic Mac OS 9 Platinum appearance (all dimensions in logical points)
-        style.pointee.WindowRounding = 0.0
-        style.pointee.ChildRounding = 0.0
-        style.pointee.FrameRounding = 0.0
-        style.pointee.PopupRounding = 0.0
-        style.pointee.ScrollbarRounding = 0.0
-        style.pointee.GrabRounding = 0.0
-        style.pointee.TabRounding = 0.0
-        style.pointee.WindowBorderSize = 1.0 // Triggers Platinum WDEF 64 frame rendering
-        style.pointee.FrameBorderSize = 1.0  // Triggers Platinum CDEF control rendering
-        style.pointee.PopupBorderSize = 1.0
-        style.pointee.ChildBorderSize = 1.0
-        style.pointee.WindowTitleAlign = ImVec2(0.5, 0.5) // Centered title
-        // Platinum frame: titlebar_inset(2) + FramePadding.x = 4 → FramePadding.x = 2
-        style.pointee.FramePadding = ImVec2(2.0, 3.0)
-        style.pointee.WindowPadding = ImVec2(8.0, 6.0)
-        style.pointee.ItemSpacing = ImVec2(8.0, 4.0)
-        style.pointee.ItemInnerSpacing = ImVec2(4.0, 4.0)
-        style.pointee.CellPadding = ImVec2(6.0, 3.0)
-        // Mac OS 9 scrollbar interior track is 15pt (matches WDEF 64 grow box: 22 - 7 = 15pt)
-        style.pointee.ScrollbarSize = 15.0
-
-        // Complete Platinum base color palette (eliminates all dark ImGui defaults)
-        withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in
-            colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
-                colors[Int(ImGuiCol_Text.rawValue)]                 = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_TextDisabled.rawValue)]         = ImVec4(0.47, 0.47, 0.47, 1.0) // #777777
-                colors[Int(ImGuiCol_WindowBg.rawValue)]             = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD
-                colors[Int(ImGuiCol_ChildBg.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_PopupBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0) // #DDDDDD Platinum menu
-                colors[Int(ImGuiCol_Border.rawValue)]               = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_BorderShadow.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_FrameBg.rawValue)]              = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_FrameBgHovered.rawValue)]       = ImVec4(0.96, 0.96, 0.96, 1.0)
-                colors[Int(ImGuiCol_FrameBgActive.rawValue)]        = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_TitleBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TitleBgActive.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_TitleBgCollapsed.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_MenuBarBg.rawValue)]            = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ScrollbarBg.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrab.rawValue)]        = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrabHovered.rawValue)] = ImVec4(0.67, 0.67, 0.67, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrabActive.rawValue)]  = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_CheckMark.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_SliderGrab.rawValue)]           = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_SliderGrabActive.rawValue)]     = ImVec4(0.40, 0.40, 0.40, 1.0)
-                colors[Int(ImGuiCol_Button.rawValue)]               = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ButtonHovered.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_ButtonActive.rawValue)]         = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_Separator.rawValue)]            = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_SeparatorHovered.rawValue)]     = ImVec4(0.53, 0.53, 0.53, 1.0)
-                colors[Int(ImGuiCol_SeparatorActive.rawValue)]      = ImVec4(0.33, 0.33, 0.33, 1.0)
-                // WDEF 64 draws its own diagonal grow box — hide ImGui's resize triangle
-                colors[Int(ImGuiCol_ResizeGrip.rawValue)]           = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_ResizeGripHovered.rawValue)]    = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_ResizeGripActive.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_Tab.rawValue)]                  = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_TabHovered.rawValue)]           = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TabSelected.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_TableHeaderBg.rawValue)]        = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TableBorderStrong.rawValue)]    = ImVec4(0.60, 0.60, 0.60, 1.0)
-                // Translucent black blends cleanly on both white rows and dark selected rows
-                colors[Int(ImGuiCol_TableBorderLight.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.13)
-                colors[Int(ImGuiCol_TableRowBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_TableRowBgAlt.rawValue)]        = ImVec4(0.97, 0.97, 0.97, 1.0)
-                colors[Int(ImGuiCol_ModalWindowDimBg.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.12)
-                // Hide ImGui's nav cursor — Platinum uses its own focus ring (CDEF 17)
-                colors[Int(ImGuiCol_NavCursor.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_DragDropTarget.rawValue)]       = ImVec4(0.20, 0.20, 0.40, 0.75)
-            }
-        }
-
-        // Apply default color scheme (Lavender)
-        // c0=(0x99,0x99,0xCC), c1=(0xBB,0xBB,0xEE), c2=(0x77,0x77,0xAA), c3=(0x55,0x55,0x88), c4=(0x33,0x33,0x66)
-        PlatinumSetColorScheme(
-            0x99, 0x99, 0xCC,  // c0
-            0xBB, 0xBB, 0xEE,  // c1
-            0x77, 0x77, 0xAA,  // c2
-            0x55, 0x55, 0x88,  // c3
-            0x33, 0x33, 0x66   // c4
-        )
 
         // Initialize backends via C bridge
         ImGui_ImplMetal_Bridge_Init(Unmanaged.passUnretained(device).toOpaque())
@@ -327,16 +228,15 @@ public final class Application {
                 mtkView.draw()
             } else {
                 // Windowless: run ImGui frame directly, only viewport windows render
-                DeferredActionQueue.shared.flush()
+                ImGuiBootstrap.prepareFrame()
 
                 ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(fallbackRPDRef).toOpaque())
                 ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(hostView).toOpaque())
-                if ProcessInfo.processInfo.environment["AFTERTALK_FORCE_INACTIVE"] == "1" {
-                    ImGui.GetIO().pointee.AppFocused = false
-                }
+                ImGuiBootstrap.applyFrameEnvironmentOverrides()
                 ImGui.NewFrame()
 
                 scene.render()
+                WindowFocusTracker.shared.endFrame()
 
                 ImGui.Render()
 
@@ -646,19 +546,17 @@ private class MetalViewDelegate<S: Scene>: NSObject, MTKViewDelegate {
             return
         }
 
-        // Flush deferred actions from last frame before starting the new one
-        DeferredActionQueue.shared.flush()
+        ImGuiBootstrap.prepareFrame()
 
         // Start new ImGui frame
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(renderPassDescriptor).toOpaque())
         ImGui_ImplOSX_Bridge_NewFrame(Unmanaged.passUnretained(self.view).toOpaque())
-        if ProcessInfo.processInfo.environment["AFTERTALK_FORCE_INACTIVE"] == "1" {
-            ImGui.GetIO().pointee.AppFocused = false
-        }
+        ImGuiBootstrap.applyFrameEnvironmentOverrides()
         ImGui.NewFrame()
 
         // Render user scene
         scene.render()
+        WindowFocusTracker.shared.endFrame()
 
         // Finalize ImGui frame
         ImGui.Render()
@@ -816,14 +714,16 @@ public final class Application {
             let frameStart = SDL_GetTicks()
             pollEvents()
 
-            // Flush deferred actions from last frame before starting the new one
-            DeferredActionQueue.shared.flush()
+            // Flush deferred actions & reset per-frame focus before starting the new frame
+            ImGuiBootstrap.prepareFrame()
 
             ImGui_ImplOpenGL3_NewFrame()
             ImGui_ImplSDL3_NewFrame()
+            ImGuiBootstrap.applyFrameEnvironmentOverrides()
             ImGui.NewFrame()
 
             scene.render()
+            WindowFocusTracker.shared.endFrame()
 
             ImGui.Render()
 
@@ -953,99 +853,15 @@ public final class Application {
         SDL_GL_MakeCurrent(window, glContext)
         _ = SDL_GL_SetSwapInterval(1)
 
-        // Create ImGui context
-        _ = ImGui.CreateContext(nil)
-        let io = ImGui.GetIO()
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_NavEnableKeyboard.rawValue)
-        io.pointee.ConfigFlags |= Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
-        io.pointee.ConfigWindowsMoveFromTitleBarOnly = true
-
-        iniFilenamePtr = Self.iniFilePath()
-        io.pointee.IniFilename = UnsafePointer(iniFilenamePtr)
-
-        if !showsMainWindow {
-            io.pointee.ConfigViewportsNoAutoMerge = true
-        }
-
         // Query DPI scale for crisp font rasterization
         let rawScale = SDL_GetWindowDisplayScale(window)
         let dpiScale: Float = rawScale > 0.5 ? rawScale : 1.0
-        let style = ImGui.GetStyle()
-        style.pointee.FontScaleDpi = 1.0 / dpiScale
+        iniFilenamePtr = Self.iniFilePath()
 
-        // Classic Mac OS 9 Platinum appearance (identical to macOS)
-        style.pointee.WindowRounding = 0.0
-        style.pointee.ChildRounding = 0.0
-        style.pointee.FrameRounding = 0.0
-        style.pointee.PopupRounding = 0.0
-        style.pointee.ScrollbarRounding = 0.0
-        style.pointee.GrabRounding = 0.0
-        style.pointee.TabRounding = 0.0
-        style.pointee.WindowBorderSize = 1.0 // Triggers Platinum WDEF 64 frame rendering
-        style.pointee.FrameBorderSize = 1.0  // Triggers Platinum CDEF control rendering
-        style.pointee.PopupBorderSize = 1.0
-        style.pointee.ChildBorderSize = 1.0
-        style.pointee.WindowTitleAlign = ImVec2(0.5, 0.5)
-        style.pointee.FramePadding = ImVec2(2.0, 3.0)
-        style.pointee.WindowPadding = ImVec2(8.0, 6.0)
-        style.pointee.ItemSpacing = ImVec2(8.0, 4.0)
-        style.pointee.ItemInnerSpacing = ImVec2(4.0, 4.0)
-        style.pointee.CellPadding = ImVec2(6.0, 3.0)
-        style.pointee.ScrollbarSize = 15.0
-
-        withUnsafeMutablePointer(to: &style.pointee.Colors) { colorsPtr in
-            colorsPtr.withMemoryRebound(to: ImVec4.self, capacity: Int(ImGuiCol_COUNT.rawValue)) { colors in
-                colors[Int(ImGuiCol_Text.rawValue)]                 = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_TextDisabled.rawValue)]         = ImVec4(0.47, 0.47, 0.47, 1.0)
-                colors[Int(ImGuiCol_WindowBg.rawValue)]             = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ChildBg.rawValue)]              = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_PopupBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_Border.rawValue)]               = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_BorderShadow.rawValue)]         = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_FrameBg.rawValue)]              = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_FrameBgHovered.rawValue)]       = ImVec4(0.96, 0.96, 0.96, 1.0)
-                colors[Int(ImGuiCol_FrameBgActive.rawValue)]        = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_TitleBg.rawValue)]              = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TitleBgActive.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_TitleBgCollapsed.rawValue)]     = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_MenuBarBg.rawValue)]            = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ScrollbarBg.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrab.rawValue)]        = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrabHovered.rawValue)] = ImVec4(0.67, 0.67, 0.67, 1.0)
-                colors[Int(ImGuiCol_ScrollbarGrabActive.rawValue)]  = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_CheckMark.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 1.0)
-                colors[Int(ImGuiCol_SliderGrab.rawValue)]           = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_SliderGrabActive.rawValue)]     = ImVec4(0.40, 0.40, 0.40, 1.0)
-                colors[Int(ImGuiCol_Button.rawValue)]               = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_ButtonHovered.rawValue)]        = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_ButtonActive.rawValue)]         = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_Separator.rawValue)]            = ImVec4(0.73, 0.73, 0.73, 1.0)
-                colors[Int(ImGuiCol_SeparatorHovered.rawValue)]     = ImVec4(0.53, 0.53, 0.53, 1.0)
-                colors[Int(ImGuiCol_SeparatorActive.rawValue)]      = ImVec4(0.33, 0.33, 0.33, 1.0)
-                colors[Int(ImGuiCol_ResizeGrip.rawValue)]           = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_ResizeGripHovered.rawValue)]    = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_ResizeGripActive.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_Tab.rawValue)]                  = ImVec4(0.80, 0.80, 0.80, 1.0)
-                colors[Int(ImGuiCol_TabHovered.rawValue)]           = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TabSelected.rawValue)]          = ImVec4(0.93, 0.93, 0.93, 1.0)
-                colors[Int(ImGuiCol_TableHeaderBg.rawValue)]        = ImVec4(0.87, 0.87, 0.87, 1.0)
-                colors[Int(ImGuiCol_TableBorderStrong.rawValue)]    = ImVec4(0.60, 0.60, 0.60, 1.0)
-                colors[Int(ImGuiCol_TableBorderLight.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.13)
-                colors[Int(ImGuiCol_TableRowBg.rawValue)]           = ImVec4(1.0, 1.0, 1.0, 1.0)
-                colors[Int(ImGuiCol_TableRowBgAlt.rawValue)]        = ImVec4(0.97, 0.97, 0.97, 1.0)
-                colors[Int(ImGuiCol_ModalWindowDimBg.rawValue)]     = ImVec4(0.0, 0.0, 0.0, 0.12)
-                colors[Int(ImGuiCol_NavCursor.rawValue)]            = ImVec4(0.0, 0.0, 0.0, 0.0)
-                colors[Int(ImGuiCol_DragDropTarget.rawValue)]       = ImVec4(0.20, 0.20, 0.40, 0.75)
-            }
-        }
-
-        // Apply default color scheme (Lavender)
-        PlatinumSetColorScheme(
-            0x99, 0x99, 0xCC,
-            0xBB, 0xBB, 0xEE,
-            0x77, 0x77, 0xAA,
-            0x55, 0x55, 0x88,
-            0x33, 0x33, 0x66
+        ImGuiBootstrap.configureContext(
+            dpiScale: dpiScale,
+            showsMainWindow: showsMainWindow,
+            iniFilename: UnsafePointer(iniFilenamePtr)
         )
 
         // Initialize platform/renderer backends
@@ -1053,6 +869,11 @@ public final class Application {
         ImGui_ImplOpenGL3_Init("#version 330")
 
         onConfigure?(dpiScale)
+
+        // Fall back to default vector font only if onConfigure loaded none (safe C accessor)
+        if ImGuiBootstrap.loadedFontCount == 0 {
+            CImGui_LoadDefaultVectorFont(13.0 * dpiScale)
+        }
 
         return true
     }

@@ -213,8 +213,7 @@ MainActor.assumeIsolated {
             AppFonts.load(dpiScale: dpiScale)
             if appState.showWidgetGallery {
                 platinumSchemes[0].apply()
-                let io = ImGui.GetIO()
-                io.pointee.ConfigFlags &= ~Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
+                ImGuiBootstrap.setViewportsEnabled(false)
             } else {
                 appState.applyCurrentScheme()
             }
@@ -597,8 +596,7 @@ MainActor.assumeIsolated {
             AppFonts.load(dpiScale: dpiScale)
             if appState.showWidgetGallery {
                 platinumSchemes[0].apply()
-                let io = ImGui.GetIO()
-                io.pointee.ConfigFlags &= ~Int32(ImGuiConfigFlags_ViewportsEnable.rawValue)
+                ImGuiBootstrap.setViewportsEnabled(false)
             } else {
                 appState.applyCurrentScheme()
             }

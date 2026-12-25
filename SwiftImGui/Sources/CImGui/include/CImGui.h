@@ -91,6 +91,24 @@ extern "C"
 #endif
 bool PlatinumIsInDocumentSurface(void);
 
+// Safe C++ helpers so Swift never dereferences non-trivial C++ structs via `.pointee`.
+inline int CImGui_GetFontCount(void) {
+    return ImGui::GetIO().Fonts->Fonts.Size;
+}
+
+inline void CImGui_SetViewportsEnabled(bool enabled) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (enabled) {
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    } else {
+        io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+    }
+}
+
+inline bool CImGui_IsViewportsEnabled(void) {
+    return (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+}
+
 // Queue a Cmd+<key> text-editing shortcut into Dear ImGui (for native macOS Edit menu forwarding).
 inline void CImGui_SendTextEditShortcut(ImGuiKey key) {
     ImGuiIO& io = ImGui::GetIO();

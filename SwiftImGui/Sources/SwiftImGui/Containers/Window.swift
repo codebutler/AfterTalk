@@ -36,6 +36,7 @@ public struct Window: UIComponent {
     let name: String
     var open: Binding<Bool>?
     var flags: ImGuiWindowFlags
+    var isPalette: Bool
     var nextSize: (size: ImVec2, cond: ImGuiCond)?
     var nextPos: (pos: ImVec2, cond: ImGuiCond, pivot: ImVec2)?
     var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
@@ -54,12 +55,14 @@ public struct Window: UIComponent {
         minSize: ImVec2? = nil,
         maxSize: ImVec2? = nil,
         contentSize: ImVec2? = nil,
+        isPalette: Bool = false,
         flags: ImGuiWindowFlags = 0,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
         self.open = open
         self.flags = flags
+        self.isPalette = isPalette
         if let size { self.nextSize = (size, sizeCondition.rawValue) }
         if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
         if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
@@ -91,6 +94,9 @@ public struct Window: UIComponent {
         }
 
         if visible {
+            if ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)) {
+                WindowFocusTracker.shared.recordFocus(windowName: name, isPalette: isPalette)
+            }
             let isResizable = (flags & Int32(ImGuiWindowFlags_NoResize.rawValue)) == 0
                 && (flags & Int32(ImGuiWindowFlags_AlwaysAutoResize.rawValue)) == 0
             let prevGutter = Window.currentBottomGutter

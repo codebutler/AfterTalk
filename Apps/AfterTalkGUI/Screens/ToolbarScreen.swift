@@ -29,7 +29,7 @@ struct ToolbarScreen: Screen {
         let icons = SystemIconTextures.shared
         let btnSize = ImVec2(48, 42)
 
-        Window("AfterTalk\(AfterTalkWindowID.toolbar)", open: appState.$showToolbar, flags: windowFlags) { [self] in
+        Window("AfterTalk\(AfterTalkWindowID.toolbar)", open: appState.$showToolbar, isPalette: true, flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .toolbar }
             if let popupID = appState.demoOpenToolbarPopupID {
                 OpenPopup(popupID)
