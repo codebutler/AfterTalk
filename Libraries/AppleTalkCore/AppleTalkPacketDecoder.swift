@@ -49,7 +49,7 @@ public enum AppleTalkPacketProtocol: String, CaseIterable, Sendable, Hashable {
     /// Parse a single protocol filter token (case-insensitive).
     /// Accepts `"afp"` as an alias for `.asp`.
     public init?(filterToken: String) {
-        let normalized = filterToken.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalized = trimWhitespace(filterToken).lowercased()
         if normalized == "afp" {
             self = .asp
             return
@@ -66,7 +66,7 @@ public enum AppleTalkPacketProtocol: String, CaseIterable, Sendable, Hashable {
         var result: Set<AppleTalkPacketProtocol> = []
         var invalid: [String] = []
         for part in text.split(separator: ",", omittingEmptySubsequences: true) {
-            let token = String(part).trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = trimWhitespace(String(part))
             guard !token.isEmpty else { continue }
             if let proto = AppleTalkPacketProtocol(filterToken: token) {
                 result.insert(proto)
@@ -76,6 +76,14 @@ public enum AppleTalkPacketProtocol: String, CaseIterable, Sendable, Hashable {
         }
         return (result, invalid)
     }
+}
+
+private func trimWhitespace(_ string: String) -> String {
+    guard let first = string.firstIndex(where: { !$0.isWhitespace }),
+          let last = string.lastIndex(where: { !$0.isWhitespace }) else {
+        return ""
+    }
+    return String(string[first...last])
 }
 
 // MARK: - Decoded Packet Model
@@ -153,7 +161,7 @@ public struct DecodedAppleTalkPacket: Identifiable, Sendable {
         if !protocols.isEmpty && !protocols.contains(protocolKind) {
             return false
         }
-        let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let needle = trimWhitespace(searchQuery).lowercased()
         guard !needle.isEmpty else { return true }
         if protocolKind.displayLabel.lowercased().contains(needle) { return true }
         if sourceAddress.lowercased().contains(needle) { return true }
