@@ -139,12 +139,8 @@ static const ImU64          IM_U64_MAX = (2ULL * 9223372036854775807LL + 1);
 #define PLATINUM_STYLE (GImGui->Style.FrameBorderSize > 0.0f)
 
 #include "../include/platinum_cdef.h"
+#include "../include/platinum_hooks.h"
 #include "../include/CImGui.h"
-
-static bool g_platinum_next_button_default = false;
-extern "C" void PlatinumSetNextButtonDefault(bool is_default) {
-    g_platinum_next_button_default = is_default;
-}
 
 // Button colors (CDEF 23)
 static const ImU32 PLT_BTN_FILL_NORMAL      = IM_COL32(0xDD, 0xDD, 0xDD, 0xFF);
@@ -851,8 +847,7 @@ bool ImGui::ButtonBehavior(const ImRect& bb, ImGuiID id, bool* out_hovered, bool
 
 bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags flags)
 {
-    const bool is_default_btn = g_platinum_next_button_default;
-    g_platinum_next_button_default = false;
+    const bool is_default_btn = PlatinumConsumeNextButtonDefault();
 
     ImGuiWindow* window = GetCurrentWindow();
     if (window->SkipItems)
