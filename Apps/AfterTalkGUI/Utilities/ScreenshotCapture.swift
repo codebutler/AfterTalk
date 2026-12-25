@@ -16,6 +16,7 @@ import AFPProtocol
 import AFPServer
 import AppleTalkCore
 import AppleTalkRouter
+import RetroProxy
 import Utilities
 
 private actor DemoNoOpAFPTransport: AFPTransport {
@@ -54,6 +55,8 @@ enum ScreenshotCapture {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ROUTER_CAPTURE"] == "1" {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_PROXY_CAPTURE"] == "1" {
+                await runProxyCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
@@ -1275,13 +1278,22 @@ enum ScreenshotCapture {
             appState.timeServerService.selectedInterface = savedTimeIface
             appState.timeServerService.sntpPortText = savedTimePort
 
+            // 14d. Settings — Retro Proxy & TLS Bridge tab
+            appState.retroProxyService.seedDemo(mode: .retro)
+            appState.selectedSettingsTab = 6
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("14d-proxy-settings.png", in: outputDir, focusedOnly: true)
+            appState.retroProxyService.clearDemo()
+
             // 15. Settings — Finder tab
             appState.selectedSettingsTab = 1
             await waitFrames(300)
             await snap("15-finder-integration.png", in: outputDir, focusedOnly: true)
 
             // 15b. Settings — Appearance tab (with color swatches!)
-            appState.selectedSettingsTab = 6
+            appState.selectedSettingsTab = 7
             await waitFrames(300)
             await snap("15b-settings-appearance.png", in: outputDir, focusedOnly: true)
             appState.showSettings = false
@@ -1483,6 +1495,35 @@ enum ScreenshotCapture {
         Application.quit()
     }
 
+    private static func runProxyCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        // 1. Active Retro/Readability HTTP Proxy + TLS Bridge + live connection log
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.selectedSettingsTab = 6
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("proxy-settings-active.png", in: outputDir, focusedOnly: true)
+
+        // 2. Wayback Machine Date-Pinning mode
+        appState.retroProxyService.seedDemo(mode: .wayback)
+        await waitFrames(300)
+        await snap("proxy-settings-wayback.png", in: outputDir, focusedOnly: true)
+
+        // 3. Stopped / Idle state
+        appState.retroProxyService.clearDemo()
+        appState.retroProxyService.transformModeIndex = 0
+        await waitFrames(300)
+        await snap("proxy-settings-off.png", in: outputDir, focusedOnly: true)
+
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
     private static func runMacIPCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false

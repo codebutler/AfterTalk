@@ -1,0 +1,964 @@
+// RetroProxyTests.swift
+// RetroProxyTests
+//
+// Comprehensive unit & end-to-end loopback tests for RetroProxy (zero external internet required):
+// - HTTP/1.0 & HTTP/1.1 proxy request/response parsing, chunked decoding, and Classic serialization
+// - Pure-Swift gzip & deflate (zlib + raw DEFLATE) decompression
+// - Pass-through TLS downgrade HTML/CSS/header rewriting, Retro/Readability stripping, image transcoding
+// - Wayback Machine date-pinning & URL unwrapping
+// - STARTTLS state machines (SMTP, IMAP, POP3), rule parsing, presets, and log ring buffer
+// - End-to-end local loopback HTTP proxy tests (HTTP/1.0, chunked+gzip, HTTPS TLS termination,
+//   Retro mode, Wayback mode) and TLS bridge forwarding tests (implicit TLS + SMTP/POP3 STARTTLS).
+
+import Foundation
+import Testing
+import RetroProxy
+#if !os(WASI)
+import NIOCore
+import NIOPosix
+import NIOSSL
+#endif
+#if canImport(ImageIO) && canImport(CoreGraphics)
+import ImageIO
+import CoreGraphics
+#endif
+
+// MARK: - 1. HTTP Wire Parsing, Chunked Decoding & Serialization
+
+@Suite("HTTP Proxy Parsing & Serialization")
+struct HTTPMessageTests {
+    @Test("Parse classic HTTP/1.0 absolute-URI GET request without Host header")
+    func parseClassicHTTP10Request() throws {
+        let raw = Data("GET http://www.macintoshgarden.org/apps/classilla HTTP/1.0\r\nUser-Agent: Mozilla/4.08 (Macintosh; I; 68K)\r\n\r\n".utf8)
+        let parsed = try #require(try HTTPWireParser.parseRequest(from: raw))
+        #expect(parsed.bytesConsumed == raw.count)
+        #expect(parsed.request.method == "GET")
+        #expect(parsed.request.version == "HTTP/1.0")
+        #expect(parsed.request.isHTTP10)
+
+        let endpoint = try parsed.request.resolvedEndpoint()
+        #expect(endpoint.scheme == "http")
+        #expect(endpoint.host == "www.macintoshgarden.org")
+        #expect(endpoint.port == 80)
+        #expect(endpoint.pathAndQuery == "/apps/classilla")
+    }
+
+    @Test("Parse HTTP/1.1 POST request with body and custom port")
+    func parseHTTP11PostRequest() throws {
+        let body = "name=Quadra800&os=System7.5"
+        let raw = Data(
+            "POST http://retro.local:8088/submit?ok=1 HTTP/1.1\r\nHost: retro.local:8088\r\nContent-Length: \(body.utf8.count)\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n\(body)".utf8
+        )
+        let parsed = try #require(try HTTPWireParser.parseRequest(from: raw))
+        #expect(parsed.request.method == "POST")
+        #expect(String(data: parsed.request.body, encoding: .utf8) == body)
+
+        let endpoint = try parsed.request.resolvedEndpoint()
+        #expect(endpoint.host == "retro.local")
+        #expect(endpoint.port == 8088)
+        #expect(endpoint.pathAndQuery == "/submit?ok=1")
+    }
+
+    @Test("Parse origin-form HTTP/1.1 request using Host header")
+    func parseOriginFormWithHostHeader() throws {
+        let raw = Data("GET /index.html HTTP/1.1\r\nHost: 68k.news:8000\r\n\r\n".utf8)
+        let parsed = try #require(try HTTPWireParser.parseRequest(from: raw))
+        let endpoint = try parsed.request.resolvedEndpoint()
+        #expect(endpoint.scheme == "http")
+        #expect(endpoint.host == "68k.news")
+        #expect(endpoint.port == 8000)
+        #expect(endpoint.pathAndQuery == "/index.html")
+    }
+
+    @Test("Decode RFC 9112 chunked response and serialize cleanly for HTTP/1.0 client")
+    func decodeChunkedAndSerializeForClassicClient() throws {
+        let chunkedString =
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/html\r\n" +
+            "Transfer-Encoding: chunked\r\n" +
+            "Strict-Transport-Security: max-age=31536000\r\n" +
+            "Content-Security-Policy: default-src 'self'\r\n" +
+            "\r\n" +
+            "5;ext=1\r\n" +
+            "Hello\r\n" +
+            "7\r\n" +
+            " World!\r\n" +
+            "0\r\n" +
+            "X-Trailer: ignored\r\n" +
+            "\r\n"
+        let chunkedRaw = Data(chunkedString.utf8)
+        let resp = try #require(try HTTPWireParser.parseResponse(from: chunkedRaw, eofReached: false))
+        #expect(resp.statusCode == 200)
+        #expect(String(data: resp.body, encoding: .utf8) == "Hello World!")
+
+        let serialized = String(decoding: resp.serializeForClassicClient(clientHTTPVersion: "HTTP/1.0"), as: UTF8.self)
+        #expect(serialized.hasPrefix("HTTP/1.0 200 OK\r\n"))
+        #expect(serialized.contains("Content-Length: 12\r\n"))
+        #expect(serialized.contains("Connection: close\r\n"))
+        #expect(!serialized.lowercased().contains("transfer-encoding"))
+        #expect(!serialized.lowercased().contains("strict-transport-security"))
+        #expect(!serialized.lowercased().contains("content-security-policy"))
+        #expect(serialized.hasSuffix("\r\n\r\nHello World!"))
+    }
+}
+
+// MARK: - 2. Gzip & Deflate Decompression
+
+@Suite("HTTP Gzip and Deflate Decompression")
+struct HTTPDecompressorTests {
+    static let expectedSample = Data(
+        ("<html><body><h1>Hello Classic Mac!</h1><p>" +
+         String(repeating: "Macintosh Quadra 800 browsing via AfterTalk Retro Proxy. ", count: 20) +
+         "</p></body></html>").utf8
+    )
+
+    static let gzipBytes: [UInt8] = [
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 179, 201, 40, 201, 205, 177, 179, 73, 202, 79, 169, 180,
+        179, 201, 48, 180, 243, 72, 205, 201, 201, 87, 112, 206, 73, 44, 46, 206, 76, 86, 240, 77,
+        76, 86, 180, 209, 7, 10, 219, 20, 216, 1, 217, 153, 121, 37, 249, 197, 25, 10, 129, 165,
+        137, 41, 69, 137, 10, 22, 6, 6, 10, 73, 69, 249, 229, 197, 153, 121, 233, 10, 101, 153, 137,
+        10, 142, 105, 37, 169, 69, 33, 137, 57, 217, 10, 65, 169, 37, 69, 249, 10, 1, 69, 249, 21,
+        149, 122, 10, 163, 26, 71, 53, 142, 106, 28, 213, 72, 134, 70, 27, 253, 2, 59, 27, 125, 72,
+        225, 164, 15, 46, 169, 0, 43, 83, 249, 19, 176, 4, 0, 0,
+    ]
+
+    static let zlibBytes: [UInt8] = [
+        120, 156, 179, 201, 40, 201, 205, 177, 179, 73, 202, 79, 169, 180, 179, 201, 48, 180, 243,
+        72, 205, 201, 201, 87, 112, 206, 73, 44, 46, 206, 76, 86, 240, 77, 76, 86, 180, 209, 7, 10,
+        219, 20, 216, 1, 217, 153, 121, 37, 249, 197, 25, 10, 129, 165, 137, 41, 69, 137, 10, 22, 6,
+        6, 10, 73, 69, 249, 229, 197, 153, 121, 233, 10, 101, 153, 137, 10, 142, 105, 37, 169, 69,
+        33, 137, 57, 217, 10, 65, 169, 37, 69, 249, 10, 1, 69, 249, 21, 149, 122, 10, 163, 26, 71,
+        53, 142, 106, 28, 213, 72, 134, 70, 27, 253, 2, 59, 27, 125, 72, 225, 164, 15, 46, 169, 0,
+        165, 230, 166, 48,
+    ]
+
+    static let rawDeflateBytes: [UInt8] = [
+        179, 201, 40, 201, 205, 177, 179, 73, 202, 79, 169, 180, 179, 201, 48, 180, 243, 72, 205,
+        201, 201, 87, 112, 206, 73, 44, 46, 206, 76, 86, 240, 77, 76, 86, 180, 209, 7, 10, 219, 20,
+        216, 1, 217, 153, 121, 37, 249, 197, 25, 10, 129, 165, 137, 41, 69, 137, 10, 22, 6, 6, 10,
+        73, 69, 249, 229, 197, 153, 121, 233, 10, 101, 153, 137, 10, 142, 105, 37, 169, 69, 33, 137,
+        57, 217, 10, 65, 169, 37, 69, 249, 10, 1, 69, 249, 21, 149, 122, 10, 163, 26, 71, 53, 142,
+        106, 28, 213, 72, 134, 70, 27, 253, 2, 59, 27, 125, 72, 225, 164, 15, 46, 169, 0,
+    ]
+
+    @Test("Decompress gzip Content-Encoding")
+    func decompressGzip() throws {
+        let out = try HTTPDecompressor.decompress(Data(Self.gzipBytes), contentEncoding: "gzip")
+        #expect(out == Self.expectedSample)
+    }
+
+    @Test("Decompress zlib and raw DEFLATE Content-Encoding")
+    func decompressDeflate() throws {
+        let fromZlib = try HTTPDecompressor.decompress(Data(Self.zlibBytes), contentEncoding: "deflate")
+        #expect(fromZlib == Self.expectedSample)
+
+        let fromRaw = try HTTPDecompressor.decompress(Data(Self.rawDeflateBytes), contentEncoding: "deflate")
+        #expect(fromRaw == Self.expectedSample)
+    }
+
+    @Test("Enforce decompression output limit")
+    func enforceOutputLimit() {
+        #expect(throws: HTTPDecompressionError.outputLimitExceeded) {
+            _ = try HTTPDecompressor.decompress(Data(Self.gzipBytes), contentEncoding: "gzip", maxOutputBytes: 64)
+        }
+    }
+}
+
+// MARK: - 3. HTML, Header, Retro/Readability, Image Transcoding & Wayback Rewriting
+
+@Suite("HTML Rewriting, Retro Simplification & Wayback Pinning")
+struct RewriterTests {
+    @Test("Pass-through TLS downgrade rewrites HTML attributes, CSS url(), Location, and Set-Cookie")
+    func passthroughTLSDowngrade() {
+        let html = """
+        <html><head>
+        <meta http-equiv="refresh" content="5;url=https://example.com/done">
+        <link rel="stylesheet" href="https://cdn.example.com/app.css">
+        </head><body style="background:url('https://cdn.example.com/bg.gif')">
+        <a href="HTTPS://example.com/about">About</a>
+        <img src="https://img.example.com/mac.gif" srcset="https://img.example.com/1x.gif 1x, https://img.example.com/2x.gif 2x">
+        <form action="https://example.com/login"></form>
+        </body></html>
+        """
+        let rewritten = HTMLRewriter.rewriteHTMLForTLSDowngrade(html)
+        #expect(!rewritten.lowercased().contains("https://"))
+        #expect(rewritten.contains("href=\"http://example.com/about\""))
+        #expect(rewritten.contains("src=\"http://img.example.com/mac.gif\""))
+        #expect(rewritten.contains("http://img.example.com/2x.gif 2x"))
+        #expect(rewritten.contains("action=\"http://example.com/login\""))
+        #expect(rewritten.contains("url('http://cdn.example.com/bg.gif')"))
+        #expect(rewritten.contains("url=http://example.com/done"))
+
+        let headers: [(name: String, value: String)] = [
+            ("Location", "https://example.com/redirected"),
+            ("Set-Cookie", "sid=1234; Path=/; Secure; HttpOnly; SameSite=Strict"),
+        ]
+        let outHeaders = HTMLRewriter.rewriteResponseHeaders(headers, mode: .passthrough)
+        #expect(outHeaders[0].value == "http://example.com/redirected")
+        #expect(outHeaders[1].value == "sid=1234; Path=/; HttpOnly")
+    }
+
+    @Test("Retro / Readability mode strips scripts, styles, SVGs, modern attributes and simplifies HTML5")
+    func retroReadabilityStripping() {
+        let modernHTML = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Modern \u{201C}News\u{201D} \u{2014} 2026</title>
+          <style>.hero { display: grid; }</style>
+          <script>alert("boom");</script>
+          <link rel="stylesheet" href="https://cdn.example.com/huge.css">
+        </head>
+        <body>
+          <!-- tracker comment -->
+          <header class="top-nav" data-track="1"><nav aria-label="main"><a href="https://example.com/" onclick="track()">Home</a></nav></header>
+          <main id="content"><article style="font-family:sans-serif">
+            <h1>Hello Quadra</h1>
+            <svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>
+            <p class="lead">Welcome\u{2014}browse fast!</p>
+            <img src="https://example.com/pic.png" srcset="https://example.com/pic2x.png 2x" loading="lazy" alt="Mac">
+          </article></main>
+          <script src="https://example.com/bundle.js"></script>
+        </body>
+        </html>
+        """
+        let simplified = HTMLRewriter.simplifyHTMLForRetroBrowser(modernHTML)
+        #expect(simplified.contains("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"))
+        #expect(simplified.contains("<title>Modern &quot;News&quot; &mdash; 2026</title>"))
+        #expect(!simplified.contains("<script"))
+        #expect(!simplified.contains("<style"))
+        #expect(!simplified.contains("<svg"))
+        #expect(!simplified.contains("alert(\"boom\")"))
+        #expect(!simplified.contains("tracker comment"))
+        #expect(!simplified.contains("onclick="))
+        #expect(!simplified.contains("srcset="))
+        #expect(!simplified.contains("data-track="))
+        #expect(!simplified.contains("https://"))
+        #expect(simplified.contains("<a href=\"http://example.com/\">Home</a>"))
+        #expect(simplified.contains("<h1>Hello Quadra</h1>"))
+        #expect(simplified.contains("Welcome&mdash;browse fast!"))
+        #expect(simplified.contains("<img src=\"http://example.com/pic.png\" alt=\"Mac\""))
+    }
+
+    @Test("Wayback Machine date validation, archive endpoint mapping, and link unwrapping")
+    func waybackPinningAndUnwrapping() {
+        #expect(WaybackURLRewriter.isValidDatePin("19991231"))
+        #expect(WaybackURLRewriter.isValidDatePin("200105"))
+        #expect(!WaybackURLRewriter.isValidDatePin("1990"))
+        #expect(!WaybackURLRewriter.isValidDatePin("19991301"))
+        #expect(!WaybackURLRewriter.isValidDatePin("abcd"))
+
+        let orig = HTTPTargetEndpoint(scheme: "http", host: "www.apple.com", port: 80, pathAndQuery: "/powermac/")
+        let archived = WaybackURLRewriter.archiveEndpoint(for: orig, datePin: "19991231")
+        #expect(archived?.absoluteURLString == "https://web.archive.org/web/19991231id_/http://www.apple.com/powermac/")
+
+        let html = """
+        <a href="https://web.archive.org/web/19991231153000id_/https://www.apple.com/imac/">iMac</a>
+        <img src="/web/19991231im_/http://www.apple.com/logo.gif">
+        """
+        let unwrapped = HTMLRewriter.rewriteHTMLForTLSDowngrade(html, unwrapWayback: true)
+        #expect(unwrapped.contains("href=\"http://www.apple.com/imac/\""))
+        #expect(unwrapped.contains("src=\"http://www.apple.com/logo.gif\""))
+    }
+
+    @Test("Real HTML5 DOM parser handles > inside attributes, <picture> fallback, and tricky <script> blocks")
+    func domParserEdgeCases() {
+        let trickyHTML = """
+        <!DOCTYPE html>
+        <html><head>
+        <title>Edge &amp; Cases</title>
+        <style>body { background: url(https://cdn.example.com/tile.gif); }</style>
+        </head><body>
+        <a title="1 > 0" href="https://example.com/greater">Compare</a>
+        <picture>
+          <source srcset="https://cdn.example.com/pic.avif" type="image/avif">
+          <img src="https://cdn.example.com/pic.jpg" alt="Fallback">
+        </picture>
+        <script>const html = '<a href="https://fake.example.com/">fake</a>';</script>
+        </body></html>
+        """
+
+        // Pass-through mode preserves markup & rewrites URLs in both attributes and <style>
+        let downgraded = HTMLRewriter.rewriteHTMLForTLSDowngrade(trickyHTML)
+        #expect(downgraded.contains("href=\"http://example.com/greater\""))
+        #expect(downgraded.contains("srcset=\"http://cdn.example.com/pic.avif\""))
+        #expect(downgraded.contains("url(http://cdn.example.com/tile.gif)"))
+
+        // Retro mode removes <script>/<style>/<source>, unwraps <picture>, and preserves <img>
+        let retro = HTMLRewriter.simplifyHTMLForRetroBrowser(trickyHTML)
+        #expect(retro.contains("<title>Edge &amp; Cases</title>"))
+        #expect(!retro.contains("<script"))
+        #expect(!retro.contains("fake.example.com"))
+        #expect(!retro.contains("<picture"))
+        #expect(!retro.contains("<source"))
+        #expect(retro.contains("<img src=\"http://cdn.example.com/pic.jpg\" alt=\"Fallback\""))
+        #expect(retro.contains("href=\"http://example.com/greater\""))
+    }
+
+    #if canImport(ImageIO) && canImport(CoreGraphics)
+    @Test("Retro image transcoder converts opaque PNG to JPEG and transparent PNG to GIF on macOS")
+    func retroImageTranscodingOnMacOS() throws {
+        // Generate an opaque 800x400 PNG and verify downscale + JPEG output
+        let opaquePNG = try makeTestPNG(width: 800, height: 400, alpha: false)
+        let jpegResult = RetroImageTranscoder.transcodeIfNeeded(data: opaquePNG, contentType: "image/png", maxWidth: 320)
+        #expect(jpegResult.wasTranscoded)
+        #expect(jpegResult.contentType == "image/jpeg")
+        #expect(jpegResult.data.count > 4)
+        #expect(jpegResult.data[0] == 0xFF && jpegResult.data[1] == 0xD8)
+
+        // Generate a transparent 32x32 PNG and verify GIF output
+        let alphaPNG = try makeTestPNG(width: 32, height: 32, alpha: true)
+        let gifResult = RetroImageTranscoder.transcodeIfNeeded(data: alphaPNG, contentType: "image/png", maxWidth: 320)
+        #expect(gifResult.wasTranscoded)
+        #expect(gifResult.contentType == "image/gif")
+        #expect(String(decoding: gifResult.data.prefix(3), as: UTF8.self) == "GIF")
+    }
+
+    private func makeTestPNG(width: Int, height: Int, alpha: Bool) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo: CGBitmapInfo = alpha
+            ? CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+            : CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ))
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: alpha ? 0.5 : 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let img = try #require(ctx.makeImage())
+        let out = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+    #endif
+}
+
+// MARK: - 4. STARTTLS State Machines, Presets, CLI Rule Parsing & Log Ring Buffer
+
+@Suite("STARTTLS State Machines & Configuration")
+struct STARTTLSAndConfigTests {
+    @Test("SMTP multi-line greeting and EHLO/STARTTLS negotiation")
+    func smtpStartTLSFlow() throws {
+        var sm = STARTTLSStateMachine(protocol: .smtp, clientHostname: "mac.local")
+
+        let a1 = try sm.receiveUpstreamBytes(Data("220-mail.example.com ESMTP\r\n220 Ready\r\n".utf8))
+        #expect(a1 == [.sendToUpstream(Data("EHLO mac.local\r\n".utf8))])
+
+        let a2 = try sm.receiveUpstreamBytes(Data("250-mail.example.com\r\n250-SIZE 10240000\r\n250 STARTTLS\r\n".utf8))
+        #expect(a2 == [.sendToUpstream(Data("STARTTLS\r\n".utf8))])
+
+        let a3 = try sm.receiveUpstreamBytes(Data("220 2.0.0 Go ahead\r\n".utf8))
+        #expect(a3 == [.upgradeToTLS(initialServerGreeting: Data("220-mail.example.com ESMTP\r\n220 Ready\r\n".utf8))])
+        #expect(sm.isUpgraded)
+    }
+
+    @Test("SMTP STARTTLS fails cleanly when server does not advertise STARTTLS")
+    func smtpStartTLSNotAdvertised() throws {
+        var sm = STARTTLSStateMachine(protocol: .smtp)
+        _ = try sm.receiveUpstreamBytes(Data("220 mail.example.com ESMTP\r\n".utf8))
+        #expect(throws: STARTTLSError.startTLSNotAdvertised(protocol: .smtp)) {
+            _ = try sm.receiveUpstreamBytes(Data("250-mail.example.com\r\n250 PIPELINING\r\n".utf8))
+        }
+    }
+
+    @Test("IMAP CAPABILITY and STARTTLS negotiation")
+    func imapStartTLSFlow() throws {
+        var sm = STARTTLSStateMachine(protocol: .imap)
+
+        let a1 = try sm.receiveUpstreamBytes(Data("* OK [CAPABILITY IMAP4rev1 STARTTLS] Dovecot ready.\r\n".utf8))
+        #expect(a1 == [.sendToUpstream(Data("A000 CAPABILITY\r\n".utf8))])
+
+        let a2 = try sm.receiveUpstreamBytes(Data("* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\nA000 OK Capability completed.\r\n".utf8))
+        #expect(a2 == [.sendToUpstream(Data("A001 STARTTLS\r\n".utf8))])
+
+        let a3 = try sm.receiveUpstreamBytes(Data("A001 OK Begin TLS negotiation now.\r\n".utf8))
+        #expect(a3 == [.upgradeToTLS(initialServerGreeting: Data("* OK [CAPABILITY IMAP4rev1 STARTTLS] Dovecot ready.\r\n".utf8))])
+        #expect(sm.isUpgraded)
+    }
+
+    @Test("POP3 STLS negotiation")
+    func pop3STLSFlow() throws {
+        var sm = STARTTLSStateMachine(protocol: .pop3)
+
+        let a1 = try sm.receiveUpstreamBytes(Data("+OK Dovecot ready.\r\n".utf8))
+        #expect(a1 == [.sendToUpstream(Data("STLS\r\n".utf8))])
+
+        let a2 = try sm.receiveUpstreamBytes(Data("+OK Begin TLS negotiation now.\r\n".utf8))
+        #expect(a2 == [.upgradeToTLS(initialServerGreeting: Data("+OK Dovecot ready.\r\n".utf8))])
+        #expect(sm.isUpgraded)
+    }
+
+    @Test("Forward rule CLI spec parsing and presets")
+    func forwardRuleParsingAndPresets() {
+        let irc = TLSBridgeForwardRule.parse(spec: "6667:irc.libera.chat:6697")
+        #expect(irc?.localPort == 6667)
+        #expect(irc?.remoteHost == "irc.libera.chat")
+        #expect(irc?.remotePort == 6697)
+        #expect(irc?.startTLS == STARTTLSProtocol.none)
+
+        let smtp = TLSBridgeForwardRule.parse(spec: "1587:smtp.example.com:587:smtp")
+        #expect(smtp?.startTLS == .smtp)
+
+        let imap = TLSBridgeForwardRule.parse(spec: "1143:imap.example.com:143:imap")
+        #expect(imap?.startTLS == .imap)
+
+        let pop = TLSBridgeForwardRule.parse(spec: "1110:pop.example.com:110:pop3")
+        #expect(pop?.startTLS == .pop3)
+
+        #expect(TLSBridgeForwardRule.parse(spec: "bad-spec") == nil)
+        #expect(TLSBridgeForwardRule.parse(spec: "1587:host:587:bogus") == nil)
+        #expect(TLSBridgePreset.allCases.count == 6)
+    }
+
+    @Test("Connection log ring buffer evicts oldest entries at capacity")
+    func logRingBufferEviction() {
+        let buf = RetroProxyLogBuffer(capacity: 3)
+        for i in 1...5 {
+            buf.append(kind: .httpProxy, clientAddress: "127.0.0.1", summary: "req-\(i)", status: "200 OK")
+        }
+        let entries = buf.snapshot()
+        #expect(entries.count == 3)
+        #expect(entries.map(\.summary) == ["req-3", "req-4", "req-5"])
+    }
+}
+
+// MARK: - 5. End-to-End Local Loopback Tests (HTTP Proxy & TLS Bridge)
+
+#if !os(WASI)
+
+/// Embedded self-signed EC P-256 test certificate & private key for localhost loopback TLS tests.
+private enum LoopbackTestCerts {
+    static let certificatePEM = """
+    -----BEGIN CERTIFICATE-----
+    MIIBeTCCASCgAwIBAgIUEsPvFln/1l4PMV1INEvd/3lqOG8wCgYIKoZIzj0EAwIw
+    FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNTIwNDYwMVoYDzIwNTQwNTEy
+    MjA0NjAxWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+    PQMBBwNCAAQbd577ZOcP4RQAuzqblx14Lmqf2+cvp4PViudN1S2t8gSbqJJn1P+6
+    qisSGR3FYqgr86tMAgj2ynF6ee4Jv3lJo04wTDAdBgNVHQ4EFgQUXb3EGFiPb0Lj
+    lD4qZrjOMdLYBA4wDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhv
+    c3SHBH8AAAEwCgYIKoZIzj0EAwIDRwAwRAIgev3aoo43D5I7Lz9ShN+NV3GLT+/6
+    igdA+QyfWLvSNvwCID6DzEi0tfXK1bu2B+9IAzfatdtdA4e+ht6o4RZwEPBw
+    -----END CERTIFICATE-----
+    """
+
+    static let privateKeyPEM = """
+    -----BEGIN PRIVATE KEY-----
+    MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgxWYMBSoCRywJyQxw
+    k/vA9/m0XzF5mbloxRp7VG98yBShRANCAAQbd577ZOcP4RQAuzqblx14Lmqf2+cv
+    p4PViudN1S2t8gSbqJJn1P+6qisSGR3FYqgr86tMAgj2ynF6ee4Jv3lJ
+    -----END PRIVATE KEY-----
+    """
+
+    static func makeServerSSLContext() throws -> NIOSSLContext {
+        let certs = try NIOSSLCertificate.fromPEMBytes([UInt8](certificatePEM.utf8))
+        let key = try NIOSSLPrivateKey(bytes: [UInt8](privateKeyPEM.utf8), format: .pem)
+        let config = TLSConfiguration.makeServerConfiguration(
+            certificateChain: certs.map { .certificate($0) },
+            privateKey: .privateKey(key)
+        )
+        return try NIOSSLContext(configuration: config)
+    }
+}
+
+/// Helper to send a raw TCP request and collect all response bytes until EOF.
+private func sendRawTCPRequest(
+    host: String = "127.0.0.1",
+    port: UInt16,
+    payload: Data,
+    group: EventLoopGroup
+) async throws -> Data {
+    let promise = group.next().makePromise(of: Data.self)
+    final class Collector: ChannelInboundHandler, @unchecked Sendable {
+        typealias InboundIn = ByteBuffer
+        typealias OutboundOut = ByteBuffer
+        let payload: Data
+        let promise: EventLoopPromise<Data>
+        var received = Data()
+        var done = false
+
+        init(payload: Data, promise: EventLoopPromise<Data>) {
+            self.payload = payload
+            self.promise = promise
+        }
+
+        func channelActive(context: ChannelHandlerContext) {
+            var buf = context.channel.allocator.buffer(capacity: payload.count)
+            buf.writeBytes(payload)
+            context.writeAndFlush(wrapOutboundOut(buf), promise: nil)
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            var buf = unwrapInboundIn(data)
+            if let bytes = buf.readBytes(length: buf.readableBytes) {
+                received.append(contentsOf: bytes)
+            }
+        }
+
+        func channelInactive(context: ChannelHandlerContext) {
+            if !done {
+                done = true
+                promise.succeed(received)
+            }
+        }
+
+        func errorCaught(context: ChannelHandlerContext, error: Error) {
+            if !done {
+                done = true
+                promise.fail(error)
+            }
+            context.close(promise: nil)
+        }
+    }
+
+    let channel = try await ClientBootstrap(group: group)
+        .channelInitializer { ch in
+            ch.pipeline.addHandler(Collector(payload: payload, promise: promise))
+        }
+        .connect(host: host, port: Int(port))
+        .get()
+
+    let timeout = channel.eventLoop.scheduleTask(in: .seconds(5)) {
+        promise.fail(RetroProxyServerError.upstreamTimeout)
+        channel.close(promise: nil)
+    }
+    defer {
+        timeout.cancel()
+        channel.close(promise: nil)
+    }
+    return try await promise.futureResult.get()
+}
+
+/// Minimal local HTTP/HTTPS mock server on ephemeral port 0.
+private final class LocalMockHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private let responder: @Sendable (HTTPRequest) -> Data
+    private var buffer = Data()
+    private var responded = false
+
+    init(responder: @escaping @Sendable (HTTPRequest) -> Data) {
+        self.responder = responder
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !responded else { return }
+        var buf = unwrapInboundIn(data)
+        if let bytes = buf.readBytes(length: buf.readableBytes) {
+            buffer.append(contentsOf: bytes)
+        }
+        if let parsed = try? HTTPWireParser.parseRequest(from: buffer) {
+            responded = true
+            let rawResponse = responder(parsed.request)
+            let ch = context.channel
+            var out = ch.allocator.buffer(capacity: rawResponse.count)
+            out.writeBytes(rawResponse)
+            context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in
+                ch.close(promise: nil)
+            }
+        }
+    }
+}
+
+@Suite("End-to-End Loopback HTTP Proxy & TLS Bridge Tests")
+struct LoopbackIntegrationTests {
+    @Test("HTTP Proxy de-chunks, gunzips, downgrades links, simplifies Retro HTML, and routes Wayback over loopback")
+    func loopbackHTTPProxyModes() async throws {
+        let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+
+        let gzipPayload = Data(HTTPDecompressorTests.gzipBytes)
+        let originServer = try await ServerBootstrap(group: elg)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.pipeline.addHandler(LocalMockHTTPHandler { req in
+                    if req.target == "/gzip-chunked" {
+                        // Send gzip body split into 2 HTTP/1.1 chunks!
+                        let half = gzipPayload.count / 2
+                        let c1 = gzipPayload.prefix(half)
+                        let c2 = gzipPayload.dropFirst(half)
+                        var raw = Data("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
+                        raw.append(Data("\(String(c1.count, radix: 16))\r\n".utf8))
+                        raw.append(c1)
+                        raw.append(Data("\r\n\(String(c2.count, radix: 16))\r\n".utf8))
+                        raw.append(c2)
+                        raw.append(Data("\r\n0\r\n\r\n".utf8))
+                        return raw
+                    }
+                    if req.target == "/modern" {
+                        let html = "<html><head><title>Test</title><script>bad()</script><style>body{}</style></head><body><a href=\"https://secure.example.com/page\">Go</a></body></html>"
+                        return Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(html.utf8.count)\r\n\r\n\(html)".utf8)
+                    }
+                    if req.target.hasPrefix("/web/19991231id_/") {
+                        let html = "<html><body>Archived 1999! <a href=\"https://web.archive.org/web/19991231id_/http://classic.test/next\">Next</a></body></html>"
+                        return Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(html.utf8.count)\r\n\r\n\(html)".utf8)
+                    }
+                    return Data("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found".utf8)
+                })
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let originPort = UInt16(try #require(originServer.localAddress?.port))
+
+        // Start RetroHTTPProxyServer on ephemeral port 0
+        let proxyConfig = RetroHTTPProxyConfiguration(
+            bindHost: "127.0.0.1",
+            port: 0,
+            transformMode: .passthrough,
+            upgradeHTTPToHTTPS: false,
+            waybackDate: "19991231",
+            waybackBaseURL: "http://127.0.0.1:\(originPort)"
+        )
+        let proxy = RetroHTTPProxyServer(configuration: proxyConfig)
+        let proxyPort = try await proxy.start()
+
+        do {
+            // 1. Gzip + chunked -> uncompressed HTTP/1.0 with Content-Length
+            let req1 = Data("GET http://127.0.0.1:\(originPort)/gzip-chunked HTTP/1.0\r\n\r\n".utf8)
+            let rawResp1 = try await sendRawTCPRequest(port: proxyPort, payload: req1, group: elg)
+            let resp1 = try #require(try HTTPWireParser.parseResponse(from: rawResp1, eofReached: true))
+            #expect(resp1.version == "HTTP/1.0")
+            #expect(resp1.statusCode == 200)
+            #expect(resp1.headerValue(named: "Transfer-Encoding") == nil)
+            #expect(resp1.headerValue(named: "Content-Encoding") == nil)
+            #expect(resp1.body == HTTPDecompressorTests.expectedSample)
+
+            // 2. Retro / Readability mode strips <script>/<style> and rewrites https:// -> http://
+            var retroCfg = proxyConfig
+            retroCfg.transformMode = .retro
+            await proxy.updateConfiguration(retroCfg)
+            let req2 = Data("GET http://127.0.0.1:\(originPort)/modern HTTP/1.0\r\n\r\n".utf8)
+            let rawResp2 = try await sendRawTCPRequest(port: proxyPort, payload: req2, group: elg)
+            let resp2 = try #require(try HTTPWireParser.parseResponse(from: rawResp2, eofReached: true))
+            let body2 = String(decoding: resp2.body, as: UTF8.self)
+            #expect(!body2.contains("<script>"))
+            #expect(!body2.contains("<style>"))
+            #expect(body2.contains("href=\"http://secure.example.com/page\""))
+
+            // 3. Wayback Machine Date-Pinning routes to /web/19991231id_/ and unwraps archive links
+            var wbCfg = proxyConfig
+            wbCfg.transformMode = .wayback
+            await proxy.updateConfiguration(wbCfg)
+            let req3 = Data("GET http://classic.test/index.html HTTP/1.0\r\n\r\n".utf8)
+            let rawResp3 = try await sendRawTCPRequest(port: proxyPort, payload: req3, group: elg)
+            let resp3 = try #require(try HTTPWireParser.parseResponse(from: rawResp3, eofReached: true))
+            let body3 = String(decoding: resp3.body, as: UTF8.self)
+            #expect(body3.contains("Archived 1999!"))
+            #expect(body3.contains("href=\"http://classic.test/next\""))
+
+            let stats = await proxy.stats()
+            #expect(stats.totalRequests == 3)
+            #expect(proxy.logBuffer.snapshot().count == 3)
+        } catch {
+            await proxy.stop()
+            try? await originServer.close().get()
+            try? await elg.shutdownGracefully()
+            throw error
+        }
+
+        await proxy.stop()
+        try? await originServer.close().get()
+        try? await elg.shutdownGracefully()
+    }
+
+    @Test("HTTP Proxy terminates upstream TLS 1.2/1.3 and serves plaintext HTTP/1.0 downstream")
+    func loopbackHTTPProxyUpstreamTLS() async throws {
+        let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let tlsOrigin = try await ServerBootstrap(group: elg)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.eventLoop.makeCompletedFuture {
+                    try ch.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: sslContext))
+                    try ch.pipeline.syncOperations.addHandler(LocalMockHTTPHandler { _ in
+                        let html = "<html><body><h1>Over Modern TLS!</h1><a href=\"https://127.0.0.1/more\">More</a></body></html>"
+                        return Data("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nLocation: https://127.0.0.1/other\r\nContent-Length: \(html.utf8.count)\r\n\r\n\(html)".utf8)
+                    })
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let tlsPort = UInt16(try #require(tlsOrigin.localAddress?.port))
+
+        let proxy = RetroHTTPProxyServer(
+            configuration: RetroHTTPProxyConfiguration(
+                bindHost: "127.0.0.1",
+                port: 0,
+                transformMode: .passthrough,
+                upgradeHTTPToHTTPS: false,
+                allowInsecureUpstreamTLS: true
+            )
+        )
+        let proxyPort = try await proxy.start()
+
+        do {
+            let req = Data("GET https://127.0.0.1:\(tlsPort)/hello HTTP/1.0\r\n\r\n".utf8)
+            let rawResp = try await sendRawTCPRequest(port: proxyPort, payload: req, group: elg)
+            let resp = try #require(try HTTPWireParser.parseResponse(from: rawResp, eofReached: true))
+            #expect(resp.statusCode == 200)
+            #expect(resp.headerValue(named: "Location") == "http://127.0.0.1/other")
+            let body = String(decoding: resp.body, as: UTF8.self)
+            #expect(body.contains("Over Modern TLS!"))
+            #expect(body.contains("href=\"http://127.0.0.1/more\""))
+        } catch {
+            await proxy.stop()
+            try? await tlsOrigin.close().get()
+            try? await elg.shutdownGracefully()
+            throw error
+        }
+
+        await proxy.stop()
+        try? await tlsOrigin.close().get()
+        try? await elg.shutdownGracefully()
+    }
+
+    @Test("TLS Bridge forwards plaintext TCP to implicit TLS server over loopback")
+    func loopbackImplicitTLSBridge() async throws {
+        let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+
+        final class TLSEchoHandler: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            typealias OutboundOut = ByteBuffer
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                var buf = unwrapInboundIn(data)
+                let text = buf.readString(length: buf.readableBytes) ?? ""
+                let reply = "TLS-ECHO:\(text)"
+                let ch = context.channel
+                var out = ch.allocator.buffer(capacity: reply.utf8.count)
+                out.writeString(reply)
+                context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in
+                    ch.close(promise: nil)
+                }
+            }
+        }
+
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+        let tlsServer = try await ServerBootstrap(group: elg)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.eventLoop.makeCompletedFuture {
+                    try ch.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: sslContext))
+                    try ch.pipeline.syncOperations.addHandler(TLSEchoHandler())
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let remotePort = UInt16(try #require(tlsServer.localAddress?.port))
+
+        let rule = TLSBridgeForwardRule(
+            name: "Loopback IRC TLS",
+            localHost: "127.0.0.1",
+            localPort: 0,
+            remoteHost: "127.0.0.1",
+            remotePort: remotePort,
+            startTLS: .none,
+            enabled: true,
+            allowInsecureTLS: true
+        )
+        let bridge = RetroTLSBridgeServer()
+        let bound = try await bridge.start(rules: [rule])
+        let localPort = try #require(bound[rule.id])
+
+        do {
+            let reply = try await sendRawTCPRequest(
+                port: localPort,
+                payload: Data("NICK ClassicMac\r\n".utf8),
+                group: elg
+            )
+            #expect(String(decoding: reply, as: UTF8.self) == "TLS-ECHO:NICK ClassicMac\r\n")
+        } catch {
+            await bridge.stop()
+            try? await tlsServer.close().get()
+            try? await elg.shutdownGracefully()
+            throw error
+        }
+
+        await bridge.stop()
+        try? await tlsServer.close().get()
+        try? await elg.shutdownGracefully()
+    }
+
+    @Test("TLS Bridge performs SMTP STARTTLS upgrade and replays server greeting to plaintext client")
+    func loopbackSMTPStartTLSBridge() async throws {
+        let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+
+        let sslContext = try LoopbackTestCerts.makeServerSSLContext()
+
+        final class MockSMTPStartTLSServerHandler: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            typealias OutboundOut = ByteBuffer
+
+            let sslContext: NIOSSLContext
+            var buffer = Data()
+            var upgradedToTLS = false
+
+            init(sslContext: NIOSSLContext) {
+                self.sslContext = sslContext
+            }
+
+            func channelActive(context: ChannelHandlerContext) {
+                writeString("220 retro-smtp.local ESMTP Ready\r\n", context: context)
+            }
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                var buf = unwrapInboundIn(data)
+                if let bytes = buf.readBytes(length: buf.readableBytes) {
+                    buffer.append(contentsOf: bytes)
+                }
+                while let lf = buffer.firstIndex(of: 0x0A) {
+                    let end = buffer.index(after: lf)
+                    let line = String(decoding: buffer[..<end], as: UTF8.self)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
+                    buffer.removeSubrange(buffer.startIndex..<end)
+
+                    let upper = line.uppercased()
+                    if !upgradedToTLS {
+                        if upper.hasPrefix("EHLO ") {
+                            writeString("250-retro-smtp.local\r\n250 STARTTLS\r\n", context: context)
+                        } else if upper == "STARTTLS" {
+                            upgradedToTLS = true
+                            let ch = context.channel
+                            let ctx = sslContext
+                            var out = ch.allocator.buffer(capacity: 32)
+                            out.writeString("220 Ready to start TLS\r\n")
+                            context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in
+                                try? ch.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: ctx), position: .first)
+                            }
+                            return
+                        }
+                    } else {
+                        if upper.hasPrefix("HELO ") || upper.hasPrefix("EHLO ") {
+                            writeString("250 Hello over TLS!\r\n", context: context)
+                        } else if upper == "QUIT" {
+                            let ch = context.channel
+                            var out = ch.allocator.buffer(capacity: 32)
+                            out.writeString("221 Bye TLS\r\n")
+                            context.writeAndFlush(wrapOutboundOut(out)).whenComplete { _ in
+                                ch.close(promise: nil)
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+
+            private func writeString(_ s: String, context: ChannelHandlerContext) {
+                var out = context.channel.allocator.buffer(capacity: s.utf8.count)
+                out.writeString(s)
+                context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+            }
+        }
+
+        let smtpServer = try await ServerBootstrap(group: elg)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelInitializer { ch in
+                ch.pipeline.addHandler(MockSMTPStartTLSServerHandler(sslContext: sslContext))
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+        let smtpPort = UInt16(try #require(smtpServer.localAddress?.port))
+
+        let rule = TLSBridgeForwardRule(
+            name: "Loopback SMTP STARTTLS",
+            localHost: "127.0.0.1",
+            localPort: 0,
+            remoteHost: "127.0.0.1",
+            remotePort: smtpPort,
+            startTLS: .smtp,
+            enabled: true,
+            allowInsecureTLS: true
+        )
+        let bridge = RetroTLSBridgeServer()
+        let bound = try await bridge.start(rules: [rule])
+        let localPort = try #require(bound[rule.id])
+
+        // Plaintext Classic Mac client (like Eudora): waits for 220 banner, then sends HELO + QUIT!
+        let transcriptPromise = elg.next().makePromise(of: String.self)
+        final class PlaintextSMTPClient: ChannelInboundHandler, @unchecked Sendable {
+            typealias InboundIn = ByteBuffer
+            typealias OutboundOut = ByteBuffer
+
+            let promise: EventLoopPromise<String>
+            var transcript = ""
+            var sentHelo = false
+            var sentQuit = false
+            var finished = false
+
+            init(promise: EventLoopPromise<String>) {
+                self.promise = promise
+            }
+
+            func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+                var buf = unwrapInboundIn(data)
+                let chunk = buf.readString(length: buf.readableBytes) ?? ""
+                transcript += chunk
+                if !sentHelo && transcript.contains("220 retro-smtp.local") {
+                    sentHelo = true
+                    var out = context.channel.allocator.buffer(capacity: 32)
+                    out.writeString("HELO eudora.mac\r\n")
+                    context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+                } else if sentHelo && !sentQuit && transcript.contains("250 Hello over TLS!") {
+                    sentQuit = true
+                    var out = context.channel.allocator.buffer(capacity: 16)
+                    out.writeString("QUIT\r\n")
+                    context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+                }
+            }
+
+            func channelInactive(context: ChannelHandlerContext) {
+                if !finished {
+                    finished = true
+                    promise.succeed(transcript)
+                }
+            }
+
+            func errorCaught(context: ChannelHandlerContext, error: Error) {
+                if !finished {
+                    finished = true
+                    promise.fail(error)
+                }
+                context.close(promise: nil)
+            }
+        }
+
+        let clientCh = try await ClientBootstrap(group: elg)
+            .channelInitializer { ch in
+                ch.pipeline.addHandler(PlaintextSMTPClient(promise: transcriptPromise))
+            }
+            .connect(host: "127.0.0.1", port: Int(localPort))
+            .get()
+        let timeout = clientCh.eventLoop.scheduleTask(in: .seconds(5)) {
+            transcriptPromise.fail(RetroProxyServerError.upstreamTimeout)
+            clientCh.close(promise: nil)
+        }
+
+        do {
+            let transcript = try await transcriptPromise.futureResult.get()
+            timeout.cancel()
+            clientCh.close(promise: nil)
+            #expect(transcript.contains("220 retro-smtp.local ESMTP Ready"))
+            #expect(transcript.contains("250 Hello over TLS!"))
+            #expect(transcript.contains("221 Bye TLS"))
+        } catch {
+            timeout.cancel()
+            clientCh.close(promise: nil)
+            await bridge.stop()
+            try? await smtpServer.close().get()
+            try? await elg.shutdownGracefully()
+            throw error
+        }
+
+        await bridge.stop()
+        try? await smtpServer.close().get()
+        try? await elg.shutdownGracefully()
+    }
+}
+
+#endif

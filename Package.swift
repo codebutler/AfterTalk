@@ -14,6 +14,7 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/apple/swift-nio", from: "2.65.0"),
     .package(url: "https://github.com/apple/swift-nio-ssl", from: "2.29.0"),
     .package(url: "https://github.com/apple/swift-crypto", from: "3.10.0"),
+    .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5"),
     // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
     .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
 ]
@@ -124,6 +125,18 @@ var packageTargets: [Target] = [
         path: "Libraries/TimeServer"
     ),
 
+    // Retro HTTP Proxy & TLS Downgrade Bridge (mini stunnel) for Classic Mac internet apps
+    .target(
+        name: "RetroProxy",
+        dependencies: [
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "SwiftSoup", package: "SwiftSoup"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Libraries/RetroProxy"
+    ),
     // Utilities
     .target(
         name: "Utilities",
@@ -234,6 +247,7 @@ var packageTargets: [Target] = [
             "MacIPGateway",
             "PAPProtocol",
             "TimeServer",
+            "RetroProxy",
             "Utilities",
             "Shared",
             .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -333,6 +347,16 @@ var packageTargets: [Target] = [
         ],
         path: "Tests/AppleTalkP2PTests"
     ),
+    .testTarget(
+        name: "RetroProxyTests",
+        dependencies: [
+            "RetroProxy",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+        ],
+        path: "Tests/RetroProxyTests"
+    ),
 ]
 
 #if os(macOS)
@@ -368,6 +392,7 @@ if enableGUI {
                 "MacIPGateway",
                 "PAPProtocol",
                 "TimeServer",
+                "RetroProxy",
                 "Utilities",
                 "Shared",
                 .product(name: "SwiftImGui", package: "SwiftImGui"),
@@ -471,6 +496,11 @@ let package = Package(
         .library(
             name: "TimeServer",
             targets: ["TimeServer"]
+        ),
+        // Retro HTTP Proxy & TLS Downgrade Bridge
+        .library(
+            name: "RetroProxy",
+            targets: ["RetroProxy"]
         ),
         // AFP CLI client
         .executable(

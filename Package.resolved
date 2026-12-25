@@ -1,5 +1,5 @@
 {
-  "originHash" : "40fe3928f6564bc0be6551ad15befa4e4b8a8d080d1507fea764228a6f644e95",
+  "originHash" : "c6f75e6753d0aacd5e71a1d0856e165b06e85115ebe92b75ff950b5d46b1f9d6",
   "pins" : [
     {
       "identity" : "linenoise-swift",
@@ -116,6 +116,15 @@
       "state" : {
         "revision" : "395a77f0aa927f0ff73941d7ac35f2b46d47c9db",
         "version" : "1.6.3"
+      }
+    },
+    {
+      "identity" : "swiftsoup",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/scinfu/SwiftSoup",
+      "state" : {
+        "revision" : "55eb40465437a832f1d1c8b633fae1ee4adac5f4",
+        "version" : "2.15.1"
       }
     }
   ],

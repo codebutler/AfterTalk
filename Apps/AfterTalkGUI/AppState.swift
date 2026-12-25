@@ -290,6 +290,7 @@ final class AppState {
     let printSharingService = PrintSharingService()
     let macIPGatewayService = MacIPGatewayService()
     let timeServerService = TimeServerService()
+    let retroProxyService = RetroProxyService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
     let pingService = AppleTalkPingService()
@@ -508,7 +509,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || routerService.isRunning
+        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
     }
 
     // MARK: - Unified Chooser Server List
@@ -1116,6 +1117,9 @@ final class AppState {
         openSettingsWindow(tab: 5)
     }
 
+    func openRetroProxySettingsWindow() {
+        openSettingsWindow(tab: 6)
+    }
     func openAppleShareActivityWindow() {
         showAppleShareActivity = true
         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
@@ -1974,6 +1978,7 @@ final class AppState {
         printSharingService.stop()
         macIPGatewayService.stop()
         timeServerService.stop()
+        retroProxyService.stopAll()
         routerService.stop()
         p2pService.stop()
         fskitService.stopAllManagedMounts()

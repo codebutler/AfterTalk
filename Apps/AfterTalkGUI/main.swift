@@ -183,12 +183,14 @@ MainActor.assumeIsolated {
         let runningPrint = appState.printSharingService.isRunning
         let runningMacIP = appState.macIPGatewayService.isRunning
         let runningTime = appState.timeServerService.isRunning
+        let runningProxy = appState.retroProxyService.isAnyRunning
         let runningRouter = appState.routerService.isRunning
         var activeNames: [String] = []
         if runningFile { activeNames.append("AppleShare") }
         if runningPrint { activeNames.append("Virtual LaserWriter") }
         if runningMacIP { activeNames.append("MacIP Gateway") }
         if runningTime { activeNames.append("Network Time Server") }
+        if runningProxy { activeNames.append("Retro Proxy") }
         if runningRouter { activeNames.append("AppleTalk Router") }
         let joined = activeNames.joined(separator: ", ")
         alert.messageText = "Stop \(joined) and quit AfterTalk?"
@@ -517,6 +519,9 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Network Time Settings...") {
                 appState.openTimeSettingsWindow()
+            }
+            NativeMenuItem("Retro Proxy Settings...") {
+                appState.openRetroProxySettingsWindow()
             }
             NativeMenuSeparator()
             NativeMenuItem("AppleTalk Tools...") {

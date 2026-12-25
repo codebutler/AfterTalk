@@ -157,6 +157,9 @@ struct ToolbarScreen: Screen {
                 MenuItem("Network Time Settings...") {
                     appState.openTimeSettingsWindow()
                 }
+                MenuItem("Retro Proxy Settings...") {
+                    appState.openRetroProxySettingsWindow()
+                }
             }
 
             SameLine(spacing: 0)
