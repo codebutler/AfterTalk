@@ -508,11 +508,29 @@ struct TalkCommand: AsyncParsableCommand {
                     throw error
                 }
 
-            case .udp(let bindAddress, let port):
-                interfaceLabel = "\(bindAddress):\(port)"
-                let io = AppleTalkUDPTunnelService(defaultPort: port)
+            case .ltoUDP(let group, let port):
+                interfaceLabel = LToUDPConstants.interfaceString(group: group, port: port)
+                let io = LToUDPService(group: group, port: port)
                 try await io.open(interface: interfaceLabel, promiscuous: true)
-                printHeader(interface: interfaceLabel, mode: "UDP tunnel DDP", filter: allowedProtocols)
+                printHeader(interface: interfaceLabel, mode: "LocalTalk over UDP DDP", filter: allowedProtocols)
+                do {
+                    try await runDatagramLoop(
+                        io: io,
+                        interface: interfaceLabel,
+                        allowedProtocols: allowedProtocols,
+                        timeFormatter: timeFormatter
+                    )
+                    await io.close()
+                } catch {
+                    await io.close()
+                    throw error
+                }
+
+            case .aurp(let peerHost, let peerPort, let localPort):
+                interfaceLabel = AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                let io = AURPTunnelService(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+                try await io.open(interface: interfaceLabel, promiscuous: true)
+                printHeader(interface: interfaceLabel, mode: "AURP tunnel DDP", filter: allowedProtocols)
                 do {
                     try await runDatagramLoop(
                         io: io,
