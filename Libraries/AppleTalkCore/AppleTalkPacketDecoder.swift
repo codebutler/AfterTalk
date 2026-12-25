@@ -533,7 +533,7 @@ public enum AppleTalkPacketDecoder {
             )
         case DDPConstants.protocolAEP:
             decoded = decodeAEP(datagram.payload)
-        case 7: // ADSP (DDP type 7, Inside AppleTalk 2nd Ed., Ch. 12 & App. C Fig. C-3 p. C-7)
+        case DDPConstants.protocolADSP: // ADSP (DDP type 7, Inside AppleTalk 2nd Ed., Ch. 12 & App. C Fig. C-3 p. C-7)
             decoded = decodeADSP(datagram.payload)
         default:
             decoded = UpperLayerResult(
@@ -1789,28 +1789,131 @@ public enum AppleTalkPacketDecoder {
         var details: [(field: String, value: String)] = [
             ("ADSP Length", "\(payload.count) bytes"),
         ]
-        if payload.count >= 13 {
-            let s = payload.startIndex
-            // Bytes 0..1: Source Connection ID (16-bit big-endian).
-            let cid = (UInt16(payload[s]) << 8) | UInt16(payload[s + 1])
-            // Byte 12: ADSP Descriptor — bit 7 (0x80) distinguishes Control (1) vs Data (0) packets.
-            let desc = payload[s + 12]
-            let isControl = (desc & 0x80) != 0
-            details.append(("Connection ID", "\(cid)"))
-            details.append(("Descriptor", "0x\(desc.hex(2)) (\(isControl ? "Control" : "Data"))"))
+        let packet: ADSPPacket
+        do {
+            packet = try ADSPWire.decode(payload)
+        } catch {
+            if payload.count >= ADSPConstants.headerSize {
+                let s = payload.startIndex
+                let cid = (UInt16(payload[s]) << 8) | UInt16(payload[s + 1])
+                let desc = payload[s + 12]
+                details.append(("Source ConnID", "\(cid)"))
+                details.append(("Descriptor", "0x\(desc.hex(2)) (Invalid)"))
+            }
+            details.append(("ADSP Error", "\(error)"))
             return UpperLayerResult(
                 protocolKind: .adsp,
-                summary: "ADSP \(isControl ? "Control" : "Data") CID=\(cid) (\(payload.count) bytes)",
+                summary: "ADSP Malformed (\(payload.count) bytes)",
                 details: details,
                 redactedRanges: []
             )
         }
-        return UpperLayerResult(
-            protocolKind: .adsp,
-            summary: "ADSP (\(payload.count) bytes)",
-            details: details,
-            redactedRanges: []
-        )
+
+        let hdr = packet.header
+        let desc = hdr.descriptor
+        details.append(("Source ConnID", "\(hdr.sourceConnID)"))
+        details.append(("Descriptor", "0x\(desc.rawValue.hex(2)) (\(desc.description))"))
+
+        var flags: [String] = []
+        if desc.isControl { flags.append("Control") }
+        if desc.isAckRequest { flags.append("AckReq") }
+        if desc.isEOM { flags.append("EOM") }
+        if desc.isAttention { flags.append("Attention") }
+        if !flags.isEmpty {
+            details.append(("Flags", flags.joined(separator: ", ")))
+        }
+
+        switch packet.body {
+        case .data(let data):
+            details.append(("First Byte Seq", "\(hdr.firstByteSeq)"))
+            details.append(("Next Recv Seq", "\(hdr.nextRecvSeq)"))
+            details.append(("Recv Window", "\(hdr.recvWindow)"))
+            details.append(("Data Length", "\(data.count) bytes"))
+
+            var dataFlags: [String] = []
+            if desc.isEOM { dataFlags.append("EOM") }
+            if desc.isAckRequest { dataFlags.append("AckReq") }
+            let flagSuffix = dataFlags.isEmpty ? "" : " [\(dataFlags.joined(separator: ","))]"
+            let summary = "ADSP Data CID=\(hdr.sourceConnID) seq=\(hdr.firstByteSeq) ack=\(hdr.nextRecvSeq) wdw=\(hdr.recvWindow)\(flagSuffix) (\(data.count) \(data.count == 1 ? "byte" : "bytes"))"
+            return UpperLayerResult(
+                protocolKind: .adsp,
+                summary: summary,
+                details: details,
+                redactedRanges: []
+            )
+
+        case .open(let params):
+            let code = desc.controlCode ?? .openRequest
+            details.append(("Control Code", "\(code.description) (\(code.rawValue))"))
+            details.append(("First Byte Seq", "\(hdr.firstByteSeq)"))
+            details.append(("Next Recv Seq", "\(hdr.nextRecvSeq)"))
+            details.append(("Recv Window", "\(hdr.recvWindow)"))
+            details.append(("ADSP Version", "0x\(params.version.hex(4))"))
+            details.append(("Destination ConnID", "\(params.destinationConnID)"))
+            details.append(("Attn Recv Seq", "\(params.attnRecvSeq)"))
+
+            let summary: String
+            if code == .openDenial {
+                summary = "ADSP OpenDenial -> CID=\(params.destinationConnID) (v0x\(params.version.hex(4)))"
+            } else {
+                summary = "ADSP \(code.description) CID=\(hdr.sourceConnID) -> \(params.destinationConnID) (v0x\(params.version.hex(4)), wdw=\(hdr.recvWindow))"
+            }
+            return UpperLayerResult(
+                protocolKind: .adsp,
+                summary: summary,
+                details: details,
+                redactedRanges: []
+            )
+
+        case .control:
+            let code = desc.controlCode ?? .probeOrAck
+            let kindName: String
+            if code == .probeOrAck {
+                kindName = desc.isAckRequest ? "Probe" : "Ack"
+            } else {
+                kindName = code.description
+            }
+            details.append(("Control Code", "\(kindName) (\(code.rawValue))"))
+            details.append(("First Byte Seq", "\(hdr.firstByteSeq)"))
+            details.append(("Next Recv Seq", "\(hdr.nextRecvSeq)"))
+            details.append(("Recv Window", "\(hdr.recvWindow)"))
+
+            let summary = "ADSP \(kindName) CID=\(hdr.sourceConnID) seq=\(hdr.firstByteSeq) ack=\(hdr.nextRecvSeq) wdw=\(hdr.recvWindow)"
+            return UpperLayerResult(
+                protocolKind: .adsp,
+                summary: summary,
+                details: details,
+                redactedRanges: []
+            )
+
+        case .attention(let msg):
+            details.append(("Attn Send Seq", "\(hdr.firstByteSeq)"))
+            details.append(("Attn Recv Seq", "\(hdr.nextRecvSeq)"))
+            details.append(("Attn Recv Window", "\(hdr.recvWindow)"))
+            details.append(("Attention Code", "0x\(msg.code.hex(4))"))
+            details.append(("Attention Data Length", "\(msg.data.count) bytes"))
+
+            let summary = "ADSP Attention CID=\(hdr.sourceConnID) code=0x\(msg.code.hex(4)) aseq=\(hdr.firstByteSeq) aack=\(hdr.nextRecvSeq) (\(msg.data.count) \(msg.data.count == 1 ? "byte" : "bytes"))"
+            return UpperLayerResult(
+                protocolKind: .adsp,
+                summary: summary,
+                details: details,
+                redactedRanges: []
+            )
+
+        case .attentionAck:
+            details.append(("Attn Send Seq", "\(hdr.firstByteSeq)"))
+            details.append(("Attn Recv Seq", "\(hdr.nextRecvSeq)"))
+            details.append(("Attn Recv Window", "\(hdr.recvWindow)"))
+
+            let summary = "ADSP AttentionAck CID=\(hdr.sourceConnID) aseq=\(hdr.firstByteSeq) aack=\(hdr.nextRecvSeq)"
+            return UpperLayerResult(
+                protocolKind: .adsp,
+                summary: summary,
+                details: details,
+                redactedRanges: []
+            )
+        }
     }
 
     // MARK: - Formatting & Safe Parsing Helpers
