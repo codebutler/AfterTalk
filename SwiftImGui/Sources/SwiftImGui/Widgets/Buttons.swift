@@ -457,25 +457,10 @@ public struct PlatinumBevelButton: UIComponent {
                 platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, isPressed && winActive)
             }
 
-            // Crisp Classic Mac top-right notification badge (e.g., pending P2P Trust Requests)
+            // Classic Mac OS 9 sharp-cornered pixel badge (3x5 bitmap digits, 1px black border + drop shadow)
             if badgeCount > 0 {
                 let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
-                let textSize = badgeLabel.withCString { ImGui.CalcTextSize($0, nil, false, -1) }
-                let pillH: Float = 15
-                let pillW: Float = max(pillH, textSize.x + 8)
-                let bx2 = Float(r) - 2
-                let by1 = Float(t) + 2
-                let bx1 = bx2 - pillW
-                let by2 = by1 + pillH
-                let fill: ImU32 = winActive ? 0xFF2828CC : 0xFF777799 // ABGR crisp classic crimson
-                let border: ImU32 = winActive ? 0xFF000000 : 0xFF555555
-                dl.pointee.AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2), fill, pillH * 0.5, 0)
-                dl.pointee.AddRect(ImVec2(bx1, by1), ImVec2(bx2, by2), border, pillH * 0.5, 0, 1.0)
-                let tx = (bx1 + (pillW - textSize.x) * 0.5).rounded()
-                let ty = (by1 + (pillH - textSize.y) * 0.5).rounded()
-                badgeLabel.withCString { cstr in
-                    dl.pointee.AddText(ImVec2(tx, ty), 0xFFFFFFFF, cstr, nil)
-                }
+                Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(r) - 3, topEdge: Float(t) + 3, active: winActive)
             }
         }
 
@@ -503,6 +488,72 @@ public struct PlatinumBevelButton: UIComponent {
                     ImGui.EndPopup()
                 }
             }
+        }
+    }
+
+    /// Tiny, sharp-cornered Classic Mac OS 9 pixel-art corner badge with crisp 3x5 bitmap digits.
+    private static func drawClassicPixelBadge(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        label: String,
+        rightEdge: Float,
+        topEdge: Float,
+        active: Bool
+    ) {
+        let glyphs: [Character: [UInt8]] = [
+            "0": [0b111, 0b101, 0b101, 0b101, 0b111],
+            "1": [0b010, 0b110, 0b010, 0b010, 0b111],
+            "2": [0b111, 0b001, 0b111, 0b100, 0b111],
+            "3": [0b111, 0b001, 0b111, 0b001, 0b111],
+            "4": [0b101, 0b101, 0b111, 0b001, 0b001],
+            "5": [0b111, 0b100, 0b111, 0b001, 0b111],
+            "6": [0b111, 0b100, 0b111, 0b101, 0b111],
+            "7": [0b111, 0b001, 0b010, 0b010, 0b010],
+            "8": [0b111, 0b101, 0b111, 0b101, 0b111],
+            "9": [0b111, 0b101, 0b111, 0b001, 0b111],
+            "+": [0b000, 0b010, 0b111, 0b010, 0b000],
+        ]
+        let chars = Array(label)
+        let textW = Float(chars.count * 3 + max(0, chars.count - 1))
+        let w = max(9.0, textW + 6.0)
+        let h: Float = 9.0
+        let x2 = rightEdge.rounded()
+        let y1 = topEdge.rounded()
+        let x1 = x2 - w
+        let y2 = y1 + h
+
+        let shadowCol: ImU32 = active ? 0x66000000 : 0x33000000
+        let borderCol: ImU32 = active ? 0xFF000000 : 0xFF666666
+        let fillCol: ImU32   = active ? 0xFF2222CC : 0xFF888899 // Classic Mac OS red (ABGR)
+        let hiCol: ImU32     = active ? 0xFF6666EE : 0xFFAAAABB // 1px top/left highlight
+        let loCol: ImU32     = active ? 0xFF111188 : 0xFF666677 // 1px bottom/right shade
+        let fgCol: ImU32     = active ? 0xFFFFFFFF : 0xFFEEEEEE
+
+        // 1px hard Classic Mac drop shadow
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 + 1, y2 + 1), shadowCol, 0, 0)
+        // Sharp 1px black outer frame
+        dl.pointee.AddRectFilled(ImVec2(x1, y1), ImVec2(x2, y2), borderCol, 0, 0)
+        // Interior fill + subtle 1px Platinum bevel
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 - 1, y2 - 1), fillCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 - 1, y1 + 2), hiCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x1 + 2, y2 - 1), hiCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x1 + 1, y2 - 2), ImVec2(x2 - 1, y2 - 1), loCol, 0, 0)
+        dl.pointee.AddRectFilled(ImVec2(x2 - 2, y1 + 1), ImVec2(x2 - 1, y2 - 1), loCol, 0, 0)
+
+        // Crisp 3x5 bitmap digits centered inside the tag
+        var cx = (x1 + (w - textW) * 0.5).rounded()
+        let cy = (y1 + (h - 5.0) * 0.5).rounded()
+        for ch in chars {
+            if let rows = glyphs[ch] {
+                for ry in 0..<5 {
+                    let bits = rows[ry]
+                    for rx in 0..<3 where (bits & (1 << (2 - rx))) != 0 {
+                        let px = cx + Float(rx)
+                        let py = cy + Float(ry)
+                        dl.pointee.AddRectFilled(ImVec2(px, py), ImVec2(px + 1, py + 1), fgCol, 0, 0)
+                    }
+                }
+            }
+            cx += 4
         }
     }
 }
