@@ -94,6 +94,9 @@ public actor EtherTalkRouterPort: RouterPort {
     private let aarpTimeout: Duration
 
     private var device: (any RawFrameDevice)?
+    #if !os(WASI)
+    private var frameSource: RawFrameSource?
+    #endif
     private var sourceMac: MacAddress?
     private var address: AppleTalkAddress = AppleTalkAddress(network: 0, node: 0, socket: 0)
     private var rxTask: Task<Void, Never>?
@@ -149,10 +152,30 @@ public actor EtherTalkRouterPort: RouterPort {
         self.sourceMac = mac
         self.isOpen = true
 
-        // Start receive loop before AARP probing so collision replies are observed immediately
+        // Start receive loop before AARP probing so collision replies are observed immediately.
+        // Live RawEthernetIO (BPFDevice / AFPacketDevice) uses event-driven kqueue/epoll via
+        // RawFrameSource instead of polling readFrames() on the actor executor.
+        #if !os(WASI)
+        if let rawIO = dev as? any RawEthernetIO {
+            let source = RawFrameSource(device: rawIO)
+            self.frameSource = source
+            source.start()
+            self.rxTask = Task { [weak self] in
+                for await frame in source.frames {
+                    guard !Task.isCancelled else { break }
+                    await self?.handleFrame(frame, onPacket: onPacket)
+                }
+            }
+        } else {
+            self.rxTask = Task { [weak self] in
+                await self?.runReceiveLoop(device: dev, onPacket: onPacket)
+            }
+        }
+        #else
         self.rxTask = Task { [weak self] in
             await self?.runReceiveLoop(device: dev, onPacket: onPacket)
         }
+        #endif
 
         let range: ClosedRange<UInt16>
         if let cfgRange = config.networkRange, config.seedMode != .nonSeed {
@@ -161,11 +184,16 @@ public actor EtherTalkRouterPort: RouterPort {
             range = 0xFF00...0xFFFE
         }
 
-        let acquired = try await acquireAddress(in: range, preferredNode: config.preferredNode ?? 1)
-        self.address = acquired
-        try sendGratuitousAARP(for: acquired)
-        portLogger.info("EtherTalk router port '\(id)' opened at \(acquired.network).\(acquired.node)")
-        return acquired
+        do {
+            let acquired = try await acquireAddress(in: range, preferredNode: config.preferredNode ?? 1)
+            self.address = acquired
+            try sendGratuitousAARP(for: acquired)
+            portLogger.info("EtherTalk router port '\(id)' opened at \(acquired.network).\(acquired.node)")
+            return acquired
+        } catch {
+            await close()
+            throw error
+        }
     }
 
     public func updateAddress(network: UInt16, node: UInt8) async throws {
@@ -238,9 +266,18 @@ public actor EtherTalkRouterPort: RouterPort {
             }
         }
 
+        #if !os(WASI)
+        if let frameSource {
+            self.frameSource = nil
+            frameSource.stop()
+        } else if injectedDevice == nil {
+            device?.close()
+        }
+        #else
         if injectedDevice == nil {
             device?.close()
         }
+        #endif
         device = nil
         macTable.removeAll()
     }
@@ -256,7 +293,10 @@ public actor EtherTalkRouterPort: RouterPort {
                 let frames = try device.readFrames()
                 if frames.isEmpty {
                     let deadline = ContinuousClock.now + .milliseconds(50)
-                    _ = try await device.waitForFrames(until: deadline)
+                    let waited = try await device.waitForFrames(until: deadline)
+                    if !waited && ContinuousClock.now < deadline {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
                     continue
                 }
                 for frame in frames {
@@ -931,13 +971,24 @@ public actor AURPRouterPort: RouterPort {
 
     private func waitForOpenRsp(sending openReq: Data, via link: any AURPWireLink) async throws {
         try await link.send(openReq)
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            if self.receiverOpen {
-                cont.resume()
-            } else {
-                self.openWaiter = cont
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if self.receiverOpen {
+                    cont.resume()
+                } else if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    self.openWaiter = cont
+                }
             }
+        } onCancel: {
+            Task { await self.cancelOpenWaiter() }
         }
+    }
+
+    private func cancelOpenWaiter() {
+        openWaiter?.resume(throwing: CancellationError())
+        openWaiter = nil
     }
 
     private func waitForRoutes(timeout: Duration) async {
