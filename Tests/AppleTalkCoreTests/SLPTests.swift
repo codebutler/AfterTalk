@@ -565,8 +565,8 @@ struct SLPTests {
 
         let discoveredV2 = try await ua.discoverAFPServers(
             versions: [.v2],
-            timeout: .milliseconds(300),
-            retries: 1
+            timeout: .seconds(1),
+            retries: 2
         )
         #expect(discoveredV2.count == 1)
         #expect(discoveredV2.first?.name == "Loopback Mac")
@@ -575,8 +575,8 @@ struct SLPTests {
 
         let discoveredV1 = try await ua.discoverAFPServers(
             versions: [.v1],
-            timeout: .milliseconds(300),
-            retries: 1
+            timeout: .seconds(1),
+            retries: 2
         )
         #expect(discoveredV1.count == 1)
         #expect(discoveredV1.first?.name == "Loopback Mac")
@@ -587,7 +587,7 @@ struct SLPTests {
             from: "127.0.0.1",
             port: boundPort,
             version: .v2,
-            timeout: .milliseconds(300)
+            timeout: .seconds(2)
         )
         #expect(attrs.first(where: { $0.tag == "NAME" })?.firstValue == "Loopback Mac")
     }
@@ -702,12 +702,6 @@ struct SLPTests {
         let bus = SLPPacketBus()
         let saHost = "192.168.1.77"
         let saEndpoint = SLPBusEndpoint(host: saHost, port: SLPConstants.port)
-        let (subID, stream) = await bus.subscribe(
-            endpoint: saEndpoint,
-            multicastGroups: [SLPConstants.v2MulticastAddress]
-        )
-        defer { Task { await bus.unsubscribe(subID) } }
-
         let afpReg = SLPServiceRegistration.afpOverTCP(name: "Dual Mac", host: saHost, port: 548)
         let lprReg = SLPServiceRegistration.lpr(name: "Dual Printer", host: saHost, queue: "lp")
 
@@ -715,31 +709,32 @@ struct SLPTests {
         // Because SLPServiceResponder drops any request whose PRList includes saHost, LPR is ONLY recovered
         // if AFP's reply did not pollute LPR's PRList!
         let tracker = AttemptTracker()
-        let saTask = Task {
-            for await dgram in stream {
-                guard let pkt = try? SLPCodec.decode(dgram.data),
-                      case .srvRqst(let req) = pkt.body else { continue }
-                let key = SLPMatcher.canonicalServiceTypeKey(req.serviceType)
-                let attemptNum = tracker.record(serviceKey: key, xid: pkt.xid, prList: req.prList)
-                if key == "lpr" && attemptNum == 1 {
-                    continue // Simulate dropped first LPR reply
-                }
-                if let reply = SLPServiceResponder.handleRequest(
-                    pkt,
-                    registrations: [afpReg, lprReg],
-                    localAddresses: [saHost],
-                    receivedViaMulticast: dgram.isMulticast
-                ), let wire = try? SLPCodec.encode(reply) {
-                    await bus.send(SLPBusDatagram(
-                        data: wire,
-                        source: saEndpoint,
-                        destination: dgram.source,
-                        isMulticast: false
-                    ))
-                }
+        let subID = await bus.subscribe(
+            endpoint: saEndpoint,
+            multicastGroups: [SLPConstants.v2MulticastAddress]
+        ) { dgram in
+            guard let pkt = try? SLPCodec.decode(dgram.data),
+                  case .srvRqst(let req) = pkt.body else { return }
+            let key = SLPMatcher.canonicalServiceTypeKey(req.serviceType)
+            let attemptNum = tracker.record(serviceKey: key, xid: pkt.xid, prList: req.prList)
+            if key == "lpr" && attemptNum == 1 {
+                return // Simulate dropped first LPR reply
+            }
+            if let reply = SLPServiceResponder.handleRequest(
+                pkt,
+                registrations: [afpReg, lprReg],
+                localAddresses: [saHost],
+                receivedViaMulticast: dgram.isMulticast
+            ), let wire = try? SLPCodec.encode(reply) {
+                await bus.send(SLPBusDatagram(
+                    data: wire,
+                    source: saEndpoint,
+                    destination: dgram.source,
+                    isMulticast: false
+                ))
             }
         }
-        defer { saTask.cancel() }
+        defer { Task { await bus.unsubscribe(subID) } }
 
         let ua = SLPUserAgent(targetPort: SLPConstants.port, bus: bus)
         let discovered = try await ua.discover(

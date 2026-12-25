@@ -57,15 +57,60 @@ public struct SLPBusDatagram: Sendable, Equatable {
 /// In-memory UDP multicast/unicast packet bus for deterministic SLPv1 & SLPv2 SA ↔ UA tests
 /// without requiring root privileges or binding system UDP port 427.
 public actor SLPPacketBus {
+    /// Asynchronous datagram delivery callback awaited directly by `send(_:)` so in-process
+    /// request → reply round-trips execute causally without intermediate background task hops
+    /// or wall-clock timing races under heavy parallel test load.
+    public typealias DatagramHandler = @Sendable (SLPBusDatagram) async -> Void
+
+    private enum Delivery {
+        case stream(AsyncStream<SLPBusDatagram>.Continuation)
+        case handler(DatagramHandler)
+    }
+
     private struct Subscriber {
         let endpoint: SLPBusEndpoint
         let multicastGroups: Set<String>
-        let continuation: AsyncStream<SLPBusDatagram>.Continuation
+        let delivery: Delivery
     }
 
     private var subscribers: [UUID: Subscriber] = [:]
+    private var nextEphemeralPort: UInt16 = 40000
 
     public init() {}
+
+    /// Allocate a collision-free ephemeral port for simulated UA endpoints on this bus.
+    public func allocateEphemeralPort() -> UInt16 {
+        let port = nextEphemeralPort
+        nextEphemeralPort = (nextEphemeralPort >= 60000) ? 40000 : (nextEphemeralPort + 1)
+        return port
+    }
+
+    /// True if any registered subscriber uses the legacy `AsyncStream` delivery path rather than
+    /// direct `DatagramHandler` callbacks.
+    public var hasStreamSubscribers: Bool {
+        subscribers.values.contains {
+            if case .stream = $0.delivery { return true }
+            return false
+        }
+    }
+
+    /// Attach a simulated SA or UA endpoint with a direct async delivery callback.
+    ///
+    /// Matching handlers are awaited directly during `send(_:)`, guaranteeing deterministic
+    /// causal delivery regardless of cooperative thread-pool load.
+    public func subscribe(
+        endpoint: SLPBusEndpoint,
+        multicastGroups: Set<String> = [],
+        handler: @escaping DatagramHandler
+    ) -> UUID {
+        let id = UUID()
+        subscribers[id] = Subscriber(
+            endpoint: endpoint,
+            multicastGroups: multicastGroups,
+            delivery: .handler(handler)
+        )
+        return id
+    }
 
     /// Attach a simulated SA or UA endpoint, optionally subscribing to IPv4 multicast groups.
     public func subscribe(
@@ -80,7 +125,7 @@ public actor SLPPacketBus {
         subscribers[id] = Subscriber(
             endpoint: endpoint,
             multicastGroups: multicastGroups,
-            continuation: captured
+            delivery: .stream(captured)
         )
         return (id, stream)
     }
@@ -91,31 +136,44 @@ public actor SLPPacketBus {
         subscribers[id] = Subscriber(
             endpoint: existing.endpoint,
             multicastGroups: groups,
-            continuation: existing.continuation
+            delivery: existing.delivery
         )
     }
 
-    /// Detach a subscriber and finish its datagram stream.
+    /// Detach a subscriber and finish its datagram stream (if stream-backed).
     public func unsubscribe(_ id: UUID) {
         if let sub = subscribers.removeValue(forKey: id) {
-            sub.continuation.finish()
+            if case .stream(let continuation) = sub.delivery {
+                continuation.finish()
+            }
         }
     }
 
     /// Deliver `datagram` to all matching multicast group members or the matching unicast subscriber.
-    public func send(_ datagram: SLPBusDatagram) {
+    ///
+    /// Matching handler-backed subscribers are snapshotted before awaiting so actor re-entrancy
+    /// allows handlers (such as an SA) to send replies back onto the bus without deadlocking.
+    public func send(_ datagram: SLPBusDatagram) async {
+        var matchedHandlers: [DatagramHandler] = []
         for sub in subscribers.values {
+            let matches: Bool
             if datagram.isMulticast {
-                if sub.endpoint.port == datagram.destination.port
-                    && sub.multicastGroups.contains(datagram.destination.host) {
-                    sub.continuation.yield(datagram)
-                }
+                matches = sub.endpoint.port == datagram.destination.port
+                    && sub.multicastGroups.contains(datagram.destination.host)
             } else {
-                if sub.endpoint == datagram.destination
-                    || (sub.endpoint.host == "0.0.0.0" && sub.endpoint.port == datagram.destination.port) {
-                    sub.continuation.yield(datagram)
-                }
+                matches = sub.endpoint == datagram.destination
+                    || (sub.endpoint.host == "0.0.0.0" && sub.endpoint.port == datagram.destination.port)
             }
+            guard matches else { continue }
+            switch sub.delivery {
+            case .stream(let continuation):
+                continuation.yield(datagram)
+            case .handler(let handler):
+                matchedHandlers.append(handler)
+            }
+        }
+        for handler in matchedHandlers {
+            await handler(datagram)
         }
     }
 }
@@ -571,7 +629,6 @@ public actor SLPServiceAgent {
     private var registrations: [String: SLPServiceRegistration] = [:]
     private var socket: SLPServiceAgentSocket?
     private var busSubscriptionID: UUID?
-    private var busTask: Task<Void, Never>?
 
     /// True while the SA is actively listening on UDP or the injected test bus.
     public private(set) var isRunning: Bool = false
@@ -672,17 +729,19 @@ public actor SLPServiceAgent {
             let effectivePort = requestedPort == 0 ? SLPConstants.port : requestedPort
             let host = explicitLocalAddresses.first ?? "0.0.0.0"
             let endpoint = SLPBusEndpoint(host: host, port: effectivePort)
-            let (subID, stream) = await bus.subscribe(endpoint: endpoint, multicastGroups: groups)
-            self.busSubscriptionID = subID
+            // Mark running before subscribing so a datagram delivered immediately upon
+            // subscription is never dropped by `guard isRunning` in `handleBusDatagram`.
             self.boundPort = effectivePort
             self.isRunning = true
-
-            self.busTask = Task { [weak self] in
-                for await dgram in stream {
-                    guard let self else { break }
-                    await self.handleBusDatagram(dgram, bus: bus, localEndpoint: endpoint)
-                }
+            let subID = await bus.subscribe(endpoint: endpoint, multicastGroups: groups) { [weak self] dgram in
+                guard let self else { return }
+                await self.handleBusDatagram(dgram, bus: bus, localEndpoint: endpoint)
             }
+            guard self.isRunning else {
+                await bus.unsubscribe(subID)
+                return
+            }
+            self.busSubscriptionID = subID
             return
         }
 
@@ -727,10 +786,6 @@ public actor SLPServiceAgent {
         if let sock = socket {
             socket = nil
             sock.closeSocket()
-        }
-        if let task = busTask {
-            busTask = nil
-            task.cancel()
         }
         if let subID = busSubscriptionID, let bus {
             busSubscriptionID = nil

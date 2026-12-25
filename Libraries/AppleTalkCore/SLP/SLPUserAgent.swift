@@ -240,7 +240,7 @@ public struct SLPUserAgent: Sendable {
                     port: targetPort,
                     scopes: scopes,
                     version: server.slpVersion,
-                    timeout: .milliseconds(500)
+                    timeout: .seconds(1)
                 ) {
                     server.attributes = attrs
                     if let attrName = attrs.first(where: {
@@ -385,23 +385,21 @@ public struct SLPUserAgent: Sendable {
         timeout: Duration,
         retries: Int
     ) async throws -> [(packet: SLPPacket, responderHost: String, responderPort: UInt16)] {
-        let localEndpoint = SLPBusEndpoint(host: "127.0.0.1", port: UInt16.random(in: 40000...60000))
-        let (subID, stream) = await bus.subscribe(endpoint: localEndpoint)
-        defer { Task { await bus.unsubscribe(subID) } }
-
+        let localPort = await bus.allocateEphemeralPort()
+        let localEndpoint = SLPBusEndpoint(host: "127.0.0.1", port: localPort)
         let queries = makeConvergenceQueries(serviceTypes: serviceTypes, versions: versions)
         let state = ReplyCollector()
         for q in queries { state.expect(xid: q.xid) }
 
-        let readerTask = Task {
-            for await dgram in stream {
-                if let pkt = try? SLPCodec.decode(dgram.data) {
-                    state.record(packet: pkt, host: dgram.source.host, port: dgram.source.port)
-                }
+        // Subscribe synchronously via direct handler before transmitting the first request so
+        // every handler-backed SA reply is recorded deterministically inside `await bus.send(...)`.
+        let subID = await bus.subscribe(endpoint: localEndpoint) { dgram in
+            if let pkt = try? SLPCodec.decode(dgram.data) {
+                state.record(packet: pkt, host: dgram.source.host, port: dgram.source.port)
             }
         }
-        defer { readerTask.cancel() }
 
+        let waitBetweenRetries = await bus.hasStreamSubscribers
         let totalNanos = max(10_000_000, timeout.totalNanoseconds)
         let perRetryNanos = totalNanos / Int64(retries)
 
@@ -432,9 +430,12 @@ public struct SLPUserAgent: Sendable {
                     ))
                 }
             }
-            try? await Task.sleep(for: .nanoseconds(perRetryNanos))
+            if waitBetweenRetries {
+                try? await Task.sleep(for: .nanoseconds(perRetryNanos))
+            }
         }
 
+        await bus.unsubscribe(subID)
         return state.matchingReplies()
     }
 
@@ -506,18 +507,14 @@ public struct SLPUserAgent: Sendable {
         for (pkt, _, _) in requests { state.expect(xid: pkt.xid) }
 
         if let bus {
-            let localEndpoint = SLPBusEndpoint(host: "127.0.0.1", port: UInt16.random(in: 40000...60000))
-            let (subID, stream) = await bus.subscribe(endpoint: localEndpoint)
-            defer { Task { await bus.unsubscribe(subID) } }
-
-            let reader = Task {
-                for await dgram in stream {
-                    if let pkt = try? SLPCodec.decode(dgram.data) {
-                        state.record(packet: pkt, host: dgram.source.host, port: dgram.source.port)
-                    }
+            let localPort = await bus.allocateEphemeralPort()
+            let localEndpoint = SLPBusEndpoint(host: "127.0.0.1", port: localPort)
+            let subID = await bus.subscribe(endpoint: localEndpoint) { dgram in
+                if let pkt = try? SLPCodec.decode(dgram.data) {
+                    state.record(packet: pkt, host: dgram.source.host, port: dgram.source.port)
                 }
             }
-            defer { reader.cancel() }
+            let waitForStream = await bus.hasStreamSubscribers
 
             for (pkt, destHost, isMcast) in requests {
                 if let data = try? SLPCodec.encode(pkt) {
@@ -529,7 +526,10 @@ public struct SLPUserAgent: Sendable {
                     ))
                 }
             }
-            try await waitForReplies(state: state, timeout: timeout, stopOnFirst: stopOnFirstReply)
+            if waitForStream {
+                try await waitForReplies(state: state, timeout: timeout, stopOnFirst: stopOnFirstReply)
+            }
+            await bus.unsubscribe(subID)
             return state.matchingReplies()
         }
 

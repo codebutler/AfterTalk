@@ -378,8 +378,8 @@ struct DSIServerTests {
         let ua = SLPUserAgent(targetPort: slpPort, unicastHost: "127.0.0.1")
         let discovered = try await ua.discoverAFPServers(
             versions: [.v2, .v1],
-            timeout: .milliseconds(300),
-            retries: 1
+            timeout: .seconds(1),
+            retries: 2
         )
         let entry = try #require(discovered.first)
         #expect(entry.name == "SLP Test Mac")
