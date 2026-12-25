@@ -114,7 +114,7 @@ final class AppleTalkPacketMonitorService {
         #endif
 
         captureModeLabel = shouldUseXPC ? "Helper DDP" : "Raw EtherTalk"
-        statusMessage = "Capturing on \(ifaceLabel) (\(captureModeLabel))..."
+        statusMessage = "Capturing on \(ifaceLabel)..."
 
         captureTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -277,7 +277,7 @@ final class AppleTalkPacketMonitorService {
         clear()
         activeInterface = interface
         captureModeLabel = "Raw EtherTalk"
-        statusMessage = "Captured on \(NetworkInterfaceDisplay.shortLabel(for: interface)) (Raw EtherTalk)"
+        statusMessage = "Captured on \(NetworkInterfaceDisplay.shortLabel(for: interface))"
 
         let baseTime = Date().addingTimeInterval(-4.2)
         let macClient: [UInt8] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]

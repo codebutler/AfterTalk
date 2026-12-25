@@ -68,7 +68,7 @@ struct ServerAddressDialog: Screen {
                 SameLine(offsetFromStartX: labelColX)
                 Combo("##addr_transport",
                       currentItem: transportBinding,
-                      items: ["TCP/IP", "AppleTalk", "LocalTalk (LToUDP)", "AURP Tunnel"])
+                      items: ["TCP/IP", "AppleTalk", "LocalTalk over UDP", "AURP Tunnel"])
                     .itemWidth(fieldWidth)
 
                 Spacing()
