@@ -5,7 +5,8 @@
 <!--
 REQUIRED for any PR touching Apps/AfterTalkGUI/, SwiftImGui/, Apps/AfterTalk/, icons, themes, or layout.
 Capture screenshots with `./scripts/capture-readme-screenshots.sh qa` (or `AFTERTALK_CAPTURE_DIR=...`)
-and attach/link them here. For non-UI PRs, write: N/A (no UI changes).
+and embed them directly via `gh pr create --attach '<path>#<alt text>'` (or `gh pr edit --attach`).
+For non-UI PRs, write: Screenshots: N/A (no UI changes).
 -->
 
 ## Verification
