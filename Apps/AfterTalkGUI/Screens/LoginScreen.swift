@@ -64,34 +64,30 @@ struct LoginScreen: Screen {
 
             // Indented under Registered User, aligned to one right edge
             let indentX: Float = PlatinumForm.windowPadX + 20
-            let labelColX = PlatinumForm.labelColumnX(labels: ["Name:", "Password:"], startX: indentX, gap: 10)
-            let fieldWidth = max(120, rightEdgeX - labelColX)
 
             BeginDisabled(state.loginMode != 1) { [self] in
-                SetCursorPosX(indentX)
-                Text("Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                if UI.isWindowAppearing && state.loginMode == 1 && state.username.isEmpty {
-                    SetKeyboardFocusHere()
-                }
-                SetNextItemWidth(fieldWidth)
-                InputText("##username", text: state.$username)
-                    .onSubmit { [self] in
-                        if canConnect { state.connectToServer(server) }
+                FormGrid(labels: ["Name:", "Password:"], startX: indentX, rightEdgeX: rightEdgeX, gap: 10, minFieldWidth: 120) { [self] form in
+                    form.row("Name:") {
+                        if UI.isWindowAppearing && state.loginMode == 1 && state.username.isEmpty {
+                            SetKeyboardFocusHere()
+                        }
+                        InputText("##username", text: state.$username)
+                            .onSubmit { [self] in
+                                if canConnect { state.connectToServer(server) }
+                            }
                     }
 
-                SetCursorPosX(indentX)
-                Text("Password:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                if UI.isWindowAppearing && state.loginMode == 1 && !state.username.isEmpty {
-                    SetKeyboardFocusHere()
-                }
-                SetNextItemWidth(fieldWidth)
-                InputText("##password", text: state.$password,
-                          flags: Int32(ImGuiInputTextFlags_Password.rawValue))
-                    .onSubmit { [self] in
-                        if canConnect { state.connectToServer(server) }
+                    form.row("Password:") {
+                        if UI.isWindowAppearing && state.loginMode == 1 && !state.username.isEmpty {
+                            SetKeyboardFocusHere()
+                        }
+                        InputText("##password", text: state.$password,
+                                  flags: Int32(ImGuiInputTextFlags_Password.rawValue))
+                            .onSubmit { [self] in
+                                if canConnect { state.connectToServer(server) }
+                            }
                     }
+                }
 
                 Spacing()
                 SetCursorPosX(indentX)
@@ -102,23 +98,17 @@ struct LoginScreen: Screen {
             Separator()
             Spacing()
 
-            let cancelW: Float = 84
-            let connectW: Float = 92
-            let btnGap: Float = 12
-            let btnStartX = (rightEdgeX - 3) - (cancelW + btnGap + connectW)
-
-            Dummy(size: ImVec2(0, 0))
-            SameLine(offsetFromStartX: btnStartX)
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                state.cancelLogin()
-            }
-            SameLine(spacing: btnGap)
-            BeginDisabled(!canConnect) { [self] in
-                Button(state.isConnecting ? "Connecting..." : "Connect", size: ImVec2(connectW, 0)) {
-                    state.connectToServer(server)
-                }
-                .isDefault(canConnect)
-            }
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        state.cancelLogin()
+                    },
+                    DialogButton(state.isConnecting ? "Connecting..." : "Connect", minWidth: 92, enabled: canConnect, isDefault: true) { [self] in
+                        state.connectToServer(server)
+                    }
+                ],
+                width: contentWidth
+            )
             Spacing()
         }
     }

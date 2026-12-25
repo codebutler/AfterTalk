@@ -51,7 +51,7 @@ struct TextViewerDialog: Screen {
         Caption("(\(Formatters.formatSize(session.textViewerTotalSize)))")
         Separator()
 
-        let paneHeight = max(80, UI.contentRegionAvail.y - PlatinumForm.resizableBottomGutter)
+        let paneHeight = max(80, UI.usableContentRegionAvail.y)
         Child("##imagecontent", size: ImVec2(-1, paneHeight),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
             ContentRegion { avail in
@@ -103,7 +103,7 @@ struct TextViewerDialog: Screen {
 
         Separator()
 
-        let paneHeight = max(80, UI.contentRegionAvail.y - PlatinumForm.resizableBottomGutter)
+        let paneHeight = max(80, UI.usableContentRegionAvail.y)
         Child("##textcontent", size: ImVec2(-1, paneHeight),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
             if session.textViewerContent.isEmpty {

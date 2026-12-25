@@ -62,7 +62,7 @@ struct ResourceViewerDialog: Screen {
             let typesWidth: Float = 116
             let listWidth: Float = 178
             let previewWidth = max(160, avail.x - typesWidth - listWidth - 16)
-            let paneHeight = max(120, avail.y - PlatinumForm.resizableBottomGutter)
+            let paneHeight = max(120, avail.y - UI.windowBottomGutter)
 
             // Column 1: Resource Types (e.g. 'vers', 'ICN#', 'STR#')
             Child("##rsrc_types", size: ImVec2(typesWidth, paneHeight),
@@ -162,7 +162,7 @@ struct ResourceViewerDialog: Screen {
         Text("Resource fork size: \(Formatters.formatSize(Int64(session.resourceViewerData.count))) (raw bytes)")
         Separator()
 
-        let paneHeight = max(120, UI.contentRegionAvail.y - PlatinumForm.resizableBottomGutter)
+        let paneHeight = max(120, UI.usableContentRegionAvail.y)
         Child("##hexdump", size: ImVec2(-1, paneHeight),
               childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
             MonospaceScope {

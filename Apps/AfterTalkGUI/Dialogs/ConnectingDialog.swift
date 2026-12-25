@@ -30,12 +30,11 @@ struct ConnectingDialog: Screen {
                 Spacing()
                 ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
                 Spacing()
-                ContentRegion { avail in
-                    SetCursorPosX(max(8, avail.x - 84))
-                    Button("Cancel", size: ImVec2(76, 0)) { [self] in
+                DialogButtonBar(trailing: [
+                    DialogButton("Cancel", minWidth: 76) { [self] in
                         state.cancelLogin()
                     }
-                }
+                ])
                 Spacing()
             }
         }

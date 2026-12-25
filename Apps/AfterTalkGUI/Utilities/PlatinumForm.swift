@@ -146,7 +146,7 @@ enum PlatinumForm {
     static let windowPadX: Float = 8
 
     /// Bottom grow-box gutter height reserved by resizable Platinum WDEF windows.
-    static let resizableBottomGutter: Float = 15
+    static let resizableBottomGutter: Float = Window.resizableBottomGutter
 
     /// Standard multi-column Platinum data-browser table flags.
     static let tableFlags: Int32 = Int32(
@@ -161,12 +161,7 @@ enum PlatinumForm {
     /// Compute a window-local `SameLine(offsetFromStartX:)` value from the widest label
     /// plus a comfortable gap so labels never collide with adjacent inputs or popups.
     static func labelColumnX(labels: [String], startX: Float = windowPadX, gap: Float = 10) -> Float {
-        var maxW: Float = 0
-        for label in labels {
-            let w = UI.calcTextSize(label).x
-            if w > maxW { maxW = w }
-        }
-        return (startX + maxW + gap).rounded(.up)
+        FormGrid.labelColumnX(labels: labels, startX: startX, gap: gap)
     }
 
     /// Standard pluralization helper ("1 client" / "2 clients").

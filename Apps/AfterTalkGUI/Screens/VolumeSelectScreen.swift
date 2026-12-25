@@ -148,23 +148,17 @@ struct VolumeSelectScreen: Screen {
                 return effectiveDestination == 1 ? "Mount" : "Open"
             }()
 
-            let cancelW: Float = 84
-            let primaryW: Float = 92
-            let btnGap: Float = 12
-            let btnStartX = (rightEdgeX - 3) - (cancelW + btnGap + primaryW)
-
-            Dummy(size: ImVec2(0, 0))
-            SameLine(offsetFromStartX: btnStartX)
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                state.dismissVolumeSelect()
-            }
-            SameLine(spacing: btnGap)
-            BeginDisabled(!canPerformPrimaryAction) { [self] in
-                Button(primaryLabel, size: ImVec2(primaryW, 0)) {
-                    performPrimaryAction(destination: effectiveDestination)
-                }
-                .isDefault(canPerformPrimaryAction)
-            }
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        state.dismissVolumeSelect()
+                    },
+                    DialogButton(primaryLabel, minWidth: 92, enabled: canPerformPrimaryAction, isDefault: true) { [self] in
+                        performPrimaryAction(destination: effectiveDestination)
+                    }
+                ],
+                width: contentWidth
+            )
             Spacing()
         }
     }
