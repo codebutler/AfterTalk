@@ -33,7 +33,9 @@ enum ScreenshotCapture {
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
         Task { @MainActor in
-            if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["AFTERTALK_PACKET_MONITOR_CAPTURE"] == "1" {
+                await runPacketMonitorCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_PAP_CAPTURE"] == "1" {
                 await runLivePAPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_LIVE_HERO"] == "1" {
                 await runLiveHeroCaptureSequence(appState: appState, outputDir: outputDir)
@@ -1037,6 +1039,7 @@ enum ScreenshotCapture {
             appState.showMountedVolumes = false
 
             // 17. AppleTalk Tools
+            appState.resolverService.selectedTabIndex = 0
             appState.resolverService.lookupResults = [
                 NBPLookupEntry(id: "1", object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 251),
                 NBPLookupEntry(id: "2", object: "Mac9", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254),
@@ -1047,6 +1050,14 @@ enum ScreenshotCapture {
             SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
             await waitFrames(300)
             await snap("17-appletalk-tools.png", in: outputDir, focusedOnly: true)
+
+            // 17b. AppleTalk Tools — Packet Monitor
+            appState.packetMonitor.seedDemo(interface: appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName)
+            appState.resolverService.selectedTabIndex = 2
+            await waitFrames(300)
+            await snap("17b-packet-monitor.png", in: outputDir, focusedOnly: true)
+            appState.packetMonitor.clear()
+            appState.resolverService.selectedTabIndex = 0
             appState.showAppleTalkTools = false
 
             // 18. Helper Monitor (with sample active AFP TCP / AppleTalk sessions)
@@ -1080,6 +1091,26 @@ enum ScreenshotCapture {
 
         // Restore Lavender scheme before exiting
         appState.selectScheme(10)
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    private static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        appState.resolverService.selectedInterface = iface
+        appState.packetMonitor.seedDemo(interface: iface)
+        appState.resolverService.selectedTabIndex = 2
+        appState.showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+        await waitFrames(450)
+        await snap("packet-monitor.png", in: outputDir, focusedOnly: true)
+        appState.packetMonitor.clear()
+        appState.showAppleTalkTools = false
         await waitFrames(150)
         Application.quit()
     }

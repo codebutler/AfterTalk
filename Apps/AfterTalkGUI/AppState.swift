@@ -281,6 +281,7 @@ final class AppState {
     let printSharingService = PrintSharingService()
     let helperMonitor = HelperMonitorService()
     let resolverService = AppleTalkResolverService()
+    let packetMonitor = AppleTalkPacketMonitorService()
     let nbpBrowser = NBPBrowseService()
     let bonjourBrowser = BonjourAFPBrowser()
 
@@ -932,6 +933,7 @@ final class AppState {
             _focusedWindow = nil
         case .appleTalkTools:
             showAppleTalkTools = false
+            packetMonitor.stop()
             _focusedWindow = nil
         case .helperMonitor:
             showHelperMonitor = false
@@ -1828,6 +1830,7 @@ final class AppState {
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
         resolverService.cancel()
+        packetMonitor.stop()
         connectTask?.cancel()
         connectTask = nil
         openVolumeTask?.cancel()

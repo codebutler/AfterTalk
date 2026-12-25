@@ -258,6 +258,11 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         try await readFrame(until: .now)
     }
 
+    /// Discard queued DDP datagrams when a caller only consumes raw frames via `readFrame()`.
+    public func clearPendingDatagrams() {
+        pendingDatagrams.removeAll(keepingCapacity: true)
+    }
+
     public func readFrame(until deadline: ContinuousClock.Instant) async throws -> Data? {
         while true {
             if !pendingFrames.isEmpty {

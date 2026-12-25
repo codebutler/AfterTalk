@@ -49,6 +49,9 @@ struct AfterTalkScene: Scene {
         }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
+            if !state.showAppleTalkTools {
+                state.packetMonitor.stop()
+            }
         }
         if state.showHelperMonitor {
             HelperMonitorScreen(appState: state).render()

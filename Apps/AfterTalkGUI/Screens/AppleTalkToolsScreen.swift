@@ -5,7 +5,9 @@
 // CDEF 8 tabs and multi-column Geneva tables:
 // - NBP Lookup: NBP service lookup (`aft talk discover`)
 // - Resolve Address: NBP name & AARP MAC lookup (`aft talk resolve`)
+// - Packet Monitor: Live AppleTalk protocol dissector (`aft talk sniff`)
 
+import Foundation
 import CImGui
 import SwiftImGui
 import AppleTalkCore
@@ -15,6 +17,7 @@ struct AppleTalkToolsScreen: Screen {
     let appState: AppState
 
     private var resolver: AppleTalkResolverService { appState.resolverService }
+    private var monitor: AppleTalkPacketMonitorService { appState.packetMonitor }
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoDocking.rawValue |
@@ -25,10 +28,10 @@ struct AppleTalkToolsScreen: Screen {
     @UIBuilder var body: Void {
         Window("AppleTalk Tools\(AfterTalkWindowID.appleTalkTools)",
                open: appState.$showAppleTalkTools,
-               size: ImVec2(560, 390),
+               size: ImVec2(800, 560),
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(500, 320),
-               maxSize: ImVec2(1200, 900),
+               minSize: ImVec2(620, 440),
+               maxSize: ImVec2(1400, 1000),
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .appleTalkTools }
 
@@ -52,7 +55,7 @@ struct AppleTalkToolsScreen: Screen {
                     } else if !resolver.isLookingUp {
                         startLookup(ifaceName: activeIface)
                     }
-                } else if !resolver.isResolving {
+                } else if resolver.selectedTabIndex == 1 && !resolver.isResolving {
                     startResolve(ifaceName: activeIface)
                 }
             }
@@ -63,7 +66,7 @@ struct AppleTalkToolsScreen: Screen {
                     } else if !resolver.isLookingUp {
                         startLookup(ifaceName: activeIface)
                     }
-                } else if !resolver.isResolving {
+                } else if resolver.selectedTabIndex == 1 && !resolver.isResolving {
                     startResolve(ifaceName: activeIface)
                 }
             }
@@ -74,22 +77,24 @@ struct AppleTalkToolsScreen: Screen {
                 "##at_tool_iface",
                 items: appState.interfaceItems,
                 selectedBSDName: ifaceBinding,
-                width: 220
+                width: 240
             )
 
             Spacing()
 
             PlatinumTabView(
                 "##at_tools_tabs",
-                tabs: ["NBP Lookup", "Resolve Address"],
+                tabs: ["NBP Lookup", "Resolve Address", "Packet Monitor"],
                 selection: resolver.$selectedTabIndex,
                 width: 0,
                 height: -2
             ) { [self] in
                 if resolver.selectedTabIndex == 0 {
                     renderFindServersTab(ifaceName: activeIface)
-                } else {
+                } else if resolver.selectedTabIndex == 1 {
                     renderResolveTab(ifaceName: activeIface)
+                } else {
+                    renderPacketMonitorTab(ifaceName: activeIface)
                 }
             }
         }
@@ -302,6 +307,250 @@ struct AppleTalkToolsScreen: Screen {
         SameLine(spacing: 8)
         Button("Clear Output", size: ImVec2(104, 0)) { [self] in
             resolver.clearOutput()
+        }
+    }
+
+    @UIBuilder private func renderPacketMonitorTab(ifaceName: String) -> Void {
+        let filtered = monitor.filteredPackets
+        let total = monitor.packets.count
+        let countText: String = {
+            if filtered.count == total {
+                return PlatinumForm.plural(total, "packet")
+            }
+            return "\(filtered.count) of \(PlatinumForm.plural(total, "packet"))"
+        }()
+
+        // Top controls row: Start/Stop, Clear, Auto-scroll, live count, search box
+        ContentRegion { avail in
+            let originX = UI.cursorPos.x
+            if monitor.isCapturing {
+                Button("Stop", size: ImVec2(72, 0)) { [self] in
+                    monitor.stop()
+                }
+            } else {
+                Button("Start", size: ImVec2(72, 0)) { [self] in
+                    monitor.start(
+                        interface: ifaceName,
+                        availableInterfaces: appState.availableInterfaces,
+                        useXPC: appState.shouldUseHelper(forInterface: ifaceName)
+                    )
+                }
+            }
+            SameLine(spacing: 8)
+            Button("Clear", size: ImVec2(62, 0)) { [self] in
+                monitor.clear()
+            }
+            SameLine(spacing: 10)
+            Checkbox("Auto-scroll", value: monitor.$autoScroll)
+            SameLine(spacing: 10)
+            Caption(countText).alignTextToFramePadding()
+
+            let searchW: Float = max(130, min(200, avail.x - 360))
+            if avail.x >= 490 {
+                SameLine(spacing: 0)
+                SetCursorPosX(max(UI.cursorPos.x + 10, originX + avail.x - searchW))
+            }
+            SetNextItemWidth(searchW)
+            InputTextWithHint("##pkt_search", hint: "Filter text...", text: monitor.$searchText)
+        }
+
+        // Compact protocol filter bar
+        GenevaScope { [self] in
+            Text("Protocols:").alignTextToFramePadding()
+            SameLine(spacing: 8)
+            Checkbox("AARP", value: monitor.$filterAARP)
+            SameLine(spacing: 8)
+            Checkbox("RTMP", value: monitor.$filterRTMP)
+            SameLine(spacing: 8)
+            Checkbox("ZIP", value: monitor.$filterZIP)
+            SameLine(spacing: 8)
+            Checkbox("NBP", value: monitor.$filterNBP)
+            SameLine(spacing: 8)
+            Checkbox("ASP", value: monitor.$filterASP)
+            SameLine(spacing: 8)
+            Checkbox("PAP", value: monitor.$filterPAP)
+            SameLine(spacing: 8)
+            Checkbox("AEP", value: monitor.$filterAEP)
+        }
+
+        if !monitor.errorMessage.isEmpty {
+            Text(monitor.errorMessage)
+                .wrapped()
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
+        }
+
+        Spacing()
+
+        // Main split area: top live packet table + bottom decoded details & hex dump inspector
+        let selected = monitor.selectedPacket
+        ContentRegion { avail in
+            let bottomBarH: Float = 32
+            let splitH = max(180, avail.y - bottomBarH)
+            let tableH = max(108, floor(splitH * 0.50))
+            let inspectorH = max(90, splitH - tableH - 6)
+
+            if filtered.isEmpty {
+                Child("##pkt_table_empty", size: ImVec2(-1, tableH),
+                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                    if monitor.isCapturing {
+                        TextDisabled("Listening for AppleTalk packets on \(NetworkInterfaceDisplay.shortLabel(for: ifaceName))...")
+                    } else if monitor.packets.isEmpty {
+                        TextDisabled("Click Start to capture live AppleTalk traffic on the selected interface.")
+                    } else {
+                        TextDisabled("No packets match the active protocol and text filters.")
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+            } else {
+                ListFontScope { [self] in
+                    Table(
+                        "##pkt_monitor_table",
+                        columns: 7,
+                        flags: PlatinumForm.tableFlags,
+                        outerSize: ImVec2(-1, tableH)
+                    ) { [self] in
+                        TableSetupColumn("#", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 28)
+                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                        TableSetupColumn("Proto", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
+                        TableSetupColumn("Source", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
+                        TableSetupColumn("Destination", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
+                        TableSetupColumn("Len", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 34)
+                        TableSetupColumn("Summary", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        ForEachIndex(0..<filtered.count) { [self] i in
+                            let pkt = filtered[i]
+                            let isSelected = monitor.selectedPacketID == pkt.id
+                            let textCol = UI.platinumRowTextColor(selected: isSelected)
+
+                            TableNextRow()
+                            if isSelected {
+                                TableSetBgColor(
+                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                    color: UI.platinumRowHighlightU32()
+                                )
+                            }
+
+                            TableNextColumn()
+                            let selFlags = ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                            let selBinding = Binding<Bool>(
+                                get: { isSelected },
+                                set: { if $0 { monitor.selectedPacketID = pkt.id } }
+                            )
+                            Selectable("\(pkt.id)##pkt_\(pkt.id)", selected: selBinding, flags: selFlags)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(monitor.formatTimestamp(pkt.timestamp))
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(pkt.protocolKind.displayLabel)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(pkt.sourceAddress)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(pkt.destinationAddress)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text("\(pkt.length)")
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+
+                            TableNextColumn()
+                            Text(pkt.summary)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        }
+
+                        if monitor.autoScroll && monitor.needsScrollToBottom {
+                            ScrollHereY(1.0)
+                            let _ = { monitor.needsScrollToBottom = false }()
+                        }
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))
+                }
+            }
+
+            Spacing()
+
+            // Side-by-side inspector panes: decoded fields (left) + hex/ASCII dump (right)
+            let detailW = floor((avail.x - 6) * 0.46)
+            let hexW = max(140, avail.x - detailW - 6)
+
+            Child("##pkt_details", size: ImVec2(detailW, inspectorH),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                if let pkt = selected {
+                    GenevaScope {
+                        Text("#\(pkt.id) \(pkt.protocolKind.displayLabel) — \(pkt.summary)").wrapped()
+                        Separator()
+                        ForEachIndex(0..<pkt.details.count) { idx in
+                            let item = pkt.details[idx]
+                            Text("\(item.field): \(item.value)").wrapped()
+                        }
+                    }
+                } else {
+                    TextDisabled("Select a packet above to inspect its decoded protocol fields.")
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+
+            SameLine(spacing: 6)
+
+            Child("##pkt_hex", size: ImVec2(hexW, inspectorH),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
+                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) { [self] in
+                if let pkt = selected {
+                    let bytesPerLine = hexW >= 500 ? 16 : 8
+                    let lines = pkt.formattedHexDump(bytesPerLine: bytesPerLine)
+                        .split(separator: "\n", omittingEmptySubsequences: false)
+                    MonospaceScope {
+                        ForEachIndex(0..<lines.count) { idx in
+                            Text(String(lines[idx]))
+                        }
+                    }
+                } else {
+                    TextDisabled("Hex / ASCII payload dump appears here.")
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
+        }
+
+        Spacing()
+
+        // Bottom copy / export bar
+        ContentRegion { _ in
+            BeginDisabled(selected == nil) { [self] in
+                Button("Copy Summary", size: ImVec2(114, 0)) { [self] in
+                    if let pkt = selected {
+                        monitor.copyToClipboard(monitor.summaryText(for: pkt))
+                    }
+                }
+                SameLine(spacing: 8)
+                Button("Copy Hex", size: ImVec2(88, 0)) { [self] in
+                    if let pkt = selected {
+                        monitor.copyToClipboard(pkt.formattedHexDump(bytesPerLine: 16))
+                    }
+                }
+            }
+            SameLine(spacing: 8)
+            BeginDisabled(filtered.isEmpty) { [self] in
+                Button("Copy Log", size: ImVec2(84, 0)) { [self] in
+                    monitor.copyToClipboard(monitor.exportText())
+                }
+            }
+            if !monitor.statusMessage.isEmpty {
+                SameLine(spacing: 12)
+                Caption(monitor.statusMessage).alignTextToFramePadding()
+            }
         }
     }
 
