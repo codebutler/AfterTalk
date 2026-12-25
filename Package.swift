@@ -327,6 +327,10 @@ if enableGUI {
             ],
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
+            ],
+            linkerSettings: [
+                // Work around Swift C++ interop default-arg thunk duplication on Linux x86_64 ld.gold
+                .unsafeFlags(["-Xlinker", "--allow-multiple-definition"], .when(platforms: [.linux])),
             ]
         )
     )
@@ -339,6 +343,9 @@ if enableGUI {
             path: "Tests/SwiftImGuiTests",
             swiftSettings: [
                 .interoperabilityMode(.Cxx),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "--allow-multiple-definition"], .when(platforms: [.linux])),
             ]
         )
     )
