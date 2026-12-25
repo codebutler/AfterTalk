@@ -64,7 +64,8 @@ public struct StuffItEntry: Equatable, Sendable {
     internal let resourceOffset: Int
     internal let resourceCompressedLength: Int
     internal let resourceCRC: UInt16
-    internal let verifyCRCs: Bool
+    internal let verifyDataCRC: Bool
+    internal let verifyResourceCRC: Bool
 
     /// Slash-joined relative path within the archive.
     public var relativePath: String {
@@ -109,7 +110,8 @@ public struct StuffItEntry: Equatable, Sendable {
 ///
 /// ### StuffIt 5 (`"StuffIt (c)1997-..."`) Binary Layout
 /// - **100-byte Archive Header:** 80-byte ASCII copyright banner, 4-byte version/flags (`80..83`),
-///   4-byte total length (`84..87`), 4-byte first entry offset (`88..91`), 2-byte root count (`92..93`).
+///   4-byte total length (`84..87`), 4-byte root/header field (`88..91`), 2-byte root count (`92..93`),
+///   4-byte first entry offset (`94..97`).
 /// - **Linked Entry Records (`0xA5A5A5A5`):** 48-byte fixed primary header + MacRoman filename +
 ///   secondary Finder/resource-fork header (`32B` in v1, `36B` in v3, plus `14B` resource fork header
 ///   when `flags2 & 0x01 != 0`), followed by compressed resource fork and compressed data fork.
@@ -221,7 +223,7 @@ public struct StuffItArchive: Sendable {
                 method: entry.resourceMethod,
                 uncompressedLength: entry.resourceUncompressedLength
             )
-            if entry.verifyCRCs && entry.resourceCRC != 0 {
+            if entry.verifyResourceCRC && entry.resourceCRC != 0 {
                 let actual = ClassicMacCRC.ibm(rsrcFork)
                 if actual != entry.resourceCRC {
                     throw ClassicMacArchiveError.checksumMismatch(
@@ -246,7 +248,7 @@ public struct StuffItArchive: Sendable {
                 method: entry.dataMethod,
                 uncompressedLength: entry.dataUncompressedLength
             )
-            if entry.verifyCRCs && entry.dataCRC != 0 {
+            if entry.verifyDataCRC && entry.dataCRC != 0 {
                 let actual = ClassicMacCRC.ibm(dataFork)
                 if actual != entry.dataCRC {
                     throw ClassicMacArchiveError.checksumMismatch(
@@ -280,18 +282,29 @@ public struct StuffItArchive: Sendable {
     /// validates each entry header's CRC-16-IBM over bytes `0..<110`.
     private static func parseClassic(_ data: Data) throws -> StuffItArchive {
         let formatVersion = data.byte(at: 14) ?? 1
+        let declaredTopLevelCount = Int(data.readUInt16(at: 4))
         let declaredArchiveLen = Int(data.readUInt32(at: 6))
-        // Clamp iteration bound to declared archive length when valid, ignoring trailing MacBinary/FTP padding.
-        let limit = (declaredArchiveLen >= 22 && declaredArchiveLen <= data.count) ? declaredArchiveLen : data.count
+
+        // Validate declared archive length when present so truncated archives fail instead of silently returning partial lists.
+        if declaredArchiveLen > data.count {
+            throw ClassicMacArchiveError.truncatedData(
+                "StuffIt archive truncated (declared \(declaredArchiveLen) bytes, got \(data.count))"
+            )
+        }
+        let limit = (declaredArchiveLen >= 22) ? declaredArchiveLen : data.count
 
         var entries: [StuffItEntry] = []
         var folderStack: [String] = []
+        var topLevelCount = 0
         var cursor = 22
         let entryHeaderSize = 112
 
-        while cursor + entryHeaderSize <= limit {
-            guard let header = data.safeSubdata(offset: cursor, length: entryHeaderSize) else {
-                break
+        while cursor < limit {
+            guard cursor + entryHeaderSize <= limit,
+                  let header = data.safeSubdata(offset: cursor, length: entryHeaderSize) else {
+                throw ClassicMacArchiveError.truncatedData(
+                    "Incomplete StuffIt classic entry header at offset \(cursor) (\(limit - cursor) trailing bytes)"
+                )
             }
 
             // Offset 110..111: CRC-16-IBM over header bytes 0..<110.
@@ -346,6 +359,7 @@ public struct StuffItArchive: Sendable {
 
             // Pseudo-method 32 opens a nested folder; subsequent entries belong to this folder until method 33.
             if rsrcMethod == 32 || dataMethod == 32 {
+                if folderStack.isEmpty { topLevelCount += 1 }
                 let path = folderStack + [name]
                 entries.append(StuffItEntry(
                     pathComponents: path,
@@ -367,20 +381,25 @@ public struct StuffItArchive: Sendable {
                     resourceOffset: 0,
                     resourceCompressedLength: 0,
                     resourceCRC: 0,
-                    verifyCRCs: false
+                    verifyDataCRC: false,
+                    verifyResourceCRC: false
                 ))
                 folderStack.append(name)
                 continue
             }
 
+            if folderStack.isEmpty { topLevelCount += 1 }
+
             // Compressed resource fork immediately precedes compressed data fork.
             let rsrcOffset = cursor
             let dataOffset = cursor + rsrcCompLen
             let nextCursor = dataOffset + dataCompLen
-            guard nextCursor <= data.count else {
+            guard nextCursor <= limit else {
                 throw ClassicMacArchiveError.truncatedData("StuffIt entry '\(name)' payload extends past end of archive")
             }
 
+            let dMethod = dataMethod & 0x0F
+            let rMethod = rsrcMethod & 0x0F
             entries.append(StuffItEntry(
                 pathComponents: folderStack + [name],
                 name: name,
@@ -390,8 +409,8 @@ public struct StuffItArchive: Sendable {
                 finderFlags: finderFlags,
                 creationDate: creationDate,
                 modificationDate: modificationDate,
-                dataMethod: dataMethod & 0x0F,
-                resourceMethod: rsrcMethod & 0x0F,
+                dataMethod: dMethod,
+                resourceMethod: rMethod,
                 dataUncompressedLength: dataUncompLen,
                 resourceUncompressedLength: rsrcUncompLen,
                 isEncrypted: isEncrypted,
@@ -401,10 +420,22 @@ public struct StuffItArchive: Sendable {
                 resourceOffset: rsrcOffset,
                 resourceCompressedLength: rsrcCompLen,
                 resourceCRC: rsrcCRC,
-                verifyCRCs: true
+                verifyDataCRC: dMethod != 15,
+                verifyResourceCRC: rMethod != 15
             ))
 
             cursor = nextCursor
+        }
+
+        guard folderStack.isEmpty else {
+            throw ClassicMacArchiveError.truncatedData(
+                "StuffIt archive truncated with \(folderStack.count) unclosed folder(s)"
+            )
+        }
+        if declaredTopLevelCount > 0 && topLevelCount < declaredTopLevelCount {
+            throw ClassicMacArchiveError.truncatedData(
+                "StuffIt archive truncated (expected \(declaredTopLevelCount) top-level entries, found \(topLevelCount))"
+            )
         }
 
         return StuffItArchive(version: .classic(formatVersion), entries: entries, rawData: data)
@@ -412,7 +443,7 @@ public struct StuffItArchive: Sendable {
 
     // MARK: - StuffIt 5 ("StuffIt (c)1997-...")
 
-    /// Parse StuffIt 5 linked entry blocks (`0xA5A5A5A5`) starting from header offset `88..91`.
+    /// Parse StuffIt 5 linked entry blocks (`0xA5A5A5A5`) starting from header offset `94..97`.
     ///
     /// Maintains a visited-offset cycle guard and an explicit `pendingSiblings` stack so nested
     /// directories with both `firstChildOffset` and `nextOffset` siblings are traversed completely
@@ -422,8 +453,8 @@ public struct StuffItArchive: Sendable {
             throw ClassicMacArchiveError.truncatedData("StuffIt 5 header requires at least 100 bytes")
         }
 
-        // Offset 88..91: absolute byte offset of the first 0xA5A5A5A5 entry record (typically 100).
-        let firstEntryOffset = Int(data.readUInt32(at: 88))
+        // Offset 94..97: absolute byte offset of the first 0xA5A5A5A5 entry record (per StuffIt 5 header spec).
+        let firstEntryOffset = Int(data.readUInt32(at: 94))
         guard firstEntryOffset >= 84 && firstEntryOffset < data.count else {
             throw ClassicMacArchiveError.corruptedStructure("Invalid StuffIt 5 first entry offset \(firstEntryOffset)")
         }
@@ -565,7 +596,8 @@ public struct StuffItArchive: Sendable {
                     resourceOffset: 0,
                     resourceCompressedLength: 0,
                     resourceCRC: 0,
-                    verifyCRCs: false
+                    verifyDataCRC: false,
+                    verifyResourceCRC: false
                 ))
                 // For directory entries, field +38..+41 stores the byte offset of the first child entry.
                 let firstChildOffset = Int(data.readUInt32(at: cursor + 38))
@@ -602,8 +634,10 @@ public struct StuffItArchive: Sendable {
                     resourceOffset: rsrcOffset,
                     resourceCompressedLength: hasRsrcFork ? rsrcCompLen : 0,
                     resourceCRC: rsrcCRC,
-                    // Method 15 (Arsenic) carries its own trailing 32-bit IEEE CRC inside the stream.
-                    verifyCRCs: dataMethod != 15 && rsrcMethod != 15
+                    // Skip CRC-16 independently only for the specific fork compressed with Arsenic (Method 15),
+                    // since Arsenic carries its own trailing 32-bit IEEE CRC inside the stream.
+                    verifyDataCRC: dataMethod != 15,
+                    verifyResourceCRC: rsrcMethod != 15
                 ))
 
                 if nextOffset > 0 {

@@ -205,6 +205,8 @@ enum FocusedWindowKind {
     case volumeSelect
     case browser(BrowserSession)
     case diskImage(DiskImageSession)
+    case diskImageContentViewer(DiskImageSession)
+    case diskImageResourceViewer(DiskImageSession)
     case textViewer(BrowserSession)
     case resourceViewer(BrowserSession)
     case getInfo(GetInfoEntry)
@@ -530,8 +532,13 @@ final class AppState {
 
     func handleClosedDiskImages(_ closed: [DiskImageSession]) {
         for session in closed {
-            if case .diskImage(let focused) = _focusedWindow, focused === session {
+            switch _focusedWindow {
+            case .diskImage(let focused) where focused === session,
+                 .diskImageContentViewer(let focused) where focused === session,
+                 .diskImageResourceViewer(let focused) where focused === session:
                 _focusedWindow = nil
+            default:
+                break
             }
             session.close()
         }
@@ -1133,6 +1140,12 @@ final class AppState {
         case .diskImage(let session):
             session.isOpen = false
             _focusedWindow = nil
+        case .diskImageContentViewer(let session):
+            session.closeContentViewer()
+            _focusedWindow = session.isOpen ? .diskImage(session) : nil
+        case .diskImageResourceViewer(let session):
+            session.closeResourceViewer()
+            _focusedWindow = session.isOpen ? .diskImage(session) : nil
         case .volumeSelect:
             dismissVolumeSelect()
             _focusedWindow = nil

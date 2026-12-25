@@ -428,6 +428,9 @@ struct DiskImageBrowserScreen: Screen {
                    open: session.$showContentViewer,
                    size: ImVec2(520, 380),
                    sizeCondition: .firstUseEver) { [self] in
+                OnWindowFocused { [self] in
+                    appState?._focusedWindow = .diskImageContentViewer(session)
+                }
                 if session.contentViewerImageTextureID != ImTextureID_Invalid {
                     Child("##dimg_img_preview", size: ImVec2(-1, -1)) { [self] in
                         Image(textureID: session.contentViewerImageTextureID, size: session.contentViewerImageSize)
@@ -465,6 +468,9 @@ struct DiskImageBrowserScreen: Screen {
                    open: session.$showResourceViewer,
                    size: ImVec2(560, 360),
                    sizeCondition: .firstUseEver) { [self] in
+                OnWindowFocused { [self] in
+                    appState?._focusedWindow = .diskImageResourceViewer(session)
+                }
                 if session.resourceViewerTypes.isEmpty {
                     TextDisabled("No structured Resource Map found; showing raw hex:")
                     Child("##dimg_rsrc_raw", size: ImVec2(-1, -1),

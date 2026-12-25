@@ -75,7 +75,12 @@ public enum StuffItCompressionMethod: UInt8, Equatable, Sendable {
 ///   LF-mapping Inverse Burrows-Wheeler Transform (Burrows & Wheeler, 1994), optional 256-entry
 ///   de-randomization XOR table, 4-byte RLE4 expansion, and IEEE 802.3 CRC-32 verification.
 public enum StuffItDecompressor {
+    /// Default upper bound (256 MB) on uncompressed fork allocation to guard against malformed/bomb headers.
+    public static let defaultMaxOutputBytes = 256 * 1024 * 1024
+
     /// Decompress a StuffIt fork payload using the specified method ID and expected uncompressed size.
+    ///
+    /// Enforces `maxOutputBytes` before dispatching or allocating any output buffer.
     ///
     /// - Throws: ``ClassicMacArchiveError/unsupportedCompressionMethod(_:name:)`` for legacy/exotic
     ///   methods outside `{0, 1, 2, 3, 13, 15}`, or ``ClassicMacArchiveError/truncatedData(_:)`` /
@@ -83,10 +88,16 @@ public enum StuffItDecompressor {
     public static func decompress(
         _ input: Data,
         method: UInt8,
-        uncompressedLength: Int
+        uncompressedLength: Int,
+        maxOutputBytes: Int = defaultMaxOutputBytes
     ) throws -> Data {
         guard uncompressedLength >= 0 else {
             throw ClassicMacArchiveError.corruptedStructure("Negative uncompressed length")
+        }
+        guard uncompressedLength <= maxOutputBytes else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "Decompressed length \(uncompressedLength) exceeds maximum allowed limit (\(maxOutputBytes) bytes)"
+            )
         }
         if uncompressedLength == 0 {
             return Data()
@@ -96,15 +107,15 @@ public enum StuffItDecompressor {
         case 0:
             return try decompressNone(input, expectedLength: uncompressedLength)
         case 1:
-            return try decompressRLE90(input, expectedLength: uncompressedLength)
+            return try decompressRLE90(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
         case 2:
-            return try decompressLZW14(input, expectedLength: uncompressedLength)
+            return try decompressLZW14(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
         case 3:
-            return try decompressHuffman(input, expectedLength: uncompressedLength)
+            return try decompressHuffman(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
         case 13:
-            return try decompressMethod13(input, expectedLength: uncompressedLength)
+            return try decompressMethod13(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
         case 15:
-            return try decompressArsenic(input, expectedLength: uncompressedLength)
+            return try decompressArsenic(input, expectedLength: uncompressedLength, maxOutputBytes: maxOutputBytes)
         default:
             let name = StuffItCompressionMethod(rawValue: method)?.displayName ?? "Unknown"
             throw ClassicMacArchiveError.unsupportedCompressionMethod(method, name: name)
@@ -125,9 +136,9 @@ public enum StuffItDecompressor {
 
     // MARK: - Method 1: RLE90
 
-    /// Decompress a StuffIt Method 1 (`RLE90`) fork using ``BinHex4/decodeRLE90(_:)``.
-    private static func decompressRLE90(_ input: Data, expectedLength: Int) throws -> Data {
-        let decoded = try BinHex4.decodeRLE90(input)
+    /// Decompress a StuffIt Method 1 (`RLE90`) fork using ``BinHex4/decodeRLE90(_:maxDecodedBytes:)``.
+    private static func decompressRLE90(_ input: Data, expectedLength: Int, maxOutputBytes: Int) throws -> Data {
+        let decoded = try BinHex4.decodeRLE90(input, maxDecodedBytes: maxOutputBytes)
         if decoded.count > expectedLength {
             return Data(decoded.prefix(expectedLength))
         }
@@ -147,7 +158,16 @@ public enum StuffItDecompressor {
     /// Matches Unix `compress` (`uncompress.c`) block alignment: codes are packed in 8-code groups
     /// (`codeBits` bytes per group), and any bit-width increase (`nextCode > maxCode`) or `clearCode`
     /// discards remaining unread codes in the current 8-code group to realign on the next byte boundary.
-    public static func decompressLZW14(_ input: Data, expectedLength: Int) throws -> Data {
+    public static func decompressLZW14(
+        _ input: Data,
+        expectedLength: Int,
+        maxOutputBytes: Int = defaultMaxOutputBytes
+    ) throws -> Data {
+        guard expectedLength >= 0, expectedLength <= maxOutputBytes else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "LZW expected length \(expectedLength) exceeds maximum allowed limit (\(maxOutputBytes) bytes)"
+            )
+        }
         var reader = BitReaderLSB(data: input)
         var output = Data()
         output.reserveCapacity(expectedLength)
@@ -281,7 +301,16 @@ public enum StuffItDecompressor {
     /// Tree header format: pre-order traversal where bit `1` introduces an 8-bit leaf symbol and
     /// bit `0` introduces an internal branch (`left` child followed by `right` child). Encoded
     /// data follows immediately (`0` = left, `1` = right) until `expectedLength` bytes are emitted.
-    public static func decompressHuffman(_ input: Data, expectedLength: Int) throws -> Data {
+    public static func decompressHuffman(
+        _ input: Data,
+        expectedLength: Int,
+        maxOutputBytes: Int = defaultMaxOutputBytes
+    ) throws -> Data {
+        guard expectedLength >= 0, expectedLength <= maxOutputBytes else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "Huffman expected length \(expectedLength) exceeds maximum allowed limit (\(maxOutputBytes) bytes)"
+            )
+        }
         var reader = BitReaderMSB(data: input)
         var nodeCount = 0
 
@@ -413,7 +442,16 @@ public enum StuffItDecompressor {
     /// Literal/length alphabet (326 symbols): `0..255` literals, `256` EOF, `257..317` match lengths
     /// `3..63`, `318..325` extended match lengths (`64..1595` with 2..10 extra bits).
     /// Distance alphabet (51 symbols): `0..3` distances `1..4`, `4..50` base + `(sym - 2) / 2` extra bits.
-    public static func decompressMethod13(_ input: Data, expectedLength: Int) throws -> Data {
+    public static func decompressMethod13(
+        _ input: Data,
+        expectedLength: Int,
+        maxOutputBytes: Int = defaultMaxOutputBytes
+    ) throws -> Data {
+        guard expectedLength >= 0, expectedLength <= maxOutputBytes else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "Method 13 expected length \(expectedLength) exceeds maximum allowed limit (\(maxOutputBytes) bytes)"
+            )
+        }
         guard !input.isEmpty else {
             throw ClassicMacArchiveError.truncatedData("Empty Method 13 stream")
         }
@@ -760,7 +798,16 @@ public enum StuffItDecompressor {
     /// 3. Per-block reconstruction: O(n) LF-mapping Inverse BWT -> optional de-randomization -> RLE4
     ///    post-pass (4 identical bytes followed by 8-bit extra repeat count).
     /// 4. Trailing 32-bit CRC verified against `ClassicMacCRC.crc32(output)`.
-    public static func decompressArsenic(_ input: Data, expectedLength: Int) throws -> Data {
+    public static func decompressArsenic(
+        _ input: Data,
+        expectedLength: Int,
+        maxOutputBytes: Int = defaultMaxOutputBytes
+    ) throws -> Data {
+        guard expectedLength >= 0, expectedLength <= maxOutputBytes else {
+            throw ClassicMacArchiveError.corruptedStructure(
+                "Arsenic expected length \(expectedLength) exceeds maximum allowed limit (\(maxOutputBytes) bytes)"
+            )
+        }
         var decoder = try ArsenicArithmeticDecoder(data: input)
         // Exact adaptive model parameters from StuffIt 5 Arsenic specification.
         var initialModel = ArsenicModel(firstSymbol: 0, lastSymbol: 1, increment: 1, frequencyLimit: 256)
@@ -846,12 +893,23 @@ public enum StuffItDecompressor {
             while true {
                 let sel = try decoder.readSymbol(model: &selectorModel)
                 if sel == 0 || sel == 1 {
+                    // Check remaining block capacity BEFORE adding or doubling `zeroState` so 63+
+                    // consecutive zero-run selectors cannot trap with signed 64-bit Int overflow.
+                    let remaining = maxBlockSize - block.count
+                    let available = remaining - zeroCount
                     if sel == 0 {
+                        guard zeroState <= available else {
+                            throw ClassicMacArchiveError.corruptedStructure("Arsenic zero-run exceeds maximum block size")
+                        }
                         zeroCount += zeroState
                     } else {
+                        guard zeroState <= available / 2 else {
+                            throw ClassicMacArchiveError.corruptedStructure("Arsenic zero-run exceeds maximum block size")
+                        }
                         zeroCount += 2 * zeroState
                     }
-                    zeroState *= 2
+                    // Safely advance bit weight without ever overflowing Int64.
+                    zeroState = (zeroState > remaining) ? (remaining + 1) : (zeroState << 1)
                     continue
                 }
 

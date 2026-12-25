@@ -391,9 +391,20 @@ public struct HFSVolume: Sendable {
             if dataSize >= 1536 && 84 + dataSize <= data.count,
                let payload = data.safeSubdata(offset: 84, length: dataSize) {
                 let storedChecksum = data.readUInt32(at: 72)
-                let checksumValid: Bool? = storedChecksum == 0
-                    ? nil
-                    : (ClassicMacCRC.diskCopy42Checksum(payload) == storedChecksum)
+                let checksumValid: Bool?
+                if storedChecksum != 0 {
+                    let actualChecksum = ClassicMacCRC.diskCopy42Checksum(payload)
+                    guard actualChecksum == storedChecksum else {
+                        throw ClassicMacArchiveError.checksumMismatch(
+                            context: "Disk Copy 4.2 data payload",
+                            expected: storedChecksum,
+                            actual: actualChecksum
+                        )
+                    }
+                    checksumValid = true
+                } else {
+                    checksumValid = nil
+                }
 
                 if payload.readUInt16(at: 1024) == hfsSignature {
                     return (payload, .diskCopy42, checksumValid)
@@ -533,6 +544,13 @@ public struct HFSVolume: Sendable {
         guard logicalLength > 0 else { return Data() }
 
         let baseByteOffset = Int(firstAllocSector) * 512
+        let availableBytes = max(0, volumeData.count - baseByteOffset)
+        guard logicalLength <= availableBytes else {
+            throw ClassicMacArchiveError.truncatedData(
+                "HFS fork length (\(logicalLength) bytes) exceeds available volume image size (\(availableBytes) bytes)"
+            )
+        }
+
         let blkSize = Int(allocBlockSize)
         var result = Data()
         result.reserveCapacity(logicalLength)

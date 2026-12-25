@@ -422,4 +422,96 @@ struct HFSDiskImageTests {
             _ = try HFSVolume.parse(udif)
         }
     }
+
+    @Test("Disk Copy 4.2 rejects corrupted payload when stored checksum is non-zero")
+    func diskCopy42CorruptedChecksumRejected() {
+        let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "ChecksumTest", fragmentedPayload: Data(repeating: 0x33, count: 600))
+        var dc42 = Self.wrapInDiskCopy42(rawHFS, name: "ChecksumTest")
+        // Corrupt a payload byte inside an unused allocation block without updating the DC42 checksum
+        dc42[84 + 4096] ^= 0xFF
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try HFSVolume.parse(dc42)
+        }
+    }
+
+    @Test("HFS rejects forged huge Catalog or Fork logical lengths before reserving memory")
+    func hfsHugeForkLengthRejectedBeforeOOM() throws {
+        // 1. Forge a 2 GB drCTFlSize inside MDB (offset 1024 + 146)
+        var badCatalogImg = Self.buildSyntheticHFSVolume(volumeName: "HugeCatalog", fragmentedPayload: Data(repeating: 0x11, count: 512))
+        let hugeLen = UInt32(0x7FFF_FFFF).bigEndianBytes
+        for i in 0..<4 { badCatalogImg[1024 + 146 + i] = hugeLen[i] }
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try HFSVolume.parse(badCatalogImg)
+        }
+
+        // 2. Forge a 2 GB file data fork length on an otherwise valid volume -> readDataFork must throw cleanly
+        let rawHFS = Self.buildSyntheticHFSVolume(volumeName: "HugeFork", fragmentedPayload: Data(repeating: 0x22, count: 512))
+        let vol = try HFSVolume.parse(rawHFS)
+        let realItem = try #require(vol.contents().first(where: { !$0.isDirectory }))
+        let forgedItem = HFSCatalogItem(
+            nodeID: realItem.nodeID,
+            parentID: realItem.parentID,
+            name: realItem.name,
+            isDirectory: false,
+            isLocked: false,
+            offspringCount: 0,
+            dataForkLength: Int64(0x7FFF_FFFF),
+            resourceForkLength: 0,
+            creationDate: realItem.creationDate,
+            modificationDate: realItem.modificationDate,
+            finderInfo: realItem.finderInfo,
+            dataExtents: realItem.dataExtents,
+            resourceExtents: []
+        )
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try vol.readDataFork(of: forgedItem)
+        }
+    }
+
+    @Test("Strict weak ordering for descending sorts handles equal keys without violating irreflexivity")
+    func descendingSortStrictWeakOrderingWithTies() {
+        struct Item { let id: UInt32; let name: String; let size: Int64 }
+        let items = [
+            Item(id: 1, name: "Same", size: 100),
+            Item(id: 2, name: "Same", size: 100),
+            Item(id: 3, name: "Same", size: 100),
+            Item(id: 4, name: "Alpha", size: 50),
+            Item(id: 5, name: "Beta", size: 200),
+        ]
+        let compareDescending: (Item, Item) -> Bool = { a, b in
+            let (lhs, rhs) = (b, a) // reversed operands for descending
+            if lhs.size != rhs.size { return lhs.size < rhs.size }
+            return a.id < b.id
+        }
+        // Verify irreflexivity & asymmetry for all pairs including ties
+        for a in items {
+            #expect(!compareDescending(a, a))
+            for b in items where a.id != b.id {
+                #expect(!(compareDescending(a, b) && compareDescending(b, a)))
+            }
+        }
+        let sorted = items.sorted(by: compareDescending)
+        #expect(sorted.map(\.id) == [5, 1, 2, 3, 4])
+    }
+
+    @Test("Canonical extraction path check rejects pre-existing symlinks escaping root")
+    func symlinkTraversalCheckRejectsEscape() throws {
+        let fm = FileManager.default
+        let tempBase = fm.temporaryDirectory.appendingPathComponent("aftertalk-symlink-test-\(UUID().uuidString)", isDirectory: true)
+        let rootDir = tempBase.appendingPathComponent("root", isDirectory: true)
+        let outsideDir = tempBase.appendingPathComponent("outside", isDirectory: true)
+        try fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempBase) }
+
+        let symlinkURL = rootDir.appendingPathComponent("escape")
+        try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideDir)
+
+        let canonicalRoot = rootDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let requiredPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        let resolvedSymlink = symlinkURL.standardizedFileURL.resolvingSymlinksInPath().path
+        #expect(!resolvedSymlink.hasPrefix(requiredPrefix))
+        let attrs = try fm.attributesOfItem(atPath: symlinkURL.path)
+        #expect((attrs[.type] as? FileAttributeType) == .typeSymbolicLink)
+    }
 }

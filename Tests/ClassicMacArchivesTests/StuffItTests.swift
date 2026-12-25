@@ -613,11 +613,11 @@ struct StuffItTests {
             archive.append(Data(count: 80 - archive.count))
         }
         archive.append(contentsOf: [0x00, 0x00, 0x05, 0x10]) // version/flags (80..83)
-        archive.appendUInt32BE(0) // archive length placeholder (84..87)
-        archive.appendUInt32BE(100) // firstEntryOffset (88..91)
-        archive.appendUInt16BE(1) // rootItemCount (92..93)
-        archive.appendUInt32BE(100) // firstEntryOffset2 (94..97)
-        archive.appendUInt16BE(0) // padding to 100
+        archive.appendUInt32BE(0)          // archive length placeholder (84..87)
+        archive.appendUInt32BE(0xDEAD_BEEF) // bytes 88..91 intentionally distinct from firstEntryOffset!
+        archive.appendUInt16BE(1)          // rootItemCount (92..93)
+        archive.appendUInt32BE(100)        // firstEntryOffset at bytes 94..97 per StuffIt 5 spec
+        archive.appendUInt16BE(0)          // padding to 100
 
         let entryName = Data("ArsenicApp".utf8)
         let headerSize = 48 + entryName.count
@@ -787,6 +787,191 @@ struct StuffItTests {
         let sitxData = Data("StuffIt! some compressed sitx bytes...".utf8)
         #expect(throws: ClassicMacArchiveError.self) {
             _ = try StuffItArchive.parse(sitxData)
+        }
+    }
+
+    @Test("StuffIt 5 still verifies resource fork CRC-16 when only the data fork uses Method 15 (Arsenic)")
+    func stuffIt5PerForkCRCVerification() throws {
+        let payload = Data("Arsenic data fork with corrupted stored resource fork CRC".utf8)
+        let arsenicData = Self.encodeArsenic(payload)
+        let rsrcPayload = Data([0x00, 0x00, 0x01, 0x00, 0x52, 0x53, 0x52, 0x43])
+
+        var archive = Data()
+        let banner = "StuffIt (c)1997-2002 Aladdin Systems, Inc., http://www.aladdinsys.com/StuffIt/\r\n"
+        archive.append(contentsOf: banner.utf8)
+        if archive.count < 80 { archive.append(Data(count: 80 - archive.count)) }
+        archive.append(contentsOf: [0x00, 0x00, 0x05, 0x10])
+        archive.appendUInt32BE(0)
+        archive.appendUInt32BE(0x1234_5678) // bytes 88..91 distinct from offset 94..97
+        archive.appendUInt16BE(1)
+        archive.appendUInt32BE(100)         // real firstEntryOffset at 94..97
+        archive.appendUInt16BE(0)
+
+        let entryName = Data("BadRsrcCRC".utf8)
+        let headerSize = 48 + entryName.count
+        var entryHdr = Data(count: headerSize)
+        for (i, b) in UInt32(0xA5A5_A5A5).bigEndianBytes.enumerated() { entryHdr[i] = b }
+        entryHdr[4] = 1
+        entryHdr[6] = UInt8(headerSize >> 8); entryHdr[7] = UInt8(headerSize & 0xFF)
+        entryHdr[9] = 0x10
+        entryHdr[30] = UInt8(entryName.count >> 8); entryHdr[31] = UInt8(entryName.count & 0xFF)
+        for (i, b) in UInt32(payload.count).bigEndianBytes.enumerated() { entryHdr[34 + i] = b }
+        for (i, b) in UInt32(arsenicData.count).bigEndianBytes.enumerated() { entryHdr[38 + i] = b }
+        entryHdr[46] = 15 // Data fork = Arsenic (Method 15)
+        for (i, b) in entryName.enumerated() { entryHdr[48 + i] = b }
+        let hdrCRC = ClassicMacCRC.ibm(entryHdr)
+        entryHdr[32] = UInt8(hdrCRC >> 8); entryHdr[33] = UInt8(hdrCRC & 0xFF)
+
+        var sec = Data(count: 32 + 14)
+        sec[1] = 0x01 // has resource fork
+        for (i, b) in UInt32(rsrcPayload.count).bigEndianBytes.enumerated() {
+            sec[32 + i] = b; sec[36 + i] = b
+        }
+        // Deliberately corrupt resource fork CRC-16-IBM while using Method 0 (stored)
+        let badRsrcCRC = ClassicMacCRC.ibm(rsrcPayload) ^ 0xFFFF
+        sec[40] = UInt8(badRsrcCRC >> 8); sec[41] = UInt8(badRsrcCRC & 0xFF)
+        sec[44] = 0 // Resource fork = Method 0 (Stored)
+
+        archive.append(entryHdr)
+        archive.append(sec)
+        archive.append(rsrcPayload)
+        archive.append(arsenicData)
+        for (i, b) in UInt32(archive.count).bigEndianBytes.enumerated() { archive[84 + i] = b }
+
+        let parsed = try StuffItArchive.parse(archive)
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try parsed.extract(parsed.entries[0])
+        }
+    }
+
+    @Test("Truncated StuffIt Classic archives and unclosed folders fail with truncatedData")
+    func stuffItClassicTruncationChecks() {
+        let valid = Self.buildClassicArchive([
+            ClassicSpec(kind: .startFolder("Outer")),
+            ClassicSpec(kind: .file(
+                name: "Item",
+                type: "TEXT",
+                creator: "ttxt",
+                flags: 0,
+                dataMethod: 0,
+                rsrcMethod: 0,
+                dataUncomp: Data("hello".utf8),
+                dataComp: Data("hello".utf8),
+                rsrcUncomp: Data(),
+                rsrcComp: Data(),
+                encrypted: false
+            )),
+            ClassicSpec(kind: .endFolder),
+        ])
+
+        // 1. Truncated archive (shorter than declaredArchiveLen)
+        let truncated = valid.prefix(valid.count - 50)
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItArchive.parse(Data(truncated))
+        }
+
+        // 2. Unclosed folder (startFolder without endFolder)
+        let unclosed = Self.buildClassicArchive([
+            ClassicSpec(kind: .startFolder("Unclosed")),
+        ])
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItArchive.parse(unclosed)
+        }
+    }
+
+    @Test("StuffItDecompressor enforces maxOutputBytes and guards Arsenic against 63-zero-selector overflow")
+    func stuffItDecompressorBoundsAndArsenicZeroRunOverflow() {
+        // Huge declared uncompressed length must be rejected before allocating
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItDecompressor.decompress(Data([0x00]), method: 2, uncompressedLength: 1024, maxOutputBytes: 64)
+        }
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItDecompressor.decompressLZW14(Data([0x00]), expectedLength: 1024, maxOutputBytes: 64)
+        }
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItDecompressor.decompressHuffman(Data([0x00]), expectedLength: 1024, maxOutputBytes: 64)
+        }
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItDecompressor.decompressMethod13(Data([0x81]), expectedLength: 1024, maxOutputBytes: 64)
+        }
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItDecompressor.decompressArsenic(Data([0x00]), expectedLength: 1024, maxOutputBytes: 64)
+        }
+
+        // Craft an Arsenic stream emitting 70 consecutive zero-run selectors (sel == 0)
+        // which would overflow signed 64-bit Int if zeroState were doubled unchecked!
+        struct Model {
+            let first: Int; let last: Int; let inc: Int; let limit: Int
+            var freq: [Int]; var total: Int
+            init(_ first: Int, _ last: Int, _ inc: Int, _ limit: Int) {
+                self.first = first; self.last = last; self.inc = inc; self.limit = limit
+                let c = last - first + 1
+                self.freq = [Int](repeating: inc, count: c)
+                self.total = c * inc
+            }
+            mutating func update(_ idx: Int) {
+                freq[idx] += inc; total += inc
+                if total > limit {
+                    total = 0
+                    for i in 0..<freq.count { freq[i] = (freq[i] + 1) >> 1; total += freq[i] }
+                }
+            }
+        }
+        struct Enc {
+            static let one: UInt64 = 1 << 25
+            static let half: UInt64 = 1 << 24
+            var low: UInt64 = 0; var range: UInt64 = one; var bits: [UInt8] = []
+            mutating func write(_ sym: Int, _ model: inout Model) {
+                let idx = sym - model.first
+                var cum: UInt64 = 0
+                for i in 0..<idx { cum += UInt64(model.freq[i]) }
+                let renorm = range / UInt64(model.total)
+                low += renorm * cum
+                range = renorm * UInt64(model.freq[idx])
+                while range <= Self.half {
+                    let outBit = UInt8((low >> 25) & 1)
+                    if (low >> 26) != 0 {
+                        var back = bits.count - 1
+                        while back >= 0 && bits[back] == 1 { bits[back] = 0; back -= 1 }
+                        if back >= 0 { bits[back] = 1 }
+                        low &= (UInt64(1) << 26) - 1
+                    }
+                    bits.append(outBit)
+                    low = (low << 1) & ((UInt64(1) << 26) - 1)
+                    range <<= 1
+                }
+                model.update(idx)
+            }
+            mutating func writeBits(_ v: UInt32, _ n: Int, _ m: inout Model) {
+                for i in 0..<n { write(Int((v >> i) & 1), &m) }
+            }
+            mutating func finish() -> Data {
+                for shift in stride(from: 25, through: 0, by: -1) { bits.append(UInt8((low >> shift) & 1)) }
+                var out = Data(); var cur: UInt8 = 0; var cnt = 0
+                for b in bits {
+                    cur = (cur << 1) | b; cnt += 1
+                    if cnt == 8 { out.append(cur); cur = 0; cnt = 0 }
+                }
+                if cnt > 0 { out.append(cur << (8 - cnt)) }
+                return out
+            }
+        }
+        var enc = Enc()
+        var initM = Model(0, 1, 1, 256)
+        var selM = Model(0, 10, 8, 1024)
+        enc.writeBits(0x41, 8, &initM) // 'A'
+        enc.writeBits(0x73, 8, &initM) // 's'
+        enc.writeBits(0, 4, &initM)    // blockBits = 9 (maxBlockSize = 512)
+        enc.write(0, &initM)           // endOfBlocks = false
+        enc.write(0, &initM)           // randomized = false
+        enc.writeBits(0, 9, &initM)    // primaryIndex = 0
+        for _ in 0..<70 {
+            enc.write(0, &selM)        // 70 consecutive zero-run selectors!
+        }
+        let crafted = enc.finish()
+
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try StuffItDecompressor.decompressArsenic(crafted, expectedLength: 16)
         }
     }
 }

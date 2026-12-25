@@ -278,6 +278,35 @@ public struct ClassicMacFile: Equatable, Sendable {
         fi.extendedFlags = extendedFlags
         return fi
     }
+
+    /// Sanitize a filename to valid MacRoman bytes up to `maxBytes` (63 bytes for MacBinary & BinHex 4.0).
+    ///
+    /// Replaces path separators (`:`, `/`) with `-`, drops ASCII control characters (`< 0x20`, `0x7F`),
+    /// and truncates on a character boundary without exceeding `maxBytes` MacRoman bytes.
+    internal static func sanitizeMacRomanBytes(_ name: String, maxBytes: Int = 63) -> [UInt8] {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(min(name.utf8.count, maxBytes))
+        for scalar in name.unicodeScalars {
+            let mapped: UnicodeScalar
+            if scalar == ":" || scalar == "/" {
+                mapped = "-"
+            } else if scalar.value < 32 || scalar.value == 127 {
+                continue
+            } else {
+                mapped = scalar
+            }
+            let encoded = MacRomanCodec.encodeWithReplacement(String(mapped))
+            if bytes.count + encoded.count > maxBytes {
+                break
+            }
+            bytes.append(contentsOf: encoded)
+        }
+        let decoded = MacRomanCodec.decode(bytes) ?? ""
+        if bytes.isEmpty || decoded == "." || decoded == ".." {
+            return Array("Untitled".utf8)
+        }
+        return bytes
+    }
 }
 
 /// Classic Mac OS timestamp conversion between HFS/MacBinary/StuffIt unsigned 32-bit timestamps and `Date`.

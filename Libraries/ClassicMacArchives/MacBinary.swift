@@ -312,14 +312,12 @@ public enum MacBinary {
 
     /// Encode a `ClassicMacFile` into a MacBinary III (default), MacBinary II, or MacBinary I byte stream.
     ///
-    /// Sanitizes the filename to HFS-safe MacRoman (up to 31 bytes), writes the 128-byte big-endian
-    /// header with CRC-16-CCITT over bytes `0..<124` (for v2/v3), appends each non-empty fork padded
+    /// Sanitizes the filename to valid MacRoman up to the full 63-byte MacBinary header capacity
+    /// (preserving names longer than HFS's 31-byte limit), writes the 128-byte big-endian header
+    /// with CRC-16-CCITT over bytes `0..<124` (for v2/v3), appends each non-empty fork padded
     /// with NUL bytes to a 128-byte boundary, and appends any Get Info comment (for v2/v3).
     public static func encode(_ file: ClassicMacFile, version: MacBinaryVersion = .v3) -> Data {
-        let sanitizedName = MacRomanCodec.sanitizeFilename(file.filename, forHFSPlus: false)
-        let encodedName = MacRomanCodec.encodeWithReplacement(sanitizedName)
-        let nameBytes = Array(encodedName.prefix(63))
-        let effectiveNameBytes = nameBytes.isEmpty ? Array("Untitled".utf8) : nameBytes
+        let effectiveNameBytes = ClassicMacFile.sanitizeMacRomanBytes(file.filename, maxBytes: 63)
 
         let commentData: Data
         if let comment = file.comment, !comment.isEmpty, version != .v1 {

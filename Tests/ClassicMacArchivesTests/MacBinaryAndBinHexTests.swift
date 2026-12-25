@@ -180,4 +180,49 @@ struct MacBinaryAndBinHexTests {
             _ = try BinHex4.decode(Data(encodedStr.utf8))
         }
     }
+
+    @Test("MacBinary and BinHex 4.0 preserve full 63-byte filenames without 31-byte HFS truncation")
+    func full63ByteFilenamePreservation() throws {
+        // 63-byte MacRoman filename (well over HFS's 31-byte limit)
+        let name63 = String(repeating: "A", count: 55) + "_1234567"
+        #expect(name63.count == 63)
+
+        let original = ClassicMacFile(
+            filename: name63,
+            fileType: Utilities.FourCharCode("TEXT"),
+            creator: Utilities.FourCharCode("ttxt"),
+            dataFork: Data("Long filename payload".utf8)
+        )
+
+        let mbDecoded = try MacBinary.decode(MacBinary.encode(original, version: .v3))
+        #expect(mbDecoded.filename == name63)
+
+        let hqxDecoded = try BinHex4.decode(BinHex4.encode(original))
+        #expect(hqxDecoded.filename == name63)
+    }
+
+    @Test("BinHex 4.0 RLE90 decoder enforces maxDecodedBytes budget before expanding RLE bombs")
+    func binHexRLEBombRejected() {
+        // 1 literal byte + ten 255-byte RLE runs = 2541 bytes from only 21 compressed bytes
+        var rleBomb = Data([0x41])
+        for _ in 0..<10 {
+            rleBomb.append(contentsOf: [0x90, 0xFF])
+        }
+
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try BinHex4.decodeRLE90(rleBomb, maxDecodedBytes: 128)
+        }
+
+        // Also test via full BinHex4.decode with a tight maxDecodedBytes budget
+        let file = ClassicMacFile(
+            filename: "Large.txt",
+            fileType: Utilities.FourCharCode("TEXT"),
+            creator: Utilities.FourCharCode("ttxt"),
+            dataFork: Data(repeating: 0x42, count: 500)
+        )
+        let hqx = BinHex4.encode(file)
+        #expect(throws: ClassicMacArchiveError.self) {
+            _ = try BinHex4.decode(hqx, maxDecodedBytes: 128)
+        }
+    }
 }

@@ -36,6 +36,9 @@ import Utilities
 ///    `(This file must be converted with BinHex 4.0)`, encoding 6-bit groups using the
 ///    64-character BinHex alphabet, wrapped at 64 characters per line.
 public enum BinHex4 {
+    /// Default upper bound (256 MB) on RLE90-expanded BinHex 4.0 output to defend against RLE bombs.
+    public static let defaultMaxDecodedBytes = 256 * 1024 * 1024
+
     /// Standard RFC 1741 Section 3 preamble line required before the opening `:`.
     public static let preamble = "(This file must be converted with BinHex 4.0)"
 
@@ -91,7 +94,7 @@ public enum BinHex4 {
     ///
     /// - Throws: ``ClassicMacArchiveError/invalidFormat(_:)``, ``ClassicMacArchiveError/truncatedData(_:)``,
     ///   or ``ClassicMacArchiveError/checksumMismatch(context:expected:actual:)``.
-    public static func decode(_ data: Data) throws -> ClassicMacFile {
+    public static func decode(_ data: Data, maxDecodedBytes: Int = defaultMaxDecodedBytes) throws -> ClassicMacFile {
         // 1. Locate preamble marker and advance to end of preamble line (RFC 1741 Section 3).
         let marker = Array("(This file must be converted with BinHex".utf8)
         guard let markerStart = findSubsequence(marker, in: data) else {
@@ -150,8 +153,8 @@ public enum BinHex4 {
             throw ClassicMacArchiveError.truncatedData("Missing closing ':' in BinHex 4.0 stream")
         }
 
-        // 3. Expand Layer-2 0x90 run-length encoding.
-        let unpacked = try decodeRLE90(rawStream)
+        // 3. Expand Layer-2 0x90 run-length encoding within the configured memory budget.
+        let unpacked = try decodeRLE90(rawStream, maxDecodedBytes: maxDecodedBytes)
 
         // 4. Parse Layer-1 header and verify header CRC-16-CCITT.
         guard unpacked.count >= 2 else {
@@ -242,9 +245,7 @@ public enum BinHex4 {
     /// `0x90` RLE compression, and valid CRC-16-CCITT checksums over the header, data fork, and
     /// resource fork.
     public static func encode(_ file: ClassicMacFile) -> Data {
-        let sanitized = MacRomanCodec.sanitizeFilename(file.filename, forHFSPlus: false)
-        let nameBytes = Array(MacRomanCodec.encodeWithReplacement(sanitized).prefix(63))
-        let effectiveName = nameBytes.isEmpty ? Array("Untitled".utf8) : nameBytes
+        let effectiveName = ClassicMacFile.sanitizeMacRomanBytes(file.filename, maxBytes: 63)
 
         var header = Data()
         header.append(UInt8(effectiveName.count))
@@ -312,9 +313,14 @@ public enum BinHex4 {
     /// - `0x90 0x00` emits a literal `0x90` (and sets `lastByte = 0x90` so a following `0x90 N` can repeat `0x90`).
     /// - `0x90 N` (`N >= 1`) emits `N - 1` additional copies of `lastByte` (total run length `N`).
     /// - Any other byte `B` is emitted verbatim and becomes `lastByte`.
-    public static func decodeRLE90(_ input: Data) throws -> Data {
+    ///
+    /// Enforces `maxDecodedBytes` before appending every byte or run so crafted RLE bombs cannot exhaust memory.
+    public static func decodeRLE90(_ input: Data, maxDecodedBytes: Int = defaultMaxDecodedBytes) throws -> Data {
+        guard maxDecodedBytes >= 0 else {
+            throw ClassicMacArchiveError.corruptedStructure("Negative RLE90 output budget")
+        }
         var output = Data()
-        output.reserveCapacity(input.count)
+        output.reserveCapacity(min(input.count, maxDecodedBytes))
 
         var lastByte: UInt8 = 0
         var hasLastByte = false
@@ -332,6 +338,11 @@ public enum BinHex4 {
                 idx = input.index(after: idx)
                 if count == 0 {
                     // Escaped literal 0x90; updates lastByte so 0x90 0x00 0x90 N repeats 0x90.
+                    guard output.count < maxDecodedBytes else {
+                        throw ClassicMacArchiveError.corruptedStructure(
+                            "RLE90 output exceeds maximum allowed limit (\(maxDecodedBytes) bytes)"
+                        )
+                    }
                     output.append(0x90)
                     lastByte = 0x90
                     hasLastByte = true
@@ -340,11 +351,22 @@ public enum BinHex4 {
                         throw ClassicMacArchiveError.corruptedStructure("RLE90 repeat without preceding byte")
                     }
                     // `count` is total run length including the already-emitted `lastByte`.
-                    if count > 1 {
-                        output.append(contentsOf: repeatElement(lastByte, count: Int(count) - 1))
+                    let extra = Int(count) - 1
+                    if extra > 0 {
+                        guard extra <= maxDecodedBytes - output.count else {
+                            throw ClassicMacArchiveError.corruptedStructure(
+                                "RLE90 output exceeds maximum allowed limit (\(maxDecodedBytes) bytes)"
+                            )
+                        }
+                        output.append(contentsOf: repeatElement(lastByte, count: extra))
                     }
                 }
             } else {
+                guard output.count < maxDecodedBytes else {
+                    throw ClassicMacArchiveError.corruptedStructure(
+                        "RLE90 output exceeds maximum allowed limit (\(maxDecodedBytes) bytes)"
+                    )
+                }
                 output.append(b)
                 lastByte = b
                 hasLastByte = true

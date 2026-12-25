@@ -741,6 +741,22 @@ MainActor.assumeIsolated {
                     }) {
                         SetWindowFocus.now("###diskimage_\(diskSession.id)")
                     }
+                    if diskSession.showContentViewer {
+                        NativeMenuItem("\(diskSession.contentViewerFileName) — Contents", isChecked: {
+                            if case .diskImageContentViewer(let s) = appState._focusedWindow { return s === diskSession }
+                            return false
+                        }) {
+                            SetWindowFocus.now("###dimg_text_\(diskSession.id)")
+                        }
+                    }
+                    if diskSession.showResourceViewer {
+                        NativeMenuItem("\(diskSession.resourceViewerFileName) — Resources", isChecked: {
+                            if case .diskImageResourceViewer(let s) = appState._focusedWindow { return s === diskSession }
+                            return false
+                        }) {
+                            SetWindowFocus.now("###dimg_rsrc_\(diskSession.id)")
+                        }
+                    }
                 }
                 for entry in appState.getInfoWindows where entry.isOpen {
                     NativeMenuItem("\(entry.item.name) Info", isChecked: {

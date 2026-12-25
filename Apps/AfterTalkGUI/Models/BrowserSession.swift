@@ -1393,23 +1393,11 @@ final class BrowserSession: Identifiable {
                 var usedNames = existingNames
                 for url in urls {
                     try Task.checkCancellation()
-                    if autoDecodeArchives, let decoded = Self.tryDecodeLocalArchiveForUpload(url) {
-                        let destName = Self.uniqueRemoteName(base: decoded.filename, usedLowercased: &usedNames)
-                        try await Self.uploadClassicMacFile(
-                            client: client,
-                            volumeID: volumeID,
-                            directoryID: rootDirID,
-                            file: decoded,
-                            remoteName: destName,
-                            totalBytes: max(totalBytes, Int64(decoded.dataFork.count + decoded.resourceFork.count)),
-                            doneBytes: &doneBytes,
-                            onStatus: onStatus
-                        )
-                        continue
-                    }
                     try await Self.uploadURLRecursive(
                         client: client, volumeID: volumeID,
                         directoryID: rootDirID, localURL: url, depth: 0,
+                        autoDecodeArchives: autoDecodeArchives,
+                        usedLowercasedNames: &usedNames,
                         totalBytes: totalBytes, doneBytes: &doneBytes,
                         onStatus: onStatus
                     )
@@ -1529,7 +1517,7 @@ final class BrowserSession: Identifiable {
             }
         }
 
-        try? await client.setFileDirParams(
+        try await client.setFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
             path: remoteName,
@@ -1537,6 +1525,18 @@ final class BrowserSession: Identifiable {
             creationDate: file.creationDate,
             modificationDate: file.modificationDate
         )
+
+        if file.isProtected {
+            let lockBits: AFPFileInfo.FileAttributes = [.writeInhibit, .renameInhibit, .deleteInhibit]
+            try await client.setAttributes(
+                volumeID: volumeID,
+                directoryID: directoryID,
+                path: remoteName,
+                isDirectory: false,
+                attributes: lockBits,
+                set: true
+            )
+        }
     }
 
     // MARK: - Classic Mac Archive & Disk Image Actions
@@ -1612,8 +1612,14 @@ final class BrowserSession: Identifiable {
                     await MainActor.run { [weak self] in self?.refresh() }
                 } else if let localDir = toLocalDirectory {
                     try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
-                    let safeName = decoded.filename.replacingOccurrences(of: "/", with: ":")
-                    let outURL = localDir.appendingPathComponent(safeName.isEmpty ? "Untitled" : safeName)
+                    let canonicalRoot = localDir.standardizedFileURL.resolvingSymlinksInPath().path
+                    let safeName = DiskImageSession.safeLocalName(decoded.filename)
+                    let outURL = try DiskImageSession.resolveSafeExtractionURL(
+                        canonicalRootPath: canonicalRoot,
+                        parentURL: localDir,
+                        componentName: safeName,
+                        isDirectory: false
+                    )
                     try DiskImageSession.writeClassicMacFileLocally(decoded, to: outURL)
                 }
             } catch is CancellationError {
@@ -1708,7 +1714,9 @@ final class BrowserSession: Identifiable {
                         volumeID: volumeID, directoryID: targetDirID, name: folderName
                     )
                     var dirIDMap: [[String]: UInt32] = [[]: rootFolderID]
+                    var dirRecordMap: [[String]: (parentID: UInt32, name: String)] = [:]
                     var usedPerDir: [UInt32: Set<String>] = [rootFolderID: []]
+                    var dirMetadataToRestore: [(components: [String], finderInfo: FinderInfo, creationDate: Date?, modificationDate: Date?)] = []
 
                     func ensureRemoteDir(_ components: [String]) async throws -> UInt32 {
                         if let existing = dirIDMap[components] { return existing }
@@ -1722,6 +1730,7 @@ final class BrowserSession: Identifiable {
                             volumeID: volumeID, directoryID: parentID, name: cleanName
                         )
                         dirIDMap[components] = newID
+                        dirRecordMap[components] = (parentID: parentID, name: cleanName)
                         usedPerDir[newID] = []
                         return newID
                     }
@@ -1730,6 +1739,14 @@ final class BrowserSession: Identifiable {
                         try Task.checkCancellation()
                         if entry.isDirectory {
                             _ = try await ensureRemoteDir(entry.pathComponents)
+                            var dirFI = FinderInfo(isDirectory: true)
+                            dirFI.finderFlags = entry.finderFlags
+                            dirMetadataToRestore.append((
+                                components: entry.pathComponents,
+                                finderInfo: dirFI,
+                                creationDate: entry.creationDate,
+                                modificationDate: entry.modificationDate
+                            ))
                         } else {
                             let extracted = try archive.extract(entry)
                             let parentID = try await ensureRemoteDir(Array(entry.pathComponents.dropLast()))
@@ -1744,29 +1761,82 @@ final class BrowserSession: Identifiable {
                             )
                         }
                     }
+
+                    // Restore directory FinderInfo and timestamps deepest-first AFTER writing all descendants
+                    // so creating child items does not overwrite parent folder modification dates.
+                    for dirMeta in dirMetadataToRestore.sorted(by: { $0.components.count > $1.components.count }) {
+                        guard let record = dirRecordMap[dirMeta.components] else { continue }
+                        try await client.setFileDirParams(
+                            volumeID: volumeID,
+                            directoryID: record.parentID,
+                            path: record.name,
+                            finderInfo: dirMeta.finderInfo,
+                            creationDate: dirMeta.creationDate,
+                            modificationDate: dirMeta.modificationDate
+                        )
+                    }
                     await MainActor.run { [weak self] in self?.refresh() }
                 } else if let localParent = toLocalDirectory {
-                    let rootURL = localParent.appendingPathComponent(
-                        baseFolderName.replacingOccurrences(of: "/", with: ":"), isDirectory: true
+                    try FileManager.default.createDirectory(at: localParent, withIntermediateDirectories: true)
+                    let canonicalParent = localParent.standardizedFileURL.resolvingSymlinksInPath().path
+                    let rootURL = try DiskImageSession.resolveSafeExtractionURL(
+                        canonicalRootPath: canonicalParent,
+                        parentURL: localParent,
+                        componentName: DiskImageSession.safeLocalName(baseFolderName),
+                        isDirectory: true
                     )
                     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+                    let canonicalRoot = rootURL.standardizedFileURL.resolvingSymlinksInPath().path
+                    var localDirMeta: [(url: URL, depth: Int, finderInfo: FinderInfo, creationDate: Date?, modificationDate: Date?)] = []
+
+                    func resolvePathComponents(_ components: [String], isDirectory: Bool) throws -> URL {
+                        var currentURL = rootURL
+                        for (idx, comp) in components.enumerated() {
+                            let safe = DiskImageSession.safeLocalName(comp)
+                            let isLast = (idx == components.count - 1)
+                            currentURL = try DiskImageSession.resolveSafeExtractionURL(
+                                canonicalRootPath: canonicalRoot,
+                                parentURL: currentURL,
+                                componentName: safe,
+                                isDirectory: isLast ? isDirectory : true
+                            )
+                            if !isLast {
+                                try FileManager.default.createDirectory(at: currentURL, withIntermediateDirectories: true)
+                            }
+                        }
+                        return currentURL
+                    }
+
                     for entry in archive.entries {
                         try Task.checkCancellation()
-                        var url = rootURL
-                        for comp in entry.pathComponents {
-                            let safe = comp.replacingOccurrences(of: "/", with: ":")
-                            if safe.isEmpty || safe == "." || safe == ".." { continue }
-                            url.appendPathComponent(safe)
-                        }
+                        let url = try resolvePathComponents(entry.pathComponents, isDirectory: entry.isDirectory)
                         if entry.isDirectory {
                             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                            var dirFI = FinderInfo(isDirectory: true)
+                            dirFI.finderFlags = entry.finderFlags
+                            localDirMeta.append((
+                                url: url,
+                                depth: entry.pathComponents.count,
+                                finderInfo: dirFI,
+                                creationDate: entry.creationDate,
+                                modificationDate: entry.modificationDate
+                            ))
                         } else {
                             let extracted = try archive.extract(entry)
-                            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                             try DiskImageSession.writeClassicMacFileLocally(extracted, to: url)
                             doneExtract += Int64(extracted.dataFork.count + extracted.resourceFork.count)
                             onStatus(extracted.filename, doneExtract, max(1, totalExtractBytes))
                         }
+                    }
+
+                    // Restore directory FinderInfo and timestamps deepest-first after writing all descendants.
+                    for dirMeta in localDirMeta.sorted(by: { $0.depth > $1.depth }) {
+                        DiskImageSession.applyLocalDirectoryMetadata(
+                            at: dirMeta.url,
+                            finderInfo: dirMeta.finderInfo,
+                            creationDate: dirMeta.creationDate,
+                            modificationDate: dirMeta.modificationDate
+                        )
                     }
                 }
             } catch is CancellationError {
@@ -1988,6 +2058,16 @@ final class BrowserSession: Identifiable {
                             total: total, done: &done, depth: depth + 1
                         )
                     }
+                    // Restore folder FinderInfo and timestamps AFTER writing children so child creation
+                    // does not overwrite the folder's modification date.
+                    try await client.setFileDirParams(
+                        volumeID: volumeID,
+                        directoryID: dirID,
+                        path: remoteName,
+                        finderInfo: item.finderInfo,
+                        creationDate: item.creationDate,
+                        modificationDate: item.modificationDate
+                    )
                 } else {
                     let macFile = try volume.extractFile(item)
                     try await Self.uploadClassicMacFile(
@@ -2094,6 +2174,8 @@ final class BrowserSession: Identifiable {
         directoryID: UInt32,
         localURL: URL,
         depth: Int,
+        autoDecodeArchives: Bool,
+        usedLowercasedNames: inout Set<String>,
         totalBytes: Int64,
         doneBytes: inout Int64,
         onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
@@ -2108,25 +2190,50 @@ final class BrowserSession: Identifiable {
         let name = localURL.lastPathComponent
 
         if isDir.boolValue {
-            onStatus(name, doneBytes, totalBytes)
+            let remoteDirName = usedLowercasedNames.contains(name.lowercased())
+                ? Self.uniqueRemoteName(base: name, usedLowercased: &usedLowercasedNames)
+                : { usedLowercasedNames.insert(name.lowercased()); return name }()
+            onStatus(remoteDirName, doneBytes, totalBytes)
             let remoteDirID = try await client.createDirectory(
                 volumeID: volumeID,
                 directoryID: directoryID,
-                name: name
+                name: remoteDirName
             )
             let children = try FileManager.default.contentsOfDirectory(
                 at: localURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
             )
+            var childUsedNames: Set<String> = []
             for child in children {
                 try await uploadURLRecursive(
                     client: client, volumeID: volumeID,
                     directoryID: remoteDirID, localURL: child, depth: depth + 1,
+                    autoDecodeArchives: autoDecodeArchives,
+                    usedLowercasedNames: &childUsedNames,
                     totalBytes: totalBytes, doneBytes: &doneBytes,
                     onStatus: onStatus
                 )
             }
             return
         }
+
+        if autoDecodeArchives, let decoded = Self.tryDecodeLocalArchiveForUpload(localURL) {
+            let destName = Self.uniqueRemoteName(base: decoded.filename, usedLowercased: &usedLowercasedNames)
+            try await Self.uploadClassicMacFile(
+                client: client,
+                volumeID: volumeID,
+                directoryID: directoryID,
+                file: decoded,
+                remoteName: destName,
+                totalBytes: max(totalBytes, Int64(decoded.dataFork.count + decoded.resourceFork.count)),
+                doneBytes: &doneBytes,
+                onStatus: onStatus
+            )
+            return
+        }
+
+        let remoteFileName = usedLowercasedNames.contains(name.lowercased())
+            ? Self.uniqueRemoteName(base: name, usedLowercased: &usedLowercasedNames)
+            : { usedLowercasedNames.insert(name.lowercased()); return name }()
 
         let attrs = try FileManager.default.attributesOfItem(atPath: localURL.path)
         let fileSize64 = (attrs[.size] as? NSNumber)?.int64Value ?? 0
@@ -2141,7 +2248,7 @@ final class BrowserSession: Identifiable {
             return data
         }()
 
-        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: name)
+        try await client.createFile(volumeID: volumeID, directoryID: directoryID, name: remoteFileName)
 
         let totalSize = Int32(fileSize64)
         let chunkSize = max(1, await client.maximumWriteSize)
@@ -2149,7 +2256,7 @@ final class BrowserSession: Identifiable {
         defer { try? fileHandle.close() }
 
         let forkRef = try await client.openFork(
-            volumeID: volumeID, directoryID: directoryID, path: name,
+            volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
             resourceFork: false, accessMode: .write
         )
         do {
@@ -2160,7 +2267,7 @@ final class BrowserSession: Identifiable {
                 _ = try await client.write(forkRefNum: forkRef, offset: offset, data: chunk)
                 offset += Int32(chunk.count)
                 doneBytes += Int64(chunk.count)
-                onStatus(name, doneBytes, totalBytes)
+                onStatus(remoteFileName, doneBytes, totalBytes)
             }
             try await client.flushFork(forkRef)
             try? await client.closeFork(forkRef)
@@ -2171,7 +2278,7 @@ final class BrowserSession: Identifiable {
 
         if let resData = resData, !resData.isEmpty {
             let resForkRef = try await client.openFork(
-                volumeID: volumeID, directoryID: directoryID, path: name,
+                volumeID: volumeID, directoryID: directoryID, path: remoteFileName,
                 resourceFork: true, accessMode: .write
             )
             do {
@@ -2184,7 +2291,7 @@ final class BrowserSession: Identifiable {
                     _ = try await client.write(forkRefNum: resForkRef, offset: resOffset, data: chunk)
                     resOffset += Int32(chunk.count)
                     doneBytes += Int64(chunk.count)
-                    onStatus(name, doneBytes, totalBytes)
+                    onStatus(remoteFileName, doneBytes, totalBytes)
                 }
                 try await client.flushFork(resForkRef)
                 try? await client.closeFork(resForkRef)
@@ -2198,7 +2305,7 @@ final class BrowserSession: Identifiable {
            fiBuffer.count == 32 {
             let finderInfo = FinderInfo(data: fiBuffer)
             try? await client.setFileDirParams(
-                volumeID: volumeID, directoryID: directoryID, path: name, finderInfo: finderInfo
+                volumeID: volumeID, directoryID: directoryID, path: remoteFileName, finderInfo: finderInfo
             )
         }
     }
