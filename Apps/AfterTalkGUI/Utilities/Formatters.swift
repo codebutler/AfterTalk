@@ -124,6 +124,7 @@ enum Formatters {
         let ext = (item.name as NSString).pathExtension.lowercased()
         switch ext {
         case "txt": return "Text Document"
+        case "pict", "pct": return "Picture"
         case "jpg", "jpeg", "png", "gif", "bmp", "tiff": return "Image"
         case "pdf": return "PDF Document"
         case "html", "htm": return "HTML Document"
