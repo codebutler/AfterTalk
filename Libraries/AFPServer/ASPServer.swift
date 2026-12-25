@@ -997,20 +997,27 @@ public actor ASPServer: AFPServerTransport {
 
         logger.debug("NBP lookup: object='\(requestTuple.object)' type='\(requestTuple.type)' zone='\(requestTuple.zone)' from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
 
+        let localZone: String?
+        if let localService = io as? LocalAppleTalkService {
+            localZone = await localService.activeRouter?.defaultZone
+        } else {
+            localZone = nil
+        }
+
         // Check if any of our registered names match
         var matchingTuples: [NBPTuple] = []
 
         for (regObject, regType, regZone) in registeredNames {
-            if nbpMatches(pattern: requestTuple.object, value: regObject) &&
-               nbpMatches(pattern: requestTuple.type, value: regType) &&
-               nbpMatches(pattern: requestTuple.zone, value: regZone) {
+            if AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.object, value: regObject) &&
+               AppleTalkNameCodec.matchesNBPField(pattern: requestTuple.type, value: regType) &&
+               AppleTalkNameCodec.matchesNBPZone(pattern: requestTuple.zone, entityZone: regZone, localZone: localZone) {
                 let tuple = NBPTuple(
                     network: localAddress.network,
                     node: localAddress.node,
                     socket: slsSocket,  // AFP server socket
                     object: regObject,
                     type: regType,
-                    zone: regZone
+                    zone: "*"  // Inside AppleTalk Ch. 7 p. 7-17
                 )
                 matchingTuples.append(tuple)
                 logger.debug("NBP match found: \(regObject):\(regType)@\(regZone)")
@@ -1018,25 +1025,24 @@ public actor ASPServer: AFPServerTransport {
         }
 
         if !matchingTuples.isEmpty {
-            await sendNBPReply(
-                to: AppleTalkAddress(
+            // Inside AppleTalk Ch. 8 p. 8-20: reply to the NBP tuple's requester address
+            // (not the incoming DDP source, which is the router on a routed network).
+            let replyTarget: AppleTalkAddress
+            if requestTuple.node != 0 || requestTuple.socket != 0 {
+                replyTarget = AppleTalkAddress(
+                    network: requestTuple.network,
+                    node: requestTuple.node,
+                    socket: requestTuple.socket
+                )
+            } else {
+                replyTarget = AppleTalkAddress(
                     network: datagram.sourceNet,
                     node: datagram.sourceNode,
                     socket: datagram.sourceSocket
-                ),
-                id: nbpID,
-                tuples: matchingTuples
-            )
+                )
+            }
+            await sendNBPReply(to: replyTarget, id: nbpID, tuples: matchingTuples)
         }
-    }
-
-    private func nbpMatches(pattern: String, value: String) -> Bool {
-        // "=" matches any single name, "*" matches any zone
-        if pattern == "=" || pattern == "*" {
-            return true
-        }
-        // Case-insensitive comparison for names
-        return pattern.lowercased() == value.lowercased()
     }
 
     private func sendNBPReply(to destination: AppleTalkAddress, id: UInt8, tuples: [NBPTuple]) async {

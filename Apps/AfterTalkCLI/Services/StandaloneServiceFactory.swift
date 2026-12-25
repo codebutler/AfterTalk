@@ -51,25 +51,25 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
         try await io.open(interface: interfaceSpec, promiscuous: true)
 
         do {
-            // Acquire local address
-            let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
-            try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
+            // Phase 2 startup: acquire provisional address, probe for A-ROUTER, and re-acquire in THIS-NET-RANGE.
+            let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: interface,
+                io: io,
+                replySocket: 0x20,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(350)
+            )
 
-            // Build NBP lookup
-            let nbpRequest = NBPBuilder.lookupPacket(
+            let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
+                io: io,
+                localAddress: localAddress,
+                replySocket: 0x20,
+                router: discovery.router,
                 object: objectName ?? "=",
                 type: "AFPServer",
                 zone: zone ?? "*",
-                id: UInt8.random(in: 1...255),
-                address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
-            )
-
-            // Collect NBP responses
-            let tuples = try await receiveNBPReplies(
-                io: io,
-                localAddress: localAddress,
-                nbpRequest: nbpRequest,
-                timeout: timeout
+                timeout: .milliseconds(max(200, Int((timeout * 1000.0).rounded()))),
+                retryInterval: .seconds(1)
             )
 
             await io.close()
@@ -123,38 +123,65 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
 
                     try await io.open(interface: interfaceSpec, promiscuous: true)
                     do {
-                        // Acquire local address
-                        let localAddress = try await AppleTalkAddressAcquirer.acquire(interface: interface, io: io)
-                        try await io.setLocalAddress(network: localAddress.network, node: localAddress.node)
-
-                        // Build NBP lookup
-                        let nbpRequest = NBPBuilder.lookupPacket(
-                            object: "=",
-                            type: "AFPServer",
-                            zone: "*",
-                            id: UInt8.random(in: 1...255),
-                            address: AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
+                        // Phase 2 startup: acquire address & probe for A-ROUTER
+                        let (localAddress, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                            interface: interface,
+                            io: io,
+                            replySocket: 0x20,
+                            fetchZoneList: false,
+                            probeTimeout: .milliseconds(350)
                         )
+                        var activeRouter = discovery.router
+                        let replyAddr = AppleTalkAddress(network: localAddress.network, node: localAddress.node, socket: 0x20)
 
                         var servers: [String: (tuple: NBPTuple, lastSeen: Date)] = [:]
                         var lastLookup = Date.distantPast
 
                         // Continuous watch loop
                         while !Task.isCancelled {
-                            // Send NBP lookup every 2 seconds
+                            // Send NBP lookup every 2 seconds (BrRq if routed, LkUp if zoneless)
                             if Date().timeIntervalSince(lastLookup) >= 2.0 {
-                                try await io.sendDDP(
-                                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                                    sourceSocket: 0x20,
-                                    protocolType: DDPConstants.protocolNBP,
-                                    payload: nbpRequest
-                                )
-                                try await io.sendDDP(
-                                    destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                                    sourceSocket: 0x20,
-                                    protocolType: DDPConstants.protocolNBP,
-                                    payload: nbpRequest
-                                )
+                                if let router = activeRouter {
+                                    let effectiveZone = router.effectiveNBPZone(for: "*")
+                                    let brRq = NBPBuilder.broadcastRequestPacket(
+                                        object: "=",
+                                        type: "AFPServer",
+                                        zone: effectiveZone,
+                                        id: UInt8.random(in: 1...255),
+                                        address: replyAddr
+                                    )
+                                    let routerNIS = AppleTalkAddress(
+                                        network: router.address.network,
+                                        node: router.address.node,
+                                        socket: NBPConstants.nisSocket
+                                    )
+                                    try await io.sendDDP(
+                                        destination: routerNIS,
+                                        sourceSocket: 0x20,
+                                        protocolType: DDPConstants.protocolNBP,
+                                        payload: brRq
+                                    )
+                                } else {
+                                    let nbpRequest = NBPBuilder.lookupPacket(
+                                        object: "=",
+                                        type: "AFPServer",
+                                        zone: "*",
+                                        id: UInt8.random(in: 1...255),
+                                        address: replyAddr
+                                    )
+                                    try await io.sendDDP(
+                                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                                        sourceSocket: 0x20,
+                                        protocolType: DDPConstants.protocolNBP,
+                                        payload: nbpRequest
+                                    )
+                                    try await io.sendDDP(
+                                        destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
+                                        sourceSocket: 0x20,
+                                        protocolType: DDPConstants.protocolNBP,
+                                        payload: nbpRequest
+                                    )
+                                }
                                 lastLookup = Date()
                             }
 
@@ -193,6 +220,28 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                                         }
                                         continuation.yield(serverList)
                                     }
+                                } else if datagram.protocolType == RTMPConstants.dataProtocolType,
+                                          activeRouter == nil,
+                                          let rtmp = RTMPParser.parseData(datagram.payload) {
+                                    let detected = AppleTalkRouterInfo(
+                                        address: rtmp.routerAddress,
+                                        networkRange: rtmp.networkRange,
+                                        isExtended: rtmp.isExtended
+                                    )
+                                    if let localService = io as? LocalAppleTalkService {
+                                        await localService.setRouter(detected)
+                                    }
+                                    let fetched = await AppleTalkZoneDiscovery.fetchZones(
+                                        from: detected,
+                                        io: io,
+                                        replySocket: 0x20,
+                                        timeout: .milliseconds(800)
+                                    )
+                                    activeRouter = fetched.router ?? detected
+                                    if let activeRouter, let localService = io as? LocalAppleTalkService {
+                                        await localService.setRouter(activeRouter)
+                                    }
+                                    lastLookup = Date.distantPast
                                 }
                             }
                         }
@@ -251,50 +300,5 @@ struct StandaloneServiceFactory: ServiceFactory, Sendable {
                 ioFactory: { AppleTalkUDPTunnelService(defaultPort: port) }
             )
         }
-    }
-
-    // MARK: - Private Helpers
-
-    private func receiveNBPReplies(
-        io: AppleTalkDatagramIO,
-        localAddress: AppleTalkAddress,
-        nbpRequest: Data,
-        timeout: Double
-    ) async throws -> [NBPTuple] {
-        let deadline = Date().addingTimeInterval(timeout)
-        var tuples: [NBPTuple] = []
-        var seen: Set<String> = []
-        var lastLookup = Date.distantPast
-
-        while Date() < deadline {
-            if Date().timeIntervalSince(lastLookup) >= 2.0 {
-                try await io.sendDDP(
-                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
-                    sourceSocket: 0x20,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: nbpRequest
-                )
-                try await io.sendDDP(
-                    destination: AppleTalkAddress(network: localAddress.network, node: 0xFF, socket: NBPConstants.nisSocket),
-                    sourceSocket: 0x20,
-                    protocolType: DDPConstants.protocolNBP,
-                    payload: nbpRequest
-                )
-                lastLookup = Date()
-            }
-
-            if let datagram = try await io.readDDP() {
-                guard datagram.protocolType == DDPConstants.protocolNBP else { continue }
-                let replyTuples = NBPParser.parseLookupReply(datagram.payload)
-                for tuple in replyTuples {
-                    let key = "\(tuple.object):\(tuple.type):\(tuple.zone)@\(tuple.network).\(tuple.node).\(tuple.socket)"
-                    if !seen.contains(key) {
-                        seen.insert(key)
-                        tuples.append(tuple)
-                    }
-                }
-            }
-        }
-        return tuples
     }
 }

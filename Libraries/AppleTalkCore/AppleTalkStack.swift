@@ -311,16 +311,16 @@ public enum NBPBuilder {
         data.append(address.socket)
         data.append(0) // enumerator
 
-        // Name strings (Pascal-style: length byte followed by characters)
-        let objectBytes = Array(object.utf8.prefix(NBPConstants.maxNameLength))
+        // Name strings (Pascal-style: length byte followed by MacRoman bytes)
+        let objectBytes = AppleTalkNameCodec.encode(object)
         data.append(UInt8(objectBytes.count))
         data.append(contentsOf: objectBytes)
 
-        let typeBytes = Array(type.utf8.prefix(NBPConstants.maxNameLength))
+        let typeBytes = AppleTalkNameCodec.encode(type)
         data.append(UInt8(typeBytes.count))
         data.append(contentsOf: typeBytes)
 
-        let zoneBytes = Array(zone.utf8.prefix(NBPConstants.maxNameLength))
+        let zoneBytes = AppleTalkNameCodec.encode(zone)
         data.append(UInt8(zoneBytes.count))
         data.append(contentsOf: zoneBytes)
 
@@ -343,16 +343,16 @@ public enum NBPBuilder {
             data.append(tuple.socket)
             data.append(UInt8(index)) // enumerator
 
-            // Name strings (Pascal-style: length byte followed by characters)
-            let objectBytes = Array(tuple.object.utf8.prefix(NBPConstants.maxNameLength))
+            // Name strings (Pascal-style: length byte followed by MacRoman bytes)
+            let objectBytes = AppleTalkNameCodec.encode(tuple.object)
             data.append(UInt8(objectBytes.count))
             data.append(contentsOf: objectBytes)
 
-            let typeBytes = Array(tuple.type.utf8.prefix(NBPConstants.maxNameLength))
+            let typeBytes = AppleTalkNameCodec.encode(tuple.type)
             data.append(UInt8(typeBytes.count))
             data.append(contentsOf: typeBytes)
 
-            let zoneBytes = Array(tuple.zone.utf8.prefix(NBPConstants.maxNameLength))
+            let zoneBytes = AppleTalkNameCodec.encode(tuple.zone)
             data.append(UInt8(zoneBytes.count))
             data.append(contentsOf: zoneBytes)
         }
@@ -383,26 +383,26 @@ public enum NBPParser {
         let socket = data[offset + 3]
         offset += 5 // Skip enumerator too
 
-        // Parse name strings
+        // Parse name strings (MacRoman)
         guard offset < data.count else { return nil }
         let objectLen = Int(data[offset])
         offset += 1
         guard offset + objectLen <= data.count else { return nil }
-        let object = String(decoding: data[offset..<(offset + objectLen)], as: UTF8.self)
+        let object = AppleTalkNameCodec.decode(data[offset..<(offset + objectLen)])
         offset += objectLen
 
         guard offset < data.count else { return nil }
         let typeLen = Int(data[offset])
         offset += 1
         guard offset + typeLen <= data.count else { return nil }
-        let type = String(decoding: data[offset..<(offset + typeLen)], as: UTF8.self)
+        let type = AppleTalkNameCodec.decode(data[offset..<(offset + typeLen)])
         offset += typeLen
 
         guard offset < data.count else { return nil }
         let zoneLen = Int(data[offset])
         offset += 1
         guard offset + zoneLen <= data.count else { return nil }
-        let zone = String(decoding: data[offset..<(offset + zoneLen)], as: UTF8.self)
+        let zone = AppleTalkNameCodec.decode(data[offset..<(offset + zoneLen)])
 
         let tuple = NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone)
         return (id: id, tuple: tuple)
@@ -427,26 +427,26 @@ public enum NBPParser {
             let socket = data[offset + 3]
             offset += 5 // Skip enumerator too
 
-            // Parse name strings
+            // Parse name strings (MacRoman)
             guard offset < data.count else { break }
             let objectLen = Int(data[offset])
             offset += 1
             guard offset + objectLen <= data.count else { break }
-            let object = String(decoding: data[offset..<(offset + objectLen)], as: UTF8.self)
+            let object = AppleTalkNameCodec.decode(data[offset..<(offset + objectLen)])
             offset += objectLen
 
             guard offset < data.count else { break }
             let typeLen = Int(data[offset])
             offset += 1
             guard offset + typeLen <= data.count else { break }
-            let type = String(decoding: data[offset..<(offset + typeLen)], as: UTF8.self)
+            let type = AppleTalkNameCodec.decode(data[offset..<(offset + typeLen)])
             offset += typeLen
 
             guard offset < data.count else { break }
             let zoneLen = Int(data[offset])
             offset += 1
             guard offset + zoneLen <= data.count else { break }
-            let zone = String(decoding: data[offset..<(offset + zoneLen)], as: UTF8.self)
+            let zone = AppleTalkNameCodec.decode(data[offset..<(offset + zoneLen)])
             offset += zoneLen
 
             tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))

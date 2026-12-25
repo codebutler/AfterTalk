@@ -463,11 +463,24 @@ struct ChooserScreen: Screen {
             return "AppleTalk is inactive."
         }
 
+        let activeZone = (!state.nbpBrowser.availableZones.isEmpty && state.nbpBrowser.selectedZone != "*")
+            ? state.nbpBrowser.selectedZone
+            : nil
+
         if liveCount > 0 {
+            if let zone = activeZone {
+                return "\(PlatinumForm.plural(liveCount, "file server")) in \(zone)."
+            }
             return "\(PlatinumForm.plural(liveCount, "file server")) on network."
         }
         if state.isDiscovering || state.isBonjourDiscovering {
+            if let zone = activeZone {
+                return "Looking for file servers in \(zone)..."
+            }
             return "Looking for file servers..."
+        }
+        if let zone = activeZone {
+            return "No file servers found in \(zone)."
         }
         return "No file servers found on the network."
     }
