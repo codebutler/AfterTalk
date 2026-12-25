@@ -446,9 +446,10 @@ public actor EncryptedUDPPeerTransport: PeerChannelLink {
                         }
                     }
                     if n > 0 {
+                        guard let me = self else { break }
                         let pkt = Data(buf.prefix(n))
                         let fromAddr = sender
-                        Task { await self?.handleIncomingUDP(pkt, from: fromAddr) }
+                        Task { await me.handleIncomingUDP(pkt, from: fromAddr) }
                     } else {
                         break
                     }
