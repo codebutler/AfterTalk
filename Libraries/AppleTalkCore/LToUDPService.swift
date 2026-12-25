@@ -406,6 +406,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     private let probeCount: Int
     private let probeInterval: Duration
     private let preferShortDDP: Bool
+    private var autoRespondToAEP: Bool
     private let bus: LToUDPPacketBus?
 
     private var socket: LToUDPMulticastSocket?
@@ -448,6 +449,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         probeCount: Int = LToUDPConstants.defaultProbeCount,
         probeInterval: Duration = LToUDPConstants.defaultProbeInterval,
         preferShortDDP: Bool = true,
+        autoRespondToAEP: Bool = true,
         bus: LToUDPPacketBus? = nil
     ) {
         self.group = group
@@ -462,7 +464,13 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         self.probeCount = max(1, probeCount)
         self.probeInterval = probeInterval
         self.preferShortDDP = preferShortDDP
+        self.autoRespondToAEP = autoRespondToAEP
         self.bus = bus
+    }
+
+    /// Enable or disable the built-in AEP Echoer responder on DDP socket 4.
+    public func setAutoRespondToAEP(_ enabled: Bool) {
+        self.autoRespondToAEP = enabled
     }
 
     // MARK: - AppleTalkSelfAddressingIO
@@ -973,6 +981,22 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
         // Deliver only once node acquisition has completed
         guard myNode != nil else { return }
+
+        // Always-on AEP Echoer on DDP socket 4 (Inside AppleTalk Ch. 6)
+        if autoRespondToAEP,
+           let reply = AEPResponder.makeReply(
+               for: datagram,
+               localAddress: localAddress,
+               networkRange: activeRouter?.networkRange
+           ) {
+            try? await sendDDP(
+                destination: reply.destination,
+                sourceSocket: reply.sourceSocket,
+                protocolType: reply.protocolType,
+                payload: reply.payload
+            )
+            return
+        }
 
         if let rw = readWaiter {
             readWaiter = nil
