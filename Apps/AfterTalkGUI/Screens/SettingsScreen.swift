@@ -254,7 +254,51 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
-        PlatinumGroupBox("AURP Tunnels", width: tabInnerWidth) { [self] in
+        let routerSvc = appState.routerService
+        PlatinumGroupBox("AppleTalk Router", width: tabInnerWidth) { [self] in
+            if routerSvc.isRunning {
+                let snap = routerSvc.snapshot
+                Text("Status: Running")
+                Caption("\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded)")
+            } else if routerSvc.isStarting {
+                Text("Status: Starting...")
+                Caption("Opening configured router ports...")
+            } else {
+                Text("Status: Off")
+                Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP ports into one AppleTalk internet.", wrapped: true)
+            }
+
+            Spacing()
+            let toggleW: Float = 84
+            let cfgW: Float = 148
+            if routerSvc.isRunning {
+                Button("Stop", size: ImVec2(toggleW, 0)) {
+                    routerSvc.stop()
+                }
+            } else if routerSvc.isStarting {
+                Button("Cancel", size: ImVec2(toggleW, 0)) {
+                    routerSvc.stop()
+                }
+            } else {
+                Button("Start", size: ImVec2(toggleW, 0)) { [self] in
+                    routerSvc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
+                    routerSvc.start()
+                }
+            }
+            SameLine(spacing: 8)
+            Button("Configure Router...", size: ImVec2(cfgW, 0)) { [self] in
+                appState.openAppleTalkRouterWindow()
+            }
+        }
+
+        Spacing()
+
+        renderCollapsibleSection(
+            id: "at_sec_aurp",
+            title: "AURP Tunnels",
+            isOpen: appState.showAppleTalkAURPSection,
+            onToggle: { appState.showAppleTalkAURPSection.toggle() }
+        ) { [self] in
             Caption("Connect to remote Apple Internet Router, jrouter, or GlobalTalk peers.", wrapped: true)
             ClassicSoftwareLinks(
                 prefix: "Classic Mac software:",
@@ -304,46 +348,12 @@ struct SettingsScreen: Screen {
 
         Spacing()
 
-        let routerSvc = appState.routerService
-        PlatinumGroupBox("AppleTalk Router", width: tabInnerWidth) { [self] in
-            if routerSvc.isRunning {
-                let snap = routerSvc.snapshot
-                Text("Status: Running")
-                Caption("\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded)")
-            } else if routerSvc.isStarting {
-                Text("Status: Starting...")
-                Caption("Opening configured router ports...")
-            } else {
-                Text("Status: Off")
-                Caption("Bridge EtherTalk, LocalTalk over UDP, and AURP ports into one AppleTalk internet.", wrapped: true)
-            }
-
-            Spacing()
-            let toggleW: Float = 84
-            let cfgW: Float = 148
-            if routerSvc.isRunning {
-                Button("Stop", size: ImVec2(toggleW, 0)) { [self] in
-                    routerSvc.stop()
-                }
-            } else if routerSvc.isStarting {
-                Button("Cancel", size: ImVec2(toggleW, 0)) { [self] in
-                    routerSvc.stop()
-                }
-            } else {
-                Button("Start", size: ImVec2(toggleW, 0)) { [self] in
-                    routerSvc.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
-                    routerSvc.start()
-                }
-            }
-            SameLine(spacing: 8)
-            Button("Configure Router...", size: ImVec2(cfgW, 0)) { [self] in
-                appState.openAppleTalkRouterWindow()
-            }
-        }
-
-        Spacing()
-
-        PlatinumGroupBox("Advanced", width: tabInnerWidth) { [self] in
+        renderCollapsibleSection(
+            id: "at_sec_advanced",
+            title: "Advanced",
+            isOpen: appState.showAppleTalkAdvancedSection,
+            onToggle: { appState.showAppleTalkAdvancedSection.toggle() }
+        ) { [self] in
             let accessBinding = Binding<Int32>(
                 get: { appState.networkAccessMode },
                 set: { newValue in
@@ -384,6 +394,29 @@ struct SettingsScreen: Screen {
                 Text("Enter 1–254")
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), ImVec4(0.75, 0.12, 0.12, 1.0))
                     .alignTextToFramePadding()
+            }
+        }
+    }
+
+    /// Classic Mac OS 9 Remote Access–style collapsible disclosure section:
+    /// Lavender disclosure triangle + Charcoal title, opening an etched Platinum frame cleanly underneath when expanded.
+    @UIBuilder private func renderCollapsibleSection(
+        id: String,
+        title: String,
+        isOpen: Bool,
+        onToggle: @escaping () -> Void,
+        @UIBuilder content: @escaping () -> Void
+    ) -> Void {
+        DisclosureTriangle("\(id)_tri", isOpen: isOpen, size: 14, onToggle: onToggle)
+        SameLine(spacing: 6)
+        TapArea("##\(id)_lbl", size: ImVec2(tabInnerWidth - 22, 16)) {
+            Text(title)
+        }
+        .onTap(onToggle)
+
+        if isOpen {
+            PlatinumGroupBox("", width: tabInnerWidth) {
+                content()
             }
         }
     }

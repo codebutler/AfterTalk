@@ -429,11 +429,11 @@ struct PeersScreen: Screen {
                         let card = filtered[i]
                         let isTrusted = snap.trustedPeers.contains { $0.peerID == card.peerID }
                         let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
-                        TableNextRow(minRowHeight: 24)
+                        TableNextRow(minRowHeight: 28)
 
                         TableNextColumn()
                         let peerIcon = SystemIconTextures.shared.peer16
-                        Canvas(width: 14, height: 22) { dl, rect in
+                        Canvas(width: 14, height: 20) { dl, rect in
                             let iy = (rect.minY + (rect.size.y - 14) * 0.5).rounded()
                             dl.pointee.AddImage(
                                 ImTextureRef(peerIcon),
@@ -458,19 +458,22 @@ struct PeersScreen: Screen {
                             .alignTextToFramePadding()
 
                         TableNextColumn()
-                        if isTrusted {
-                            TextDisabled("Trusted").alignTextToFramePadding()
-                        } else if isPending {
-                            TextDisabled("Requested").alignTextToFramePadding()
-                        } else {
-                            let label = card.isPublicOpen ? "Connect##dir_\(i)" : "Request##dir_\(i)"
-                            Button(label, size: ImVec2(96, 0)) { [self] in
-                                p2p.requestDirectoryPeer(card)
+                        ContentRegion { avail in
+                            if isTrusted {
+                                TextDisabled("Trusted").alignTextToFramePadding()
+                            } else if isPending {
+                                TextDisabled("Requested").alignTextToFramePadding()
+                            } else {
+                                let label = card.isPublicOpen ? "Connect##dir_\(i)" : "Request##dir_\(i)"
+                                Button(label, size: ImVec2(max(60, avail.x), 20)) { [self] in
+                                    p2p.requestDirectoryPeer(card)
+                                }
                             }
                         }
                     }
                 }
             }
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_CellPadding.rawValue), ImVec2(6, 4))
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), ImVec4(1.0, 1.0, 1.0, 1.0))
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), ImVec4(0.96, 0.96, 0.96, 1.0))

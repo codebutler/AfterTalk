@@ -1350,12 +1350,19 @@ enum ScreenshotCapture {
         await snap("04-peers-directory.png", in: outputDir, focusedOnly: true)
         appState.showPeers = false
 
-        // 5. Settings — AppleTalk tab showing Peer-to-Peer section
+        // 5. Settings — AppleTalk tab (Setup + Peer-to-Peer + Router visible; AURP & Advanced collapsed)
+        appState.showAppleTalkAURPSection = false
+        appState.showAppleTalkAdvancedSection = false
         appState.selectedSettingsTab = 0
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("05-settings-appletalk-p2p.png", in: outputDir, focusedOnly: true)
+
+        appState.showAppleTalkAURPSection = true
+        await waitFrames(300)
+        await snap("05b-settings-appletalk-expanded.png", in: outputDir, focusedOnly: true)
+        appState.showAppleTalkAURPSection = false
 
         // 6. Settings — AppleShare tab showing per-share P2P Access dropdown
         appState.selectedSettingsTab = 2

@@ -250,6 +250,8 @@ final class AppState {
     @State var showWidgetGallery: Bool = false
     @State var showSettings: Bool = false
     @State var selectedSettingsTab: Int32 = 0
+    @State var showAppleTalkAURPSection: Bool = false
+    @State var showAppleTalkAdvancedSection: Bool = false
     @State var showAppleShareActivity: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
