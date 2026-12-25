@@ -663,4 +663,54 @@ struct MacIPEndToEndTests {
         #expect(snap.totalBytesRx > 0)
         #expect(snap.totalBytesTx > 0)
     }
+
+    @Test("MacIPGatewaySnapshot stopped state and read-only lease inspection model")
+    func testMacIPGatewaySnapshotModel() {
+        let stopped = MacIPGatewaySnapshot.stopped
+        #expect(stopped.isRunning == false)
+        #expect(stopped.leases.isEmpty)
+        #expect(stopped.boundAddress == nil)
+        #expect(stopped.activeTCPConnections == 0)
+        #expect(stopped.activeUDPFlows == 0)
+
+        let dynamicLease = MacIPLease(
+            ipAddress: IPv4Address(192, 168, 199, 10),
+            appleTalkAddress: AppleTalkAddress(network: 65280, node: 42, socket: 72),
+            kind: .dynamic,
+            expiresAt: Date().addingTimeInterval(3600),
+            bytesTx: 4096,
+            bytesRx: 1024,
+            packetsTx: 12,
+            packetsRx: 6
+        )
+        let staticLease = MacIPLease(
+            ipAddress: IPv4Address(192, 168, 199, 50),
+            appleTalkAddress: AppleTalkAddress(network: 65280, node: 88, socket: 72),
+            kind: .static,
+            expiresAt: nil
+        )
+        let active = MacIPGatewaySnapshot(
+            isRunning: true,
+            gatewayName: "AfterTalk MacIP",
+            interface: "vmenet0",
+            boundAddress: AppleTalkAddress(network: 65280, node: 1, socket: 72),
+            subnet: .defaultMacIP,
+            gatewayIP: IPv4Subnet.defaultMacIP.defaultGateway,
+            dnsServer: IPv4Address(1, 1, 1, 1),
+            leases: [dynamicLease, staticLease],
+            activeTCPConnections: 3,
+            activeUDPFlows: 1,
+            totalPacketsRx: 6,
+            totalPacketsTx: 12,
+            totalBytesRx: 1024,
+            totalBytesTx: 4096,
+            startedAt: Date()
+        )
+        #expect(active.isRunning)
+        #expect(active.leases.count == 2)
+        #expect(active.leases[0].appleTalkAddressString == "65280.42.72")
+        #expect(active.leases[0].kind.displayLabel == "Dynamic")
+        #expect(active.leases[1].kind.displayLabel == "Static")
+        #expect(active.leases[1].expiresAt == nil)
+    }
 }

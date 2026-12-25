@@ -68,6 +68,32 @@ final class MacIPGatewayService {
         activeTCPConnections + activeUDPFlows
     }
 
+    /// Read-only live snapshot of the MacIP Gateway (or `.stopped` when inactive).
+    var snapshot: MacIPGatewaySnapshot {
+        guard isRunning else { return .stopped }
+        let parsedAddr = try? PlatinumForm.parseAppleTalkAddress(boundAddress)
+        let subnet = parsedSubnet ?? .defaultMacIP
+        let gwIP = IPv4Address(gatewayIPDisplay) ?? subnet.defaultGateway
+        let dns = parsedDNS ?? IPv4Address(1, 1, 1, 1)
+        return MacIPGatewaySnapshot(
+            isRunning: true,
+            gatewayName: gatewayName,
+            interface: boundInterface.isEmpty ? selectedInterface : boundInterface,
+            boundAddress: parsedAddr,
+            subnet: subnet,
+            gatewayIP: gwIP,
+            dnsServer: dns,
+            leases: leases,
+            activeTCPConnections: activeTCPConnections,
+            activeUDPFlows: activeUDPFlows,
+            totalPacketsRx: totalPacketsRx,
+            totalPacketsTx: totalPacketsTx,
+            totalBytesRx: totalBytesRx,
+            totalBytesTx: totalBytesTx,
+            startedAt: nil
+        )
+    }
+
     func persistConfig() {
         let cfg = PersistedMacIPConfig(
             gatewayName: gatewayName,

@@ -506,6 +506,20 @@ public struct RouteTableEntrySnapshot: Equatable, Sendable {
     public let isExtended: Bool
     public let zones: [String]
 
+    /// Formatted AppleTalk network number or extended cable range (`"200"` or `"100-105"`)
+    /// per *Inside AppleTalk*, 2nd Ed., Ch. 5 (RTMP Routing Table, pp. 5-8–5-11).
+    public var networkDisplay: String {
+        networkRange.start == networkRange.end
+            ? "\(networkRange.start)"
+            : "\(networkRange.start)-\(networkRange.end)"
+    }
+
+    /// Formatted next-hop internet router (`NextIR`, Ch. 5 p. 5-9) address (`"net.node"`),
+    /// or `"Direct"` when the network range is directly connected (`distance == 0`).
+    public var nextHopDisplay: String {
+        nextHop.map { "\($0.network).\($0.node)" } ?? "Direct"
+    }
+
     public init(
         networkRange: AppleTalkNetworkRange,
         portID: String,

@@ -305,6 +305,7 @@ final class AppState {
     let timeServerService = TimeServerService()
     let retroProxyService = RetroProxyService()
     let helperMonitor = HelperMonitorService()
+    let networkInspector = AppleTalkInspectorService()
     let resolverService = AppleTalkResolverService()
     let pingService = AppleTalkPingService()
     let packetMonitor = AppleTalkPacketMonitorService()
@@ -1175,6 +1176,7 @@ final class AppState {
         case .appleTalkTools:
             showAppleTalkTools = false
             pingService.stop()
+            networkInspector.stopAll()
             packetMonitor.stop()
             _focusedWindow = nil
         case .appleTalkRouter:
@@ -1289,10 +1291,21 @@ final class AppState {
         SetWindowFocus.now(AfterTalkWindowID.mountedVolumes)
     }
 
-    func openAppleTalkToolsWindow() {
+    func openAppleTalkToolsWindow(tab: Int32? = nil) {
         if availableInterfaces.isEmpty { refreshInterfaces() }
+        if let tab {
+            resolverService.selectedTabIndex = tab
+        }
         showAppleTalkTools = true
         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+    }
+
+    func openNetworkInspectorWindow() {
+        openAppleTalkToolsWindow(tab: 0)
+    }
+
+    func openPacketMonitorWindow() {
+        openAppleTalkToolsWindow(tab: 5)
     }
 
     func openAppleTalkRouterWindow() {
@@ -2154,6 +2167,7 @@ final class AppState {
         p2pService.stop()
         fskitService.stopAllManagedMounts()
         helperMonitor.disconnect()
+        networkInspector.stopAll()
         resolverService.cancel()
         pingService.stop()
         packetMonitor.stop()

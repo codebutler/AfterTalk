@@ -232,38 +232,79 @@ public enum DDPConstants {
     public static let zisSocket: UInt8 = 6
 }
 
+/// Wire-level Name Binding Protocol (NBP) constants per *Inside AppleTalk,
+/// Second Edition*, Chapter 7, Figures 7-1 & 7-2 (pp. 7-14–7-17) and Appendix C (p. C-9).
+///
+/// NBP runs over DDP protocol type `2` (`DDPConstants.protocolNBP`) using the
+/// statically assigned Names Information Socket (`NIS = 2`).
 public enum NBPConstants {
+    /// NBP `BrRq` (Broadcast Request, function `1`): sent unicast to `A-ROUTER`'s NIS (Ch. 7 p. 7-11).
     public static let brRq: UInt8 = 0x01
+    /// NBP `LkUp` (LookUp, function `2`): broadcast on a single network or zone-multicast on an extended network (Ch. 7 pp. 7-9–7-11).
     public static let lookup: UInt8 = 0x02
+    /// NBP `LkUp-Reply` (LookUp-Reply, function `3`): unicast directly to the tuple's requester socket address (Ch. 7 p. 7-16).
     public static let lookupReply: UInt8 = 0x03
+    /// NBP `FwdReq` (Forward Request, function `4`): router-to-router forwarded lookup to `net=rangeStart, node=0, socket=2` (Ch. 7 p. 7-11, Ch. 8 p. 8-19).
     public static let fwdReq: UInt8 = 0x04
+    /// Statically Assigned Socket (SAS) for the Names Information Socket (NIS = `2`, Ch. 7 p. 7-14).
     public static let nisSocket: UInt8 = 2
-    /// NBP object, type and zone fields are at most 32 bytes; longer ones
-    /// are truncated when built (a length byte cannot exceed 255 anyway).
+    /// Maximum length in bytes of each NBP `object`, `type`, or `zone` Pascal string (32 bytes; Ch. 7 p. 7-15, App. C p. C-9).
     public static let maxNameLength = 32
 }
 
-public struct NBPTuple: Sendable {
+/// A single NBP address/name tuple per *Inside AppleTalk, Second Edition*, Chapter 7,
+/// Figure 7-2 (pp. 7-15–7-17).
+///
+/// Wire layout (packed, max 104 bytes):
+/// - Bytes 0–1: Network number (`UInt16`, big-endian)
+/// - Byte 2: Node ID (`UInt8`)
+/// - Byte 3: Socket number (`UInt8`)
+/// - Byte 4: Enumerator (`UInt8`, `0...255`; distinguishes aliases registered on the same socket)
+/// - Bytes 5+: Three 1-byte length-prefixed MacRoman strings (`object`, `type`, `zone`), each `<= 32` bytes.
+public struct NBPTuple: Equatable, Hashable, Sendable {
+    /// AppleTalk internet network number (`UInt16`).
     public let network: UInt16
+    /// AppleTalk node ID (`UInt8`).
     public let node: UInt8
+    /// DDP socket number (`UInt8`).
     public let socket: UInt8
+    /// Per-socket alias enumerator (`0...255`, Ch. 7 p. 7-9 & Fig. 7-2 p. 7-15). Zero is a valid enumerator.
+    public let enumerator: UInt8
+    /// Entity object name (`<= 32` MacRoman bytes; `=` or `≈` wildcards allowed in requests).
     public let object: String
+    /// Entity type name (`<= 32` MacRoman bytes; `=` or `≈` wildcards allowed in requests).
     public let type: String
+    /// AppleTalk zone name (`<= 32` MacRoman bytes; `*` denotes "this node's zone", Ch. 7 p. 7-5).
     public let zone: String
 
-    public init(network: UInt16, node: UInt8, socket: UInt8, object: String, type: String, zone: String) {
+    /// Create an NBP tuple with explicit address, enumerator, and entity name fields.
+    public init(
+        network: UInt16,
+        node: UInt8,
+        socket: UInt8,
+        enumerator: UInt8 = 0,
+        object: String,
+        type: String,
+        zone: String
+    ) {
         self.network = network
         self.node = node
         self.socket = socket
+        self.enumerator = enumerator
         self.object = object
         self.type = type
         self.zone = zone
     }
 }
 
+/// Wire packet encoders for NBP `BrRq`, `LkUp`, `FwdReq`, and `LkUp-Reply` packets
+/// per *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 & 7-2 (pp. 7-14–7-17).
 public enum NBPBuilder {
-    /// Build an NBP `BrRq` (Broadcast Request, function 1) packet addressed to `A-ROUTER`'s NIS
-    /// (Inside AppleTalk Ch. 7, p. 7-11). Used whenever a router is known, for both local and remote zones.
+    /// Build an NBP `BrRq` (Broadcast Request, function `1`, tuple count `1`) packet addressed to
+    /// `A-ROUTER`'s NIS (*Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-11).
+    ///
+    /// On extended (Phase 2) networks, callers must substitute the node's actual zone name for `*`
+    /// before transmitting `BrRq` to `A-ROUTER`.
     public static func broadcastRequestPacket(
         object: String,
         type: String,
@@ -281,6 +322,9 @@ public enum NBPBuilder {
         )
     }
 
+    /// Build an NBP `LkUp` (LookUp, function `2`, tuple count `1`) packet (*Inside AppleTalk*,
+    /// 2nd Ed., Ch. 7 pp. 7-9, 7-14–7-16). Used for local broadcasts on routerless networks and
+    /// router-originated zone multicast lookups.
     public static func lookupPacket(
         object: String,
         type: String,
@@ -298,8 +342,8 @@ public enum NBPBuilder {
         )
     }
 
-    /// Build an NBP `FwdReq` (Forward Request, function 4) packet sent router-to-router
-    /// on socket 2 (Inside AppleTalk Ch. 7, p. 7-11 & Ch. 8, p. 8-19).
+    /// Build an NBP `FwdReq` (Forward Request, function `4`, tuple count `1`) packet sent
+    /// router-to-router on NIS socket 2 (*Inside AppleTalk*, 2nd Ed., Ch. 7 p. 7-11 & Ch. 8 p. 8-19).
     public static func forwardRequestPacket(
         object: String,
         type: String,
@@ -317,10 +361,12 @@ public enum NBPBuilder {
         )
     }
 
-    /// Rewrite the 4-bit function code of an existing NBP packet while preserving its NBP ID and tuples.
+    /// Rewrite the 4-bit NBP function code (high nibble of byte 0) while preserving tuple count,
+    /// NBP ID, and payload tuples (*Inside AppleTalk*, 2nd Ed., Ch. 7 Fig. 7-1 p. 7-14).
     public static func rewriteFunction(_ data: Data, to function: UInt8) -> Data? {
         guard data.count >= 2 else { return nil }
         var copy = Data(data)
+        // Byte 0: high nibble = function (1..4), low nibble = tuple count (0..15).
         copy[copy.startIndex] = (function << 4) | (copy[copy.startIndex] & 0x0F)
         return copy
     }
@@ -334,18 +380,18 @@ public enum NBPBuilder {
         address: AppleTalkAddress
     ) -> Data {
         var data = Data()
-        // Function (high nibble) + tuple count 1 (low nibble)
+        // Ch. 7 Fig. 7-1 (p. 7-14): Byte 0 = [function: 4 bits][tupleCount = 1: 4 bits], Byte 1 = NBP ID.
         data.append((function << 4) | 1)
         data.append(id)
 
-        // Tuple
+        // Ch. 7 Fig. 7-2 (p. 7-15): Requester socket address (net BE16, node, socket) + ignored enumerator (0).
         data.append(UInt8((address.network >> 8) & 0xFF))
         data.append(UInt8(address.network & 0xFF))
         data.append(address.node)
         data.append(address.socket)
-        data.append(0) // enumerator
+        data.append(0)
 
-        // Name strings (Pascal-style: length byte followed by MacRoman bytes)
+        // Ch. 7 Fig. 7-2 (p. 7-15): Packed Pascal strings (1-byte length <= 32 + MacRoman bytes).
         let objectBytes = AppleTalkNameCodec.encode(object)
         data.append(UInt8(objectBytes.count))
         data.append(contentsOf: objectBytes)
@@ -361,23 +407,28 @@ public enum NBPBuilder {
         return data
     }
 
-    /// Build an NBP lookup reply packet with the given tuples
+    /// Build an NBP `LkUp-Reply` (function `3`) packet containing up to 15 tuples
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 7 Figs. 7-1 & 7-2, pp. 7-14–7-17).
+    ///
+    /// Preserves each tuple's supplied `enumerator` verbatim (`0...255`, where `0` is a valid
+    /// enumerator per Ch. 7 p. 7-9); callers allocating multiple aliases on a single socket
+    /// must assign distinct enumerators when registering or constructing tuples.
     public static func lookupReplyPacket(id: UInt8, tuples: [NBPTuple]) -> Data {
         var data = Data()
-        // Function (high nibble) = 3 (LkUp-Reply), count (low nibble) = tuple count
+        // Ch. 7 Fig. 7-1 (p. 7-14): Function = 3 (LkUp-Reply) in high nibble, 4-bit tuple count (max 15) in low nibble.
         let count = UInt8(min(tuples.count, 15))
         data.append((NBPConstants.lookupReply << 4) | count)
         data.append(id)
 
-        for (index, tuple) in tuples.prefix(15).enumerated() {
-            // Tuple address
+        for tuple in tuples.prefix(15) {
+            // Ch. 7 Fig. 7-2 (p. 7-15): Matching entity address (net BE16, node, socket) + verbatim enumerator.
             data.append(UInt8((tuple.network >> 8) & 0xFF))
             data.append(UInt8(tuple.network & 0xFF))
             data.append(tuple.node)
             data.append(tuple.socket)
-            data.append(UInt8(index)) // enumerator
+            data.append(tuple.enumerator)
 
-            // Name strings (Pascal-style: length byte followed by MacRoman bytes)
+            // Packed Pascal strings (1-byte length <= 32 + MacRoman bytes).
             let objectBytes = AppleTalkNameCodec.encode(tuple.object)
             data.append(UInt8(objectBytes.count))
             data.append(contentsOf: objectBytes)
@@ -395,11 +446,15 @@ public enum NBPBuilder {
     }
 }
 
+/// Wire packet decoders for NBP requests (`BrRq`, `LkUp`, `FwdReq`) and `LkUp-Reply` packets
+/// per *Inside AppleTalk, Second Edition*, Chapter 7, Figures 7-1 & 7-2 (pp. 7-14–7-17).
 public enum NBPParser {
-    /// Parse an NBP single-tuple request (`BrRq` = 1, `LkUp` = 2, or `FwdReq` = 4).
+    /// Parse an NBP single-tuple request (`BrRq` = 1, `LkUp` = 2, or `FwdReq` = 4),
+    /// returning its function code, 8-bit NBP ID, and decoded tuple (including enumerator).
     public static func parseSingleTupleRequest(_ data: Data) -> (function: UInt8, id: UInt8, tuple: NBPTuple)? {
         guard data.count >= 2 else { return nil }
         let base = data.startIndex
+        // Byte 0: high nibble = function (1=BrRq, 2=LkUp, 4=FwdReq), low nibble = tuple count.
         let function = data[base] >> 4
         let count = Int(data[base] & 0x0F)
 
@@ -411,10 +466,12 @@ public enum NBPParser {
 
         guard offset + 5 <= data.endIndex else { return nil }
 
+        // Tuple fixed header: 2-byte BE network, 1-byte node, 1-byte socket, 1-byte enumerator.
         let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
         let node = data[offset + 2]
         let socket = data[offset + 3]
-        offset += 5 // Skip enumerator too
+        let enumerator = data[offset + 4]
+        offset += 5
 
         guard offset < data.endIndex else { return nil }
         let objectLen = Int(data[offset])
@@ -436,60 +493,66 @@ public enum NBPParser {
         guard offset + zoneLen <= data.endIndex else { return nil }
         let zone = AppleTalkNameCodec.decode(data[offset..<(offset + zoneLen)])
 
-        let tuple = NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone)
+        let tuple = NBPTuple(network: network, node: node, socket: socket, enumerator: enumerator, object: object, type: type, zone: zone)
         return (function: function, id: id, tuple: tuple)
     }
 
-    /// Parse an NBP lookup request packet
-    /// Returns the NBP ID and the requested tuple (with wildcards like "=" for object)
+    /// Parse an NBP `LkUp` (function `2`) request packet, returning the NBP ID and lookup tuple.
     public static func parseLookupRequest(_ data: Data) -> (id: UInt8, tuple: NBPTuple)? {
         guard let parsed = parseSingleTupleRequest(data),
               parsed.function == NBPConstants.lookup else { return nil }
         return (id: parsed.id, tuple: parsed.tuple)
     }
 
+    /// Parse an NBP `LkUp-Reply` (function `3`) packet into its constituent tuples
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 7 Fig. 7-2 pp. 7-15–7-17).
+    ///
+    /// Note: per Ch. 7 p. 7-17, responders may populate `zone` with `"*"` even when responding
+    /// to a named-zone lookup; callers correlate the NBP ID to recover the queried zone name.
     public static func parseLookupReply(_ data: Data) -> [NBPTuple] {
         guard data.count >= 2 else { return [] }
-        let function = data[0] >> 4
-        let count = Int(data[0] & 0x0F)
+        let base = data.startIndex
+        // Byte 0: high nibble must be 3 (LkUp-Reply); low nibble is tuple count (0..15).
+        let function = data[base] >> 4
+        let count = Int(data[base] & 0x0F)
 
-        // Only process lookup replies (function = 3)
         guard function == NBPConstants.lookupReply else { return [] }
 
         var tuples: [NBPTuple] = []
-        var offset = 2
+        var offset = base + 2
 
         for _ in 0..<count {
-            guard offset + 5 <= data.count else { break }
+            guard offset + 5 <= data.endIndex else { break }
 
             let network = UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
             let node = data[offset + 2]
             let socket = data[offset + 3]
-            offset += 5 // Skip enumerator too
+            let enumerator = data[offset + 4]
+            offset += 5
 
-            // Parse name strings (MacRoman)
-            guard offset < data.count else { break }
+            // Parse three packed length-prefixed MacRoman strings: object, type, zone.
+            guard offset < data.endIndex else { break }
             let objectLen = Int(data[offset])
             offset += 1
-            guard offset + objectLen <= data.count else { break }
+            guard offset + objectLen <= data.endIndex else { break }
             let object = AppleTalkNameCodec.decode(data[offset..<(offset + objectLen)])
             offset += objectLen
 
-            guard offset < data.count else { break }
+            guard offset < data.endIndex else { break }
             let typeLen = Int(data[offset])
             offset += 1
-            guard offset + typeLen <= data.count else { break }
+            guard offset + typeLen <= data.endIndex else { break }
             let type = AppleTalkNameCodec.decode(data[offset..<(offset + typeLen)])
             offset += typeLen
 
-            guard offset < data.count else { break }
+            guard offset < data.endIndex else { break }
             let zoneLen = Int(data[offset])
             offset += 1
-            guard offset + zoneLen <= data.count else { break }
+            guard offset + zoneLen <= data.endIndex else { break }
             let zone = AppleTalkNameCodec.decode(data[offset..<(offset + zoneLen)])
             offset += zoneLen
 
-            tuples.append(NBPTuple(network: network, node: node, socket: socket, object: object, type: type, zone: zone))
+            tuples.append(NBPTuple(network: network, node: node, socket: socket, enumerator: enumerator, object: object, type: type, zone: zone))
         }
 
         return tuples

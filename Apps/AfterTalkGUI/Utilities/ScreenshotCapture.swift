@@ -60,6 +60,8 @@ enum ScreenshotCapture {
                 await runRouterCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PROXY_CAPTURE"] == "1" {
                 await runProxyCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_INSPECTOR_CAPTURE"] == "1" {
+                await runInspectorCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACIP_CAPTURE"] == "1" {
                 await runMacIPCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TIME_CAPTURE"] == "1" {
@@ -1355,39 +1357,30 @@ enum ScreenshotCapture {
             appState.fskitService.selectedMountID = nil
             appState.showMountedVolumes = false
 
-            // 17. AppleTalk Tools
+            // 17. AppleTalk Tools — InterPoll Zones & NBP Inspector + Live AEP Echo Test
+            let inspectorIface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+            appState.resolverService.selectedInterface = inspectorIface
+            appState.networkInspector.seedDemo(interface: inspectorIface)
             appState.resolverService.selectedTabIndex = 0
-            appState.resolverService.lookupResults = [
-                NBPLookupEntry(id: "1", object: "Mac7", type: "AFPServer", zone: "*", network: 65280, node: 226, socket: 251),
-                NBPLookupEntry(id: "2", object: "Mac9", type: "AFPServer", zone: "*", network: 65280, node: 142, socket: 254),
-            ]
-            appState.resolverService.selectedLookupIndex = 0
-            appState.resolverService.lookupStatus = "Found 2 services."
             appState.showAppleTalkTools = true
             SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
             await waitFrames(300)
             await snap("17-appletalk-tools.png", in: outputDir, focusedOnly: true)
 
-            // 17b. AppleTalk Tools — Zones (RTMP/ZIP)
-            appState.resolverService.seedZonesDemo()
-            appState.resolverService.selectedTabIndex = 1
-            await waitFrames(300)
-            await snap("17b-appletalk-zones.png", in: outputDir, focusedOnly: true)
-            appState.resolverService.clearZones()
-
             // 17c. AppleTalk Tools — Ping (AEP)
             appState.pingService.seedDemo()
-            appState.resolverService.selectedTabIndex = 3
+            appState.resolverService.selectedTabIndex = 4
             await waitFrames(300)
             await snap("17c-appletalk-ping.png", in: outputDir, focusedOnly: true)
             appState.pingService.clear()
 
             // 17d. AppleTalk Tools — Packet Monitor
-            appState.packetMonitor.seedDemo(interface: appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName)
-            appState.resolverService.selectedTabIndex = 4
+            appState.packetMonitor.seedDemo(interface: inspectorIface)
+            appState.resolverService.selectedTabIndex = 5
             await waitFrames(300)
             await snap("17d-packet-monitor.png", in: outputDir, focusedOnly: true)
             appState.packetMonitor.clear()
+            appState.networkInspector.clearDemo()
             appState.resolverService.selectedTabIndex = 0
             appState.showAppleTalkTools = false
 
@@ -1686,6 +1679,48 @@ enum ScreenshotCapture {
         await waitFrames(150)
         Application.quit()
     }
+    private static func runInspectorCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showChooser = false
+        appState.showToolbar = false
+        appState.selectScheme(10)
+        await waitFrames(250)
+
+        let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
+        appState.resolverService.selectedInterface = iface
+        appState.networkInspector.seedDemo(interface: iface)
+        appState.routerService.seedDemo(primaryInterface: iface)
+        appState.macIPGatewayService.seedDemo(interface: iface)
+
+        // 1. Zones & NBP tab (All Zones + live AEP Echo Test)
+        appState.resolverService.selectedTabIndex = 0
+        appState.showAppleTalkTools = true
+        SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
+        await waitFrames(450)
+        await snap("inspector-zones-nbp.png", in: outputDir, focusedOnly: true)
+
+        // 2. Routing Table tab (Active RTMP Routes + ZIP Zone Table)
+        appState.resolverService.selectedTabIndex = 1
+        await waitFrames(300)
+        await snap("inspector-routing-table.png", in: outputDir, focusedOnly: true)
+
+        // 3. MacIP Leases tab (Active MacIP Gateway leases)
+        appState.resolverService.selectedTabIndex = 2
+        await waitFrames(300)
+        await snap("inspector-macip-leases.png", in: outputDir, focusedOnly: true)
+
+        // 4. MacIP Leases tab empty state (when gateway is off)
+        appState.macIPGatewayService.clearDemo()
+        await waitFrames(250)
+        await snap("inspector-macip-empty.png", in: outputDir, focusedOnly: true)
+
+        appState.routerService.clearDemo()
+        appState.networkInspector.clearDemo()
+        appState.resolverService.selectedTabIndex = 0
+        appState.showAppleTalkTools = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
     private static func runPacketMonitorCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showChooser = false
         appState.showToolbar = false
@@ -1695,7 +1730,7 @@ enum ScreenshotCapture {
         let iface = appState.selectedInterfaceName.isEmpty ? "vmenet0" : appState.selectedInterfaceName
         appState.resolverService.selectedInterface = iface
         appState.packetMonitor.seedDemo(interface: iface)
-        appState.resolverService.selectedTabIndex = 4
+        appState.resolverService.selectedTabIndex = 5
         appState.showAppleTalkTools = true
         SetWindowFocus.now(AfterTalkWindowID.appleTalkTools)
         await waitFrames(450)
@@ -1959,14 +1994,14 @@ enum ScreenshotCapture {
 
         appState.pingService.seedDemo()
         appState.resolverService.transportMode = AppleTalkToolTransportMode.ltoUDP.rawValue
-        appState.resolverService.selectedTabIndex = 3
+        appState.resolverService.selectedTabIndex = 4
         await waitFrames(350)
         await snap("appletalk-tools-ping.png", in: outputDir, focusedOnly: true)
 
         appState.resolverService.transportMode = AppleTalkToolTransportMode.etherTalk.rawValue
         appState.pingService.clear()
         appState.packetMonitor.seedDemo(interface: iface)
-        appState.resolverService.selectedTabIndex = 4
+        appState.resolverService.selectedTabIndex = 5
         await waitFrames(350)
         await snap("appletalk-tools-packet-monitor.png", in: outputDir, focusedOnly: true)
 

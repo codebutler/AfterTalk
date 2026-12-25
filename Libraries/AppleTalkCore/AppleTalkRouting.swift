@@ -896,6 +896,30 @@ public enum AppleTalkZoneDiscovery {
         probeTimeout: Duration = .milliseconds(400),
         queryTimeout: Duration = .milliseconds(1200)
     ) async throws -> (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult) {
+        try await acquireRoutedAddress(
+            interface: interface,
+            io: io,
+            inbox: nil,
+            replySocket: replySocket,
+            preferredZone: preferredZone,
+            fetchZoneList: fetchZoneList,
+            localOnlyZones: localOnlyZones,
+            probeTimeout: probeTimeout,
+            queryTimeout: queryTimeout
+        )
+    }
+
+    internal static func acquireRoutedAddress(
+        interface: String,
+        io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
+        replySocket: UInt8,
+        preferredZone: String = "",
+        fetchZoneList: Bool = true,
+        localOnlyZones: Bool = false,
+        probeTimeout: Duration = .milliseconds(400),
+        queryTimeout: Duration = .milliseconds(1200)
+    ) async throws -> (address: AppleTalkAddress, discovery: AppleTalkZoneDiscoveryResult) {
         var localAddress: AppleTalkAddress
         let isSelfAddressing: Bool
         if let selfAddr = io as? any AppleTalkSelfAddressingIO,
@@ -910,6 +934,7 @@ public enum AppleTalkZoneDiscovery {
 
         guard let router = await probeRouter(
             io: io,
+            inbox: inbox,
             replySocket: replySocket,
             preferredZone: preferredZone,
             timeout: probeTimeout
@@ -955,8 +980,8 @@ public enum AppleTalkZoneDiscovery {
         }
 
         let result = localOnlyZones
-            ? await fetchLocalZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
-            : await fetchZones(from: router, io: io, replySocket: replySocket, timeout: queryTimeout)
+            ? await fetchLocalZones(from: router, io: io, inbox: inbox, replySocket: replySocket, timeout: queryTimeout)
+            : await fetchZones(from: router, io: io, inbox: inbox, replySocket: replySocket, timeout: queryTimeout)
         if let finalRouter = result.router, let routerConfigurable = io as? any AppleTalkRouterConfigurable {
             await routerConfigurable.setRouter(finalRouter)
         }
@@ -1066,6 +1091,22 @@ public enum AppleTalkZoneDiscovery {
         preferredZone: String = "",
         timeout: Duration = .milliseconds(450)
     ) async -> AppleTalkRouterInfo? {
+        await probeRouter(
+            io: io,
+            inbox: nil,
+            replySocket: replySocket,
+            preferredZone: preferredZone,
+            timeout: timeout
+        )
+    }
+
+    internal static func probeRouter(
+        io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
+        replySocket: UInt8,
+        preferredZone: String = "",
+        timeout: Duration = .milliseconds(450)
+    ) async -> AppleTalkRouterInfo? {
         let gniReq = ZIPBuilder.getNetInfoRequest(zoneName: preferredZone)
         let rtmpReq = RTMPBuilder.requestPacket()
         let zisBroadcast = AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket)
@@ -1100,7 +1141,7 @@ public enum AppleTalkZoneDiscovery {
             }
 
             let stepDeadline = sentRetry ? deadline : min(deadline, halfWay)
-            if let datagram = try? await readDDP(from: io, until: stepDeadline) {
+            if let datagram = try? await readDDP(from: io, inbox: inbox, until: stepDeadline) {
                 if datagram.protocolType == ZIPConstants.ddpProtocolType,
                    let reply = ZIPParser.parseGetNetInfoReply(datagram.payload),
                    AppleTalkNameCodec.equalsCaseInsensitive(reply.requestedZoneName, preferredZone),
@@ -1143,10 +1184,21 @@ public enum AppleTalkZoneDiscovery {
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
     ) async -> AppleTalkZoneDiscoveryResult {
+        await fetchZones(from: router, io: io, inbox: nil, replySocket: replySocket, timeout: timeout)
+    }
+
+    internal static func fetchZones(
+        from router: AppleTalkRouterInfo,
+        io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
+        replySocket: UInt8,
+        timeout: Duration = .milliseconds(1200)
+    ) async -> AppleTalkZoneDiscoveryResult {
         await fetchZoneList(
             function: ZIPConstants.atpGetZoneList,
             from: router,
             io: io,
+            inbox: inbox,
             replySocket: replySocket,
             timeout: timeout
         )
@@ -1160,6 +1212,16 @@ public enum AppleTalkZoneDiscovery {
         replySocket: UInt8,
         timeout: Duration = .milliseconds(1200)
     ) async -> AppleTalkZoneDiscoveryResult {
+        await fetchLocalZones(from: router, io: io, inbox: nil, replySocket: replySocket, timeout: timeout)
+    }
+
+    internal static func fetchLocalZones(
+        from router: AppleTalkRouterInfo,
+        io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
+        replySocket: UInt8,
+        timeout: Duration = .milliseconds(1200)
+    ) async -> AppleTalkZoneDiscoveryResult {
         if router.onlyOneZone, let myZone = router.defaultZone, !myZone.isEmpty {
             return AppleTalkZoneDiscoveryResult(router: router, myZone: myZone, zones: [myZone])
         }
@@ -1167,6 +1229,7 @@ public enum AppleTalkZoneDiscovery {
             function: ZIPConstants.atpGetLocalZones,
             from: router,
             io: io,
+            inbox: inbox,
             replySocket: replySocket,
             timeout: timeout
         )
@@ -1176,6 +1239,7 @@ public enum AppleTalkZoneDiscovery {
         function: UInt8,
         from router: AppleTalkRouterInfo,
         io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         timeout: Duration
     ) async -> AppleTalkZoneDiscoveryResult {
@@ -1188,6 +1252,7 @@ public enum AppleTalkZoneDiscovery {
                 startIndex: 0,
                 router: router.address,
                 io: io,
+                inbox: inbox,
                 replySocket: replySocket,
                 timeout: timeout / 2
             ), let first = resp.zones.first {
@@ -1208,6 +1273,7 @@ public enum AppleTalkZoneDiscovery {
                 startIndex: startIndex,
                 router: router.address,
                 io: io,
+                inbox: inbox,
                 replySocket: replySocket,
                 timeout: timeout / 2
             ) else {
@@ -1253,6 +1319,7 @@ public enum AppleTalkZoneDiscovery {
         startIndex: UInt16,
         router: AppleTalkAddress,
         io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox?,
         replySocket: UInt8,
         timeout: Duration
     ) async -> ZIPATPQueryResponse? {
@@ -1283,7 +1350,7 @@ public enum AppleTalkZoneDiscovery {
             }
 
             let stepDeadline = retried ? deadline : min(deadline, retryAt)
-            if let datagram = try? await readDDP(from: io, until: stepDeadline) {
+            if let datagram = try? await readDDP(from: io, inbox: inbox, until: stepDeadline) {
                 if datagram.protocolType == DDPConstants.protocolATP,
                    datagram.sourceSocket == ZIPConstants.socket,
                    let parsed = ZIPParser.parseATPQueryReply(datagram.payload),
@@ -1297,13 +1364,17 @@ public enum AppleTalkZoneDiscovery {
         return nil
     }
 
-    /// Read one datagram from `io`, respecting `deadline` even on parking devices (`QueuedFrameDevice` / `AppleTalkSocket`).
+    /// Read one datagram from `io`, respecting `deadline` even on parking devices (`QueuedFrameDevice` / `AppleTalkSocket` / `XPCDDPDatagramIO`).
     private static func readDDP(
         from io: AppleTalkDatagramIO,
+        inbox: AppleTalkDatagramInbox? = nil,
         until deadline: ContinuousClock.Instant
     ) async throws -> AppleTalkDatagram? {
         if let local = io as? LocalAppleTalkService {
             return try await local.readDDP(until: deadline)
+        }
+        if let inbox {
+            return await inbox.next(until: deadline)
         }
         if io is AppleTalkSocket {
             return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
