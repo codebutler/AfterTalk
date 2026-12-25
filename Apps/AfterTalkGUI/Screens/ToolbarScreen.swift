@@ -153,6 +153,9 @@ struct ToolbarScreen: Screen {
                 MenuItem("MacIP Gateway Settings...") {
                     appState.openMacIPSettingsWindow()
                 }
+                MenuItem("Network Time Settings...") {
+                    appState.openTimeSettingsWindow()
+                }
             }
 
             SameLine(spacing: 0)

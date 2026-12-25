@@ -1,0 +1,415 @@
+// TimeServerTests.swift
+// TimeServerTests
+//
+// Unit and loopback end-to-end tests for TimeLord (AppleTalk ATP) and
+// SNTP/NTPv3+v4 (RFC 4330 UDP) network time servers.
+
+import Foundation
+import Testing
+import AppleTalkCore
+import TimeServer
+import NIOCore
+import NIOPosix
+
+// MARK: - 1. TimeLord Wire Protocol & Mac Epoch Tests
+
+@Suite("TimeLord Wire & Epoch Tests")
+struct TimeLordWireTests {
+
+    @Test("Unix 1970 <-> Classic Mac 1904 epoch conversion (GMT)")
+    func testMacEpochGMT() {
+        // 1970-01-01 00:00:00 UTC -> 0x7C25B080 (2,082,844,800)
+        let unixEpoch = Date(timeIntervalSince1970: 0)
+        let macAt1970 = TimeLordEpoch.macSeconds(from: unixEpoch, mode: .gmt)
+        #expect(macAt1970 == 0x7C25_B080)
+        #expect(macAt1970 == 2_082_844_800)
+        #expect(TimeLordEpoch.date(fromMacSeconds: macAt1970, mode: .gmt) == unixEpoch)
+
+        // 2026-01-01 00:00:00 UTC (Unix 1767225600)
+        let date2026 = Date(timeIntervalSince1970: 1_767_225_600)
+        let mac2026 = TimeLordEpoch.macSeconds(from: date2026, mode: .gmt)
+        #expect(mac2026 == UInt32(1_767_225_600 + 2_082_844_800))
+        #expect(TimeLordEpoch.date(fromMacSeconds: mac2026, mode: .gmt) == date2026)
+    }
+
+    @Test("TimeLord GMT vs Local timezone offset calculation")
+    func testMacEpochLocalVsGMT() throws {
+        let utcMinus5 = try #require(TimeZone(secondsFromGMT: -5 * 3600))
+        let utcPlus2 = try #require(TimeZone(secondsFromGMT: 2 * 3600))
+        let instant = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 00:00:00 UTC
+
+        let gmtSec = TimeLordEpoch.macSeconds(from: instant, mode: .gmt, timeZone: utcMinus5)
+        let estSec = TimeLordEpoch.macSeconds(from: instant, mode: .local, timeZone: utcMinus5)
+        let cestSec = TimeLordEpoch.macSeconds(from: instant, mode: .local, timeZone: utcPlus2)
+
+        #expect(Int64(estSec) - Int64(gmtSec) == -5 * 3600)
+        #expect(Int64(cestSec) - Int64(gmtSec) == 2 * 3600)
+
+        // Roundtrip back to UTC Date with matching timezone
+        #expect(TimeLordEpoch.date(fromMacSeconds: estSec, mode: .local, timeZone: utcMinus5) == instant)
+        #expect(TimeLordEpoch.date(fromMacSeconds: cestSec, mode: .local, timeZone: utcPlus2) == instant)
+    }
+
+    @Test("TimeLord ATP request and response exact wire layout (Netatalk timelord.c)")
+    func testTimeLordATPEncoding() throws {
+        // Minimal TL_GETTIME request (ALO, TID 0x1234, userBytes = 0x00000000)
+        let rawReq = TimeLordRequest.buildGetTimeATPRequest(transactionID: 0x1234, xo: false)
+        #expect(rawReq.count == 8)
+        #expect(rawReq[0] == 0x40) // TReq, ALO, no EOM
+        #expect(rawReq[1] == 0x01) // bitmap bit 0
+        #expect(rawReq[2] == 0x12)
+        #expect(rawReq[3] == 0x34)
+        #expect(Array(rawReq[4..<8]) == [0x00, 0x00, 0x00, 0x00]) // TL_GETTIME = 0
+
+        let parsedATP = try #require(TimeLordATPHeader.parse(rawReq))
+        #expect(parsedATP.isRequest)
+        #expect(!parsedATP.isXO)
+        #expect(parsedATP.transactionID == 0x1234)
+        let req = TimeLordRequest.parse(atpHeader: parsedATP)
+        #expect(req.command == TimeLordConstants.commandGetTime)
+        #expect(req.clientName == nil)
+
+        // Tardis extended request with boot flag, client time, and machine name
+        let tardisReqData = TimeLordRequest.buildGetTimeATPRequest(
+            transactionID: 0x5678,
+            xo: true,
+            atBoot: true,
+            clientMacTime: 0x1122_3344,
+            clientName: "Quadra 800"
+        )
+        let tardisATP = try #require(TimeLordATPHeader.parse(tardisReqData))
+        #expect(tardisATP.controlInfo == 0x60) // TReq | XO (never EOM!)
+        let tardisReq = TimeLordRequest.parse(atpHeader: tardisATP)
+        #expect(tardisReq.command == TimeLordConstants.commandGetTime)
+        #expect(tardisReq.context == .atBoot)
+        #expect(tardisReq.clientMacTime == 0x1122_3344)
+        #expect(tardisReq.clientName == "Quadra 800")
+
+        // TL_OK response: 8-byte ATP header (userBytes = 12) + 4-byte BE Mac timestamp
+        let macTime: UInt32 = 0xE579_8E80
+        let okData = TimeLordResponse.ok(macTimestamp: macTime).encodeATPResponse(transactionID: 0x5678)
+        #expect(okData.count == 12)
+        #expect(okData[0] == 0x90) // TResp | EOM
+        #expect(okData[1] == 0x00) // seq 0
+        #expect(okData[2] == 0x56)
+        #expect(okData[3] == 0x78)
+        #expect(Array(okData[4..<8]) == [0x00, 0x00, 0x00, 0x0C]) // TL_OK = 12
+        #expect(Array(okData[8..<12]) == [0xE5, 0x79, 0x8E, 0x80])
+
+        let okATP = try #require(TimeLordATPHeader.parse(okData))
+        #expect(TimeLordResponse.parse(atpHeader: okATP) == .ok(macTimestamp: macTime))
+
+        // TL_BAD response: userBytes = 10 + Pascal length + "Bad request!\0"
+        let badData = TimeLordResponse.bad(message: TimeLordConstants.badRequestMessage)
+            .encodeATPResponse(transactionID: 0x0007)
+        #expect(badData.count == 8 + 1 + 12 + 1)
+        #expect(Array(badData[4..<8]) == [0x00, 0x00, 0x00, 0x0A]) // TL_BAD = 10
+        #expect(badData[8] == 12)
+        #expect(badData.last == 0x00)
+
+        let badATP = try #require(TimeLordATPHeader.parse(badData))
+        #expect(TimeLordResponse.parse(atpHeader: badATP) == .bad(message: "Bad request!"))
+    }
+}
+
+// MARK: - 2. RFC 4330 SNTP / NTPv3+v4 Wire Protocol Tests
+
+@Suite("SNTP / NTPv3+v4 Wire Tests")
+struct SNTPWireTests {
+
+    @Test("NTP 1900 epoch & fractional seconds conversion")
+    func testNTPTimestampConversion() {
+        // 1970-01-01 00:00:00.000 UTC -> 2,208,988,800.0
+        let ts1970 = NTPTimestamp(date: Date(timeIntervalSince1970: 0))
+        #expect(ts1970.seconds == 2_208_988_800)
+        #expect(ts1970.fraction == 0)
+        #expect(ts1970.date.timeIntervalSince1970 == 0)
+
+        // Exact half-second (0.5 -> 0x80000000) and quarter-second (0.25 -> 0x40000000)
+        let tsHalf = NTPTimestamp(date: Date(timeIntervalSince1970: 1_767_225_600.5))
+        #expect(tsHalf.seconds == UInt32(1_767_225_600 + 2_208_988_800))
+        #expect(tsHalf.fraction == 0x8000_0000)
+        #expect(abs(tsHalf.date.timeIntervalSince1970 - 1_767_225_600.5) < 1e-6)
+
+        let tsQuarter = NTPTimestamp(date: Date(timeIntervalSince1970: 1_767_225_600.25))
+        #expect(tsQuarter.fraction == 0x4000_0000)
+        #expect(abs(tsQuarter.date.timeIntervalSince1970 - 1_767_225_600.25) < 1e-6)
+    }
+
+    @Test("SNTPv3 and SNTPv4 packet roundtrip and RFC 4330 server reply generation")
+    func testSNTPPacketAndReply() throws {
+        let clientSend = Date(timeIntervalSince1970: 1_767_225_600.125)
+        let serverRecv = Date(timeIntervalSince1970: 1_767_225_601.250)
+        let serverXmit = Date(timeIntervalSince1970: 1_767_225_601.500)
+
+        for version: UInt8 in [3, 4] {
+            let clientReq = SNTPPacket.makeClientRequest(version: version, poll: 6, transmitTime: clientSend)
+            let rawReq = clientReq.encode()
+            #expect(rawReq.count == 48)
+            #expect(rawReq[0] == ((0 << 6) | (version << 3) | 3)) // LI=0, VN=version, Mode=3
+
+            let parsedReq = try #require(SNTPPacket.parse(rawReq))
+            #expect(parsedReq == clientReq)
+
+            let reply = try #require(
+                SNTPPacket.makeServerReply(
+                    to: parsedReq,
+                    receiveTime: serverRecv,
+                    transmitTime: serverXmit
+                )
+            )
+            let rawReply = reply.encode()
+            #expect(rawReply.count == 48)
+
+            let parsedReply = try #require(SNTPPacket.parse(rawReply))
+            #expect(parsedReply.leapIndicator == 0)
+            #expect(parsedReply.version == version)
+            #expect(parsedReply.mode == SNTPConstants.modeServer)
+            #expect(parsedReply.stratum == SNTPConstants.defaultStratum)
+            #expect(parsedReply.poll == 6)
+            #expect(parsedReply.precision == SNTPConstants.defaultPrecision)
+            #expect(parsedReply.referenceID == SNTPConstants.referenceIDLocal) // "LOCL"
+            // RFC 4330 §5: Originate Timestamp MUST echo client's Transmit Timestamp verbatim
+            #expect(parsedReply.originateTimestamp == clientReq.transmitTimestamp)
+            #expect(parsedReply.receiveTimestamp == NTPTimestamp(date: serverRecv))
+            #expect(parsedReply.transmitTimestamp == NTPTimestamp(date: serverXmit))
+            #expect(parsedReply.referenceTimestamp == NTPTimestamp(date: serverRecv))
+        }
+    }
+
+    @Test("SNTP parser & reply builder reject truncated packets, non-client modes, and invalid versions")
+    func testSNTPValidation() {
+        #expect(SNTPPacket.parse(Data(repeating: 0, count: 47)) == nil)
+
+        // Server mode (4) must not receive a reply
+        let serverPkt = SNTPPacket(version: 4, mode: SNTPConstants.modeServer)
+        #expect(SNTPPacket.makeServerReply(to: serverPkt, receiveTime: Date(), transmitTime: Date()) == nil)
+
+        // Control mode (6) must not receive a reply
+        let ctrlPkt = SNTPPacket(version: 4, mode: 6)
+        #expect(SNTPPacket.makeServerReply(to: ctrlPkt, receiveTime: Date(), transmitTime: Date()) == nil)
+
+        // Invalid version 0 or 5 must not receive a reply
+        let v0 = SNTPPacket(version: 0, mode: SNTPConstants.modeClient)
+        #expect(SNTPPacket.makeServerReply(to: v0, receiveTime: Date(), transmitTime: Date()) == nil)
+        let v5 = SNTPPacket(version: 5, mode: SNTPConstants.modeClient)
+        #expect(SNTPPacket.makeServerReply(to: v5, receiveTime: Date(), transmitTime: Date()) == nil)
+    }
+}
+
+// MARK: - 3. TimeLord End-to-End Virtual AppleTalk Tests
+
+@Suite("TimeLord Server End-to-End Tests")
+struct TimeLordServerTests {
+
+    @Test("NBP discovery, ALO/XO TL_GETTIME, XO dedup + TRel, and invalid command handling over virtual AppleTalk")
+    func testTimeLordEndToEnd() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 00:00:00 UTC
+        let utcMinus5 = try #require(TimeZone(secondsFromGMT: -5 * 3600))
+        let expectedLocalMac = TimeLordEpoch.macSeconds(from: fixedNow, mode: .local, timeZone: utcMinus5)
+
+        let bus = LToUDPPacketBus()
+        let serverIO = LToUDPService(isServerNode: true, preferredNode: 204, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 42, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+
+        let config = TimeLordServerConfiguration(
+            serverName: "TestTimeLord",
+            zone: "*",
+            timeZoneMode: .local,
+            socket: 204
+        )
+        let server = TimeLordServer(
+            io: serverIO,
+            interface: "ltoudp://timelord-test",
+            ownsIO: true,
+            configuration: config,
+            clock: { fixedNow },
+            timeZone: utcMinus5
+        )
+        let serverAddr = try await server.start()
+        try await clientIO.open(interface: "ltoudp://timelord-test", promiscuous: true)
+        let clientAddr = AppleTalkAddress(network: serverAddr.network, node: 42, socket: 0x33)
+        try await clientIO.setLocalAddress(network: clientAddr.network, node: clientAddr.node)
+
+        defer {
+            Task {
+                await server.stop()
+                await clientIO.close()
+            }
+        }
+
+        // 1. NBP discovery for `=:TimeLord@*`
+        let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: clientIO,
+            localAddress: clientAddr,
+            replySocket: clientAddr.socket,
+            router: nil,
+            object: "=",
+            type: TimeLordConstants.nbpType,
+            zone: "*",
+            timeout: .seconds(2),
+            retryInterval: .milliseconds(400)
+        )
+        let discovered = try #require(tuples.first)
+        #expect(discovered.object == "TestTimeLord")
+        #expect(discovered.type == TimeLordConstants.nbpType)
+        #expect(discovered.node == serverAddr.node)
+        #expect(discovered.socket == serverAddr.socket)
+
+        // 2. ALO TL_GETTIME request via TimeLordClient
+        let aloResult = try await TimeLordClient.query(
+            io: clientIO,
+            localSocket: clientAddr.socket,
+            serverAddress: serverAddr,
+            transactionID: 101,
+            xo: false,
+            clientName: "Macintosh SE/30",
+            timeout: .seconds(2)
+        )
+        #expect(aloResult.macTimestamp == expectedLocalMac)
+        #expect(aloResult.date(mode: .local, timeZone: utcMinus5) == fixedNow)
+
+        // 3. XO TL_GETTIME duplicate TReq (same TID) must replay cached TResp without double-counting
+        let xoPayload = TimeLordRequest.buildGetTimeATPRequest(
+            transactionID: 202,
+            xo: true,
+            atBoot: true,
+            clientMacTime: 0,
+            clientName: "Quadra 800"
+        )
+        try await clientIO.sendDDP(
+            destination: serverAddr,
+            sourceSocket: clientAddr.socket,
+            protocolType: DDPConstants.protocolATP,
+            payload: xoPayload
+        )
+        let firstReply = try await readNextATPResponse(from: clientIO, socket: clientAddr.socket, tid: 202)
+        #expect(TimeLordResponse.parse(atpHeader: firstReply) == .ok(macTimestamp: expectedLocalMac))
+
+        // Duplicate XO TReq with same TID 202
+        try await clientIO.sendDDP(
+            destination: serverAddr,
+            sourceSocket: clientAddr.socket,
+            protocolType: DDPConstants.protocolATP,
+            payload: xoPayload
+        )
+        let dupReply = try await readNextATPResponse(from: clientIO, socket: clientAddr.socket, tid: 202)
+        #expect(TimeLordResponse.parse(atpHeader: dupReply) == .ok(macTimestamp: expectedLocalMac))
+
+        // Send TRel to release XO cache
+        try await clientIO.sendDDP(
+            destination: serverAddr,
+            sourceSocket: clientAddr.socket,
+            protocolType: DDPConstants.protocolATP,
+            payload: TimeLordATPHeader.buildRelease(transactionID: 202)
+        )
+
+        // 4. Invalid command (99) returns TL_BAD + "Bad request!"
+        let badReq = TimeLordATPHeader.buildRequest(
+            transactionID: 303,
+            xo: false,
+            userBytes: TimeLordATPHeader.userBytes(from: 99)
+        )
+        try await clientIO.sendDDP(
+            destination: serverAddr,
+            sourceSocket: clientAddr.socket,
+            protocolType: DDPConstants.protocolATP,
+            payload: badReq
+        )
+        let badRespHeader = try await readNextATPResponse(from: clientIO, socket: clientAddr.socket, tid: 303)
+        #expect(TimeLordResponse.parse(atpHeader: badRespHeader) == .bad(message: "Bad request!"))
+
+        // Verify server stats snapshot (1 ALO + 1 unique XO = 2 served, 1 invalid)
+        let snap = await server.snapshot()
+        #expect(snap.isRunning)
+        #expect(snap.requestsServed == 2)
+        #expect(snap.invalidRequests == 1)
+        #expect(snap.recentSyncs.count == 2)
+        #expect(snap.recentSyncs[0].clientName == "Quadra 800")
+        #expect(snap.recentSyncs[0].context == .atBoot)
+        #expect(snap.recentSyncs[1].clientName == "Macintosh SE/30")
+    }
+
+    private func readNextATPResponse(
+        from io: AppleTalkDatagramIO,
+        socket: UInt8,
+        tid: UInt16,
+        timeout: Duration = .seconds(2)
+    ) async throws -> TimeLordATPHeader {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if let dgram = try await io.readDDP(),
+               dgram.protocolType == DDPConstants.protocolATP,
+               dgram.destinationSocket == socket,
+               let atp = TimeLordATPHeader.parse(dgram.payload),
+               atp.isResponse,
+               atp.transactionID == tid {
+                return atp
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw TimeLordClientError.timeout
+    }
+}
+
+// MARK: - 4. SNTP Loopback UDP Tests (Ephemeral Port)
+
+@Suite("SNTP Server Loopback UDP Tests")
+struct SNTPServerLoopbackTests {
+
+    @Test("Loopback UDP SNTPv3 and SNTPv4 queries on ephemeral port + invalid packet tolerance")
+    func testSNTPLoopback() async throws {
+        let fixedServerTime = Date(timeIntervalSince1970: 1_767_225_642.5) // 2026-01-01 00:00:42.5 UTC
+        let server = SNTPServer(
+            configuration: SNTPServerConfiguration(host: "127.0.0.1", port: 0),
+            clock: { fixedServerTime }
+        )
+
+        let boundPort = try await server.start()
+        #expect(boundPort > 0)
+
+        defer {
+            Task { await server.stop() }
+        }
+
+        // 1. Query with NTPv3 (Mac OS 8.5–9 Date & Time)
+        let v3Result = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 3, timeout: .seconds(2))
+        #expect(v3Result.reply.version == 3)
+        #expect(v3Result.reply.mode == SNTPConstants.modeServer)
+        #expect(v3Result.reply.stratum == SNTPConstants.defaultStratum)
+        #expect(v3Result.reply.referenceID == SNTPConstants.referenceIDLocal)
+        #expect(v3Result.reply.originateTimestamp == v3Result.request.transmitTimestamp)
+        #expect(abs(v3Result.serverDate.timeIntervalSince(fixedServerTime)) < 0.001)
+
+        // 2. Query with NTPv4
+        let v4Result = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(2))
+        #expect(v4Result.reply.version == 4)
+        #expect(v4Result.reply.mode == SNTPConstants.modeServer)
+        #expect(v4Result.reply.originateTimestamp == v4Result.request.transmitTimestamp)
+        #expect(abs(v4Result.serverDate.timeIntervalSince(fixedServerTime)) < 0.001)
+
+        // 3. Send a malformed short UDP datagram — server should ignore it and stay healthy
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let target = try SocketAddress.makeAddressResolvingHost("127.0.0.1", port: Int(boundPort))
+        let ch = try await DatagramBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+        var junk = ch.allocator.buffer(capacity: 10)
+        junk.writeBytes([0x01, 0x02, 0x03, 0x04])
+        try await ch.writeAndFlush(AddressedEnvelope(remoteAddress: target, data: junk)).get()
+        try await ch.close().get()
+        try await group.shutdownGracefully()
+
+        // Allow async record task to settle
+        try await Task.sleep(for: .milliseconds(50))
+
+        // 4. Subsequent valid query still succeeds
+        let followUp = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(2))
+        #expect(followUp.reply.mode == SNTPConstants.modeServer)
+
+        let snap = await server.snapshot()
+        #expect(snap.isRunning)
+        #expect(snap.boundPort == boundPort)
+        #expect(snap.requestsServed == 3)
+        #expect(snap.invalidPackets == 1)
+        #expect(snap.recentSyncs.count == 3)
+    }
+}
