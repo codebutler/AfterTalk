@@ -163,6 +163,7 @@
 		8EC2C75F88DDBB9597FCB0E2 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = 5CEF931DCA18DFA67E15D1C6 /* NIOPosix */; };
 		8F9356F471C2F8C3550C1A1F /* libUtilities.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 080171155EB3D1BE1BEA1383 /* libUtilities.a */; };
 		8FAED44CBDEA83A9A658F54D /* MountedVolumesScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E255812E540005EE948B00 /* MountedVolumesScreen.swift */; };
+		8FDF1C6A36F7E089B0B30F22 /* AEP.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38E09D5D2368382D8924062 /* AEP.swift */; };
 		9306CE8F788260E4487A1803 /* DSIHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 650C92659D313165F76DE04F /* DSIHandler.swift */; };
 		9468A679B6E940341A59AF1C /* AFPServerVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = F42023447417C609F7216CCC /* AFPServerVolume.swift */; };
 		94F94FA1461DFC9B794C0231 /* ASPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3AE14B26ECFDB1AA987853C /* ASPClient.swift */; };
@@ -823,6 +824,7 @@
 		E1F3267EF1BF1446935AFC71 /* MD5Hash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MD5Hash.swift; sourceTree = "<group>"; };
 		E206D5DA4D04C5114CB6021A /* DSIResponseParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSIResponseParserTests.swift; sourceTree = "<group>"; };
 		E31832F37D0EB7782D06E994 /* DESEncryptorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DESEncryptorTests.swift; sourceTree = "<group>"; };
+		E38E09D5D2368382D8924062 /* AEP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AEP.swift; sourceTree = "<group>"; };
 		E469173EC64AEE57F8455B8C /* AFPErrorsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPErrorsTests.swift; sourceTree = "<group>"; };
 		E4F6064C6229BDFE05254B60 /* AppleTalkResolverService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleTalkResolverService.swift; sourceTree = "<group>"; };
 		E544FF211EED474BBDA81B83 /* AFPDateConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFPDateConverter.swift; sourceTree = "<group>"; };
@@ -1374,6 +1376,7 @@
 				39AE42AC9C4A9AB852C6966F /* Discovery */,
 				E6C5A57D070C96D90FA00C1C /* NIO */,
 				CB900F24DA66ADA181C4CDFE /* Platform */,
+				E38E09D5D2368382D8924062 /* AEP.swift */,
 				75C1B8E1D155A9B4E0F7542B /* AFPacketDevice.swift */,
 				2FD84DEE417A7F1DDB823BB3 /* AppleTalkAddress.swift */,
 				90AF9015E5D2417A08E08BBB /* AppleTalkAddressAcquirer.swift */,
@@ -2338,6 +2341,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8FDF1C6A36F7E089B0B30F22 /* AEP.swift in Sources */,
 				2BF46DB19F07C53270CF75C4 /* AFPacketDevice.swift in Sources */,
 				3EB1B934F67664E81A915FF7 /* AURPProtocol.swift in Sources */,
 				D156A71526415042F1285EDC /* AURPTunnelService.swift in Sources */,

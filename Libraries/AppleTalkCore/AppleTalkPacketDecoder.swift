@@ -1692,17 +1692,21 @@ public enum AppleTalkPacketDecoder {
         let dataLen = max(0, payload.count - 1)
         let fnName: String
         switch fn {
-        case 1: fnName = "Echo Request"
-        case 2: fnName = "Echo Reply"
-        default: fnName = "Unknown (\(fn))"
+        case AEPConstants.echoRequest: fnName = "Echo Request"
+        case AEPConstants.echoReply:   fnName = "Echo Reply"
+        default:                       fnName = "Unknown (\(fn))"
+        }
+        var details: [(field: String, value: String)] = [
+            ("AEP Function", "\(fnName) (\(fn))"),
+            ("Echo Data Length", "\(dataLen) bytes"),
+        ]
+        if payload.count > AEPConstants.maxPacketSize {
+            details.append(("Warning", "Exceeds DDP maximum (\(AEPConstants.maxPacketSize) bytes)"))
         }
         return UpperLayerResult(
             protocolKind: .aep,
             summary: "AEP \(fnName) (\(dataLen) \(dataLen == 1 ? "byte" : "bytes"))",
-            details: [
-                ("AEP Function", "\(fnName) (\(fn))"),
-                ("Echo Data Length", "\(dataLen) bytes"),
-            ],
+            details: details,
             redactedRanges: []
         )
     }

@@ -398,6 +398,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private var link: (any AURPWireLink)?
     private let handshakeTimeout: Duration
     private let tickleInterval: Duration
+    private var autoRespondToAEP: Bool
 
     private var localDI: AURPDomainIdentifier = .null
     private var peerDI: AURPDomainIdentifier = .null
@@ -449,6 +450,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         exportedZones: [UInt16: [String]]? = nil,
         handshakeTimeout: Duration = .seconds(3),
         tickleInterval: Duration = .seconds(30),
+        autoRespondToAEP: Bool = true,
         link: (any AURPWireLink)? = nil
     ) {
         self.peerHost = peerHost
@@ -461,7 +463,13 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         self.exportedZones = exportedZones ?? [localNetwork: ["AfterTalk"]]
         self.handshakeTimeout = handshakeTimeout
         self.tickleInterval = tickleInterval
+        self.autoRespondToAEP = autoRespondToAEP
         self.customLink = link
+    }
+
+    /// Enable or disable the built-in AEP Echoer responder on DDP socket 4.
+    public func setAutoRespondToAEP(_ enabled: Bool) {
+        self.autoRespondToAEP = enabled
     }
 
     // MARK: - Inspection Helpers
@@ -924,14 +932,14 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
 
         switch packet.body {
         case .appleTalkDDP(let ddpBytes):
-            handleIncomingDDP(ddpBytes)
+            await handleIncomingDDP(ddpBytes)
 
         case .routing(let header, let command):
             await handleIncomingRouting(header: header, command: command)
         }
     }
 
-    private func handleIncomingDDP(_ ddpBytes: Data) {
+    private func handleIncomingDDP(_ ddpBytes: Data) async {
         // RFC 1504 p. 66: discard incoming tunneled DDP if hop count is already 15
         guard ddpBytes.count >= DDPConstants.longHeaderSize else { return }
         let base = ddpBytes.startIndex
@@ -949,6 +957,16 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             protocolType: parsed.protocolType,
             payload: parsed.payload
         )
+        if autoRespondToAEP,
+           let reply = AEPResponder.makeReply(for: datagram, localAddress: localAddress) {
+            try? await sendDDP(
+                destination: reply.destination,
+                sourceSocket: reply.sourceSocket,
+                protocolType: reply.protocolType,
+                payload: reply.payload
+            )
+            return
+        }
         enqueueDatagram(datagram)
     }
 

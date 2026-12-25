@@ -968,17 +968,14 @@ public actor ASPServer: AFPServerTransport {
     // MARK: - AEP (Echo Protocol) Support
 
     private func handleEchoPacket(_ datagram: AppleTalkDatagram) async {
-        // AEP is simple: echo back the payload to the sender
-        // First byte is function: 1 = request, 2 = reply
-        guard datagram.payload.count >= 1, datagram.payload[0] == 1 else {
-            return  // Only respond to echo requests
+        guard datagram.destinationSocket == AEPConstants.echoerSocket,
+              datagram.sourceNode != 0, datagram.sourceNode != 0xFF,
+              datagram.sourceSocket != 0, datagram.sourceSocket != 0xFF,
+              let reply = AEPPacketBuilder.buildReplyFromRequest(datagram.payload) else {
+            return  // Only respond to valid echo requests addressed to socket 4
         }
 
         logger.debug("AEP Echo request from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket) (\(datagram.payload.count) bytes)")
-
-        // Build reply: change function byte to 2 (reply), keep rest of payload
-        var reply = datagram.payload
-        reply[0] = 2  // Echo reply
 
         let destination = AppleTalkAddress(
             network: datagram.sourceNet,
@@ -989,8 +986,8 @@ public actor ASPServer: AFPServerTransport {
         do {
             try await io.sendDDP(
                 destination: destination,
-                sourceSocket: 4,  // Echo socket
-                protocolType: 4,  // AEP
+                sourceSocket: AEPConstants.echoerSocket,
+                protocolType: AEPConstants.protocolType,
                 payload: reply
             )
         } catch {

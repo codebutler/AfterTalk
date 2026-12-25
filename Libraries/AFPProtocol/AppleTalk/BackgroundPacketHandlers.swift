@@ -17,6 +17,11 @@ public struct AEPHandler: BackgroundPacketHandler {
     public func handle(_ packet: IncomingPacket, using dispatcher: AppleTalkPacketDispatcher) async -> PacketHandlerResult {
         let datagram = packet.datagram
 
+        // Inside AppleTalk Ch. 6: Echoer only responds on DDP socket 4
+        guard datagram.destinationSocket == AEPConstants.echoerSocket else {
+            return .ignored
+        }
+
         // Use AEPPacketBuilder for validation (pure logic)
         let validation = AEPPacketBuilder.validateEchoRequest(datagram)
         guard case .echoRequest(let echoData) = validation else {
