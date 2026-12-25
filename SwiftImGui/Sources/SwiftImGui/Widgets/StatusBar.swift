@@ -12,10 +12,12 @@ import CImGui
 public struct StatusBar: UIComponent {
     private let text: String
     private let height: Float
+    private let hasBottomBorder: Bool
 
-    public init(_ text: String, height: Float = 22) {
+    public init(_ text: String, height: Float = 22, hasBottomBorder: Bool = true) {
         self.text = text
         self.height = height
+        self.hasBottomBorder = hasBottomBorder
     }
 
     public func render() {
@@ -33,6 +35,8 @@ public struct StatusBar: UIComponent {
 
         // Share the top, left, and right 1px black frame lines with WDEF 64's inner black content border
         // so the CDEF 21 header sits flush inside the window frame with zero overlap and no double border.
+        // Variant 0 draws a 4-sided frame (Icon View); variant 1 omits the bottom black border so List View
+        // column headers sit directly flush beneath the #AAAAAA bottom bevel (matching Mac OS 8/9 Finder).
         platinum_draw_window_header(
             drawList,
             Int32(regionMin.x) - 1,
@@ -40,7 +44,7 @@ public struct StatusBar: UIComponent {
             Int32(regionMax.x) + 1,
             Int32(regionMax.y),
             isActive,
-            0
+            hasBottomBorder ? 0 : 1
         )
 
         // Centered text (black when window active, #777777 when inactive)

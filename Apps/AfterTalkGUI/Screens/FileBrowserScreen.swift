@@ -407,7 +407,7 @@ struct FileBrowserScreen: Screen {
         } else {
             itemText
         }
-        StatusBar(statusText)
+        StatusBar(statusText, hasBottomBorder: session.viewMode != .list)
     }
 
     // MARK: - Helpers

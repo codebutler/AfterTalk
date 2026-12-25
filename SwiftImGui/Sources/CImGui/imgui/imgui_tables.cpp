@@ -2178,12 +2178,15 @@ void ImGui::TableEndRow(ImGuiTable* table)
             bg_col1 = table->RowBgColor[1];
 
         // Decide of top border color
+        const bool is_platinum_tbl = (GImGui->Style.FrameBorderSize > 0.0f);
+        const bool is_platinum_hdr_row = is_platinum_tbl && (table->RowFlags & ImGuiTableRowFlags_Headers) != 0;
+        const bool after_platinum_hdr = is_platinum_tbl && (table->LastRowFlags & ImGuiTableRowFlags_Headers) != 0;
         ImU32 top_border_col = 0;
-        if (table->CurrentRow > 0 && (table->Flags & ImGuiTableFlags_BordersInnerH))
+        if (table->CurrentRow > 0 && (table->Flags & ImGuiTableFlags_BordersInnerH) && !after_platinum_hdr)
             top_border_col = (table->LastRowFlags & ImGuiTableRowFlags_Headers) ? table->BorderColorStrong : table->BorderColorLight;
 
         const bool draw_cell_bg_color = table->RowCellDataCurrent >= 0;
-        const bool draw_strong_bottom_border = unfreeze_rows_actual;
+        const bool draw_strong_bottom_border = unfreeze_rows_actual && !is_platinum_hdr_row;
         if ((bg_col0 | bg_col1 | top_border_col) != 0 || draw_strong_bottom_border || draw_cell_bg_color)
         {
             // In theory we could call SetWindowClipRectBeforeSetChannel() but since we know TableEndRow() is
@@ -2240,7 +2243,8 @@ void ImGui::TableEndRow(ImGuiTable* table)
         IM_ASSERT(table->FreezeRowsRequest > 0);
         for (int column_n = 0; column_n < table->ColumnsCount; column_n++)
             table->Columns[column_n].NavLayerCurrent = table->NavLayer;
-        const float y0 = ImMax(table->RowPosY2 + 1, table->InnerClipRect.Min.y);
+        const bool is_platinum_hdr_unfreeze = (GImGui->Style.FrameBorderSize > 0.0f) && (table->RowFlags & ImGuiTableRowFlags_Headers) != 0;
+        const float y0 = ImMax(table->RowPosY2 + (is_platinum_hdr_unfreeze ? 0.0f : 1.0f), table->InnerClipRect.Min.y);
         table_instance->LastFrozenHeight = y0 - table->OuterRect.Min.y;
 
         if (unfreeze_rows_actual)
@@ -3293,7 +3297,7 @@ float ImGui::TableGetHeaderRowHeight()
                 row_height = ImMax(row_height, CalcTextSize(TableGetColumnName(table, column_n)).y);
     float h = row_height + g.Style.CellPadding.y * 2.0f;
     if (g.Style.FrameBorderSize > 0.0f)
-        h = ImMax(h, 20.0f);
+        h = ImMax(h, 21.0f);
     return h;
 }
 
@@ -3421,38 +3425,58 @@ void ImGui::TableHeader(const char* label)
     bool pressed = ButtonBehavior(bb, id, &hovered, &held, ImGuiButtonFlags_AllowOverlap);
     const bool is_platinum_hdr = (g.Style.FrameBorderSize > 0.0f);
     const bool hdr_win_active = is_platinum_hdr ? PlatinumIsWindowActive() : true;
+    const bool hdr_can_press = ((table->Flags & ImGuiTableFlags_Sortable) && !(column->Flags & ImGuiTableColumnFlags_NoSort))
+                             || ((table->Flags & ImGuiTableFlags_Reorderable) != 0);
+    const bool hdr_pressed = held && hdr_can_press;
+    float platinum_inner_top = 0.0f;
+    float platinum_inner_bot = 0.0f;
     if (is_platinum_hdr)
     {
-        // Authentic Mac OS 9 Appearance Manager / CDEF 21 List View column header
+        // Authentic Mac OS 8/9 Appearance Manager List View column header button
         const bool is_sorted_col = (column->SortOrder != -1);
         const bool is_first_col = (column->PrevEnabledColumn == -1);
         const bool is_last_col = (column->NextEnabledColumn == -1);
         const bool has_outer_h = (table->Flags & ImGuiTableFlags_BordersOuterH) != 0;
         const bool has_outer_v = (table->Flags & ImGuiTableFlags_BordersOuterV) != 0;
+        const bool has_scrollbar_y = (table->InnerWindow->ScrollbarY != 0);
 
         const bool draw_top = !has_outer_h;
-        const bool draw_left = is_first_col && !has_outer_v;
-        const bool draw_right = !is_last_col || !has_outer_v;
+        const bool draw_left = !is_first_col;
+        const bool draw_right = !is_last_col;
 
-        const int hdr_l = (int)floorf(cell_r.Min.x);
-        const int hdr_t = (int)floorf(cell_r.Min.y);
-        const int hdr_r = (int)floorf(cell_r.Max.x);
+        // Inset inside table's 1px black outer border so top/left inner highlights are never clipped away,
+        // and extend the last column flush against the vertical scrollbar when scrolling.
+        const int hdr_l = (int)floorf((is_first_col && has_outer_v) ? ImMax(cell_r.Min.x, table->BgClipRect.Min.x) : cell_r.Min.x);
+        const int hdr_t = (int)floorf(has_outer_h ? ImMax(cell_r.Min.y, table->BgClipRect.Min.y) : cell_r.Min.y);
+        int hdr_r;
+        if (is_last_col && has_scrollbar_y)
+            hdr_r = (int)floorf(table->InnerWindow->InnerRect.Max.x);
+        else if (is_last_col && has_outer_v)
+            hdr_r = (int)floorf(ImMin(cell_r.Max.x, table->BgClipRect.Max.x));
+        else
+            hdr_r = (int)floorf(cell_r.Max.x);
         const int hdr_b = (int)floorf(bb.Max.y);
 
         ImDrawList* dl = window->DrawList;
-        const ImVec2 clip_min(ImMax(cell_r.Min.x, table->BgClipRect.Min.x), ImMax(cell_r.Min.y, table->BgClipRect.Min.y));
-        const ImVec2 clip_max(ImMin(cell_r.Max.x, table->BgClipRect.Max.x), ImMin(bb.Max.y, table->BgClipRect.Max.y));
+        const float clip_max_x = (is_last_col && has_scrollbar_y)
+            ? table->InnerWindow->InnerRect.Max.x
+            : ImMin((float)hdr_r, table->BgClipRect.Max.x);
+        const ImVec2 clip_min(ImMax((float)hdr_l, table->BgClipRect.Min.x), ImMax((float)hdr_t, table->BgClipRect.Min.y));
+        const ImVec2 clip_max(clip_max_x, ImMin(bb.Max.y, table->BgClipRect.Max.y));
         dl->PushClipRect(clip_min, clip_max, false);
         platinum_draw_list_header_cell(
             dl, hdr_l, hdr_t, hdr_r, hdr_b,
-            hdr_win_active, is_sorted_col || highlight, held,
+            hdr_win_active, is_sorted_col || highlight, hdr_pressed,
             draw_top, draw_left, draw_right);
         dl->PopClipRect();
 
-        // Vertically center label text cleanly inside the header bevel
-        const float inner_top = (float)(draw_top ? hdr_t + 1 : hdr_t);
-        const float inner_bot = (float)(hdr_b - 2);
-        label_pos.y = floorf(inner_top + (inner_bot - inner_top - label_size.y) * 0.5f);
+        // Consistent horizontal breathing room past the 2px left bevel (matches real Mac OS 9 8px pad)
+        label_pos.x = ImMax(label_pos.x, (float)(hdr_l + (draw_left ? 8 : 7)));
+
+        // Vertically center label text cleanly inside the header bevel interior
+        platinum_inner_top = (float)(draw_top ? hdr_t + 2 : hdr_t + 1);
+        platinum_inner_bot = (float)(hdr_b - 2);
+        label_pos.y = floorf(platinum_inner_top + (platinum_inner_bot - platinum_inner_top - label_size.y) * 0.5f);
     }
     else if (held || hovered || highlight)
     {
@@ -3510,8 +3534,8 @@ void ImGui::TableHeader(const char* label)
             {
                 const int dir = (column->SortDirection == ImGuiSortDirection_Ascending) ? 2 : 3;
                 const int ax = (int)floorf(cell_r.Max.x - 14.0f);
-                const int ay = (int)floorf(cell_r.Min.y + (bb.Max.y - cell_r.Min.y - 1.0f) * 0.5f) - 4;
-                platinum_draw_popup_arrow(window->DrawList, ax, ay, ax + 10, ay + 8, dir, false, hdr_win_active, held);
+                const int ay = (int)floorf(platinum_inner_top + (platinum_inner_bot - platinum_inner_top) * 0.5f) - 4;
+                platinum_draw_popup_arrow(window->DrawList, ax, ay, ax + 10, ay + 8, dir, false, hdr_win_active, hdr_pressed);
             }
             else
             {
@@ -3533,7 +3557,7 @@ void ImGui::TableHeader(const char* label)
     if (is_platinum_hdr)
     {
         const ImU32 hdr_text_col = !hdr_win_active ? IM_COL32(0x55, 0x55, 0x55, 0xFF)
-                                 : held ? IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                                 : hdr_pressed ? IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
                                  : IM_COL32(0x00, 0x00, 0x00, 0xFF);
         PushStyleColor(ImGuiCol_Text, hdr_text_col);
         RenderTextEllipsis(window->DrawList, label_pos, ImVec2(ellipsis_max, bb.Max.y), ellipsis_max, label, label_end, &label_size);
