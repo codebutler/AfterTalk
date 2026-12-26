@@ -41,8 +41,10 @@ Initialize the manifest (auto-discovers `~/macemu/macos755`, `~/macemu/macos761`
   - `-device virtio-tablet-device` (enables accurate QMP absolute mouse coordinates via `aft-vm-lab input --click x,y`)
   - `-device virtio-9p-device,fsdev=qemu-m68k-share,mount_tag=Shared` + `-fsdev local,id=qemu-m68k-share,security_model=none,path=<shared_dir>` (mounts host `shared/` folder directly in Classic Mac Finder for seeding fixtures or installing `AfterTalkTestAgent`)
 - **Networking & `sudo` Handling:**
+  - **Rootless `socket_vmnet` (`--socket-vmnet`, recommended on macOS):** Wraps QEMU with Homebrew's `socket_vmnet_client /opt/homebrew/var/run/socket_vmnet` (`-netdev socket,id=net0,fd=3` with `-net nic,model=dp83932,macaddr=...,netdev=net0` on `q800` or `-device sungem,netdev=net0,mac=...` on `mac99`). Requires **zero `sudo`** while providing real macOS `vmnet` L2 networking, built-in IPv4 DHCP (`192.168.105.0/24`), and native macOS BPF EtherTalk via the `socket_vmnet` bridge member interface (e.g. `aft talk discover --interface vmenet1` when your user is in the `access_bpf` group — note: pass the `vmenet*` member interface, not `bridge101`). Auto-detects `/opt/homebrew/opt/socket_vmnet/bin/socket_vmnet_client` and `/opt/homebrew/var/run/socket_vmnet`, overridable via `--socket-vmnet-path` / `AFTERTALK_SOCKET_VMNET_PATH` and `--socket-vmnet-client` / `AFTERTALK_SOCKET_VMNET_CLIENT`.
+  - **Rootless L2 Hub (`--rootless-l2`):** Uses QEMU `-netdev dgram` + pure-Python `l2_hub.py` over localhost UDP (`aft --interface udp://127.0.0.1:<port>`), requiring zero `sudo`, zero `/dev/bpf`, and zero `vmnet` on both macOS and Linux (supports `--topology multi-zone` and `--pcap`).
   - Default (`--topology shared` on macOS): `-nic vmnet-shared,model=dp83932,mac=08:00:07:12:34:XX`. Because `vmnet-shared` requires root on macOS, `aft-vm-lab up` refreshes `sudo -v` once, launches QEMU under `sudo`, and adjusts QMP socket ownership (`chown`/`chmod 0660`) so subsequent non-root `status`, `screenshot`, `input`, and `down` commands communicate cleanly without `EACCES`.
-  - Unprivileged fallback (`--user-net`): `-nic user,model=dp83932,mac=...` — requires zero `sudo` (useful for quick boot/UI checks without AppleTalk L2 bridging).
+  - Unprivileged user-mode (`--user-net`, optional repeatable `--guestfwd`): `-nic user,...` or `-netdev user,id=net0,guestfwd=...` — requires zero `sudo` (useful for quick boot/UI checks or forwarding privileged guest ports such as TCP `548` to unprivileged host ports).
   - Multi-zone router tests (`--topology multi-zone`): places Zone A (`sys755`, `sys761`, `macos86`) and Zone B (`macos81`, `macos922`) on isolated L2 multicast/tap segments so `aft router` can bridge them across separate zones.
 - **Virtual Serial PTY (ARAP):** `-chardev pty,id=serial0 -serial chardev:serial0` allocates a host PTY (reported by `aft-vm-lab status` via QMP `query-chardev`) for `aft talk arap --serial <pty>`.
 - **Display Mode:** Defaults to headless VNC (`-display none -vnc 127.0.0.1:<display>`); pass `--headed` on macOS for native `-display cocoa,swap-opt-cmd=on` + CoreAudio matching `boot.sh`.
@@ -96,7 +98,25 @@ qemu-system-ppc \
 
 - Enable **File Sharing over TCP/IP** (and **Program Linking over TCP/IP** on `macos922` for `PPC-004`).
 - Install Remote Access, IE 5 / Classilla, Desktop Printer Utility, and ANA/ARD Client (`ANA-*`).
-- Optionally unpack `/Volumes/mediaz/Retro Mac/NetBoot9.dmg_.zip` into `~/AfterTalkTestVMs/netboot/` for `NBT-001..005`.
+- Optionally unpack `/Volumes/mediaz/Retro Mac/NetBoot9.dmg_.zip` (or extract `MacOS92Default.nbi`) into `~/AfterTalkTestVMs/netboot/` for `NBT-001..005`.
+
+### Diskless Classic Mac NetBoot 2.0 (`--netboot`)
+
+`aft-vm-lab up --vms macos922 --netboot` boots a diskless `qemu-system-ppc -M mac99,via=pmu` guest (no local HD, no CoW overlay) for Classic Mac NetBoot 2.0 testing against `aft netboot serve`:
+
+```bash
+# Pure Open Firmware `boot enet:0` mode over socket_vmnet (requires firmware with `enet` support)
+./scripts/vm-lab/aft-vm-lab up --vms macos922 --socket-vmnet --netboot
+
+# Zero-sudo OpenBIOS CHRP NetBoot bootstrapper ISO mode (injects real BSDP SELECT ACK
+# and boots TFTP-downloaded `Mac OS ROM`, forwarding .LANDisk TCP 548 -> aft netboot serve)
+./scripts/vm-lab/aft-vm-lab up --vms macos922 --user-net \
+  --guestfwd tcp:10.0.2.200:548-tcp:127.0.0.1:10548 \
+  --netboot --netboot-iso /tmp/netboot-chrp.iso \
+  --netboot-boot-cmd '" load cd:,\BOOT.FTH" eval'
+```
+
+*(Note: Upstream QEMU `openbios-ppc` does not ship an `enet` / `obp-tftp` driver for SunGEM. Executing Stage 1 BSDP `LIST`/`SELECT` and Stage 2 TFTP download of `Mac OS ROM` against `aft netboot serve`, then loading a tiny HFS+ISO CHRP bootstrapper that populates `/chosen/dhcp-response`, `/chosen/bsdp-response`, and `/chosen/bootpath = /pci@f2000000/ethernet@f:0` before booting the unmodified TFTP-downloaded `Mac OS ROM` exercises Apple's real `MacOS.elf` tag parser and `.LANDisk` AFP/COW shadow boot end-to-end with zero `sudo`.)*
 
 ---
 
@@ -107,7 +127,12 @@ qemu-system-ppc \
 ./scripts/vm-lab/aft-vm-lab init
 ./scripts/vm-lab/aft-vm-lab up --vms sys755,sys761,macos81 --dry-run
 
-# 2. Boot Phase 1 m68k VMs concurrently on shared vmnet (or --user-net without sudo, or --topology multi-zone)
+# 2. Boot VMs without sudo via Homebrew socket_vmnet (native vmnet L2 + BPF EtherTalk on vmenet1 + DHCP)
+./scripts/vm-lab/aft-vm-lab up --vms macos81,macos922 --socket-vmnet
+aft talk discover --interface vmenet1 --all
+
+# Or boot Phase 1 m68k VMs via rootless L2 hub, vmnet-shared, or --user-net
+./scripts/vm-lab/aft-vm-lab up --vms sys755,sys761,macos81 --rootless-l2
 ./scripts/vm-lab/aft-vm-lab up --vms sys755,sys761,macos81
 ./scripts/vm-lab/aft-vm-lab up --vms sys761,macos81 --user-net --headed
 

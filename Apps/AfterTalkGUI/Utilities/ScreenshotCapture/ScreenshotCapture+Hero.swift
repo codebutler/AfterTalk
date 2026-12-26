@@ -161,6 +161,15 @@ extension ScreenshotCapture {
         appState.showToolbar = false
         appState.showChooser = true
         appState.appleTalkBrowsingMode = 1
+        if let liveIface = env["AFTERTALK_LIVE_INTERFACE"], !liveIface.isEmpty {
+            appState.enableLToUDP = false
+            appState.networkAccessMode = NetworkAccessMode.direct.rawValue
+            if !appState.availableInterfaces.contains(liveIface) {
+                appState.availableInterfaces.insert(liveIface, at: 0)
+            }
+            appState.selectedInterfaceName = liveIface
+            appState.browseScope = .interface(liveIface)
+        }
         appState.startDiscovery()
         SetWindowFocus.now(AfterTalkWindowID.chooser)
 
@@ -168,7 +177,9 @@ extension ScreenshotCapture {
         var discovered: DiscoveredServer? = nil
         for _ in 0..<60 {
             await waitFrames(200)
-            if let hit = appState.discoveredServers.first(where: { $0.object == targetName }) {
+            if let hit = appState.discoveredServers.first(where: {
+                $0.object == targetName || $0.object.localizedCaseInsensitiveContains(targetName)
+            }) {
                 discovered = hit
                 break
             }
@@ -176,12 +187,32 @@ extension ScreenshotCapture {
 
         if let hit = discovered {
             print("[LIVE] Discovered \(hit.object) at \(hit.addressString) on \(hit.interface)")
+            fflush(nil)
             if let idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == hit.object }) {
                 appState.selectedChooserIndex = Int32(idx)
                 appState.syncChooserSelectionIDFromIndex()
             }
+        } else if let liveIface = env["AFTERTALK_LIVE_INTERFACE"],
+                  let liveAddrStr = env["AFTERTALK_LIVE_ADDRESS"],
+                  let liveAddr = try? AddressParser.parseAddress(liveAddrStr) {
+            print("[LIVE] Using direct live server \(targetName) at \(liveAddrStr) on \(liveIface) (nbp statuses=\(appState.nbpBrowser.interfaceStatuses))")
+            fflush(nil)
+            let direct = DiscoveredServer(
+                object: targetName,
+                type: "AFPServer",
+                zone: "*",
+                network: liveAddr.network,
+                node: liveAddr.node,
+                socket: liveAddr.socket,
+                interface: liveIface
+            )
+            discovered = direct
+            appState.discoveredServers = [direct]
+            appState.selectedChooserIndex = 0
+            appState.syncChooserSelectionIDFromIndex()
         } else {
-            print("[LIVE] Failed to discover \(targetName)")
+            print("[LIVE] Failed to discover \(targetName); seen=\(appState.discoveredServers.map(\.object)) statuses=\(appState.nbpBrowser.interfaceStatuses)")
+            fflush(nil)
             PlatformBridge.exitProcess(1)
         }
         await waitFrames(300)

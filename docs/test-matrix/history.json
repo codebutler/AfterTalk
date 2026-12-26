@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261226T152126Z-socket-vmnet-netboot",
+      "timestamp": "2026-12-26T15:21:26Z",
+      "gitSha": "d2cbf5d",
+      "gitBranch": "feat/socket-vmnet-and-live-netboot",
+      "label": "Wave 3B: socket_vmnet + native macOS BPF EtherTalk (TR-001/AFPS-001..002) + live Mac OS 9 NetBoot 2.0 (NBT-001..005)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 223,
+        "fail": 0,
+        "skip": 180,
+        "untested": 139,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 41.14
+      }
+    },
+    {
       "runId": "20261226-wasm-p2p-xcode",
       "timestamp": "2026-12-26T15:12:21Z",
       "gitSha": "d2cbf5d",
@@ -16,6 +33,23 @@
         "planned": 0,
         "applicable": 542,
         "passRate": 40.04
+      }
+    },
+    {
+      "runId": "20261226-m68k-rootless-l2",
+      "timestamp": "2026-12-26T15:10:06Z",
+      "gitSha": "5cf51b6",
+      "gitBranch": "test/l2-ethertalk-m68k-sweep",
+      "label": "Wave 2: Phase 1 m68k Rootless L2 EtherTalk & Multi-Zone Router Live Sweep (sys755, sys761, macos81)",
+      "resultsFile": "runs/20261226-m68k-rootless-l2.json",
+      "summary": {
+        "pass": 306,
+        "fail": 0,
+        "skip": 91,
+        "untested": 145,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 56.46
       }
     },
     {
@@ -50,57 +84,6 @@
         "planned": 0,
         "applicable": 542,
         "passRate": 19.19
-      }
-    },
-    {
-      "runId": "20261226T130739Z-m68k-arap-live",
-      "timestamp": "2026-12-26T13:07:39Z",
-      "gitSha": "beb3aa7",
-      "gitBranch": "test/live-arap-and-serial-m68k",
-      "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
-      "resultsFile": "results.json",
-      "summary": {
-        "pass": 90,
-        "fail": 12,
-        "skip": 194,
-        "untested": 246,
-        "planned": 0,
-        "applicable": 542,
-        "passRate": 16.61
-      }
-    },
-    {
-      "runId": "20261226-m68k-zero-sudo",
-      "timestamp": "2026-12-26T12:05:16Z",
-      "gitSha": "23c98b4",
-      "gitBranch": "test/integration-m68k-matrix-run",
-      "label": "Phase 1 m68k Zero-Sudo Integration Run (host-macos + sys755/sys761/macos81 + AfterTalkMCP)",
-      "resultsFile": "runs/20261226-m68k-zero-sudo.json",
-      "summary": {
-        "pass": 88,
-        "fail": 12,
-        "skip": 196,
-        "untested": 246,
-        "planned": 0,
-        "applicable": 542,
-        "passRate": 16.24
-      }
-    },
-    {
-      "runId": "baseline-v1",
-      "timestamp": "2026-12-26T05:53:41Z",
-      "gitSha": "23c98b4",
-      "gitBranch": "test/integration-m68k-matrix-run",
-      "label": "Initial baseline (catalog initialized)",
-      "resultsFile": "results.json",
-      "summary": {
-        "pass": 0,
-        "fail": 0,
-        "skip": 0,
-        "untested": 542,
-        "planned": 0,
-        "applicable": 542,
-        "passRate": 0.0
       }
     },
     {
@@ -209,6 +192,57 @@
           "applicable": 9,
           "passRate": 100.0
         }
+      }
+    },
+    {
+      "runId": "20261226T130739Z-m68k-arap-live",
+      "timestamp": "2026-12-26T13:07:39Z",
+      "gitSha": "beb3aa7",
+      "gitBranch": "test/live-arap-and-serial-m68k",
+      "label": "Live zero-sudo ARAP 1.0/2.0 serial dial-in on System 7.6.1 (QEMU PTY + Hayes & Null Modem)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 90,
+        "fail": 12,
+        "skip": 194,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.61
+      }
+    },
+    {
+      "runId": "20261226-m68k-zero-sudo",
+      "timestamp": "2026-12-26T12:05:16Z",
+      "gitSha": "23c98b4",
+      "gitBranch": "test/integration-m68k-matrix-run",
+      "label": "Phase 1 m68k Zero-Sudo Integration Run (host-macos + sys755/sys761/macos81 + AfterTalkMCP)",
+      "resultsFile": "runs/20261226-m68k-zero-sudo.json",
+      "summary": {
+        "pass": 88,
+        "fail": 12,
+        "skip": 196,
+        "untested": 246,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 16.24
+      }
+    },
+    {
+      "runId": "baseline-v1",
+      "timestamp": "2026-12-26T05:53:41Z",
+      "gitSha": "23c98b4",
+      "gitBranch": "test/integration-m68k-matrix-run",
+      "label": "Initial baseline (catalog initialized)",
+      "resultsFile": "results.json",
+      "summary": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 542,
+        "planned": 0,
+        "applicable": 542,
+        "passRate": 0.0
       }
     }
   ]

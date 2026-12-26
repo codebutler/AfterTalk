@@ -479,7 +479,7 @@ private func sendEvent(
         named: appName,
         at: targetAddr,
         over: io,
-        localSocket: replySocket
+        localSocket: 0x9A
     )
     let session = try await PPCClient.connect(
         to: targetAddr,

@@ -83,8 +83,8 @@ maybe_start_qemu() {
   fi
 
   echo "==> Booting Quadra 800 under qemu-system-m68k..."
-  qemu-system-m68k \
-    -M q800 -m 128 \
+  QEMU_AUDIO_DRV=none qemu-system-m68k \
+    -M q800,audiodev=audio0 -audiodev none,id=audio0 -m 128 \
     -bios "$QEMU_ROM" \
     -g 800x600x8 \
     -drive "file=$pram,format=raw,if=mtd" \

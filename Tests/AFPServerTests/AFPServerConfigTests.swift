@@ -6,6 +6,13 @@ import Testing
 
 @Suite("AFP Server Config Tests")
 struct AFPServerConfigTests {
+    @Test("AFPServerConfig defaults localNode to 0 for collision-free routed address acquisition")
+    func testDefaultLocalNodeAutoAcquires() {
+        let config = AFPServerConfig(serverName: "AutoNodeServer")
+        #expect(config.localNode == 0)
+        #expect(config.network == 0xFF00)
+    }
+
     @Test("AFPServerConfig initialization with defaults")
     func testConfigDefaults() {
         let config = AFPServerConfig(

@@ -257,7 +257,14 @@ public actor PPCSession {
             attributes: attributes,
             parameters: event.parameters
         )
-        let encodedEvent = try AEDescCodec.encodeClassicPPCAppleEvent(outgoing)
+        // Verified in System 7.6.1/8.1 PACK 8 FUN_00004440 @ 0x4618..0x4686 & FUN_000042e0:
+        // AEProcessAppleEvent only sends an 'aevt'/'ansr' reply when the wire attribute section
+        // contains 'timo' or 'repq'; postingOptions = 0x5000 (receiverIDisTargetID).
+        let encodedEvent = try AEDescCodec.encodeClassicPPCAppleEvent(
+            outgoing,
+            expectReply: expectReply,
+            postingOptions: PPCConstants.postingReceiverIDIsTargetID
+        )
         // Verified in System 7.6.1 scod -16463 @ 0x70b4/0x70be/0x83f0:
         // blockCreator = eventClass, blockType = eventID, userData = 0.
         let block = PPCMessageBlock(
@@ -271,12 +278,19 @@ public actor PPCSession {
 
         guard expectReply else { return nil }
 
-        let replyBlock = try await readBlockWithTimeout(replyTimeout)
-        let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
-        if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
-            throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
+        // Skip any intermediate 'aevt'/'cans' (AEResetTimer, PACK 8 FUN_00005362) notifications
+        // while awaiting the final 'aevt'/'ansr' reply event, bounded by `replyTimeout`.
+        while true {
+            let replyBlock = try await readBlockWithTimeout(replyTimeout)
+            let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
+            if replyEvent.eventClass == AEConstants.classRequired && replyEvent.eventID == AEConstants.eventResetTimer {
+                continue
+            }
+            if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
+                throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
+            }
+            return replyEvent
         }
-        return replyEvent
     }
 
     /// Read the next reply block bounded by `timeout`, throwing ``PPCError/timedOut`` and closing
@@ -532,6 +546,56 @@ public enum PPCClient {
             )
         }
         return Array(ports.prefix(Int(actualCount)))
+    }
+
+    /// Selects the concrete ``PPCPortRec`` registered for `appName` from an `IPCListPorts` list.
+    ///
+    /// Authentic Classic Mac OS `PPCToolbox` (`lpch 31` `FUN_0000261e` on System 7.6.1/8.1;
+    /// `nlib -20987` `FUN_10009ec4` on Mac OS 9.2.2) only recognizes the `"="` wildcard during
+    /// `'LPRT'` (`IPCListPorts`); `'SREQ'` (`PPCStart`) requires an exact `PPCPortRec` match
+    /// (`portKindSelector` plus `portCreator`/`portType` or `portTypeStr`), otherwise rejecting
+    /// with `'SREJ' code 2` (`destPortErr = -906`).
+    ///
+    /// - Parameters:
+    ///   - appName: Requested application/port name (e.g. `"Finder"`, `"SimpleText"`).
+    ///   - ports: Live ``PortInfoRec`` entries returned by ``listPorts(on:using:startIndex:requestCount:matchPort:configuration:)``.
+    /// - Returns: The matching live ``PPCPortRec`` if discovered; otherwise a Classic-compatible
+    ///   fallback (`MACS`/`ep01` for `"Finder"`, or wildcard `.string("=")` for non-Classic servers).
+    public static func matchPort(named appName: String, from ports: [PortInfoRec]) -> PPCPortRec {
+        if let exact = ports.first(where: { $0.port.name == appName }) {
+            return exact.port
+        }
+        let lower = appName.lowercased()
+        if let insensitive = ports.first(where: { $0.port.name.lowercased() == lower }) {
+            return insensitive.port
+        }
+        // Classic Mac OS Finder always registers creator 'MACS' + type 'ep01' (or 'MACSep01').
+        if lower == "finder" {
+            return PPCPortRec(name: "Finder", kind: .creatorAndType(creator: "MACS", type: "ep01"))
+        }
+        return PPCPortRec(name: appName, kind: .string("="))
+    }
+
+    /// Resolves an application name to its concrete registered ``PPCPortRec`` via `IPCListPorts`
+    /// (`'LPRT'`/`'LRSP'`) before issuing `'SREQ'` (`PPCStart`).
+    ///
+    /// Mirrors Classic Mac OS `PPCBrowser` so callers specifying only an application name (CLI,
+    /// GUI custom events, MCP) send the exact `portKindSelector` and creator/type expected by
+    /// System 7.5.5–9.2.2 `PPCToolbox` (`lpch 31` / `nlib -20987`).
+    public static func resolveTargetPort(
+        named appName: String,
+        on destination: AppleTalkAddress,
+        over io: any AppleTalkDatagramIO,
+        localSocket: UInt8 = 0x9A,
+        configuration: ADSPConfiguration = .standard
+    ) async -> PPCPortRec {
+        let ports = (try? await listPorts(
+            on: destination,
+            over: io,
+            localSocket: localSocket,
+            configuration: configuration
+        )) ?? []
+        return matchPort(named: appName, from: ports)
     }
 
     /// Open an authenticated PPC session (`PPCStart`) to `targetPort` on `destination`
@@ -911,6 +975,13 @@ public actor EPPCClient {
         return Array(ports.prefix(Int(actualCount)))
     }
 
+    /// Resolves `appName` to its concrete registered ``PPCPortRec`` over this `eppc://` link
+    /// via `IPCListPorts` (`'LPRT'`/`'LRSP'`) before issuing `'SREQ'` (`PPCStart`).
+    public func resolveTargetPort(named appName: String) async -> PPCPortRec {
+        let ports = (try? await listPorts()) ?? []
+        return PPCClient.matchPort(named: appName, from: ports)
+    }
+
     /// Resolve a linkable application's exact ``PPCPortRec`` on a Mac OS 9 `eppc://` host via a
     /// dedicated `IPCListPorts` (`'LPRT'`) TCP connection.
     ///
@@ -941,7 +1012,6 @@ public actor EPPCClient {
         }
         return resolved
     }
-
     /// Start an authenticated Mac OS 9.2.2 `eppc://` v0 session to `targetPort` using
     /// Mac OS 9 PBKDF2-HMAC-SHA1 (16-byte inner digest quirk) + DES.
     ///
@@ -1042,7 +1112,13 @@ public actor EPPCClient {
             attributes: attributes,
             parameters: event.parameters
         )
-        let payload = try AEDescCodec.encodeClassicPPCAppleEvent(outgoing)
+        // Verified in Mac OS 9.2.2 PACK 8 AevtMgr FUN_000047fe @ 0x4a9a..0x4b30 & FUN_00005d40:
+        // include 'inte'/'nevi' + 'timo' when expecting a reply and postingOptions = 0x5000.
+        let payload = try AEDescCodec.encodeClassicPPCAppleEvent(
+            outgoing,
+            expectReply: expectReply,
+            postingOptions: PPCConstants.postingReceiverIDIsTargetID
+        )
         let block = PPCMessageBlock(
             blockCreator: outgoing.eventClass,
             blockType: outgoing.eventID,
@@ -1053,12 +1129,17 @@ public actor EPPCClient {
         try await writeBlock(block)
 
         guard expectReply else { return nil }
-        let replyBlock = try await readBlockWithTimeout(replyTimeout)
-        let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
-        if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
-            throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
+        while true {
+            let replyBlock = try await readBlockWithTimeout(replyTimeout)
+            let replyEvent = try AEDescCodec.decodePPCAppleEventPayload(replyBlock.data)
+            if replyEvent.eventClass == AEConstants.classRequired && replyEvent.eventID == AEConstants.eventResetTimer {
+                continue
+            }
+            if throwOnReplyError, let errn = replyEvent.errorNumber, errn != 0 {
+                throw PPCError.appleEventError(code: errn, message: replyEvent.errorString)
+            }
+            return replyEvent
         }
-        return replyEvent
     }
 
     /// Read the next `eppc://` reply block bounded by `timeout`, closing the TCP connection and
