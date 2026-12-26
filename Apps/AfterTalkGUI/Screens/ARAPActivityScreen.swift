@@ -29,7 +29,7 @@ struct ARAPActivityScreen: Screen {
     )
 
     @UIBuilder var body: Void {
-        Window("ARAP Activity\(AfterTalkWindowID.arapActivity)",
+        Window("Dial-In Activity\(AfterTalkWindowID.arapActivity)",
                open: appState.$showARAPActivity,
                size: ImVec2(780, 440),
                sizeCondition: .firstUseEver,
@@ -49,14 +49,14 @@ struct ARAPActivityScreen: Screen {
                 SameLine(spacing: 12)
                 Group {
                     if arap.isRunning {
-                        Text("ARAP Dial-In Server is on.")
+                        Text("Dial-In Server is on.")
                         Caption("\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))")
                     } else if arap.isStarting {
-                        Text("Starting ARAP Dial-In Server...")
-                        Caption("Opening serial / TCP dial-in listeners...")
+                        Text("Starting Dial-In Server...")
+                        Caption("Opening serial / TCP ARAP dial-in listeners...")
                     } else {
-                        Text("ARAP Dial-In Server is off.")
-                        Caption("Start the ARAP server here or in Settings → ARAP.")
+                        Text("Dial-In Server is off.")
+                        Caption("Start the Dial-In server here or in Settings → Dial-In.")
                     }
                 }
 

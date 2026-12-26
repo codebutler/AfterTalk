@@ -164,10 +164,10 @@ struct ToolbarScreen: Screen {
                 MenuItem("Retro Proxy Log...") {
                     appState.openRetroProxyLogWindow()
                 }
-                MenuItem("ARAP Dial-In Settings...") {
+                MenuItem("Dial-In Settings...") {
                     appState.openARAPSettingsWindow()
                 }
-                MenuItem("ARAP Activity...") {
+                MenuItem("Dial-In Activity...") {
                     appState.openARAPActivityWindow()
                 }
             }

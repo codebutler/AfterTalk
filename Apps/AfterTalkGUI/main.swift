@@ -603,10 +603,10 @@ MainActor.assumeIsolated {
             NativeMenuItem("Retro Proxy Log...") {
                 appState.openRetroProxyLogWindow()
             }
-            NativeMenuItem("ARAP Dial-In Settings...") {
+            NativeMenuItem("Dial-In Settings...") {
                 appState.openARAPSettingsWindow()
             }
-            NativeMenuItem("ARAP Activity...") {
+            NativeMenuItem("Dial-In Activity...") {
                 appState.openARAPActivityWindow()
             }
             NativeMenuSeparator()
@@ -718,7 +718,7 @@ MainActor.assumeIsolated {
                     }
                 }
                 if appState.showARAPActivity {
-                    NativeMenuItem("ARAP Activity", isChecked: {
+                    NativeMenuItem("Dial-In Activity", isChecked: {
                         if case .arapActivity = appState._focusedWindow { return true }
                         return false
                     }) {

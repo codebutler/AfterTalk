@@ -29,13 +29,13 @@ extension SettingsScreen {
         SameLine(spacing: 12)
         Group {
             if arap.isRunning {
-                Text("ARAP Dial-In Server is on.")
+                Text("Dial-In Server is on.")
                 Caption("\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))")
             } else if arap.isStarting {
-                Text("Starting ARAP Dial-In Server...")
-                Caption("Opening serial / TCP dial-in listeners...")
+                Text("Starting Dial-In Server...")
+                Caption("Opening serial / TCP ARAP dial-in listeners...")
             } else {
-                Text("ARAP Dial-In Server is off.")
+                Text("Dial-In Server is off.")
                 Caption("Accepts Classic Mac ARAP 1.0/2.0 dial-in sessions over serial, modem, or WiModem232 TCP.")
             }
         }
@@ -261,7 +261,7 @@ extension SettingsScreen {
 
         // Footer bar: Classic Mac software link on left + dedicated ARAP Activity monitor button on right.
         // Live connected clients and session logs live in ARAPActivityScreen (Settings = config only).
-        let activityBtnW: Float = 152
+        let activityBtnW: Float = 160
         ClassicSoftwareLinks(
             prefix: "Classic Mac software:",
             links: [
@@ -269,7 +269,7 @@ extension SettingsScreen {
             ]
         )
         SameLine(offsetFromStartX: tabInnerWidth - activityBtnW)
-        Button("Show ARAP Activity...", size: ImVec2(activityBtnW, 0)) { [self] in
+        Button("Show Dial-In Activity...", size: ImVec2(activityBtnW, 0)) { [self] in
             appState.openARAPActivityWindow()
         }
 

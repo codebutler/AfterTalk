@@ -28,11 +28,11 @@ struct SettingsScreen: Screen {
     var timeServer: TimeServerService { appState.timeServerService }
     var proxy: RetroProxyService { appState.retroProxyService }
 
-    // Outer 716pt -> usable content width = 716 - 29 = 687pt (fits all 9 top tabs cleanly on one row)
-    private let panelWidth: Float = 716
-    private let contentWidth: Float = 687
-    // Inside PlatinumTabView (panePadX = 12 each side): 687 - 24 = 663pt
-    let tabInnerWidth: Float = 663
+    // Outer 728pt -> usable content width = 728 - 29 = 699pt (fits all 9 top tabs cleanly on one row)
+    private let panelWidth: Float = 728
+    private let contentWidth: Float = 699
+    // Inside PlatinumTabView (panePadX = 12 each side): 699 - 24 = 675pt
+    let tabInnerWidth: Float = 675
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -69,7 +69,7 @@ struct SettingsScreen: Screen {
             let labels = appState.mountLabels
             PlatinumTabView(
                 "##aftertalk_settings_tabs",
-                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "ARAP", "Appearance"],
+                tabs: ["AppleTalk", labels.settingsTabTitle, "AppleShare", "Printing", "MacIP", "Time", "Proxy", "Dial-In", "Appearance"],
                 selection: tabBinding,
                 width: contentWidth
             ) { [self] in

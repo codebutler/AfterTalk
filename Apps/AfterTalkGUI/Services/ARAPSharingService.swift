@@ -112,7 +112,7 @@ final class ARAPSharingService {
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
-    @State var statusMessage: String = "ARAP Dial-In Server is off."
+    @State var statusMessage: String = "Dial-In Server is off."
     @State var errorMessage: String = ""
     @State var snapshot: ARAPServerSnapshot = .stopped
     @State var selectedClientIndex: Int32 = -1
@@ -237,7 +237,7 @@ final class ARAPSharingService {
 
         persistConfig()
         isStarting = true
-        statusMessage = "Starting ARAP Dial-In Server..."
+        statusMessage = "Starting Dial-In Server..."
 
         let serverCfg = ARAPServerConfiguration(
             serialDevicePath: enableSerial ? trimmedSerial : nil,
@@ -285,7 +285,7 @@ final class ARAPSharingService {
                     self.isRunning = false
                     self.server = nil
                     self.errorMessage = error.localizedDescription
-                    self.statusMessage = "ARAP Dial-In Server failed to start."
+                    self.statusMessage = "Dial-In Server failed to start."
                     self.appendLog(
                         event: "Error",
                         clientLabel: "Server",
@@ -309,9 +309,9 @@ final class ARAPSharingService {
         selectedClientIndex = -1
         lastClientPhases.removeAll()
         lastClientLabels.removeAll()
-        statusMessage = "ARAP Dial-In Server is off."
+        statusMessage = "Dial-In Server is off."
         if wasRunning {
-            appendLog(event: "Stopped", clientLabel: "Server", detail: "ARAP Dial-In Server stopped.")
+            appendLog(event: "Stopped", clientLabel: "Server", detail: "Dial-In Server stopped.")
         }
 
         if let running {
@@ -487,7 +487,7 @@ final class ARAPSharingService {
             isRunning = false
             isStarting = false
             snapshot = .stopped
-            statusMessage = "ARAP Dial-In Server is off."
+            statusMessage = "Dial-In Server is off."
             selectedClientIndex = -1
             logEntries = []
         }
@@ -497,7 +497,7 @@ final class ARAPSharingService {
         isRunning = false
         isStarting = false
         snapshot = .stopped
-        statusMessage = "ARAP Dial-In Server is off."
+        statusMessage = "Dial-In Server is off."
         selectedClientIndex = -1
         logEntries = []
         errorMessage = ""
